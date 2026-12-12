@@ -1,15 +1,39 @@
 # MLStack — project plan and progress
 
-Status: **v1.2 — Hardened Single-Machine Control Plane, Linux Sandbox, Branch-Aware Search Steering & Offline Reports complete** (121/121 passing tests, 0 skipped; RTX 5060 live GPU sandbox + adversarial soak + 25-run overnight autonomous study verified). Last updated: 11 December 2026.
+**Sprint 0 complete · v1.2.0 modularization baseline · 12 December 2026.** Feature development is frozen for the refactoring cycle. Sprint 1 cleanup is next and has not started.
 
 This is the persistent project tracker for MLStack. Update it as the project develops: keep the roadmap, decisions, completed work, current focus, verification results, and remaining work in one place. A written implementation is not considered validated until its behavior has been checked.
 
-## Project roadmap
+## Modularization cycle
+
+The active goal is to separate the existing system into independently usable components. Preserve public behavior, approval boundaries, local experiment data, dependency pins and the ability to run the repository at each checkpoint. Keep behavior fixes in separate commits with regression tests. Earlier versions below are historical records.
+
+### Sprint 0 · Audit and baseline
+
+- [x] Freeze feature work and tag the original tree locally as `v1.2.0` at `103acb2a154ad4a9c6871dbd9e62578b1d30e50e`.
+- [x] Reconcile the roadmap, original design and shipped interfaces. Record CLI, API, configuration, dependency footprint and build timings in [current state](docs/architecture/current-state.md).
+- [x] Inventory every source file, proposed owner and regression suite in [module ownership](docs/architecture/module-ownership.md).
+- [x] Map imports, cycles, coupling and runtime resources in the [dependency map](docs/architecture/dependency-map.md).
+- [x] Audit duplicate and unused code. Separate cleanup candidates from behavioral findings in [refactoring decisions](docs/architecture/refactoring-decisions.md).
+- [x] Run the type check, isolated build and full deterministic suite. All 121 tests passed with zero skips. Build took 4.44 s and the test command took 34.71 s including its own build.
+- [x] Preserve local replay fixtures under ignored `work/sprint-0/v1.2.0/`. Verify all 29 metric hashes, replay two schema 2 studies and check schema 3 migration on disposable copies. Original studies remain untouched.
+
+### Remaining checkpoints
+
+- [ ] **Sprint 1 · Cleanup.** Review unused code, consolidate proven duplicates and prepare the workspace structure. Verify clean builds and unchanged behavior.
+- [ ] **Sprint 2 · Contracts.** Separate common records and validation. Establish dependency rules and compatibility checks.
+- [ ] **Sprint 3 · Engine.** Isolate execution, monitoring, storage and evidence from AI dependencies.
+- [ ] **Sprint 4 · Evaluate.** Separate scientific calculations and eligibility decisions from storage and execution.
+- [ ] **Sprint 5 · Skills, workflows and integrations.** Make guidance portable and isolate optional hosts and adapters.
+- [ ] **Sprint 6 · Autonomy and CLI.** Separate orchestration from agents and consolidate operational commands with compatibility tests.
+- [ ] **Sprint 7 · Integration.** Verify independent installation, cross-module behavior, evidence replay and full-system operation before removing migration wrappers.
+
+## Release history and deferred work
 
 ### Completed: v0.1–v0.5 (Initial Prototype)
 Delivered a standalone Pi-based local experiment workbench (`study → proposal → approval → detached execution → metrics/artifacts → comparison → scoped memory`) with 85 passing tests and verified local MLflow sync.
 
-### Active: v0.6–v1.0 (Complete Single-Machine Workbench & Autonomous Study Loop)
+### Completed v0.6–v1.0 (Single-Machine Workbench & Autonomous Study Loop)
 Evolve MLStack from a Pi-only interactive prototype into an **agent-agnostic single-machine ML experiment control plane** usable from both Pi Terminal UI and external coding agents (Claude Code, Codex, OpenCode) via `mlctl --json`, culminating in an end-to-end autonomous study loop validated on a real GPU PyTorch repository.
 
 - **`Pre-v0.6` — v0.5 Audit & Polish:** Audit all existing `v0.5` skills (2 entry skills + 15 reference playbooks), 11 workflow routes, Pi UI/mode friction, 9 agent tools, and legacy CLI/memory commands (`remember`/`recall`/`supersede`) to produce an explicit keep / condense / cut list before building `v0.6`.
@@ -21,9 +45,9 @@ Evolve MLStack from a Pi-only interactive prototype into an **agent-agnostic sin
 ### Deferred: v2.0 (Scale-Out & Multi-Agent Compute)
 - Simple zero-setup SSH runner for throwaway cloud GPUs.
 - Parallel multi-agent study scheduling (concurrent worktrees, GPU allocation, branch coordination) and `mlstackd` daemon only when multi-worker coordination requires it.
-- Persistent `mlworker`, Tailscale / `ssh -R`, HTTP `git bundle` transport, offline replay, W&B/Trackio sinks (v1.1+), and `error_slices`.
+- Persistent `mlworker`, Tailscale / `ssh -R`, HTTP `git bundle` transport, remote replay and W&B publication. Local ledger replay, Trackio and error slices already shipped.
 
-## Working scope
+## Original prototype scope
 
 Build a Linux-only standalone terminal application using Pi's TypeScript SDK. The first version must support a complete local experiment workflow: study → proposal → approval → persistent execution → metric capture → comparison → research memory. Use TypeScript, SQLite, a small Python MLflow adapter, and an existing PyTorch environment. Do not use OpenCode.
 
@@ -71,7 +95,7 @@ Build a Linux-only standalone terminal application using Pi's TypeScript SDK. Th
 - Manual terminal smoke test: opened the completed demonstration, listed both completed/synced runs, recalled the saved finding, and exited.
 - Detailed validation record: `docs/validation.md`.
 
-## Next project actions
+## Historical next steps after the prototype
 
 1. Validate the complete workflow on representative existing PyTorch repositories and evaluate the quality of model explanations beyond the synthetic task.
 2. Implement configurable concurrency/resource policies and bounded batch approvals.
@@ -132,7 +156,7 @@ User direction: add the suggested ML playbooks, inspect other skills and cookboo
 - [x] Validate skill structure, resource access boundaries, and actual agent decisions on isolated realistic tasks.
 - [x] Review behavioral limitations, document invocation and source provenance, and finalize this tracker.
 
-## Current limitations
+## Historical limitations before v0.5
 
 - This is an initial implementation, not the complete V1 acceptance sign-off.
 - Approval controls govern application execution paths; they are not a sandbox for hostile code.
@@ -350,4 +374,4 @@ Published repository: https://github.com/shasank0001/MLstack-V1 — public, defa
 
 - [ ] Zero-setup SSH runner for throwaway cloud GPUs (plugging into `ExecutionBackend`).
 - [ ] Parallel multi-agent study scheduler (concurrent worktree/GPU allocation via `Job.device_ids` / `lease`) and `mlstackd` coordinator daemon.
-- [ ] Persistent `mlworker`, Tailscale / `ssh -R`, HTTP `git bundle` transport, offline replay, and W&B sink.
+- [ ] Persistent `mlworker`, Tailscale / `ssh -R`, HTTP `git bundle` transport, remote replay and W&B sink.
