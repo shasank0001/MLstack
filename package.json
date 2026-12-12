@@ -11,6 +11,9 @@
     "mlstack": "dist/cli.js",
     "mlctl": "dist/mlctl.js"
   },
+  "workspaces": [
+    "packages/*"
+  ],
   "scripts": {
     "build": "tsc",
     "check": "tsc --noEmit",
