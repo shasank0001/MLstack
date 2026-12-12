@@ -171,7 +171,6 @@ async function runPhase(
         try {
           const nowMs = Date.now();
           const totalElapsedSec = (nowMs - executionStart) / 1000;
-          const phaseElapsedSec = (nowMs - phaseStartMs) / 1000;
           const active = store.job(jobId);
           if (active.cancel_requested) {
             stop('User requested cancellation');

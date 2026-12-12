@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, readFileSync, realpathSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, realpathSync, readdirSync, statSync } from 'node:fs';
 import { join, relative, resolve, basename, dirname, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { homedir } from 'node:os';
@@ -9,11 +9,11 @@ import {
 } from '@earendil-works/pi-coding-agent';
 import { Type, type TSchema } from 'typebox';
 import { Store } from './store.js';
-import { createStudy, propose, approveWithConfirmation, type ApprovalRequest, type Confirm } from './core.js';
+import { createStudy, propose, approveWithConfirmation, type Confirm } from './core.js';
 export { approveWithConfirmation, type ApprovalRequest, type Confirm } from './core.js';
 import { assertAutonomousRunMatchesStudy, assertAutonomousStudyReady, prepareAutonomousRun } from './study.js';
 import { inspectRuns } from './inspection.js';
-import { provenance, executionDigest, projectPath, validateSpec } from './provenance.js';
+import { provenance, projectPath, validateSpec } from './provenance.js';
 import { launch, stopManagedRun } from './supervisor.js';
 import { bundledSkills, planningDocuments, type WorkflowAccess } from './workflows.js';
 import type { Run, RunSpec, Study } from './types.js';

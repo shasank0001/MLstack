@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { Store } from '../src/store.js';
-import { approve, comparisonFacts, createStudy, ingest, metricPoints, propose, runDirectory } from '../src/core.js';
+import { comparisonFacts, createStudy, ingest, metricPoints, propose, runDirectory } from '../src/core.js';
 import {
   adoptBaselineRun,
   approveAutonomousStudy,
