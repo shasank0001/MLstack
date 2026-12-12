@@ -1,6 +1,6 @@
 # MLStack — ML Experiment Workbench
 
-**Status:** Approved design baseline. Current implementation progress is tracked in [plan.md](../plan.md).
+**Historical design brief.** This records the original scope through v0.4. For current behavior, see the [operating guides](README.md) and [active plan](../plan.md).
 
 **Updated:** 22 October 2026
 
@@ -10,7 +10,7 @@
 
 This document incorporates the project owner's clarified requirements. **Confirmed** decisions define the product scope. **Proposed** details are starting points for implementation and may change after validation. Descriptions of behavior are requirements, not claims that software already exists.
 
-## Version 0.4 amendment — current implementation decisions
+## Version 0.4 amendment — implementation decisions at the time
 
 This amendment supersedes conflicting memory/data-ownership proposals in the original design below. The remaining V1 requirements describe the broader roadmap; they are not a claim that all capabilities have shipped. Current tests and limitations are recorded in [validation.md](validation.md) and [plan.md](../plan.md).
 

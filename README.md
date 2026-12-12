@@ -111,7 +111,8 @@ Chat opens in read-only **discuss** mode. Use `/ml` for the 5 core routes (`defi
 | [Memory & Research](docs/memory.md) | Scoped local SQLite preferences (`user`/`project`) and freeform `research/**/*.md` |
 | [Provider Configuration](docs/configuration.md) | Credentials, model selection, and startup troubleshooting |
 | [Validation](docs/validation.md) | Deterministic suites, RTX 5060 GPU benchmark evidence, and known limitations |
-| [Project Plan](plan.md) | Roadmap from v0.1 through v1.2 and deferred v2.0 scale-out scope |
+| [Documentation index](docs/README.md) | Current guides, architecture records and historical design notes |
+| [Project plan](plan.md) | Modularization checkpoints and release history |
 
 ## Development
 

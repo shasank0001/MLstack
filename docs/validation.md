@@ -1,4 +1,31 @@
-# Repository preparation validation — 24 October 2026
+# Validation records
+
+For the current refactoring checkpoints, see the [active plan](../plan.md) and [replay procedure](architecture/current-state.md#historical-replay-fixtures). The release records below describe the environments and capabilities at the time of each run.
+
+## Versions 1.0 → 1.2 — Autonomous Control Plane, Linux Sandbox & Search Steering (10–11 December 2026)
+
+- **Environment:** Linux, Node.js 22.23.3, Python 3.13.5, PyTorch `2.8.0+cu128` on NVIDIA GeForce RTX 5060 Laptop GPU (8151 MiB), isolated `.venv` MLflow adapter, `bubblewrap` (`bwrap`) + `systemd-run --user --scope` (cgroups v2).
+- **v1.0 Real GPU Demo (`docs/demo-v10.json`):** Verified TinyShakespeare char-level nanoGPT autonomous study with locked `eval.py`, mutable `train.py`, symlinked `datasets/`, two-phase `train → eval`, live Tier 1 `nan_inf` watchdog kill recovery, 2-seed winner promotion (`val_loss` `2.449232 → 1.746485`), `mlctl dataset inspect` (<300 tokens, head+tail hash cache), worktree pruning, and offline WAL ledger replay.
+- **Overnight 25-Run Live Agent Soak:** Executed 25 real RTX 5060 GPU runs driven by `openai-codex/gpt-6-luna` via fresh-turn `mlctl study step` packets in 45.55m (`val_loss` `1.891192 → 1.544355`, `auto_prune` reclaimed losing worktrees after every run, 25/25 async MLflow syncs, live `watchdog:wall_time` kills at 180s).
+- **Adversarial GPU Soak (`work/benchmarks/adversarial-gpu-soak.mjs`):** **9/9 PASS** on live RTX 5060 GPU covering 114 MB dataset inspection, fatal vs. recovered CUDA OOM, DataLoader worker exits without false idle kills, live Tier 2 divergence & flatline kills, supervisor `SIGKILL` orphan protection + approved stop, inline `mlctl run propose` + `auto_prune`, and sustained GPU+CPU idle kill.
+- **v1.2 Deterministic & Integration Suite (`npm run check && npm test`):** **121 passed, 0 failed, 0 skipped**, including live `bwrap` kernel read-only `immutable_paths` & `--unshare-net` isolation, TOCTOU approval bindings, post-unlock epoch-2 promotion, ledger schema v3 indexes, `events.seq` wakeup cursors, config-driven Trackio/MLflow sinks, `rliable` Probability of Improvement + paired permutation tests + `promote_require_ci`, wall-time ASHA-lite pruning, branch-aware Pareto/stagnation steering, `error_slices`, and offline HTML5 study reports.
+
+## Version 0.5 — Pi terminal UI
+
+The application now mounts the installed Pi 1.3.0 public interactive runtime with a trusted MLStack extension. No backend dependency changes were required.
+
+- Initial complete suite: 84/84 tests passed, including seven new extension tests for native confirmations, mode routing, image preservation, fresh memory context, native shell interception, lifecycle guards and operational output.
+- Actual pseudo-terminal check passed: startup, `/ml --plan`, `/runs`, blocked `!touch`, `/new`, `/mlstack-help` and `/exit`. The forbidden file did not exist afterwards. Script: `work/terminal-smoke-v05.py`; captured terminal output: `work/terminal-smoke-v05.ansi`.
+- Deterministic `runs --json` still works outside a terminal without model credentials.
+- The previously requested MiniMax and NVIDIA free model IDs were unavailable in the current catalog, including after the bounded refresh. They were not silently replaced. UI checks used the catalogued Cohere free model offline and made no generation request. The v0.4 eleven-stage MiniMax report remains historical backend validation, not a new UI-model test.
+
+Luna added an actual offline SDK lifecycle regression covering the nine-tool allowlist, blocked shell execution/import/fork, trusted commands, corrected memory snapshots, reload and fresh in-memory conversations. An intermediate suite caught the `/exit` alias missing from a command-inventory assertion; that assertion now checks the alias separately.
+
+Final v0.5 suite: **85 passed, zero failed/skipped**, recorded in `work/test-v05-final.log`.
+
+---
+
+## Repository preparation validation — 24 October 2026
 
 The public source checkout was validated separately from local generated files and credentials:
 
@@ -13,11 +40,11 @@ The first clean-export run exposed a test that assumed `MLSTACK_HOME` was unset.
 
 ---
 
-# Version 0.4 validation
+## Version 0.4 validation
 
 Checked on 22 October 2026 in the current project directory. The shipped design follows the user's explicit simplification: built-in scoped SQLite preferences/context, freeform research Markdown, MLflow measurements/artifacts, and local execution state. The earlier Mem0/embedding prototype was removed, together with its dependencies; its scratch experiments do not describe the shipped application.
 
-## Completed implementation checks
+### Completed implementation checks
 
 - `npm run check` and build passed. The final full deterministic/integration suite passed **77 tests**, zero failures or skips, including actual local MLflow and detached processes.
 - Node built-in SQLite memory was tested across fresh processes, user/project isolation, keyed correction and replay, forgetting, ordinary text search, bounded snapshots, missing/corrupt storage and read-only operations. No vector search, embeddings, model downloads or memory generation calls are used.
@@ -26,11 +53,11 @@ Checked on 22 October 2026 in the current project directory. The shipped design 
 - Research checks cover arbitrary nested Markdown, canonical plan-mode write paths, symlink/path aliases, restartable legacy export, original-record retention and preservation of user edits.
 - Both bundled skills passed metadata validation; local documentation links resolved. npm production audit reported **zero vulnerabilities** after removing the framework/native embedding dependencies.
 
-## Actual CPU demonstration
+### Actual CPU demonstration
 
 `npm run demo` passed in `work/demos/pytorch-ojA9ui/`. Both approved synthetic CPU runs completed with final validation accuracies **0.484375** and **0.71875**, and both synchronized to local MLflow. A research document recorded the qualified comparison; a fresh connection recovered one project preference and the research document. The saved evidence is `.mlstack/demo-report.json` in that disposable project. This is an integration demonstration, not evidence of general model improvement.
 
-## Actual agent workflow
+### Actual agent workflow
 
 The historical free MiniMax workflow was verified separately. The first attempt completed discussion, saved planning, a scoped preference and the actual baseline, then failed an evaluator assertion: the test expected selected artifact `README.md`, while the correct captured name is `outputs/README.md`. The runtime had captured and published it correctly. That assertion was corrected; the original failed report remains in `work/agent-evals/pytorch-eEMSTJ/.mlstack/agent-eval-report.json`. It is not reported as a passed full workflow.
 
@@ -56,7 +83,7 @@ Manual terminal checks passed `/memory list --scope project`, `/research`, mode-
 
 Ordinary tests make no provider generation calls. The live model remained verbose and made speculative optimization statements; it initially confused delta direction, then corrected the research note after inspecting evidence. Passing assertions establish the scoped state transitions and evidence, not every generated sentence or a general scientific-reasoning improvement.
 
-## Scope and limits
+### Scope and limits
 
 Context snapshots are reconstructed before user prompts, with project entries overriding same-key user defaults. The default selected text/label budget is 6,000 characters plus serialized metadata; omissions are explicit, and deeper list/text search is available. Forgetting affects the current database and operation receipts, not old conversation messages or external backups. Preference correction history is not retained.
 
@@ -66,11 +93,11 @@ Managed captures allow 32 explicitly selected output files, 64 MiB per file and 
 
 ---
 
-# Version 0.3 workflow validation
+## Version 0.3 workflow validation
 
 Validated on 22 October 2026 in `MLstack-V1`. The source project was copied from the earlier Codex workspace; historical v0.2 scratch artifacts remain in that original workspace and were not copied into this checkout.
 
-## Implementation and structural checks
+### Implementation and structural checks
 
 - TypeScript build/type-check passed. The final deterministic suite passed **55 tests**, zero failures or skips, including actual local MLflow sync/import/revision behavior.
 - Both bundled entry skills passed `quick_validate.py`; all 15 named reference files exist and local links resolve.
@@ -79,7 +106,7 @@ Validated on 22 October 2026 in `MLstack-V1`. The source project was copied from
 - Mode-controlled conversations remain in memory across mode changes; legacy SDK calls without a supplied policy retain their earlier session behavior. The application still initializes `.mlstack` when opening a project before chat begins.
 - Workflow parsing/help/completion checks cover named defaults, sticky plain-chat modes, conflicting flags, literal request text, ordinary apostrophes/prose quotes, and help without credentials or project-state initialization. Final parser refinements were checked after the live flow.
 
-## Actual nine-phase agent workflow
+### Actual nine-phase agent workflow
 
 The reproducible evaluator used the explicitly authorized free model `openrouter/minimax/minimax-m3.1-flash:free`, with public zero-price/tool support verified before generation. An isolated Pi configuration supplied current model metadata and referenced existing authentication without copying credentials or changing global model defaults.
 
@@ -101,7 +128,7 @@ The evaluator passed all outcome assertions. A compact [saved result summary](li
 
 Generated explanations remain imperfect: this model was verbose, made overbroad claims about statistical impossibility and convergence, and called an aggregate net gain of 15 correct predictions “15 flipped samples” without paired predictions. The outcome checks do not endorse every generated statement or prove a causal quality improvement from the skills. The cancellation workflow also inspected a running job before stopping it; termination was confirmed, but conversational latency was not minimized.
 
-## Matched skill probe — no demonstrated benefit
+### Matched skill probe — no demonstrated benefit
 
 One evaluation task was run in fresh read-only conversations with byte-identical project artifacts and the same MiniMax free model. The control had no playbooks; the other condition exposed the research entry skill and on-demand references. Both completed without execution or source edits, detected preprocessing leakage and the simultaneous parameter change, and withheld a candidate recommendation.
 
@@ -114,7 +141,7 @@ Manual review found unsupported assumptions in both answers. The skill-assisted 
 
 The evaluation reference was then tightened to separate a known leakage path from its unmeasured effect, repair invalid preprocessing first, and keep proposed controls consistent. The revised wording was structurally checked but not rerun through a matched live probe. The original results remain unchanged. See the [manual assessment](skill-probe-v03.json); the detailed report is `work/skill-checks/probe-hC738l/report.json`.
 
-## Reproduce or inspect
+### Reproduce or inspect
 
 ```bash
 npm run check
@@ -128,11 +155,11 @@ Manual terminal smoke checks passed for `/ml` help, mode-only act/plan/discuss s
 
 ---
 
-# Version 0.2 validation
+## Version 0.2 validation
 
 Validated on 21 October 2026 on Linux. This record separates deterministic implementation checks, actual agent behavior, and remaining quality limits.
 
-## Automated checks
+### Automated checks
 
 - `npm run check`: passed.
 - `npm test`: **43 tests passed**, with zero skips and the real local MLflow adapter available.
@@ -140,7 +167,7 @@ Validated on 21 October 2026 on Linux. This record separates deterministic imple
 
 Deterministic cancellation and orphan-stop tests passed. Those results establish the application behavior independently of whether a model chooses the right tool in conversation.
 
-## Actual six-phase agent workflow
+### Actual six-phase agent workflow
 
 A real Pi session using the explicitly selected free model `openrouter/cohere/north-mini-code:free` completed these phases against the isolated synthetic CPU PyTorch project:
 
@@ -159,7 +186,7 @@ The saved fixture is `work/v02/agent-flow-0fBSrE/`. The summary is `work/v02/liv
 
 The live evaluation also exposed response-quality problems: the model initially tried a diagnostic training run through the shell, repeated refused requests, confused evidence wait duration with the run timeout, and counted displayed metric excerpts as complete series. The application now routes recognized training entry points to run control, caches identical refusals per actual user turn, offers a boolean model wait flag, and supplies explicit total/shown/omitted counts. Compact memory responses identify selected citations and total evidence separately. These improvements were checked deterministically; generated explanations still need evidence-based review, especially scientific causal claims and counts.
 
-## Expanded live evaluation
+### Expanded live evaluation
 
 The reusable **seven-phase live evaluation passed** using the explicitly authorized `openrouter/minimax/minimax-m3.1-flash:free` model. A compact [saved result summary](live-eval-v02.json) records the checked outcomes. The detailed report is `work/agent-evals/pytorch-VSJlM2/agent-eval-report.json`.
 
@@ -175,7 +202,7 @@ On 21 October 2026, the live public catalog contained MiniMax metadata before th
 
 Passing assertions do not make every generated statement correct. MiniMax was still verbose, described eight total evidence items as eight metrics/log citations, and said no new run was created when a proposed record existed without a job. It also misinterpreted a changed source digest caused by the evaluator's generated root-level report. Future evaluator reports are stored under `.mlstack/agent-eval-report.json` so that generated reports are excluded from the default source scan; the already-passed report remains at the original path above. Evidence types, proposal/job distinctions, and scientific explanations still need careful review.
 
-## Reproduce the opt-in live evaluation
+### Reproduce the opt-in live evaluation
 
 From the application directory, configure Pi credentials and select an available free model explicitly:
 
@@ -191,11 +218,11 @@ This is evidence that the scoped workflow works with actual model calls, not a f
 
 ---
 
-# Historical initial-version validation
+## Historical initial-version validation
 
 Validated on 21 October 2026 on Linux with Node 22.23.3, Python 3.13.5, PyTorch 2.8.0, Pi SDK 1.3.0, and MLflow Skinny 3.17.2.
 
-## Automated checks
+### Automated checks
 
 - `npm run check`: passed.
 - `npm test`: 17 tests passed; zero failures and zero skipped tests. The local `.venv` supplied real MLflow dependencies.
@@ -220,7 +247,7 @@ The behavioral tests cover:
 14. Memory and stable project identity persist across connections; supersession preserves history.
 15. Real MLflow sync/import works, and retrying sync does not duplicate the run or its metric history.
 
-## Actual PyTorch demonstration
+### Actual PyTorch demonstration
 
 Two deterministic CPU runs used the same synthetic dataset, split, seed, epoch count, and declared evaluation protocol. The client database connection closed while detached workers ran, then reopened to collect results.
 
@@ -240,27 +267,6 @@ The comparison and finding were saved, and a fresh connection recalled the evide
 
 The terminal was also opened against this completed project: `/runs` listed both completed/synced runs, and `/recall learning rate` returned the saved finding. The application then exited normally.
 
-## Scope of this result
+### Scope of this result
 
 This establishes the initial complete experiment workflow. It is not a full V1 acceptance sign-off. No live LLM generation was performed, so model/provider credentials and conversational diagnosis quality still require validation in the intended user setup. GPU monitoring, automatic environment/data version capture, bounded batches, hard resource quotas, imported-snapshot refresh, and automatic finding revalidation remain on the project roadmap.
-
-## Version 0.5 — Pi terminal UI
-
-The application now mounts the installed Pi 1.3.0 public interactive runtime with a trusted MLStack extension. No backend dependency changes were required.
-
-- Initial complete suite: 84/84 tests passed, including seven new extension tests for native confirmations, mode routing, image preservation, fresh memory context, native shell interception, lifecycle guards and operational output.
-- Actual pseudo-terminal check passed: startup, `/ml --plan`, `/runs`, blocked `!touch`, `/new`, `/mlstack-help` and `/exit`. The forbidden file did not exist afterwards. Script: `work/terminal-smoke-v05.py`; captured terminal output: `work/terminal-smoke-v05.ansi`.
-- Deterministic `runs --json` still works outside a terminal without model credentials.
-- The previously requested MiniMax and NVIDIA free model IDs were unavailable in the current catalog, including after the bounded refresh. They were not silently replaced. UI checks used the catalogued Cohere free model offline and made no generation request. The v0.4 eleven-stage MiniMax report remains historical backend validation, not a new UI-model test.
-
-Luna added an actual offline SDK lifecycle regression covering the nine-tool allowlist, blocked shell execution/import/fork, trusted commands, corrected memory snapshots, reload and fresh in-memory conversations. An intermediate suite caught the `/exit` alias missing from a command-inventory assertion; that assertion now checks the alias separately.
-
-Final v0.5 suite: **85 passed, zero failed/skipped**, recorded in `work/test-v05-final.log`.
-
-## Versions 1.0 → 1.2 — Autonomous Control Plane, Linux Sandbox & Search Steering (10–11 December 2026)
-
-- **Environment:** Linux, Node.js 22.23.3, Python 3.13.5, PyTorch `2.8.0+cu128` on NVIDIA GeForce RTX 5060 Laptop GPU (8151 MiB), isolated `.venv` MLflow adapter, `bubblewrap` (`bwrap`) + `systemd-run --user --scope` (cgroups v2).
-- **v1.0 Real GPU Demo (`docs/demo-v10.json`):** Verified TinyShakespeare char-level nanoGPT autonomous study with locked `eval.py`, mutable `train.py`, symlinked `datasets/`, two-phase `train → eval`, live Tier 1 `nan_inf` watchdog kill recovery, 2-seed winner promotion (`val_loss` `2.449232 → 1.746485`), `mlctl dataset inspect` (<300 tokens, head+tail hash cache), worktree pruning, and offline WAL ledger replay.
-- **Overnight 25-Run Live Agent Soak:** Executed 25 real RTX 5060 GPU runs driven by `openai-codex/gpt-6-luna` via fresh-turn `mlctl study step` packets in 45.55m (`val_loss` `1.891192 → 1.544355`, `auto_prune` reclaimed losing worktrees after every run, 25/25 async MLflow syncs, live `watchdog:wall_time` kills at 180s).
-- **Adversarial GPU Soak (`work/benchmarks/adversarial-gpu-soak.mjs`):** **9/9 PASS** on live RTX 5060 GPU covering 114 MB dataset inspection, fatal vs. recovered CUDA OOM, DataLoader worker exits without false idle kills, live Tier 2 divergence & flatline kills, supervisor `SIGKILL` orphan protection + approved stop, inline `mlctl run propose` + `auto_prune`, and sustained GPU+CPU idle kill.
-- **v1.2 Deterministic & Integration Suite (`npm run check && npm test`):** **121 passed, 0 failed, 0 skipped**, including live `bwrap` kernel read-only `immutable_paths` & `--unshare-net` isolation, TOCTOU approval bindings, post-unlock epoch-2 promotion, ledger schema v3 indexes, `events.seq` wakeup cursors, config-driven Trackio/MLflow sinks, `rliable` Probability of Improvement + paired permutation tests + `promote_require_ci`, wall-time ASHA-lite pruning, branch-aware Pareto/stagnation steering, `error_slices`, and offline HTML5 study reports.

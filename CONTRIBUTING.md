@@ -24,13 +24,19 @@ npm test
 
 Alternatively, set `MLSTACK_TEST_MLFLOW_PYTHON` to an interpreter with those dependencies. Without it or `.venv/bin/python`, the MLflow tests report explicit skips. The ordinary test suite makes no AI generation calls.
 
-The optional synthetic CPU demo also needs a training interpreter with PyTorch. See the [quick start](README.md#try-the-cpu-demo).
+The optional synthetic CPU demo also needs a training interpreter with PyTorch. See the [quick start](README.md#try-the-synthetic-cpu-demo).
 
 ## Repository layout
+
+The [workspace map](packages/README.md) explains the ongoing extraction. Run commands from the root. A clean `npm ci --ignore-scripts` links the five private workspaces. Use `npm ls --workspaces --depth=0` to verify the links. The root build still owns both executables. TypeScript checks unused locals and parameters as part of `npm run check`.
 
 ```text
 cli.ts                    Pi interactive terminal UI and legacy CLI
 mlctl.ts                  Canonical agent-agnostic control plane CLI (--json)
+packages/                 Private workspace manifests for contracts, engine, evaluate, autonomy and CLI
+workflows/                Workflow migration notes and links to active definitions
+integrations/             Adapter locations and migration notes
+benchmarks/               Index of examples, offline evidence and optional evaluations
 src/                      Control plane, ledger, sandboxing, watchdogs, diagnostics, stats, reports, Pi agent
 python/                   MLflow & Trackio adapters, dataset_inspect.py, mlstack_log.py, pinned requirements
 skills/ml-research/       Bundled entry skill and 6 on-demand workflow references
@@ -42,7 +48,7 @@ docs/                     Guides, contracts, design notes and validation summari
 plan.md                   Persistent project progress and roadmap
 ```
 
-Keep fixes focused. For execution or persistence changes, check the relevant refusal, retry, source-change and process-lifecycle behavior. A software test passing does not validate an ML result or scientific claim.
+Use the [documentation index](docs/README.md) to distinguish current guidance from historical records. Keep fixes focused. For execution or persistence changes, check the relevant refusal, retry, source-change and process-lifecycle behavior. A software test passing does not validate an ML result or scientific claim.
 
 ## Optional live evaluations
 

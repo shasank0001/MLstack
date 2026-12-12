@@ -1,0 +1,25 @@
+# Documentation index
+
+## Operating guides
+
+- [Getting started](../README.md) and [provider and interpreter configuration](configuration.md)
+- [Operational CLI and autonomous studies](mlctl.md), [interactive terminal](terminal-ui.md) and [workflows](workflows.md)
+- [Metrics and comparison](metrics.md), [metrics schema](metrics.schema.json), [artifact capture](artifacts.md) and [context memory](memory.md)
+- [Contributor setup](../CONTRIBUTING.md) and [benchmark entry points](../benchmarks/README.md)
+
+## Refactoring
+
+Use the [active checklist](../plan.md) and [workspace map](../packages/README.md) for current work. The following documents describe the v1.2.0 reference point before extraction.
+
+- [Public interfaces, measurements and replay fixtures](architecture/current-state.md)
+- [Dependency map](architecture/dependency-map.md) and [source and test ownership](architecture/module-ownership.md)
+- [Refactoring decisions and open behavior questions](architecture/refactoring-decisions.md)
+
+## Historical records
+
+These records retain their original paths for existing links. Earlier route lists, model choices, test counts and command examples apply to the versions they describe.
+
+- [Release validation](validation.md) and [GPU demo summary](demo-v10.json)
+- [Original project brief](project-brief.md), [v0.2 tool design](tool-design-v02.md) and [v0.2 changes](changelog-v02.md)
+- [Workflow source review](skill-source-review.md) and [v0.3 skill probe](skill-probe-v03.json)
+- Live evaluation summaries for [v0.2](live-eval-v02.json), [v0.3](live-eval-v03.json) and [v0.4](live-eval-v04.json)
