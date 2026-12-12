@@ -7,7 +7,7 @@ import { assertApproval, ingest, metricsPath, runDirectory } from './core.js';
 import { provenance, executionDigest } from './provenance.js';
 import { assertAutonomousRunMatchesStudy, assertAutonomousStudyReady, verifyWorktreeLocks } from './study.js';
 import { archiveRunDiff, commitWorktreeSnapshot, gitRefExists } from './worktree.js';
-import { alive, identity } from './process.js';
+import { alive, identity, readProcessStat } from './process.js';
 import { localNodeId, visibleDeviceIds, type ExecutionBackend } from './backend.js';
 import type { Job, ProcessIdentity } from './types.js';
 
@@ -194,10 +194,9 @@ export function requestCancellation(store: Store, runId: string): Job {
 export interface GroupMember extends ProcessIdentity { group: number; session: number; }
 function groupMember(pid: number, boot: string): GroupMember | null {
   try {
-    const raw = readFileSync(`/proc/${pid}/stat`, 'utf8');
-    const fields = raw.slice(raw.lastIndexOf(')') + 2).trim().split(/\s+/);
-    if (fields[0] === 'Z' || !fields[19]) return null;
-    return { pid, start: fields[19], boot, group: Number(fields[2]), session: Number(fields[3]) };
+    const { state, start, group, session } = readProcessStat(pid);
+    if (state === 'Z' || !start) return null;
+    return { pid, start, boot, group, session };
   } catch { return null; }
 }
 export function groupMembers(group: number): GroupMember[] {

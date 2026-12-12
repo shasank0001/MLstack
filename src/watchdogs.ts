@@ -3,6 +3,7 @@ import { appendFileSync, existsSync, readdirSync, readFileSync, statSync, writeF
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { now } from './store.js';
+import { readProcessStat } from './process.js';
 import type { MetricPoint, TelemetrySummary, WatchdogConfig, WatchdogTrigger } from './types.js';
 
 const execFileAsync = promisify(execFile);
@@ -56,12 +57,9 @@ export function collectProcessTreePids(rootPid: number): number[] {
     for (const name of readdirSync('/proc')) {
       if (!/^\d+$/.test(name)) continue;
       try {
-        const raw = readFileSync(`/proc/${name}/stat`, 'utf8');
-        const fields = raw.slice(raw.lastIndexOf(')') + 2).trim().split(/\s+/);
-        if (fields[0] === 'Z') continue;
         const pid = Number(name);
-        const ppid = Number(fields[1]);
-        const pgrp = Number(fields[2]);
+        const { state, parent: ppid, group: pgrp } = readProcessStat(pid);
+        if (state === 'Z') continue;
         if (Number.isInteger(pid) && Number.isInteger(ppid) && Number.isInteger(pgrp)) {
           entries.push({ pid, ppid, pgrp });
         }
@@ -119,14 +117,11 @@ export async function sampleGpuTelemetryAsync(
 /** Read process utime + stime + cutime + cstime ticks from /proc/<pid>/stat. */
 export function readProcessCpuTicks(pid: number): number | null {
   try {
-    const raw = readFileSync(`/proc/${pid}/stat`, 'utf8');
-    const fields = raw.slice(raw.lastIndexOf(')') + 2).trim().split(/\s+/);
-    const utime = Number(fields[11]);
-    const stime = Number(fields[12]);
-    const cutime = Number(fields[13] ?? 0);
-    const cstime = Number(fields[14] ?? 0);
-    if (!Number.isFinite(utime) || !Number.isFinite(stime)) return null;
-    return utime + stime + (Number.isFinite(cutime) ? cutime : 0) + (Number.isFinite(cstime) ? cstime : 0);
+    const { userTicks, systemTicks, childUserTicks, childSystemTicks } = readProcessStat(pid);
+    if (!Number.isFinite(userTicks) || !Number.isFinite(systemTicks)) return null;
+    return userTicks + systemTicks +
+      (Number.isFinite(childUserTicks) ? childUserTicks : 0) +
+      (Number.isFinite(childSystemTicks) ? childSystemTicks : 0);
   } catch {
     return null;
   }
