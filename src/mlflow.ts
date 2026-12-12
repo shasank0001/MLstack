@@ -1,20 +1,17 @@
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { helperPython } from './helper-python.js';
 import { Store, id, now } from './store.js';
 import { captureRunArtifacts, verifyCapture } from './artifacts.js';
 import { saveEvidence } from './evidence.js';
 import { metricPoints, runDirectory, validateMetrics } from './core.js';
 import type { Run, RunSpec, MetricsDocument } from './types.js';
 
-function pythonFor(): string {
-  const local = join(fileURLToPath(new URL('../../', import.meta.url)), '.venv', 'bin', 'python');
-  return process.env.MLSTACK_PYTHON || (existsSync(local) ? local : 'python3');
-}
 export function helper(store: Store, request: unknown): Promise<Record<string, any>> {
   return new Promise((resolve, reject) => {
-    const child = spawn(pythonFor(), [fileURLToPath(new URL('../../python/mlflow_helper.py', import.meta.url))], { stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn(helperPython('mlflow'), [fileURLToPath(new URL('../../python/mlflow_helper.py', import.meta.url))], { stdio: ['pipe', 'pipe', 'pipe'] });
     let stdout = ''; let stderr = ''; let exceeded = false;
     const timer = setTimeout(() => { child.kill('SIGKILL'); reject(new Error('MLflow adapter timed out after 45 seconds')); }, 45000);
     child.stdout.on('data', (data: Buffer) => {

@@ -3,6 +3,7 @@ import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { helperPython } from './helper-python.js';
 import { Store, now } from './store.js';
 import { metricPoints } from './core.js';
 import { syncMlflow } from './mlflow.js';
@@ -45,17 +46,6 @@ export class MlflowTelemetrySink implements TelemetrySink {
   }
 }
 
-function resolveTrackioPython(store: Store, cfgPython?: string): string {
-  if (cfgPython) return cfgPython;
-  if (process.env.MLSTACK_TRACKIO_PYTHON) return process.env.MLSTACK_TRACKIO_PYTHON;
-  if (process.env.MLSTACK_PYTHON) return process.env.MLSTACK_PYTHON;
-  const localVenv = fileURLToPath(new URL('../../.venv/bin/python', import.meta.url));
-  if (existsSync(localVenv)) return localVenv;
-  const projVenv = join(store.root, '.venv', 'bin', 'python');
-  if (existsSync(projVenv)) return projVenv;
-  return 'python3';
-}
-
 export class TrackioTelemetrySink implements TelemetrySink {
   readonly name = 'trackio';
   constructor(private readonly options: { project?: string; space_id?: string | null; python?: string } = {}) {}
@@ -63,7 +53,7 @@ export class TrackioTelemetrySink implements TelemetrySink {
   async publish(store: Store, runId: string): Promise<SinkPublishResult> {
     const run = store.run(runId);
     const study = store.study(run.study_id);
-    const py = resolveTrackioPython(store, this.options.python);
+    const py = helperPython({ kind: 'trackio', root: store.root, python: this.options.python });
     const helper = fileURLToPath(new URL('../../python/trackio_helper.py', import.meta.url));
     const points = run.ingestion === 'complete' ? (() => {
       try { return metricPoints(store, run); } catch { return []; }

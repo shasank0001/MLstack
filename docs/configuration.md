@@ -72,7 +72,15 @@ The bundled guide is available after dependency installation and is not part of 
 
 ## Python environments
 
-The MLflow adapter uses `MLSTACK_PYTHON` when set; otherwise it tries this checkout's `.venv/bin/python`, then `python3`.
+Each Python helper selects its interpreter independently of training. The first applicable entry in each row wins.
+
+| Helper | Interpreter selection order |
+| --- | --- |
+| MLflow | `MLSTACK_PYTHON`, MLStack's `.venv/bin/python`, `python3` |
+| Dataset inspection | An existing `MLSTACK_PYTHON` path, MLStack's `.venv/bin/python`, `python3` |
+| Trackio | `trackio.python` in the project sink configuration, `MLSTACK_TRACKIO_PYTHON`, `MLSTACK_PYTHON`, MLStack's `.venv/bin/python`, the training project's `.venv/bin/python`, `python3` |
+
+A missing explicit sink interpreter surfaces a publication failure. Dataset inspection skips a missing override. Both skip missing virtual environments.
 
 ```bash
 python3 -m venv .venv

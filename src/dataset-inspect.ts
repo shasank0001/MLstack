@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { helperPython } from './helper-python.js';
 
 const EDGE_HASH_BYTES = 64 * 1024; // head 64 KB + tail 64 KB
 
@@ -32,12 +33,6 @@ export interface DatasetInspectResult {
 
 function sha256(buf: Buffer | string): string {
   return createHash('sha256').update(buf).digest('hex');
-}
-
-function pythonForInspect(): string {
-  const local = join(fileURLToPath(new URL('../../', import.meta.url)), '.venv', 'bin', 'python');
-  if (process.env.MLSTACK_PYTHON && existsSync(process.env.MLSTACK_PYTHON)) return process.env.MLSTACK_PYTHON;
-  return existsSync(local) ? local : 'python3';
 }
 
 /**
@@ -131,7 +126,7 @@ export function inspectDataset(targetPath: string, options: InspectDatasetOption
 
   let stdout: string;
   try {
-    stdout = execFileSync(pythonForInspect(), [helper], {
+    stdout = execFileSync(helperPython('inspect'), [helper], {
       input: payload,
       encoding: 'utf8',
       timeout: 15_000,
