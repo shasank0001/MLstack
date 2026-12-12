@@ -32,8 +32,7 @@ test('mlctl --json runs all core commands with daemon-independent WAL reads and 
     writeFileSync(join(root, 'eval.mjs'), '// locked eval\n');
     commitGitFixture(root);
 
-    const cfgPath = join(root, '.mlstack-cfg.json');
-    // Put config outside git repo so repo stays clean!
+    // Keep the study config outside the clean training repository.
     const cfgDir = mkdtempSync(join(tmpdir(), 'mlstack-cfg-'));
     try {
       const cfgFile = join(cfgDir, 'study.json');
@@ -130,7 +129,6 @@ test('mlctl --json runs all core commands with daemon-independent WAL reads and 
       assert.ok(events.count > 0);
 
       assert.equal(statSync(join(root, '.mlstack', 'ledger.db')).mtimeMs, beforeMtime);
-      void cfgPath;
     } finally { rmSync(cfgDir, { recursive: true, force: true }); }
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

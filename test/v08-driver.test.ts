@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { Store } from '../src/store.js';
 import { ingest, runDirectory } from '../src/core.js';
@@ -176,7 +176,6 @@ test('wakeups.jsonl tailing delivers compact watchdog and run-completion notific
 
     // Cleanly stop interval timer on session_shutdown.
     handlers.get('session_shutdown')?.({}, mockCtx);
-    void resolve;
   } finally { f.cleanup(); }
 });
 
