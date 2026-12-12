@@ -1,6 +1,6 @@
 # MLStack — project plan and progress
 
-**Sprint 0 complete · v1.2.0 modularization baseline · 12 December 2026.** Feature development is frozen for the refactoring cycle. Sprint 1 cleanup is next and has not started.
+**Sprint 1 complete · cleanup and workspace preparation · 12 December 2026.** Feature development is frozen for the refactoring cycle. Sprint 2 contracts work is next and has not started.
 
 This is the persistent project tracker for MLStack. Update it as the project develops: keep the roadmap, decisions, completed work, current focus, verification results, and remaining work in one place. A written implementation is not considered validated until its behavior has been checked.
 
@@ -18,9 +18,18 @@ The active goal is to separate the existing system into independently usable com
 - [x] Run the type check, isolated build and full deterministic suite. All 121 tests passed with zero skips. Build took 4.44 s and the test command took 34.71 s including its own build.
 - [x] Preserve local replay fixtures under ignored `work/sprint-0/v1.2.0/`. Verify all 29 metric hashes, replay two schema 2 studies and check schema 3 migration on disposable copies. Original studies remain untouched.
 
+### Sprint 1 · Cleanup
+
+- [x] Remove all seven unused bindings and two obsolete test placeholders. Enable `noUnusedLocals` and `noUnusedParameters` in the normal TypeScript check.
+- [x] Share Git fixture setup across six suites, derive profile resources from the reviewed list and preserve the read allowlist. Share [Python interpreter selection](docs/configuration.md) while keeping each adapter’s precedence.
+- [x] Consolidate Linux process stat parsing. Three characterization tests passed before and after the change, covering identity, group membership, zombies and CPU accounting.
+- [x] Register [five private npm workspaces](packages/README.md) and document migration destinations. Correct root lockfile version and binary metadata. All 121 existing external dependency records are unchanged. Both binaries and runtime code remain in the root package.
+- [x] Separate [current guides and historical records](docs/README.md). Keep behavioral findings and CLI consolidation on the [separate refactoring track](docs/architecture/refactoring-decisions.md).
+- [x] Verify an offline clean install with lifecycle scripts disabled, workspace resolution, type check and build from an archive of `d51d277`. All 126 tests passed with zero skips, including real MLflow tests using the existing Python environment. CLI and workflow help matched the first cleanup checkpoint byte for byte. No live evaluations or retraining ran.
+- [x] Verify all 29 metric hashes and compare status, run trees, study steps and comparisons with Sprint 0 JSON. Both schema 2 studies migrated successfully on disposable copies. Original ledgers still match the baseline byte for byte.
+
 ### Remaining checkpoints
 
-- [ ] **Sprint 1 · Cleanup.** Review unused code, consolidate proven duplicates and prepare the workspace structure. Verify clean builds and unchanged behavior.
 - [ ] **Sprint 2 · Contracts.** Separate common records and validation. Establish dependency rules and compatibility checks.
 - [ ] **Sprint 3 · Engine.** Isolate execution, monitoring, storage and evidence from AI dependencies.
 - [ ] **Sprint 4 · Evaluate.** Separate scientific calculations and eligibility decisions from storage and execution.
