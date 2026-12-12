@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { computeDatasetCacheKey, inspectDataset, type DatasetInspectResult } from '../src/dataset-inspect.js';
 import { listProfiles, loadProfile, profileDirectory } from '../src/profile.js';
 import { resolveBundledSkillRead } from '../src/agent.js';
+import { bundledSkills, profilesRoot } from '../src/workflows.js';
 import { runMlctl } from '../mlctl.js';
 
 test('mlctl inspect extracts compact schema, nulls, cardinality, class balance, memory, and 3 sample rows in <300 tokens with head+tail cache', async () => {
@@ -125,13 +126,19 @@ test('mlctl inspect extracts compact schema, nulls, cardinality, class balance, 
 });
 
 test('bundled Researcher, Perf Optimizer, and Data Curator profiles load via API, mlctl, and Pi skill allowlist', async () => {
-  const listed = listProfiles().map(p => p.name);
-  assert.deepEqual(listed, ['researcher', 'perf-optimizer', 'data-curator']);
+  const names = ['researcher', 'perf-optimizer', 'data-curator'] as const;
+  const expectedProfiles = names.map(name => ({ name, directory: join(profilesRoot, name) }));
+  assert.deepEqual(listProfiles(), expectedProfiles);
 
-  const cliList = (await runMlctl(['profile', 'list'])).output as { profiles: { name: string }[] };
-  assert.deepEqual(cliList.profiles.map(p => p.name), ['researcher', 'perf-optimizer', 'data-curator']);
+  const cliList = (await runMlctl(['profile', 'list'])).output as { profiles: typeof expectedProfiles };
+  assert.deepEqual(cliList.profiles, expectedProfiles);
 
-  for (const name of ['researcher', 'perf-optimizer', 'data-curator'] as const) {
+  assert.equal(bundledSkills[0].name, 'ml-research');
+  assert.deepEqual(bundledSkills.slice(1), expectedProfiles.map(({ name, directory }) => ({
+    name, path: join(directory, 'SKILL.md'), references: [], extraFiles: ['profile.yaml', 'AGENTS.md'],
+  })));
+
+  for (const name of names) {
     const bundle = loadProfile(name);
     assert.equal(bundle.name, name);
     assert.match(bundle.profile_yaml, new RegExp(`name:\\s*${name}`));
@@ -139,13 +146,16 @@ test('bundled Researcher, Perf Optimizer, and Data Curator profiles load via API
     assert.match(bundle.agents_shim, /mlctl/);
 
     const viaCli = (await runMlctl(['profile', 'show', name])).output as typeof bundle;
-    assert.equal(viaCli.name, name);
-    assert.equal(viaCli.profile_yaml, bundle.profile_yaml);
+    assert.deepEqual(viaCli, bundle);
 
     const dir = profileDirectory(name);
-    assert.equal(resolveBundledSkillRead(join(dir, 'SKILL.md')), join(dir, 'SKILL.md'));
-    assert.equal(resolveBundledSkillRead(join(dir, 'profile.yaml')), join(dir, 'profile.yaml'));
-    assert.equal(resolveBundledSkillRead(join(dir, 'AGENTS.md')), join(dir, 'AGENTS.md'));
+    assert.equal(bundle.directory, dir);
+    assert.equal(bundle.skill_md_path, join(dir, 'SKILL.md'));
+    assert.equal(bundle.profile_yaml_path, join(dir, 'profile.yaml'));
+    assert.equal(bundle.agents_shim_path, join(dir, 'AGENTS.md'));
+    for (const path of [bundle.skill_md_path, bundle.profile_yaml_path, bundle.agents_shim_path]) {
+      assert.equal(resolveBundledSkillRead(path), path);
+    }
   }
 
   assert.throws(() => loadProfile('unknown-profile'), /Unknown profile/);

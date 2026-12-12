@@ -4,6 +4,12 @@ import { fileURLToPath } from 'node:url';
 
 export const BUNDLED_PROFILE_NAMES = ['researcher', 'perf-optimizer', 'data-curator'] as const;
 export type ProfileName = typeof BUNDLED_PROFILE_NAMES[number];
+export const profilesRoot = fileURLToPath(new URL('../../profiles/', import.meta.url));
+export const profileFiles = {
+  profile: 'profile.yaml',
+  skill: 'SKILL.md',
+  agents: 'AGENTS.md',
+} as const;
 
 export interface ProfileBundle {
   name: ProfileName;
@@ -17,7 +23,7 @@ export interface ProfileBundle {
 }
 
 export function profileDirectory(name: ProfileName): string {
-  return fileURLToPath(new URL(`../../profiles/${name}`, import.meta.url));
+  return join(profilesRoot, name);
 }
 
 export function researcherProfileDirectory(): string {
@@ -34,9 +40,9 @@ export function loadProfile(name: string = 'researcher'): ProfileBundle {
   }
   const typedName = name as ProfileName;
   const dir = profileDirectory(typedName);
-  const profilePath = join(dir, 'profile.yaml');
-  const skillPath = join(dir, 'SKILL.md');
-  const agentsPath = join(dir, 'AGENTS.md');
+  const profilePath = join(dir, profileFiles.profile);
+  const skillPath = join(dir, profileFiles.skill);
+  const agentsPath = join(dir, profileFiles.agents);
   for (const p of [profilePath, skillPath, agentsPath]) {
     if (!existsSync(p)) throw new Error(`Missing bundled ${typedName} profile file: ${p}`);
   }
