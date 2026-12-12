@@ -1,9 +1,20 @@
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { Store } from '../src/store.js';
 import { createStudy } from '../src/core.js';
 import type { RunSpec } from '../src/types.js';
 import { alive } from '../src/process.js';
+
+export function commitGitFixture(root: string, message = 'init'): void {
+  const git = (args: string[]) => execFileSync('git', args, { cwd: root, stdio: ['ignore', 'pipe', 'pipe'] });
+  git(['init', '-b', 'main']);
+  git(['config', 'user.name', 'Test']);
+  git(['config', 'user.email', 'test@local']);
+  git(['add', '.']);
+  git(['commit', '-m', message]);
+}
+
 export function fixture() {
   const base = resolve(process.env.MLSTACK_TEST_ROOT ?? 'work/tests');
   mkdirSync(base, { recursive: true });

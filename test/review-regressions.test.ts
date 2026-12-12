@@ -35,7 +35,7 @@ import { createWorkbenchExtension } from '../src/terminal-ui.js';
 import { researcherProfileDirectory } from '../src/profile.js';
 import { runMlctl } from '../mlctl.js';
 import { execute as executeCli } from '../cli.js';
-import { fixture, settled, spec } from './fixtures.js';
+import { fixture, settled, spec, commitGitFixture } from './fixtures.js';
 
 process.env.MLSTACK_PYTHON = '/nonexistent/mlstack-review-tests';
 
@@ -47,12 +47,7 @@ function gitBench() {
   writeFileSync(join(root, 'train.mjs'), 'console.log("ok");\n');
   writeFileSync(join(root, 'eval.mjs'), 'console.log("eval");\n');
   writeFileSync(join(root, 'secret.txt'), 'protected\n');
-  const git = (args: string[]) => execFileSync('git', args, { cwd: root, stdio: ['ignore', 'pipe', 'pipe'] });
-  git(['init', '-b', 'main']);
-  git(['config', 'user.name', 'Test']);
-  git(['config', 'user.email', 'test@local']);
-  git(['add', '.']);
-  git(['commit', '-m', 'init']);
+  commitGitFixture(root);
   const store = new Store(root);
   return {
     root, cacheDir, store,
@@ -215,12 +210,7 @@ test('real multi-seed autonomous runs receive MLSTACK_SEED, pin protocol/metrics
       "writeFileSync(process.env.MLSTACK_METRICS_JSONL_PATH, JSON.stringify({ name: 'val_acc', value: val, step: 1 }) + '\\n');",
     ].join('\n') + '\n');
     writeFileSync(join(root, 'eval.mjs'), '// locked\n');
-    const git = (args: string[]) => execFileSync('git', args, { cwd: root, stdio: ['ignore', 'pipe', 'pipe'] });
-    git(['init', '-b', 'main']);
-    git(['config', 'user.name', 'Test']);
-    git(['config', 'user.email', 'test@local']);
-    git(['add', '.']);
-    git(['commit', '-m', 'init']);
+    commitGitFixture(root);
 
     const store = new Store(root);
     try {
@@ -295,12 +285,7 @@ test('two-phase train->eval isolates primary metrics from train and terminates s
       "writeFileSync(join(process.env.MLSTACK_OUTPUT_DIR, 'bg_alive_during_eval.txt'), String(bgAlive));",
       "writeFileSync(process.env.MLSTACK_METRICS_PATH, JSON.stringify({ schema_version: 1, metrics: [{ name: 'val_acc', value: 0.75, step: 1 }] }));",
     ].join('\n') + '\n');
-    const git = (args: string[]) => execFileSync('git', args, { cwd: root, stdio: ['ignore', 'pipe', 'pipe'] });
-    git(['init', '-b', 'main']);
-    git(['config', 'user.name', 'Test']);
-    git(['config', 'user.email', 'test@local']);
-    git(['add', '.']);
-    git(['commit', '-m', 'init']);
+    commitGitFixture(root);
 
     const store = new Store(root);
     try {

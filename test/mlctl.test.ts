@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { Store } from '../src/store.js';
 import { ingest, propose, runDirectory } from '../src/core.js';
 import { runMlctl } from '../mlctl.js';
-import { fixture, spec, settled } from './fixtures.js';
+import { fixture, spec, settled, commitGitFixture } from './fixtures.js';
 
 process.env.MLSTACK_PYTHON = '/nonexistent/mlstack-mlctl-tests';
 
@@ -30,12 +30,7 @@ test('mlctl --json runs all core commands with daemon-independent WAL reads and 
       "writeFileSync(process.env.MLSTACK_METRICS_JSONL_PATH, JSON.stringify({ name: 'val_acc', value: lr === 0.05 ? 0.89 : 0.72, step: 1 }) + '\\n');",
     ].join('\n') + '\n');
     writeFileSync(join(root, 'eval.mjs'), '// locked eval\n');
-    const git = (args: string[]) => execFileSync('git', args, { cwd: root, stdio: ['ignore', 'pipe', 'pipe'] });
-    git(['init', '-b', 'main']);
-    git(['config', 'user.name', 'Test']);
-    git(['config', 'user.email', 'test@local']);
-    git(['add', '.']);
-    git(['commit', '-m', 'init']);
+    commitGitFixture(root);
 
     const cfgPath = join(root, '.mlstack-cfg.json');
     // Put config outside git repo so repo stays clean!

@@ -1,6 +1,5 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -22,7 +21,7 @@ import { appendWakeup } from '../src/watchdogs.js';
 import { currentWakeupOffset, formatWakeupNotification, readNewWakeups } from '../src/wakeups.js';
 import { createWorkbenchExtension } from '../src/terminal-ui.js';
 import { runMlctl } from '../mlctl.js';
-import { fixture } from './fixtures.js';
+import { fixture, commitGitFixture } from './fixtures.js';
 
 test('mlctl study step produces bounded fresh-turn state packets across needs_approval, ready, paused, and budget_exhausted', async () => {
   const root = mkdtempSync(join(tmpdir(), 'mlstack-v08-'));
@@ -32,12 +31,7 @@ test('mlctl study step produces bounded fresh-turn state packets across needs_ap
     writeFileSync(join(root, 'eval.mjs'), '// locked\n');
     mkdirSync(join(root, 'research'), { recursive: true });
     writeFileSync(join(root, 'research', 'summary.md'), '# Summary\nBaseline achieved 0.72.\n');
-    const git = (args: string[]) => execFileSync('git', args, { cwd: root, stdio: ['ignore', 'pipe', 'pipe'] });
-    git(['init', '-b', 'main']);
-    git(['config', 'user.name', 'Test']);
-    git(['config', 'user.email', 'test@local']);
-    git(['add', '.']);
-    git(['commit', '-m', 'init']);
+    commitGitFixture(root);
 
     const store = new Store(root);
     try {
@@ -192,12 +186,7 @@ test('promotable_candidates surfaces confirmed multi-seed groups and clears once
     writeFileSync(join(root, '.gitignore'), '.mlstack/\n');
     writeFileSync(join(root, 'train.mjs'), 'console.log("baseline");\n');
     writeFileSync(join(root, 'eval.mjs'), '// locked\n');
-    const git = (args: string[]) => execFileSync('git', args, { cwd: root, stdio: ['ignore', 'pipe', 'pipe'] });
-    git(['init', '-b', 'main']);
-    git(['config', 'user.name', 'Test']);
-    git(['config', 'user.email', 'test@local']);
-    git(['add', '.']);
-    git(['commit', '-m', 'init']);
+    commitGitFixture(root);
 
     const store = new Store(root);
     try {
@@ -269,12 +258,7 @@ test('auto_promote automatically promotes confirmed multi-seed winner on final b
       'const loss = seed === 2 ? 1.15 : 1.25;',
       'writeFileSync(process.env.MLSTACK_METRICS_JSONL_PATH, JSON.stringify({ name: "val_loss", value: loss, step: 1 }) + "\\n");',
     ].join('\n') + '\n');
-    const git = (args: string[]) => execFileSync('git', args, { cwd: root, stdio: ['ignore', 'pipe', 'pipe'] });
-    git(['init', '-b', 'main']);
-    git(['config', 'user.name', 'Test']);
-    git(['config', 'user.email', 'test@local']);
-    git(['add', '.']);
-    git(['commit', '-m', 'init']);
+    commitGitFixture(root);
 
     const store = new Store(root);
     try {

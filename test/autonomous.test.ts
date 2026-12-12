@@ -1,6 +1,5 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -18,7 +17,7 @@ import {
 } from '../src/study.js';
 import { computeMutableDiffStats, gitRefExists } from '../src/worktree.js';
 import { launch } from '../src/supervisor.js';
-import { settled } from './fixtures.js';
+import { settled, commitGitFixture } from './fixtures.js';
 
 process.env.MLSTACK_PYTHON = '/nonexistent/mlstack-autonomous-tests';
 
@@ -43,12 +42,7 @@ function gitFixture() {
   ].join('\n') + '\n');
   writeFileSync(join(root, 'README.md'), '# Benchmark Repo\n');
 
-  const git = (args: string[]) => execFileSync('git', args, { cwd: root, stdio: ['ignore', 'pipe', 'pipe'] });
-  git(['init', '-b', 'main']);
-  git(['config', 'user.name', 'Test']);
-  git(['config', 'user.email', 'test@local']);
-  git(['add', '.']);
-  git(['commit', '-m', 'initial']);
+  commitGitFixture(root, 'initial');
 
   const store = new Store(root);
   return {

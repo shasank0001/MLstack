@@ -1,6 +1,5 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -13,7 +12,7 @@ import { computeAndSaveDiagnostics } from '../src/diagnostics.js';
 import { applyRetentionPolicy } from '../src/retention.js';
 import { publishToSinks, type TelemetrySink } from '../src/telemetry-sink.js';
 import { runMlctl } from '../mlctl.js';
-import { fixture, spec, settled } from './fixtures.js';
+import { fixture, spec, settled, commitGitFixture } from './fixtures.js';
 
 process.env.MLSTACK_PYTHON = '/nonexistent/mlstack-v07-tests';
 
@@ -143,12 +142,7 @@ test('multi-seed promotion gate, worktree/checkpoint retention policy, and plugg
     writeFileSync(join(root, '.gitignore'), '.mlstack/\n');
     writeFileSync(join(root, 'train.mjs'), 'console.log("train");\n');
     writeFileSync(join(root, 'eval.mjs'), '// locked\n');
-    const git = (args: string[]) => execFileSync('git', args, { cwd: root, stdio: ['ignore', 'pipe', 'pipe'] });
-    git(['init', '-b', 'main']);
-    git(['config', 'user.name', 'Test']);
-    git(['config', 'user.email', 'test@local']);
-    git(['add', '.']);
-    git(['commit', '-m', 'init']);
+    commitGitFixture(root);
 
     const store = new Store(root);
     try {

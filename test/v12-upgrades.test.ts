@@ -1,6 +1,5 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -25,15 +24,7 @@ import { readEventWakeups } from '../src/wakeups.js';
 import { publishToSinks, resolveConfiguredSinks, TrackioTelemetrySink } from '../src/telemetry-sink.js';
 import { renderStudyReportHtml } from '../src/report.js';
 import { runMlctl } from '../mlctl.js';
-
-function initGitRepo(root: string): void {
-  const git = (args: string[]) => execFileSync('git', args, { cwd: root, stdio: ['ignore', 'pipe', 'pipe'] });
-  git(['init', '-b', 'main']);
-  git(['config', 'user.name', 'Test']);
-  git(['config', 'user.email', 'test@local']);
-  git(['add', '.']);
-  git(['commit', '-m', 'init']);
-}
+import { commitGitFixture } from './fixtures.js';
 
 test('v1.0.1: per-metric throughput, CUDA_VISIBLE_DEVICES filtering, maximize metric slopes, and error_slices diagnostics', () => {
   // Mixed epoch-indexed val_loss (1..3) + step-indexed train_loss (100..500)
@@ -106,7 +97,7 @@ test('v1.1: ledger v3 JSON indexes, events.seq wakeup cursor, and study lifecycl
     writeFileSync(join(root, 'eval.mjs'), '// locked\n');
     writeFileSync(join(root, 'train.mjs'), 'console.log("ok");\n');
     writeFileSync(join(root, 'sample.csv'), 'a,b,label\n1,2,0\n3,4,1\n');
-    initGitRepo(root);
+    commitGitFixture(root);
 
     const store = new Store(root);
     try {
@@ -162,7 +153,7 @@ test('v1.1: Linux bwrap sandbox enforces read-only immutable_paths and network i
       'try { writeFileSync("eval.mjs", "hacked"); } catch { immutableBlocked = true; }',
       'writeFileSync(process.env.MLSTACK_METRICS_JSONL_PATH, JSON.stringify({ name: "val_loss", value: immutableBlocked ? 1.0 : 9.9, step: 1 }) + "\\n");',
     ].join('\n') + '\n');
-    initGitRepo(root);
+    commitGitFixture(root);
 
     const store = new Store(root);
     try {
@@ -330,7 +321,7 @@ test('v1.2: rliable stats, promote_require_ci, wall-time ASHA-lite pruning, sear
     writeFileSync(join(root, '.gitignore'), '.mlstack/\n');
     writeFileSync(join(root, 'eval.mjs'), '// locked\n');
     writeFileSync(join(root, 'train.mjs'), 'console.log("ok");\n');
-    initGitRepo(root);
+    commitGitFixture(root);
 
     const store = new Store(root);
     try {
