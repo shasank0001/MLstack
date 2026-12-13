@@ -2,7 +2,7 @@
 
 MLStack is a Linux-only local ML experiment workbench built with Node.js 22.19+, TypeScript (`NodeNext` ESM), built-in `node:sqlite`, the Pi SDK (`@earendil-works/pi-coding-agent` 1.3.0), and an isolated Python MLflow adapter.
 
-Always check [plan.md](plan.md) before starting substantial work — it holds the locked v0.6–v1.0 master plan, architectural decisions, and active checklist.
+Always check [plan.md](plan.md) before starting substantial work — it holds the locked product direction, Phase 1 modular refactoring roadmap (Sprints 2–7, feature-frozen), Phase 2–3 plans, and active checklist.
 
 ## Git Workflow: Keep Making Small Commits
 
@@ -43,8 +43,10 @@ npm run demo           # Synthetic CPU PyTorch demo (output in work/demos/)
 | `src/supervisor.ts`, `src/worker.ts`, `src/process.ts`, `src/watchdogs.ts` | Detached per-job supervisor, 2–5s heartbeats, `nvidia-smi` GPU telemetry, Tier 1/2 watchdogs, two-phase `train → eval`, `/proc` PID-reuse-safe cleanup |
 | `src/diagnostics.ts`, `src/retention.ts`, `src/telemetry-sink.ts`, `src/mlflow.ts`, `python/` | Post-run `diagnostics.json`, worktree/checkpoint retention, pluggable async telemetry sink (MLflow), `mlstack_log.py`, pinned Python requirements |
 | `skills/ml-research/` | Bundled `SKILL.md` + 6 references (`define`, `onboard`, `experiment`, `review`, `resume`, `debugging`) |
+| `packages/` | Private npm workspaces reserved for modular extraction (`@mlstack/contracts`, `@mlstack/engine`, `@mlstack/evaluate`, `@mlstack/autonomy`, `@mlstack/cli`) |
+| `workflows/`, `integrations/`, `benchmarks/` | Migration destinations for portable workflows, optional external hosts/adapters, and benchmark entry points |
 | `test/` | `node:test` unit, regression, and integration tests |
-| `docs/` | Detailed contracts (`metrics.md`, `workflows.md`, `artifacts.md`, `memory.md`, `validation.md`) |
+| `docs/` | Operating guides (`mlctl.md`, `metrics.md`, `workflows.md`, `artifacts.md`, `memory.md`, `configuration.md`), Sprint 0 architecture audit (`docs/architecture/`), and historical records |
 
 ## Core Architecture & Safety Invariants
 
