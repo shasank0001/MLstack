@@ -1,14 +1,46 @@
 # MLStack — project plan and progress
 
-**Sprint 1 complete · cleanup and workspace preparation · 12 December 2026.** Feature development is frozen for the refactoring cycle. Sprint 2 contracts work is next and has not started.
+**Sprint 1 complete · product direction locked · 13 December 2026.** Feature development remains frozen during Phase 1 modular refactoring (Sprints 2–7). Sprint 2 (`@mlstack/contracts`) is next and has not started.
 
-This is the persistent project tracker for MLStack. Update it as the project develops: keep the roadmap, decisions, completed work, current focus, verification results, and remaining work in one place. A written implementation is not considered validated until its behavior has been checked.
+This is the persistent project tracker for MLStack. Update it as the project develops: keep the roadmap, locked decisions, completed work, current focus, verification results, and remaining work in one place. A written implementation is not considered validated until its behavior has been checked.
 
-## Modularization cycle
+## Target product direction — locked 13 December 2026
 
-The active goal is to separate the existing system into independently usable components. Preserve public behavior, approval boundaries, local experiment data, dependency pins and the ability to run the repository at each checkpoint. Keep behavior fixes in separate commits with regression tests. Earlier versions below are historical records.
+MLStack is **ML experiment infrastructure, evaluation rigor, and research methodology for coding agents**—not its own AI model or general-purpose coding agent. The user's coding agent provides reasoning and code edits; MLStack owns durable experiment state, isolated execution, monitoring, evidence integrity, statistical verification, and unattended coordination.
 
-### Sprint 0 · Audit and baseline
+### Locked architectural & UX decisions
+
+1. **Core user journey:** Open on any new or existing ML repository → agent-assisted **Onboarding** (reconstruct past runs as `reported`/`imported` history or establish a fresh baseline) → **Interactive Mode** (work normally with the coding agent, debug, and refine the Study Contract) → review a concise **Study Contract readiness card** and **Switch to Auto Mode** (with `Pause → Steer → Resume`) → morning-after decision report + reviewable diff with an explicit **Apply** action (main branch stays untouched by default).
+2. **Primary interface & harnesses:**
+   - **Portable core (`mlctl` + Skills):** Any coding agent can use MLStack Skills standalone and drive `mlctl --json` directly.
+   - **Workbench UI (Phase 2):** A thin ML research workbench UI backed by the exact same Engine, Evaluate, Autonomy APIs, and event stream (live GPU/metrics charts, experiment lineage tree, Study Contract approval card, Auto Mode controls, evidence diff + **Apply** button).
+   - **Agent harness priority:** **Antigravity** first (via ACP / `AgentAdapter`), with **Codex** as the extended goal. No MLStack-owned AI agent; isolate the existing Pi runtime under `integrations/pi/` during Phase 1 and retire it only after the Antigravity adapter replaces its workflow coverage.
+3. **Single-agent, multi-GPU Auto Mode (v1):** One sequential, event-driven agent loop drives a **multi-GPU slot pool** managed by Engine. Parallelism lives in Engine (isolated Git worktrees + GPU slot scheduling), not parallel competing agents—eliminating duplicate hypotheses and branch-coordination races while still filling multiple GPUs.
+4. **Mid-training checkpoint evaluation:** Treat checkpoints as first-class immutable artifacts (`checkpoint_ref`: `{ run_id, step, path, sha256 }`) and allow standalone `eval` jobs (`job_kind`: `train` | `eval` | `train_eval`) in the same GPU queue so another GPU can evaluate/test a live training run's checkpoint without interrupting training (while still accounting for `eval_peeks`).
+5. **External & historical experiments:** Support both managed runs and externally supplied/imported experiment results with explicit provenance classifications (`reported`, `imported`, `managed`, `reproduced`), keeping unverified claims distinct from Engine-verified evidence.
+6. **Multi-machine compute (Phase 3):** Extend the single-agent multi-GPU pool across Linux machines through Engine's `ExecutionBackend` (`SSHBackend` first, `git diff`/`bundle` code sync, pre-cached read-only datasets with hash verification, on-demand checkpoint fetch).
+7. **Strict separation of refactoring vs. features:** Phase 1 (Sprints 2–7) extracts clean package boundaries with zero silent behavioral changes, preserving existing approval digests, ledger schemas 2 & 3, and all replay fixtures. Known behavioral fixes (`E1`, `E2`, `A1`, `A2`, `C1`, `R1`, `I1` in [refactoring decisions](docs/architecture/refactoring-decisions.md)) and new product capabilities land in Phase 2 with dedicated regression tests.
+
+### Target module boundaries
+
+| Package / Directory | Responsibility | Allowed dependencies |
+| --- | --- | --- |
+| `@mlstack/contracts` | Shared experiment, protocol, metrics, evidence, diagnostic and status records + structural validators (zero runtime deps, no I/O) | None |
+| `@mlstack/engine` | Authorized execution, GPU/sandbox isolation, worktrees, watchdogs, SQLite ledger, immutable evidence, event stream, `ExecutionBackend` | `@mlstack/contracts` |
+| `@mlstack/evaluate` | Scientific comparability, matched-seed statistics, uncertainty, diagnostics math, promotion eligibility, report data (works on supplied evidence without DB/Git) | `@mlstack/contracts` |
+| `@mlstack/autonomy` | Deterministic single-agent research coordinator, state packet assembly, `AgentAdapter` interface, Pause/Steer/Resume lifecycle | `@mlstack/contracts`, `@mlstack/engine`, `@mlstack/evaluate` |
+| `@mlstack/cli` | Canonical `mlctl --json` operational CLI and formatting | Public APIs of the packages above |
+| `skills/`, `workflows/` | Portable Markdown ML methodology and reusable research workflows (usable without installing Engine) | None (optional `mlctl` integration) |
+| `integrations/` | Optional external hosts & adapters (`agents/antigravity`, `agents/codex`, legacy `pi`, `mlflow`, `trackio`, `dataset-inspect`, `memory`) | `@mlstack/contracts` + target module public API |
+| `apps/workbench/` | Future thin ML Workbench UI (Phase 2) consuming Engine/Evaluate/Autonomy APIs and event stream | Public module APIs |
+
+---
+
+## Phase 1 · Modular refactoring cycle (feature freeze)
+
+The active goal is to separate the existing v1.2 system into independently usable components while preserving public behavior, approval boundaries, local experiment data, dependency pins, and a working repository at every checkpoint.
+
+### Sprint 0 · Audit and baseline (Completed 12 December 2026)
 
 - [x] Freeze feature work and tag the original tree locally as `v1.2.0` at `103acb2a154ad4a9c6871dbd9e62578b1d30e50e`.
 - [x] Reconcile the roadmap, original design and shipped interfaces. Record CLI, API, configuration, dependency footprint and build timings in [current state](docs/architecture/current-state.md).
@@ -18,7 +50,7 @@ The active goal is to separate the existing system into independently usable com
 - [x] Run the type check, isolated build and full deterministic suite. All 121 tests passed with zero skips. Build took 4.44 s and the test command took 34.71 s including its own build.
 - [x] Preserve local replay fixtures under ignored `work/sprint-0/v1.2.0/`. Verify all 29 metric hashes, replay two schema 2 studies and check schema 3 migration on disposable copies. Original studies remain untouched.
 
-### Sprint 1 · Cleanup
+### Sprint 1 · Cleanup (Completed 12 December 2026)
 
 - [x] Remove all seven unused bindings and two obsolete test placeholders. Enable `noUnusedLocals` and `noUnusedParameters` in the normal TypeScript check.
 - [x] Share Git fixture setup across six suites, derive profile resources from the reviewed list and preserve the read allowlist. Share [Python interpreter selection](docs/configuration.md) while keeping each adapter’s precedence.
@@ -28,14 +60,105 @@ The active goal is to separate the existing system into independently usable com
 - [x] Verify an offline clean install with lifecycle scripts disabled, workspace resolution, type check and build from an archive of `d51d277`. All 126 tests passed with zero skips, including real MLflow tests using the existing Python environment. CLI and workflow help matched the first cleanup checkpoint byte for byte. No live evaluations or retraining ran.
 - [x] Verify all 29 metric hashes and compare status, run trees, study steps and comparisons with Sprint 0 JSON. Both schema 2 studies migrated successfully on disposable copies. Original ledgers still match the baseline byte for byte.
 
-### Remaining checkpoints
+### Sprint 2 · Contracts (`@mlstack/contracts`) — Next
 
-- [ ] **Sprint 2 · Contracts.** Separate common records and validation. Establish dependency rules and compatibility checks.
-- [ ] **Sprint 3 · Engine.** Isolate execution, monitoring, storage and evidence from AI dependencies.
-- [ ] **Sprint 4 · Evaluate.** Separate scientific calculations and eligibility decisions from storage and execution.
-- [ ] **Sprint 5 · Skills, workflows and integrations.** Make guidance portable and isolate optional hosts and adapters.
-- [ ] **Sprint 6 · Autonomy and CLI.** Separate orchestration from agents and consolidate operational commands with compatibility tests.
-- [ ] **Sprint 7 · Integration.** Verify independent installation, cross-module behavior, evidence replay and full-system operation before removing migration wrappers.
+Goal: Extract shared, pure-data experiment contracts and structural validators with zero runtime dependencies and zero I/O, preserving existing serialized formats and approval digests byte for byte.
+
+- [ ] Classify every symbol in [src/types.ts](src/types.ts) as shared contract, module-owned internal, or legacy—do not move execution/PID/SQLite/sandbox/Pi internals into `@mlstack/contracts`.
+- [ ] Set up independent TypeScript compilation, exports, and unit tests for `packages/contracts/` (`experiment.ts`, `protocol.ts`, `metrics.ts`, `evidence.ts`, `diagnostics.ts`, `status.ts`).
+- [ ] Extract `MetricsDocument`, `MetricPoint`, JSON validation, and JSONL parsing from [src/core.ts](src/core.ts) without changing parsing semantics.
+- [ ] Extract `RunSpec`, `Protocol`, and structural spec validation from [src/provenance.ts](src/provenance.ts) while keeping filesystem/launcher/digest hashing in Engine.
+- [ ] Extract portable evidence, provenance, diagnostic summary, error-slice, and status definitions; keep extension points clean for future optional external/imported records and `job_kind`/`checkpoint_ref` without altering existing digests or schemas.
+- [ ] Preserve compatibility re-exports from `src/types.ts` and add an automated dependency-boundary check preventing forbidden cross-package imports.
+- [ ] Verify: `@mlstack/contracts` builds and tests independently with zero third-party runtime deps; all 126+ tests pass; Sprint 0 replay fixtures and approval digests match byte for byte.
+
+### Sprint 3 · Engine (`@mlstack/engine`)
+
+Goal: Isolate authorized execution, worktree/sandbox isolation, watchdogs, SQLite ledger, immutable evidence, and `ExecutionBackend` into a standalone package with zero AI/Pi dependencies.
+
+- [ ] Break the single TypeScript source cycle (`store.ts → research.ts → store.ts`) by extracting the storage-independent legacy record exporter first.
+- [ ] Extract execution & isolation (`supervisor.ts`, `worker.ts`, `process.ts`, `backend.ts`, `sandbox.ts`, `worktree.ts`) and split `worker.ts` cleanly across phase execution, monitoring, and finalization.
+- [ ] Extract monitoring (`watchdogs.ts` split into telemetry collection vs. watchdog rules) and persistence/evidence (`store.ts`, `artifacts.ts`, `evidence.ts`, `provenance.ts`, `retention.ts`, `inspection.ts`, event/wakeup cursor from `wakeups.ts`).
+- [ ] Split `study.ts` and `core.ts` so Engine owns study/run lifecycle, policy checks, approvals, unlocks, budget caps, and authorized promotion writes while delegating analysis math to Evaluate.
+- [ ] Define clean public Engine APIs so downstream consumers (`@mlstack/evaluate`, `@mlstack/autonomy`, `@mlstack/cli`) no longer read SQLite internals directly.
+- [ ] Verify: Engine builds and runs a complete local experiment without Pi or any AI SDK; detached worker resolution, Python `mlstack_log.py` discovery, sandbox checks, all tests, and ledger v2/v3 replay pass.
+
+### Sprint 4 · Evaluate (`@mlstack/evaluate`)
+
+Goal: Separate scientific analysis, comparability checks, statistics, and promotion eligibility from SQLite storage and live Git worktrees so Evaluate can analyze any supplied evidence.
+
+- [ ] Extract statistical aggregation, resampling, `probability_of_improvement`, `paired_permutation_p_value`, and comparison calculations from `compare.ts` and `core.ts`.
+- [ ] Extract pure diagnostic math and error-slice ranking from `diagnostics.ts` and promotion eligibility logic from `study.ts`.
+- [ ] Separate report data construction from HTML rendering in `report.ts` and remove direct `Store`/worktree dependencies from Evaluate functions by accepting portable evidence inputs (`ExperimentResult` shape).
+- [ ] Keep existing statistical outputs characterized (defer behavioral fixes `E1`/`E2`/`R1` to Phase 2 with dedicated regression tests) and add standalone fixture-based Evaluate unit tests.
+- [ ] Verify: Evaluate runs cleanly on JSON evidence fixtures with no SQLite DB, no Git checkout, and no AI dependencies; all comparisons reproduce Sprint 0 baseline outputs.
+
+### Sprint 5 · Skills, workflows and integrations
+
+Goal: Decouple portable ML methodology and optional external hosts/adapters from the core runtime.
+
+- [ ] Audit bundled `skills/ml-research/` and `profiles/`; separate agent-agnostic ML methodology from MLStack-specific `mlctl` operational instructions; keep skills usable as plain Markdown with zero installation.
+- [ ] Separate reusable workflow definitions (`workflows/`) from Pi command routing and host permission enforcement.
+- [ ] Move optional external integrations behind explicit boundaries under `integrations/` (`pi/`, `mlflow/`, `trackio/`, `dataset-inspect/`, `memory/`), keeping Pi's existing tests green while isolating Pi SDK and TypeBox completely out of core packages.
+- [ ] Verify: Skills/workflows validate standalone; core packages install and test with zero Pi/MLflow/Trackio runtime requirements; existing Pi and MLflow integration tests continue passing.
+
+### Sprint 6 · Autonomy (`@mlstack/autonomy`) and CLI consolidation (`@mlstack/cli`)
+
+Goal: Separate deterministic research orchestration from agents behind an `AgentAdapter` interface, and establish `mlctl` as the single canonical operational CLI.
+
+- [ ] Extract the context-resetting iteration loop, state packet assembly, prompt rendering, and continuation logic from `study-driver.ts` into `@mlstack/autonomy`.
+- [ ] Isolate prescriptive search heuristics (`A1`) behind a pluggable strategy interface so they can be disabled or benchmarked independently.
+- [ ] Define the minimal `AgentAdapter` interface (`{ worktreeDir, statePacket, prompt, permissions, timeout } → { summary, proposedRunSpec?, status, transcriptRef }`) and test the full Autonomy loop with a deterministic mock agent.
+- [ ] Consolidate overlapping operational commands between `cli.ts` and `mlctl.ts` into `@mlstack/cli` (`mlctl` canonical), preserving documented command/exit-code/JSON contracts and thin compatibility wrappers where needed.
+- [ ] Verify: Autonomy passes end-to-end with a mock agent; `mlctl` calls only public package APIs; every operational command has one implementation; all tests and replay checks pass.
+
+### Sprint 7 · Integration, independent installation and Phase 1 sign-off
+
+Goal: Prove every package works independently and together before unfreezing feature development.
+
+- [ ] Run independent build/test/install checks for `@mlstack/contracts`, `@mlstack/engine`, `@mlstack/evaluate`, `@mlstack/autonomy`, `@mlstack/cli`, and standalone `skills/`.
+- [ ] Verify zero circular package dependencies and enforce dependency rules in CI.
+- [ ] Run fresh-checkout clean install, end-to-end CPU experiment, and offline replay of both Sprint 0 GPU studies (`work/sprint-0/v1.2.0/`).
+- [ ] Remove temporary migration shims where compatibility permits and sync `README.md`, `AGENTS.md`, and `docs/` with the modular layout.
+
+---
+
+## Phase 2 · Product capabilities, behavioral fixes & validation (starts after Sprint 7)
+
+### Sprint 8 · Behavioral correctness & evaluation rigor
+
+- [ ] Fix recorded Sprint 0 behavioral issues with dedicated regression tests: `E1` (`promote_require_ci` strict insufficient-evidence handling), `E2` (explicit comparability tiers for budget/seed/split digest/holdout), `A1` (mixed-success lineage instead of naive dead-branch flagging), `A2` (morning-after automatic evidence reconciliation when budget ends), `R1` (epoch-separated report charts), `I1` (explicit live-eval model enforcement), and resolve `C1` (`max_concurrent_runs` semantics for the GPU slot pool).
+- [ ] Add explicit evidence provenance classifications (`reported`, `imported`, `managed`, `reproduced`) and external-experiment import/validation in `Contracts` + `Evaluate`.
+- [ ] Add additive contract & Engine support for `job_kind` (`train` | `eval` | `train_eval`) and first-class immutable `checkpoint_ref` artifacts (`checkpoint_saved` event + atomic write convention).
+
+### Sprint 9 · Frictionless onboarding & real-repo validation
+
+- [ ] Deliver portable `ml-onboard` (new repo, organized existing repo, messy existing repo), `ml-design`, `ml-debug`, `ml-evaluate`, and `ml-review` skills + workflows.
+- [ ] Implement progressive adoption in `mlctl` (5-minute first run on an existing training command without mandatory code edits, then incremental metrics/eval locking).
+- [ ] Implement the **Study Contract readiness checklist** (verifying baseline, train/eval commands, locked paths, budget, and GPU slots) as the clean gate from Interactive Mode to Auto Mode.
+- [ ] Validate onboarding and evaluation across 3 genuinely different repositories (e.g., language model, image classifier, fine-tuning workload).
+
+### Sprint 10 · Antigravity ACP adapter & single-agent multi-GPU Auto Mode
+
+- [ ] Implement the **Antigravity** `AgentAdapter` (`integrations/agents/antigravity/`) via ACP (streaming thoughts/tool calls, permissions, cancellation, fresh per-turn context).
+- [ ] Implement the local **multi-GPU slot scheduler** in `@mlstack/engine` (slot allocation across `CUDA_VISIBLE_DEVICES`, parallel isolated worktrees, standalone mid-training `eval` jobs on separate GPUs reading immutable checkpoints).
+- [ ] Wire single-agent event-driven Auto Mode in `@mlstack/autonomy` (wakes on free GPU slot / run finish / checkpoint event; dispatches 1..K jobs; supports `Pause → Steer → Resume`; generates morning-after decision report + reviewable Git patch + safe explicit `mlctl study apply`).
+- [ ] Validate end-to-end overnight autonomous study + recovery + safe apply; once Antigravity coverage matches or exceeds Pi, retire `integrations/pi/` and drop the Pi SDK / TypeBox dependencies from the repository.
+
+### Sprint 11 · Thin ML Workbench UI
+
+- [ ] Build `apps/workbench/` strictly as a client of Engine, Evaluate, Autonomy, and the event stream (no duplicate UI-only state).
+- [ ] Core screens/controls: Interactive Antigravity chat + Onboarding flow, Study Contract approval card, Auto Mode toggle + `Pause → Steer → Resume`, live GPU/metrics charts, experiment lineage tree, evidence/diff inspector, and explicit **Apply Change** button.
+
+---
+
+## Phase 3 · Scale-out & extended harnesses (deferred until Phase 2 validation)
+
+- [ ] **Multi-machine compute (`SSHBackend`):** Plug remote Linux GPU boxes into Engine's `ExecutionBackend` (`git diff`/`bundle` code sync, read-only cached datasets with hash verification, live metrics/heartbeat streaming, on-demand checkpoint transfer for cross-machine mid-training evals).
+- [ ] **Codex harness (extended goal):** Implement `integrations/agents/codex/` behind the exact same `AgentAdapter` interface.
+- [ ] **Optional later items (demand-driven):** Persistent `mlworker` daemon, additional tracking sinks (e.g., W&B), parallel multi-agent scheduling (only if single-agent + multi-GPU becomes a bottleneck), and comparative research-strategy benchmarks (`MLE-bench` / `RE-Bench` style).
+
+---
 
 ## Release history and deferred work
 
