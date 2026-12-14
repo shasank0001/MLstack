@@ -32,7 +32,13 @@ jobs:
         run: |
           python -m venv .venv
           .venv/bin/python -m pip install -r python/requirements.txt
+      - name: Verify workspace links
+        run: npm ls --workspaces --depth=0
       - name: Type-check
         run: npm run check
+      - name: Enforce package boundaries, zero cycles, and standalone skills
+        run: |
+          npm run build
+          node --test dist/test/package-boundaries.test.js dist/test/skills-workflows-standalone.test.js
       - name: Test
         run: npm test
