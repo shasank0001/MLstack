@@ -8,21 +8,34 @@ import { createInterface } from 'node:readline/promises';
 import { stdin, stdout } from 'node:process';
 import { pathToFileURL } from 'node:url';
 import { Store } from './src/store.js';
-import { createStudy, propose, compare, ingest, runDirectory } from './src/core.js';
-import { approveAutonomousStudy, approveStudyUnlock, prepareStudyApproval, rejectStudyUnlock } from './src/study.js';
-import { buildStudyStatePacket, formatUnlockReviewPrompt, runAutonomousStudyLoop } from './src/study-driver.js';
-import { buildRunTree } from './src/compare.js';
-import { launch, reconcile, stopManagedRun } from './src/supervisor.js';
+import { compare, ingest, runDirectory } from './src/core.js';
+import { runAutonomousStudyLoop } from './src/study-driver.js';
+import { reconcile } from './src/supervisor.js';
 import { inspectRuns } from './src/inspection.js';
 import { importMlflow } from './src/mlflow.js';
 import { MlflowTelemetrySink, publishToSinks } from './src/telemetry-sink.js';
 import { captureRunArtifacts } from './src/artifacts.js';
-import { readTail } from './src/evidence.js';
 import { getContextMemory } from './src/memory.js';
 import { researchIndex, exportLegacyResearch } from './src/research.js';
-import { approveWithConfirmation, createWorkbenchAgent, workbenchContext, modelChoices, type Confirm } from './src/agent.js';
-import type { Run, Study } from './src/types.js';
+import { createWorkbenchAgent, workbenchContext, modelChoices, type Confirm } from './src/agent.js';
+import type { Run } from './src/types.js';
 import { tokenize, parseWorkflow, workflowPrompt, workflowHelp, workflowCompletions, type WorkflowAccess } from './src/workflows.js';
+import {
+  opApproveAndLaunchRun,
+  opApproveRun,
+  opApproveStudy,
+  opApproveStudyUnlock,
+  opCancelRun,
+  opCreateStudy,
+  opInit,
+  opLaunchRun,
+  opListStudies,
+  opProposeRun,
+  opRejectStudyUnlock,
+  opRunLogs,
+  opRunTree,
+  opStudyStep,
+} from '@mlstack/cli';
 
 const options = {
   project: { type: 'string', short: 'p' }, spec: { type: 'string' }, study: { type: 'string' }, title: { type: 'string' },
@@ -83,9 +96,6 @@ function required(value: unknown, label: string): string {
   if (typeof value !== 'string' || !value.trim()) throw new Error(`${label} is required`);
   return value;
 }
-function tail(path: string): string {
-  return existsSync(path) ? readTail(path, 12000).text : '(not available yet)';
-}
 export async function execute(store: Store, args: string[], confirm: Confirm, output?: (text: string) => void): Promise<void> {
   const emit = output ?? ((text: string) => { stdout.write(text); });
   const print = (value: unknown) => emit(`${JSON.stringify(value, null, 2)}\n`);
@@ -98,44 +108,33 @@ export async function execute(store: Store, args: string[], confirm: Confirm, ou
     case 'ml':
       if (p.length > 1) throw new Error('Send workflow requests inside the interactive workbench with /ml; use ml or ml --help to list them.');
       emit(workflowHelp); return;
-    case 'init': print({ project: store.project, path: store.root, state: store.state, notes: ['.mlstack/project.md', '.mlstack/research.md'] }); return;
-    case 'study': print(createStudy(store, required(v.title, '--title'), required(v.hypothesis, '--hypothesis'))); return;
-    case 'studies': print(store.list<Study>('studies')); return;
+    case 'init': {
+      const info = opInit(store);
+      print({ project: info.project, path: store.root, state: info.state_dir, notes: ['.mlstack/project.md', '.mlstack/research.md'] });
+      return;
+    }
+    case 'study': print(opCreateStudy(store, { title: required(v.title, '--title'), hypothesis: required(v.hypothesis, '--hypothesis'), mode: 'interactive' })); return;
+    case 'studies': print(opListStudies(store, false)); return;
     case 'study-approve': {
       const studyId = key();
-      const prepared = prepareStudyApproval(store, studyId);
-      if (await approval(prepared.prompt)) {
-        print({
-          status: 'approved',
-          study: approveAutonomousStudy(store, studyId, {
-            expectedImmutableDigest: prepared.immutableDigest,
-            expectedApprovalDigest: prepared.approvalDigest,
-          }),
-        });
-      } else {
-        print({ status: 'declined', study_id: studyId });
-      }
+      const res = await opApproveStudy(store, studyId, approval);
+      if (res.approved) print({ status: 'approved', study: res.study });
+      else print({ status: 'declined', study_id: studyId });
       return;
     }
     case 'study-unlock': {
       const studyId = key();
       if (v.reject) {
-        print({ status: 'rejected', study: rejectStudyUnlock(store, studyId, v.reason ?? 'Rejected by user') });
+        print({ status: 'rejected', study: opRejectStudyUnlock(store, studyId, v.reason ?? 'Rejected by user') });
         return;
       }
-      const target = store.study(studyId);
-      const message = formatUnlockReviewPrompt(store, target);
-      const expectedUnlockId = target.pending_unlock!.id;
-      const expectedPatchSha256 = target.pending_unlock!.patch_sha256;
-      if (await approval(message)) {
-        print(approveStudyUnlock(store, studyId, { expectedUnlockId, expectedPatchSha256 }));
-      } else {
-        print({ status: 'declined', study_id: studyId });
-      }
+      const res = await opApproveStudyUnlock(store, studyId, approval, { detailedPrompt: true });
+      if (res.approved) print(res.result);
+      else print({ status: 'declined', study_id: studyId });
       return;
     }
-    case 'study-step': print(buildStudyStatePacket(store, key())); return;
-    case 'runs-tree': print({ study_id: v.study ?? null, tree: buildRunTree(store, v.study) }); return;
+    case 'study-step': print(opStudyStep(store, key())); return;
+    case 'runs-tree': print(opRunTree(store, v.study)); return;
     case 'runs': {
       reconcile(store);
       const runs = store.list<Run>('runs');
@@ -146,19 +145,34 @@ export async function execute(store: Store, args: string[], confirm: Confirm, ou
     case 'status': print({ project: store.project, path: store.root, studies: store.list('studies'), jobs: reconcile(store), runs: store.list('runs'), eval_peeks: store.listEvalPeeks(),
       context_memory: getContextMemory(store).status(), research: researchIndex(store) }); return;
     case 'propose': {
-      const spec = JSON.parse(readFileSync(resolve(required(v.spec, '--spec')), 'utf8'));
-      print(propose(store, required(v.study, '--study'), spec)); return;
+      const spec = JSON.parse(readFileSync(resolve(required(v.spec, '--spec')), 'utf8')) as Record<string, unknown>;
+      print(opProposeRun(store, required(v.study, '--study'), spec)); return;
     }
     case 'show': reconcile(store); print({ run: store.run(key()), job: store.jobFor(key()) ?? null, evidence_directory: runDirectory(store, key()) }); return;
-    case 'approve': if (await approveWithConfirmation(store, key(), approval)) print(store.run(key())); else print({ status: 'declined' }); return;
-    case 'launch': print(launch(store, key())); return;
-    case 'run': {
-      const existing = store.jobFor(key());
-      if (existing) { print(existing); return; }
-      if (!await approveWithConfirmation(store, key(), approval)) { print({ status: 'declined', launched: false }); return; }
-      print(launch(store, key())); return;
+    case 'approve': {
+      const res = await opApproveRun(store, key(), approval);
+      if (res.approved) print(res.run);
+      else print({ status: 'declined' });
+      return;
     }
-    case 'logs': store.run(key()); print({ stdout: tail(join(runDirectory(store, key()), 'stdout.log')), stderr: tail(join(runDirectory(store, key()), 'stderr.log')), supervisor: tail(join(runDirectory(store, key()), 'supervisor.log')) }); return;
+    case 'launch': print(opLaunchRun(store, key()).job); return;
+    case 'run': {
+      const res = await opApproveAndLaunchRun(store, key(), approval);
+      if (res.launched) print(res.job);
+      else print({ status: 'declined', launched: false });
+      return;
+    }
+    case 'logs': {
+      const runId = key();
+      const logs = opRunLogs(store, runId, 12000);
+      const dir = runDirectory(store, runId);
+      print({
+        stdout: existsSync(join(dir, 'stdout.log')) ? logs.stdout.text : '(not available yet)',
+        stderr: existsSync(join(dir, 'stderr.log')) ? logs.stderr.text : '(not available yet)',
+        supervisor: existsSync(join(dir, 'supervisor.log')) ? logs.supervisor.text : '(not available yet)',
+      });
+      return;
+    }
     case 'ingest': print(ingest(store, key())); return;
     case 'sync-mlflow': {
       await publishToSinks(store, key(), [new MlflowTelemetrySink()]);
@@ -198,7 +212,17 @@ export async function execute(store: Store, args: string[], confirm: Confirm, ou
       }
       return;
     }
-    case 'cancel': if (await approval(`Cancel the managed job for ${key()}?`)) print(await stopManagedRun(store, key())); else print({ status: 'declined' }); return;
+    case 'cancel': {
+      const runId = key();
+      const res = await opCancelRun(store, runId, {
+        orphan: true,
+        confirm: approval,
+        message: `Cancel the managed job for ${runId}?`,
+      });
+      if (res.cancelled) print(res.job);
+      else print({ status: 'declined' });
+      return;
+    }
     case 'events': print(store.db.prepare('SELECT * FROM events ORDER BY seq DESC LIMIT 40').all()); return;
     default: throw new Error(`Unknown command: ${command}. Use --help.`);
   }

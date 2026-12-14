@@ -1,0 +1,424 @@
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { join, resolve, sep } from 'node:path';
+import {
+  adoptBaselineRun,
+  applyRetentionPolicy,
+  approveAutonomousStudy,
+  approveStudyUnlock,
+  approveWithConfirmation,
+  completeStudy,
+  createAutonomousStudy,
+  createStudy,
+  evaluatePromotionGate,
+  findPromotableCandidates,
+  launch,
+  metricPoints,
+  prepareAutonomousRun,
+  prepareStudyApproval,
+  promoteCandidate,
+  propose,
+  proposeStudyUnlock,
+  publishToSinks,
+  readLiveMetrics,
+  readTail,
+  reconcile,
+  rejectStudyUnlock,
+  requestCancellation,
+  resolveConfiguredSinks,
+  resumeStudy,
+  runDirectory,
+  stopManagedRun,
+  stopStudy,
+  Store,
+  studyBudgetUsage,
+  type Job,
+  type Run,
+  type Study,
+} from '@mlstack/engine';
+import type { AggregationPoint } from '@mlstack/evaluate';
+import {
+  buildRunTree,
+  buildStudyStatePacket,
+  compareRunsStatistical,
+  formatUnlockReviewPrompt,
+  runMutableDiffVsParent,
+} from '@mlstack/autonomy';
+import { writeStudyReportHtml } from './report.js';
+
+export type OperationalConfirm = (message: string) => Promise<boolean>;
+
+export function opInit(store: Store) {
+  return { project: store.project, state_dir: store.state, ledger: store.dbPath };
+}
+
+export function opReconcile(store: Store) {
+  const jobs = reconcile(store);
+  return { reconciled_at: new Date().toISOString(), jobs };
+}
+
+export function opStatus(store: Store, studyId?: string) {
+  const studies = store
+    .list<Study>('studies')
+    .filter(s => !studyId || s.id === studyId)
+    .map(s => ({ ...s, budget_usage: studyBudgetUsage(store, s.id) }));
+  const runs = store.list<Run>('runs').filter(r => !studyId || r.study_id === studyId);
+  const jobs = store.list<Job>('jobs').filter(j => runs.some(r => r.id === j.run_id));
+  return {
+    project: store.project,
+    read_only_wal: true,
+    studies,
+    runs_count: runs.length,
+    active_runs: runs.filter(r => r.status === 'active').map(r => r.id),
+    jobs,
+    eval_peeks: store.listEvalPeeks(),
+  };
+}
+
+export function opListStudies(store: Store, includeBudgetUsage = true) {
+  const studies = store.list<Study>('studies');
+  return includeBudgetUsage ? studies.map(s => ({ ...s, budget_usage: studyBudgetUsage(store, s.id) })) : studies;
+}
+
+export function opShowStudy(store: Store, studyId: string) {
+  const study = store.study(studyId);
+  return { study, budget_usage: studyBudgetUsage(store, studyId) };
+}
+
+export function opCreateStudy(
+  store: Store,
+  options: {
+    title: string;
+    hypothesis: string;
+    mode?: 'interactive' | 'autonomous';
+    config?: Record<string, unknown>;
+    rootRunId?: string;
+  },
+): Study {
+  const mode = options.mode ?? (options.config ? 'autonomous' : 'interactive');
+  if (mode === 'autonomous') {
+    if (!options.config) throw new Error('Missing required argument: --config');
+    return createAutonomousStudy(store, {
+      ...(options.config as unknown as Parameters<typeof createAutonomousStudy>[1]),
+      title: options.title,
+      hypothesis: options.hypothesis,
+      ...(options.rootRunId ? { root_run_id: options.rootRunId } : {}),
+    });
+  }
+  return createStudy(store, options.title, options.hypothesis);
+}
+
+export async function opApproveStudy(
+  store: Store,
+  studyId: string,
+  confirm: OperationalConfirm,
+): Promise<{ approved: true; study: Study } | { approved: false; study_id: string }> {
+  const prepared = prepareStudyApproval(store, studyId);
+  if (!(await confirm(prepared.prompt))) {
+    return { approved: false, study_id: studyId };
+  }
+  const study = approveAutonomousStudy(store, studyId, {
+    expectedImmutableDigest: prepared.immutableDigest,
+    expectedApprovalDigest: prepared.approvalDigest,
+  });
+  return { approved: true, study };
+}
+
+export function opAdoptBaseline(store: Store, studyId: string, runId: string): Study {
+  return adoptBaselineRun(store, studyId, runId);
+}
+
+export function opStopStudy(store: Store, studyId: string, reason?: string): Study {
+  return stopStudy(store, studyId, reason);
+}
+
+export function opCompleteStudy(store: Store, studyId: string, reason?: string): Study {
+  return completeStudy(store, studyId, reason);
+}
+
+export function opResumeStudy(store: Store, studyId: string, reason?: string): Study {
+  return resumeStudy(store, studyId, reason);
+}
+
+export function opFindPromotableCandidates(store: Store, studyId: string) {
+  return { study_id: studyId, candidates: findPromotableCandidates(store, studyId) };
+}
+
+export function opProposeStudyUnlock(store: Store, studyId: string, patch: string, reason: string, by = 'cli'): Study {
+  return proposeStudyUnlock(store, studyId, patch, reason, by);
+}
+
+export async function opApproveStudyUnlock(
+  store: Store,
+  studyId: string,
+  confirm: OperationalConfirm,
+  options: { detailedPrompt?: boolean } = {},
+): Promise<{ approved: true; result: ReturnType<typeof approveStudyUnlock> } | { approved: false; study_id: string }> {
+  const target = store.study(studyId);
+  if (target.status !== 'paused_awaiting_approval' || !target.pending_unlock) {
+    throw new Error(
+      options.detailedPrompt
+        ? 'Study has no pending unlock proposal to review'
+        : 'Study has no pending unlock proposal to approve',
+    );
+  }
+  const proposal = target.pending_unlock;
+  const message = options.detailedPrompt
+    ? formatUnlockReviewPrompt(store, target)
+    : `Approve unlock for study ${studyId} (epoch ${target.protocol_epoch ?? 1} -> ${(target.protocol_epoch ?? 1) + 1})?\nReason: ${proposal.reason}\nPatch: ${proposal.patch_path} (sha256: ${proposal.patch_sha256})`;
+  if (!(await confirm(message))) {
+    return { approved: false, study_id: studyId };
+  }
+  const result = approveStudyUnlock(store, studyId, {
+    expectedUnlockId: proposal.id,
+    expectedPatchSha256: proposal.patch_sha256,
+  });
+  return { approved: true, result };
+}
+
+export function opRejectStudyUnlock(store: Store, studyId: string, reason?: string): Study {
+  return rejectStudyUnlock(store, studyId, reason);
+}
+
+export function opPromoteCandidate(
+  store: Store,
+  studyId: string,
+  candidateIds: string[],
+  baselineIds?: string[],
+  dryRun = false,
+) {
+  if (dryRun) {
+    return { dry_run: true, gate: evaluatePromotionGate(store, studyId, candidateIds, baselineIds) };
+  }
+  return promoteCandidate(store, studyId, candidateIds, baselineIds);
+}
+
+export function opPruneStudy(store: Store, studyId: string, options: { keepTopK?: number; dryRun?: boolean } = {}) {
+  return applyRetentionPolicy(store, studyId, options);
+}
+
+export function opStudyStep(store: Store, studyId: string) {
+  return buildStudyStatePacket(store, studyId);
+}
+
+export function opStudyReport(store: Store, studyId: string, outPath?: string) {
+  return writeStudyReportHtml(store, studyId, outPath ? resolve(outPath) : undefined);
+}
+
+export function opProposeRun(store: Store, studyId: string, specObj: Record<string, unknown>): Run {
+  const study = store.study(studyId);
+  return study.mode === 'autonomous'
+    ? prepareAutonomousRun(store, studyId, specObj as Parameters<typeof prepareAutonomousRun>[2])
+    : propose(store, studyId, specObj);
+}
+
+export async function opApproveRun(
+  store: Store,
+  runId: string,
+  confirm: OperationalConfirm,
+): Promise<{ approved: true; run: Run } | { approved: false }> {
+  const approved = await approveWithConfirmation(store, runId, confirm);
+  if (!approved) return { approved: false };
+  return { approved: true, run: store.run(runId) };
+}
+
+export function opLaunchRun(store: Store, runId: string): { job: Job; run: Run } {
+  const job = launch(store, runId);
+  return { job, run: store.run(runId) };
+}
+
+export async function opApproveAndLaunchRun(
+  store: Store,
+  runId: string,
+  confirm: OperationalConfirm,
+): Promise<{ launched: true; job: Job } | { launched: false }> {
+  const existing = store.jobFor(runId);
+  if (existing) return { launched: true, job: existing };
+  const approved = await opApproveRun(store, runId, confirm);
+  if (!approved.approved) return { launched: false };
+  return { launched: true, job: launch(store, runId) };
+}
+
+export async function opWaitRun(store: Store, runId: string, timeoutSec = 120) {
+  const clampedSec = Math.min(3600, timeoutSec);
+  const startMs = Date.now();
+  const deadline = startMs + clampedSec * 1000;
+  let run = store.run(runId);
+  while (Date.now() < deadline) {
+    run = store.run(runId);
+    const settled =
+      run.status !== 'active' &&
+      (run.status === 'proposed' || run.status === 'approved' || run.status === 'unknown' || run.ingestion !== 'pending');
+    if (settled) break;
+    await new Promise(res => setTimeout(res, 200));
+  }
+  const job = store.jobFor(runId) ?? null;
+  const settled =
+    run.status !== 'active' &&
+    (run.status === 'proposed' || run.status === 'approved' || run.status === 'unknown' || run.ingestion !== 'pending');
+  return {
+    code: settled ? 0 : 2,
+    output: {
+      run,
+      job,
+      settled,
+      waited_sec: Math.round(((Date.now() - startMs) / 1000) * 100) / 100,
+    },
+  };
+}
+
+export function opShowRun(store: Store, runId: string) {
+  const run = store.run(runId);
+  const job = store.jobFor(runId) ?? null;
+  let metrics: ReturnType<typeof metricPoints> = [];
+  let metricError: string | null = null;
+  try {
+    metrics = run.ingestion === 'complete' ? metricPoints(store, run) : readLiveMetrics(store, run);
+  } catch (error) {
+    metricError = error instanceof Error ? error.message : String(error);
+  }
+  return { run, job, metrics, ...(metricError ? { metric_error: metricError } : {}), live: run.status === 'active' };
+}
+
+export function opListRuns(store: Store, options: { studyId?: string; status?: string; limit?: number } = {}) {
+  let runs = store.list<Run>('runs');
+  if (options.studyId) runs = runs.filter(r => r.study_id === options.studyId);
+  if (options.status) runs = runs.filter(r => r.status === options.status);
+  const limit = options.limit ?? runs.length;
+  const sliced = runs.slice(-limit).reverse().map(run => {
+    let pts: ReturnType<typeof metricPoints> = [];
+    try {
+      pts = run.ingestion === 'complete' ? metricPoints(store, run) : readLiveMetrics(store, run);
+    } catch { pts = []; }
+    const primary = pts.filter(p => p.name === run.spec.metric).sort((a, b) => a.step - b.step).at(-1) ?? null;
+    return {
+      id: run.id,
+      study_id: run.study_id,
+      parent_run_id: run.parent_run_id ?? null,
+      name: run.spec.name,
+      status: run.status,
+      protocol_epoch: run.protocol_epoch ?? 1,
+      metric: run.spec.metric,
+      final_metric: primary,
+      worktree_branch: run.worktree_branch ?? null,
+      diff_stats: run.diff_stats ?? null,
+      ingestion: run.ingestion,
+    };
+  });
+  return { total: runs.length, runs: sliced };
+}
+
+export function opRunTree(store: Store, studyId?: string) {
+  const tree = buildRunTree(store, studyId);
+  return { study_id: studyId ?? null, tree };
+}
+
+export function opRunDiff(store: Store, runId: string) {
+  const run = store.run(runId);
+  const runDir = runDirectory(store, runId);
+  const patchFile = run.diff_stats?.patch_path
+    ? resolve(store.root, run.diff_stats.patch_path)
+    : join(runDir, 'diff.patch');
+  if (!patchFile.startsWith(runDir + sep)) {
+    throw new Error('Diff patch path escapes run directory');
+  }
+  let patch: string | null = null;
+  if (existsSync(patchFile)) {
+    const size = statSync(patchFile).size;
+    patch = size <= 256 * 1024 ? readFileSync(patchFile, 'utf8') : readTail(patchFile, 256 * 1024).text;
+  }
+  const mutableDiff = runMutableDiffVsParent(store, run);
+  return {
+    run_id: run.id,
+    parent_run_id: run.parent_run_id ?? null,
+    worktree_branch: run.worktree_branch ?? null,
+    diff_stats: run.diff_stats ?? null,
+    mutable_diff: mutableDiff,
+    patch,
+  };
+}
+
+export function opCompareRuns(
+  store: Store,
+  baselineIds: string[],
+  candidateIds: string[],
+  options: { aggregation?: AggregationPoint; rngSeed?: number } = {},
+) {
+  return compareRunsStatistical(store, baselineIds, candidateIds, options);
+}
+
+export function opRunLogs(store: Store, runId: string, tailBytes = 6000) {
+  const run = store.run(runId);
+  const dir = runDirectory(store, runId);
+  return {
+    run_id: runId,
+    status: run.status,
+    stdout: readTail(join(dir, 'stdout.log'), tailBytes),
+    stderr: readTail(join(dir, 'stderr.log'), tailBytes),
+    supervisor: readTail(join(dir, 'supervisor.log'), tailBytes),
+    ...(run.status === 'active' ? { live_metrics: readLiveMetrics(store, run) } : {}),
+  };
+}
+
+export async function opCancelRun(
+  store: Store,
+  runId: string,
+  options: { orphan?: boolean; confirm?: OperationalConfirm; message?: string } = {},
+): Promise<{ cancelled: true; job: Job } | { cancelled: false }> {
+  if (options.orphan) {
+    const confirm = options.confirm;
+    if (confirm) {
+      const msg =
+        options.message ??
+        `Stop orphaned managed process group for run ${runId}? Original exit code and termination signal will remain unknown.`;
+      if (!(await confirm(msg))) {
+        return { cancelled: false };
+      }
+    }
+    const job = await stopManagedRun(store, runId);
+    return { cancelled: true, job };
+  }
+  const job = requestCancellation(store, runId);
+  return { cancelled: true, job };
+}
+
+export function opSinkList(store: Store) {
+  const configured = resolveConfiguredSinks(store).map(s => s.name);
+  return { configured_sinks: configured, supported_builtin_sinks: ['mlflow', 'trackio'] };
+}
+
+export function opSinkStatus(store: Store, runId?: string) {
+  if (runId) {
+    const run = store.run(runId);
+    return { run_id: run.id, sink_status: run.sink_status ?? {}, mlflow: run.mlflow, mlflow_error: run.mlflow_error };
+  }
+  const runs = store.list<Run>('runs').slice(-25).reverse().map(r => ({
+    run_id: r.id,
+    status: r.status,
+    sink_status: r.sink_status ?? {},
+  }));
+  return { runs };
+}
+
+export async function opSinkRetry(store: Store, runId: string, sinkName?: string) {
+  const configured = resolveConfiguredSinks(store, runId);
+  const filtered = sinkName ? configured.filter(s => s.name === sinkName) : configured;
+  if (filtered.length === 0) throw new Error(`Sink not configured: ${sinkName ?? '(none)'}`);
+  const results = await publishToSinks(store, runId, filtered);
+  return {
+    code: results.every(r => r.ok) ? 0 : 1,
+    output: { run_id: runId, results, sink_status: store.run(runId).sink_status ?? {} },
+  };
+}
+
+export function opListEvents(
+  store: Store,
+  options: { limit?: number; since_seq?: number; aggregate_id?: string; type?: string } = {},
+) {
+  const events = store.events({
+    limit: options.limit ?? 100,
+    since_seq: options.since_seq,
+    aggregate_id: options.aggregate_id,
+    type: options.type,
+  });
+  return { count: events.length, events };
+}

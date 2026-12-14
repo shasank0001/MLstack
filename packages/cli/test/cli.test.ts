@@ -1,0 +1,157 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
+import { runMlctl } from '@mlstack/cli';
+
+function initGitRepo(root: string): void {
+  execFileSync('git', ['init', '-b', 'main'], { cwd: root, stdio: 'ignore' });
+  execFileSync('git', ['config', 'user.email', 'test@mlstack.local'], { cwd: root, stdio: 'ignore' });
+  execFileSync('git', ['config', 'user.name', 'MLStack Test'], { cwd: root, stdio: 'ignore' });
+  execFileSync('git', ['add', '.'], { cwd: root, stdio: 'ignore' });
+  execFileSync('git', ['commit', '-m', 'init'], { cwd: root, stdio: 'ignore' });
+}
+
+test('@mlstack/cli runMlctl executes canonical operational commands using only public package APIs', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'mlstack-cli-standalone-'));
+  const cfgDir = mkdtempSync(join(tmpdir(), 'mlstack-cli-cfg-'));
+  try {
+    writeFileSync(join(root, '.gitignore'), '.mlstack/\n');
+    writeFileSync(
+      join(root, 'train.mjs'),
+      [
+        "import { writeFileSync } from 'node:fs';",
+        'const lr = 0.01;',
+        "writeFileSync(process.env.MLSTACK_METRICS_JSONL_PATH, JSON.stringify({ name: 'val_acc', value: lr === 0.05 ? 0.88 : 0.71, step: 1 }) + '\\n');",
+      ].join('\n') + '\n',
+    );
+    writeFileSync(join(root, 'eval.mjs'), '// locked eval\n');
+    initGitRepo(root);
+
+    const cfgFile = join(cfgDir, 'study.json');
+    writeFileSync(
+      cfgFile,
+      JSON.stringify({
+        command_template: [process.execPath, 'train.mjs'],
+        metric: 'val_acc',
+        direction: 'maximize',
+        immutable_paths: ['eval.mjs'],
+        mutable_paths: ['train.mjs'],
+        max_runs: 4,
+        max_wall_time_sec: 30,
+        max_total_wall_time_sec: 120,
+      }),
+    );
+
+    // Help & init
+    const helpRes = await runMlctl(['--help']);
+    assert.equal(helpRes.code, 0);
+    assert.match((helpRes.output as { help: string }).help, /mlctl study step/);
+
+    const initRes = await runMlctl(['init', '--project', root]);
+    assert.equal(initRes.code, 0);
+
+    // Create & approve autonomous study with explicit host confirmation callback
+    const created = (
+      await runMlctl(['study', 'create', '--project', root, '--title', 'CLI Test', '--hypothesis', 'LR sweep', '--mode', 'autonomous', '--config', cfgFile])
+    ).output as { study: { id: string } };
+    const studyId = created.study.id;
+
+    // Declined approval throws cleanly
+    await assert.rejects(
+      runMlctl(['study', 'approve', studyId, '--project', root], { confirm: async () => false }),
+      /Human approval declined/,
+    );
+
+    const approved = await runMlctl(['study', 'approve', studyId, '--project', root], { confirm: async () => true });
+    assert.equal(approved.code, 0);
+
+    // Propose, launch, wait baseline run
+    const spec1 = JSON.stringify({
+      name: 'base',
+      metric: 'val_acc',
+      direction: 'maximize',
+      protocol: { dataset: 'synth', split: 'val', evaluation: 'top1' },
+      seed: 1,
+    });
+    const r1 = (await runMlctl(['run', 'propose', '--project', root, '--study', studyId, '--spec-json', spec1])).output as { run: { id: string } };
+    await runMlctl(['run', 'launch', r1.run.id, '--project', root]);
+    const w1 = await runMlctl(['run', 'wait', r1.run.id, '--project', root, '--timeout', '15']);
+    assert.equal(w1.code, 0);
+
+    // Propose, edit worktree, launch, wait candidate run
+    const spec2 = JSON.stringify({
+      name: 'cand-lr-005',
+      parent_run_id: r1.run.id,
+      metric: 'val_acc',
+      direction: 'maximize',
+      protocol: { dataset: 'synth', split: 'val', evaluation: 'top1' },
+      seed: 2,
+    });
+    const r2 = (await runMlctl(['run', 'propose', '--project', root, '--study', studyId, '--spec-json', spec2])).output as {
+      run: { id: string; worktree_path: string };
+    };
+    const wtTrain = join(resolve(root, r2.run.worktree_path), 'train.mjs');
+    writeFileSync(wtTrain, readFileSync(wtTrain, 'utf8').replace('const lr = 0.01;', 'const lr = 0.05;'));
+    await runMlctl(['run', 'launch', r2.run.id, '--project', root]);
+    const w2 = await runMlctl(['run', 'wait', r2.run.id, '--project', root, '--timeout', '15']);
+    assert.equal(w2.code, 0);
+
+    // Read-only WAL inspection commands: status, runs, tree, diff, compare, step, report, logs, events
+    const status = (await runMlctl(['status', '--project', root])).output as { read_only_wal: boolean; runs_count: number };
+    assert.equal(status.read_only_wal, true);
+    assert.equal(status.runs_count, 2);
+
+    const cmp = (await runMlctl(['compare', r1.run.id, r2.run.id, '--project', root])).output as { delta: number };
+    assert.ok(Math.abs(cmp.delta - 0.17) < 1e-6);
+
+    const step = (await runMlctl(['study', 'step', studyId, '--project', root])).output as {
+      best_run: { id: string; value: number };
+      can_continue: boolean;
+    };
+    assert.equal(step.can_continue, true);
+    assert.equal(step.best_run.id, r2.run.id);
+    assert.equal(step.best_run.value, 0.88);
+
+    const reportPath = join(cfgDir, 'report.html');
+    const report = (await runMlctl(['study', 'report', studyId, '--project', root, '--out', reportPath])).output as {
+      out_path: string;
+      runs_included: number;
+    };
+    assert.equal(report.out_path, reportPath);
+    assert.equal(report.runs_included, 2);
+    assert.equal(existsSync(reportPath), true);
+    assert.match(readFileSync(reportPath, 'utf8'), /MLStack Study Report/);
+
+    const logs = (await runMlctl(['logs', r2.run.id, '--project', root])).output as { run_id: string; status: string };
+    assert.equal(logs.run_id, r2.run.id);
+    assert.equal(logs.status, 'completed');
+
+    const events = (await runMlctl(['events', '--project', root, '--limit', '10'])).output as { count: number };
+    assert.ok(events.count > 0);
+  } finally {
+    rmSync(cfgDir, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test('@mlstack/cli supports pluggable profile and dataset-inspect extensions without hard dependencies', async () => {
+  await assert.rejects(runMlctl(['profile', 'list']), /not registered/);
+  await assert.rejects(runMlctl(['inspect', 'data.csv']), /not registered/);
+
+  const profRes = await runMlctl(['profile', 'list'], {
+    extensions: {
+      listProfiles: () => [{ name: 'mock-profile', directory: '/tmp/mock' }],
+    },
+  });
+  assert.deepEqual(profRes.output, { profiles: [{ name: 'mock-profile', directory: '/tmp/mock' }] });
+
+  const dsRes = await runMlctl(['inspect', 'data.csv', '--label', 'y'], {
+    extensions: {
+      inspectDataset: (targetPath, opts) => ({ format: 'csv', path: targetPath, label: opts?.labelColumn }),
+    },
+  });
+  assert.deepEqual(dsRes.output, { format: 'csv', path: 'data.csv', label: 'y' });
+});

@@ -1,0 +1,521 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { createInterface } from 'node:readline/promises';
+import { stdin, stdout } from 'node:process';
+import { parseArgs } from 'node:util';
+import { Store } from '@mlstack/engine';
+import type { AggregationPoint } from '@mlstack/evaluate';
+import { resolveMlctlExtensions, type MlctlExtensions } from './extensions.js';
+import {
+  opAdoptBaseline,
+  opApproveRun,
+  opApproveStudy,
+  opApproveStudyUnlock,
+  opCancelRun,
+  opCompareRuns,
+  opCompleteStudy,
+  opCreateStudy,
+  opFindPromotableCandidates,
+  opInit,
+  opLaunchRun,
+  opListEvents,
+  opListRuns,
+  opListStudies,
+  opPromoteCandidate,
+  opProposeRun,
+  opProposeStudyUnlock,
+  opPruneStudy,
+  opReconcile,
+  opRejectStudyUnlock,
+  opResumeStudy,
+  opRunDiff,
+  opRunLogs,
+  opRunTree,
+  opShowRun,
+  opShowStudy,
+  opSinkList,
+  opSinkRetry,
+  opSinkStatus,
+  opStatus,
+  opStopStudy,
+  opStudyReport,
+  opStudyStep,
+  opWaitRun,
+} from './operations.js';
+
+export function formatMlctlHelp(): string {
+  return `mlctl — MLStack execution control plane CLI (zero LLM/Pi dependencies)
+
+Global flags:
+  --json                 Compact single-line JSON output (default: formatted JSON)
+  --project <dir>        Project root directory (default: cwd)
+
+Commands (read-only commands read .mlstack/ledger.db directly in WAL mode):
+  mlctl init
+  mlctl status [--study <id>]
+  mlctl reconcile
+  mlctl study create --title <t> --hypothesis <h> [--mode interactive|autonomous] [--config <json>] [--root-run <id>]
+  mlctl study list
+  mlctl study show <study_id>
+  mlctl study approve <study_id> [--yes]            (human TTY confirmation required)
+  mlctl study adopt-baseline <study_id> --run <run_id>
+  mlctl study stop|complete|resume <study_id> [--reason <text>]
+  mlctl study propose-unlock <study_id> --patch <file> --reason <text> [--by <author>]
+  mlctl study approve-unlock <study_id> [--yes]     (human TTY confirmation required)
+  mlctl study reject-unlock <study_id> [--reason <text>]
+  mlctl study candidates <study_id>
+  mlctl study promote <study_id> --runs <id1,id2,...> [--baseline <id1,...>] [--dry-run]
+  mlctl study prune <study_id> [--keep-top-k <k>] [--dry-run]
+  mlctl study step <study_id> [--prompt]
+  mlctl study report <study_id> [--out <file.html>]
+  mlctl profile show [name]
+  mlctl profile list
+  mlctl dataset inspect <path> [--label <col>] [--no-cache]  (alias: mlctl inspect <path>)
+  mlctl run propose --study <study_id> (--spec <file> | --spec-json <json> | --name <n> [--parent <id>] [--seed <int>] [--timeout <sec>] [--artifacts <a,b>])
+  mlctl run approve <run_id> [--yes]                (human TTY confirmation required)
+  mlctl run launch <run_id>
+  mlctl run wait <run_id> [--timeout <sec>]
+  mlctl run show <run_id>
+  mlctl runs [--study <study_id>] [--status <status>] [--limit <n>]
+  mlctl runs tree [--study <study_id>]
+  mlctl tree [--study <study_id>]
+  mlctl diff <run_id>
+  mlctl compare <baseline_id> <candidate_id> [--aggregation final|best|mean] [--seed <int>]
+  mlctl compare --baseline <id1,id2,...> --candidate <id3,id4,...> [--aggregation final|best|mean] [--seed <int>]
+  mlctl logs <run_id> [--tail <bytes>]
+  mlctl cancel <run_id> [--orphan] [--yes]          (--orphan requires human TTY confirmation)
+  mlctl sink list | status [<run_id>] | retry <run_id> [--sink <name>]
+  mlctl events [--limit <n>] [--since <seq>] [--aggregate <id>] [--type <type>]
+`;
+}
+
+function required(value: string | undefined, label: string): string {
+  if (!value || !value.trim()) throw new Error(`Missing required argument: ${label}`);
+  return value;
+}
+
+function parseIntFlag(value: string | undefined, label: string, min = 0): number | undefined {
+  if (value === undefined) return undefined;
+  const parsed = Number(value);
+  if (!Number.isInteger(parsed) || parsed < min) {
+    throw new Error(`${label} must be an integer >= ${min} (got ${value})`);
+  }
+  return parsed;
+}
+
+export interface MlctlOptions {
+  confirm?: (message: string) => Promise<boolean>;
+  extensions?: Partial<MlctlExtensions>;
+}
+
+/**
+ * Enforce a human-approval boundary on `study approve`, `study approve-unlock`, and `run approve`.
+ * Non-interactive shells (such as external coding agents) fail closed unless an explicit
+ * host-provided confirmation callback or `MLSTACK_ALLOW_NON_INTERACTIVE_APPROVAL=1` + `--yes` is set.
+ */
+export async function requireHumanApproval(
+  message: string,
+  yesFlag: boolean,
+  confirmOverride?: (message: string) => Promise<boolean>,
+): Promise<void> {
+  if (confirmOverride) {
+    if (!(await confirmOverride(message))) {
+      throw new Error('Human approval declined');
+    }
+    return;
+  }
+  if (stdin.isTTY && stdout.isTTY) {
+    if (yesFlag) return;
+    const rl = createInterface({ input: stdin, output: stdout });
+    try {
+      const answer = (await rl.question(`${message}\nType yes to approve: `)).trim().toLowerCase();
+      if (answer !== 'yes') throw new Error('Human approval declined');
+      return;
+    } finally {
+      rl.close();
+    }
+  }
+  if (yesFlag && process.env.MLSTACK_ALLOW_NON_INTERACTIVE_APPROVAL === '1') {
+    return;
+  }
+  throw new Error(
+    'Human approval requires an interactive terminal (TTY). Agents cannot self-approve studies, unlocks, or runs.',
+  );
+}
+
+function makeHumanConfirm(yesFlag: boolean, confirmOverride?: (message: string) => Promise<boolean>) {
+  return async (message: string): Promise<boolean> => {
+    try {
+      await requireHumanApproval(message, yesFlag, confirmOverride);
+      return true;
+    } catch (error) {
+      if (error instanceof Error && error.message === 'Human approval declined') return false;
+      throw error;
+    }
+  };
+}
+
+export async function runMlctl(argv: string[], options: MlctlOptions = {}): Promise<{ code: number; output: unknown }> {
+  const { values, positionals } = parseArgs({
+    args: argv,
+    allowPositionals: true,
+    options: {
+      json: { type: 'boolean', default: false },
+      help: { type: 'boolean', short: 'h', default: false },
+      yes: { type: 'boolean', short: 'y', default: false },
+      project: { type: 'string' },
+      study: { type: 'string' },
+      title: { type: 'string' },
+      hypothesis: { type: 'string' },
+      mode: { type: 'string' },
+      config: { type: 'string' },
+      'root-run': { type: 'string' },
+      run: { type: 'string' },
+      runs: { type: 'string' },
+      'keep-top-k': { type: 'string' },
+      'dry-run': { type: 'boolean', default: false },
+      prompt: { type: 'boolean', default: false },
+      patch: { type: 'string' },
+      reason: { type: 'string' },
+      by: { type: 'string' },
+      spec: { type: 'string' },
+      'spec-json': { type: 'string' },
+      name: { type: 'string' },
+      parent: { type: 'string' },
+      'split-digest': { type: 'string' },
+      'split-role': { type: 'string' },
+      status: { type: 'string' },
+      limit: { type: 'string' },
+      since: { type: 'string' },
+      aggregate: { type: 'string' },
+      type: { type: 'string' },
+      tail: { type: 'string' },
+      baseline: { type: 'string' },
+      candidate: { type: 'string' },
+      aggregation: { type: 'string' },
+      seed: { type: 'string' },
+      orphan: { type: 'boolean', default: false },
+      label: { type: 'string' },
+      'no-cache': { type: 'boolean', default: false },
+      timeout: { type: 'string' },
+      artifacts: { type: 'string' },
+      sink: { type: 'string' },
+      out: { type: 'string' },
+    },
+  });
+
+  const [cmd, sub, arg3] = positionals;
+  if (values.help || !cmd || cmd === 'help') {
+    return { code: 0, output: { help: formatMlctlHelp() } };
+  }
+
+  const ext = resolveMlctlExtensions(options.extensions);
+  if (cmd === 'inspect' || (cmd === 'dataset' && sub === 'inspect')) {
+    if (!ext.inspectDataset) {
+      throw new Error('Dataset inspection extension is not registered in this CLI runtime');
+    }
+    const targetPath = required(cmd === 'dataset' ? arg3 : sub, '<path>');
+    const root = resolve(values.project ?? process.env.MLSTACK_PROJECT ?? process.cwd());
+    const result = ext.inspectDataset(targetPath, {
+      projectRoot: root,
+      labelColumn: values.label,
+      noCache: values['no-cache'],
+    });
+    return { code: 0, output: result };
+  }
+  if (cmd === 'profile') {
+    if (sub === 'list') {
+      if (!ext.listProfiles) throw new Error('Profile discovery extension is not registered in this CLI runtime');
+      return { code: 0, output: { profiles: ext.listProfiles() } };
+    }
+    if (sub === 'show' || !sub) {
+      if (!ext.loadProfile) throw new Error('Profile loader extension is not registered in this CLI runtime');
+      return { code: 0, output: ext.loadProfile(arg3 ?? 'researcher') };
+    }
+    throw new Error(`Unknown profile subcommand: ${sub}`);
+  }
+
+  const root = resolve(values.project ?? process.env.MLSTACK_PROJECT ?? process.cwd());
+  const isReadOnlyCommand =
+    cmd === 'status' ||
+    cmd === 'runs' ||
+    cmd === 'tree' ||
+    cmd === 'diff' ||
+    cmd === 'compare' ||
+    cmd === 'logs' ||
+    cmd === 'events' ||
+    (cmd === 'sink' && (sub === 'list' || sub === 'status')) ||
+    (cmd === 'study' && (sub === 'list' || sub === 'show' || sub === 'step' || sub === 'candidates' || sub === 'report' || (sub === 'prune' && values['dry-run']) || (sub === 'promote' && values['dry-run']))) ||
+    (cmd === 'run' && (sub === 'show' || sub === 'wait'));
+
+  const humanConfirm = makeHumanConfirm(values.yes, options.confirm);
+  const store = new Store(root, { readOnly: isReadOnlyCommand });
+  try {
+    switch (cmd) {
+      case 'init':
+        return { code: 0, output: opInit(store) };
+
+      case 'reconcile':
+        return { code: 0, output: opReconcile(store) };
+
+      case 'status':
+        return { code: 0, output: opStatus(store, values.study) };
+
+      case 'study': {
+        switch (sub) {
+          case 'list':
+            return { code: 0, output: { studies: opListStudies(store, true) } };
+          case 'show': {
+            const studyId = required(arg3 ?? values.study, '<study_id>');
+            return { code: 0, output: opShowStudy(store, studyId) };
+          }
+          case 'create': {
+            const title = required(values.title, '--title');
+            const hypothesis = required(values.hypothesis, '--hypothesis');
+            const mode = values.mode ?? (values.config ? 'autonomous' : 'interactive');
+            if (mode !== 'interactive' && mode !== 'autonomous') {
+              throw new Error(`--mode must be interactive or autonomous (got ${mode})`);
+            }
+            const cfg =
+              mode === 'autonomous'
+                ? (JSON.parse(readFileSync(resolve(required(values.config, '--config')), 'utf8')) as Record<string, unknown>)
+                : undefined;
+            const study = opCreateStudy(store, {
+              title,
+              hypothesis,
+              mode,
+              config: cfg,
+              rootRunId: values['root-run'],
+            });
+            return { code: 0, output: { study } };
+          }
+          case 'approve': {
+            const studyId = required(arg3 ?? values.study, '<study_id>');
+            const res = await opApproveStudy(store, studyId, humanConfirm);
+            if (!res.approved) throw new Error('Human approval declined');
+            return { code: 0, output: { study: res.study } };
+          }
+          case 'adopt-baseline': {
+            const studyId = required(arg3 ?? values.study, '<study_id>');
+            const runId = required(values.run, '--run');
+            return { code: 0, output: { study: opAdoptBaseline(store, studyId, runId) } };
+          }
+          case 'stop': {
+            const studyId = required(arg3 ?? values.study, '<study_id>');
+            return { code: 0, output: { study: opStopStudy(store, studyId, values.reason) } };
+          }
+          case 'complete': {
+            const studyId = required(arg3 ?? values.study, '<study_id>');
+            return { code: 0, output: { study: opCompleteStudy(store, studyId, values.reason) } };
+          }
+          case 'resume': {
+            const studyId = required(arg3 ?? values.study, '<study_id>');
+            return { code: 0, output: { study: opResumeStudy(store, studyId, values.reason) } };
+          }
+          case 'candidates': {
+            const studyId = required(arg3 ?? values.study, '<study_id>');
+            return { code: 0, output: opFindPromotableCandidates(store, studyId) };
+          }
+          case 'propose-unlock': {
+            const studyId = required(arg3 ?? values.study, '<study_id>');
+            const patch = required(values.patch, '--patch');
+            const reason = required(values.reason, '--reason');
+            return { code: 0, output: { study: opProposeStudyUnlock(store, studyId, patch, reason, values.by ?? 'cli') } };
+          }
+          case 'approve-unlock': {
+            const studyId = required(arg3 ?? values.study, '<study_id>');
+            const res = await opApproveStudyUnlock(store, studyId, humanConfirm);
+            if (!res.approved) throw new Error('Human approval declined');
+            return { code: 0, output: res.result };
+          }
+          case 'reject-unlock': {
+            const studyId = required(arg3 ?? values.study, '<study_id>');
+            return { code: 0, output: { study: opRejectStudyUnlock(store, studyId, values.reason) } };
+          }
+          case 'promote': {
+            const studyId = required(arg3 ?? values.study, '<study_id>');
+            const candIds = required(values.runs, '--runs').split(',').map(s => s.trim()).filter(Boolean);
+            const baseIds = values.baseline ? values.baseline.split(',').map(s => s.trim()).filter(Boolean) : undefined;
+            return { code: 0, output: opPromoteCandidate(store, studyId, candIds, baseIds, values['dry-run']) };
+          }
+          case 'prune': {
+            const studyId = required(arg3 ?? values.study, '<study_id>');
+            const keepTopK = parseIntFlag(values['keep-top-k'], '--keep-top-k', 1);
+            return { code: 0, output: opPruneStudy(store, studyId, { keepTopK, dryRun: values['dry-run'] }) };
+          }
+          case 'step': {
+            const studyId = required(arg3 ?? values.study, '<study_id>');
+            const packet = opStudyStep(store, studyId);
+            if (values.prompt) {
+              return {
+                code: 0,
+                output: {
+                  study_id: studyId,
+                  iteration: packet.iteration,
+                  can_continue: packet.can_continue,
+                  next_action: packet.next_action,
+                  prompt: packet.prompt,
+                },
+              };
+            }
+            return { code: 0, output: packet };
+          }
+          case 'report': {
+            const studyId = required(arg3 ?? values.study, '<study_id>');
+            return { code: 0, output: opStudyReport(store, studyId, values.out) };
+          }
+          default:
+            throw new Error(`Unknown study subcommand: ${sub ?? '(none)'}`);
+        }
+      }
+
+      case 'run': {
+        switch (sub) {
+          case 'propose': {
+            const studyId = required(values.study, '--study');
+            let specObj: Record<string, unknown>;
+            if (values.spec) {
+              specObj = JSON.parse(readFileSync(resolve(values.spec), 'utf8')) as Record<string, unknown>;
+            } else if (values['spec-json']) {
+              specObj = JSON.parse(values['spec-json']) as Record<string, unknown>;
+            } else if (values.name) {
+              specObj = {
+                name: values.name,
+                ...(values.parent ? { parent_run_id: values.parent } : {}),
+                ...(values.seed !== undefined ? { seed: parseIntFlag(values.seed, '--seed', -2147483648) } : {}),
+                ...(values.timeout !== undefined ? { timeout_seconds: parseIntFlag(values.timeout, '--timeout', 1) } : {}),
+                ...(values.artifacts ? { artifacts: values.artifacts.split(',').map(s => s.trim()).filter(Boolean) } : {}),
+                ...(values['split-digest'] ? { split_digest: values['split-digest'] } : {}),
+                ...(values['split-role'] ? { split_role: values['split-role'] } : {}),
+              };
+            } else {
+              throw new Error('Missing required argument: --spec, --spec-json, or --name');
+            }
+            return { code: 0, output: { run: opProposeRun(store, studyId, specObj) } };
+          }
+          case 'approve': {
+            const runId = required(arg3 ?? values.run, '<run_id>');
+            const res = await opApproveRun(store, runId, humanConfirm);
+            if (!res.approved) throw new Error('Human approval declined');
+            return { code: 0, output: { run: res.run } };
+          }
+          case 'launch': {
+            const runId = required(arg3 ?? values.run, '<run_id>');
+            return { code: 0, output: opLaunchRun(store, runId) };
+          }
+          case 'wait': {
+            const runId = required(arg3 ?? values.run, '<run_id>');
+            const timeoutSec = parseIntFlag(values.timeout, '--timeout', 1) ?? 120;
+            return await opWaitRun(store, runId, timeoutSec);
+          }
+          case 'show': {
+            const runId = required(arg3 ?? values.run, '<run_id>');
+            return { code: 0, output: opShowRun(store, runId) };
+          }
+          default:
+            throw new Error(`Unknown run subcommand: ${sub ?? '(none)'}`);
+        }
+      }
+
+      case 'runs': {
+        if (sub === 'tree') {
+          return { code: 0, output: opRunTree(store, values.study) };
+        }
+        return {
+          code: 0,
+          output: opListRuns(store, {
+            studyId: values.study,
+            status: values.status,
+            limit: parseIntFlag(values.limit, '--limit', 1),
+          }),
+        };
+      }
+
+      case 'tree':
+        return { code: 0, output: opRunTree(store, values.study) };
+
+      case 'diff': {
+        const runId = required(sub ?? values.run, '<run_id>');
+        return { code: 0, output: opRunDiff(store, runId) };
+      }
+
+      case 'compare': {
+        let baselineIds: string[] = [];
+        let candidateIds: string[] = [];
+        if (values.baseline || values.candidate) {
+          baselineIds = required(values.baseline, '--baseline').split(',').map(s => s.trim()).filter(Boolean);
+          candidateIds = required(values.candidate, '--candidate').split(',').map(s => s.trim()).filter(Boolean);
+        } else {
+          baselineIds = [required(sub, '<baseline_id>')];
+          candidateIds = [required(arg3, '<candidate_id>')];
+        }
+        const aggregation = (values.aggregation ?? 'final') as AggregationPoint;
+        if (!['final', 'best', 'mean'].includes(aggregation)) {
+          throw new Error('--aggregation must be final, best, or mean');
+        }
+        const rngSeed = values.seed !== undefined ? Number(values.seed) : 20261210;
+        if (!Number.isInteger(rngSeed)) throw new Error('--seed must be an integer');
+        return { code: 0, output: opCompareRuns(store, baselineIds, candidateIds, { aggregation, rngSeed }) };
+      }
+
+      case 'logs': {
+        const runId = required(sub ?? values.run, '<run_id>');
+        const tailBytes = Math.min(65536, parseIntFlag(values.tail, '--tail', 256) ?? 6000);
+        return { code: 0, output: opRunLogs(store, runId, tailBytes) };
+      }
+
+      case 'cancel': {
+        const runId = required(sub ?? values.run, '<run_id>');
+        const res = await opCancelRun(store, runId, {
+          orphan: values.orphan,
+          confirm: values.orphan ? humanConfirm : undefined,
+        });
+        if (!res.cancelled) throw new Error('Human approval declined');
+        return { code: 0, output: { job: res.job } };
+      }
+
+      case 'sink': {
+        if (sub === 'list') return { code: 0, output: opSinkList(store) };
+        if (sub === 'status') return { code: 0, output: opSinkStatus(store, arg3 ?? values.run) };
+        if (sub === 'retry') {
+          const runId = required(arg3 ?? values.run, '<run_id>');
+          return await opSinkRetry(store, runId, values.sink);
+        }
+        throw new Error(`Unknown sink subcommand: ${sub ?? '(none)'}`);
+      }
+
+      case 'events':
+        return {
+          code: 0,
+          output: opListEvents(store, {
+            limit: parseIntFlag(values.limit, '--limit', 1) ?? 100,
+            since_seq: parseIntFlag(values.since, '--since', 0),
+            aggregate_id: values.aggregate,
+            type: values.type,
+          }),
+        };
+
+      default:
+        throw new Error(`Unknown command: ${cmd}`);
+    }
+  } finally {
+    store.close();
+  }
+}
+
+export async function runMlctlCli(argv: string[], options: MlctlOptions = {}): Promise<void> {
+  const compact = argv.includes('--json');
+  try {
+    const { code, output } = await runMlctl(argv, options);
+    if (output && typeof output === 'object' && 'help' in output && !compact) {
+      console.log((output as { help: string }).help);
+    } else {
+      console.log(compact ? JSON.stringify(output) : JSON.stringify(output, null, 2));
+    }
+    process.exitCode = code;
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error);
+    console.error(compact ? JSON.stringify({ error: msg }) : JSON.stringify({ error: msg }, null, 2));
+    process.exitCode = 1;
+  }
+}
