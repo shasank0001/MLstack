@@ -1,4 +1,5 @@
 import type { Protocol } from './protocol.js';
+export { artifactLimits } from './protocol.js';
 
 export interface EvidenceRef {
   run_id: string;
@@ -33,12 +34,6 @@ export interface CheckpointRef {
   path: string;
   sha256: string;
 }
-
-export const artifactLimits = {
-  files: 32,
-  fileBytes: 64 * 1024 * 1024,
-  totalBytes: 256 * 1024 * 1024,
-};
 
 export interface CapturedFile {
   path: string;

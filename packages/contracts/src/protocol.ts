@@ -1,4 +1,8 @@
-import { artifactLimits } from './evidence.js';
+export const artifactLimits = {
+  files: 32,
+  fileBytes: 64 * 1024 * 1024,
+  totalBytes: 256 * 1024 * 1024,
+};
 
 export type SplitRole = 'validation' | 'holdout' | 'test';
 export type OptimizationDirection = 'maximize' | 'minimize';

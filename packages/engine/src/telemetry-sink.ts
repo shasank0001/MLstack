@@ -121,7 +121,8 @@ function resolveDetachedSinkNames(store: Store, runId: string, activeSinks: Tele
       const study = store.study(run.study_id);
       if (study.config?.sinks && study.config.sinks.length > 0) studySinkNames = study.config.sinks;
     } catch { /* Run/study may not exist yet. */ }
-    const requested = studySinkNames ?? fileCfg.sinks ?? ['mlflow'];
+    const fileSinks = fileCfg.sinks && fileCfg.sinks.length > 0 ? fileCfg.sinks : undefined;
+    const requested = studySinkNames ?? fileSinks ?? ['mlflow'];
     for (const name of requested) {
       if (detachedBuiltinNames.has(name)) names.add(name);
     }
@@ -171,6 +172,7 @@ export function dispatchAsyncSinks(store: Store, runId: string): void {
   const customSinks = activeSinks.filter(s => !detachedBuiltinNames.has(s.name));
   const builtinNames = resolveDetachedSinkNames(store, runId, activeSinks);
   const runnerScript = getAsyncSinkRunnerScript();
+  const runnerMissing = !!(runnerScript && !existsSync(runnerScript));
   const mlflowMissing = builtinNames.includes('mlflow') && !!(process.env.MLSTACK_PYTHON && !existsSync(process.env.MLSTACK_PYTHON));
 
   const allDispatchedNames = [
@@ -186,6 +188,9 @@ export function dispatchAsyncSinks(store: Store, runId: string): void {
       if (name === 'mlflow' && mlflowMissing) {
         const msg = `MLflow Python interpreter not found: ${process.env.MLSTACK_PYTHON}`;
         run.mlflow_error = msg;
+        pending[name] = { status: 'error', updated_at: now(), error: msg };
+      } else if (builtinNames.includes(name) && runnerMissing) {
+        const msg = `Async sink runner script not found: ${runnerScript}`;
         pending[name] = { status: 'error', updated_at: now(), error: msg };
       } else {
         pending[name] = { status: 'pending', updated_at: now(), error: null };
@@ -212,7 +217,7 @@ export function dispatchAsyncSinks(store: Store, runId: string): void {
   }
 
   const spawnableBuiltins = builtinNames.filter(name => !(name === 'mlflow' && mlflowMissing));
-  if (spawnableBuiltins.length === 0 || !runnerScript || !existsSync(runnerScript)) return;
+  if (spawnableBuiltins.length === 0 || !runnerScript || runnerMissing) return;
 
   const child = spawn(process.execPath, [runnerScript, store.root, runId, spawnableBuiltins.join(',')], {
     detached: true,

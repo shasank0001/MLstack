@@ -1,5 +1,5 @@
 import { closeSync, existsSync, mkdirSync, openSync, realpathSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { MetricPoint } from '@mlstack/contracts';
 import { Store, now } from './store.js';
@@ -28,13 +28,16 @@ import { finalizeWorkerRun } from './worker-finalize.js';
 
 export function resolvePythonHelperDir(): string {
   if (process.env.MLSTACK_PYTHON_DIR && existsSync(process.env.MLSTACK_PYTHON_DIR)) {
-    return process.env.MLSTACK_PYTHON_DIR;
+    return resolve(process.env.MLSTACK_PYTHON_DIR);
   }
-  for (const rel of ['../../../python', '../../python']) {
-    const candidate = fileURLToPath(new URL(rel, import.meta.url));
+  let selfPath = fileURLToPath(import.meta.url);
+  try { selfPath = realpathSync(selfPath); } catch { /* Use raw path if realpath fails. */ }
+  const selfDir = dirname(selfPath);
+  for (const rel of ['../../../python', '../../python', '../../../../python']) {
+    const candidate = resolve(selfDir, rel);
     if (existsSync(candidate)) return candidate;
   }
-  return fileURLToPath(new URL('../../../python', import.meta.url));
+  return resolve(selfDir, '../../../python');
 }
 
 export async function runWorker(root: string, jobId: string): Promise<void> {

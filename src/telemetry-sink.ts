@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import {
   dispatchAsyncSinks,
+  getAsyncSinkRunnerScript,
   loadProjectSinksConfig,
   metricPoints,
   publishToSinks,
@@ -105,7 +106,9 @@ export class TrackioTelemetrySink implements TelemetrySink {
 registerTelemetrySink(new MlflowTelemetrySink());
 registerBuiltinSinkFactory('mlflow', () => new MlflowTelemetrySink());
 registerBuiltinSinkFactory('trackio', cfg => new TrackioTelemetrySink(cfg.trackio ?? {}));
-setAsyncSinkRunnerScript(fileURLToPath(import.meta.url));
+if (!getAsyncSinkRunnerScript()) {
+  setAsyncSinkRunnerScript(fileURLToPath(import.meta.url));
+}
 
 const isEntrypoint = (() => {
   if (!process.argv[1]) return false;
