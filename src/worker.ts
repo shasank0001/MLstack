@@ -1,6 +1,8 @@
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { runWorker } from '@mlstack/engine/worker';
+import './study.js';
+import './telemetry-sink.js';
 
 export { resolvePythonHelperDir, runWorker } from '@mlstack/engine/worker';
 

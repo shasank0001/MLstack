@@ -12,6 +12,17 @@ import { localNodeId, visibleDeviceIds, type ExecutionBackend } from './backend.
 import { getAsyncSinkRunnerScript } from './telemetry-sink.js';
 import type { Job, ProcessIdentity } from './types.js';
 
+let configuredWorkerScript: string | null = null;
+
+/** Configure an alternate detached worker entrypoint (e.g. root wrapper that wires Evaluate/sinks). */
+export function setWorkerScript(scriptPath: string | null): void {
+  configuredWorkerScript = scriptPath;
+}
+
+export function getWorkerScript(): string | null {
+  return configuredWorkerScript ?? process.env.MLSTACK_WORKER_SCRIPT ?? null;
+}
+
 export const localPosixBackend: ExecutionBackend = {
   name: 'local',
   nodeId: localNodeId(),
@@ -20,10 +31,14 @@ export const localPosixBackend: ExecutionBackend = {
     const log = openSync(join(dir, 'supervisor.log'), 'a', 0o600);
     const sinkRunner = getAsyncSinkRunnerScript();
     const env: NodeJS.ProcessEnv = sinkRunner ? { ...process.env, MLSTACK_SINK_RUNNER: sinkRunner } : process.env;
+    const workerOverride = getWorkerScript();
+    const workerEntry = workerOverride && existsSync(workerOverride)
+      ? workerOverride
+      : fileURLToPath(new URL('./worker.js', import.meta.url));
     try {
       const child = spawn(
         process.execPath,
-        [fileURLToPath(new URL('./worker.js', import.meta.url)), store.root, job.id],
+        [workerEntry, store.root, job.id],
         { detached: true, stdio: ['ignore', log, log], cwd: store.root, env },
       );
       child.on('error', error => {

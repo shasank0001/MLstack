@@ -41,54 +41,105 @@ export function registerPromotionComparator(comparator: PromotionComparator | nu
   registeredPromotionComparator = comparator;
 }
 
-function defaultPromotionComparison(
+export function defaultPromotionComparison(
   store: Store,
   baselineRunIds: string[],
   candidateRunIds: string[],
 ): PromotionComparisonInput {
-  const firstBase = store.run(baselineRunIds[0]!);
-  const reasons: string[] = [];
-  let incompatible = false;
-  let insufficient = false;
-  const baseVals: number[] = [];
-  const candVals: number[] = [];
+  if (!baselineRunIds.length || !candidateRunIds.length) {
+    throw new Error('Both baseline and candidate run IDs are required');
+  }
+  const uniqueBase = new Set(baselineRunIds);
+  const uniqueCand = new Set(candidateRunIds);
+  if (uniqueBase.size !== baselineRunIds.length || uniqueCand.size !== candidateRunIds.length) {
+    throw new Error('Duplicate run IDs are not allowed within baseline or candidate groups');
+  }
+  for (const runId of uniqueBase) {
+    if (uniqueCand.has(runId)) throw new Error(`Run ${runId} cannot appear in both baseline and candidate groups`);
+  }
 
-  for (const baseId of baselineRunIds) {
-    const run = store.run(baseId);
+  const baselineRuns = baselineRunIds.map(runId => store.run(runId));
+  const candidateRuns = candidateRunIds.map(runId => store.run(runId));
+  const allRuns = [...baselineRuns, ...candidateRuns];
+
+  // Hard refusal on cross-epoch comparisons.
+  const epochs = [...new Set(allRuns.map(r => r.protocol_epoch ?? 1))];
+  if (epochs.length > 1) {
+    throw new Error(`Refusing cross-epoch comparison: runs span protocol_epoch values [${epochs.join(', ')}]`);
+  }
+
+  const firstBase = baselineRuns[0]!;
+  const reasons: string[] = [];
+  let mismatch = false;
+  let missing = false;
+
+  for (const field of ['dataset', 'split', 'evaluation'] as const) {
+    const nonNull = new Set(allRuns.map(r => r.spec.protocol[field]).filter((v): v is string => !!v));
+    if (nonNull.size > 1) {
+      mismatch = true;
+      reasons.push(`Different ${field}: ${[...nonNull].join(' / ')}`);
+    }
+    if (allRuns.some(r => !r.spec.protocol[field])) {
+      missing = true;
+      reasons.push(`Unknown ${field} identity`);
+    }
+  }
+  const metricsSet = new Set(allRuns.map(r => `${r.spec.metric}::${r.spec.direction}`));
+  if (metricsSet.size > 1) {
+    mismatch = true;
+    reasons.push('Different primary metric or optimization direction');
+  }
+  for (const run of allRuns.slice(1)) {
+    const facts = comparisonFacts(store, firstBase.id, run.id);
+    if (facts.compatibility === 'not_directly_comparable') {
+      mismatch = true;
+      reasons.push(...facts.reasons);
+    } else if (facts.compatibility === 'insufficient_information') {
+      missing = true;
+      reasons.push(...facts.reasons);
+    }
+  }
+
+  const baseVals: number[] = [];
+  for (const run of baselineRuns) {
     const val = finalPrimaryMetric(store, run);
     if (val === null) {
-      insufficient = true;
-      reasons.push(`Primary metric unavailable for baseline ${baseId}`);
+      missing = true;
+      reasons.push(`Primary metric unavailable for ${run.id}`);
     } else {
       baseVals.push(val);
     }
-  }
-  for (const candId of candidateRunIds) {
-    const facts = comparisonFacts(store, firstBase.id, candId);
-    if (facts.compatibility === 'not_directly_comparable') {
-      incompatible = true;
-      reasons.push(...facts.reasons);
-    } else if (facts.compatibility === 'insufficient_information') {
-      insufficient = true;
-      reasons.push(...facts.reasons);
-    }
-    const val = finalPrimaryMetric(store, store.run(candId));
-    if (val === null) {
-      insufficient = true;
-      reasons.push(`Primary metric unavailable for candidate ${candId}`);
-    } else {
-      candVals.push(val);
+    if (run.status !== 'completed') {
+      missing = true;
+      reasons.push(`${run.id} status is ${run.status}`);
     }
   }
 
-  const compatibility = incompatible
+  const candVals: number[] = [];
+  for (const run of candidateRuns) {
+    const val = finalPrimaryMetric(store, run);
+    if (val === null) {
+      missing = true;
+      reasons.push(`Primary metric unavailable for ${run.id}`);
+    } else {
+      candVals.push(val);
+    }
+    if (run.status !== 'completed') {
+      missing = true;
+      reasons.push(`${run.id} status is ${run.status}`);
+    }
+  }
+
+  const compatibility = mismatch
     ? 'not_directly_comparable'
-    : insufficient
+    : missing
       ? 'insufficient_information'
       : 'comparable';
   const baseline_mean = baseVals.length > 0 ? baseVals.reduce((a, b) => a + b, 0) / baseVals.length : null;
   const candidate_mean = candVals.length > 0 ? candVals.reduce((a, b) => a + b, 0) / candVals.length : null;
-  const delta = baseline_mean !== null && candidate_mean !== null ? candidate_mean - baseline_mean : null;
+  const delta = baseline_mean !== null && candidate_mean !== null && compatibility !== 'not_directly_comparable'
+    ? candidate_mean - baseline_mean
+    : null;
   return {
     compatibility,
     reasons: [...new Set(reasons)],
@@ -1056,12 +1107,16 @@ export function evaluatePromotionGate(
         const improved = cmp.direction === 'maximize' ? cmp.delta > 0 : cmp.delta < 0;
         if (!improved) {
           reasons.push(`Candidate mean (${cmp.candidate_mean}) did not improve over baseline mean (${cmp.baseline_mean})`);
-        } else if (study.config?.promote_require_ci && cmp.n >= 5 && cmp.bootstrap_ci) {
-          const ciExcludesZero = cmp.direction === 'maximize'
-            ? cmp.bootstrap_ci.lower > 0
-            : cmp.bootstrap_ci.upper < 0;
-          if (!ciExcludesZero) {
-            reasons.push(`Bootstrap 95% CI [${cmp.bootstrap_ci.lower}, ${cmp.bootstrap_ci.upper}] includes 0 (promote_require_ci=true)`);
+        } else if (study.config?.promote_require_ci && cmp.n >= 5) {
+          if (!cmp.bootstrap_ci) {
+            reasons.push('Bootstrap 95% CI unavailable (no statistical comparator registered) while promote_require_ci=true');
+          } else {
+            const ciExcludesZero = cmp.direction === 'maximize'
+              ? cmp.bootstrap_ci.lower > 0
+              : cmp.bootstrap_ci.upper < 0;
+            if (!ciExcludesZero) {
+              reasons.push(`Bootstrap 95% CI [${cmp.bootstrap_ci.lower}, ${cmp.bootstrap_ci.upper}] includes 0 (promote_require_ci=true)`);
+            }
           }
         }
       }
