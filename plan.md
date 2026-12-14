@@ -1,6 +1,6 @@
 # MLStack — project plan and progress
 
-**Phase 1 modular refactoring complete (Sprints 0–7) · 14 December 2026.** All five workspaces (`@mlstack/contracts`, `@mlstack/engine`, `@mlstack/evaluate`, `@mlstack/autonomy`, `@mlstack/cli`), standalone `skills/` + `workflows/`, and isolated `integrations/` are verified independently and together. Feature freeze is lifted; Phase 2 Sprint 8 (Behavioral correctness & evaluation rigor) is next.
+**Phase 2 · Sprint 8 complete (Behavioral correctness & evaluation rigor) · 14 December 2026.** All seven Sprint 0 behavioral issues (`E1`, `E2`, `A1`, `A2`, `R1`, `I1`, `C1`), explicit evidence provenance & external run import, and additive `job_kind` + immutable `checkpoint_ref` support are shipped and verified (**167/167 passing, 0 skips**). Sprint 9 (Frictionless onboarding & real-repo validation) is next.
 
 This is the persistent project tracker for MLStack. Update it as the project develops: keep the roadmap, locked decisions, completed work, current focus, verification results, and remaining work in one place. A written implementation is not considered validated until its behavior has been checked.
 
@@ -133,13 +133,14 @@ Goal: Prove every package works independently and together before unfreezing fea
 
 ## Phase 2 · Product capabilities, behavioral fixes & validation (starts after Sprint 7)
 
-### Sprint 8 · Behavioral correctness & evaluation rigor — Next
+### Sprint 8 · Behavioral correctness & evaluation rigor (Completed 14 December 2026)
 
-- [ ] Fix recorded Sprint 0 behavioral issues with dedicated regression tests: `E1` (`promote_require_ci` strict insufficient-evidence handling), `E2` (explicit comparability tiers for budget/seed/split digest/holdout), `A1` (mixed-success lineage instead of naive dead-branch flagging), `A2` (morning-after automatic evidence reconciliation when budget ends), `R1` (epoch-separated report charts), `I1` (explicit live-eval model enforcement), and resolve `C1` (`AutonomousStudyConfig.max_concurrent_runs` semantics for the GPU slot pool).
-- [ ] Add explicit evidence provenance classifications (`reported`, `imported`, `managed`, `reproduced`) cleanly compatible with existing `Run.kind` (`managed` | `imported`), plus external-experiment import/validation in `Contracts` + `Evaluate`.
-- [ ] Add additive contract & Engine support for `job_kind` (`train` | `eval` | `train_eval`) and first-class immutable `checkpoint_ref` artifacts (`checkpoint_saved` event, `'checkpoint'` role in `CapturedFile` / `EvidenceRef`, and atomic write convention).
+- [x] Fix recorded Sprint 0 behavioral issues with dedicated regression tests: `E1` (`promote_require_ci` fails closed when `n < 5` across `@mlstack/evaluate` and `@mlstack/engine`), `E2` (`split_digest` mismatch fails comparability; additive `comparability_tier`: `strict_matched` | `label_matched_budget_differs` | `unmatched` + step/seed/holdout warnings), `A1` (dead-branch detection requires `>= 2` failed/regressed children, `0` improved children, and excludes `best_run` ancestors), `A2` (additive `budget_summary` reconciliation block on `budget_exhausted` without silent promotion), `R1` (epoch-separated HTML report trajectory and Pareto charts), `I1` (fail-fast exit 2 in `scripts/agent-eval.ts` and `scripts/skill-eval.ts` when `MLSTACK_LIVE_MODEL`/`--model` is omitted), and `C1` (`AutonomousStudyConfig.max_concurrent_runs` validation + `effective_max_concurrent_runs: 1` surfacing with note when `> 1`).
+- [x] Add explicit evidence provenance classifications (`reported` | `imported` | `managed` | `reproduced`) cleanly compatible with existing `Run.kind` (`managed` | `imported`), plus external-experiment import/validation in `@mlstack/contracts` (`validateExternalExperimentImport`, `externalImportToRunRecord`), `@mlstack/evaluate` (`validateExternalExperimentResult`, provenance warnings, blocking `reported` promotions), `@mlstack/engine` (`importExternalRun`), and `@mlstack/cli` (`mlctl run import`).
+- [x] Add additive contract & Engine support for `job_kind` (`train` | `eval` | `train_eval`) and first-class immutable `checkpoint_ref` artifacts (`{ run_id, step, path, sha256 }`, atomic `saveCheckpoint`, `verifyCheckpointRef`, `checkpoint_saved` event, and `'checkpoint'` role in `CapturedFile` / `EvidenceRef`).
+- [x] **Verify:** `npm run check` and `npm test` pass (**167/167 total**: `8` `@mlstack/contracts` + `5` `@mlstack/engine` + `7` `@mlstack/evaluate` + `6` `@mlstack/autonomy` + `5` `@mlstack/cli` + `136` root tests, 0 skips, zero live model calls, including real MLflow tests, AST boundary/cycle checks, and disposable Sprint 0 replay-fixture regressions).
 
-### Sprint 9 · Frictionless onboarding & real-repo validation
+### Sprint 9 · Frictionless onboarding & real-repo validation — Next
 
 - [ ] Deliver portable `ml-onboard` (new repo, organized existing repo, messy existing repo), `ml-design`, `ml-debug`, `ml-evaluate`, and `ml-review` skills + workflows.
 - [ ] Implement progressive adoption in `mlctl` (5-minute first run on an existing training command without mandatory code edits, then incremental metrics/eval locking).
