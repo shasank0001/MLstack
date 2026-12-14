@@ -12,3 +12,6 @@ export * from './core.js';
 export * from './worktree.js';
 export * from './retention.js';
 export * from './watchdogs.js';
+export * from './diagnostics.js';
+export * from './telemetry-sink.js';
+export * from './study.js';

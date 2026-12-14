@@ -70,6 +70,18 @@
     "./watchdogs": {
       "types": "./dist/watchdogs.d.ts",
       "default": "./dist/watchdogs.js"
+    },
+    "./diagnostics": {
+      "types": "./dist/diagnostics.d.ts",
+      "default": "./dist/diagnostics.js"
+    },
+    "./telemetry-sink": {
+      "types": "./dist/telemetry-sink.d.ts",
+      "default": "./dist/telemetry-sink.js"
+    },
+    "./study": {
+      "types": "./dist/study.d.ts",
+      "default": "./dist/study.js"
     }
   },
   "scripts": {
