@@ -1,6 +1,6 @@
 # MLStack — project plan and progress
 
-**Sprint 4 complete · product direction locked · 14 December 2026.** Feature development remains frozen during Phase 1 modular refactoring (Sprints 2–7). Sprint 5 (Skills, workflows and integrations) is next and has not started.
+**Sprint 5 complete · product direction locked · 14 December 2026.** Feature development remains frozen during Phase 1 modular refactoring (Sprints 2–7). Sprint 6 (Autonomy and CLI consolidation) is next and has not started.
 
 This is the persistent project tracker for MLStack. Update it as the project develops: keep the roadmap, locked decisions, completed work, current focus, verification results, and remaining work in one place. A written implementation is not considered validated until its behavior has been checked.
 
@@ -93,16 +93,16 @@ Goal: Separate scientific analysis, comparability checks, statistics, and promot
 - [x] Keep existing statistical outputs characterized (deferring `E1`/`E2`/`R1` to Phase 2) and add standalone JSON-fixture unit tests (`packages/evaluate/test/evaluate.test.ts`, `fixtures/evidence-bundle.json`) plus compatibility re-export checks in `test/package-boundaries.test.ts`.
 - [x] Verify: `@mlstack/evaluate` builds with `"types": []` (zero Node built-ins, zero SQLite/Git/Engine/AI deps) and passes 5/5 standalone JSON-fixture tests; `test/package-boundaries.test.ts` passes (`@mlstack/evaluate` → `@mlstack/contracts` only, zero cycles across `src/` and `packages/*/src/`); `npm run check` and `npm test` pass (144/144 total: 6 `@mlstack/contracts` + 3 `@mlstack/engine` + 5 `@mlstack/evaluate` + 130 root tests, zero skips, including real MLflow tests); Sprint 0 replay fixtures (`work/sprint-0/v1.2.0/`, 118/118 SHA-256 hashes, `demo-status.json`, `demo-runs.json`, `demo-compare.json` with `baseline_mean=2.449232`, `candidate_mean=1.746485`, `delta=-0.702747`, `+3/-3` tie-breaker diff, `overnight-status.json`, `overnight-runs.json`, `demo-study.json`, `overnight-study.json`) match byte for byte.
 
-### Sprint 5 · Skills, workflows and integrations — Next
+### Sprint 5 · Skills, workflows and integrations (Completed 14 December 2026)
 
 Goal: Decouple portable ML methodology and optional external hosts/adapters from the core runtime.
 
-- [ ] Audit bundled `skills/ml-research/` and `profiles/`; separate agent-agnostic ML methodology from MLStack-specific `mlctl` operational instructions; keep skills usable as plain Markdown with zero installation.
-- [ ] Separate reusable workflow definitions (`workflows/`) from Pi command routing and host permission enforcement.
-- [ ] Move optional external integrations behind explicit boundaries under `integrations/` (`pi/`, `mlflow/`, `trackio/`, `dataset-inspect/`, `memory/`), keeping Pi's existing tests green while isolating Pi SDK and TypeBox completely out of core packages.
-- [ ] Verify: Skills/workflows validate standalone; core packages install and test with zero Pi/MLflow/Trackio runtime requirements; existing Pi and MLflow integration tests continue passing.
+- [x] Audit bundled `skills/ml-research/` and `profiles/`; separate agent-agnostic ML methodology from MLStack-specific `mlctl` operational instructions; keep skills usable as plain Markdown with zero installation.
+- [x] Separate reusable workflow definitions and profile discovery (`workflows/index.ts`, `workflows/profiles.ts`) from Pi command routing, completions (`integrations/pi/workflows.ts`), and host permission enforcement while keeping thin `src/workflows.ts` and `src/profile.ts` compatibility re-exports.
+- [x] Move optional external integrations behind explicit boundaries under `integrations/` (`pi/`, `mlflow/`, `trackio/`, `dataset-inspect/`, `memory/`, `helper-python.ts`), keeping Pi's existing tests green while isolating Pi SDK and TypeBox completely out of core packages and non-Pi integrations.
+- [x] Verify: `skills/` and `workflows/` validate standalone (`test/skills-workflows-standalone.test.ts`); `test/package-boundaries.test.ts` enforces zero cycles across `src/`, `workflows/`, `integrations/`, and `packages/*/src/` plus Pi/TypeBox isolation; core packages (`@mlstack/contracts`, `@mlstack/engine`, `@mlstack/evaluate`) build and test independently with zero Pi/TypeBox/MLflow/Trackio runtime requirements; `npm run check` and `npm test` pass (147/147 total: 6 `@mlstack/contracts` + 3 `@mlstack/engine` + 5 `@mlstack/evaluate` + 133 root tests, zero skips, including real MLflow tests); Sprint 0 replay fixtures (`work/sprint-0/v1.2.0/`, 118/118 SHA-256 hashes, `demo-status.json`, `demo-runs.json`, `demo-study.json`, `demo-compare.json`, `overnight-status.json`, `overnight-runs.json`, `overnight-study.json`) match byte for byte.
 
-### Sprint 6 · Autonomy (`@mlstack/autonomy`) and CLI consolidation (`@mlstack/cli`)
+### Sprint 6 · Autonomy (`@mlstack/autonomy`) and CLI consolidation (`@mlstack/cli`) — Next
 
 Goal: Separate deterministic research orchestration from agents behind an `AgentAdapter` interface, and establish `mlctl` as the single canonical operational CLI.
 
