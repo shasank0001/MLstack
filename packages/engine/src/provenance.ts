@@ -29,7 +29,23 @@ export function runWorkspaceRoot(store: { root: string; state: string }, run: Pi
 }
 
 const ignored = new Set(['.mlstack', '.git', 'node_modules', 'dist', '.venv', 'venv', '__pycache__', 'results', 'outputs', 'data', 'datasets', 'checkpoints']);
-const sourceExtensions = new Set(['.py', '.ts', '.js', '.json', '.yaml', '.yml', '.toml', '.cfg', '.ini', '.sh', '.ipynb']);
+const sourceExtensions = new Set(['.py', '.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.mts', '.cts', '.json', '.yaml', '.yml', '.toml', '.cfg', '.ini', '.sh', '.ipynb']);
+
+function collectCommandProjectFiles(root: string, command: string[] | undefined, into: Set<string>): void {
+  if (!command) return;
+  for (const token of command) {
+    if (!token || token.startsWith('-')) continue;
+    try {
+      const resolved = projectPath(root, token);
+      if (!existsSync(resolved) || !statSync(resolved).isFile()) continue;
+      const rel = relative(root, resolved);
+      if (!rel || rel.split(sep).some(part => ignored.has(part))) continue;
+      into.add(rel);
+    } catch {
+      // Non-project paths (e.g. /usr/bin/node, flags, literals) are intentionally skipped.
+    }
+  }
+}
 
 export function projectPath(root: string, file: string): string {
   const path = resolve(root, file);
@@ -45,19 +61,24 @@ export function projectPath(root: string, file: string): string {
 }
 
 export function provenance(root: string, spec: RunSpec): Provenance {
-  const files: string[] = [];
+  const fileSet = new Set<string>();
   function walk(dir: string) {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       if (ignored.has(entry.name) || entry.isSymbolicLink()) continue;
       const path = resolve(dir, entry.name);
       if (entry.isDirectory()) walk(path);
-      else if (entry.isFile() && sourceExtensions.has(extname(path))) files.push(relative(root, path));
-      if (files.length > 5000) throw new Error('Large repository: specify source_files in the run specification');
+      else if (entry.isFile() && sourceExtensions.has(extname(path))) fileSet.add(relative(root, path));
+      if (fileSet.size > 5000) throw new Error('Large repository: specify source_files in the run specification');
     }
   }
-  if (spec.source_files) files.push(...spec.source_files);
-  else walk(root);
-  files.sort();
+  if (spec.source_files) {
+    for (const file of spec.source_files) fileSet.add(file);
+  } else {
+    walk(root);
+    collectCommandProjectFiles(root, spec.command, fileSet);
+    collectCommandProjectFiles(root, spec.eval_command, fileSet);
+  }
+  const files = [...fileSet].sort();
   const hash = createHash('sha256');
   let size = 0;
   for (const file of files) {

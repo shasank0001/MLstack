@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import {
   Store,
   approve,
+  assertApproval,
   createStudy,
   defaultPromotionComparison,
   dispatchAsyncSinks,
@@ -16,6 +17,7 @@ import {
   launch,
   metricPoints,
   propose,
+  provenance,
   readEventWakeups,
   resolvePythonHelperDir,
   runDirectory,
@@ -256,6 +258,54 @@ test('@mlstack/engine dispatchAsyncSinks records error instead of stuck pending 
     const updated = store.run(run.id);
     assert.equal(updated.sink_status?.mlflow?.status, 'error');
     assert.match(updated.sink_status?.mlflow?.error ?? '', /runner script not found/i);
+  } finally {
+    store.close();
+    cleanup();
+  }
+});
+
+test('@mlstack/engine approval digest covers .mjs, .cjs, and command-referenced project scripts', () => {
+  const { root, cleanup } = makeTempProject();
+  const store = new Store(root);
+  try {
+    writeFileSync(join(root, 'train.mjs'), 'console.log("v1");\n');
+    writeFileSync(join(root, 'helper.cjs'), 'module.exports = 1;\n');
+    writeFileSync(join(root, 'run_custom'), '#!/bin/sh\necho v1\n');
+    const study = createStudy(store, 'Approval coverage', 'Source changes must invalidate approval');
+
+    // 1. .mjs modification invalidates approval and changes source_digest
+    const r1 = propose(store, study.id, {
+      name: 'mjs-run',
+      command: [process.execPath, 'train.mjs'],
+      metric: 'val_loss',
+      direction: 'minimize',
+      protocol: { dataset: 'd1', split: 'val', evaluation: 'mse' },
+      timeout_seconds: 30,
+    });
+    assert.ok(r1.provenance?.files.includes('train.mjs'));
+    assert.ok(r1.provenance?.files.includes('helper.cjs'));
+    approve(store, r1.id);
+    assertApproval(store, store.run(r1.id));
+
+    writeFileSync(join(root, 'train.mjs'), 'console.log("v2");\n');
+    assert.throws(() => assertApproval(store, store.run(r1.id)), /changed since approval/i);
+
+    const pAfter = provenance(root, r1.spec);
+    assert.notEqual(pAfter.source_digest, r1.provenance?.source_digest);
+
+    // 2. Extensionless script referenced in spec.command is also hashed
+    const r2 = propose(store, study.id, {
+      name: 'custom-script-run',
+      command: ['/bin/sh', 'run_custom'],
+      metric: 'val_loss',
+      direction: 'minimize',
+      protocol: { dataset: 'd1', split: 'val', evaluation: 'mse' },
+      timeout_seconds: 30,
+    });
+    assert.ok(r2.provenance?.files.includes('run_custom'));
+    approve(store, r2.id);
+    writeFileSync(join(root, 'run_custom'), '#!/bin/sh\necho v2\n');
+    assert.throws(() => assertApproval(store, store.run(r2.id)), /changed since approval/i);
   } finally {
     store.close();
     cleanup();
