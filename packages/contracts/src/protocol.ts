@@ -1,3 +1,6 @@
+import { validateCheckpointRef, type CheckpointRef } from './evidence.js';
+import type { JobKind } from './status.js';
+
 export const artifactLimits = {
   files: 32,
   fileBytes: 64 * 1024 * 1024,
@@ -25,6 +28,8 @@ export interface RunSpec {
   eval_command?: string[];
   split_digest?: string;
   split_role?: SplitRole;
+  job_kind?: JobKind;
+  checkpoint_ref?: CheckpointRef;
   metrics_file?: string;
   source_files?: string[];
   artifacts?: string[];
@@ -40,6 +45,12 @@ export interface EvalPeek {
   first_peeked_at: string;
   last_peeked_at: string;
   run_ids: string[];
+}
+
+export function resolveJobKind(spec: Pick<RunSpec, 'job_kind' | 'eval_command'>): JobKind {
+  if (spec.job_kind) return spec.job_kind;
+  if (spec.eval_command && spec.eval_command.length > 0) return 'train_eval';
+  return 'train';
 }
 
 export function inferSplitRole(split: string | null, explicit?: SplitRole): SplitRole {
@@ -95,6 +106,10 @@ export function validateSpec(value: unknown): RunSpec {
   if (s.split_role !== undefined && !['validation', 'holdout', 'test'].includes(s.split_role as string)) {
     throw new Error('split_role must be validation, holdout, or test');
   }
+  if (s.job_kind !== undefined && !['train', 'eval', 'train_eval'].includes(s.job_kind as string)) {
+    throw new Error('job_kind must be train, eval, or train_eval');
+  }
+  const checkpointRef = s.checkpoint_ref !== undefined ? validateCheckpointRef(s.checkpoint_ref) : undefined;
   if (s.eval_command !== undefined && (!Array.isArray(s.eval_command) || !s.eval_command.length || s.eval_command.some(x => typeof x !== 'string' || !x || x.includes('\0')))) {
     throw new Error('eval_command must be a nonempty array of strings, with no NUL characters');
   }
@@ -138,6 +153,8 @@ export function validateSpec(value: unknown): RunSpec {
     ...(s.eval_command ? { eval_command: s.eval_command as string[] } : {}),
     ...(s.split_digest ? { split_digest: s.split_digest as string } : {}),
     ...(s.split_role ? { split_role: s.split_role as SplitRole } : {}),
+    ...(s.job_kind ? { job_kind: s.job_kind as JobKind } : {}),
+    ...(checkpointRef ? { checkpoint_ref: checkpointRef } : {}),
     ...(s.seed !== undefined ? { seed: s.seed as number } : {}),
   };
 }

@@ -233,6 +233,15 @@ export function captureRunArtifacts(store: Store, runId: string, options: { refr
     try { addFile(`outputs/${file}`, 'output', selectedArtifactPath(workspace, file)); }
     catch (error) { errors.push(error instanceof Error ? error.message : String(error)); }
   }
+  for (const ckpt of run.checkpoints ?? []) {
+    const absCkpt = resolve(store.root, ckpt.path);
+    const ckptDir = join(dir, 'checkpoints') + sep;
+    if (!absCkpt.startsWith(ckptDir)) {
+      errors.push(`Checkpoint path is outside run directory: ${ckpt.path}`);
+      continue;
+    }
+    addFile(`checkpoints/step-${ckpt.step}-${ckpt.sha256.slice(0, 12)}`, 'checkpoint', absCkpt);
+  }
   const content = { schema_version: 1 as const, run_id: runId, command: run.spec.command, protocol: run.spec.protocol, source: run.provenance, environment, files, errors };
   const contentDigest = sha(JSON.stringify(content));
   let manifest: CaptureManifest;

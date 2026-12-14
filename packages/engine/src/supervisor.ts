@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, openSync, closeSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { join, resolve } from 'node:path';
+import { resolveJobKind } from '@mlstack/contracts';
 import { Store, id, now } from './store.js';
 import { assertApproval, ingest, metricsPath, runDirectory } from './core.js';
 import { provenance, executionDigest } from './provenance.js';
@@ -177,14 +178,17 @@ export function launch(store: Store, runId: string): Job {
         throw new Error('Run approval changed concurrently; retry launch');
       }
       if (existsSync(metricsPath(store, run))) throw new Error('Metrics output already exists. Use a new output path to avoid stale evidence.');
+      const jobKind = resolveJobKind(run.spec);
       const record: Job = {
-        id: id('job'), run_id: runId, status: 'queued', worker: null, child: null, created_at: now(),
+        id: id('job'), run_id: runId, job_kind: jobKind,
+        ...(run.spec.checkpoint_ref ? { checkpoint_ref: run.spec.checkpoint_ref } : {}),
+        status: 'queued', worker: null, child: null, created_at: now(),
         started_at: null, finished_at: null, heartbeat_at: null, exit_code: null, signal: null, reason: null, cancel_requested: false,
         backend: localPosixBackend.name,
         node_id: localPosixBackend.nodeId,
         device_ids: visibleDeviceIds(),
       };
-      store.insertJob(record); run.status = 'active'; store.put('runs', run); store.event('job.queued', record.id, { run_id: runId, backend: record.backend, node_id: record.node_id });
+      store.insertJob(record); run.status = 'active'; store.put('runs', run); store.event('job.queued', record.id, { run_id: runId, job_kind: jobKind, backend: record.backend, node_id: record.node_id });
       return record;
     });
     return { job, created: true as const };

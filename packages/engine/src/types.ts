@@ -1,5 +1,7 @@
 import type {
+  CheckpointRef,
   EvidenceRef,
+  JobKind,
   JobStatus,
   Protocol,
   RunRecord,
@@ -100,6 +102,8 @@ export interface ProcessIdentity {
 export interface Job {
   id: string;
   run_id: string;
+  job_kind?: JobKind;
+  checkpoint_ref?: CheckpointRef | null;
   status: JobStatus;
   worker: ProcessIdentity | null;
   child: ProcessIdentity | null;

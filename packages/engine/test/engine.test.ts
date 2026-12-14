@@ -7,6 +7,7 @@ import {
   Store,
   approve,
   assertApproval,
+  captureRunArtifacts,
   createStudy,
   defaultPromotionComparison,
   dispatchAsyncSinks,
@@ -15,14 +16,19 @@ import {
   ingest,
   inspectRuns,
   launch,
+  listRunCheckpoints,
   metricPoints,
   propose,
   provenance,
+  readCaptureManifest,
   readEventWakeups,
+  reconcile,
   resolvePythonHelperDir,
   runDirectory,
+  saveCheckpoint,
   setAsyncSinkRunnerScript,
   verifyCapture,
+  verifyCheckpointRef,
 } from '@mlstack/engine';
 
 function completeRunWithMetric(store: Store, runId: string, value: number, status: 'completed' | 'failed' = 'completed'): void {
@@ -322,5 +328,77 @@ test('@mlstack/engine approval digest covers .mjs, .cjs, and command-referenced 
   } finally {
     store.close();
     cleanup();
+  }
+});
+
+test('@mlstack/engine supports job_kind and immutable checkpoint_ref with checkpoint_saved event and capture role', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'mlstack-engine-ckpt-'));
+  const store = new Store(root);
+  try {
+    writeFileSync(join(root, 'eval.mjs'), 'process.exit(0);\n');
+    const study = createStudy(store, 'Checkpoint Study', 'Verify immutable checkpoints and eval job_kind');
+    const trainRun = propose(store, study.id, {
+      name: 'train-run',
+      command: [process.execPath, 'eval.mjs'],
+      metric: 'val_loss',
+      direction: 'minimize',
+      protocol: { dataset: 'd1', split: 'val', evaluation: 'mse' },
+      timeout_seconds: 30,
+      job_kind: 'train',
+    });
+    const rawCkptPath = join(root, 'weights_step100.bin');
+    writeFileSync(rawCkptPath, Buffer.from('immutable-checkpoint-bytes-v1'));
+
+    const ref = saveCheckpoint(store, trainRun.id, 100, rawCkptPath);
+    assert.equal(ref.run_id, trainRun.id);
+    assert.equal(ref.step, 100);
+    assert.match(ref.sha256, /^[a-f0-9]{64}$/);
+    assert.equal(verifyCheckpointRef(store, ref), 'verified');
+    assert.equal(listRunCheckpoints(store, trainRun.id).length, 1);
+
+    const ckptEvents = store.events({ aggregate_id: trainRun.id, type: 'checkpoint_saved' });
+    assert.equal(ckptEvents.length, 1);
+    assert.deepEqual(ckptEvents[0]!.payload, ref);
+
+    // Mark trainRun completed and verify captureRunArtifacts includes checkpoint with role='checkpoint'
+    store.transaction(() => {
+      const r = store.run(trainRun.id);
+      r.status = 'completed';
+      store.put('runs', r);
+    });
+    const cap = captureRunArtifacts(store, trainRun.id, { refresh: true });
+    assert.equal(cap.status, 'complete');
+    const manifest = readCaptureManifest(store, store.run(trainRun.id));
+    assert.ok(manifest);
+    const ckptFile = manifest.files.find(f => f.role === 'checkpoint');
+    assert.ok(ckptFile);
+    assert.equal(ckptFile.sha256, ref.sha256);
+    verifyCapture(store, store.run(trainRun.id));
+
+    // Launch a standalone eval job referencing the immutable checkpoint
+    const evalRun = propose(store, study.id, {
+      name: 'eval-step-100',
+      command: [process.execPath, 'eval.mjs'],
+      metric: 'val_loss',
+      direction: 'minimize',
+      protocol: { dataset: 'd1', split: 'val', evaluation: 'mse' },
+      timeout_seconds: 30,
+      job_kind: 'eval',
+      checkpoint_ref: ref,
+    });
+    approve(store, evalRun.id);
+    const evalJob = launch(store, evalRun.id);
+    assert.equal(evalJob.job_kind, 'eval');
+    assert.deepEqual(evalJob.checkpoint_ref, ref);
+    const deadline = Date.now() + 10_000;
+    while (Date.now() < deadline) {
+      reconcile(store);
+      if (store.run(evalRun.id).status !== 'active') break;
+      await new Promise(res => setTimeout(res, 50));
+    }
+    assert.equal(store.run(evalRun.id).status, 'completed');
+  } finally {
+    store.close();
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });

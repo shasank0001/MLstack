@@ -6,6 +6,8 @@ import {
   inferSplitRole,
   parseMetricsJsonl,
   resolveEvidenceProvenance,
+  resolveJobKind,
+  validateCheckpointRef,
   validateExternalExperimentImport,
   validateMetrics,
   validateProtocol,
@@ -297,5 +299,58 @@ test('evidence provenance classification and external experiment import validati
   assert.throws(
     () => validateExternalExperimentImport({ ...validated, unknown_field: true }),
     /Unknown external experiment import field/,
+  );
+});
+
+test('job_kind and checkpoint_ref validation preserve additive RunSpec contracts', () => {
+  const validCkpt = validateCheckpointRef({
+    run_id: 'run-train-1',
+    step: 500,
+    path: '.mlstack/runs/run-train-1/checkpoints/step-500-abcdef012345.pt',
+    sha256: 'a'.repeat(64),
+  });
+  assert.equal(validCkpt.step, 500);
+  assert.throws(() => validateCheckpointRef({ ...validCkpt, step: -1 }), /nonnegative safe integer/);
+  assert.throws(() => validateCheckpointRef({ ...validCkpt, sha256: 'not-hex' }), /64-character hex/);
+  assert.throws(() => validateCheckpointRef({ ...validCkpt, path: '../escape.pt' }), /traversal/);
+
+  const trainSpec = validateSpec({
+    name: 'train-only',
+    command: ['python3', 'train.py'],
+    metric: 'val_loss',
+    direction: 'minimize',
+    protocol: { dataset: 'd', split: 'val', evaluation: 'e' },
+    timeout_seconds: 60,
+  });
+  assert.equal(trainSpec.job_kind, undefined);
+  assert.equal(resolveJobKind(trainSpec), 'train');
+
+  const trainEvalSpec = validateSpec({
+    name: 'two-phase',
+    command: ['python3', 'train.py'],
+    eval_command: ['python3', 'eval.py'],
+    metric: 'val_loss',
+    direction: 'minimize',
+    protocol: { dataset: 'd', split: 'val', evaluation: 'e' },
+    timeout_seconds: 60,
+  });
+  assert.equal(resolveJobKind(trainEvalSpec), 'train_eval');
+
+  const evalSpec = validateSpec({
+    name: 'eval-ckpt',
+    command: ['python3', 'eval.py'],
+    metric: 'val_loss',
+    direction: 'minimize',
+    protocol: { dataset: 'd', split: 'val', evaluation: 'e' },
+    timeout_seconds: 60,
+    job_kind: 'eval',
+    checkpoint_ref: validCkpt,
+  });
+  assert.equal(evalSpec.job_kind, 'eval');
+  assert.deepEqual(evalSpec.checkpoint_ref, validCkpt);
+  assert.equal(resolveJobKind(evalSpec), 'eval');
+  assert.throws(
+    () => validateSpec({ ...evalSpec, job_kind: 'invalid' }),
+    /job_kind must be train, eval, or train_eval/,
   );
 });
