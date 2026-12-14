@@ -220,3 +220,31 @@ test('compatibility re-exports match @mlstack/contracts and preserve executionDi
   assert.equal(expectedDigest, 'd2bf997b7b97d4ca530895f6a07b5574306af53dad9ba200228e13aad5629e98');
   assert.equal(executionDigest(spec, prov), expectedDigest);
 });
+
+test('src/ TypeScript module graph has zero import cycles (store <-> research cycle stays broken)', () => {
+  const srcDir = join(REPO_ROOT, 'src');
+  const files = collectTsFiles(srcDir);
+  const graph = new Map<string, Set<string>>();
+  for (const file of files) {
+    const edges = new Set<string>();
+    for (const spec of extractModuleSpecifiers(file)) {
+      if (!spec.startsWith('.')) continue;
+      const target = resolve(dirname(file), spec.replace(/\.js$/, '.ts'));
+      if (files.includes(target)) edges.add(target);
+    }
+    graph.set(file, edges);
+  }
+  function hasCycle(start: string, node: string, seen = new Set<string>()): boolean {
+    for (const next of graph.get(node) ?? []) {
+      if (next === start) return true;
+      if (!seen.has(next)) {
+        seen.add(next);
+        if (hasCycle(start, next, seen)) return true;
+      }
+    }
+    return false;
+  }
+  for (const file of files) {
+    assert.equal(hasCycle(file, file), false, `Circular import detected in src/ involving ${relative(REPO_ROOT, file)}`);
+  }
+});
