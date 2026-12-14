@@ -1,8 +1,7 @@
 import { stripVTControlCharacters } from 'node:util';
 import type { ExtensionContext, ExtensionFactory } from '@earendil-works/pi-coding-agent';
 import type { Store } from '@mlstack/engine';
-// Sprint 6 moves study-driver into @mlstack/autonomy; import via compatibility path until then.
-import { buildStudyStatePacket } from '../../src/study-driver.js';
+import { buildStudyStatePacket } from '@mlstack/autonomy';
 import { parseWorkflow, tokenize, workflowHelp, workflowPrompt, type WorkflowAccess } from '../../workflows/index.js';
 import type { Confirm } from './agent.js';
 import { currentWakeupOffset, formatWakeupNotification, readNewWakeups } from './wakeups.js';

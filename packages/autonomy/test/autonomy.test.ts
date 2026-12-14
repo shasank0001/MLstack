@@ -1,0 +1,301 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
+import {
+  approveAutonomousStudy,
+  createAutonomousStudy,
+  ingest,
+  launch,
+  prepareAutonomousRun,
+  proposeStudyUnlock,
+  reconcile,
+  runDirectory,
+  Store,
+} from '@mlstack/engine';
+import {
+  buildStudyStatePacket,
+  defaultSearchStrategy,
+  formatUnlockReviewPrompt,
+  nullSearchStrategy,
+  runAutonomousStudyWithAdapter,
+  type AgentAdapter,
+  type AgentTurnRequest,
+  type SearchStrategy,
+} from '@mlstack/autonomy';
+
+function initGitRepo(root: string): void {
+  execFileSync('git', ['init', '-b', 'main'], { cwd: root, stdio: 'ignore' });
+  execFileSync('git', ['config', 'user.email', 'test@mlstack.local'], { cwd: root, stdio: 'ignore' });
+  execFileSync('git', ['config', 'user.name', 'MLStack Test'], { cwd: root, stdio: 'ignore' });
+  execFileSync('git', ['add', '.'], { cwd: root, stdio: 'ignore' });
+  execFileSync('git', ['commit', '-m', 'init'], { cwd: root, stdio: 'ignore' });
+}
+
+test('runAutonomousStudyWithAdapter runs full context-resetting loop with deterministic mock AgentAdapter', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'mlstack-autonomy-loop-'));
+  try {
+    writeFileSync(join(root, '.gitignore'), '.mlstack/\n');
+    writeFileSync(
+      join(root, 'train.mjs'),
+      [
+        "import { writeFileSync } from 'node:fs';",
+        'const lr = 0.01;',
+        "const valAcc = lr === 0.05 ? 0.91 : 0.74;",
+        "writeFileSync(process.env.MLSTACK_METRICS_JSONL_PATH, JSON.stringify({ name: 'val_acc', value: valAcc, step: 1 }) + '\\n');",
+      ].join('\n') + '\n',
+    );
+    writeFileSync(join(root, 'eval.mjs'), '// immutable eval\n');
+    mkdirSync(join(root, 'research'), { recursive: true });
+    writeFileSync(join(root, 'research', 'summary.md'), '# Research Summary\nStarting baseline.\n');
+    initGitRepo(root);
+
+    const store = new Store(root);
+    try {
+      const study = createAutonomousStudy(store, {
+        title: 'Mock Adapter Study',
+        hypothesis: 'Higher LR improves val_acc',
+        command_template: [process.execPath, 'train.mjs'],
+        metric: 'val_acc',
+        direction: 'maximize',
+        immutable_paths: ['eval.mjs'],
+        mutable_paths: ['train.mjs'],
+        max_runs: 2,
+        max_wall_time_sec: 30,
+        max_total_wall_time_sec: 120,
+      });
+
+      // Before approval, loop stops immediately without calling adapter.
+      let calledBeforeApproval = false;
+      const gatedAdapter: AgentAdapter = {
+        name: 'mock-gated',
+        async runTurn() {
+          calledBeforeApproval = true;
+          return { summary: 'should not run', status: 'idle', transcriptRef: null };
+        },
+      };
+      const gatedRes = await runAutonomousStudyWithAdapter(store, study.id, gatedAdapter);
+      assert.equal(calledBeforeApproval, false);
+      assert.equal(gatedRes.iterations_executed, 0);
+      assert.equal(gatedRes.stopped_reason, 'needs_approval');
+
+      approveAutonomousStudy(store, study.id);
+
+      const seenRequests: AgentTurnRequest[] = [];
+      let turnIndex = 0;
+      const mockAdapter: AgentAdapter = {
+        name: 'deterministic-mock-agent',
+        async runTurn(request) {
+          seenRequests.push(request);
+          turnIndex += 1;
+          const isSecond = turnIndex === 2;
+          const proposedRunSpec = {
+            name: isSecond ? 'cand-lr-005' : 'baseline',
+            ...(isSecond && request.statePacket.best_run ? { parent_run_id: request.statePacket.best_run.id } : {}),
+            metric: 'val_acc',
+            direction: 'maximize' as const,
+            protocol: { dataset: 'synth', split: 'val', evaluation: 'top1' },
+            seed: turnIndex,
+          };
+          const run = prepareAutonomousRun(store, study.id, proposedRunSpec);
+          if (isSecond && run.worktree_path) {
+            const wtTrain = join(resolve(root, run.worktree_path), 'train.mjs');
+            writeFileSync(wtTrain, readFileSync(wtTrain, 'utf8').replace('const lr = 0.01;', 'const lr = 0.05;'));
+          }
+          launch(store, run.id);
+          return {
+            summary: isSecond ? 'Tested lr=0.05' : 'Established baseline lr=0.01',
+            proposedRunSpec,
+            status: 'proposed',
+            transcriptRef: `mock://turn/${turnIndex}`,
+          };
+        },
+      };
+
+      const result = await runAutonomousStudyWithAdapter(store, study.id, mockAdapter, {
+        maxIterations: 5,
+        waitForActiveRuns: async activeRunIds => {
+          const deadline = Date.now() + 15_000;
+          while (Date.now() < deadline) {
+            reconcile(store);
+            const stillRunning = activeRunIds.some(id => {
+              const r = store.run(id);
+              return r.status === 'active' || (r.ingestion === 'pending' && !['proposed', 'approved', 'unknown'].includes(r.status));
+            });
+            if (!stillRunning) return;
+            await new Promise(res => setTimeout(res, 100));
+          }
+          throw new Error(`Timed out waiting for ${activeRunIds.join(', ')}`);
+        },
+      });
+
+      assert.equal(result.adapter_name, 'deterministic-mock-agent');
+      assert.equal(result.iterations_executed, 2);
+      assert.equal(result.stopped_reason, 'budget_exhausted');
+      assert.equal(result.turns.length, 2);
+      assert.equal(result.turns[0]!.transcriptRef, 'mock://turn/1');
+      assert.equal(result.turns[1]!.transcriptRef, 'mock://turn/2');
+      assert.equal(result.turns[1]!.proposedRunSpec?.name, 'cand-lr-005');
+
+      // Verify fresh state packet & permissions contract on each turn
+      assert.equal(seenRequests.length, 2);
+      assert.equal(seenRequests[0]!.worktreeDir, root);
+      assert.deepEqual(seenRequests[0]!.permissions, {
+        mode: 'act',
+        mutable_paths: ['train.mjs'],
+        immutable_paths: ['eval.mjs'],
+        allow_execution: true,
+      });
+      assert.equal(seenRequests[0]!.timeout, 30);
+      assert.equal(seenRequests[0]!.statePacket.iteration, 1);
+      assert.equal(seenRequests[1]!.statePacket.iteration, 2);
+      assert.equal(seenRequests[1]!.statePacket.best_run?.value, 0.74);
+
+      assert.equal(result.final_packet.next_action, 'budget_exhausted');
+      assert.equal(result.final_packet.best_run?.name, 'cand-lr-005');
+      assert.equal(result.final_packet.best_run?.value, 0.91);
+    } finally {
+      store.close();
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test('pluggable SearchStrategy isolates A1 dead-branch heuristics and supports disabling or custom strategies', () => {
+  const root = mkdtempSync(join(tmpdir(), 'mlstack-autonomy-strategy-'));
+  try {
+    writeFileSync(join(root, '.gitignore'), '.mlstack/\n');
+    writeFileSync(join(root, 'train.mjs'), 'console.log("train");\n');
+    writeFileSync(join(root, 'eval.mjs'), '// locked\n');
+    initGitRepo(root);
+
+    const store = new Store(root);
+    try {
+      const study = createAutonomousStudy(store, {
+        title: 'Strategy Isolation',
+        hypothesis: 'Isolate search heuristics',
+        command_template: [process.execPath, 'train.mjs'],
+        metric: 'val_loss',
+        direction: 'minimize',
+        immutable_paths: ['eval.mjs'],
+        mutable_paths: ['train.mjs'],
+        max_runs: 10,
+        max_wall_time_sec: 30,
+        max_total_wall_time_sec: 300,
+      });
+      approveAutonomousStudy(store, study.id);
+
+      const finishRun = (name: string, valLoss: number, parentId?: string) => {
+        const run = prepareAutonomousRun(store, study.id, {
+          name,
+          ...(parentId ? { parent_run_id: parentId } : {}),
+          metric: 'val_loss',
+          direction: 'minimize',
+          protocol: { dataset: 'synth', split: 'val', evaluation: 'loss' },
+        });
+        const dir = runDirectory(store, run.id);
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(join(dir, 'metrics.jsonl'), JSON.stringify({ name: 'val_loss', value: valLoss, step: 1 }) + '\n');
+        run.status = 'completed';
+        store.put('runs', run);
+        ingest(store, run.id);
+        return store.run(run.id);
+      };
+
+      const base = finishRun('base', 2.0);
+      // Mixed-success lineage (A1): 2 regressed children + 1 improved child under base
+      finishRun('regressed-1', 2.3, base.id);
+      finishRun('regressed-2', 2.5, base.id);
+      const improved = finishRun('improved-1', 1.6, base.id);
+
+      const defaultPacket = buildStudyStatePacket(store, study.id, { searchStrategy: defaultSearchStrategy });
+      assert.equal(defaultPacket.search_guidance.dead_branches.length, 1);
+      assert.equal(defaultPacket.search_guidance.dead_branches[0]!.parent_run_id, base.id);
+      assert.equal(defaultPacket.search_guidance.dead_branches[0]!.failed_or_regressed_children, 2);
+      assert.match(defaultPacket.prompt, /Dead branches \(avoid repeating\):/);
+
+      const disabledPacket = buildStudyStatePacket(store, study.id, { searchStrategy: nullSearchStrategy });
+      assert.deepEqual(disabledPacket.search_guidance.dead_branches, []);
+      assert.deepEqual(disabledPacket.search_guidance.pareto_frontier, []);
+      assert.equal(disabledPacket.search_guidance.stagnation_count, 0);
+      assert.doesNotMatch(disabledPacket.prompt, /Dead branches/);
+      // Core execution/evaluation state remains identical regardless of strategy
+      assert.equal(disabledPacket.best_run?.id, improved.id);
+      assert.equal(disabledPacket.next_action, defaultPacket.next_action);
+
+      const customStrategy: SearchStrategy = {
+        name: 'custom-noop-warning',
+        computeGuidance: () => ({
+          stagnation_count: 0,
+          pareto_frontier: [],
+          dead_branches: [],
+          recent_sibling_attempts: [],
+          eval_peeks_warning: 'Custom strategy warning',
+          duplicate_digest_warning: null,
+        }),
+      };
+      const customPacket = buildStudyStatePacket(store, study.id, { searchStrategy: customStrategy });
+      assert.equal(customPacket.search_guidance.eval_peeks_warning, 'Custom strategy warning');
+      assert.match(customPacket.prompt, /EVAL PEEK WARNING: Custom strategy warning/);
+    } finally {
+      store.close();
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test('runAutonomousStudyWithAdapter halts cleanly on adapter pause and unlock proposals', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'mlstack-autonomy-pause-'));
+  try {
+    writeFileSync(join(root, '.gitignore'), '.mlstack/\n');
+    writeFileSync(join(root, 'train.mjs'), 'console.log("train");\n');
+    writeFileSync(join(root, 'eval.mjs'), '// locked\n');
+    initGitRepo(root);
+
+    const store = new Store(root);
+    try {
+      const study = createAutonomousStudy(store, {
+        title: 'Pause & Unlock',
+        hypothesis: 'Verify clean stops',
+        command_template: [process.execPath, 'train.mjs'],
+        immutable_paths: ['eval.mjs'],
+        mutable_paths: ['train.mjs'],
+        max_runs: 5,
+        max_wall_time_sec: 30,
+        max_total_wall_time_sec: 120,
+      });
+      approveAutonomousStudy(store, study.id);
+
+      const pauseAdapter: AgentAdapter = {
+        name: 'pausing-mock',
+        async runTurn() {
+          return { summary: 'Waiting for user steer', status: 'paused', transcriptRef: 'mock://pause/1' };
+        },
+      };
+      const pausedRes = await runAutonomousStudyWithAdapter(store, study.id, pauseAdapter);
+      assert.equal(pausedRes.iterations_executed, 1);
+      assert.equal(pausedRes.stopped_reason, 'adapter_stopped');
+      assert.equal(pausedRes.turns[0]!.status, 'paused');
+
+      // Unlock proposal pauses study and formats review prompt
+      const patchFile = join(root, 'unlock.patch');
+      writeFileSync(patchFile, 'diff --git a/eval.mjs b/eval.mjs\n+ // fix\n');
+      proposeStudyUnlock(store, study.id, patchFile, 'Fix metric bug', 'mock-agent');
+      const reviewPrompt = formatUnlockReviewPrompt(store, store.study(study.id));
+      assert.match(reviewPrompt, /Protocol epoch bump: 1 -> 2/);
+      assert.match(reviewPrompt, /Fix metric bug/);
+
+      const unlockRes = await runAutonomousStudyWithAdapter(store, study.id, pauseAdapter);
+      assert.equal(unlockRes.iterations_executed, 0);
+      assert.equal(unlockRes.stopped_reason, 'paused_awaiting_unlock');
+    } finally {
+      store.close();
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
