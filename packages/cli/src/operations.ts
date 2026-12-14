@@ -25,6 +25,7 @@ import {
   rejectStudyUnlock,
   requestCancellation,
   resolveConfiguredSinks,
+  resolveStudyConcurrency,
   resumeStudy,
   runDirectory,
   stopManagedRun,
@@ -81,7 +82,15 @@ export function opListStudies(store: Store, includeBudgetUsage = true) {
 
 export function opShowStudy(store: Store, studyId: string) {
   const study = store.study(studyId);
-  return { study, budget_usage: studyBudgetUsage(store, studyId) };
+  const concurrency = study.config ? resolveStudyConcurrency(study.config) : null;
+  return {
+    study,
+    budget_usage: studyBudgetUsage(store, studyId),
+    ...(concurrency ? {
+      effective_max_concurrent_runs: concurrency.effective_max_concurrent_runs,
+      ...(concurrency.note ? { concurrency_note: concurrency.note } : {}),
+    } : {}),
+  };
 }
 
 export function opCreateStudy(

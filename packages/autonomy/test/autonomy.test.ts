@@ -161,6 +161,13 @@ test('runAutonomousStudyWithAdapter runs full context-resetting loop with determ
       assert.equal(result.final_packet.next_action, 'budget_exhausted');
       assert.equal(result.final_packet.best_run?.name, 'cand-lr-005');
       assert.equal(result.final_packet.best_run?.value, 0.91);
+      // A2: budget_summary reconciles best_run and unpromoted candidates without silently promoting
+      assert.ok(result.final_packet.budget_summary);
+      assert.equal(result.final_packet.budget_summary.best_run?.name, 'cand-lr-005');
+      assert.equal(result.final_packet.budget_summary.root_run_id, null);
+      assert.ok(result.final_packet.budget_summary.recommended_next_command.startsWith('mlctl '));
+      assert.match(result.final_packet.prompt, /BUDGET SUMMARY:/);
+      assert.equal(store.study(study.id).root_run_id, null);
     } finally {
       store.close();
     }
@@ -211,14 +218,17 @@ test('pluggable SearchStrategy isolates A1 dead-branch heuristics and supports d
       };
 
       const base = finishRun('base', 2.0);
-      // Mixed-success lineage (A1): 2 regressed children + 1 improved child under base
-      finishRun('regressed-1', 2.3, base.id);
+      // Mixed-success lineage (A1): 2 regressed children + 1 improved child under base -> NOT a dead branch
+      const reg1 = finishRun('regressed-1', 2.3, base.id);
       finishRun('regressed-2', 2.5, base.id);
       const improved = finishRun('improved-1', 1.6, base.id);
+      // True dead branch: 2 regressed children, 0 improved children, not an ancestor of best_run
+      finishRun('dead-child-1', 2.4, reg1.id);
+      finishRun('dead-child-2', 2.6, reg1.id);
 
       const defaultPacket = buildStudyStatePacket(store, study.id, { searchStrategy: defaultSearchStrategy });
       assert.equal(defaultPacket.search_guidance.dead_branches.length, 1);
-      assert.equal(defaultPacket.search_guidance.dead_branches[0]!.parent_run_id, base.id);
+      assert.equal(defaultPacket.search_guidance.dead_branches[0]!.parent_run_id, reg1.id);
       assert.equal(defaultPacket.search_guidance.dead_branches[0]!.failed_or_regressed_children, 2);
       assert.match(defaultPacket.prompt, /Dead branches \(avoid repeating\):/);
 
@@ -433,6 +443,50 @@ test('evaluatePromotionGate delegates to canonical @mlstack/evaluate evaluator w
       } finally {
         registerPromotionEvaluator(evaluateStudyPromotionGate);
       }
+    } finally {
+      store.close();
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test('C1: max_concurrent_runs validates integer >= 1 and surfaces effective_max_concurrent_runs=1 with note when > 1', () => {
+  const root = mkdtempSync(join(tmpdir(), 'mlstack-autonomy-c1-'));
+  try {
+    writeFileSync(join(root, '.gitignore'), '.mlstack/\n');
+    writeFileSync(join(root, 'train.mjs'), 'console.log("ok");\n');
+    writeFileSync(join(root, 'eval.mjs'), '// locked\n');
+    initGitRepo(root);
+
+    const store = new Store(root);
+    try {
+      const baseInput = {
+        title: 'Concurrency Study',
+        hypothesis: 'Validate max_concurrent_runs',
+        command_template: [process.execPath, 'train.mjs'],
+        immutable_paths: ['eval.mjs'],
+        mutable_paths: ['train.mjs'],
+        max_runs: 4,
+        max_wall_time_sec: 30,
+        max_total_wall_time_sec: 120,
+      };
+      assert.throws(() => createAutonomousStudy(store, { ...baseInput, max_concurrent_runs: 0 }), /max_concurrent_runs must be an integer >= 1/);
+      assert.throws(() => createAutonomousStudy(store, { ...baseInput, max_concurrent_runs: -2 }), /max_concurrent_runs must be an integer >= 1/);
+      assert.throws(() => createAutonomousStudy(store, { ...baseInput, max_concurrent_runs: 1.5 }), /max_concurrent_runs must be an integer >= 1/);
+
+      const sDefault = createAutonomousStudy(store, baseInput);
+      const pDefault = buildStudyStatePacket(store, sDefault.id);
+      assert.equal(pDefault.locks_and_budget?.max_concurrent_runs, 1);
+      assert.equal(pDefault.locks_and_budget?.effective_max_concurrent_runs, 1);
+      assert.equal(pDefault.locks_and_budget?.concurrency_note, undefined);
+
+      const sMulti = createAutonomousStudy(store, { ...baseInput, max_concurrent_runs: 4 });
+      const pMulti = buildStudyStatePacket(store, sMulti.id);
+      assert.equal(pMulti.locks_and_budget?.max_concurrent_runs, 4);
+      assert.equal(pMulti.locks_and_budget?.effective_max_concurrent_runs, 1);
+      assert.match(pMulti.locks_and_budget?.concurrency_note ?? '', /effective_max_concurrent_runs=1/);
+      assert.match(pMulti.prompt, /Concurrency note:/);
     } finally {
       store.close();
     }

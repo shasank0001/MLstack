@@ -90,9 +90,9 @@ export function computeParetoFrontier(
 }
 
 /**
- * Default v1.2 branch-aware quality-diversity search guidance strategy.
- * Preserves exact baseline heuristics (including A1 dead-branch behavior) while keeping
- * them isolated behind the pluggable `SearchStrategy` interface.
+ * Default branch-aware quality-diversity search guidance strategy.
+ * Only flags a parent as a dead branch when it has >= 2 failed/regressed children,
+ * zero improved children, and is not an ancestor of `best_run` (A1).
  */
 export const defaultSearchStrategy: SearchStrategy = {
   name: 'default',
@@ -131,18 +131,33 @@ export const defaultSearchStrategy: SearchStrategy = {
     const paretoFrontier = computeParetoFrontier(paretoInputs, targetDir, 5);
 
     const failedByParent = new Map<string, number>();
+    const improvedByParent = new Set<string>();
     for (const r of epochChrono) {
       if (!r.parent_run_id) continue;
       const parent = runById.get(r.parent_run_id);
       const val = getPrimaryMetric(r);
       const parentVal = parent ? getPrimaryMetric(parent) : null;
+      const improved =
+        r.status === 'completed' &&
+        val !== null &&
+        parentVal !== null &&
+        (targetDir === 'maximize' ? val > parentVal : val < parentVal);
+      if (improved) {
+        improvedByParent.add(r.parent_run_id);
+      }
       const regressed =
         r.status !== 'completed' ||
         (val !== null && parentVal !== null && (targetDir === 'maximize' ? val <= parentVal : val >= parentVal));
       if (regressed) failedByParent.set(r.parent_run_id, (failedByParent.get(r.parent_run_id) ?? 0) + 1);
     }
+    const bestAncestors = new Set<string>();
+    let ancCur: string | null | undefined = bestRun?.id;
+    while (ancCur && !bestAncestors.has(ancCur)) {
+      bestAncestors.add(ancCur);
+      ancCur = runById.get(ancCur)?.parent_run_id ?? null;
+    }
     const deadBranches = [...failedByParent.entries()]
-      .filter(([, count]) => count >= 2)
+      .filter(([parentId, count]) => count >= 2 && !improvedByParent.has(parentId) && !bestAncestors.has(parentId))
       .sort((a, b) => b[1] - a[1])
       .slice(0, 5)
       .map(([parent_run_id, failed_or_regressed_children]) => ({ parent_run_id, failed_or_regressed_children }));

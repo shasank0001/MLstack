@@ -6,6 +6,7 @@ import {
   findPromotableCandidates,
   projectPath,
   readTail,
+  resolveStudyConcurrency,
   runDirectory,
   Store,
   studyBudgetUsage,
@@ -24,6 +25,14 @@ export type StudyNextAction =
   | 'needs_approval'
   | 'budget_exhausted'
   | 'study_inactive';
+
+export interface StudyBudgetSummary {
+  best_run: StudyStatePacket['best_run'];
+  root_run_id: string | null;
+  unpromoted_eligible_candidates: PromotableCandidate[];
+  recommended_next_command: string;
+  reconciliation_note: string;
+}
 
 export interface StudyStatePacket {
   schema_version: 1;
@@ -54,6 +63,9 @@ export interface StudyStatePacket {
     wall_time_used_sec: number;
     wall_time_remaining_sec: number;
     promote_after_seeds: number;
+    max_concurrent_runs: number;
+    effective_max_concurrent_runs: 1;
+    concurrency_note?: string | null;
   } | null;
   active_run_ids: string[];
   best_run: {
@@ -79,6 +91,7 @@ export interface StudyStatePacket {
   runs_tree_truncated: boolean;
   runs_tree: RunTreeNode[];
   promotable_candidates: PromotableCandidate[];
+  budget_summary?: StudyBudgetSummary | null;
   search_guidance: SearchGuidance;
   eval_peeks: EvalPeek[];
   research_summary: string | null;
@@ -184,6 +197,16 @@ export function renderFreshTurnPrompt(packet: Omit<StudyStatePacket, 'prompt'>):
     lines.push(
       `Budget: ${b.runs_remaining}/${b.max_runs} runs left, ${Math.round(b.wall_time_remaining_sec)}s/${b.max_total_wall_time_sec}s total wall time left (max ${b.max_wall_time_sec}s/run)`,
       `Locks: mutable=[${b.mutable_paths.join(', ')}] | immutable=[${b.immutable_paths.join(', ')}] | command=${JSON.stringify(b.command_template)}`,
+    );
+    if (b.concurrency_note) {
+      lines.push(`Concurrency note: ${b.concurrency_note}`);
+    }
+  }
+  if (packet.budget_summary) {
+    const bs = packet.budget_summary;
+    lines.push(
+      `BUDGET SUMMARY: ${bs.reconciliation_note}`,
+      `Recommended next command: \`${bs.recommended_next_command}\``,
     );
   }
   if (packet.best_run) {
@@ -300,6 +323,7 @@ export function buildStudyStatePacket(
   let locksAndBudget: StudyStatePacket['locks_and_budget'] = null;
   if (study.mode === 'autonomous' && study.config) {
     const c = study.config;
+    const concurrency = resolveStudyConcurrency(c);
     locksAndBudget = {
       command_template: c.command_template,
       eval_command_template: c.eval_command_template ?? null,
@@ -313,6 +337,9 @@ export function buildStudyStatePacket(
       wall_time_used_sec: usage.total_wall_time_sec,
       wall_time_remaining_sec: Math.max(0, Math.round((c.max_total_wall_time_sec - usage.total_wall_time_sec) * 100) / 100),
       promote_after_seeds: c.promote_after_seeds ?? 1,
+      max_concurrent_runs: concurrency.configured_max_concurrent_runs,
+      effective_max_concurrent_runs: concurrency.effective_max_concurrent_runs,
+      ...(concurrency.note ? { concurrency_note: concurrency.note } : {}),
     };
   }
 
@@ -406,6 +433,37 @@ export function buildStudyStatePacket(
   for (const r of studyRuns.slice(-8)) addAncestry(r.id);
   const windowed = windowRunTree(fullTree, keepIds, 24);
 
+  const promotableCandidates = findPromotableCandidates(store, studyId);
+  let budgetSummary: StudyBudgetSummary | null = null;
+  if (nextAction === 'budget_exhausted') {
+    if (promotableCandidates.length > 0) {
+      const top = promotableCandidates[0]!;
+      budgetSummary = {
+        best_run: bestRun,
+        root_run_id: study.root_run_id ?? null,
+        unpromoted_eligible_candidates: promotableCandidates,
+        recommended_next_command: `mlctl study promote ${study.id} --runs ${top.run_ids.join(',')} --json`,
+        reconciliation_note: `Budget exhausted with ${promotableCandidates.length} unpromoted eligible candidate group(s); top candidate ${top.representative_name} (${top.representative_run_id}) beats baseline. Promotion is not automatic; review and run the recommended command.`,
+      };
+    } else if (bestRun && bestRun.id !== study.root_run_id) {
+      budgetSummary = {
+        best_run: bestRun,
+        root_run_id: study.root_run_id ?? null,
+        unpromoted_eligible_candidates: [],
+        recommended_next_command: `mlctl report ${study.id} --json`,
+        reconciliation_note: `Budget exhausted; best observed run ${bestRun.id} (${bestRun.name}, ${bestRun.metric}=${bestRun.value}) has not met promotion criteria. Review the study report before deciding next steps.`,
+      };
+    } else {
+      budgetSummary = {
+        best_run: bestRun,
+        root_run_id: study.root_run_id ?? null,
+        unpromoted_eligible_candidates: [],
+        recommended_next_command: `mlctl report ${study.id} --json`,
+        reconciliation_note: 'Budget exhausted with no unpromoted eligible candidates. Review the study report.',
+      };
+    }
+  }
+
   const basePacket: Omit<StudyStatePacket, 'prompt'> = {
     schema_version: 1,
     iteration: usage.runs_used + 1,
@@ -429,7 +487,8 @@ export function buildStudyStatePacket(
     total_runs_in_study: studyRuns.length,
     runs_tree_truncated: windowed.truncated,
     runs_tree: windowed.nodes,
-    promotable_candidates: findPromotableCandidates(store, studyId),
+    promotable_candidates: promotableCandidates,
+    ...(budgetSummary ? { budget_summary: budgetSummary } : {}),
     search_guidance: searchGuidance,
     eval_peeks: evalPeeks,
     research_summary: readBoundedResearchSummary(store.root, maxSummaryBytes),

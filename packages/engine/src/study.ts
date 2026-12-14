@@ -356,6 +356,9 @@ export function createAutonomousStudy(store: Store, input: CreateAutonomousStudy
   if (input.promote_after_seeds !== undefined && (!Number.isInteger(input.promote_after_seeds) || input.promote_after_seeds < 1)) {
     throw new Error(`promote_after_seeds must be a positive integer (got ${input.promote_after_seeds})`);
   }
+  if (input.max_concurrent_runs !== undefined && (!Number.isInteger(input.max_concurrent_runs) || input.max_concurrent_runs < 1)) {
+    throw new Error(`max_concurrent_runs must be an integer >= 1 (got ${input.max_concurrent_runs})`);
+  }
 
   let adoptedCommit: string | null = null;
   if (input.root_run_id) {
@@ -533,6 +536,25 @@ export function approveAutonomousStudy(store: Store, studyId: string, expected?:
     });
     return study;
   });
+}
+
+export interface StudyConcurrencyInfo {
+  configured_max_concurrent_runs: number;
+  effective_max_concurrent_runs: 1;
+  note: string | null;
+}
+
+export function resolveStudyConcurrency(config: AutonomousStudyConfig | null | undefined): StudyConcurrencyInfo {
+  const configured = typeof config?.max_concurrent_runs === 'number' && Number.isInteger(config.max_concurrent_runs) && config.max_concurrent_runs >= 1
+    ? config.max_concurrent_runs
+    : 1;
+  return {
+    configured_max_concurrent_runs: configured,
+    effective_max_concurrent_runs: 1,
+    note: configured > 1
+      ? `Configured max_concurrent_runs=${configured}, but multi-GPU slot scheduling is not yet active; effective_max_concurrent_runs=1.`
+      : null,
+  };
 }
 
 export function studyBudgetUsage(store: Store, studyId: string): {
