@@ -8,3 +8,7 @@ export * from './sandbox.js';
 export * from './evidence.js';
 export * from './artifacts.js';
 export * from './wakeups.js';
+export * from './core.js';
+export * from './worktree.js';
+export * from './retention.js';
+export * from './watchdogs.js';

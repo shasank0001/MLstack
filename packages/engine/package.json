@@ -50,6 +50,26 @@
     "./wakeups": {
       "types": "./dist/wakeups.d.ts",
       "default": "./dist/wakeups.js"
+    },
+    "./core": {
+      "types": "./dist/core.d.ts",
+      "default": "./dist/core.js"
+    },
+    "./worktree": {
+      "types": "./dist/worktree.d.ts",
+      "default": "./dist/worktree.js"
+    },
+    "./retention": {
+      "types": "./dist/retention.d.ts",
+      "default": "./dist/retention.js"
+    },
+    "./telemetry": {
+      "types": "./dist/telemetry.d.ts",
+      "default": "./dist/telemetry.js"
+    },
+    "./watchdogs": {
+      "types": "./dist/watchdogs.d.ts",
+      "default": "./dist/watchdogs.js"
     }
   },
   "scripts": {
