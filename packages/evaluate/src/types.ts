@@ -1,0 +1,252 @@
+import type {
+  ComparisonCompatibility,
+  DiffStats,
+  ErrorSlicesSummary,
+  MetricPoint,
+  RunDiagnostics,
+  RunRecord,
+  RunStatus,
+  StudyRecord,
+  TelemetrySummary,
+  WatchdogTrigger,
+} from '@mlstack/contracts';
+
+export type AggregationPoint = 'final' | 'best' | 'mean';
+
+export interface TieBreakerDiff {
+  run_id: string;
+  parent_run_id: string | null;
+  lines_added: number;
+  lines_removed: number;
+  files_changed: number;
+  mutable_paths_only: boolean;
+}
+
+/**
+ * Portable evidence unit consumed by `@mlstack/evaluate` without requiring
+ * a SQLite `Store`, Git checkout, or `@mlstack/engine`.
+ */
+export interface ExperimentResult {
+  run: RunRecord;
+  metrics?: MetricPoint[];
+  metrics_error?: string | null;
+  tie_breaker_diff?: TieBreakerDiff | null;
+  worktree_branch?: string | null;
+}
+
+export interface ComparisonRunValue {
+  run_id: string;
+  seed: number | null;
+  value: number;
+}
+
+export interface BootstrapCI {
+  lower: number;
+  upper: number;
+  level: number;
+  resamples: number;
+}
+
+export interface StatisticalComparison {
+  compatibility: ComparisonCompatibility;
+  reasons: string[];
+  metric: string;
+  direction: 'maximize' | 'minimize';
+  protocol_epoch: number;
+  aggregation_point: AggregationPoint;
+  paired: boolean;
+  n_baseline: number;
+  n_candidate: number;
+  n: number;
+  rng_seed: number;
+  baseline_values: ComparisonRunValue[];
+  candidate_values: ComparisonRunValue[];
+  baseline_mean: number | null;
+  candidate_mean: number | null;
+  delta: number | null;
+  probability_of_improvement: number | null;
+  paired_permutation_p_value: number | null;
+  bootstrap_ci: BootstrapCI | null;
+  ci_omitted_reason: string | null;
+  tie_breaker_diff: TieBreakerDiff | null;
+}
+
+export interface RunTreeNode {
+  id: string;
+  name: string;
+  study_id: string;
+  parent_run_id: string | null;
+  status: RunStatus;
+  protocol_epoch: number;
+  metric: string;
+  final_value: number | null;
+  delta_vs_parent: number | null;
+  worktree_branch: string | null;
+  diff_stats: DiffStats | null | undefined;
+  diagnostics_summary: {
+    flags: string[];
+    wall_time_sec: number | null;
+    peak_vram_mib: number | null;
+    steps_per_sec: number | null;
+    loss_slope_overall: number | null;
+    train_val_gap: number | null;
+  } | null;
+  children: RunTreeNode[];
+}
+
+export interface DiagnosticsInput {
+  run: Pick<RunRecord, 'id' | 'status' | 'spec'>;
+  points: MetricPoint[];
+  telemetry?: TelemetrySummary | null;
+  wall_time_sec?: number | null;
+  watchdog_trigger?: WatchdogTrigger | null;
+  raw_error_slices?: unknown;
+  error_slices?: ErrorSlicesSummary | null;
+  error_slices_source_path?: string;
+  generated_at?: string;
+}
+
+export interface PromotionComparisonSummary {
+  compatibility: ComparisonCompatibility;
+  reasons: string[];
+  direction: 'maximize' | 'minimize';
+  baseline_mean: number | null;
+  candidate_mean: number | null;
+  delta: number | null;
+  n: number;
+  bootstrap_ci?: { lower: number; upper: number } | null;
+}
+
+export interface PromotionStudyPolicy {
+  id: string;
+  protocol_epoch?: number;
+  root_run_id?: string | null;
+  baseline_run_ids?: string[] | null;
+  promote_after_seeds?: number;
+  promote_require_ci?: boolean;
+  metric?: string;
+  direction?: 'maximize' | 'minimize';
+}
+
+export interface PromotionEligibilityInput {
+  study: PromotionStudyPolicy;
+  candidates: ExperimentResult[];
+  baseline?: ExperimentResult[];
+  comparison?: PromotionComparisonSummary | null;
+  compareOptions?: { aggregation?: AggregationPoint; rngSeed?: number };
+}
+
+export interface PromotionGateResult {
+  eligible: boolean;
+  reasons: string[];
+  required_seeds: number;
+  observed_distinct_seeds: number;
+  candidate_run_ids: string[];
+  baseline_run_ids: string[];
+  promoted_run_id: string | null;
+  delta: number | null;
+}
+
+export interface PromotableCandidateGroup {
+  source_digest: string;
+  run_ids: string[];
+  representative_run_id: string;
+  representative_name: string;
+  metric: string;
+  direction: 'maximize' | 'minimize';
+  mean_value: number;
+  delta: number | null;
+  observed_distinct_seeds: number;
+  required_seeds: number;
+}
+
+export interface ReportTrajectoryPoint {
+  idx: number;
+  runId: string;
+  name: string;
+  value: number;
+  wallSec: number | null;
+}
+
+export interface ReportParetoPoint {
+  runId: string;
+  name: string;
+  value: number;
+  wallSec: number;
+  isPareto: boolean;
+  isRoot: boolean;
+}
+
+export interface ReportRunRow {
+  id: string;
+  name: string;
+  parent_run_id: string | null;
+  protocol_epoch: number;
+  status: RunStatus;
+  value: number | null;
+  delta_vs_parent: number | null;
+  wall_time_sec: number | null;
+  peak_vram_mib: number | null;
+  diff_stats: DiffStats | null;
+  flags: string[];
+  is_root: boolean;
+  is_pareto: boolean;
+}
+
+export interface ReportEvalPeek {
+  dataset_version: string;
+  split_role: string;
+  peek_count: number;
+}
+
+export interface ReportPromotionRecord {
+  promoted_run_id: string | null;
+  observed_distinct_seeds: number | null;
+  required_seeds: number | null;
+  delta: number | null;
+  created_at: string;
+}
+
+export interface ReportInput {
+  study: StudyRecord & {
+    config?: {
+      metric?: string;
+      direction?: 'maximize' | 'minimize';
+    } | null;
+  };
+  results: ExperimentResult[];
+  total_wall_time_sec?: number | null;
+  best_run?: { metric: string; value: number } | null;
+  pareto_run_ids?: string[];
+  stagnation_count?: number;
+  eval_peeks?: ReportEvalPeek[];
+  eval_peeks_warning?: string | null;
+  promotions?: ReportPromotionRecord[];
+}
+
+export interface ReportData {
+  study: {
+    id: string;
+    title: string;
+    hypothesis: string;
+    mode: string;
+    status: string;
+    protocol_epoch: number;
+    root_run_id: string | null;
+  };
+  metric: string;
+  direction: 'maximize' | 'minimize';
+  best_value: number | null;
+  runs_count: number;
+  total_wall_time_sec: number;
+  promotions_count: number;
+  stagnation_count: number;
+  trajectory_points: ReportTrajectoryPoint[];
+  pareto_points: ReportParetoPoint[];
+  rows: ReportRunRow[];
+  eval_peeks: ReportEvalPeek[];
+  eval_peeks_warning: string | null;
+  promotions: ReportPromotionRecord[];
+}
+
+export type { RunDiagnostics };
