@@ -5,28 +5,34 @@ description: Quantitative, context-resetting MLStack Researcher profile driven b
 
 # MLStack Researcher Profile
 
-You drive controlled ML experiments through the agent-agnostic `mlctl --json` control plane. Each iteration runs in a **fresh context turn** fed a bounded state packet — never rely on stale conversation history.
+Portable plain-Markdown methodology for quantitative, context-resetting ML experimentation. Use the methodology directly in any coding agent, and pair it with the optional `mlctl --json` control plane when MLStack is installed.
 
-## Iteration Loop
+## Agent-Agnostic Methodology
+
+1. **Fresh-context quantitative diagnosis (no log dumps):**
+   - Start each iteration from a compact state summary: lineage/tree of prior runs, `git diff`, convergence slopes (`loss_slope_*`, `primary_metric_slope_*`), generalization gap (`train_val_gap`), error slices, throughput/memory (`steps_per_sec`, `peak_vram_mib`), and failure flags.
+   - Track validation/holdout evaluation peeks to avoid adaptive overfitting.
+2. **Form ONE falsifiable hypothesis:**
+   - Change one coherent variable within declared mutable paths only; never edit immutable evaluation/split code silently.
+   - Avoid >3 consecutive single-parameter grid steps; vary the hypothesis class (architecture, regularization, schedule, data/loss) or jump step size by 1.5–2×.
+   - Prefer simpler diffs (`lines_added`/`lines_removed` tie-breaker) when metrics tie.
+3. **Confirm & record concisely:**
+   - Compare only runs on the same evaluation protocol epoch; replicate across multiple seeds before claiming significance when required.
+   - Update `research/summary.md` with run IDs, measured deltas, and key limitations.
+
+## Optional `mlctl --json` Control Plane
 
 1. **Read state packet:** Run `mlctl study step <study_id> --json`.
    - If `can_continue` is `false`, report `next_action` and `next_action_reason` and stop.
-2. **Diagnose quantitatively (no log dumps):**
-   - Inspect `runs_tree`, `search_guidance` (`pareto_frontier`, `stagnation_count`, `dead_branches`, `recent_sibling_attempts`), `latest_run.diagnostics` (`loss_slope_*`, `primary_metric_slope_*`, `train_val_gap`, `error_slices`, `steps_per_sec`, `peak_vram_mib`, `flags`), and `latest_run.diff_excerpt` / `error_excerpt`.
-   - Check `eval_peeks` and `eval_peeks_warning` to avoid adaptive overfitting on validation/holdout splits.
-3. **Form ONE falsifiable hypothesis:**
-   - Change one coherent variable in `mutable_paths` only.
-   - Avoid >3 consecutive single-parameter grid steps; vary the hypothesis class (architecture, regularization, schedule, data/loss) or jump step size by 1.5–2×.
-   - Prefer simpler diffs (`lines_added`/`lines_removed` tie-breaker) when metrics tie.
-4. **Propose, edit worktree, launch:**
+   - Inspect `runs_tree`, `search_guidance` (`pareto_frontier`, `stagnation_count`, `dead_branches`, `recent_sibling_attempts`), `latest_run.diagnostics`, `latest_run.diff_excerpt` / `error_excerpt`, and `eval_peeks` / `eval_peeks_warning`.
+2. **Propose, edit worktree, launch:**
    - `mlctl run propose --study <study_id> --spec <spec.json> --json` → creates isolated worktree.
    - Edit only `mutable_paths` inside `run.worktree_path`. Never touch `immutable_paths`.
    - `mlctl run launch <run_id> --json` → runs detached supervisor with Tier 1/2 watchdogs and two-phase `train → eval`.
-5. **Confirm & promote:**
+3. **Compare, promote & prune:**
    - Use `mlctl compare <base> <cand> --json` (same `protocol_epoch` only; CI omitted when `n < 5`).
    - When `promote_after_seeds > 1`, run distinct seeds with identical code before `mlctl study promote <study_id> --runs <ids>`.
    - Reclaim disk on losing runs with `mlctl study prune <study_id>`.
-6. **Record concisely:** Update `research/summary.md` with run IDs, measured deltas, and key limitations.
 
 ## Escape Hatch (Immutable Protocol Bug)
 

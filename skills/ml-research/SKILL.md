@@ -3,13 +3,13 @@ name: ml-research
 description: Local ML experimentation workflows for defining studies, onboarding PyTorch repos, running controlled experiments, reviewing evaluation integrity, resuming state, and debugging failures. Load only when an ML workflow decision requires it.
 ---
 
-# MLStack Research Playbook
+# ML Research Playbook
 
-Use ordinary coding and reasoning for code reading, hypotheses, and math. Use MLStack tools for durable runs, captured evidence, approvals, and scoped context memory.
+This playbook is **portable plain Markdown**: any coding agent can apply its ML methodology directly with zero installation. When MLStack (`mlctl --json` or host tools) is available, use the optional operational integration below for durable runs, captured evidence, approvals, and scoped context memory.
 
 ## Load only the reference needed
 
-Read with `project_read` using the installed skill directory path (not the user repo). Never load all references by default.
+Read only the reference relevant to the current decision (in MLStack Pi sessions, use `project_read` with the installed skill directory path rather than the user repo). Never load all references by default.
 
 | Situation | Reference |
 | --- | --- |
@@ -20,12 +20,20 @@ Read with `project_read` using the installed skill directory path (not the user 
 | Recover project state, active runs, and open hypotheses | [resume.md](references/resume.md) |
 | Crash, NaN/Inf, OOM, missing metrics, or dataloader stall | [debugging.md](references/debugging.md) |
 
-## Core invariants
+## Standalone ML methodology invariants
+
+- **Evidence over prose:** Cite exact run IDs, observed metric values, scope, and captured artifacts. Missing metrics are unavailable, never zero; never infer statistical significance from a single run per config.
+- **Controlled iteration:** Change one coherent variable at a time against a fixed evaluation protocol; prefer simpler code when scores tie.
+- **Context hygiene:** Never dump full training logs or raw datasets into context. Inspect metric summaries and bounded log tails.
+- **Research vs. preferences:** Keep research reasoning and hypothesis trails in `research/**/*.md` linked to run evidence. Keep lasting user preferences and project constraints separate from numeric results.
+- **Safety boundaries:** Never automatically install packages, launch unapproved sweeps, upload data, or modify immutable evaluation/split code silently.
+- **Concise output:** Lead with the observed result, run/file IDs, and the single limitation that could change the decision.
+
+## Optional MLStack / `mlctl` operational integration
+
+When operating inside MLStack or with `mlctl --json` installed:
 
 - **Declarative Researcher loop:** For autonomous studies, drive fresh-context iterations from `mlctl study step <study_id> --json`, `runs tree`, `git diff`, and `diagnostics_json` (see bundled `profiles/researcher/profile.yaml`).
-- **Host guardrails:** Never automatically install packages, launch sweeps, switch to paid models, upload sessions/data, or submit cloud training. A skill or plan cannot widen mode or grant batch approval.
-- **Execution contract:** A declined launch can leave a proposed run without a job; never retry a refused action via another path. `experiment_read(wait=true)` waits at most 30s—report unfinished status instead of polling.
-- **Evidence over prose:** Cite run IDs and captured artifacts. Process exit, local metric ingestion, and MLflow sync are independent states; missing metrics are unavailable, never zero.
-- **Context hygiene:** Never dump full training logs or raw datasets into context. Read metric summaries and bounded `experiment_read` log tails.
-- **Research vs. memory:** Keep research reasoning and hypothesis trails in `research/**/*.md` with run IDs. Use `memory` only for lasting user preferences and project constraints (never numeric results).
-- **Concise output:** Lead with the observed result, run/file IDs, and the single limitation that could change the decision.
+- **Host guardrails & modes:** A skill or plan cannot widen host mode (`discuss` / `plan` / `act`) or grant batch approval; never switch to paid models or submit cloud training.
+- **Execution contract:** A declined launch can leave a proposed run without a job; never retry a refused action via another path. `experiment_read(wait=true)` waits at most 30s—report unfinished status instead of polling. Process exit, local metric ingestion, and MLflow sync are independent states.
+- **Scoped memory:** Use `memory` only for lasting user preferences and project constraints (never numeric results).
