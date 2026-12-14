@@ -2,7 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join, basename } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import { exportLegacyResearchFromRecords } from './research.js';
+import { exportLegacyResearchFromRecords } from '@mlstack/engine';
 import { alive, identity } from './process.js';
 import type { Study, Run, Job, Project, Memory, EvalPeek, SplitRole, ProcessIdentity } from './types.js';
 

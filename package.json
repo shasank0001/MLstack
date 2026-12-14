@@ -15,8 +15,8 @@
     "packages/*"
   ],
   "scripts": {
-    "build": "npm -w @mlstack/contracts run build && tsc",
-    "check": "npm -w @mlstack/contracts run build && tsc -p packages/contracts/tsconfig.test.json --noEmit && tsc --noEmit",
+    "build": "npm -w @mlstack/contracts run build && npm -w @mlstack/engine run build && tsc",
+    "check": "npm -w @mlstack/contracts run build && npm -w @mlstack/engine run build && tsc -p packages/contracts/tsconfig.test.json --noEmit && tsc --noEmit",
     "test": "npm -w @mlstack/contracts test && tsc && node --test dist/test/*.test.js",
     "start": "node dist/cli.js",
     "demo": "npm run build && node dist/demo.js",
