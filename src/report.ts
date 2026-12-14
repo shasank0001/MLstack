@@ -1,10 +1,22 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
+import {
+  buildReportData,
+  type ExperimentResult,
+  type ReportData,
+  type ReportInput,
+  type ReportParetoPoint,
+  type ReportPromotionRecord,
+  type ReportTrajectoryPoint,
+} from '@mlstack/evaluate';
 import { Store } from './store.js';
-import { finalPrimaryMetric } from './core.js';
+import { metricPoints } from './core.js';
 import { studyBudgetUsage } from './study.js';
 import { buildStudyStatePacket } from './study-driver.js';
-import type { Run } from './types.js';
+import type { MetricPoint, Run } from './types.js';
+
+export { buildReportData };
+export type { ReportData, ReportInput };
 
 function esc(value: unknown): string {
   return String(value ?? '')
@@ -21,7 +33,7 @@ function fmtNum(val: number | null | undefined, digits = 4): string {
 }
 
 function buildTrajectorySvg(
-  points: { idx: number; runId: string; name: string; value: number }[],
+  points: ReportTrajectoryPoint[],
   metric: string,
   direction: 'maximize' | 'minimize',
 ): string {
@@ -73,7 +85,7 @@ function buildTrajectorySvg(
 }
 
 function buildParetoSvg(
-  points: { runId: string; name: string; value: number; wallSec: number; isPareto: boolean; isRoot: boolean }[],
+  points: ReportParetoPoint[],
   metric: string,
 ): string {
   const W = 520;
@@ -117,75 +129,44 @@ export interface StudyReportResult {
   generated_at: string;
 }
 
-/** Generate a self-contained offline HTML5 study report directly from `ledger.db`. */
-export function renderStudyReportHtml(store: Store, studyId: string): string {
-  const study = store.study(studyId);
-  const runs = store.runsForStudy(studyId);
-  const usage = studyBudgetUsage(store, studyId);
-  const packet = buildStudyStatePacket(store, studyId);
-  const metric = packet.best_run?.metric ?? study.config?.metric ?? runs.at(-1)?.spec.metric ?? 'metric';
-  const direction = study.config?.direction ?? runs.at(-1)?.spec.direction ?? 'minimize';
-  const paretoIds = new Set(packet.search_guidance.pareto_frontier.map(p => p.run_id));
-  const runById = new Map(runs.map(r => [r.id, r]));
+/** Render a self-contained offline HTML5 study report from structured `@mlstack/evaluate` `ReportData`. */
+export function renderStudyReportHtmlFromData(data: ReportData): string {
+  const { study, metric, direction } = data;
+  const trajSvg = buildTrajectorySvg(data.trajectory_points, metric, direction);
+  const paretoSvg = buildParetoSvg(data.pareto_points, metric);
 
-  const completedPts: { idx: number; runId: string; name: string; value: number; wallSec: number | null }[] = [];
-  let completedIdx = 0;
-  for (const r of runs) {
-    if (r.status !== 'completed' || r.spec.metric !== metric) continue;
-    const val = finalPrimaryMetric(store, r);
-    if (val === null) continue;
-    completedIdx += 1;
-    completedPts.push({
-      idx: completedIdx,
-      runId: r.id,
-      name: r.spec.name,
-      value: val,
-      wallSec: r.diagnostics?.wall_time_sec ?? r.summary_metrics?.wall_time_sec ?? null,
-    });
-  }
-
-  const trajSvg = buildTrajectorySvg(completedPts, metric, direction);
-  const paretoSvg = buildParetoSvg(
-    completedPts
-      .filter((p): p is typeof p & { wallSec: number } => p.wallSec !== null)
-      .map(p => ({ ...p, isPareto: paretoIds.has(p.runId), isRoot: p.runId === study.root_run_id })),
-    metric,
-  );
-
-  const promotions = store.events({ aggregate_id: studyId, type: 'study.candidate_promoted', limit: 50 });
-  const rowsHtml = runs.map((r: Run) => {
-    const val = finalPrimaryMetric(store, r);
-    const parent = r.parent_run_id ? runById.get(r.parent_run_id) : undefined;
-    const pVal = parent ? finalPrimaryMetric(store, parent) : null;
-    const delta = val !== null && pVal !== null && (parent?.protocol_epoch ?? 1) === (r.protocol_epoch ?? 1) ? val - pVal : null;
-    const diffStr = r.diff_stats ? `+${r.diff_stats.lines_added}/-${r.diff_stats.lines_removed}` : '—';
-    const flags = r.diagnostics?.flags?.join(', ') || '—';
-    const badge = r.id === study.root_run_id ? ' <span class="badge root">root</span>' : paretoIds.has(r.id) ? ' <span class="badge pareto">pareto</span>' : '';
+  const rowsHtml = data.rows.map(row => {
+    const diffStr = row.diff_stats ? `+${row.diff_stats.lines_added}/-${row.diff_stats.lines_removed}` : '—';
+    const flags = row.flags.join(', ') || '—';
+    const badge = row.is_root
+      ? ' <span class="badge root">root</span>'
+      : row.is_pareto
+        ? ' <span class="badge pareto">pareto</span>'
+        : '';
     return `<tr>
-      <td><code>${esc(r.id)}</code>${badge}</td>
-      <td>${esc(r.spec.name)}</td>
-      <td><code>${esc(r.parent_run_id ?? '—')}</code></td>
-      <td>${esc(r.protocol_epoch ?? 1)}</td>
-      <td><span class="status ${esc(r.status)}">${esc(r.status)}</span></td>
-      <td class="num">${esc(fmtNum(val, 6))}</td>
-      <td class="num">${delta === null ? '—' : esc(`${delta >= 0 ? '+' : ''}${fmtNum(delta, 6)}`)}</td>
-      <td class="num">${esc(fmtNum(r.diagnostics?.wall_time_sec ?? r.summary_metrics?.wall_time_sec, 1))}s</td>
-      <td class="num">${esc(fmtNum(r.diagnostics?.peak_vram_mib, 0))}</td>
+      <td><code>${esc(row.id)}</code>${badge}</td>
+      <td>${esc(row.name)}</td>
+      <td><code>${esc(row.parent_run_id ?? '—')}</code></td>
+      <td>${esc(row.protocol_epoch)}</td>
+      <td><span class="status ${esc(row.status)}">${esc(row.status)}</span></td>
+      <td class="num">${esc(fmtNum(row.value, 6))}</td>
+      <td class="num">${row.delta_vs_parent === null ? '—' : esc(`${row.delta_vs_parent >= 0 ? '+' : ''}${fmtNum(row.delta_vs_parent, 6)}`)}</td>
+      <td class="num">${esc(fmtNum(row.wall_time_sec, 1))}s</td>
+      <td class="num">${esc(fmtNum(row.peak_vram_mib, 0))}</td>
       <td><code>${esc(diffStr)}</code></td>
       <td class="flags">${esc(flags)}</td>
     </tr>`;
   }).join('\n');
 
-  const peeksHtml = packet.eval_peeks.length === 0
+  const peeksHtml = data.eval_peeks.length === 0
     ? '<p class="muted">No evaluation peeks recorded.</p>'
-    : `<ul>${packet.eval_peeks.map(p => `<li><strong>${esc(p.dataset_version)}</strong> / ${esc(p.split_role)}: ${esc(p.peek_count)} peeks</li>`).join('')}</ul>`;
+    : `<ul>${data.eval_peeks.map(p => `<li><strong>${esc(p.dataset_version)}</strong> / ${esc(p.split_role)}: ${esc(p.peek_count)} peeks</li>`).join('')}</ul>`;
 
-  const promoHtml = promotions.length === 0
+  const promoHtml = data.promotions.length === 0
     ? '<p class="muted">No candidate promotions recorded yet.</p>'
-    : `<ul>${promotions.map(e => {
-      const p = (e.payload ?? {}) as Record<string, unknown>;
-      return `<li><code>${esc(p.promoted_run_id)}</code> (seeds=${esc(p.observed_distinct_seeds)}/${esc(p.required_seeds)}, delta=${esc(p.delta ?? 'n/a')}) at ${esc(e.created_at)}</li>`;
-    }).join('')}</ul>`;
+    : `<ul>${data.promotions.map(p =>
+      `<li><code>${esc(p.promoted_run_id)}</code> (seeds=${esc(p.observed_distinct_seeds)}/${esc(p.required_seeds)}, delta=${esc(p.delta ?? 'n/a')}) at ${esc(p.created_at)}</li>`,
+    ).join('')}</ul>`;
 
   return `<!doctype html>
 <html lang="en">
@@ -227,15 +208,15 @@ export function renderStudyReportHtml(store: Store, studyId: string): string {
 <body>
 <div class="wrap">
   <h1>${esc(study.title)}</h1>
-  <div class="sub">Study <code>${esc(study.id)}</code> · Mode: <strong>${esc(study.mode ?? 'interactive')}</strong> · Status: <strong>${esc(study.status ?? 'active')}</strong> · Epoch: <strong>${esc(study.protocol_epoch ?? 1)}</strong><br/>Hypothesis: ${esc(study.hypothesis)}</div>
+  <div class="sub">Study <code>${esc(study.id)}</code> · Mode: <strong>${esc(study.mode)}</strong> · Status: <strong>${esc(study.status)}</strong> · Epoch: <strong>${esc(study.protocol_epoch)}</strong><br/>Hypothesis: ${esc(study.hypothesis)}</div>
 
   <div class="kpis">
-    <div class="kpi"><div class="label">Best ${esc(metric)}</div><div class="val">${esc(fmtNum(packet.best_run?.value, 6))}</div></div>
-    <div class="kpi"><div class="label">Runs</div><div class="val">${esc(runs.length)}</div></div>
-    <div class="kpi"><div class="label">Total Wall Time</div><div class="val">${esc(fmtNum(usage.total_wall_time_sec, 1))}s</div></div>
+    <div class="kpi"><div class="label">Best ${esc(metric)}</div><div class="val">${esc(fmtNum(data.best_value, 6))}</div></div>
+    <div class="kpi"><div class="label">Runs</div><div class="val">${esc(data.runs_count)}</div></div>
+    <div class="kpi"><div class="label">Total Wall Time</div><div class="val">${esc(fmtNum(data.total_wall_time_sec, 1))}s</div></div>
     <div class="kpi"><div class="label">Promoted Root</div><div class="val" style="font-size:15px"><code>${esc(study.root_run_id ?? 'none')}</code></div></div>
-    <div class="kpi"><div class="label">Promotions</div><div class="val">${esc(promotions.length)}</div></div>
-    <div class="kpi"><div class="label">Stagnation Streak</div><div class="val">${esc(packet.search_guidance.stagnation_count)}</div></div>
+    <div class="kpi"><div class="label">Promotions</div><div class="val">${esc(data.promotions_count)}</div></div>
+    <div class="kpi"><div class="label">Stagnation Streak</div><div class="val">${esc(data.stagnation_count)}</div></div>
   </div>
 
   <div class="charts">
@@ -255,11 +236,55 @@ export function renderStudyReportHtml(store: Store, studyId: string): string {
 
   <div class="grid2">
     <div class="card"><h2>Promotion History</h2>${promoHtml}</div>
-    <div class="card"><h2>Evaluation Split Peeks</h2>${peeksHtml}${packet.search_guidance.eval_peeks_warning ? `<p style="color:#fbbf24">${esc(packet.search_guidance.eval_peeks_warning)}</p>` : ''}</div>
+    <div class="card"><h2>Evaluation Split Peeks</h2>${peeksHtml}${data.eval_peeks_warning ? `<p style="color:#fbbf24">${esc(data.eval_peeks_warning)}</p>` : ''}</div>
   </div>
 </div>
 </body>
 </html>`;
+}
+
+/** Generate a self-contained offline HTML5 study report directly from `ledger.db`. */
+export function renderStudyReportHtml(store: Store, studyId: string): string {
+  const study = store.study(studyId);
+  const runs = store.runsForStudy(studyId);
+  const usage = studyBudgetUsage(store, studyId);
+  const packet = buildStudyStatePacket(store, studyId);
+
+  const results: ExperimentResult[] = runs.map((run: Run) => {
+    const hasSummary = run.summary_metrics && run.summary_metrics.primary_final !== undefined;
+    let metrics: MetricPoint[] | undefined;
+    if (!hasSummary && run.ingestion === 'complete') {
+      try { metrics = metricPoints(store, run); } catch { metrics = []; }
+    }
+    return { run, ...(metrics !== undefined ? { metrics } : {}) };
+  });
+
+  const promotions: ReportPromotionRecord[] = store
+    .events({ aggregate_id: studyId, type: 'study.candidate_promoted', limit: 50 })
+    .map(e => {
+      const p = (e.payload ?? {}) as Record<string, unknown>;
+      return {
+        promoted_run_id: typeof p.promoted_run_id === 'string' ? p.promoted_run_id : null,
+        observed_distinct_seeds: typeof p.observed_distinct_seeds === 'number' ? p.observed_distinct_seeds : null,
+        required_seeds: typeof p.required_seeds === 'number' ? p.required_seeds : null,
+        delta: typeof p.delta === 'number' ? p.delta : null,
+        created_at: e.created_at,
+      };
+    });
+
+  const data = buildReportData({
+    study,
+    results,
+    total_wall_time_sec: usage.total_wall_time_sec,
+    best_run: packet.best_run ? { metric: packet.best_run.metric, value: packet.best_run.value } : null,
+    pareto_run_ids: packet.search_guidance.pareto_frontier.map(p => p.run_id),
+    stagnation_count: packet.search_guidance.stagnation_count,
+    eval_peeks: packet.eval_peeks,
+    eval_peeks_warning: packet.search_guidance.eval_peeks_warning,
+    promotions,
+  });
+
+  return renderStudyReportHtmlFromData(data);
 }
 
 export function writeStudyReportHtml(store: Store, studyId: string, outPath?: string): StudyReportResult {

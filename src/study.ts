@@ -6,3 +6,11 @@ import { compareRunsStatistical } from './compare.js';
 registerPromotionComparator(compareRunsStatistical);
 
 export * from '@mlstack/engine/study';
+export {
+  evaluatePromotionEligibility,
+  findPromotableCandidateGroups,
+  type PromotableCandidateGroup,
+  type PromotionComparisonSummary,
+  type PromotionEligibilityInput,
+  type PromotionStudyPolicy,
+} from '@mlstack/evaluate';
