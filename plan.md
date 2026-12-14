@@ -1,6 +1,6 @@
 # MLStack — project plan and progress
 
-**Sprint 5 complete · product direction locked · 14 December 2026.** Feature development remains frozen during Phase 1 modular refactoring (Sprints 2–7). Sprint 6 (Autonomy and CLI consolidation) is next and has not started.
+**Sprint 6 complete · product direction locked · 14 December 2026.** Feature development remains frozen during Phase 1 modular refactoring (Sprints 2–7). Sprint 7 (Integration, independent installation and Phase 1 sign-off) is next and has not started.
 
 This is the persistent project tracker for MLStack. Update it as the project develops: keep the roadmap, locked decisions, completed work, current focus, verification results, and remaining work in one place. A written implementation is not considered validated until its behavior has been checked.
 
@@ -102,17 +102,17 @@ Goal: Decouple portable ML methodology and optional external hosts/adapters from
 - [x] Move optional external integrations behind explicit boundaries under `integrations/` (`pi/`, `mlflow/`, `trackio/`, `dataset-inspect/`, `memory/`, `helper-python.ts`), keeping Pi's existing tests green while isolating Pi SDK and TypeBox completely out of core packages and non-Pi integrations.
 - [x] Verify: `skills/` and `workflows/` validate standalone (`test/skills-workflows-standalone.test.ts`); `test/package-boundaries.test.ts` enforces zero cycles across `src/`, `workflows/`, `integrations/`, and `packages/*/src/` plus Pi/TypeBox isolation; core packages (`@mlstack/contracts`, `@mlstack/engine`, `@mlstack/evaluate`) build and test independently with zero Pi/TypeBox/MLflow/Trackio runtime requirements; `npm run check` and `npm test` pass (147/147 total: 6 `@mlstack/contracts` + 3 `@mlstack/engine` + 5 `@mlstack/evaluate` + 133 root tests, zero skips, including real MLflow tests); Sprint 0 replay fixtures (`work/sprint-0/v1.2.0/`, 118/118 SHA-256 hashes, `demo-status.json`, `demo-runs.json`, `demo-study.json`, `demo-compare.json`, `overnight-status.json`, `overnight-runs.json`, `overnight-study.json`) match byte for byte.
 
-### Sprint 6 · Autonomy (`@mlstack/autonomy`) and CLI consolidation (`@mlstack/cli`) — Next
+### Sprint 6 · Autonomy (`@mlstack/autonomy`) and CLI consolidation (`@mlstack/cli`) (Completed 14 December 2026)
 
 Goal: Separate deterministic research orchestration from agents behind an `AgentAdapter` interface, and establish `mlctl` as the single canonical operational CLI.
 
-- [ ] Extract the context-resetting iteration loop, state packet assembly, prompt rendering, and continuation logic from `study-driver.ts` into `@mlstack/autonomy`.
-- [ ] Isolate prescriptive search heuristics (`A1`) behind a pluggable strategy interface so they can be disabled or benchmarked independently.
-- [ ] Define the minimal `AgentAdapter` interface (`{ worktreeDir, statePacket, prompt, permissions, timeout } → { summary, proposedRunSpec?, status, transcriptRef }`) and test the full Autonomy loop with a deterministic mock agent.
-- [ ] Consolidate overlapping operational commands between `cli.ts` and `mlctl.ts` into `@mlstack/cli` (`mlctl` canonical), preserving documented command/exit-code/JSON contracts and thin compatibility wrappers where needed.
-- [ ] Verify: Autonomy passes end-to-end with a mock agent; `mlctl` calls only public package APIs; every operational command has one implementation; all tests and replay checks pass.
+- [x] Extract the context-resetting iteration loop, state packet assembly (`buildStudyStatePacket`), prompt rendering (`renderFreshTurnPrompt`), unlock review formatting (`formatUnlockReviewPrompt`), and Engine/Evaluate analysis adapters (`buildRunTree`, `compareRunsStatistical`, `runMutableDiffVsParent`) from `src/study-driver.ts` and `src/compare.ts` into `@mlstack/autonomy` (`packages/autonomy/`), preserving thin `src/study-driver.ts` / `src/compare.ts` compatibility re-exports and updating `integrations/pi/terminal-ui.ts` to import from `@mlstack/autonomy`.
+- [x] Isolate prescriptive search heuristics (`A1`) behind a pluggable `SearchStrategy` interface (`defaultSearchStrategy` preserving byte-identical v1.2 guidance, plus `nullSearchStrategy` for disabling or independent benchmarking).
+- [x] Define the minimal `AgentAdapter` interface (`{ worktreeDir, statePacket, prompt, permissions, timeout } → { summary, proposedRunSpec?, status, transcriptRef }`) and `runAutonomousStudyWithAdapter`, verified end-to-end with a deterministic mock agent (`packages/autonomy/test/autonomy.test.ts`, 3/3 passing without Pi/TypeBox/MLflow).
+- [x] Establish `mlctl` as the single canonical operational CLI inside `@mlstack/cli` (`packages/cli/src/operations.ts`, `mlctl.ts`, `report.ts`, `extensions.ts`) calling only public package APIs (zero Pi/TypeBox deps), and consolidate overlapping operational commands between `cli.ts` and `mlctl.ts` behind one shared implementation while preserving documented command, exit-code, confirmation, and JSON contracts (`dist/mlctl.js` and `dist/cli.js`).
+- [x] Verify: `@mlstack/autonomy` (3/3) and `@mlstack/cli` (2/2) build and pass standalone tests; `test/package-boundaries.test.ts` passes with zero cycles and full compatibility re-export checks; `npm run check` and `npm test` pass (**152/152 total**: 6 `@mlstack/contracts` + 3 `@mlstack/engine` + 5 `@mlstack/evaluate` + 3 `@mlstack/autonomy` + 2 `@mlstack/cli` + 133 root tests, 0 skips, including real MLflow tests); Sprint 0 replay fixtures (`work/sprint-0/v1.2.0/`, 118/118 SHA-256 hashes, `demo-status.json`, `demo-runs.json`, `demo-study.json`, `demo-compare.json`, `overnight-status.json`, `overnight-runs.json`, `overnight-study.json`) match byte for byte.
 
-### Sprint 7 · Integration, independent installation and Phase 1 sign-off
+### Sprint 7 · Integration, independent installation and Phase 1 sign-off — Next
 
 Goal: Prove every package works independently and together before unfreezing feature development.
 
