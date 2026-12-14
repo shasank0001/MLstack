@@ -1,6 +1,6 @@
 # MLStack — project plan and progress
 
-**Sprint 6 complete · product direction locked · 14 December 2026.** Feature development remains frozen during Phase 1 modular refactoring (Sprints 2–7). Sprint 7 (Integration, independent installation and Phase 1 sign-off) is next and has not started.
+**Phase 1 modular refactoring complete (Sprints 0–7) · 14 December 2026.** All five workspaces (`@mlstack/contracts`, `@mlstack/engine`, `@mlstack/evaluate`, `@mlstack/autonomy`, `@mlstack/cli`), standalone `skills/` + `workflows/`, and isolated `integrations/` are verified independently and together. Feature freeze is lifted; Phase 2 Sprint 8 (Behavioral correctness & evaluation rigor) is next.
 
 This is the persistent project tracker for MLStack. Update it as the project develops: keep the roadmap, locked decisions, completed work, current focus, verification results, and remaining work in one place. A written implementation is not considered validated until its behavior has been checked.
 
@@ -112,20 +112,20 @@ Goal: Separate deterministic research orchestration from agents behind an `Agent
 - [x] Establish `mlctl` as the single canonical operational CLI inside `@mlstack/cli` (`packages/cli/src/operations.ts`, `mlctl.ts`, `report.ts`, `extensions.ts`) calling only public package APIs (zero Pi/TypeBox deps), and consolidate overlapping operational commands between `cli.ts` and `mlctl.ts` behind one shared implementation while preserving documented command, exit-code, confirmation, and JSON contracts (`dist/mlctl.js` and `dist/cli.js`).
 - [x] Verify: `@mlstack/autonomy` (3/3) and `@mlstack/cli` (2/2) build and pass standalone tests; `test/package-boundaries.test.ts` passes with zero cycles and full compatibility re-export checks; `npm run check` and `npm test` pass (**152/152 total**: 6 `@mlstack/contracts` + 3 `@mlstack/engine` + 5 `@mlstack/evaluate` + 3 `@mlstack/autonomy` + 2 `@mlstack/cli` + 133 root tests, 0 skips, including real MLflow tests); Sprint 0 replay fixtures (`work/sprint-0/v1.2.0/`, 118/118 SHA-256 hashes, `demo-status.json`, `demo-runs.json`, `demo-study.json`, `demo-compare.json`, `overnight-status.json`, `overnight-runs.json`, `overnight-study.json`) match byte for byte.
 
-### Sprint 7 · Integration, independent installation and Phase 1 sign-off — Next
+### Sprint 7 · Integration, independent installation and Phase 1 sign-off (Completed 14 December 2026)
 
 Goal: Prove every package works independently and together before unfreezing feature development.
 
-- [ ] Run independent build/test/install checks for `@mlstack/contracts`, `@mlstack/engine`, `@mlstack/evaluate`, `@mlstack/autonomy`, `@mlstack/cli`, and standalone `skills/`.
-- [ ] Verify zero circular package dependencies and enforce dependency rules in CI.
-- [ ] Run fresh-checkout clean install, end-to-end CPU experiment, and offline replay of both Sprint 0 GPU studies (`work/sprint-0/v1.2.0/`).
-- [ ] Remove temporary migration shims where compatibility permits and sync `README.md`, `AGENTS.md`, and `docs/` with the modular layout.
+- [x] Run independent build/type-check/test checks for `@mlstack/contracts` (6/6), `@mlstack/engine` (3/3), `@mlstack/evaluate` (5/5), `@mlstack/autonomy` (3/3), `@mlstack/cli` (2/2), and standalone `skills/` + `workflows/` (2/2) — all passing with zero skips and zero external/Pi coupling in core packages.
+- [x] Verify zero circular package or module dependencies (`test/package-boundaries.test.ts`, 4/4), sync workspace dependency entries in `package-lock.json` (zero external dependency changes), and enforce workspace links, package boundaries, cycle checks, and standalone skills checks in `.github/workflows/ci.yml`.
+- [x] Run fresh-checkout clean install (`git archive HEAD` → `npm ci --ignore-scripts --offline` → `npm ls --workspaces --depth=0` → `npm run check` → `npm test`: **152/152 passing, 0 skips** including real MLflow tests), end-to-end CPU PyTorch experiment (`npm run demo`: `val_accuracy` `0.484375` → `0.71875`, `delta=+0.234375`, scoped memory & research recovery verified), and offline replay of both Sprint 0 GPU studies (`work/sprint-0/v1.2.0/`, 118/118 SHA-256 hashes, all 7 JSON outputs byte-for-byte identical, and schema 2 → 3 migrations verified on disposable copies).
+- [x] Audited `src/` compatibility re-exports (zero leftover Sprint 6 TODOs or stale shims; all remaining `src/*` files are thin compatibility re-exports or detached worker/sink entry points) and synced `README.md`, `AGENTS.md`, and `packages/README.md` with the modular layout.
 
 ---
 
 ## Phase 2 · Product capabilities, behavioral fixes & validation (starts after Sprint 7)
 
-### Sprint 8 · Behavioral correctness & evaluation rigor
+### Sprint 8 · Behavioral correctness & evaluation rigor — Next
 
 - [ ] Fix recorded Sprint 0 behavioral issues with dedicated regression tests: `E1` (`promote_require_ci` strict insufficient-evidence handling), `E2` (explicit comparability tiers for budget/seed/split digest/holdout), `A1` (mixed-success lineage instead of naive dead-branch flagging), `A2` (morning-after automatic evidence reconciliation when budget ends), `R1` (epoch-separated report charts), `I1` (explicit live-eval model enforcement), and resolve `C1` (`AutonomousStudyConfig.max_concurrent_runs` semantics for the GPU slot pool).
 - [ ] Add explicit evidence provenance classifications (`reported`, `imported`, `managed`, `reproduced`) cleanly compatible with existing `Run.kind` (`managed` | `imported`), plus external-experiment import/validation in `Contracts` + `Evaluate`.
