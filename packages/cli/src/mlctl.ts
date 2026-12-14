@@ -39,6 +39,7 @@ import {
   opSinkStatus,
   opStatus,
   opStopStudy,
+  opStudyReadiness,
   opStudyReport,
   opStudyStep,
   opWaitRun,
@@ -67,6 +68,7 @@ Commands (read-only commands read .mlstack/ledger.db directly in WAL mode):
   mlctl study candidates <study_id>
   mlctl study promote <study_id> --runs <id1,id2,...> [--baseline <id1,...>] [--dry-run]
   mlctl study prune <study_id> [--keep-top-k <k>] [--dry-run]
+  mlctl study readiness <study_id>
   mlctl study step <study_id> [--prompt]
   mlctl study report <study_id> [--out <file.html>]
   mlctl profile show [name]
@@ -256,7 +258,7 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
     cmd === 'logs' ||
     cmd === 'events' ||
     (cmd === 'sink' && (sub === 'list' || sub === 'status')) ||
-    (cmd === 'study' && (sub === 'list' || sub === 'show' || sub === 'step' || sub === 'candidates' || sub === 'report' || (sub === 'prune' && values['dry-run']) || (sub === 'promote' && values['dry-run']))) ||
+    (cmd === 'study' && (sub === 'list' || sub === 'show' || sub === 'readiness' || sub === 'step' || sub === 'candidates' || sub === 'report' || (sub === 'prune' && values['dry-run']) || (sub === 'promote' && values['dry-run']))) ||
     (cmd === 'run' && (sub === 'show' || sub === 'wait'));
 
   const humanConfirm = makeHumanConfirm(values.yes, options.confirm);
@@ -353,6 +355,10 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
             const studyId = required(arg3 ?? values.study, '<study_id>');
             const keepTopK = parseIntFlag(values['keep-top-k'], '--keep-top-k', 1);
             return { code: 0, output: opPruneStudy(store, studyId, { keepTopK, dryRun: values['dry-run'] }) };
+          }
+          case 'readiness': {
+            const studyId = required(arg3 ?? values.study, '<study_id>');
+            return { code: 0, output: opStudyReadiness(store, studyId) };
           }
           case 'step': {
             const studyId = required(arg3 ?? values.study, '<study_id>');

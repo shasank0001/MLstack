@@ -327,3 +327,85 @@ test('@mlstack/cli run import persists external experiments with explicit proven
     rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
+
+test('@mlstack/cli study readiness transitions blocked -> partially_ready -> ready via mlctl', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'mlstack-cli-readiness-'));
+  try {
+    writeFileSync(join(root, '.gitignore'), '.mlstack/\n');
+    writeFileSync(join(root, 'eval.py'), 'print("eval")\n');
+    writeFileSync(
+      join(root, 'train.mjs'),
+      `import { writeFileSync } from 'node:fs';
+if (process.env.MLSTACK_METRICS_JSONL_PATH) {
+  writeFileSync(process.env.MLSTACK_METRICS_JSONL_PATH, JSON.stringify({ name: 'val_loss', value: 0.55, step: 1 }) + '\\n');
+}
+console.log('val_loss=0.55');
+`,
+    );
+    initGitRepo(root);
+    await runMlctl(['init', '--project', root]);
+
+    // 1. Interactive study -> blocked
+    const interRes = await runMlctl(['study', 'create', '--project', root, '--title', 'Onboard', '--hypothesis', 'H']);
+    const interId = (interRes.output as { study: { id: string } }).study.id;
+    const blockedRes = await runMlctl(['study', 'readiness', interId, '--project', root]);
+    const blocked = blockedRes.output as { readiness: string; ready_for_auto_mode: boolean; summary: { fail: number } };
+    assert.equal(blocked.readiness, 'blocked');
+    assert.equal(blocked.ready_for_auto_mode, false);
+    assert.ok(blocked.summary.fail > 0);
+
+    // 2. Run a structured baseline via mlctl run propose --command-json
+    const propRes = await runMlctl([
+      'run', 'propose', '--project', root, '--study', interId,
+      '--name', 'structured-baseline',
+      '--command-json', JSON.stringify([process.execPath, 'train.mjs']),
+      '--metric', 'val_loss',
+      '--direction', 'minimize',
+      '--dataset', 'bench-v1',
+      '--split', 'val',
+      '--evaluation', 'mse',
+      '--split-digest', 'sha256:bench-v1-val',
+    ]);
+    const baseRunId = (propRes.output as { run: { id: string } }).run.id;
+    await runMlctl(['run', 'approve', baseRunId, '--project', root], { confirm: async () => true });
+    await runMlctl(['run', 'launch', baseRunId, '--project', root]);
+    const waitRes = await runMlctl(['run', 'wait', baseRunId, '--project', root, '--timeout', '15']);
+    assert.equal(waitRes.code, 0);
+
+    // 3. Create autonomous study referencing the structured baseline -> partially_ready (awaiting study approve)
+    const cfgPath = join(root, '.mlstack', 'contract.json');
+    writeFileSync(cfgPath, JSON.stringify({
+      command_template: [process.execPath, 'train.mjs'],
+      metric: 'val_loss',
+      direction: 'minimize',
+      protocol: { dataset: 'bench-v1', split: 'val', evaluation: 'mse' },
+      immutable_paths: ['eval.py'],
+      mutable_paths: ['train.mjs'],
+      max_runs: 5,
+      max_wall_time_sec: 30,
+      max_total_wall_time_sec: 120,
+    }));
+    const autoRes = await runMlctl([
+      'study', 'create', '--project', root,
+      '--title', 'Auto Study', '--hypothesis', 'Minimize val_loss',
+      '--mode', 'autonomous', '--config', cfgPath, '--root-run', baseRunId,
+    ]);
+    const autoId = (autoRes.output as { study: { id: string } }).study.id;
+    const partialRes = await runMlctl(['study', 'readiness', autoId, '--project', root]);
+    const partial = partialRes.output as { readiness: string; ready_for_auto_mode: boolean; effective_max_concurrent_runs: number };
+    assert.equal(partial.readiness, 'partially_ready');
+    assert.equal(partial.ready_for_auto_mode, true);
+    assert.equal(partial.effective_max_concurrent_runs, 1);
+
+    // 4. Approve study -> ready
+    await runMlctl(['study', 'approve', autoId, '--project', root], { confirm: async () => true });
+    const readyRes = await runMlctl(['study', 'readiness', autoId, '--project', root]);
+    const ready = readyRes.output as { readiness: string; ready_for_auto_mode: boolean; summary: { fail: number; warn: number } };
+    assert.equal(ready.readiness, 'ready');
+    assert.equal(ready.ready_for_auto_mode, true);
+    assert.equal(ready.summary.fail, 0);
+    assert.equal(ready.summary.warn, 0);
+  } finally {
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});

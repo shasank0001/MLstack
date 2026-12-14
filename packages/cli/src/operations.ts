@@ -10,6 +10,7 @@ import {
   createAutonomousStudy,
   createStudy,
   evaluatePromotionGate,
+  evaluateStudyReadiness,
   findPromotableCandidates,
   importExternalRun,
   launch,
@@ -208,6 +209,10 @@ export function opPruneStudy(store: Store, studyId: string, options: { keepTopK?
 
 export function opStudyStep(store: Store, studyId: string) {
   return buildStudyStatePacket(store, studyId);
+}
+
+export function opStudyReadiness(store: Store, studyId: string) {
+  return evaluateStudyReadiness(store, studyId);
 }
 
 export function opStudyReport(store: Store, studyId: string, outPath?: string) {

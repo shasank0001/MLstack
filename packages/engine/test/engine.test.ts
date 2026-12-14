@@ -12,6 +12,7 @@ import {
   defaultPromotionComparison,
   dispatchAsyncSinks,
   evaluatePromotionGate,
+  evaluateStudyReadiness,
   evidenceState,
   executionDigest,
   extractMetricsFromLogs,
@@ -509,6 +510,103 @@ writeFileSync('model.txt', 'weights-v1\\n');
     const logOnlyManifest = readCaptureManifest(store, settledLogOnly);
     assert.ok(logOnlyManifest?.files.some(f => f.role === 'log' && f.path.endsWith('stdout.log')));
     assert.ok(logOnlyManifest?.files.some(f => f.role === 'output' && f.path === 'outputs/model.txt'));
+  } finally {
+    store.close();
+    cleanup();
+  }
+});
+
+test('@mlstack/engine evaluateStudyReadiness classifies blocked, partially_ready, and ready states', () => {
+  const { root, cleanup } = makeTempProject();
+  const store = new Store(root);
+  try {
+    writeFileSync(join(root, 'eval.py'), 'print("eval")\n');
+    writeFileSync(join(root, 'train.py'), 'print("train")\n');
+
+    // 1. Interactive study with no contract -> blocked
+    const interactive = createStudy(store, 'Interactive', 'Explore baseline');
+    const rInteractive = evaluateStudyReadiness(store, interactive.id);
+    assert.equal(rInteractive.readiness, 'blocked');
+    assert.equal(rInteractive.ready_for_auto_mode, false);
+    assert.equal(rInteractive.checks.find(c => c.id === 'study_contract')?.status, 'fail');
+    assert.equal(rInteractive.checks.find(c => c.id === 'baseline_run')?.status, 'fail');
+    assert.ok(rInteractive.next_steps.length > 0);
+
+    // 2. Autonomous study with regex-only baseline -> blocked on structured metrics gate
+    const regexBase = propose(store, interactive.id, {
+      name: 'regex-base',
+      command: ['python3', 'train.py'],
+      metric: 'val_loss',
+      direction: 'minimize',
+      protocol: { dataset: 'd1', split: 'val', evaluation: 'mse' },
+      timeout_seconds: 30,
+      metrics_regex: { val_loss: 'val_loss=([0-9.]+)' },
+    });
+    const rDir = runDirectory(store, regexBase.id);
+    mkdirSync(rDir, { recursive: true });
+    writeFileSync(join(rDir, 'stdout.log'), 'val_loss=0.92\n');
+    store.transaction(() => {
+      const r = store.run(regexBase.id);
+      r.status = 'completed';
+      store.put('runs', r);
+    });
+    ingest(store, regexBase.id);
+
+    const studyWithRegexBase = store.study(interactive.id);
+    studyWithRegexBase.mode = 'autonomous';
+    studyWithRegexBase.root_run_id = regexBase.id;
+    studyWithRegexBase.config = {
+      command_template: ['python3', 'train.py'],
+      metric: 'val_loss',
+      direction: 'minimize',
+      protocol: { dataset: 'd1', split: 'val', evaluation: 'mse' },
+      immutable_paths: ['eval.py'],
+      mutable_paths: ['train.py'],
+      max_runs: 5,
+      max_wall_time_sec: 60,
+      max_total_wall_time_sec: 300,
+      max_concurrent_runs: 4,
+      immutable_digest: '',
+      approved_at: null,
+      approval_digest: null,
+    };
+    store.put('studies', studyWithRegexBase);
+
+    const rRegexBlocked = evaluateStudyReadiness(store, studyWithRegexBase.id);
+    assert.equal(rRegexBlocked.readiness, 'blocked');
+    assert.equal(rRegexBlocked.ready_for_auto_mode, false);
+    assert.equal(rRegexBlocked.checks.find(c => c.id === 'metrics_and_protocol')?.status, 'fail');
+    assert.match(rRegexBlocked.checks.find(c => c.id === 'metrics_and_protocol')?.message ?? '', /metrics_regex/);
+    assert.equal(rRegexBlocked.effective_max_concurrent_runs, 1);
+    assert.equal(rRegexBlocked.checks.find(c => c.id === 'concurrency_and_gpus')?.status, 'warn');
+
+    // 3. Upgrade baseline to structured metrics (without split_digest, unapproved) -> partially_ready
+    const structBase = propose(store, interactive.id, {
+      name: 'struct-base',
+      command: ['python3', 'train.py'],
+      metric: 'val_loss',
+      direction: 'minimize',
+      protocol: { dataset: 'd1', split: 'val', evaluation: 'mse' },
+      timeout_seconds: 30,
+      split_digest: 'sha256:split-v1',
+    });
+    completeRunWithMetric(store, structBase.id, 0.85);
+    studyWithRegexBase.root_run_id = structBase.id;
+    studyWithRegexBase.config!.max_concurrent_runs = 1;
+    store.put('studies', studyWithRegexBase);
+
+    const rPartial = evaluateStudyReadiness(store, studyWithRegexBase.id);
+    assert.equal(rPartial.readiness, 'partially_ready');
+    assert.equal(rPartial.ready_for_auto_mode, true);
+    assert.equal(rPartial.summary.fail, 0);
+    assert.equal(rPartial.checks.find(c => c.id === 'study_approval')?.status, 'warn');
+
+    // 4. Overlapping paths -> blocked
+    studyWithRegexBase.config!.mutable_paths = ['train.py', 'eval.py'];
+    store.put('studies', studyWithRegexBase);
+    const rOverlap = evaluateStudyReadiness(store, studyWithRegexBase.id);
+    assert.equal(rOverlap.readiness, 'blocked');
+    assert.equal(rOverlap.checks.find(c => c.id === 'path_boundaries')?.status, 'fail');
   } finally {
     store.close();
     cleanup();
