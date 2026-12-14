@@ -14,6 +14,7 @@ import {
   findPromotableCandidateGroups,
   linearSlope,
   parseAndRankErrorSlices,
+  validateExternalExperimentResult,
   type ExperimentResult,
   type ReportInput,
 } from '@mlstack/evaluate';
@@ -395,4 +396,34 @@ test('E2: comparability_tier distinguishes strict_matched, label_matched_budget_
   const holdoutGroup = compareExperimentGroups([base300], [candHoldout]);
   assert.equal(holdoutGroup.compatibility, 'comparable');
   assert.ok(holdoutGroup.warnings.some(w => /Holdout\/split_role mismatch/.test(w)));
+});
+
+test('external experiment import validation surfaces provenance warnings and blocks reported promotions', () => {
+  const reported = validateExternalExperimentResult(
+    {
+      schema_version: 1,
+      name: 'reported-claim',
+      evidence_provenance: 'reported',
+      metric: 'val_loss',
+      direction: 'minimize',
+      protocol: { dataset: 'bench-v1', split: 'val', evaluation: 'mse' },
+      metrics: [{ name: 'val_loss', step: 2, value: 1.1 }],
+      seed: 1,
+    },
+    { runId: 'run-reported-1', studyId: 'study-1' },
+  );
+  const managed = makeResult({ id: 'run-managed-1', studyId: 'study-1', seed: 1, value: 1.8 });
+
+  const cmp = compareExperimentGroups([managed], [reported]);
+  assert.equal(cmp.compatibility, 'comparable');
+  assert.ok(cmp.warnings.some(w => /Unverified reported evidence/.test(w)));
+  assert.ok(cmp.warnings.some(w => /Mixed evidence provenance/.test(w)));
+
+  const gate = evaluatePromotionEligibility({
+    study: { id: 'study-1', protocol_epoch: 1, baseline_run_ids: [managed.run.id], promote_after_seeds: 1 },
+    candidates: [reported],
+    baseline: [managed],
+  });
+  assert.equal(gate.eligible, false);
+  assert.ok(gate.reasons.some(r => /evidence_provenance=reported/.test(r)));
 });

@@ -1,8 +1,8 @@
 import type { RunDiagnostics } from './diagnostics.js';
-import type { ArtifactCapture, DiffStats, EvidenceRef, Provenance } from './evidence.js';
-import type { RunSummaryMetrics } from './metrics.js';
-import type { RunSpec } from './protocol.js';
-import type { IngestionStatus, RunKind, RunStatus, StudyMode, StudyStatus } from './status.js';
+import type { ArtifactCapture, CheckpointRef, DiffStats, EvidenceRef, Provenance } from './evidence.js';
+import { validateMetrics, type MetricPoint, type RunSummaryMetrics } from './metrics.js';
+import { validateProtocol, type OptimizationDirection, type Protocol, type RunSpec, type SplitRole } from './protocol.js';
+import type { EvidenceProvenance, IngestionStatus, RunKind, RunStatus, StudyMode, StudyStatus } from './status.js';
 
 export interface Project {
   id: string;
@@ -37,6 +37,7 @@ export interface RunRecord {
   id: string;
   study_id: string;
   kind: RunKind;
+  evidence_provenance?: EvidenceProvenance;
   spec: RunSpec;
   provenance: Provenance | null;
   status: RunStatus;
@@ -49,9 +50,188 @@ export interface RunRecord {
   summary_metrics?: RunSummaryMetrics | null;
   diagnostics?: RunDiagnostics | null;
   metrics_evidence?: EvidenceRef;
+  checkpoints?: CheckpointRef[];
   capture?: ArtifactCapture;
   capture_error?: string | null;
   import_source?: ImportSource;
+}
+
+export interface ExternalExperimentSource {
+  uri?: string;
+  external_run_id?: string;
+  captured_at?: string;
+  notes?: string;
+}
+
+export interface ExternalExperimentImport {
+  schema_version: 1;
+  name: string;
+  evidence_provenance: Exclude<EvidenceProvenance, 'managed'>;
+  metric: string;
+  direction: OptimizationDirection;
+  protocol: Protocol;
+  metrics: MetricPoint[];
+  seed?: number;
+  split_digest?: string;
+  split_role?: SplitRole;
+  parent_run_id?: string;
+  protocol_epoch?: number;
+  wall_time_sec?: number;
+  source?: ExternalExperimentSource;
+}
+
+const EXTERNAL_IMPORT_ALLOWED_FIELDS = new Set([
+  'schema_version',
+  'name',
+  'evidence_provenance',
+  'metric',
+  'direction',
+  'protocol',
+  'metrics',
+  'seed',
+  'split_digest',
+  'split_role',
+  'parent_run_id',
+  'protocol_epoch',
+  'wall_time_sec',
+  'source',
+]);
+
+export function validateExternalExperimentImport(value: unknown): ExternalExperimentImport {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error('External experiment import must be an object');
+  }
+  const obj = value as Record<string, unknown>;
+  for (const key of Object.keys(obj)) {
+    if (!EXTERNAL_IMPORT_ALLOWED_FIELDS.has(key)) {
+      throw new Error(`Unknown external experiment import field: ${key}`);
+    }
+  }
+  if (obj.schema_version !== 1) {
+    throw new Error('External experiment import requires schema_version: 1');
+  }
+  if (typeof obj.name !== 'string' || !obj.name.trim()) {
+    throw new Error('External experiment import requires a nonempty name');
+  }
+  const prov = obj.evidence_provenance === undefined ? 'imported' : obj.evidence_provenance;
+  if (prov !== 'reported' && prov !== 'imported' && prov !== 'reproduced') {
+    throw new Error("External experiment import evidence_provenance must be 'reported', 'imported', or 'reproduced'");
+  }
+  if (typeof obj.metric !== 'string' || !obj.metric.trim()) {
+    throw new Error('External experiment import requires a nonempty metric');
+  }
+  if (obj.direction !== 'maximize' && obj.direction !== 'minimize') {
+    throw new Error('External experiment import direction must be maximize or minimize');
+  }
+  const protocol = validateProtocol(obj.protocol);
+  const metricsDoc = validateMetrics({ schema_version: 1, metrics: obj.metrics });
+
+  if (obj.seed !== undefined && (typeof obj.seed !== 'number' || !Number.isInteger(obj.seed))) {
+    throw new Error('External experiment import seed must be an integer');
+  }
+  if (obj.split_digest !== undefined && (typeof obj.split_digest !== 'string' || !obj.split_digest.trim())) {
+    throw new Error('External experiment import split_digest must be a nonempty string');
+  }
+  if (obj.split_role !== undefined && !['validation', 'holdout', 'test'].includes(obj.split_role as string)) {
+    throw new Error('External experiment import split_role must be validation, holdout, or test');
+  }
+  if (obj.parent_run_id !== undefined && (typeof obj.parent_run_id !== 'string' || !obj.parent_run_id.trim())) {
+    throw new Error('External experiment import parent_run_id must be a nonempty string');
+  }
+  if (obj.protocol_epoch !== undefined && (typeof obj.protocol_epoch !== 'number' || !Number.isInteger(obj.protocol_epoch) || obj.protocol_epoch < 1)) {
+    throw new Error('External experiment import protocol_epoch must be a positive integer');
+  }
+  if (obj.wall_time_sec !== undefined && (typeof obj.wall_time_sec !== 'number' || !Number.isFinite(obj.wall_time_sec) || obj.wall_time_sec < 0)) {
+    throw new Error('External experiment import wall_time_sec must be a finite nonnegative number');
+  }
+
+  let source: ExternalExperimentSource | undefined;
+  if (obj.source !== undefined) {
+    if (!obj.source || typeof obj.source !== 'object' || Array.isArray(obj.source)) {
+      throw new Error('External experiment import source must be an object');
+    }
+    const src = obj.source as Record<string, unknown>;
+    const allowedSrc = new Set(['uri', 'external_run_id', 'captured_at', 'notes']);
+    for (const key of Object.keys(src)) {
+      if (!allowedSrc.has(key)) throw new Error(`Unknown external experiment source field: ${key}`);
+      if (src[key] !== undefined && typeof src[key] !== 'string') {
+        throw new Error(`External experiment source.${key} must be a string`);
+      }
+    }
+    source = {
+      ...(typeof src.uri === 'string' && src.uri.trim() ? { uri: src.uri.trim() } : {}),
+      ...(typeof src.external_run_id === 'string' && src.external_run_id.trim() ? { external_run_id: src.external_run_id.trim() } : {}),
+      ...(typeof src.captured_at === 'string' && src.captured_at.trim() ? { captured_at: src.captured_at.trim() } : {}),
+      ...(typeof src.notes === 'string' && src.notes.trim() ? { notes: src.notes.trim() } : {}),
+    };
+  }
+
+  return {
+    schema_version: 1,
+    name: obj.name.trim(),
+    evidence_provenance: prov,
+    metric: obj.metric.trim(),
+    direction: obj.direction,
+    protocol,
+    metrics: metricsDoc.metrics,
+    ...(obj.seed !== undefined ? { seed: obj.seed as number } : {}),
+    ...(obj.split_digest ? { split_digest: (obj.split_digest as string).trim() } : {}),
+    ...(obj.split_role ? { split_role: obj.split_role as SplitRole } : {}),
+    ...(obj.parent_run_id ? { parent_run_id: (obj.parent_run_id as string).trim() } : {}),
+    ...(obj.protocol_epoch !== undefined ? { protocol_epoch: obj.protocol_epoch as number } : {}),
+    ...(obj.wall_time_sec !== undefined ? { wall_time_sec: obj.wall_time_sec as number } : {}),
+    ...(source && Object.keys(source).length > 0 ? { source } : {}),
+  };
+}
+
+export function externalImportToRunRecord(
+  input: ExternalExperimentImport,
+  options: { runId: string; studyId: string; createdAt?: string; defaultProtocolEpoch?: number },
+): { run: RunRecord; metrics: MetricPoint[] } {
+  const createdAt = options.createdAt ?? new Date().toISOString();
+  const primaryPts = input.metrics.filter(p => p.name === input.metric).sort((a, b) => a.step - b.step);
+  const primaryFinal = primaryPts.at(-1)?.value ?? null;
+  const primaryBest = primaryPts.length > 0
+    ? (input.direction === 'maximize'
+      ? Math.max(...primaryPts.map(p => p.value))
+      : Math.min(...primaryPts.map(p => p.value)))
+    : null;
+  const run: RunRecord = {
+    id: options.runId,
+    study_id: options.studyId,
+    kind: 'imported',
+    evidence_provenance: input.evidence_provenance,
+    spec: {
+      name: input.name,
+      command: ['external-import', input.evidence_provenance],
+      metric: input.metric,
+      direction: input.direction,
+      protocol: input.protocol,
+      timeout_seconds: 1,
+      ...(input.seed !== undefined ? { seed: input.seed } : {}),
+      ...(input.split_digest ? { split_digest: input.split_digest } : {}),
+      ...(input.split_role ? { split_role: input.split_role } : {}),
+      ...(input.parent_run_id ? { parent_run_id: input.parent_run_id } : {}),
+    },
+    provenance: null,
+    status: 'completed',
+    ingestion: 'complete',
+    ingestion_error: null,
+    created_at: createdAt,
+    parent_run_id: input.parent_run_id ?? null,
+    protocol_epoch: input.protocol_epoch ?? options.defaultProtocolEpoch ?? 1,
+    summary_metrics: {
+      primary_final: primaryFinal,
+      primary_best: primaryBest,
+      wall_time_sec: input.wall_time_sec ?? null,
+    },
+    import_source: {
+      uri: input.source?.uri ?? `external://${input.evidence_provenance}`,
+      run_id: input.source?.external_run_id ?? options.runId,
+      captured_at: input.source?.captured_at ?? createdAt,
+    },
+  };
+  return { run, metrics: input.metrics };
 }
 
 export type ComparisonCompatibility = 'comparable' | 'not_directly_comparable' | 'insufficient_information';

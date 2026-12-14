@@ -16,6 +16,7 @@ import {
   opCompleteStudy,
   opCreateStudy,
   opFindPromotableCandidates,
+  opImportRun,
   opInit,
   opLaunchRun,
   opListEvents,
@@ -71,6 +72,7 @@ Commands (read-only commands read .mlstack/ledger.db directly in WAL mode):
   mlctl profile show [name]
   mlctl profile list
   mlctl dataset inspect <path> [--label <col>] [--no-cache]  (alias: mlctl inspect <path>)
+  mlctl run import --study <study_id> (--file <json> | --spec-json <json>)
   mlctl run propose --study <study_id> (--spec <file> | --spec-json <json> | --name <n> [--parent <id>] [--seed <int>] [--timeout <sec>] [--artifacts <a,b>])
   mlctl run approve <run_id> [--yes]                (human TTY confirmation required)
   mlctl run launch <run_id>
@@ -180,6 +182,7 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
       by: { type: 'string' },
       spec: { type: 'string' },
       'spec-json': { type: 'string' },
+      file: { type: 'string' },
       name: { type: 'string' },
       parent: { type: 'string' },
       'split-digest': { type: 'string' },
@@ -371,6 +374,18 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
 
       case 'run': {
         switch (sub) {
+          case 'import': {
+            const studyId = required(values.study, '--study');
+            let payload: unknown;
+            if (values.file) {
+              payload = JSON.parse(readFileSync(resolve(values.file), 'utf8'));
+            } else if (values['spec-json']) {
+              payload = JSON.parse(values['spec-json']);
+            } else {
+              throw new Error('Missing required argument: --file or --spec-json');
+            }
+            return { code: 0, output: { run: opImportRun(store, studyId, payload) } };
+          }
           case 'propose': {
             const studyId = required(values.study, '--study');
             let specObj: Record<string, unknown>;

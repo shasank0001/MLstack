@@ -1,3 +1,4 @@
+import { resolveEvidenceProvenance } from '@mlstack/contracts';
 import { compareExperimentGroups, resolveFinalPrimaryMetric } from './compare.js';
 import type {
   AggregationPoint,
@@ -45,6 +46,9 @@ export function evaluatePromotionEligibility(input: PromotionEligibilityInput): 
     if (run.ingestion !== 'complete') reasons.push(`Run ${run.id} metrics are not ingested (${run.ingestion})`);
     if ((run.protocol_epoch ?? 1) !== currentEpoch) {
       reasons.push(`Run ${run.id} protocol_epoch (${run.protocol_epoch ?? 1}) does not match current study epoch (${currentEpoch})`);
+    }
+    if (resolveEvidenceProvenance(run) === 'reported') {
+      reasons.push(`Run ${run.id} has evidence_provenance=reported and cannot be promoted without Engine-verified execution or reproduction`);
     }
   }
 

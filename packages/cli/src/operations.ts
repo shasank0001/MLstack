@@ -11,6 +11,7 @@ import {
   createStudy,
   evaluatePromotionGate,
   findPromotableCandidates,
+  importExternalRun,
   launch,
   metricPoints,
   prepareAutonomousRun,
@@ -211,6 +212,10 @@ export function opStudyStep(store: Store, studyId: string) {
 
 export function opStudyReport(store: Store, studyId: string, outPath?: string) {
   return writeStudyReportHtml(store, studyId, outPath ? resolve(outPath) : undefined);
+}
+
+export function opImportRun(store: Store, studyId: string, input: unknown): Run {
+  return importExternalRun(store, studyId, input);
 }
 
 export function opProposeRun(

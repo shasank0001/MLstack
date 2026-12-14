@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join, relative, resolve, sep, isAbsolute } from 'node:path';
-import type { Protocol, RunSpec, StudyStatus } from '@mlstack/contracts';
+import { resolveEvidenceProvenance, type Protocol, type RunSpec, type StudyStatus } from '@mlstack/contracts';
 import { Store, id, now } from './store.js';
 import { comparisonFacts, finalPrimaryMetric } from './core.js';
 import { provenance, executionDigest, projectPath, validateSpec } from './provenance.js';
@@ -1110,6 +1110,9 @@ export function evaluatePromotionGate(
     if (run.ingestion !== 'complete') reasons.push(`Run ${run.id} metrics are not ingested (${run.ingestion})`);
     if ((run.protocol_epoch ?? 1) !== currentEpoch) {
       reasons.push(`Run ${run.id} protocol_epoch (${run.protocol_epoch ?? 1}) does not match current study epoch (${currentEpoch})`);
+    }
+    if (resolveEvidenceProvenance(run) === 'reported') {
+      reasons.push(`Run ${run.id} has evidence_provenance=reported and cannot be promoted without Engine-verified execution or reproduction`);
     }
   }
 

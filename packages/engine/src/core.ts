@@ -1,6 +1,16 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync, copyFileSync, statSync } from 'node:fs';
 import { join, dirname, relative } from 'node:path';
-import { inferSplitRole, parseMetricsJsonl, validateMetrics, type ComparabilityTier, type Comparison, type MetricPoint, type RunSpec } from '@mlstack/contracts';
+import {
+  externalImportToRunRecord,
+  inferSplitRole,
+  parseMetricsJsonl,
+  validateExternalExperimentImport,
+  validateMetrics,
+  type ComparabilityTier,
+  type Comparison,
+  type MetricPoint,
+  type RunSpec,
+} from '@mlstack/contracts';
 import { captureRunArtifacts, selectedArtifactPath } from './artifacts.js';
 import { Store, id, now } from './store.js';
 import { saveEvidence, readEvidence } from './evidence.js';
@@ -33,7 +43,7 @@ export function propose(store: Store, studyId: string, input: unknown): Run {
   for (const file of spec.artifacts ?? []) selectedArtifactPath(store.root, file);
   if (spec.metrics_file) projectPath(store.root, spec.metrics_file);
   const run: Run = {
-    id: id('run'), study_id: studyId, kind: 'managed', spec, provenance: provenance(store.root, spec),
+    id: id('run'), study_id: studyId, kind: 'managed', evidence_provenance: 'managed', spec, provenance: provenance(store.root, spec),
     status: 'proposed', ingestion: 'pending', ingestion_error: null, approval_digest: null, approved_at: null,
     created_at: now(), parent_run_id: parentId, worktree_branch: null, worktree_path: null,
     protocol_epoch: study.protocol_epoch ?? 1, diff_stats: null,
@@ -358,4 +368,49 @@ export function compare(store: Store, leftId: string, rightId: string): Comparis
   const result: Comparison = { id: id('comparison'), created_at: now(), ...comparisonFacts(store, leftId, rightId) };
   store.transaction(() => { store.put('comparisons', result); store.event('comparison.created', result.id, result); });
   return result;
+}
+
+/**
+ * Validate and persist an externally supplied or historical experiment run into `ledger.db`
+ * with explicit `evidence_provenance` (`reported` | `imported` | `reproduced`) and immutable
+ * metric evidence. Keeps `kind: 'imported'` for backward compatibility with v2/v3 ledgers.
+ */
+export function importExternalRun(store: Store, studyId: string, input: unknown): Run {
+  const study = store.study(studyId);
+  const validated = validateExternalExperimentImport(input);
+  if (validated.parent_run_id) store.run(validated.parent_run_id);
+  const runId = id('run');
+  const createdAt = now();
+  const { run: baseRecord, metrics } = externalImportToRunRecord(validated, {
+    runId,
+    studyId,
+    createdAt,
+    defaultProtocolEpoch: study.protocol_epoch ?? 1,
+  });
+  const doc = validateMetrics({ schema_version: 1, metrics });
+  const dir = runDirectory(store, runId);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'metrics.snapshot.json'), JSON.stringify(doc, null, 2));
+  const evidence = saveEvidence(store, runId, 'metrics', doc);
+  const run: Run = {
+    ...baseRecord,
+    metrics_evidence: evidence,
+    approval_digest: null,
+    approved_at: null,
+    worktree_branch: null,
+    worktree_path: null,
+    diff_stats: null,
+    mlflow: null,
+    mlflow_error: null,
+  };
+  store.transaction(() => {
+    store.put('runs', run);
+    store.event('run.imported', run.id, {
+      study_id: studyId,
+      evidence_provenance: run.evidence_provenance,
+      points: doc.metrics.length,
+      import_source: run.import_source,
+    });
+  });
+  return run;
 }

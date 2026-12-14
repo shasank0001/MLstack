@@ -1,4 +1,12 @@
-import { inferSplitRole, type ComparabilityTier, type Comparison, type MetricPoint } from '@mlstack/contracts';
+import {
+  externalImportToRunRecord,
+  inferSplitRole,
+  resolveEvidenceProvenance,
+  validateExternalExperimentImport,
+  type ComparabilityTier,
+  type Comparison,
+  type MetricPoint,
+} from '@mlstack/contracts';
 import type {
   AggregationPoint,
   BootstrapCI,
@@ -164,6 +172,19 @@ export function compareRunPair(
   }
 
   const warnings: string[] = [];
+  const leftProv = resolveEvidenceProvenance(left);
+  const rightProv = resolveEvidenceProvenance(right);
+  const reportedIds = [left, right].filter(r => resolveEvidenceProvenance(r) === 'reported').map(r => r.id);
+  const importedIds = [left, right].filter(r => resolveEvidenceProvenance(r) === 'imported').map(r => r.id);
+  if (reportedIds.length > 0) {
+    warnings.push(`Unverified reported evidence included (${reportedIds.join(', ')}); claims are not Engine-verified`);
+  }
+  if (importedIds.length > 0) {
+    warnings.push(`External imported evidence included (${importedIds.join(', ')}); verify provenance before promotion`);
+  }
+  if (leftProv !== rightProv) {
+    warnings.push(`Mixed evidence provenance: ${leftProv} / ${rightProv}`);
+  }
   if (Boolean(left.spec.split_digest) !== Boolean(right.spec.split_digest)) {
     warnings.push('Partial split_digest coverage: only one run declares split_digest');
   }
@@ -305,6 +326,18 @@ export function compareExperimentGroups(
     }
   }
   const warnings: string[] = [];
+  const reportedIds = allRuns.filter(r => resolveEvidenceProvenance(r) === 'reported').map(r => r.id);
+  const importedIds = allRuns.filter(r => resolveEvidenceProvenance(r) === 'imported').map(r => r.id);
+  if (reportedIds.length > 0) {
+    warnings.push(`Unverified reported evidence included (${reportedIds.join(', ')}); claims are not Engine-verified`);
+  }
+  if (importedIds.length > 0) {
+    warnings.push(`External imported evidence included (${importedIds.join(', ')}); verify provenance before promotion`);
+  }
+  const provSet = new Set(allRuns.map(r => resolveEvidenceProvenance(r)));
+  if (provSet.size > 1) {
+    warnings.push(`Mixed evidence provenance: ${[...provSet].join(' / ')}`);
+  }
   const splitDigests = new Set(allRuns.map(r => r.spec.split_digest).filter((v): v is string => !!v));
   if (splitDigests.size > 1) {
     mismatch = true;
@@ -488,6 +521,19 @@ export function compareExperimentGroups(
     ci_omitted_reason: ciOmittedReason,
     tie_breaker_diff: tieBreakerDiff,
   };
+}
+
+/**
+ * Validate an external/historical experiment JSON payload and convert it into a
+ * portable `ExperimentResult` for standalone `@mlstack/evaluate` analysis.
+ */
+export function validateExternalExperimentResult(
+  input: unknown,
+  options: { runId: string; studyId: string; createdAt?: string; defaultProtocolEpoch?: number },
+): ExperimentResult {
+  const validated = validateExternalExperimentImport(input);
+  const { run, metrics } = externalImportToRunRecord(validated, options);
+  return { run, metrics };
 }
 
 /** Resolve a run's final primary metric from summary_metrics or supplied metric points. */

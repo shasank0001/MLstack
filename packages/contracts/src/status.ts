@@ -5,12 +5,32 @@ export type StudyMode = 'interactive' | 'autonomous';
 export type StudyStatus = 'active' | 'paused_awaiting_approval' | 'completed' | 'stopped';
 
 /**
- * Current v1.2 run provenance kind.
- * Extension point for Phase 2 provenance tiers (e.g. 'reported', 'reproduced').
+ * Current run storage kind (preserved for v2/v3 SQLite compatibility).
  */
 export type RunKind = 'managed' | 'imported';
 
 /**
- * Extension point for Phase 2 standalone checkpoint evaluation jobs.
+ * Explicit evidence provenance classification keeping unverified claims distinct
+ * from Engine-verified execution and reproduced runs.
+ */
+export type EvidenceProvenance = 'reported' | 'imported' | 'managed' | 'reproduced';
+
+export const EVIDENCE_PROVENANCE_VALUES: readonly EvidenceProvenance[] = [
+  'reported',
+  'imported',
+  'managed',
+  'reproduced',
+] as const;
+
+export function resolveEvidenceProvenance(run: {
+  kind: RunKind;
+  evidence_provenance?: EvidenceProvenance | null;
+}): EvidenceProvenance {
+  if (run.evidence_provenance) return run.evidence_provenance;
+  return run.kind === 'imported' ? 'imported' : 'managed';
+}
+
+/**
+ * Standalone or combined training/evaluation job kind.
  */
 export type JobKind = 'train' | 'eval' | 'train_eval';

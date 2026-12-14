@@ -272,3 +272,58 @@ test('R1: HTML report separates trajectory and Pareto charts by protocol_epoch',
   assert.ok(e2Block.includes('run-e2-a') && e2Block.includes('run-e2-b'));
   assert.ok(!e2Block.includes('run-e1-a') && !e2Block.includes('run-e1-b'));
 });
+
+test('@mlstack/cli run import persists external experiments with explicit provenance and supports compare', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'mlstack-cli-import-'));
+  try {
+    writeFileSync(join(root, '.gitignore'), '.mlstack/\n');
+    initGitRepo(root);
+
+    const initRes = await runMlctl(['init', '--project', root]);
+    assert.equal(initRes.code, 0);
+    const studyRes = await runMlctl([
+      'study', 'create', '--project', root, '--title', 'External Import', '--hypothesis', 'Compare reported vs imported',
+    ]);
+    const studyId = (studyRes.output as { study: { id: string } }).study.id;
+
+    const r1 = await runMlctl([
+      'run', 'import', '--project', root, '--study', studyId, '--spec-json', JSON.stringify({
+        schema_version: 1,
+        name: 'paper-baseline',
+        evidence_provenance: 'reported',
+        metric: 'val_acc',
+        direction: 'maximize',
+        protocol: { dataset: 'bench', split: 'val', evaluation: 'top1' },
+        metrics: [{ name: 'val_acc', step: 10, value: 0.72 }],
+        seed: 1,
+      }),
+    ]);
+    const r2 = await runMlctl([
+      'run', 'import', '--project', root, '--study', studyId, '--spec-json', JSON.stringify({
+        schema_version: 1,
+        name: 'reproduced-cand',
+        evidence_provenance: 'reproduced',
+        metric: 'val_acc',
+        direction: 'maximize',
+        protocol: { dataset: 'bench', split: 'val', evaluation: 'top1' },
+        metrics: [{ name: 'val_acc', step: 10, value: 0.81 }],
+        seed: 1,
+      }),
+    ]);
+    const run1 = (r1.output as { run: { id: string; kind: string; evidence_provenance: string } }).run;
+    const run2 = (r2.output as { run: { id: string; kind: string; evidence_provenance: string } }).run;
+    assert.equal(run1.kind, 'imported');
+    assert.equal(run1.evidence_provenance, 'reported');
+    assert.equal(run2.kind, 'imported');
+    assert.equal(run2.evidence_provenance, 'reproduced');
+
+    const cmpRes = await runMlctl(['compare', run1.id, run2.id, '--project', root]);
+    const cmp = cmpRes.output as { compatibility: string; comparability_tier: string; warnings: string[]; delta: number };
+    assert.equal(cmp.compatibility, 'comparable');
+    assert.equal(cmp.comparability_tier, 'strict_matched');
+    assert.equal(Number(cmp.delta.toFixed(6)), 0.09);
+    assert.ok(cmp.warnings.some(w => /Unverified reported evidence/.test(w)));
+  } finally {
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});

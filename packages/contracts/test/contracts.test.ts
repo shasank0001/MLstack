@@ -2,13 +2,17 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   artifactLimits,
+  externalImportToRunRecord,
   inferSplitRole,
   parseMetricsJsonl,
+  resolveEvidenceProvenance,
+  validateExternalExperimentImport,
   validateMetrics,
   validateProtocol,
   validateSpec,
   type CheckpointRef,
   type Comparison,
+  type EvidenceProvenance,
   type JobKind,
   type MetricsDocument,
   type Protocol,
@@ -247,4 +251,51 @@ test('portable contract types and Phase 2 extension types compose cleanly', () =
   assert.equal(ckpt.step, 100);
   assert.equal(run.kind, 'managed');
   assert.equal(cmp.compatibility, 'comparable');
+});
+
+test('evidence provenance classification and external experiment import validation', () => {
+  assert.equal(resolveEvidenceProvenance({ kind: 'managed' }), 'managed');
+  assert.equal(resolveEvidenceProvenance({ kind: 'imported' }), 'imported');
+  const prov: EvidenceProvenance = resolveEvidenceProvenance({ kind: 'imported', evidence_provenance: 'reported' });
+  assert.equal(prov, 'reported');
+  assert.equal(resolveEvidenceProvenance({ kind: 'managed', evidence_provenance: 'reproduced' }), 'reproduced');
+
+  const validated = validateExternalExperimentImport({
+    schema_version: 1,
+    name: 'paper-baseline',
+    evidence_provenance: 'reported',
+    metric: 'val_acc',
+    direction: 'maximize',
+    protocol: { dataset: 'cifar10', split: 'val', evaluation: 'top1' },
+    metrics: [
+      { name: 'val_acc', step: 100, value: 0.88 },
+      { name: 'val_acc', step: 200, value: 0.91 },
+    ],
+    seed: 7,
+    wall_time_sec: 42.5,
+    source: { uri: 'https://example.org/paper', notes: 'Table 2' },
+  });
+  assert.equal(validated.evidence_provenance, 'reported');
+  assert.equal(validated.metrics.length, 2);
+
+  const { run, metrics } = externalImportToRunRecord(validated, {
+    runId: 'run-ext-1',
+    studyId: 'study-1',
+    createdAt: '2026-12-14T00:00:00.000Z',
+  });
+  assert.equal(run.kind, 'imported');
+  assert.equal(run.evidence_provenance, 'reported');
+  assert.equal(run.summary_metrics?.primary_final, 0.91);
+  assert.equal(run.summary_metrics?.primary_best, 0.91);
+  assert.equal(metrics.length, 2);
+
+  // Rejects managed provenance for external imports and unknown fields
+  assert.throws(
+    () => validateExternalExperimentImport({ ...validated, evidence_provenance: 'managed' }),
+    /reported.*imported.*reproduced/,
+  );
+  assert.throws(
+    () => validateExternalExperimentImport({ ...validated, unknown_field: true }),
+    /Unknown external experiment import field/,
+  );
 });
