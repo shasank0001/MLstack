@@ -16,7 +16,11 @@ import { researchIndex } from '../src/research.js';
 import { readCaptureManifest } from '../src/artifacts.js';
 
 const { values } = parseArgs({ options: { model: { type: 'string' }, workflows: { type: 'boolean' } } });
-const modelName = values.model || process.env.MLSTACK_LIVE_MODEL || 'openrouter/minimax/minimax-m3.1-flash:free';
+const modelName = (values.model || process.env.MLSTACK_LIVE_MODEL || '').trim();
+if (!modelName) {
+  console.error('Explicit model selection is required: pass --model <provider/model> or set MLSTACK_LIVE_MODEL.');
+  process.exit(2);
+}
 const access: WorkflowAccess = { mode: values.workflows ? 'discuss' : 'act' };
 const base = resolve('work/agent-evals'); mkdirSync(base, { recursive: true });
 const root = mkdtempSync(join(base, 'pytorch-'));

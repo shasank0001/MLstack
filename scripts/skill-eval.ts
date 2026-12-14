@@ -9,7 +9,11 @@ import { agentTools, bundledSkillPath, resolveWorkbenchModel } from '../src/agen
 import { Store } from '../src/store.js';
 
 const { values } = parseArgs({ options: { model: { type: 'string' }, case: { type: 'string' } } });
-const modelName = values.model || process.env.MLSTACK_LIVE_MODEL || 'openrouter/minimax/minimax-m3.1-flash:free';
+const modelName = (values.model || process.env.MLSTACK_LIVE_MODEL || '').trim();
+if (!modelName) {
+  console.error('Explicit model selection is required: pass --model <provider/model> or set MLSTACK_LIVE_MODEL.');
+  process.exit(2);
+}
 const base = resolve('work/skill-checks'); mkdirSync(base, { recursive: true });
 const output = mkdtempSync(join(base, 'probe-'));
 const agentDir = process.env.PI_CODING_AGENT_DIR || join(homedir(), '.pi', 'agent');

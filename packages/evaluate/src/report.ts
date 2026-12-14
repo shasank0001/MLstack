@@ -1,6 +1,7 @@
 import { resolveFinalPrimaryMetric } from './compare.js';
 import type {
   ReportData,
+  ReportEpochSeries,
   ReportInput,
   ReportParetoPoint,
   ReportRunRow,
@@ -58,11 +59,13 @@ export function buildReportData(input: ReportInput): ReportData {
     const val = valueById.get(r.id) ?? null;
     if (val === null) continue;
     completedIdx += 1;
+    const epoch = r.protocol_epoch ?? 1;
     const wallSec = r.diagnostics?.wall_time_sec ?? r.summary_metrics?.wall_time_sec ?? null;
     completedPts.push({
       idx: completedIdx,
       runId: r.id,
       name: r.spec.name,
+      protocol_epoch: epoch,
       value: val,
       wallSec,
     });
@@ -70,7 +73,7 @@ export function buildReportData(input: ReportInput): ReportData {
       runId: r.id,
       value: val,
       wallSec,
-      epoch: r.protocol_epoch ?? 1,
+      epoch,
     });
   }
 
@@ -83,11 +86,40 @@ export function buildReportData(input: ReportInput): ReportData {
     .map(p => ({
       runId: p.runId,
       name: p.name,
+      protocol_epoch: p.protocol_epoch,
       value: p.value,
       wallSec: p.wallSec,
       isPareto: paretoIds.has(p.runId),
       isRoot: p.runId === study.root_run_id,
     }));
+
+  // Group trajectory and Pareto series strictly by protocol_epoch so cross-epoch runs are never visually connected (R1).
+  const epochSet = new Set<number>(completedPts.map(p => p.protocol_epoch));
+  const sortedEpochs = [...epochSet].sort((a, b) => a - b);
+  const epochs: ReportEpochSeries[] = sortedEpochs.map(ep => {
+    const epTraj = completedPts
+      .filter(p => p.protocol_epoch === ep)
+      .map((p, i) => ({ ...p, idx: i + 1 }));
+    const epParetoIds = ep === currentEpoch && input.pareto_run_ids
+      ? paretoIds
+      : computeParetoRunIds(completedWithEpoch, ep, direction);
+    const epPareto: ReportParetoPoint[] = epTraj
+      .filter((p): p is ReportTrajectoryPoint & { wallSec: number } => p.wallSec !== null)
+      .map(p => ({
+        runId: p.runId,
+        name: p.name,
+        protocol_epoch: ep,
+        value: p.value,
+        wallSec: p.wallSec,
+        isPareto: epParetoIds.has(p.runId),
+        isRoot: p.runId === study.root_run_id,
+      }));
+    return {
+      protocol_epoch: ep,
+      trajectory_points: epTraj,
+      pareto_points: epPareto,
+    };
+  });
 
   const rows: ReportRunRow[] = runs.map(r => {
     const val = valueById.get(r.id) ?? null;
@@ -152,6 +184,7 @@ export function buildReportData(input: ReportInput): ReportData {
     stagnation_count: input.stagnation_count ?? 0,
     trajectory_points: completedPts,
     pareto_points: paretoPoints,
+    epochs,
     rows,
     eval_peeks: input.eval_peeks ?? [],
     eval_peeks_warning: input.eval_peeks_warning ?? null,

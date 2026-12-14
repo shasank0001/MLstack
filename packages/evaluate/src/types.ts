@@ -167,6 +167,7 @@ export interface ReportTrajectoryPoint {
   idx: number;
   runId: string;
   name: string;
+  protocol_epoch: number;
   value: number;
   wallSec: number | null;
 }
@@ -174,10 +175,17 @@ export interface ReportTrajectoryPoint {
 export interface ReportParetoPoint {
   runId: string;
   name: string;
+  protocol_epoch: number;
   value: number;
   wallSec: number;
   isPareto: boolean;
   isRoot: boolean;
+}
+
+export interface ReportEpochSeries {
+  protocol_epoch: number;
+  trajectory_points: ReportTrajectoryPoint[];
+  pareto_points: ReportParetoPoint[];
 }
 
 export interface ReportRunRow {
@@ -246,6 +254,7 @@ export interface ReportData {
   stagnation_count: number;
   trajectory_points: ReportTrajectoryPoint[];
   pareto_points: ReportParetoPoint[];
+  epochs: ReportEpochSeries[];
   rows: ReportRunRow[];
   eval_peeks: ReportEvalPeek[];
   eval_peeks_warning: string | null;

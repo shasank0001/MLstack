@@ -4,7 +4,8 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
-import { opCancelRun, opProposeRun, runMlctl } from '@mlstack/cli';
+import { opCancelRun, opProposeRun, renderStudyReportHtmlFromData, runMlctl } from '@mlstack/cli';
+import { buildReportData } from '@mlstack/evaluate';
 import { approveAutonomousStudy, createAutonomousStudy, Store } from '@mlstack/engine';
 
 function initGitRepo(root: string): void {
@@ -205,4 +206,69 @@ test('@mlstack/cli opProposeRun preserves legacy non-autonomous propose and opCa
   } finally {
     rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
+});
+
+test('R1: HTML report separates trajectory and Pareto charts by protocol_epoch', () => {
+  const mk = (id: string, name: string, epoch: number, val: number, wall: number) => ({
+    run: {
+      id,
+      study_id: 'study-r1',
+      kind: 'managed' as const,
+      spec: {
+        name,
+        command: ['python3', 'train.py'],
+        metric: 'val_loss',
+        direction: 'minimize' as const,
+        protocol: { dataset: 'd', split: 'val', evaluation: 'e' },
+        timeout_seconds: 60,
+      },
+      provenance: null,
+      status: 'completed' as const,
+      ingestion: 'complete' as const,
+      ingestion_error: null,
+      created_at: '2026-12-14T00:00:00.000Z',
+      protocol_epoch: epoch,
+      summary_metrics: { primary_final: val, primary_best: val, wall_time_sec: wall },
+    },
+  });
+
+  const data = buildReportData({
+    study: {
+      id: 'study-r1',
+      title: 'Cross-Epoch Report',
+      hypothesis: 'Separate plots by epoch',
+      created_at: '2026-12-14T00:00:00.000Z',
+      protocol_epoch: 2,
+      config: { metric: 'val_loss', direction: 'minimize' },
+    },
+    results: [
+      mk('run-e1-a', 'e1-a', 1, 2.5, 10),
+      mk('run-e1-b', 'e1-b', 1, 2.1, 12),
+      mk('run-e2-a', 'e2-a', 2, 0.9, 11),
+      mk('run-e2-b', 'e2-b', 2, 0.7, 13),
+    ],
+  });
+
+  assert.equal(data.epochs.length, 2);
+  assert.deepEqual(data.epochs.map(e => e.protocol_epoch), [1, 2]);
+  assert.deepEqual(data.epochs[0]!.trajectory_points.map(p => p.runId), ['run-e1-a', 'run-e1-b']);
+  assert.deepEqual(data.epochs[1]!.trajectory_points.map(p => p.runId), ['run-e2-a', 'run-e2-b']);
+
+  const html = renderStudyReportHtmlFromData(data);
+  assert.match(html, /data-protocol-epoch="1"/);
+  assert.match(html, /data-protocol-epoch="2"/);
+  assert.match(html, /Metric Trajectory — Protocol Epoch 1/);
+  assert.match(html, /Metric Trajectory — Protocol Epoch 2/);
+
+  // Verify epoch 1 chart block does not contain epoch 2 runs and vice versa
+  const e1Start = html.indexOf('data-protocol-epoch="1"');
+  const e2Start = html.indexOf('data-protocol-epoch="2"');
+  const tableStart = html.indexOf('Run Lineage');
+  assert.ok(e1Start > 0 && e2Start > e1Start && tableStart > e2Start);
+  const e1Block = html.slice(e1Start, e2Start);
+  const e2Block = html.slice(e2Start, tableStart);
+  assert.ok(e1Block.includes('run-e1-a') && e1Block.includes('run-e1-b'));
+  assert.ok(!e1Block.includes('run-e2-a') && !e1Block.includes('run-e2-b'));
+  assert.ok(e2Block.includes('run-e2-a') && e2Block.includes('run-e2-b'));
+  assert.ok(!e2Block.includes('run-e1-a') && !e2Block.includes('run-e1-b'));
 });

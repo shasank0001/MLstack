@@ -130,8 +130,18 @@ export interface StudyReportResult {
 /** Render a self-contained offline HTML5 study report from structured `@mlstack/evaluate` `ReportData`. */
 export function renderStudyReportHtmlFromData(data: ReportData): string {
   const { study, metric, direction } = data;
-  const trajSvg = buildTrajectorySvg(data.trajectory_points, metric, direction);
-  const paretoSvg = buildParetoSvg(data.pareto_points, metric);
+  const epochSeries = data.epochs && data.epochs.length > 0
+    ? data.epochs
+    : [{ protocol_epoch: study.protocol_epoch, trajectory_points: data.trajectory_points, pareto_points: data.pareto_points }];
+  const chartsHtml = epochSeries.map(ep => {
+    const epochLabel = epochSeries.length > 1 ? ` — Protocol Epoch ${ep.protocol_epoch}` : '';
+    const trajSvg = buildTrajectorySvg(ep.trajectory_points, metric, direction);
+    const paretoSvg = buildParetoSvg(ep.pareto_points, metric);
+    return `<div class="charts" data-protocol-epoch="${esc(ep.protocol_epoch)}">
+    <div class="card"><h2>Metric Trajectory${esc(epochLabel)}</h2>${trajSvg}</div>
+    <div class="card"><h2>Pareto Frontier (${esc(metric)} vs Wall Time)${esc(epochLabel)}</h2>${paretoSvg}</div>
+  </div>`;
+  }).join('\n  ');
 
   const rowsHtml = data.rows.map(row => {
     const diffStr = row.diff_stats ? `+${row.diff_stats.lines_added}/-${row.diff_stats.lines_removed}` : '—';
@@ -217,10 +227,7 @@ export function renderStudyReportHtmlFromData(data: ReportData): string {
     <div class="kpi"><div class="label">Stagnation Streak</div><div class="val">${esc(data.stagnation_count)}</div></div>
   </div>
 
-  <div class="charts">
-    <div class="card"><h2>Metric Trajectory</h2>${trajSvg}</div>
-    <div class="card"><h2>Pareto Frontier (${esc(metric)} vs Wall Time)</h2>${paretoSvg}</div>
-  </div>
+  ${chartsHtml}
 
   <div class="card">
     <h2>Run Lineage &amp; Diagnostics</h2>
