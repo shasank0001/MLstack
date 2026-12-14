@@ -299,3 +299,66 @@ test('runAutonomousStudyWithAdapter halts cleanly on adapter pause and unlock pr
     rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
+
+test('runAutonomousStudyWithAdapter derives safe permissions from mode and rejects contradictory combinations', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'mlstack-autonomy-perms-'));
+  try {
+    writeFileSync(join(root, '.gitignore'), '.mlstack/\n');
+    writeFileSync(join(root, 'train.mjs'), 'console.log("train");\n');
+    writeFileSync(join(root, 'eval.mjs'), '// locked\n');
+    initGitRepo(root);
+
+    const store = new Store(root);
+    try {
+      const study = createAutonomousStudy(store, {
+        title: 'Permissions Guard',
+        hypothesis: 'Enforce mode-derived permissions',
+        command_template: [process.execPath, 'train.mjs'],
+        immutable_paths: ['eval.mjs'],
+        mutable_paths: ['train.mjs'],
+        max_runs: 5,
+        max_wall_time_sec: 30,
+        max_total_wall_time_sec: 120,
+      });
+      approveAutonomousStudy(store, study.id);
+
+      const captured: AgentTurnRequest[] = [];
+      const inspectAdapter: AgentAdapter = {
+        name: 'inspect-perms',
+        async runTurn(req) {
+          captured.push(req);
+          return { summary: 'done', status: 'paused', transcriptRef: null };
+        },
+      };
+
+      // discuss mode defaults allow_execution=false and clears mutable_paths
+      await runAutonomousStudyWithAdapter(store, study.id, inspectAdapter, { permissions: { mode: 'discuss' } });
+      assert.equal(captured.at(-1)!.permissions.mode, 'discuss');
+      assert.equal(captured.at(-1)!.permissions.allow_execution, false);
+      assert.deepEqual(captured.at(-1)!.permissions.mutable_paths, []);
+
+      // plan mode defaults allow_execution=false
+      await runAutonomousStudyWithAdapter(store, study.id, inspectAdapter, { permissions: { mode: 'plan' } });
+      assert.equal(captured.at(-1)!.permissions.mode, 'plan');
+      assert.equal(captured.at(-1)!.permissions.allow_execution, false);
+
+      // Contradictory combinations fail closed
+      await assert.rejects(
+        runAutonomousStudyWithAdapter(store, study.id, inspectAdapter, {
+          permissions: { mode: 'discuss', allow_execution: true },
+        }),
+        /allow_execution=true is forbidden in discuss mode/,
+      );
+      await assert.rejects(
+        runAutonomousStudyWithAdapter(store, study.id, inspectAdapter, {
+          permissions: { mode: 'plan', allow_execution: true },
+        }),
+        /allow_execution=true is forbidden in plan mode/,
+      );
+    } finally {
+      store.close();
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});

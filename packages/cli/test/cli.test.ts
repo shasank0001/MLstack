@@ -4,7 +4,8 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
-import { runMlctl } from '@mlstack/cli';
+import { opCancelRun, opProposeRun, runMlctl } from '@mlstack/cli';
+import { approveAutonomousStudy, createAutonomousStudy, Store } from '@mlstack/engine';
 
 function initGitRepo(root: string): void {
   execFileSync('git', ['init', '-b', 'main'], { cwd: root, stdio: 'ignore' });
@@ -154,4 +155,54 @@ test('@mlstack/cli supports pluggable profile and dataset-inspect extensions wit
     },
   });
   assert.deepEqual(dsRes.output, { format: 'csv', path: 'data.csv', label: 'y' });
+});
+
+test('@mlstack/cli opProposeRun preserves legacy non-autonomous propose and opCancelRun fails closed without confirm', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'mlstack-cli-guards-'));
+  try {
+    writeFileSync(join(root, '.gitignore'), '.mlstack/\n');
+    writeFileSync(join(root, 'train.mjs'), 'console.log("ok");\n');
+    writeFileSync(join(root, 'eval.mjs'), '// locked\n');
+    initGitRepo(root);
+
+    const store = new Store(root);
+    try {
+      const study = createAutonomousStudy(store, {
+        title: 'Legacy Guard',
+        hypothesis: 'Preserve legacy propose & fail-closed orphan cancel',
+        command_template: [process.execPath, 'train.mjs'],
+        immutable_paths: ['eval.mjs'],
+        mutable_paths: ['train.mjs'],
+        max_runs: 3,
+        max_wall_time_sec: 30,
+        max_total_wall_time_sec: 120,
+      });
+      approveAutonomousStudy(store, study.id);
+
+      const legacyRun = opProposeRun(
+        store,
+        study.id,
+        {
+          name: 'legacy-propose',
+          command: [process.execPath, 'train.mjs'],
+          metric: 'val_acc',
+          direction: 'maximize',
+          protocol: { dataset: 'synth', split: 'val', evaluation: 'top1' },
+          timeout_seconds: 30,
+        },
+        { autonomousMode: false },
+      );
+      assert.equal(legacyRun.status, 'proposed');
+      assert.equal(legacyRun.worktree_path ?? null, null);
+
+      await assert.rejects(
+        opCancelRun(store, legacyRun.id, { orphan: true }),
+        /Orphan cancellation requires an explicit confirmation callback/,
+      );
+    } finally {
+      store.close();
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
 });

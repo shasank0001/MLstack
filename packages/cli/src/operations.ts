@@ -204,9 +204,15 @@ export function opStudyReport(store: Store, studyId: string, outPath?: string) {
   return writeStudyReportHtml(store, studyId, outPath ? resolve(outPath) : undefined);
 }
 
-export function opProposeRun(store: Store, studyId: string, specObj: Record<string, unknown>): Run {
+export function opProposeRun(
+  store: Store,
+  studyId: string,
+  specObj: Record<string, unknown>,
+  options: { autonomousMode?: boolean } = {},
+): Run {
   const study = store.study(studyId);
-  return study.mode === 'autonomous'
+  const useAutonomous = options.autonomousMode ?? true;
+  return useAutonomous && study.mode === 'autonomous'
     ? prepareAutonomousRun(store, studyId, specObj as Parameters<typeof prepareAutonomousRun>[2])
     : propose(store, studyId, specObj);
 }
@@ -365,14 +371,14 @@ export async function opCancelRun(
   options: { orphan?: boolean; confirm?: OperationalConfirm; message?: string } = {},
 ): Promise<{ cancelled: true; job: Job } | { cancelled: false }> {
   if (options.orphan) {
-    const confirm = options.confirm;
-    if (confirm) {
-      const msg =
-        options.message ??
-        `Stop orphaned managed process group for run ${runId}? Original exit code and termination signal will remain unknown.`;
-      if (!(await confirm(msg))) {
-        return { cancelled: false };
-      }
+    if (!options.confirm) {
+      throw new Error('Orphan cancellation requires an explicit confirmation callback');
+    }
+    const msg =
+      options.message ??
+      `Stop orphaned managed process group for run ${runId}? Original exit code and termination signal will remain unknown.`;
+    if (!(await options.confirm(msg))) {
+      return { cancelled: false };
     }
     const job = await stopManagedRun(store, runId);
     return { cancelled: true, job };

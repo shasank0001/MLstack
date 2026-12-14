@@ -137,15 +137,23 @@ export async function runAutonomousStudyWithAdapter(
       };
     }
 
+    const mode = options.permissions?.mode ?? 'act';
+    const allowExecution = options.permissions?.allow_execution ?? (mode === 'act');
+    if (mode !== 'act' && allowExecution) {
+      throw new Error(`Invalid adapter permissions: allow_execution=true is forbidden in ${mode} mode`);
+    }
     const request: AgentTurnRequest = {
       worktreeDir: options.worktreeDir ?? store.root,
       statePacket: packet,
       prompt: packet.prompt,
       permissions: {
-        mode: options.permissions?.mode ?? 'act',
-        mutable_paths: options.permissions?.mutable_paths ?? packet.locks_and_budget?.mutable_paths ?? [],
+        mode,
+        mutable_paths:
+          mode === 'discuss'
+            ? []
+            : (options.permissions?.mutable_paths ?? packet.locks_and_budget?.mutable_paths ?? []),
         immutable_paths: options.permissions?.immutable_paths ?? packet.locks_and_budget?.immutable_paths ?? [],
-        allow_execution: options.permissions?.allow_execution ?? true,
+        allow_execution: allowExecution,
       },
       timeout: options.turnTimeoutSec ?? packet.locks_and_budget?.max_wall_time_sec ?? 300,
     };

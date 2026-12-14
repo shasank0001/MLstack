@@ -146,7 +146,7 @@ export async function execute(store: Store, args: string[], confirm: Confirm, ou
       context_memory: getContextMemory(store).status(), research: researchIndex(store) }); return;
     case 'propose': {
       const spec = JSON.parse(readFileSync(resolve(required(v.spec, '--spec')), 'utf8')) as Record<string, unknown>;
-      print(opProposeRun(store, required(v.study, '--study'), spec)); return;
+      print(opProposeRun(store, required(v.study, '--study'), spec, { autonomousMode: false })); return;
     }
     case 'show': reconcile(store); print({ run: store.run(key()), job: store.jobFor(key()) ?? null, evidence_directory: runDirectory(store, key()) }); return;
     case 'approve': {
