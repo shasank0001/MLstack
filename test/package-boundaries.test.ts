@@ -7,6 +7,14 @@ import ts from 'typescript';
 import * as contracts from '@mlstack/contracts';
 import * as engine from '@mlstack/engine';
 import * as evaluate from '@mlstack/evaluate';
+import * as workflows from '../workflows/index.js';
+import * as profiles from '../workflows/profiles.js';
+import * as piIntegration from '../integrations/pi/index.js';
+import * as mlflowIntegration from '../integrations/mlflow/index.js';
+import * as trackioIntegration from '../integrations/trackio/index.js';
+import * as datasetInspectIntegration from '../integrations/dataset-inspect/index.js';
+import * as memoryIntegration from '../integrations/memory/index.js';
+import * as helperPythonIntegration from '../integrations/helper-python.js';
 import { approve, createStudy, inferSplitRole, parseMetricsJsonl, validateMetrics } from '../src/core.js';
 import { buildRunTreeFromResults, compareExperimentGroups, compareRunPair } from '../src/compare.js';
 import { computeRunDiagnostics, linearSlope, parseAndRankErrorSlices } from '../src/diagnostics.js';
@@ -18,6 +26,17 @@ import { launch } from '../src/supervisor.js';
 import { captureRunArtifacts } from '../src/artifacts.js';
 import { evaluateTier1Watchdogs } from '../src/watchdogs.js';
 import { artifactLimits } from '../src/types.js';
+import { parseWorkflow, workflowCompletions, workflowPrompt, workflowRoutes } from '../src/workflows.js';
+import { listProfiles, loadProfile } from '../src/profile.js';
+import { formatWakeupNotification } from '../src/wakeups.js';
+import { agentTools, resolveBundledSkillRead } from '../src/agent.js';
+import { createWorkbenchExtension } from '../src/terminal-ui.js';
+import { importMlflow, syncMlflow } from '../src/mlflow.js';
+import { MlflowTelemetrySink, TrackioTelemetrySink } from '../src/telemetry-sink.js';
+import { inspectDataset } from '../src/dataset-inspect.js';
+import { ContextMemory, getContextMemory } from '../src/memory.js';
+import { exportLegacyResearch, researchIndex } from '../src/research.js';
+import { helperPython } from '../src/helper-python.js';
 
 const REPO_ROOT = resolve('.');
 const PACKAGES_DIR = join(REPO_ROOT, 'packages');
@@ -221,6 +240,26 @@ test('compatibility re-exports match @mlstack/contracts and preserve executionDi
   assert.equal(evaluatePromotionEligibility, evaluate.evaluatePromotionEligibility);
   assert.equal(findPromotableCandidateGroups, evaluate.findPromotableCandidateGroups);
   assert.equal(buildReportData, evaluate.buildReportData);
+  assert.equal(parseWorkflow, workflows.parseWorkflow);
+  assert.equal(workflowPrompt, workflows.workflowPrompt);
+  assert.equal(workflowRoutes, workflows.workflowRoutes);
+  assert.equal(workflowCompletions, piIntegration.workflowCompletions);
+  assert.equal(listProfiles, profiles.listProfiles);
+  assert.equal(loadProfile, profiles.loadProfile);
+  assert.equal(formatWakeupNotification, piIntegration.formatWakeupNotification);
+  assert.equal(agentTools, piIntegration.agentTools);
+  assert.equal(resolveBundledSkillRead, piIntegration.resolveBundledSkillRead);
+  assert.equal(createWorkbenchExtension, piIntegration.createWorkbenchExtension);
+  assert.equal(syncMlflow, mlflowIntegration.syncMlflow);
+  assert.equal(importMlflow, mlflowIntegration.importMlflow);
+  assert.equal(MlflowTelemetrySink, mlflowIntegration.MlflowTelemetrySink);
+  assert.equal(TrackioTelemetrySink, trackioIntegration.TrackioTelemetrySink);
+  assert.equal(inspectDataset, datasetInspectIntegration.inspectDataset);
+  assert.equal(ContextMemory, memoryIntegration.ContextMemory);
+  assert.equal(getContextMemory, memoryIntegration.getContextMemory);
+  assert.equal(researchIndex, memoryIntegration.researchIndex);
+  assert.equal(exportLegacyResearch, memoryIntegration.exportLegacyResearch);
+  assert.equal(helperPython, helperPythonIntegration.helperPython);
 
   // Golden approval digest stability check (must remain byte-identical across refactors)
   const spec = validateSpec({
@@ -251,9 +290,56 @@ test('compatibility re-exports match @mlstack/contracts and preserve executionDi
   assert.equal(executionDigest(spec, prov), expectedDigest);
 });
 
-test('src/ and all packages/*/src/ TypeScript module graphs have zero import cycles', () => {
+test('workflows/ and integrations/ obey isolation boundaries (Pi/TypeBox isolated to integrations/pi/)', () => {
+  const workflowsDir = join(REPO_ROOT, 'workflows');
+  for (const file of collectTsFiles(workflowsDir)) {
+    const relFile = relative(REPO_ROOT, file);
+    for (const spec of extractModuleSpecifiers(file)) {
+      if (spec.startsWith('node:')) continue;
+      if (spec.startsWith('.')) {
+        const target = resolve(dirname(file), spec);
+        assert.ok(
+          !relative(workflowsDir, target).startsWith('..'),
+          `${relFile} must not import outside workflows/: "${spec}"`,
+        );
+        continue;
+      }
+      assert.fail(`${relFile} in standalone workflows/ imports external or workspace module "${spec}"`);
+    }
+  }
+
+  const integrationsDir = join(REPO_ROOT, 'integrations');
+  const piDir = join(integrationsDir, 'pi');
+  for (const file of collectTsFiles(integrationsDir)) {
+    const relFile = relative(REPO_ROOT, file);
+    const inPi = !relative(piDir, file).startsWith('..');
+    for (const spec of extractModuleSpecifiers(file)) {
+      if (!inPi) {
+        assert.ok(
+          !spec.startsWith('@earendil-works/') && !spec.startsWith('typebox'),
+          `${relFile} outside integrations/pi/ imports forbidden Pi/TypeBox package "${spec}"`,
+        );
+        if (spec.startsWith('.')) {
+          const target = resolve(dirname(file), spec);
+          assert.ok(
+            !relative(integrationsDir, target).startsWith('..'),
+            `${relFile} must not use relative imports escaping integrations/: "${spec}"`,
+          );
+          assert.ok(
+            relative(piDir, target).startsWith('..'),
+            `${relFile} outside integrations/pi/ must not import from integrations/pi/: "${spec}"`,
+          );
+        }
+      }
+    }
+  }
+});
+
+test('src/, workflows/, integrations/, and all packages/*/src/ TypeScript module graphs have zero import cycles', () => {
   const dirsToCheck = [
     join(REPO_ROOT, 'src'),
+    join(REPO_ROOT, 'workflows'),
+    join(REPO_ROOT, 'integrations'),
     ...readdirSync(PACKAGES_DIR, { withFileTypes: true })
       .filter(e => e.isDirectory())
       .map(e => join(PACKAGES_DIR, e.name, 'src'))
