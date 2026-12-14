@@ -1,4 +1,4 @@
-import type { Comparison, MetricPoint } from '@mlstack/contracts';
+import { inferSplitRole, type ComparabilityTier, type Comparison, type MetricPoint } from '@mlstack/contracts';
 import type {
   AggregationPoint,
   BootstrapCI,
@@ -153,9 +153,29 @@ export function compareRunPair(
     reasons.push(`Different protocol_epoch: ${leftEpoch} / ${rightEpoch}`);
   }
 
+  if (left.spec.split_digest && right.spec.split_digest && left.spec.split_digest !== right.spec.split_digest) {
+    mismatch = true;
+    reasons.push(`Different split_digest: ${left.spec.split_digest} / ${right.spec.split_digest}`);
+  }
+
   if (left.spec.metric !== right.spec.metric || left.spec.direction !== right.spec.direction) {
     mismatch = true;
     reasons.push('Different primary metric or optimization direction');
+  }
+
+  const warnings: string[] = [];
+  if (Boolean(left.spec.split_digest) !== Boolean(right.spec.split_digest)) {
+    warnings.push('Partial split_digest coverage: only one run declares split_digest');
+  }
+  const leftRole = inferSplitRole(left.spec.protocol.split, left.spec.split_role);
+  const rightRole = inferSplitRole(right.spec.protocol.split, right.spec.split_role);
+  if (leftRole !== rightRole) {
+    warnings.push(`Holdout/split_role mismatch: ${leftRole} / ${rightRole}`);
+  }
+  if (left.spec.seed !== undefined && right.spec.seed !== undefined && left.spec.seed !== right.spec.seed) {
+    warnings.push(`Different seeds: ${left.spec.seed} / ${right.spec.seed}`);
+  } else if ((left.spec.seed !== undefined) !== (right.spec.seed !== undefined)) {
+    warnings.push(`Seed mismatch: only one run declares a seed (${left.spec.seed ?? 'none'} / ${right.spec.seed ?? 'none'})`);
   }
 
   const pair = [leftResult, rightResult] as const;
@@ -181,7 +201,19 @@ export function compareRunPair(
     return { run_id: run.id, metric: run.spec.metric, value: point?.value ?? null, step: point?.step ?? null };
   });
 
+  const leftStep = values[0]?.step ?? null;
+  const rightStep = values[1]?.step ?? null;
+  const budgetDiffers = leftStep !== null && rightStep !== null && leftStep !== rightStep;
+  if (budgetDiffers) {
+    warnings.push(`Different evaluation step/budget: ${leftStep} / ${rightStep}`);
+  }
+
   const compatibility = mismatch ? 'not_directly_comparable' : missing ? 'insufficient_information' : 'comparable';
+  const comparabilityTier: ComparabilityTier = compatibility !== 'comparable'
+    ? 'unmatched'
+    : budgetDiffers
+      ? 'label_matched_budget_differs'
+      : 'strict_matched';
   const a = values[0]?.value;
   const b = values[1]?.value;
   const delta = left.spec.metric === right.spec.metric &&
@@ -203,6 +235,8 @@ export function compareRunPair(
     run_ids: [left.id, right.id],
     metric: left.spec.metric,
     compatibility,
+    comparability_tier: comparabilityTier,
+    warnings,
     reasons,
     values,
     delta,
@@ -270,6 +304,19 @@ export function compareExperimentGroups(
       reasons.push(`Unknown ${field} identity`);
     }
   }
+  const warnings: string[] = [];
+  const splitDigests = new Set(allRuns.map(r => r.spec.split_digest).filter((v): v is string => !!v));
+  if (splitDigests.size > 1) {
+    mismatch = true;
+    reasons.push(`Different split_digest: ${[...splitDigests].join(' / ')}`);
+  } else if (splitDigests.size === 1 && allRuns.some(r => !r.spec.split_digest)) {
+    warnings.push('Partial split_digest coverage: some runs omit split_digest');
+  }
+  const splitRoles = new Set(allRuns.map(r => inferSplitRole(r.spec.protocol.split, r.spec.split_role)));
+  if (splitRoles.size > 1) {
+    warnings.push(`Holdout/split_role mismatch: ${[...splitRoles].join(' / ')}`);
+  }
+
   const metricsSet = new Set(allRuns.map(r => `${r.spec.metric}::${r.spec.direction}`));
   if (metricsSet.size > 1) {
     mismatch = true;
@@ -286,6 +333,7 @@ export function compareExperimentGroups(
     }
   }
 
+  const observedSteps = new Set<number>();
   const extract = (items: ExperimentResult[]) => items.map(item => {
     const run = item.run;
     let pts: MetricPoint[] = [];
@@ -297,6 +345,9 @@ export function compareExperimentGroups(
         pts = item.metrics ?? [];
       }
     }
+    const primarySeries = pts.filter(p => p.name === run.spec.metric).sort((a, b) => a.step - b.step);
+    const finalStep = primarySeries.at(-1)?.step ?? null;
+    if (finalStep !== null) observedSteps.add(finalStep);
     const value = aggregateMetric(pts, run.spec.metric, run.spec.direction, aggregation);
     if (value === null) {
       missing = true;
@@ -313,6 +364,11 @@ export function compareExperimentGroups(
   const rawCand = extract(candidateResults);
   const validBase = rawBase.filter((x): x is { run_id: string; seed: number | null; value: number } => x.value !== null);
   const validCand = rawCand.filter((x): x is { run_id: string; seed: number | null; value: number } => x.value !== null);
+
+  const budgetDiffers = observedSteps.size > 1;
+  if (budgetDiffers) {
+    warnings.push(`Different evaluation step/budget across runs: ${[...observedSteps].sort((a, b) => a - b).join(' vs ')}`);
+  }
 
   // Detect whether groups are paired by identical seed sets.
   let paired = false;
@@ -332,11 +388,24 @@ export function compareExperimentGroups(
       candOrdered = [...validCand].sort((a, b) => a.seed! - b.seed!);
     }
   }
+  if (!paired && validBase.length > 0 && validCand.length > 0) {
+    const anyMissingSeed = validBase.some(x => x.seed === null) || validCand.some(x => x.seed === null);
+    if (anyMissingSeed) {
+      warnings.push('Unpaired comparison: one or more runs omit seed declarations');
+    } else {
+      warnings.push('Unpaired comparison: baseline and candidate seed sets do not match');
+    }
+  }
 
   const nBaseline = baseOrdered.length;
   const nCandidate = candOrdered.length;
   const n = Math.min(nBaseline, nCandidate);
   const compatibility = mismatch ? 'not_directly_comparable' : missing ? 'insufficient_information' : 'comparable';
+  const comparabilityTier: ComparabilityTier = compatibility !== 'comparable'
+    ? 'unmatched'
+    : budgetDiffers
+      ? 'label_matched_budget_differs'
+      : 'strict_matched';
 
   const baselineMean = nBaseline > 0 ? mean(baseOrdered.map(x => x.value)) : null;
   const candidateMean = nCandidate > 0 ? mean(candOrdered.map(x => x.value)) : null;
@@ -396,6 +465,8 @@ export function compareExperimentGroups(
 
   return {
     compatibility,
+    comparability_tier: comparabilityTier,
+    warnings: [...new Set(warnings)],
     reasons: [...new Set(reasons)],
     metric: first.spec.metric,
     direction: first.spec.direction,

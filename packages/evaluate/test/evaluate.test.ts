@@ -43,9 +43,14 @@ function makeResult(opts: {
   direction?: 'maximize' | 'minimize';
   status?: RunRecord['status'];
   wallSec?: number;
+  finalStep?: number;
+  split?: string;
+  splitDigest?: string;
+  splitRole?: 'validation' | 'holdout' | 'test';
 }): ExperimentResult {
   const metric = opts.metric ?? 'val_loss';
   const direction = opts.direction ?? 'minimize';
+  const finalStep = opts.finalStep ?? 2;
   const run: RunRecord = {
     id: opts.id,
     study_id: opts.studyId ?? 'study-1',
@@ -55,12 +60,14 @@ function makeResult(opts: {
       command: ['python3', 'train.py'],
       metric,
       direction,
-      protocol: { dataset: 'bench-v1', split: 'val', evaluation: 'mse' },
+      protocol: { dataset: 'bench-v1', split: opts.split ?? 'val', evaluation: 'mse' },
       timeout_seconds: 60,
       metrics_file: 'metrics.jsonl',
       artifacts: [],
       source_files: ['train.py'],
       ...(opts.seed !== undefined ? { seed: opts.seed } : {}),
+      ...(opts.splitDigest !== undefined ? { split_digest: opts.splitDigest } : {}),
+      ...(opts.splitRole !== undefined ? { split_role: opts.splitRole } : {}),
     },
     provenance: {
       source_digest: opts.digest ?? 'digest-default',
@@ -83,8 +90,8 @@ function makeResult(opts: {
     },
   };
   const metrics: MetricPoint[] = [
-    { name: metric, step: 1, value: opts.value + (direction === 'minimize' ? 0.5 : -0.5) },
-    { name: metric, step: 2, value: opts.value },
+    { name: metric, step: Math.max(0, finalStep - 1), value: opts.value + (direction === 'minimize' ? 0.5 : -0.5) },
+    { name: metric, step: finalStep, value: opts.value },
   ];
   return { run, metrics };
 }
@@ -255,9 +262,19 @@ test('evaluatePromotionEligibility and findPromotableCandidateGroups enforce see
   assert.equal(singleGate.eligible, false);
   assert.match(singleGate.reasons[0]!, /requires 2 distinct seeds/);
 
-  // 2 distinct seeds with same digest passes (characterizing E1: n < 5 omits CI)
-  const twoSeedGate = evaluatePromotionEligibility({
+  // E1: 2 distinct seeds with promote_require_ci=true fails closed when n < 5
+  const twoSeedGateStrict = evaluatePromotionEligibility({
     study: policy,
+    candidates: fixture.candidates,
+    baseline: fixture.baseline,
+  });
+  assert.equal(twoSeedGateStrict.eligible, false);
+  assert.equal(twoSeedGateStrict.promoted_run_id, null);
+  assert.match(twoSeedGateStrict.reasons[0]!, /requires n >= 5/);
+
+  // Without promote_require_ci, 2 distinct seeds with same digest passes
+  const twoSeedGate = evaluatePromotionEligibility({
+    study: { ...policy, promote_require_ci: false },
     candidates: fixture.candidates,
     baseline: fixture.baseline,
   });
@@ -330,4 +347,52 @@ test('buildRunTreeFromResults and buildReportData work purely on supplied JSON e
   assert.equal(reportData.rows[0]!.is_root, true);
   assert.equal(reportData.promotions_count, 1);
   assert.equal(reportData.eval_peeks[0]!.peek_count, 3);
+});
+
+test('E2: comparability_tier distinguishes strict_matched, label_matched_budget_differs, and unmatched (split_digest)', () => {
+  const base300 = makeResult({ id: 'b-300', seed: 1, value: 2.0, finalStep: 300, splitDigest: 'sha-split-a', splitRole: 'validation' });
+  const cand300 = makeResult({ id: 'c-300', seed: 1, value: 1.5, finalStep: 300, splitDigest: 'sha-split-a', splitRole: 'validation' });
+  const cand500 = makeResult({ id: 'c-500', seed: 2, value: 1.4, finalStep: 500, splitDigest: 'sha-split-a', splitRole: 'validation' });
+  const candDiffDigest = makeResult({ id: 'c-diff', seed: 1, value: 1.3, finalStep: 300, splitDigest: 'sha-split-b', splitRole: 'validation' });
+  const candHoldout = makeResult({ id: 'c-holdout', seed: 1, value: 1.6, finalStep: 300, splitDigest: 'sha-split-a', splitRole: 'holdout' });
+
+  // Strict match
+  const strictPair = compareRunPair(base300, cand300);
+  assert.equal(strictPair.compatibility, 'comparable');
+  assert.equal(strictPair.comparability_tier, 'strict_matched');
+  assert.deepEqual(strictPair.warnings, []);
+
+  const strictGroup = compareExperimentGroups([base300], [cand300]);
+  assert.equal(strictGroup.compatibility, 'comparable');
+  assert.equal(strictGroup.comparability_tier, 'strict_matched');
+  assert.deepEqual(strictGroup.warnings, []);
+
+  // Budget differs (300 vs 500 steps) + seed differs
+  const budgetPair = compareRunPair(base300, cand500);
+  assert.equal(budgetPair.compatibility, 'comparable');
+  assert.equal(budgetPair.comparability_tier, 'label_matched_budget_differs');
+  assert.ok(budgetPair.warnings!.some(w => /step\/budget/.test(w)));
+  assert.ok(budgetPair.warnings!.some(w => /Different seeds/.test(w)));
+
+  const budgetGroup = compareExperimentGroups([base300], [cand500]);
+  assert.equal(budgetGroup.compatibility, 'comparable');
+  assert.equal(budgetGroup.comparability_tier, 'label_matched_budget_differs');
+  assert.ok(budgetGroup.warnings.some(w => /step\/budget/.test(w)));
+  assert.ok(budgetGroup.warnings.some(w => /seed sets do not match/.test(w)));
+
+  // Split digest mismatch fails comparable and sets unmatched
+  const digestPair = compareRunPair(base300, candDiffDigest);
+  assert.equal(digestPair.compatibility, 'not_directly_comparable');
+  assert.equal(digestPair.comparability_tier, 'unmatched');
+  assert.ok(digestPair.reasons.some(r => /Different split_digest/.test(r)));
+
+  const digestGroup = compareExperimentGroups([base300], [candDiffDigest]);
+  assert.equal(digestGroup.compatibility, 'not_directly_comparable');
+  assert.equal(digestGroup.comparability_tier, 'unmatched');
+  assert.ok(digestGroup.reasons.some(r => /Different split_digest/.test(r)));
+
+  // Holdout / split_role mismatch produces explicit warning
+  const holdoutGroup = compareExperimentGroups([base300], [candHoldout]);
+  assert.equal(holdoutGroup.compatibility, 'comparable');
+  assert.ok(holdoutGroup.warnings.some(w => /Holdout\/split_role mismatch/.test(w)));
 });

@@ -23,8 +23,8 @@ function dedupeResults(items: ExperimentResult[]): ExperimentResult[] {
  * Pure promotion-eligibility evaluation operating on supplied `ExperimentResult`s
  * (and optional pre-computed comparison summary) without SQLite or Git access.
  *
- * Preserves existing v1.2 / Sprint 0 promotion semantics (including `E1`: when
- * `promote_require_ci=true`, bootstrap CI is enforced when `n >= 5`).
+ * When `promote_require_ci=true`, fails closed whenever `n < 5` (bootstrap CI
+ * unavailable) or the 95% CI includes 0.
  */
 export function evaluatePromotionEligibility(input: PromotionEligibilityInput): PromotionGateResult {
   const { study } = input;
@@ -81,8 +81,10 @@ export function evaluatePromotionEligibility(input: PromotionEligibilityInput): 
         const improved = cmp.direction === 'maximize' ? cmp.delta > 0 : cmp.delta < 0;
         if (!improved) {
           reasons.push(`Candidate mean (${cmp.candidate_mean}) did not improve over baseline mean (${cmp.baseline_mean})`);
-        } else if (study.promote_require_ci && cmp.n >= 5) {
-          if (!cmp.bootstrap_ci) {
+        } else if (study.promote_require_ci) {
+          if (cmp.n < 5) {
+            reasons.push(`Bootstrap 95% CI requires n >= 5 (observed n=${cmp.n}) while promote_require_ci=true`);
+          } else if (!cmp.bootstrap_ci) {
             reasons.push('Bootstrap 95% CI unavailable (no statistical comparator registered) while promote_require_ci=true');
           } else {
             const ciExcludesZero = cmp.direction === 'maximize'

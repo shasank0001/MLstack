@@ -214,8 +214,8 @@ test('@mlstack/engine promotion gate works standalone with default or injected c
     assert.equal(ciFailClosed.eligible, false);
     assert.ok(ciFailClosed.reasons.some(r => /Bootstrap 95% CI unavailable/i.test(r)));
 
-    // 4. Inject a custom comparator port (as @mlstack/evaluate supplies).
-    const gate = evaluatePromotionGate(store, study.id, [cand.id], [base.id], () => ({
+    // 4. E1: Fail-closed when promote_require_ci=true and n < 5, and pass when custom comparator provides valid CI with n >= 5.
+    const lowNGate = evaluatePromotionGate(store, study.id, [cand.id], [base.id], () => ({
       compatibility: 'comparable',
       reasons: [],
       direction: 'minimize',
@@ -224,6 +224,19 @@ test('@mlstack/engine promotion gate works standalone with default or injected c
       delta: -0.25,
       n: 1,
       bootstrap_ci: null,
+    }));
+    assert.equal(lowNGate.eligible, false);
+    assert.ok(lowNGate.reasons.some(r => /requires n >= 5/i.test(r)));
+
+    const gate = evaluatePromotionGate(store, study.id, [cand.id], [base.id], () => ({
+      compatibility: 'comparable',
+      reasons: [],
+      direction: 'minimize',
+      baseline_mean: 1.0,
+      candidate_mean: 0.75,
+      delta: -0.25,
+      n: 5,
+      bootstrap_ci: { lower: -0.3, upper: -0.2 },
     }));
     assert.equal(gate.eligible, true);
     assert.equal(gate.delta, -0.25);

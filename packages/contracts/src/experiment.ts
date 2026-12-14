@@ -55,6 +55,7 @@ export interface RunRecord {
 }
 
 export type ComparisonCompatibility = 'comparable' | 'not_directly_comparable' | 'insufficient_information';
+export type ComparabilityTier = 'strict_matched' | 'label_matched_budget_differs' | 'unmatched';
 
 export interface ComparisonValue {
   run_id: string;
@@ -69,6 +70,8 @@ export interface Comparison {
   run_ids: string[];
   metric: string;
   compatibility: ComparisonCompatibility;
+  comparability_tier?: ComparabilityTier;
+  warnings?: string[];
   reasons: string[];
   values: ComparisonValue[];
   delta: number | null;

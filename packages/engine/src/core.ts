@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync, copyFileSync, statSync } from 'node:fs';
 import { join, dirname, relative } from 'node:path';
-import { inferSplitRole, parseMetricsJsonl, validateMetrics, type Comparison, type MetricPoint, type RunSpec } from '@mlstack/contracts';
+import { inferSplitRole, parseMetricsJsonl, validateMetrics, type ComparabilityTier, type Comparison, type MetricPoint, type RunSpec } from '@mlstack/contracts';
 import { captureRunArtifacts, selectedArtifactPath } from './artifacts.js';
 import { Store, id, now } from './store.js';
 import { saveEvidence, readEvidence } from './evidence.js';
@@ -303,8 +303,25 @@ export function comparisonFacts(store: Store, leftId: string, rightId: string): 
   if (leftEpoch !== rightEpoch) {
     mismatch = true; reasons.push(`Different protocol_epoch: ${leftEpoch} / ${rightEpoch}`);
   }
+  if (left.spec.split_digest && right.spec.split_digest && left.spec.split_digest !== right.spec.split_digest) {
+    mismatch = true; reasons.push(`Different split_digest: ${left.spec.split_digest} / ${right.spec.split_digest}`);
+  }
   if (left.spec.metric !== right.spec.metric || left.spec.direction !== right.spec.direction) {
     mismatch = true; reasons.push('Different primary metric or optimization direction');
+  }
+  const warnings: string[] = [];
+  if (Boolean(left.spec.split_digest) !== Boolean(right.spec.split_digest)) {
+    warnings.push('Partial split_digest coverage: only one run declares split_digest');
+  }
+  const leftRole = inferSplitRole(left.spec.protocol.split, left.spec.split_role);
+  const rightRole = inferSplitRole(right.spec.protocol.split, right.spec.split_role);
+  if (leftRole !== rightRole) {
+    warnings.push(`Holdout/split_role mismatch: ${leftRole} / ${rightRole}`);
+  }
+  if (left.spec.seed !== undefined && right.spec.seed !== undefined && left.spec.seed !== right.spec.seed) {
+    warnings.push(`Different seeds: ${left.spec.seed} / ${right.spec.seed}`);
+  } else if ((left.spec.seed !== undefined) !== (right.spec.seed !== undefined)) {
+    warnings.push(`Seed mismatch: only one run declares a seed (${left.spec.seed ?? 'none'} / ${right.spec.seed ?? 'none'})`);
   }
   const values = runs.map(run => {
     let points: MetricPoint[] = [];
@@ -315,7 +332,18 @@ export function comparisonFacts(store: Store, leftId: string, rightId: string): 
     if (run.status !== 'completed') { missing = true; reasons.push(`${run.id} execution is ${run.status}`); }
     return { run_id: run.id, metric: run.spec.metric, value: point?.value ?? null, step: point?.step ?? null };
   });
+  const leftStep = values[0]?.step ?? null;
+  const rightStep = values[1]?.step ?? null;
+  const budgetDiffers = leftStep !== null && rightStep !== null && leftStep !== rightStep;
+  if (budgetDiffers) {
+    warnings.push(`Different evaluation step/budget: ${leftStep} / ${rightStep}`);
+  }
   const compatibility = mismatch ? 'not_directly_comparable' : missing ? 'insufficient_information' : 'comparable';
+  const comparabilityTier: ComparabilityTier = compatibility !== 'comparable'
+    ? 'unmatched'
+    : budgetDiffers
+      ? 'label_matched_budget_differs'
+      : 'strict_matched';
   const a = values[0]?.value; const b = values[1]?.value;
   const delta = left.spec.metric === right.spec.metric && left.spec.direction === right.spec.direction && typeof a === 'number' && typeof b === 'number' ? b - a : null;
   let interpretation = 'Evidence does not support a direct improvement claim.';
@@ -323,7 +351,7 @@ export function comparisonFacts(store: Store, leftId: string, rightId: string): 
     const better = left.spec.direction === 'maximize' ? delta > 0 : delta < 0;
     interpretation = delta === 0 ? 'The selected final metric values are equal.' : `The second run has a ${better ? 'better' : 'worse'} final observed metric. This alone does not establish repeatability or statistical significance.`;
   }
-  return { run_ids: [leftId, rightId], metric: left.spec.metric, compatibility, reasons, values, delta, interpretation };
+  return { run_ids: [leftId, rightId], metric: left.spec.metric, compatibility, comparability_tier: comparabilityTier, warnings, reasons, values, delta, interpretation };
 }
 
 export function compare(store: Store, leftId: string, rightId: string): Comparison {

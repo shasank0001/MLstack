@@ -1,4 +1,5 @@
 import type {
+  ComparabilityTier,
   ComparisonCompatibility,
   DiffStats,
   ErrorSlicesSummary,
@@ -49,6 +50,8 @@ export interface BootstrapCI {
 
 export interface StatisticalComparison {
   compatibility: ComparisonCompatibility;
+  comparability_tier: ComparabilityTier;
+  warnings: string[];
   reasons: string[];
   metric: string;
   direction: 'maximize' | 'minimize';
