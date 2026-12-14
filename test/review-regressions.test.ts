@@ -894,3 +894,91 @@ test('OOM watchdog triggers on error lines mentioning batch_size=/step= and igno
   });
   assert.equal(secondPoll, null);
 });
+
+test('detached worker honors promote_require_ci during auto_promote and blocks noisy n>=5 candidates', async () => {
+  const g = gitBench();
+  try {
+    writeFileSync(join(g.root, 'train.mjs'), [
+      "import { writeFileSync } from 'node:fs';",
+      "const vals = { '1': 0.90, '2': 0.72, '3': 0.89, '4': 0.73, '5': 0.86 };",
+      "const seed = process.env.MLSTACK_SEED || '1';",
+      "writeFileSync(process.env.MLSTACK_METRICS_JSONL_PATH, JSON.stringify({ name: 'val_acc', value: vals[seed] ?? 0.80, step: 1 }) + '\\n');",
+    ].join('\n') + '\n');
+    execFileSync('git', ['add', 'train.mjs'], { cwd: g.root, stdio: ['ignore', 'pipe', 'pipe'] });
+    execFileSync('git', ['commit', '-m', 'noisy seed script'], { cwd: g.root, stdio: ['ignore', 'pipe', 'pipe'] });
+
+    const study = createAutonomousStudy(g.store, {
+      title: 'Detached CI Gate', hypothesis: 'Detached worker must not bypass promote_require_ci',
+      command_template: [process.execPath, 'train.mjs'],
+      metric: 'val_acc', direction: 'maximize',
+      protocol: { dataset: 'd1', split: 'val', evaluation: 'top1' },
+      immutable_paths: ['eval.mjs'], mutable_paths: ['train.mjs'],
+      max_runs: 12, max_wall_time_sec: 30, max_total_wall_time_sec: 300,
+      promote_after_seeds: 5,
+      promote_require_ci: true,
+      auto_promote: true,
+    });
+    approveAutonomousStudy(g.store, study.id);
+
+    // Seed 5 baseline runs (mean 0.80) in the ledger.
+    const baseIds: string[] = [];
+    for (let s = 1; s <= 5; s++) {
+      const r = prepareAutonomousRun(g.store, study.id, { name: `base-${s}`, seed: s });
+      const rec = g.store.run(r.id);
+      rec.status = 'completed';
+      g.store.put('runs', rec);
+      mkdirSync(runDirectory(g.store, r.id), { recursive: true });
+      writeFileSync(join(runDirectory(g.store, r.id), 'metrics.json'), JSON.stringify({ schema_version: 1, metrics: [{ name: 'val_acc', value: 0.80, step: 1 }] }));
+      ingest(g.store, r.id);
+      baseIds.push(r.id);
+    }
+    g.store.transaction(() => {
+      const s = g.store.study(study.id);
+      s.root_run_id = baseIds[0]!;
+      s.baseline_run_ids = baseIds;
+      g.store.put('studies', s);
+    });
+
+    // Launch 5th noisy candidate via real detached worker while seeds 1..4 share the exact same candidate source_digest
+    // (means: candidate 0.82 > baseline 0.80, but high variance [0.90, 0.72, 0.89, 0.73, 0.86] => 95% CI crosses 0).
+    const candSource = [
+      "import { writeFileSync } from 'node:fs';",
+      "// candidate variant",
+      "const vals = { '1': 0.90, '2': 0.72, '3': 0.89, '4': 0.73, '5': 0.86 };",
+      "const seed = process.env.MLSTACK_SEED || '1';",
+      "writeFileSync(process.env.MLSTACK_METRICS_JSONL_PATH, JSON.stringify({ name: 'val_acc', value: vals[seed] ?? 0.80, step: 1 }) + '\\n');",
+    ].join('\n') + '\n';
+
+    const candRuns: string[] = [];
+    const candVals: Record<number, number> = { 1: 0.90, 2: 0.72, 3: 0.89, 4: 0.73 };
+    // Create the 5th run first to grab its exact committed provenance after writing candSource,
+    // then seed runs 1..4 with identical source_digest and launch run 5 in a real detached worker.
+    const r5 = prepareAutonomousRun(g.store, study.id, { name: 'cand-5', seed: 5 });
+    writeFileSync(join(resolve(g.root, r5.worktree_path!), 'train.mjs'), candSource);
+    const { provenance } = await import('../src/provenance.js');
+    const candProv = provenance(resolve(g.root, r5.worktree_path!), r5.spec);
+
+    for (let s = 1; s <= 4; s++) {
+      const r = prepareAutonomousRun(g.store, study.id, { name: `cand-${s}`, seed: s });
+      const rec = g.store.run(r.id);
+      rec.provenance = { ...candProv };
+      rec.status = 'completed';
+      g.store.put('runs', rec);
+      mkdirSync(runDirectory(g.store, r.id), { recursive: true });
+      writeFileSync(join(runDirectory(g.store, r.id), 'metrics.json'), JSON.stringify({ schema_version: 1, metrics: [{ name: 'val_acc', value: candVals[s]!, step: 1 }] }));
+      ingest(g.store, r.id);
+      candRuns.push(r.id);
+    }
+    candRuns.push(r5.id);
+
+    launch(g.store, r5.id);
+    const done5 = await settled(g.store, r5.id);
+    assert.equal(done5.status, 'completed');
+    assert.equal(done5.ingestion, 'complete');
+
+    // Detached worker must NOT have auto-promoted the noisy candidate!
+    const afterStudy = g.store.study(study.id);
+    assert.equal(afterStudy.root_run_id, baseIds[0]);
+    assert.deepEqual(afterStudy.baseline_run_ids, baseIds);
+  } finally { g.cleanup(); }
+});

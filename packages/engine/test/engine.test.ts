@@ -1,22 +1,37 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   Store,
   approve,
   createStudy,
+  defaultPromotionComparison,
+  dispatchAsyncSinks,
   evaluatePromotionGate,
   evidenceState,
+  ingest,
   inspectRuns,
   launch,
   metricPoints,
   propose,
   readEventWakeups,
   resolvePythonHelperDir,
+  runDirectory,
+  setAsyncSinkRunnerScript,
   verifyCapture,
 } from '@mlstack/engine';
+
+function completeRunWithMetric(store: Store, runId: string, value: number, status: 'completed' | 'failed' = 'completed'): void {
+  const r = store.run(runId);
+  r.status = status;
+  store.put('runs', r);
+  const dir = runDirectory(store, runId);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'metrics.json'), JSON.stringify({ schema_version: 1, metrics: [{ name: r.spec.metric, value, step: 1 }] }));
+  ingest(store, runId);
+}
 
 function makeTempProject(): { root: string; cleanup: () => void } {
   const root = mkdtempSync(join(tmpdir(), 'mlstack-engine-standalone-'));
@@ -131,21 +146,73 @@ test('@mlstack/engine promotion gate works standalone with default or injected c
       s.root_run_id = base.id;
       s.baseline_run_ids = [base.id];
       store.put('studies', s);
-
-      const b = store.run(base.id);
-      b.status = 'completed';
-      b.ingestion = 'complete';
-      b.summary_metrics = { primary_final: 1.0, primary_best: 1.0, wall_time_sec: 1 };
-      store.put('runs', b);
-
-      const c = store.run(cand.id);
-      c.status = 'completed';
-      c.ingestion = 'complete';
-      c.summary_metrics = { primary_final: 0.75, primary_best: 0.75, wall_time_sec: 1 };
-      store.put('runs', c);
     });
+    completeRunWithMetric(store, base.id, 1.0);
+    completeRunWithMetric(store, cand.id, 0.75);
 
-    // Inject a custom comparator port (as @mlstack/evaluate will supply).
+    // 1. Default standalone comparator works without Evaluate.
+    const defaultGate = evaluatePromotionGate(store, study.id, [cand.id], [base.id]);
+    assert.equal(defaultGate.eligible, true);
+    assert.equal(defaultGate.delta, -0.25);
+    assert.equal(defaultGate.promoted_run_id, cand.id);
+
+    // 2. Default comparator enforces non-overlapping groups, failed baseline status, and null delta on mismatch.
+    assert.throws(() => defaultPromotionComparison(store, [base.id], [base.id]), /cannot appear in both/);
+    const badBase = propose(store, study.id, {
+      name: 'bad-base',
+      command: ['python3', 'train.py'],
+      metric: 'val_loss',
+      direction: 'minimize',
+      protocol: { dataset: 'd2', split: 'val', evaluation: 'mse' },
+      timeout_seconds: 30,
+      source_files: ['train.py'],
+      seed: 2,
+    });
+    completeRunWithMetric(store, badBase.id, 2.0, 'failed');
+    const mismatched = defaultPromotionComparison(store, [base.id, badBase.id], [cand.id]);
+    assert.equal(mismatched.compatibility, 'not_directly_comparable');
+    assert.equal(mismatched.delta, null);
+    assert.ok(mismatched.reasons.some(r => /Different dataset/i.test(r)));
+    assert.ok(mismatched.reasons.some(r => /status is failed/i.test(r)));
+
+    // 3. Fail-closed when promote_require_ci=true and n >= 5 without a statistical comparator.
+    const fiveBases: string[] = [];
+    const fiveCands: string[] = [];
+    for (let s = 10; s < 15; s++) {
+      const rb = propose(store, study.id, {
+        name: `b-${s}`, command: ['python3', 'train.py'], metric: 'val_loss', direction: 'minimize',
+        protocol: { dataset: 'd1', split: 'val', evaluation: 'mse' }, timeout_seconds: 30, source_files: ['train.py'], seed: s,
+      });
+      const rc = propose(store, study.id, {
+        name: `c-${s}`, command: ['python3', 'train.py'], metric: 'val_loss', direction: 'minimize',
+        protocol: { dataset: 'd1', split: 'val', evaluation: 'mse' }, timeout_seconds: 30, source_files: ['train.py'], seed: s,
+      });
+      completeRunWithMetric(store, rb.id, 1.0);
+      completeRunWithMetric(store, rc.id, 0.9);
+      fiveBases.push(rb.id);
+      fiveCands.push(rc.id);
+    }
+    store.transaction(() => {
+      const s = store.study(study.id);
+      s.config = {
+        command_template: ['python3', 'train.py'],
+        immutable_paths: ['train.py'],
+        mutable_paths: ['train.py'],
+        immutable_digest: 'd',
+        max_runs: 20,
+        max_wall_time_sec: 30,
+        max_total_wall_time_sec: 300,
+        promote_require_ci: true,
+        approved_at: null,
+        approval_digest: null,
+      };
+      store.put('studies', s);
+    });
+    const ciFailClosed = evaluatePromotionGate(store, study.id, fiveCands, fiveBases);
+    assert.equal(ciFailClosed.eligible, false);
+    assert.ok(ciFailClosed.reasons.some(r => /Bootstrap 95% CI unavailable/i.test(r)));
+
+    // 4. Inject a custom comparator port (as @mlstack/evaluate supplies).
     const gate = evaluatePromotionGate(store, study.id, [cand.id], [base.id], () => ({
       compatibility: 'comparable',
       reasons: [],
@@ -159,6 +226,36 @@ test('@mlstack/engine promotion gate works standalone with default or injected c
     assert.equal(gate.eligible, true);
     assert.equal(gate.delta, -0.25);
     assert.equal(gate.promoted_run_id, cand.id);
+  } finally {
+    store.close();
+    cleanup();
+  }
+});
+
+test('@mlstack/engine dispatchAsyncSinks records error instead of stuck pending when runner script is missing', () => {
+  const { root, cleanup } = makeTempProject();
+  const store = new Store(root);
+  try {
+    writeFileSync(join(root, 'train.py'), 'print("ok")\n');
+    const study = createStudy(store, 'Sink runner test', 'Missing runner must not leave stuck pending');
+    const run = propose(store, study.id, {
+      name: 'sink-run',
+      command: ['python3', 'train.py'],
+      metric: 'val_loss',
+      direction: 'minimize',
+      protocol: { dataset: 'd1', split: 'val', evaluation: 'mse' },
+      timeout_seconds: 30,
+      source_files: ['train.py'],
+    });
+    setAsyncSinkRunnerScript('/nonexistent/mlstack-missing-sink-runner.js');
+    try {
+      dispatchAsyncSinks(store, run.id);
+    } finally {
+      setAsyncSinkRunnerScript(null);
+    }
+    const updated = store.run(run.id);
+    assert.equal(updated.sink_status?.mlflow?.status, 'error');
+    assert.match(updated.sink_status?.mlflow?.error ?? '', /runner script not found/i);
   } finally {
     store.close();
     cleanup();

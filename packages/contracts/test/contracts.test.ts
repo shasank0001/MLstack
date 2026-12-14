@@ -64,6 +64,7 @@ test('validateMetrics validates schema, bounds, duplicates, and optional timesta
   assert.throws(() => validateMetrics({ schema_version: 1, metrics: [{ name: 'a', value: Number.NaN, step: 0 }] }), /finite/);
   assert.throws(() => validateMetrics({ schema_version: 1, metrics: [{ name: 'a', value: Number.POSITIVE_INFINITY, step: 0 }] }), /finite/);
   assert.throws(() => validateMetrics({ schema_version: 1, metrics: [{ name: 'a', value: 1, step: -1 }] }), /nonnegative safe integer/);
+  assert.throws(() => validateMetrics({ schema_version: 1, metrics: [{ name: 'a', value: 1, step: 1.5 }] }), /nonnegative safe integer/);
   assert.throws(() => validateMetrics({ schema_version: 1, metrics: [{ name: 'a', value: 1, step: 0, timestamp: -5 }] }), /epoch milliseconds/);
   assert.throws(
     () => validateMetrics({
@@ -99,6 +100,11 @@ test('parseMetricsJsonl supports single-point, multi-metric, last-write-wins, an
 
   assert.throws(() => parseMetricsJsonl('42\n'), /JSONL line 1 must be a JSON object/);
   assert.throws(() => parseMetricsJsonl('{"name":"loss","value":null,"step":1}\n'), /finite/);
+  assert.throws(() => parseMetricsJsonl('   \n\n'), /nonempty metrics array/);
+  assert.throws(
+    () => parseMetricsJsonl('{"bad\n{"name":"loss","value":1.0,"step":1}\n', { toleratePartialTail: true }),
+    /Invalid JSONL at line 1/,
+  );
 });
 
 test('validateSpec constructs canonical RunSpec with stable key order and rejects invalid inputs', () => {
@@ -161,6 +167,16 @@ test('validateSpec constructs canonical RunSpec with stable key order and reject
   assert.throws(() => validateSpec({ ...base, timeout_seconds: 0 }), /between 1 and 604800/);
   assert.throws(() => validateSpec({ ...base, seed: 1.5 }), /integer/);
   assert.throws(() => validateSpec({ ...base, protocol: { dataset: 123, split: null, evaluation: null } }), /protocol requires/);
+  assert.throws(() => validateSpec({ ...base, protocol: null }), /protocol requires/);
+  assert.throws(() => validateSpec({ ...base, protocol: [] }), /protocol requires/);
+  assert.throws(() => validateSpec({ ...base, eval_command: [] }), /eval_command/);
+  assert.throws(() => validateSpec({ ...base, eval_command: ['python3', 'bad\0arg'] }), /NUL/);
+  assert.throws(() => validateSpec({ ...base, split_role: 'train' }), /split_role/);
+  assert.throws(() => validateSpec({ ...base, source_files: [] }), /source_files/);
+  assert.throws(() => validateSpec({ ...base, artifacts: Array.from({ length: 33 }, (_, i) => `out_${i}.pt`) }), /at most 32/i);
+  assert.throws(() => validateSpec({ ...base, baseline_run_id: '' }), /baseline_run_id/);
+  assert.throws(() => validateSpec({ ...base, parent_run_id: '' }), /parent_run_id/);
+  assert.throws(() => validateSpec({ ...base, split_digest: '' }), /split_digest/);
 });
 
 test('inferSplitRole classifies holdout/test vs validation splits', () => {

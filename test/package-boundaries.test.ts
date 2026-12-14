@@ -5,8 +5,14 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import ts from 'typescript';
 import * as contracts from '@mlstack/contracts';
-import { inferSplitRole, parseMetricsJsonl, validateMetrics } from '../src/core.js';
+import * as engine from '@mlstack/engine';
+import { approve, createStudy, inferSplitRole, parseMetricsJsonl, validateMetrics } from '../src/core.js';
 import { executionDigest, validateProtocol, validateSpec } from '../src/provenance.js';
+import { Store } from '../src/store.js';
+import { evaluatePromotionGate } from '../src/study.js';
+import { launch } from '../src/supervisor.js';
+import { captureRunArtifacts } from '../src/artifacts.js';
+import { evaluateTier1Watchdogs } from '../src/watchdogs.js';
 import { artifactLimits } from '../src/types.js';
 
 const REPO_ROOT = resolve('.');
@@ -157,6 +163,10 @@ test('workspace packages obey dependency boundaries and have zero forbidden impo
             policy.allowedWorkspaceDeps.includes(pkg),
             `${relFile} imports forbidden workspace package "${spec}" (allowed: ${policy.allowedWorkspaceDeps.join(', ') || 'none'})`,
           );
+          assert.ok(
+            pkg === manifest.name || Object.prototype.hasOwnProperty.call(manifest.dependencies ?? {}, pkg),
+            `${relFile} imports workspace package "${pkg}" which is not declared in ${manifest.name}/package.json dependencies`,
+          );
           edges.add(pkg);
           continue;
         }
@@ -191,6 +201,13 @@ test('compatibility re-exports match @mlstack/contracts and preserve executionDi
   assert.equal(validateSpec, contracts.validateSpec);
   assert.equal(validateProtocol, contracts.validateProtocol);
   assert.equal(artifactLimits, contracts.artifactLimits);
+  assert.equal(Store, engine.Store);
+  assert.equal(createStudy, engine.createStudy);
+  assert.equal(approve, engine.approve);
+  assert.equal(launch, engine.launch);
+  assert.equal(evaluatePromotionGate, engine.evaluatePromotionGate);
+  assert.equal(captureRunArtifacts, engine.captureRunArtifacts);
+  assert.equal(evaluateTier1Watchdogs, engine.evaluateTier1Watchdogs);
 
   // Golden approval digest stability check (must remain byte-identical across refactors)
   const spec = validateSpec({
@@ -221,30 +238,38 @@ test('compatibility re-exports match @mlstack/contracts and preserve executionDi
   assert.equal(executionDigest(spec, prov), expectedDigest);
 });
 
-test('src/ TypeScript module graph has zero import cycles (store <-> research cycle stays broken)', () => {
-  const srcDir = join(REPO_ROOT, 'src');
-  const files = collectTsFiles(srcDir);
-  const graph = new Map<string, Set<string>>();
-  for (const file of files) {
-    const edges = new Set<string>();
-    for (const spec of extractModuleSpecifiers(file)) {
-      if (!spec.startsWith('.')) continue;
-      const target = resolve(dirname(file), spec.replace(/\.js$/, '.ts'));
-      if (files.includes(target)) edges.add(target);
-    }
-    graph.set(file, edges);
-  }
-  function hasCycle(start: string, node: string, seen = new Set<string>()): boolean {
-    for (const next of graph.get(node) ?? []) {
-      if (next === start) return true;
-      if (!seen.has(next)) {
-        seen.add(next);
-        if (hasCycle(start, next, seen)) return true;
+test('src/ and all packages/*/src/ TypeScript module graphs have zero import cycles', () => {
+  const dirsToCheck = [
+    join(REPO_ROOT, 'src'),
+    ...readdirSync(PACKAGES_DIR, { withFileTypes: true })
+      .filter(e => e.isDirectory())
+      .map(e => join(PACKAGES_DIR, e.name, 'src'))
+      .filter(d => existsSync(d)),
+  ];
+  for (const dir of dirsToCheck) {
+    const files = collectTsFiles(dir);
+    const graph = new Map<string, Set<string>>();
+    for (const file of files) {
+      const edges = new Set<string>();
+      for (const spec of extractModuleSpecifiers(file)) {
+        if (!spec.startsWith('.')) continue;
+        const target = resolve(dirname(file), spec.replace(/\.js$/, '.ts'));
+        if (files.includes(target)) edges.add(target);
       }
+      graph.set(file, edges);
     }
-    return false;
-  }
-  for (const file of files) {
-    assert.equal(hasCycle(file, file), false, `Circular import detected in src/ involving ${relative(REPO_ROOT, file)}`);
+    function hasCycle(start: string, node: string, seen = new Set<string>()): boolean {
+      for (const next of graph.get(node) ?? []) {
+        if (next === start) return true;
+        if (!seen.has(next)) {
+          seen.add(next);
+          if (hasCycle(start, next, seen)) return true;
+        }
+      }
+      return false;
+    }
+    for (const file of files) {
+      assert.equal(hasCycle(file, file), false, `Circular import detected in ${relative(REPO_ROOT, dir)} involving ${relative(REPO_ROOT, file)}`);
+    }
   }
 });
