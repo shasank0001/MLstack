@@ -116,10 +116,12 @@ Chat opens in read-only **discuss** mode. Use `/ml` for the 5 core routes (`defi
 
 ## Development
 
+MLStack is organized into five private npm workspaces (`@mlstack/contracts`, `@mlstack/engine`, `@mlstack/evaluate`, `@mlstack/autonomy`, `@mlstack/cli`), standalone portable methodology (`skills/`, `workflows/`, `profiles/`), and isolated optional adapters (`integrations/`). See [packages/README.md](packages/README.md) for package boundaries.
+
 ```bash
-npm run check          # TypeScript strict type-check (tsc --noEmit)
-npm test               # Build + full deterministic test suite (no AI calls)
-npm run build          # Compile TypeScript to dist/
+npm run check          # TypeScript strict type-check across all workspaces and root
+npm test               # Build + full deterministic test suite across all workspaces and root (no AI calls)
+npm run build          # Compile all workspaces and root TypeScript to dist/
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for repository layout, MLflow test setup, and optional live evaluations. This repository currently has no project license, as chosen by the maintainer.

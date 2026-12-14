@@ -29,23 +29,16 @@ npm run demo           # Synthetic CPU PyTorch demo (output in work/demos/)
 
 | Path | Responsibility |
 | --- | --- |
-| `cli.ts`, `mlctl.ts` | Pi terminal runtime (`createTerminalRuntime`), `--plain` fallback, and agent-agnostic `mlctl --json` CLI |
-| `src/agent.ts` | 9 model tools, system prompt, host mode enforcement, skill read allowlist, model resolution |
-| `src/workflows.ts` | 5 core `/ml` routes (`define`, `onboard`, `experiment`, `review`, `resume`), mode parsing, skill manifest |
-| `src/terminal-ui.ts`, `src/wakeups.ts` | Pi extension hooks, slash commands, approval dialogs, `.mlstack/wakeups.jsonl` notifications, bang-shell and session-import guards |
-| `src/core.ts`, `src/store.ts` | SQLite `ledger.db` (WAL), studies, run proposals/approvals, metrics validation/JSONL, `eval_peeks`, comparisons |
-| `src/study.ts`, `src/study-driver.ts`, `src/worktree.ts`, `src/compare.ts` | Autonomous study mode, context-resetting `study step` state packet, git worktree isolation, file-tier locks, unlock escape hatch, deterministic statistical `compare` |
-| `profiles/`, `src/profile.ts` | Declarative profiles (`researcher`, `perf-optimizer`, `data-curator`) with `profile.yaml`, `SKILL.md`, and `AGENTS.md` shim for Pi, Claude Code, and Codex |
-| `src/dataset-inspect.ts`, `python/dataset_inspect.py` | Fast-cached `mlctl inspect` (<300 tokens; `realpath + size_bytes + mtime_ns + head/tail 64 KB` hash cache) |
-| `src/provenance.ts`, `src/evidence.ts`, `src/artifacts.ts` | Source digests, immutable evidence artifacts, capture manifests, GPU/lockfile env probing |
-| `src/inspection.ts` | Bounded run inspection, log tails, compatibility facts, read-only queries |
-| `src/memory.ts`, `src/research.ts` | Scoped local SQLite context memory (`user`/`project`) and freeform `research/**/*.md` discovery |
-| `src/supervisor.ts`, `src/worker.ts`, `src/process.ts`, `src/watchdogs.ts` | Detached per-job supervisor, 2–5s heartbeats, `nvidia-smi` GPU telemetry, Tier 1/2 watchdogs, two-phase `train → eval`, `/proc` PID-reuse-safe cleanup |
-| `src/diagnostics.ts`, `src/retention.ts`, `src/telemetry-sink.ts`, `src/mlflow.ts`, `python/` | Post-run `diagnostics.json`, worktree/checkpoint retention, pluggable async telemetry sink (MLflow), `mlstack_log.py`, pinned Python requirements |
-| `skills/ml-research/` | Bundled `SKILL.md` + 6 references (`define`, `onboard`, `experiment`, `review`, `resume`, `debugging`) |
-| `packages/` | Private npm workspaces reserved for modular extraction (`@mlstack/contracts`, `@mlstack/engine`, `@mlstack/evaluate`, `@mlstack/autonomy`, `@mlstack/cli`) |
-| `workflows/`, `integrations/`, `benchmarks/` | Migration destinations for portable workflows, optional external hosts/adapters, and benchmark entry points |
-| `test/` | `node:test` unit, regression, and integration tests |
+| `packages/contracts/` (`@mlstack/contracts`) | Shared experiment, protocol, metrics, evidence, diagnostic, and status records + structural validators (zero runtime deps, zero `node:*`) |
+| `packages/engine/` (`@mlstack/engine`) | Authorized execution, detached supervisor/worker (`worker-phase`, `worker-monitor`, `worker-finalize`), Linux sandbox, git worktrees, watchdogs/telemetry, SQLite WAL `ledger.db`, immutable evidence, retention, and pluggable sink dispatch (`@mlstack/contracts` + `node:*` only) |
+| `packages/evaluate/` (`@mlstack/evaluate`) | Pure scientific comparability, matched-seed bootstrap/permutation statistics, diagnostics math, error-slice ranking, promotion eligibility, and report data (`@mlstack/contracts` only, `"types": []`) |
+| `packages/autonomy/` (`@mlstack/autonomy`) | Context-resetting autonomous study loop, state packet assembly (`buildStudyStatePacket`), pluggable `SearchStrategy` (`defaultSearchStrategy`, `nullSearchStrategy`), minimal `AgentAdapter` interface, and Engine+Evaluate analysis helpers |
+| `packages/cli/` (`@mlstack/cli`) | Single canonical operational CLI (`mlctl --json`), shared operational actions (`operations.ts`), offline HTML report rendering (`report.ts`), and pluggable integration hooks (`extensions.ts`; zero Pi/TypeBox deps) |
+| `workflows/`, `skills/`, `profiles/` | Standalone portable Markdown ML methodology (`skills/ml-research/`), reusable workflow definitions/profile discovery (`workflows/`), and declarative profiles (`researcher`, `perf-optimizer`, `data-curator`) with zero workspace/external deps |
+| `integrations/` | Optional external hosts & adapters: `pi/` (isolated Pi SDK 1.3.0 / TypeBox terminal runtime, tools, extension hooks, wakeups), `mlflow/`, `trackio/`, `dataset-inspect/`, `memory/`, and `helper-python.ts` |
+| `cli.ts`, `mlctl.ts`, `src/` | Root compiled entry points (`dist/cli.js`, `dist/mlctl.js`, `dist/src/worker.js`, `dist/src/telemetry-sink.js`) and thin `src/*` compatibility re-exports preserving public imports and relative resource paths |
+| `python/` | Isolated Python helpers (`mlstack_log.py`, `dataset_inspect.py`, `mlflow_helper.py`, `trackio_helper.py`, pinned `requirements.txt`) |
+| `benchmarks/`, `test/` | Benchmark entry points and `node:test` unit, boundary/cycle, regression, and integration tests |
 | `docs/` | Operating guides (`mlctl.md`, `metrics.md`, `workflows.md`, `artifacts.md`, `memory.md`, `configuration.md`), Sprint 0 architecture audit (`docs/architecture/`), and historical records |
 
 ## Core Architecture & Safety Invariants

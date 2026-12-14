@@ -1,13 +1,13 @@
 # Package boundaries
 
-Five private npm workspaces are registered under `packages/`. `@mlstack/contracts` (Sprint 2), `@mlstack/engine` (Sprint 3), and `@mlstack/evaluate` (Sprint 4) are active; the remaining two workspaces are reserved for Sprint 6. Run `npm run check`, `npm run build` and `npm test` from the repository root. Check local workspace links with `npm ls --workspaces --depth=0`.
+All five private npm workspaces under `packages/` are active, built, and independently tested. Run `npm run check`, `npm run build`, and `npm test` from the repository root, or target any package directly with `npm -w <name> test`. Verify workspace links with `npm ls --workspaces --depth=0`.
 
-| Workspace | Intended responsibility | Allowed package deps | First extraction |
+| Workspace | Responsibility | Allowed workspace deps | Status |
 | --- | --- | --- | --- |
-| `@mlstack/contracts` | Portable records, schemas and validation (zero runtime deps, no I/O) | None | Sprint 2 |
-| `@mlstack/engine` | Authorized execution, monitoring, GPU/worktree isolation and durable evidence | `@mlstack/contracts` | Sprint 3 |
-| `@mlstack/evaluate` | Analysis of supplied evidence and promotion eligibility (no DB/Git required) | `@mlstack/contracts` | Sprint 4 |
-| `@mlstack/autonomy` | Single-agent research loop, state packets and `AgentAdapter` coordination | `@mlstack/contracts`, `@mlstack/engine`, `@mlstack/evaluate` | Sprint 6 |
-| `@mlstack/cli` | Canonical `mlctl` operational commands and output formatting | Public package APIs | Sprint 6 |
+| `@mlstack/contracts` | Portable records, schemas and structural validators (zero runtime deps, zero `node:*`) | None | Active (Sprint 2) |
+| `@mlstack/engine` | Authorized execution, monitoring, GPU/worktree isolation, SQLite ledger, and durable evidence | `@mlstack/contracts` | Active (Sprint 3) |
+| `@mlstack/evaluate` | Scientific comparability, matched-seed statistics, diagnostics math, promotion eligibility, and report data (zero DB/Git/Node deps) | `@mlstack/contracts` | Active (Sprint 4) |
+| `@mlstack/autonomy` | Single-agent context-resetting loop, state packets, pluggable `SearchStrategy`, and `AgentAdapter` interface | `@mlstack/contracts`, `@mlstack/engine`, `@mlstack/evaluate` | Active (Sprint 6) |
+| `@mlstack/cli` | Canonical `mlctl --json` operational CLI, shared operational actions, and offline HTML report rendering | `@mlstack/contracts`, `@mlstack/engine`, `@mlstack/evaluate`, `@mlstack/autonomy` | Active (Sprint 6) |
 
-The root package owns both binaries and all build output until their callers migrate. Keep relative resource paths, detached worker entry points and existing imports working at each step. See [plan.md](../plan.md) for the locked product direction (including Phase 2 Workbench UI and Antigravity ACP integration) and the [source map](../docs/architecture/module-ownership.md) for current responsibilities. [Workflows](../workflows/), [integrations](../integrations/) and [benchmarks](../benchmarks/) have their own migration notes.
+Package dependency policies, Pi/TypeBox isolation, and zero TypeScript import cycles across `src/`, `workflows/`, `integrations/`, and `packages/*/src/` are enforced automatically by `test/package-boundaries.test.ts` and CI. The root package preserves both compiled binaries (`dist/mlctl.js`, `dist/cli.js`), thin `src/*` compatibility re-exports, and relative `python/` / `skills/` / `profiles/` paths. See [plan.md](../plan.md) for the locked product direction and Phase 2 roadmap, and [workflows/](../workflows/), [integrations/](../integrations/), and [benchmarks/](../benchmarks/) for standalone methodology and optional adapters.
