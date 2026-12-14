@@ -121,6 +121,14 @@ Goal: Prove every package works independently and together before unfreezing fea
 - [x] Run fresh-checkout clean install (`git archive HEAD` → `npm ci --ignore-scripts --offline` → `npm ls --workspaces --depth=0` → `npm run check` → `npm test`: **152/152 passing, 0 skips** including real MLflow tests), end-to-end CPU PyTorch experiment (`npm run demo`: `val_accuracy` `0.484375` → `0.71875`, `delta=+0.234375`, scoped memory & research recovery verified), and offline replay of both Sprint 0 GPU studies (`work/sprint-0/v1.2.0/`, 118/118 SHA-256 hashes, all 7 JSON outputs byte-for-byte identical, and schema 2 → 3 migrations verified on disposable copies).
 - [x] Audited `src/` compatibility re-exports (zero leftover Sprint 6 TODOs or stale shims; all remaining `src/*` files are thin compatibility re-exports or detached worker/sink entry points) and synced `README.md`, `AGENTS.md`, and `packages/README.md` with the modular layout.
 
+### Sprint 7.1 · Phase 1 stabilization & review fixes (Completed 14 December 2026)
+
+- [x] **P0 Approval source coverage:** Added `.mjs`, `.cjs`, `.mts`, `.cts`, `.tsx`, `.jsx` to `sourceExtensions` and auto-included project-local scripts referenced in `spec.command` / `spec.eval_command` in `packages/engine/src/provenance.ts` so post-approval edits invalidate `assertApproval()`.
+- [x] **P1 `mlctl` detached worker comparator wiring:** Registered `./src/supervisor.js` in `mlctl.ts` so detached workers launched via `dist/mlctl.js run launch` load the statistical comparator, verified end-to-end with both improving (promoted) and noisy (rejected) 5-seed `promote_require_ci` candidates.
+- [x] **P1/P2 Permission, legacy CLI & orphan-cancel guards:** Enforced mode-derived `allow_execution` and fail-closed rejection of contradictory `AgentAdapterPermissions` in `packages/autonomy/src/loop.ts`; preserved v1.2 non-autonomous `cli.ts propose` semantics via `opProposeRun(..., { autonomousMode: false })`; made `opCancelRun({ orphan: true })` fail closed when `confirm` is omitted.
+- [x] **P2 Canonical promotion port & standalone Engine packaging:** Added `registerPromotionEvaluator` in `@mlstack/engine` delegating production promotion eligibility to `@mlstack/evaluate`'s `evaluatePromotionEligibility` (with parity test); bundled `packages/engine/python/mlstack_log.py` and verified isolated packed `@mlstack/engine` installs with a real Python `from mlstack_log import log` run.
+- [x] **Verify:** `npm run check` and `npm test` pass (**157/157 total**: 6 `@mlstack/contracts` + 4 `@mlstack/engine` + 5 `@mlstack/evaluate` + 5 `@mlstack/autonomy` + 3 `@mlstack/cli` + 134 root tests, 0 skips).
+
 ---
 
 ## Phase 2 · Product capabilities, behavioral fixes & validation (starts after Sprint 7)
