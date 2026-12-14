@@ -1,6 +1,6 @@
 # MLStack — project plan and progress
 
-**Sprint 2 complete · product direction locked · 14 December 2026.** Feature development remains frozen during Phase 1 modular refactoring (Sprints 2–7). Sprint 3 (`@mlstack/engine`) is next and has not started.
+**Sprint 3 complete · product direction locked · 14 December 2026.** Feature development remains frozen during Phase 1 modular refactoring (Sprints 2–7). Sprint 4 (`@mlstack/evaluate`) is next and has not started.
 
 This is the persistent project tracker for MLStack. Update it as the project develops: keep the roadmap, locked decisions, completed work, current focus, verification results, and remaining work in one place. A written implementation is not considered validated until its behavior has been checked.
 
@@ -72,18 +72,18 @@ Goal: Extract shared, pure-data experiment contracts and structural validators w
 - [x] Preserve compatibility re-exports from `src/types.ts`, `src/core.ts`, and `src/provenance.ts`, and add an automated AST-based dependency-boundary check ([package-boundaries.test.ts](test/package-boundaries.test.ts)) enforcing cross-package import rules.
 - [x] Verify: `@mlstack/contracts` builds and passes 6/6 unit tests independently with zero runtime deps and zero `node:*` imports; `npm run check` and `npm test` pass (134/134 total: 6 contract tests + 128 root tests, zero skips); golden `executionDigest` and Sprint 0 replay fixtures (`work/sprint-0/v1.2.0/`, 29/29 SHA-256 hashes, schema 2 → 3 migrations, and `mlctl compare`) match byte for byte.
 
-### Sprint 3 · Engine (`@mlstack/engine`) — Next
+### Sprint 3 · Engine (`@mlstack/engine`) (Completed 14 December 2026)
 
 Goal: Isolate authorized execution, worktree/sandbox isolation, watchdogs, SQLite ledger, immutable evidence, and `ExecutionBackend` into a standalone package depending **only** on `@mlstack/contracts` (zero AI/Pi or Evaluate dependencies).
 
-- [ ] Break the single TypeScript source cycle (`store.ts → research.ts → store.ts`) by extracting the storage-independent legacy record exporter first.
-- [ ] Extract execution & isolation (`supervisor.ts`, `worker.ts`, `process.ts`, `backend.ts`, `sandbox.ts`, `worktree.ts`) and split `worker.ts` cleanly across phase execution, monitoring, and finalization.
-- [ ] Extract monitoring (`watchdogs.ts` split into telemetry collection vs. watchdog rules) and persistence/evidence (`store.ts`, `artifacts.ts`, `evidence.ts`, `provenance.ts`, `retention.ts`, `inspection.ts`, event/wakeup cursor from `wakeups.ts`).
-- [ ] Split `study.ts` and `core.ts` so Engine owns study/run lifecycle, policy checks, approvals, unlocks, budget caps, and authorized promotion writes **without importing Evaluate** (accept pre-computed comparison/eligibility inputs or a narrow Contract port; `@mlstack/autonomy` and `@mlstack/cli` compose Engine + Evaluate).
-- [ ] Define clean public Engine APIs so downstream consumers (`@mlstack/evaluate`, `@mlstack/autonomy`, `@mlstack/cli`) no longer read SQLite internals directly.
-- [ ] Verify: Engine builds and runs a complete local experiment without Pi, Evaluate, or any AI SDK; detached worker resolution, Python `mlstack_log.py` discovery, sandbox checks, all tests, and ledger v2/v3 replay pass.
+- [x] Break the single TypeScript source cycle (`store.ts → research.ts → store.ts`) by extracting the storage-independent legacy record exporter (`packages/engine/src/legacy-export.ts`) first, and add an automated cycle check in [package-boundaries.test.ts](test/package-boundaries.test.ts).
+- [x] Extract execution & isolation (`supervisor.ts`, `worker.ts`, `process.ts`, `backend.ts`, `sandbox.ts`, `worktree.ts`) and split `worker.ts` cleanly across phase execution (`worker-phase.ts`), monitoring (`worker-monitor.ts`), and finalization (`worker-finalize.ts`).
+- [x] Extract monitoring (`watchdogs.ts` split into `telemetry.ts` collection vs. `watchdogs.ts` rules) and persistence/evidence (`store.ts`, `artifacts.ts`, `evidence.ts`, `provenance.ts`, `retention.ts`, `inspection.ts`, `diagnostics.ts`, event/wakeup cursor from `wakeups.ts` leaving terminal formatting in `src/wakeups.ts`).
+- [x] Split `study.ts`, `core.ts`, and `telemetry-sink.ts` so Engine owns study/run lifecycle, policy checks, approvals, unlocks, budget caps, authorized promotion writes, and pluggable sink dispatch **without importing Evaluate (`compare.ts`) or `mlflow.ts`** (using `PromotionComparator` and `registerBuiltinSinkFactory` / `setAsyncSinkRunnerScript` ports).
+- [x] Define clean public Engine APIs and subpath exports (`@mlstack/engine`) with root `src/*` compatibility re-exports preserving `dist/cli.js`, `dist/mlctl.js`, detached `worker.js` resolution, and `python/mlstack_log.py` discovery.
+- [x] Verify: `@mlstack/engine` builds and passes standalone end-to-end detached execution & promotion-port tests (2/2) without Pi, Evaluate, or any AI SDK; `test/package-boundaries.test.ts` passes with zero cycles and zero forbidden deps; `npm run check` and `npm test` pass (137/137 total: 6 `@mlstack/contracts` + 2 `@mlstack/engine` + 129 root tests, zero skips, including real MLflow tests); Sprint 0 replay fixtures (`work/sprint-0/v1.2.0/`, 29/29 SHA-256 hashes, schema 2 → 3 migrations, and `mlctl compare`) match byte for byte.
 
-### Sprint 4 · Evaluate (`@mlstack/evaluate`)
+### Sprint 4 · Evaluate (`@mlstack/evaluate`) — Next
 
 Goal: Separate scientific analysis, comparability checks, statistics, and promotion eligibility from SQLite storage and live Git worktrees so Evaluate can analyze any supplied evidence.
 
