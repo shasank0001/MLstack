@@ -1,6 +1,6 @@
 # Package boundaries
 
-Five private npm workspaces are registered under `packages/`. `@mlstack/contracts` (Sprint 2) and `@mlstack/engine` (Sprint 3) are active; the remaining three workspaces are reserved for Sprints 4–6. Run `npm run check`, `npm run build` and `npm test` from the repository root. Check local workspace links with `npm ls --workspaces --depth=0`.
+Five private npm workspaces are registered under `packages/`. `@mlstack/contracts` (Sprint 2), `@mlstack/engine` (Sprint 3), and `@mlstack/evaluate` (Sprint 4) are active; the remaining two workspaces are reserved for Sprint 6. Run `npm run check`, `npm run build` and `npm test` from the repository root. Check local workspace links with `npm ls --workspaces --depth=0`.
 
 | Workspace | Intended responsibility | Allowed package deps | First extraction |
 | --- | --- | --- | --- |

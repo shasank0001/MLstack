@@ -1,6 +1,6 @@
 # MLStack — project plan and progress
 
-**Sprint 3 complete · product direction locked · 14 December 2026.** Feature development remains frozen during Phase 1 modular refactoring (Sprints 2–7). Sprint 4 (`@mlstack/evaluate`) is next and has not started.
+**Sprint 4 complete · product direction locked · 14 December 2026.** Feature development remains frozen during Phase 1 modular refactoring (Sprints 2–7). Sprint 5 (Skills, workflows and integrations) is next and has not started.
 
 This is the persistent project tracker for MLStack. Update it as the project develops: keep the roadmap, locked decisions, completed work, current focus, verification results, and remaining work in one place. A written implementation is not considered validated until its behavior has been checked.
 
@@ -83,17 +83,17 @@ Goal: Isolate authorized execution, worktree/sandbox isolation, watchdogs, SQLit
 - [x] Define clean public Engine APIs and subpath exports (`@mlstack/engine`) with root `src/*` compatibility re-exports preserving `dist/cli.js`, `dist/mlctl.js`, detached `worker.js` resolution, and `python/mlstack_log.py` discovery.
 - [x] Verify: `@mlstack/engine` builds and passes standalone end-to-end detached execution, promotion-port, and sink tests (3/3) without Pi, Evaluate, or any AI SDK; `test/package-boundaries.test.ts` passes with zero cycles across `src/` and `packages/*/src/` and zero forbidden deps; `npm run check` and `npm test` pass (139/139 total: 6 `@mlstack/contracts` + 3 `@mlstack/engine` + 130 root tests, zero skips, including real MLflow tests and detached-worker `promote_require_ci` regression); Sprint 0 replay fixtures (`work/sprint-0/v1.2.0/`, 29/29 SHA-256 hashes, schema 2 → 3 migrations, and `mlctl compare`) match byte for byte.
 
-### Sprint 4 · Evaluate (`@mlstack/evaluate`) — Next
+### Sprint 4 · Evaluate (`@mlstack/evaluate`) (Completed 14 December 2026)
 
 Goal: Separate scientific analysis, comparability checks, statistics, and promotion eligibility from SQLite storage and live Git worktrees so Evaluate can analyze any supplied evidence.
 
-- [ ] Extract statistical aggregation, resampling, `probability_of_improvement`, `paired_permutation_p_value`, and comparison calculations from `compare.ts` and `core.ts`.
-- [ ] Extract pure diagnostic math and error-slice ranking from `diagnostics.ts` and promotion eligibility logic from `study.ts`.
-- [ ] Separate report data construction from HTML rendering in `report.ts` and remove direct `Store`/worktree dependencies from Evaluate functions by accepting portable evidence inputs (`ExperimentResult` shape).
-- [ ] Keep existing statistical outputs characterized (defer behavioral fixes `E1`/`E2`/`R1` to Phase 2 with dedicated regression tests) and add standalone fixture-based Evaluate unit tests.
-- [ ] Verify: Evaluate runs cleanly on JSON evidence fixtures with no SQLite DB, no Git checkout, and no AI dependencies; all comparisons reproduce Sprint 0 baseline outputs.
+- [x] Extract statistical aggregation, resampling, `probability_of_improvement`, `paired_permutation_p_value`, and comparison calculations from `compare.ts` and `core.ts` into `@mlstack/evaluate` (`packages/evaluate/src/compare.ts`, `types.ts`) operating on portable `ExperimentResult` inputs, keeping `src/compare.ts` as a thin Engine/Git adapter.
+- [x] Extract pure diagnostic math and error-slice ranking (`packages/evaluate/src/diagnostics.ts`) and pure promotion eligibility & promotable-group discovery (`packages/evaluate/src/promotion.ts`), preserving Engine's standalone execution and authorized promotion writes without introducing an `engine → evaluate` dependency.
+- [x] Separate pure report data construction (`buildReportData` in `packages/evaluate/src/report.ts`) from HTML rendering and file output (`renderStudyReportHtmlFromData`, `renderStudyReportHtml`, `writeStudyReportHtml` in `src/report.ts`), removing direct `Store`/`study-driver` coupling from Evaluate.
+- [x] Keep existing statistical outputs characterized (deferring `E1`/`E2`/`R1` to Phase 2) and add standalone JSON-fixture unit tests (`packages/evaluate/test/evaluate.test.ts`, `fixtures/evidence-bundle.json`) plus compatibility re-export checks in `test/package-boundaries.test.ts`.
+- [x] Verify: `@mlstack/evaluate` builds with `"types": []` (zero Node built-ins, zero SQLite/Git/Engine/AI deps) and passes 5/5 standalone JSON-fixture tests; `test/package-boundaries.test.ts` passes (`@mlstack/evaluate` → `@mlstack/contracts` only, zero cycles across `src/` and `packages/*/src/`); `npm run check` and `npm test` pass (144/144 total: 6 `@mlstack/contracts` + 3 `@mlstack/engine` + 5 `@mlstack/evaluate` + 130 root tests, zero skips, including real MLflow tests); Sprint 0 replay fixtures (`work/sprint-0/v1.2.0/`, 118/118 SHA-256 hashes, `demo-status.json`, `demo-runs.json`, `demo-compare.json` with `baseline_mean=2.449232`, `candidate_mean=1.746485`, `delta=-0.702747`, `+3/-3` tie-breaker diff, `overnight-status.json`, `overnight-runs.json`, `demo-study.json`, `overnight-study.json`) match byte for byte.
 
-### Sprint 5 · Skills, workflows and integrations
+### Sprint 5 · Skills, workflows and integrations — Next
 
 Goal: Decouple portable ML methodology and optional external hosts/adapters from the core runtime.
 
