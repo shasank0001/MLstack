@@ -73,7 +73,7 @@ Commands (read-only commands read .mlstack/ledger.db directly in WAL mode):
   mlctl profile list
   mlctl dataset inspect <path> [--label <col>] [--no-cache]  (alias: mlctl inspect <path>)
   mlctl run import --study <study_id> (--file <json> | --spec-json <json>)
-  mlctl run propose --study <study_id> (--spec <file> | --spec-json <json> | --name <n> [--parent <id>] [--seed <int>] [--timeout <sec>] [--artifacts <a,b>])
+  mlctl run propose --study <study_id> (--spec <file> | --spec-json <json> | --name <n> [--command-json <json>] [--metric <m>] [--direction maximize|minimize] [--metrics-regex <json>] [--metrics-file <path>] [--parent <id>] [--seed <int>] [--timeout <sec>] [--artifacts <a,b>])
   mlctl run approve <run_id> [--yes]                (human TTY confirmation required)
   mlctl run launch <run_id>
   mlctl run wait <run_id> [--timeout <sec>]
@@ -202,6 +202,14 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
       'no-cache': { type: 'boolean', default: false },
       timeout: { type: 'string' },
       artifacts: { type: 'string' },
+      'command-json': { type: 'string' },
+      metric: { type: 'string' },
+      direction: { type: 'string' },
+      dataset: { type: 'string' },
+      split: { type: 'string' },
+      evaluation: { type: 'string' },
+      'metrics-file': { type: 'string' },
+      'metrics-regex': { type: 'string' },
       sink: { type: 'string' },
       out: { type: 'string' },
     },
@@ -394,11 +402,29 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
             } else if (values['spec-json']) {
               specObj = JSON.parse(values['spec-json']) as Record<string, unknown>;
             } else if (values.name) {
+              const command = values['command-json'] ? JSON.parse(values['command-json']) : undefined;
+              const metricsRegex = values['metrics-regex'] ? JSON.parse(values['metrics-regex']) : undefined;
               specObj = {
                 name: values.name,
+                ...(command !== undefined ? { command } : {}),
+                ...(values.metric ? { metric: values.metric } : {}),
+                ...(values.direction ? { direction: values.direction } : {}),
+                ...(command !== undefined
+                  ? {
+                      protocol: {
+                        dataset: values.dataset ?? null,
+                        split: values.split ?? null,
+                        evaluation: values.evaluation ?? null,
+                      },
+                      timeout_seconds: parseIntFlag(values.timeout, '--timeout', 1) ?? 300,
+                    }
+                  : values.timeout !== undefined
+                    ? { timeout_seconds: parseIntFlag(values.timeout, '--timeout', 1) }
+                    : {}),
+                ...(values['metrics-file'] ? { metrics_file: values['metrics-file'] } : {}),
+                ...(metricsRegex !== undefined ? { metrics_regex: metricsRegex } : {}),
                 ...(values.parent ? { parent_run_id: values.parent } : {}),
                 ...(values.seed !== undefined ? { seed: parseIntFlag(values.seed, '--seed', -2147483648) } : {}),
-                ...(values.timeout !== undefined ? { timeout_seconds: parseIntFlag(values.timeout, '--timeout', 1) } : {}),
                 ...(values.artifacts ? { artifacts: values.artifacts.split(',').map(s => s.trim()).filter(Boolean) } : {}),
                 ...(values['split-digest'] ? { split_digest: values['split-digest'] } : {}),
                 ...(values['split-role'] ? { split_role: values['split-role'] } : {}),

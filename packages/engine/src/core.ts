@@ -120,9 +120,71 @@ export function trainMetricsJsonlPath(store: Store, run: Run): string {
   return join(runDirectory(store, run.id), 'train.metrics.jsonl');
 }
 
+/**
+ * Extract finite numeric metrics from captured stdout/stderr logs using opt-in `metrics_regex` patterns.
+ * Supports named capture groups `(?<value>...)` (and optional `(?<step>\d+)`) or capture group 1.
+ */
+export function extractMetricsFromLogs(
+  stdoutText: string,
+  stderrText: string,
+  metricsRegex: Record<string, string>,
+): MetricPoint[] {
+  const compiled = Object.entries(metricsRegex).map(([name, pattern]) => ({
+    name,
+    regex: new RegExp(pattern),
+    autoStep: 0,
+  }));
+  const deduped = new Map<string, MetricPoint>();
+  const combinedLines = [
+    ...(stdoutText ? stdoutText.split(/\r?\n/) : []),
+    ...(stderrText ? stderrText.split(/\r?\n/) : []),
+  ];
+  for (const line of combinedLines) {
+    if (!line) continue;
+    for (const entry of compiled) {
+      const match = entry.regex.exec(line);
+      if (!match) continue;
+      const rawVal = match.groups?.value ?? match[1];
+      if (rawVal === undefined) continue;
+      const value = Number(rawVal);
+      if (!Number.isFinite(value)) continue;
+      let step: number;
+      const rawStep = match.groups?.step;
+      if (rawStep !== undefined && /^\d+$/.test(rawStep)) {
+        const parsedStep = Number(rawStep);
+        step = Number.isSafeInteger(parsedStep) && parsedStep >= 0 ? parsedStep : entry.autoStep++;
+      } else {
+        step = entry.autoStep++;
+      }
+      deduped.set(JSON.stringify([entry.name, step]), { name: entry.name, value, step });
+    }
+  }
+  return [...deduped.values()];
+}
+
+function readBoundedLogFile(filePath: string): string {
+  if (!existsSync(filePath)) return '';
+  if (statSync(filePath).size > 32 * 1024 * 1024) throw new Error(`Log file exceeds 32 MiB: ${filePath}`);
+  return readFileSync(filePath, 'utf8');
+}
+
 export function readLiveMetrics(store: Store, run: Run, overridePath?: string): MetricPoint[] {
   const jsonl = overridePath ?? metricsJsonlPath(store, run);
-  if (!existsSync(jsonl)) return [];
+  if (!existsSync(jsonl)) {
+    if (!overridePath && run.spec.metrics_regex) {
+      try {
+        const dir = runDirectory(store, run.id);
+        return extractMetricsFromLogs(
+          readBoundedLogFile(join(dir, 'stdout.log')),
+          readBoundedLogFile(join(dir, 'stderr.log')),
+          run.spec.metrics_regex,
+        );
+      } catch {
+        return [];
+      }
+    }
+    return [];
+  }
   try {
     if (statSync(jsonl).size > 32 * 1024 * 1024) return [];
     const raw = readFileSync(jsonl, 'utf8');
@@ -177,16 +239,6 @@ export function ingest(store: Store, runId: string): { status: string; points: n
       : '';
     const hasTrainJsonl = rawTrainJsonl.trim().length > 0;
 
-    if (!hasJson && !hasJsonl && !hasTrainJsonl) {
-      store.transaction(() => {
-        const current = store.run(run.id); current.ingestion = 'not_available'; current.ingestion_error = null;
-        if (current.mlflow) current.mlflow_error = 'Metric evidence is unavailable; MLflow still points to the previous captured revision';
-        store.put('runs', current); store.event('metrics.unavailable', run.id, {});
-      });
-      captureAfterIngest(store, run.id);
-      return { status: 'not_available', points: 0 };
-    }
-
     const merged = new Map<string, MetricPoint>();
     const sources: string[] = [];
     if (hasTrainJsonl) {
@@ -213,6 +265,17 @@ export function ingest(store: Store, runId: string): { status: string; points: n
         merged.set(JSON.stringify([point.name, point.step]), point);
       }
       sources.push(jsonPath);
+    }
+    if (merged.size === 0 && !hasJson && !hasJsonl && !hasTrainJsonl && run.spec.metrics_regex) {
+      const stdoutText = readBoundedLogFile(join(dir, 'stdout.log'));
+      const stderrText = readBoundedLogFile(join(dir, 'stderr.log'));
+      const regexPoints = extractMetricsFromLogs(stdoutText, stderrText, run.spec.metrics_regex);
+      for (const point of regexPoints) {
+        merged.set(JSON.stringify([point.name, point.step]), point);
+      }
+      if (regexPoints.length > 0) {
+        sources.push('stdout/stderr (metrics_regex)');
+      }
     }
     if (merged.size === 0) {
       store.transaction(() => {

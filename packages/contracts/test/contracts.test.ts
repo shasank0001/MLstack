@@ -354,3 +354,32 @@ test('job_kind and checkpoint_ref validation preserve additive RunSpec contracts
     /job_kind must be train, eval, or train_eval/,
   );
 });
+
+test('validateSpec validates opt-in metrics_regex canonically while omitting it when absent', () => {
+  const withoutRegex = validateSpec({
+    name: 'baseline',
+    command: ['python3', 'train.py'],
+    metric: 'val_loss',
+    direction: 'minimize',
+    protocol: { dataset: null, split: null, evaluation: null },
+    timeout_seconds: 60,
+  });
+  assert.equal('metrics_regex' in withoutRegex, false);
+
+  const withRegex = validateSpec({
+    name: 'zero-edit',
+    command: ['python3', 'train.py'],
+    metric: 'val_loss',
+    direction: 'minimize',
+    protocol: { dataset: 'corpus-v1', split: 'val', evaluation: 'bpb' },
+    timeout_seconds: 60,
+    metrics_regex: {
+      val_loss: 'val_loss=([0-9.eE+-]+)',
+      train_loss: 'step=(?<step>\\d+)\\s+train_loss=(?<value>[0-9.eE+-]+)',
+    },
+  });
+  assert.deepEqual(Object.keys(withRegex.metrics_regex!), ['train_loss', 'val_loss']);
+  assert.throws(() => validateSpec({ ...withRegex, metrics_regex: {} }), /between 1 and 32/);
+  assert.throws(() => validateSpec({ ...withRegex, metrics_regex: { val_loss: '[unclosed' } }), /Invalid regex/);
+  assert.throws(() => validateSpec({ ...withRegex, metrics_regex: ['not-an-object'] }), /must be a nonempty object/);
+});

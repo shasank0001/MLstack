@@ -71,7 +71,7 @@ const specSchema = Type.Object({
   parent_run_id: Type.Optional(Type.String()),
   split_digest: Type.Optional(Type.String()),
   split_role: Type.Optional(Type.Union([Type.Literal('validation'), Type.Literal('holdout'), Type.Literal('test')])),
-  metrics_file: Type.Optional(Type.String()), artifacts: Type.Optional(Type.Array(Type.String(), { maxItems: 32 })), source_files: Type.Optional(Type.Array(Type.String())), baseline_run_id: Type.Optional(Type.String()),
+  metrics_file: Type.Optional(Type.String()), metrics_regex: Type.Optional(Type.Record(Type.String(), Type.String())), artifacts: Type.Optional(Type.Array(Type.String(), { maxItems: 32 })), source_files: Type.Optional(Type.Array(Type.String())), baseline_run_id: Type.Optional(Type.String()),
 });
 
 export function agentTools(store: Store, confirm: Confirm, access: WorkflowAccess = { mode: 'act' }, contextMemory = getContextMemory(store)): ToolDefinition[] {

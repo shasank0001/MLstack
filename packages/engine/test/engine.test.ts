@@ -13,6 +13,8 @@ import {
   dispatchAsyncSinks,
   evaluatePromotionGate,
   evidenceState,
+  executionDigest,
+  extractMetricsFromLogs,
   ingest,
   inspectRuns,
   launch,
@@ -400,5 +402,115 @@ test('@mlstack/engine supports job_kind and immutable checkpoint_ref with checkp
   } finally {
     store.close();
     rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test('@mlstack/engine progressive zero-edit adoption: metrics_regex, clean log-only capture, and digest stability', async () => {
+  const { root, cleanup } = makeTempProject();
+  const store = new Store(root);
+  try {
+    // Existing training script with ZERO MLStack instrumentation: only prints metrics and writes an artifact.
+    writeFileSync(
+      join(root, 'legacy_train.mjs'),
+      `import { writeFileSync } from 'node:fs';
+console.log('epoch=0 train_loss=1.2500 val_loss=1.1000');
+console.log('epoch=1 train_loss=0.8200 val_loss=0.7400');
+console.error('summary val_acc=0.875');
+writeFileSync('model.txt', 'weights-v1\\n');
+`,
+    );
+    const study = createStudy(store, 'Zero-Edit Onboarding', 'Run existing script without edits');
+
+    // 1. Unit check on extractMetricsFromLogs (named groups + group 1 + ignores NaN)
+    const extracted = extractMetricsFromLogs(
+      'step=10 val_loss=0.95\nstep=20 val_loss=NaN\nstep=30 val_loss=0.62\n',
+      'acc=0.81\n',
+      {
+        val_loss: 'step=(?<step>\\d+)\\s+val_loss=(?<value>\\S+)',
+        acc: 'acc=([0-9.]+)',
+      },
+    );
+    assert.deepEqual(extracted, [
+      { name: 'val_loss', value: 0.95, step: 10 },
+      { name: 'val_loss', value: 0.62, step: 30 },
+      { name: 'acc', value: 0.81, step: 0 },
+    ]);
+
+    // 2. Zero-edit run WITH metrics_regex: extracts metrics from stdout/stderr into immutable evidence.
+    const regexRun = propose(store, study.id, {
+      name: 'zero-edit-regex',
+      command: [process.execPath, 'legacy_train.mjs'],
+      metric: 'val_loss',
+      direction: 'minimize',
+      protocol: { dataset: 'local-v1', split: 'val', evaluation: 'ce' },
+      timeout_seconds: 30,
+      artifacts: ['model.txt'],
+      metrics_regex: {
+        val_loss: 'epoch=(?<step>\\d+).*val_loss=(?<value>[0-9.eE+-]+)',
+        val_acc: 'val_acc=([0-9.eE+-]+)',
+      },
+    });
+    approve(store, regexRun.id);
+    launch(store, regexRun.id);
+    const deadline1 = Date.now() + 10_000;
+    while (Date.now() < deadline1) {
+      reconcile(store);
+      const r = store.run(regexRun.id);
+      if (r.status !== 'active' && r.ingestion !== 'pending') break;
+      await new Promise(res => setTimeout(res, 50));
+    }
+    const settledRegex = store.run(regexRun.id);
+    assert.equal(settledRegex.status, 'completed');
+    assert.equal(settledRegex.ingestion, 'complete');
+    assert.equal(settledRegex.summary_metrics?.primary_final, 0.74);
+    assert.equal(settledRegex.summary_metrics?.primary_best, 0.74);
+    const pts = metricPoints(store, settledRegex);
+    assert.equal(pts.length, 3);
+    assert.deepEqual(
+      pts.filter(p => p.name === 'val_loss').sort((a, b) => a.step - b.step),
+      [
+        { name: 'val_loss', value: 1.1, step: 0 },
+        { name: 'val_loss', value: 0.74, step: 1 },
+      ],
+    );
+    assert.equal(pts.find(p => p.name === 'val_acc')?.value, 0.875);
+    assert.equal(evidenceState(store, settledRegex.metrics_evidence!), 'verified');
+    const regexManifest = readCaptureManifest(store, settledRegex);
+    assert.ok(regexManifest?.files.some(f => f.role === 'output' && f.path === 'outputs/model.txt'));
+
+    // 3. Zero-edit log-only run (NO metrics_regex, NO metrics.jsonl): clean not_available + logs & artifacts captured.
+    const logOnlyRun = propose(store, study.id, {
+      name: 'zero-edit-log-only',
+      command: [process.execPath, 'legacy_train.mjs'],
+      metric: 'val_loss',
+      direction: 'minimize',
+      protocol: { dataset: 'local-v1', split: 'val', evaluation: 'ce' },
+      timeout_seconds: 30,
+      artifacts: ['model.txt'],
+    });
+    // Digest binds metrics_regex (adding metrics_regex produces a distinct executionDigest)
+    assert.notEqual(
+      executionDigest(regexRun.spec, regexRun.provenance!),
+      executionDigest(logOnlyRun.spec, logOnlyRun.provenance!),
+    );
+    approve(store, logOnlyRun.id);
+    launch(store, logOnlyRun.id);
+    const deadline2 = Date.now() + 10_000;
+    while (Date.now() < deadline2) {
+      reconcile(store);
+      const r = store.run(logOnlyRun.id);
+      if (r.status !== 'active' && r.ingestion !== 'pending') break;
+      await new Promise(res => setTimeout(res, 50));
+    }
+    const settledLogOnly = store.run(logOnlyRun.id);
+    assert.equal(settledLogOnly.status, 'completed');
+    assert.equal(settledLogOnly.ingestion, 'not_available');
+    assert.equal(settledLogOnly.ingestion_error, null);
+    const logOnlyManifest = readCaptureManifest(store, settledLogOnly);
+    assert.ok(logOnlyManifest?.files.some(f => f.role === 'log' && f.path.endsWith('stdout.log')));
+    assert.ok(logOnlyManifest?.files.some(f => f.role === 'output' && f.path === 'outputs/model.txt'));
+  } finally {
+    store.close();
+    cleanup();
   }
 });

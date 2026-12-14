@@ -72,6 +72,7 @@ export interface RunSpec {
   job_kind?: JobKind;
   checkpoint_ref?: CheckpointRef;
   metrics_file?: string;
+  metrics_regex?: Record<string, string>;
   source_files?: string[];
   artifacts?: string[];
   timeout_seconds: number;
@@ -144,6 +145,30 @@ export function validateSpec(value: unknown): RunSpec {
       throw new Error('metrics_file must be a canonical project-relative path outside .mlstack');
     }
   }
+  let metricsRegex: Record<string, string> | undefined;
+  if (s.metrics_regex !== undefined) {
+    if (!s.metrics_regex || typeof s.metrics_regex !== 'object' || Array.isArray(s.metrics_regex)) {
+      throw new Error('metrics_regex must be a nonempty object mapping metric names to regex patterns');
+    }
+    const entries = Object.entries(s.metrics_regex as Record<string, unknown>);
+    if (entries.length === 0 || entries.length > 32) {
+      throw new Error('metrics_regex must contain between 1 and 32 entries');
+    }
+    const canonical: Record<string, string> = {};
+    for (const [metricName, pattern] of entries.sort(([a], [b]) => a.localeCompare(b))) {
+      if (!metricName.trim()) throw new Error('metrics_regex keys must be nonempty metric names');
+      if (typeof pattern !== 'string' || !pattern.trim() || pattern.length > 512) {
+        throw new Error(`metrics_regex pattern for "${metricName}" must be a nonempty string (<= 512 chars)`);
+      }
+      try {
+        new RegExp(pattern);
+      } catch (err) {
+        throw new Error(`Invalid regex in metrics_regex["${metricName}"]: ${err instanceof Error ? err.message : String(err)}`);
+      }
+      canonical[metricName.trim()] = pattern;
+    }
+    metricsRegex = canonical;
+  }
   if (s.split_role !== undefined && !['validation', 'holdout', 'test'].includes(s.split_role as string)) {
     throw new Error('split_role must be validation, holdout, or test');
   }
@@ -187,6 +212,7 @@ export function validateSpec(value: unknown): RunSpec {
     protocol,
     timeout_seconds: s.timeout_seconds,
     ...(s.metrics_file ? { metrics_file: s.metrics_file as string } : {}),
+    ...(metricsRegex ? { metrics_regex: metricsRegex } : {}),
     ...(s.artifacts ? { artifacts: s.artifacts as string[] } : {}),
     ...(s.source_files ? { source_files: s.source_files as string[] } : {}),
     ...(s.baseline_run_id ? { baseline_run_id: s.baseline_run_id as string } : {}),
