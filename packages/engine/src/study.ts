@@ -1035,6 +1035,28 @@ export interface PromotionGateResult {
   delta: number | null;
 }
 
+export type PromotionEvaluator = (
+  store: Store,
+  studyId: string,
+  candidateRunIds: string[],
+  baselineRunIds?: string[],
+) => PromotionGateResult;
+
+let registeredPromotionEvaluator: PromotionEvaluator | null = null;
+
+/**
+ * Register a canonical scientific promotion evaluator (such as `@mlstack/evaluate`'s
+ * `evaluatePromotionEligibility`) so Engine delegates scientific eligibility decisions
+ * to Evaluate while preserving standalone Engine fallback and zero Engine → Evaluate coupling.
+ */
+export function registerPromotionEvaluator(evaluator: PromotionEvaluator | null): void {
+  registeredPromotionEvaluator = evaluator;
+}
+
+export function getRegisteredPromotionEvaluator(): PromotionEvaluator | null {
+  return registeredPromotionEvaluator;
+}
+
 /**
  * Evaluate optional multi-seed confirmation gate (`promote_after_seeds`) before promoting
  * a candidate to the new parent baseline (`study.root_run_id`).
@@ -1046,6 +1068,9 @@ export function evaluatePromotionGate(
   baselineRunIds?: string[],
   comparator?: PromotionComparator,
 ): PromotionGateResult {
+  if (!comparator && registeredPromotionEvaluator) {
+    return registeredPromotionEvaluator(store, studyId, candidateRunIds, baselineRunIds);
+  }
   const study = store.study(studyId);
   const currentEpoch = study.protocol_epoch ?? 1;
   const requiredSeeds = Math.max(1, study.config?.promote_after_seeds ?? 1);

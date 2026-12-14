@@ -7,17 +7,22 @@ import { tmpdir } from 'node:os';
 import {
   approveAutonomousStudy,
   createAutonomousStudy,
+  evaluatePromotionGate,
+  getRegisteredPromotionEvaluator,
   ingest,
   launch,
   prepareAutonomousRun,
   proposeStudyUnlock,
   reconcile,
+  registerPromotionEvaluator,
   runDirectory,
   Store,
 } from '@mlstack/engine';
 import {
   buildStudyStatePacket,
+  compareRunsStatistical,
   defaultSearchStrategy,
+  evaluateStudyPromotionGate,
   formatUnlockReviewPrompt,
   nullSearchStrategy,
   runAutonomousStudyWithAdapter,
@@ -355,6 +360,79 @@ test('runAutonomousStudyWithAdapter derives safe permissions from mode and rejec
         }),
         /allow_execution=true is forbidden in plan mode/,
       );
+    } finally {
+      store.close();
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test('evaluatePromotionGate delegates to canonical @mlstack/evaluate evaluator with parity against Engine fallback', () => {
+  assert.equal(getRegisteredPromotionEvaluator(), evaluateStudyPromotionGate);
+
+  const root = mkdtempSync(join(tmpdir(), 'mlstack-promo-parity-'));
+  try {
+    writeFileSync(join(root, '.gitignore'), '.mlstack/\n');
+    writeFileSync(join(root, 'train.mjs'), 'console.log("train");\n');
+    writeFileSync(join(root, 'eval.mjs'), '// locked\n');
+    initGitRepo(root);
+
+    const store = new Store(root);
+    try {
+      const study = createAutonomousStudy(store, {
+        title: 'Promotion Parity',
+        hypothesis: 'Evaluate and Engine fallback match',
+        command_template: [process.execPath, 'train.mjs'],
+        metric: 'val_acc',
+        direction: 'maximize',
+        immutable_paths: ['eval.mjs'],
+        mutable_paths: ['train.mjs'],
+        max_runs: 15,
+        max_wall_time_sec: 30,
+        max_total_wall_time_sec: 300,
+        promote_after_seeds: 5,
+        promote_require_ci: true,
+      });
+      approveAutonomousStudy(store, study.id);
+
+      const finish = (name: string, seed: number, digest: string, val: number) => {
+        const run = prepareAutonomousRun(store, study.id, {
+          name,
+          metric: 'val_acc',
+          direction: 'maximize',
+          protocol: { dataset: 'synth', split: 'val', evaluation: 'top1' },
+          seed,
+        });
+        run.provenance = { ...run.provenance!, source_digest: digest };
+        run.status = 'completed';
+        store.put('runs', run);
+        const dir = runDirectory(store, run.id);
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(join(dir, 'metrics.jsonl'), JSON.stringify({ name: 'val_acc', value: val, step: 1 }) + '\n');
+        ingest(store, run.id);
+        return run.id;
+      };
+
+      const bases = [0.60, 0.61, 0.59, 0.62, 0.60].map((v, i) => finish(`b-${i + 1}`, i + 1, 'd-base', v));
+      const winners = [0.80, 0.82, 0.79, 0.81, 0.80].map((v, i) => finish(`w-${i + 1}`, i + 1, 'd-win', v));
+      const noisy = [0.62, 0.58, 0.64, 0.57, 0.65].map((v, i) => finish(`n-${i + 1}`, i + 1, 'd-noisy', v));
+
+      const evalWinner = evaluatePromotionGate(store, study.id, winners, bases);
+      const evalNoisy = evaluatePromotionGate(store, study.id, noisy, bases);
+      assert.equal(evalWinner.eligible, true);
+      assert.equal(evalNoisy.eligible, false);
+
+      // Verify exact parity with standalone Engine fallback + compareRunsStatistical
+      registerPromotionEvaluator(null);
+      try {
+        const fallbackWinner = evaluatePromotionGate(store, study.id, winners, bases, compareRunsStatistical);
+        const fallbackNoisy = evaluatePromotionGate(store, study.id, noisy, bases, compareRunsStatistical);
+        assert.deepEqual(evalWinner, fallbackWinner);
+        assert.deepEqual(evalNoisy, fallbackNoisy);
+      } finally {
+        registerPromotionEvaluator(evaluateStudyPromotionGate);
+      }
     } finally {
       store.close();
     }

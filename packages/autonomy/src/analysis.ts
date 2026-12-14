@@ -4,13 +4,16 @@ import {
   gitRefExists,
   metricPoints,
   registerPromotionComparator,
+  registerPromotionEvaluator,
   Store,
+  type PromotionGateResult,
   type Run,
   type Study,
 } from '@mlstack/engine';
 import {
   buildRunTreeFromResults,
   compareExperimentGroups,
+  evaluatePromotionEligibility,
   type AggregationPoint,
   type ExperimentResult,
   type RunTreeNode,
@@ -129,6 +132,53 @@ export function buildRunTree(store: Store, studyId?: string): RunTreeNode[] {
   return buildRunTreeFromResults(results);
 }
 
-// Wire statistical promotion comparison into Engine whenever Autonomy is loaded,
+/**
+ * Canonical Engine + Evaluate promotion gate adapter: loads study policy and run evidence
+ * from `Store`, then delegates scientific eligibility to `@mlstack/evaluate`'s
+ * `evaluatePromotionEligibility`.
+ */
+export function evaluateStudyPromotionGate(
+  store: Store,
+  studyId: string,
+  candidateRunIds: string[],
+  baselineRunIds?: string[],
+): PromotionGateResult {
+  const study = store.study(studyId);
+  const currentEpoch = study.protocol_epoch ?? 1;
+  const uniqueCandIds = [...new Set(candidateRunIds)];
+  if (uniqueCandIds.length === 0) {
+    throw new Error('At least one candidate run ID is required for promotion');
+  }
+  const implicitBaseIds = study.baseline_run_ids?.length
+    ? [...new Set(study.baseline_run_ids)]
+    : (study.root_run_id ? [study.root_run_id] : []);
+  const baseIds = baselineRunIds?.length
+    ? [...new Set(baselineRunIds)]
+    : implicitBaseIds.filter(baseId => {
+        try { return (store.run(baseId).protocol_epoch ?? 1) === currentEpoch; }
+        catch { return false; }
+      });
+
+  const candidateResults = uniqueCandIds.map(id => loadExperimentResult(store, store.run(id)));
+  const baselineResults = baseIds.map(id => loadExperimentResult(store, store.run(id)));
+
+  return evaluatePromotionEligibility({
+    study: {
+      id: study.id,
+      protocol_epoch: currentEpoch,
+      root_run_id: study.root_run_id ?? null,
+      baseline_run_ids: study.baseline_run_ids ?? null,
+      metric: study.config?.metric,
+      direction: study.config?.direction,
+      promote_after_seeds: study.config?.promote_after_seeds,
+      promote_require_ci: study.config?.promote_require_ci,
+    },
+    candidates: candidateResults,
+    baseline: baselineResults,
+  });
+}
+
+// Wire canonical Evaluate promotion eligibility and statistical comparison into Engine,
 // keeping @mlstack/engine free of Evaluate dependencies.
 registerPromotionComparator(compareRunsStatistical);
+registerPromotionEvaluator(evaluateStudyPromotionGate);
