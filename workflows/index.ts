@@ -22,8 +22,17 @@ export const skillsRoot = fileURLToPath(new URL('../../skills/', import.meta.url
 export const bundledSkillDirectory = join(skillsRoot, 'ml-research/');
 export const bundledSkillPath = join(bundledSkillDirectory, 'SKILL.md');
 export const planningDocuments = ['plan.md', 'docs/ml-project.md', 'docs/ml-report.md', '.mlstack/project.md', '.mlstack/research.md'] as const;
+export const PORTABLE_SKILL_NAMES = ['ml-onboard', 'ml-design', 'ml-debug', 'ml-evaluate', 'ml-review'] as const;
+export type PortableSkillName = typeof PORTABLE_SKILL_NAMES[number];
+export const portableSkills = PORTABLE_SKILL_NAMES.map(name => ({
+  name,
+  path: join(skillsRoot, name, 'SKILL.md'),
+  references: [] as readonly string[],
+  extraFiles: [] as readonly string[],
+} as const));
 export const bundledSkills = [
   { name: 'ml-research', path: join(skillsRoot, 'ml-research', 'SKILL.md'), references: ['define.md', 'onboard.md', 'experiment.md', 'review.md', 'resume.md', 'debugging.md'], extraFiles: [] as readonly string[] },
+  ...portableSkills,
   ...listProfiles().map(({ name, directory }) => ({
     name,
     path: join(directory, profileFiles.skill),
@@ -33,11 +42,11 @@ export const bundledSkills = [
 ] as const;
 
 export const workflowRoutes = [
-  { name: 'define', skill: 'ml-research', reference: 'define.md', mode: 'discuss', description: 'Define study goal, invariant metric, budget, mutable/immutable paths and keep/discard rules.' },
-  { name: 'onboard', skill: 'ml-research', reference: 'onboard.md', mode: 'discuss', description: 'Map repo entrypoint, connect metrics capture and run ordered baseline sanity checks.' },
-  { name: 'experiment', skill: 'ml-research', reference: 'experiment.md', mode: 'plan', description: 'Propose or run a single controlled experiment; launch only in act mode after host approval.' },
-  { name: 'review', skill: 'ml-research', reference: 'review.md', mode: 'discuss', description: 'Audit leakage, comparison fairness, multi-seed statistical validity and evidence-linked reports.' },
-  { name: 'resume', skill: 'ml-research', reference: 'resume.md', mode: 'discuss', description: 'Recover current research state, active runs and the next unresolved decision.' },
+  { name: 'define', skill: 'ml-research', portableSkill: 'ml-design', reference: 'define.md', mode: 'discuss', description: 'Define study goal, invariant metric, budget, mutable/immutable paths and keep/discard rules.' },
+  { name: 'onboard', skill: 'ml-research', portableSkill: 'ml-onboard', reference: 'onboard.md', mode: 'discuss', description: 'Map repo entrypoint, connect metrics capture and run ordered baseline sanity checks.' },
+  { name: 'experiment', skill: 'ml-research', portableSkill: 'ml-design', reference: 'experiment.md', mode: 'plan', description: 'Propose or run a single controlled experiment; launch only in act mode after host approval.' },
+  { name: 'review', skill: 'ml-research', portableSkill: 'ml-review', reference: 'review.md', mode: 'discuss', description: 'Audit leakage, comparison fairness, multi-seed statistical validity and evidence-linked reports.' },
+  { name: 'resume', skill: 'ml-research', portableSkill: 'ml-research', reference: 'resume.md', mode: 'discuss', description: 'Recover current research state, active runs and the next unresolved decision.' },
 ] as const;
 
 export type WorkflowName = typeof workflowRoutes[number]['name'];
@@ -98,8 +107,11 @@ export function parseWorkflow(input: string, currentMode: WorkflowMode = 'discus
 export function workflowPrompt(request: Pick<WorkflowRequest, 'route' | 'mode' | 'request'>): string {
   const route = workflowRoutes.find(entry => entry.name === request.route);
   const source = route ? bundledSkills.find(skill => skill.name === route.skill)! : undefined;
+  const portable = route && route.portableSkill !== route.skill
+    ? bundledSkills.find(skill => skill.name === route.portableSkill)
+    : undefined;
   const guidance = route && source
-    ? `Selected workflow: ${route.name}. ${route.description}\nRead ${source.path} and the relevant reference ${join(skillsRoot, source.name, 'references', route.reference)}. Do not load unrelated playbooks.`
+    ? `Selected workflow: ${route.name}. ${route.description}\nRead ${portable ? `${portable.path} (or router ${source.path})` : source.path} and the relevant reference ${join(skillsRoot, source.name, 'references', route.reference)}. Do not load unrelated playbooks.`
     : `Select the relevant workflow from ${workflowRoutes.map(entry => `${entry.name}: ${entry.description}`).join('\n')}. Use the relevant bundled entrypoint and reference only; ordinary questions may need none.`;
   return `[MLStack workflow · mode: ${request.mode}]\nDo only the requested work. Planning or discussion does not authorize implementation.\n${guidance}\n[User request]\n${request.request || 'Use the project context to begin this workflow. Ask only for missing information that changes the decision.'}`;
 }

@@ -134,7 +134,8 @@ test('bundled Researcher, Perf Optimizer, and Data Curator profiles load via API
   assert.deepEqual(cliList.profiles, expectedProfiles);
 
   assert.equal(bundledSkills[0].name, 'ml-research');
-  assert.deepEqual(bundledSkills.slice(1), expectedProfiles.map(({ name, directory }) => ({
+  const profileEntries = bundledSkills.filter(skill => names.includes(skill.name as typeof names[number]));
+  assert.deepEqual(profileEntries, expectedProfiles.map(({ name, directory }) => ({
     name, path: join(directory, 'SKILL.md'), references: [], extraFiles: ['profile.yaml', 'AGENTS.md'],
   })));
 

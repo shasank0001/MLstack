@@ -3,11 +3,23 @@ name: ml-research
 description: Local ML experimentation workflows for defining studies, onboarding PyTorch repos, running controlled experiments, reviewing evaluation integrity, resuming state, and debugging failures. Load only when an ML workflow decision requires it.
 ---
 
-# ML Research Playbook
+# ML Research Playbook (Router & Compatibility Index)
 
 This playbook is **portable plain Markdown**: any coding agent can apply its ML methodology directly with zero installation. When MLStack (`mlctl --json` or host tools) is available, use the optional operational integration below for durable runs, captured evidence, approvals, and scoped context memory.
 
-## Load only the reference needed
+## Standalone portable skills
+
+For focused tasks, load the single relevant standalone skill directly:
+
+| Skill | Purpose | Path |
+| --- | --- | --- |
+| `ml-onboard` | Onboard new, organized existing, or messy existing repos; zero-edit first run → structured lock-in | [../ml-onboard/SKILL.md](../ml-onboard/SKILL.md) |
+| `ml-design` | Study Contract, invariant metric, mutable/immutable boundaries, budgets, controlled experiment plans | [../ml-design/SKILL.md](../ml-design/SKILL.md) |
+| `ml-debug` | Evidence-driven debugging for crashes, NaN/Inf, OOM, stalls, and metric ingestion | [../ml-debug/SKILL.md](../ml-debug/SKILL.md) |
+| `ml-evaluate` | Leakage audit, comparability tiers, provenance, multi-seed stats, error slices | [../ml-evaluate/SKILL.md](../ml-evaluate/SKILL.md) |
+| `ml-review` | Pre-promotion & morning-after study review, diff audit, simplicity, decision reports | [../ml-review/SKILL.md](../ml-review/SKILL.md) |
+
+## Load only the reference needed (compatibility index)
 
 Read only the reference relevant to the current decision (in MLStack Pi sessions, use `project_read` with the installed skill directory path rather than the user repo). Never load all references by default.
 
@@ -33,6 +45,7 @@ Read only the reference relevant to the current decision (in MLStack Pi sessions
 
 When operating inside MLStack or with `mlctl --json` installed:
 
+- **Progressive onboarding & readiness:** Start zero-edit (`metrics_regex` or log-only capture), step up to structured `MLSTACK_METRICS_PATH` / `metrics.jsonl`, and verify `mlctl study readiness <study_id> --json` before switching to Auto Mode.
 - **Declarative Researcher loop:** For autonomous studies, drive fresh-context iterations from `mlctl study step <study_id> --json`, `runs tree`, `git diff`, and `diagnostics_json` (see bundled `profiles/researcher/profile.yaml`).
 - **Host guardrails & modes:** A skill or plan cannot widen host mode (`discuss` / `plan` / `act`) or grant batch approval; never switch to paid models or submit cloud training.
 - **Execution contract:** A declined launch can leave a proposed run without a job; never retry a refused action via another path. `experiment_read(wait=true)` waits at most 30s—report unfinished status instead of polling. Process exit, local metric ingestion, and MLflow sync are independent states.

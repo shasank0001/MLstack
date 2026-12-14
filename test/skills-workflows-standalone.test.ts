@@ -11,13 +11,16 @@ import {
   listProfiles,
   loadProfile,
   parseWorkflow,
+  PORTABLE_SKILL_NAMES,
+  portableSkills,
   skillsRoot,
   workflowHelp,
   workflowPrompt,
   workflowRoutes,
 } from '../workflows/index.js';
+import { resolveBundledSkillRead } from '../integrations/pi/agent.js';
 
-test('bundled skills/ml-research and profiles/ validate as standalone plain Markdown', () => {
+test('bundled skills (ml-research router + 5 standalone portable skills) and profiles/ validate as standalone plain Markdown', () => {
   assert.ok(existsSync(skillsRoot), 'skillsRoot must exist');
   assert.ok(existsSync(bundledSkillDirectory), 'bundledSkillDirectory must exist');
   assert.ok(existsSync(bundledSkillPath), 'bundledSkillPath must exist');
@@ -35,6 +38,30 @@ test('bundled skills/ml-research and profiles/ validate as standalone plain Mark
     const content = readFileSync(refPath, 'utf8');
     assert.match(content, /^#\s+\S+/m, `Reference ${ref} must start with a Markdown heading`);
   }
+
+  // Validate 5 top-level standalone portable skills + router references + Pi allowlist
+  assert.deepEqual([...PORTABLE_SKILL_NAMES], ['ml-onboard', 'ml-design', 'ml-debug', 'ml-evaluate', 'ml-review']);
+  assert.equal(portableSkills.length, 5);
+  for (const skill of portableSkills) {
+    assert.ok(existsSync(skill.path), `Missing standalone skill ${skill.name} at ${skill.path}`);
+    const content = readFileSync(skill.path, 'utf8');
+    assert.ok(content.startsWith(`---\nname: ${skill.name}\n`), `${skill.name} SKILL.md frontmatter`);
+    assert.match(content, /## Standalone ML methodology/i, `${skill.name} must have Standalone ML methodology section`);
+    assert.match(content, /## Optional MLStack \/ `mlctl` operational integration/i, `${skill.name} must have Optional MLStack section`);
+    assert.ok(mainSkill.includes(`../${skill.name}/SKILL.md`), `ml-research router must link to ${skill.name}`);
+    assert.ok(bundledSkills.some(entry => entry.name === skill.name && entry.path === skill.path), `bundledSkills must include ${skill.name}`);
+    assert.equal(resolveBundledSkillRead(skill.path), skill.path, `Pi allowlist must permit reading ${skill.name}`);
+  }
+
+  // ml-onboard must explicitly cover all 3 repo archetypes + imported/reported history + zero-edit adoption + readiness gate
+  const onboardSkill = readFileSync(join(skillsRoot, 'ml-onboard', 'SKILL.md'), 'utf8');
+  assert.match(onboardSkill, /New repo/i);
+  assert.match(onboardSkill, /Organized existing repo/i);
+  assert.match(onboardSkill, /Messy existing repo/i);
+  assert.match(onboardSkill, /mlctl run import/);
+  assert.match(onboardSkill, /reported/i);
+  assert.match(onboardSkill, /metrics_regex|metrics-regex/);
+  assert.match(onboardSkill, /mlctl study readiness/);
 
   assert.deepEqual(listProfiles().map(p => p.name), [...BUNDLED_PROFILE_NAMES]);
   for (const name of BUNDLED_PROFILE_NAMES) {
