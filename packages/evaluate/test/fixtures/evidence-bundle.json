@@ -1,0 +1,147 @@
+{
+  "study": {
+    "id": "study-fixture-001",
+    "title": "Fixture Study",
+    "hypothesis": "Cosine LR improves validation loss",
+    "created_at": "2026-12-12T00:00:00.000Z",
+    "mode": "autonomous",
+    "status": "active",
+    "protocol_epoch": 1,
+    "root_run_id": "run-base-1",
+    "baseline_run_ids": ["run-base-1"],
+    "config": {
+      "metric": "val_loss",
+      "direction": "minimize"
+    }
+  },
+  "baseline": [
+    {
+      "run": {
+        "id": "run-base-1",
+        "study_id": "study-fixture-001",
+        "kind": "managed",
+        "spec": {
+          "name": "baseline-seed1",
+          "command": ["python3", "train.py"],
+          "metric": "val_loss",
+          "direction": "minimize",
+          "protocol": { "dataset": "bench-v1", "split": "val", "evaluation": "cross_entropy" },
+          "timeout_seconds": 300,
+          "metrics_file": "metrics.jsonl",
+          "artifacts": [],
+          "source_files": ["train.py"],
+          "seed": 1
+        },
+        "provenance": {
+          "source_digest": "digest-base-aaa",
+          "files": ["train.py"],
+          "git_commit": "1111111",
+          "git_dirty": false,
+          "platform": "linux",
+          "captured_at": "2026-12-12T00:01:00.000Z"
+        },
+        "status": "completed",
+        "ingestion": "complete",
+        "ingestion_error": null,
+        "created_at": "2026-12-12T00:01:00.000Z",
+        "parent_run_id": null,
+        "protocol_epoch": 1,
+        "summary_metrics": { "primary_final": 2.449232, "primary_best": 2.449232, "wall_time_sec": 12.5 }
+      },
+      "metrics": [
+        { "name": "train_loss", "step": 100, "value": 2.8, "timestamp": 1000 },
+        { "name": "val_loss", "step": 100, "value": 2.65, "timestamp": 1000 },
+        { "name": "train_loss", "step": 300, "value": 2.3, "timestamp": 11000 },
+        { "name": "val_loss", "step": 300, "value": 2.449232, "timestamp": 11000 }
+      ]
+    }
+  ],
+  "candidates": [
+    {
+      "run": {
+        "id": "run-cand-1",
+        "study_id": "study-fixture-001",
+        "kind": "managed",
+        "spec": {
+          "name": "cand-seed1",
+          "command": ["python3", "train.py", "--cosine"],
+          "metric": "val_loss",
+          "direction": "minimize",
+          "protocol": { "dataset": "bench-v1", "split": "val", "evaluation": "cross_entropy" },
+          "timeout_seconds": 300,
+          "metrics_file": "metrics.jsonl",
+          "artifacts": [],
+          "source_files": ["train.py"],
+          "seed": 1
+        },
+        "provenance": {
+          "source_digest": "digest-cand-bbb",
+          "files": ["train.py"],
+          "git_commit": "2222222",
+          "git_dirty": false,
+          "platform": "linux",
+          "captured_at": "2026-12-12T00:05:00.000Z"
+        },
+        "status": "completed",
+        "ingestion": "complete",
+        "ingestion_error": null,
+        "created_at": "2026-12-12T00:05:00.000Z",
+        "parent_run_id": "run-base-1",
+        "protocol_epoch": 1,
+        "diff_stats": { "lines_added": 3, "lines_removed": 3, "files_changed": 1 },
+        "summary_metrics": { "primary_final": 1.751234, "primary_best": 1.751234, "wall_time_sec": 10.0 }
+      },
+      "metrics": [
+        { "name": "val_loss", "step": 100, "value": 2.1 },
+        { "name": "val_loss", "step": 300, "value": 1.751234 }
+      ],
+      "tie_breaker_diff": {
+        "run_id": "run-cand-1",
+        "parent_run_id": "run-base-1",
+        "lines_added": 3,
+        "lines_removed": 3,
+        "files_changed": 1,
+        "mutable_paths_only": true
+      }
+    },
+    {
+      "run": {
+        "id": "run-cand-2",
+        "study_id": "study-fixture-001",
+        "kind": "managed",
+        "spec": {
+          "name": "cand-seed2",
+          "command": ["python3", "train.py", "--cosine"],
+          "metric": "val_loss",
+          "direction": "minimize",
+          "protocol": { "dataset": "bench-v1", "split": "val", "evaluation": "cross_entropy" },
+          "timeout_seconds": 300,
+          "metrics_file": "metrics.jsonl",
+          "artifacts": [],
+          "source_files": ["train.py"],
+          "seed": 2
+        },
+        "provenance": {
+          "source_digest": "digest-cand-bbb",
+          "files": ["train.py"],
+          "git_commit": "2222222",
+          "git_dirty": false,
+          "platform": "linux",
+          "captured_at": "2026-12-12T00:08:00.000Z"
+        },
+        "status": "completed",
+        "ingestion": "complete",
+        "ingestion_error": null,
+        "created_at": "2026-12-12T00:08:00.000Z",
+        "parent_run_id": "run-base-1",
+        "protocol_epoch": 1,
+        "diff_stats": { "lines_added": 3, "lines_removed": 3, "files_changed": 1 },
+        "summary_metrics": { "primary_final": 1.741736, "primary_best": 1.741736, "wall_time_sec": 11.2 }
+      },
+      "metrics": [
+        { "name": "val_loss", "step": 100, "value": 2.05 },
+        { "name": "val_loss", "step": 300, "value": 1.741736 }
+      ]
+    }
+  ]
+}

@@ -6,10 +6,14 @@ import { dirname, join, relative, resolve } from 'node:path';
 import ts from 'typescript';
 import * as contracts from '@mlstack/contracts';
 import * as engine from '@mlstack/engine';
+import * as evaluate from '@mlstack/evaluate';
 import { approve, createStudy, inferSplitRole, parseMetricsJsonl, validateMetrics } from '../src/core.js';
+import { buildRunTreeFromResults, compareExperimentGroups, compareRunPair } from '../src/compare.js';
+import { computeRunDiagnostics, linearSlope, parseAndRankErrorSlices } from '../src/diagnostics.js';
 import { executionDigest, validateProtocol, validateSpec } from '../src/provenance.js';
+import { buildReportData } from '../src/report.js';
 import { Store } from '../src/store.js';
-import { evaluatePromotionGate } from '../src/study.js';
+import { evaluatePromotionEligibility, evaluatePromotionGate, findPromotableCandidateGroups } from '../src/study.js';
 import { launch } from '../src/supervisor.js';
 import { captureRunArtifacts } from '../src/artifacts.js';
 import { evaluateTier1Watchdogs } from '../src/watchdogs.js';
@@ -208,6 +212,15 @@ test('compatibility re-exports match @mlstack/contracts and preserve executionDi
   assert.equal(evaluatePromotionGate, engine.evaluatePromotionGate);
   assert.equal(captureRunArtifacts, engine.captureRunArtifacts);
   assert.equal(evaluateTier1Watchdogs, engine.evaluateTier1Watchdogs);
+  assert.equal(compareExperimentGroups, evaluate.compareExperimentGroups);
+  assert.equal(compareRunPair, evaluate.compareRunPair);
+  assert.equal(buildRunTreeFromResults, evaluate.buildRunTreeFromResults);
+  assert.equal(computeRunDiagnostics, evaluate.computeRunDiagnostics);
+  assert.equal(linearSlope, evaluate.linearSlope);
+  assert.equal(parseAndRankErrorSlices, evaluate.parseAndRankErrorSlices);
+  assert.equal(evaluatePromotionEligibility, evaluate.evaluatePromotionEligibility);
+  assert.equal(findPromotableCandidateGroups, evaluate.findPromotableCandidateGroups);
+  assert.equal(buildReportData, evaluate.buildReportData);
 
   // Golden approval digest stability check (must remain byte-identical across refactors)
   const spec = validateSpec({

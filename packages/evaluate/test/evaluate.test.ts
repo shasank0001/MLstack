@@ -1,0 +1,333 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import type { MetricPoint, RunRecord } from '@mlstack/contracts';
+import {
+  aggregateMetric,
+  buildReportData,
+  buildRunTreeFromResults,
+  compareExperimentGroups,
+  compareRunPair,
+  computeRunDiagnostics,
+  evaluatePromotionEligibility,
+  findPromotableCandidateGroups,
+  linearSlope,
+  parseAndRankErrorSlices,
+  type ExperimentResult,
+  type ReportInput,
+} from '@mlstack/evaluate';
+
+const FIXTURE_PATH = resolve(import.meta.dirname, '../../test/fixtures/evidence-bundle.json');
+
+interface EvidenceFixture {
+  study: ReportInput['study'];
+  baseline: ExperimentResult[];
+  candidates: ExperimentResult[];
+}
+
+function loadFixture(): EvidenceFixture {
+  return JSON.parse(readFileSync(FIXTURE_PATH, 'utf8')) as EvidenceFixture;
+}
+
+function makeResult(opts: {
+  id: string;
+  studyId?: string;
+  name?: string;
+  seed?: number;
+  value: number;
+  digest?: string;
+  epoch?: number;
+  parentId?: string | null;
+  metric?: string;
+  direction?: 'maximize' | 'minimize';
+  status?: RunRecord['status'];
+  wallSec?: number;
+}): ExperimentResult {
+  const metric = opts.metric ?? 'val_loss';
+  const direction = opts.direction ?? 'minimize';
+  const run: RunRecord = {
+    id: opts.id,
+    study_id: opts.studyId ?? 'study-1',
+    kind: 'managed',
+    spec: {
+      name: opts.name ?? opts.id,
+      command: ['python3', 'train.py'],
+      metric,
+      direction,
+      protocol: { dataset: 'bench-v1', split: 'val', evaluation: 'mse' },
+      timeout_seconds: 60,
+      metrics_file: 'metrics.jsonl',
+      artifacts: [],
+      source_files: ['train.py'],
+      ...(opts.seed !== undefined ? { seed: opts.seed } : {}),
+    },
+    provenance: {
+      source_digest: opts.digest ?? 'digest-default',
+      files: ['train.py'],
+      git_commit: 'abc1234',
+      git_dirty: false,
+      platform: 'linux',
+      captured_at: '2026-12-12T00:00:00.000Z',
+    },
+    status: opts.status ?? 'completed',
+    ingestion: 'complete',
+    ingestion_error: null,
+    created_at: '2026-12-12T00:00:00.000Z',
+    parent_run_id: opts.parentId ?? null,
+    protocol_epoch: opts.epoch ?? 1,
+    summary_metrics: {
+      primary_final: opts.value,
+      primary_best: opts.value,
+      wall_time_sec: opts.wallSec ?? null,
+    },
+  };
+  const metrics: MetricPoint[] = [
+    { name: metric, step: 1, value: opts.value + (direction === 'minimize' ? 0.5 : -0.5) },
+    { name: metric, step: 2, value: opts.value },
+  ];
+  return { run, metrics };
+}
+
+test('compareExperimentGroups and compareRunPair operate on JSON fixtures with zero DB/Git/Engine deps', () => {
+  const fixture = loadFixture();
+  const cmp = compareExperimentGroups(fixture.baseline, fixture.candidates);
+
+  assert.equal(cmp.compatibility, 'comparable');
+  assert.equal(cmp.paired, false);
+  assert.equal(cmp.n_baseline, 1);
+  assert.equal(cmp.n_candidate, 2);
+  assert.equal(cmp.n, 1);
+  assert.equal(cmp.rng_seed, 20261210);
+  assert.equal(Number(cmp.baseline_mean!.toFixed(6)), 2.449232);
+  assert.equal(Number(cmp.candidate_mean!.toFixed(6)), 1.746485);
+  assert.equal(Number(cmp.delta!.toFixed(6)), -0.702747);
+  assert.equal(cmp.probability_of_improvement, 1);
+  assert.equal(cmp.paired_permutation_p_value, null);
+  assert.equal(cmp.bootstrap_ci, null);
+  assert.equal(cmp.ci_omitted_reason, 'omitted when n < 5 (observed n=1)');
+  assert.deepEqual(cmp.tie_breaker_diff, {
+    run_id: 'run-cand-1',
+    parent_run_id: 'run-base-1',
+    lines_added: 3,
+    lines_removed: 3,
+    files_changed: 1,
+    mutable_paths_only: true,
+  });
+
+  // Pairwise comparability check
+  const pair = compareRunPair(fixture.baseline[0]!, fixture.candidates[0]!);
+  assert.equal(pair.compatibility, 'comparable');
+  assert.equal(Number(pair.delta!.toFixed(6)), Number((1.751234 - 2.449232).toFixed(6)));
+  assert.match(pair.interpretation, /better final observed metric/);
+
+  // Aggregation points
+  const pts: MetricPoint[] = [
+    { name: 'val_loss', step: 1, value: 3.0 },
+    { name: 'val_loss', step: 2, value: 1.5 },
+    { name: 'val_loss', step: 3, value: 2.1 },
+  ];
+  assert.equal(aggregateMetric(pts, 'val_loss', 'minimize', 'final'), 2.1);
+  assert.equal(aggregateMetric(pts, 'val_loss', 'minimize', 'best'), 1.5);
+  assert.equal(Number(aggregateMetric(pts, 'val_loss', 'minimize', 'mean')!.toFixed(6)), 2.2);
+
+  // Cross-epoch refusal
+  const epoch2 = makeResult({ id: 'run-e2', value: 1.0, epoch: 2 });
+  assert.throws(
+    () => compareExperimentGroups(fixture.baseline, [epoch2]),
+    /Refusing cross-epoch comparison/,
+  );
+});
+
+test('paired 5-seed comparison produces deterministic bootstrap CI and exact permutation p-value', () => {
+  const baseVals = [2.0, 2.1, 1.9, 2.05, 1.95];
+  const candVals = [1.5, 1.55, 1.45, 1.52, 1.48];
+  const baseline = baseVals.map((v, i) => makeResult({ id: `b-${i}`, seed: i + 1, value: v, digest: 'd-base' }));
+  const candidate = candVals.map((v, i) => makeResult({ id: `c-${i}`, seed: i + 1, value: v, digest: 'd-cand' }));
+
+  const cmp1 = compareExperimentGroups(baseline, candidate, { rngSeed: 42 });
+  const cmp2 = compareExperimentGroups(baseline, candidate, { rngSeed: 42 });
+  assert.deepEqual(cmp1, cmp2);
+  assert.equal(cmp1.paired, true);
+  assert.equal(cmp1.n, 5);
+  assert.equal(cmp1.probability_of_improvement, 1);
+  assert.equal(cmp1.paired_permutation_p_value, 0.0625); // exact 2 / 2^5
+  assert.ok(cmp1.bootstrap_ci !== null);
+  assert.equal(cmp1.bootstrap_ci.level, 0.95);
+  assert.equal(cmp1.bootstrap_ci.resamples, 2000);
+  assert.ok(cmp1.bootstrap_ci.upper < 0);
+  assert.equal(cmp1.ci_omitted_reason, null);
+});
+
+test('computeRunDiagnostics computes slopes, overfitting gap, VRAM flag, and ranks error slices', () => {
+  const points: MetricPoint[] = [
+    { name: 'train_loss', step: 1, value: 1.0, timestamp: 1000 },
+    { name: 'train_loss', step: 2, value: 0.7, timestamp: 2000 },
+    { name: 'train_loss', step: 3, value: 0.4, timestamp: 3000 },
+    { name: 'train_loss', step: 4, value: 0.1, timestamp: 4000 },
+    { name: 'val_loss', step: 4, value: 0.6, timestamp: 4000 },
+  ];
+
+  assert.equal(linearSlope(points.filter(p => p.name === 'train_loss')), -0.3);
+
+  const rawSlices = {
+    schema_version: 1,
+    slices: [
+      { slice: 'short_seq', metric: 'val_loss', value: 0.2, count: 100 },
+      { slice: 'long_seq', metric: 'val_loss', value: 1.4, count: 40, worst_examples: ['ex-1'] },
+      { slice: 'rare_tok', metric: 'val_loss', value: 0.9, count: 25 },
+      { slice: 'med_seq', metric: 'val_loss', value: 0.5, count: 60 },
+    ],
+  };
+
+  const diag = computeRunDiagnostics({
+    run: {
+      id: 'run-diag-1',
+      status: 'completed',
+      spec: {
+        name: 'diag',
+        command: ['python3', 'train.py'],
+        metric: 'val_loss',
+        direction: 'minimize',
+        protocol: { dataset: 'd', split: 'val', evaluation: 'e' },
+        timeout_seconds: 60,
+        metrics_file: 'm.jsonl',
+        artifacts: [],
+        source_files: ['train.py'],
+      },
+    },
+    points,
+    telemetry: {
+      samples: 4,
+      peak_vram_mib: 9500,
+      total_vram_mib: 10000,
+      mean_gpu_util_pct: 88,
+      last_gpu_util_pct: 90,
+      steps_per_sec: null,
+      wall_time_sec: 3,
+      captured_at: '2026-12-12T00:00:00.000Z',
+    },
+    raw_error_slices: rawSlices,
+    generated_at: '2026-12-12T00:00:05.000Z',
+  });
+
+  assert.equal(diag.loss_metric, 'train_loss');
+  assert.equal(diag.loss_slope_overall, -0.3);
+  assert.equal(diag.train_val_gap, 0.5);
+  assert.equal(diag.train_val_relative_gap, 5);
+  assert.equal(diag.steps_per_sec, 1);
+  assert.ok(diag.flags.includes('loss_decreasing'));
+  assert.ok(diag.flags.includes('overfitting_gap'));
+  assert.ok(diag.flags.includes('high_vram_utilization'));
+  assert.ok(diag.flags.includes('has_error_slices'));
+  assert.deepEqual(
+    diag.error_slices?.worst_slices.map(s => s.slice),
+    ['long_seq', 'rare_tok', 'med_seq'],
+  );
+
+  // Maximize direction ranks lowest values as worst
+  const maxSlices = parseAndRankErrorSlices(rawSlices, 'maximize');
+  assert.deepEqual(
+    maxSlices?.worst_slices.map(s => s.slice),
+    ['short_seq', 'med_seq', 'rare_tok'],
+  );
+});
+
+test('evaluatePromotionEligibility and findPromotableCandidateGroups enforce seed, digest, and CI gates', () => {
+  const fixture = loadFixture();
+  const policy = {
+    id: fixture.study.id,
+    protocol_epoch: 1,
+    root_run_id: 'run-base-1',
+    baseline_run_ids: ['run-base-1'],
+    promote_after_seeds: 2,
+    promote_require_ci: true,
+    metric: 'val_loss',
+    direction: 'minimize' as const,
+  };
+
+  // 1 seed fails multi-seed gate
+  const singleGate = evaluatePromotionEligibility({
+    study: policy,
+    candidates: [fixture.candidates[0]!],
+    baseline: fixture.baseline,
+  });
+  assert.equal(singleGate.eligible, false);
+  assert.match(singleGate.reasons[0]!, /requires 2 distinct seeds/);
+
+  // 2 distinct seeds with same digest passes (characterizing E1: n < 5 omits CI)
+  const twoSeedGate = evaluatePromotionEligibility({
+    study: policy,
+    candidates: fixture.candidates,
+    baseline: fixture.baseline,
+  });
+  assert.equal(twoSeedGate.eligible, true);
+  assert.equal(twoSeedGate.promoted_run_id, 'run-cand-1');
+
+  // 5-seed noisy group fails promote_require_ci=true; clean group passes
+  const base5 = [2.0, 2.0, 2.0, 2.0, 2.0].map((v, i) => makeResult({ id: `b5-${i}`, studyId: 's5', seed: i + 1, value: v, digest: 'd-base' }));
+  const noisy5 = [1.0, 2.9, 1.0, 2.9, 2.15].map((v, i) => makeResult({ id: `n5-${i}`, studyId: 's5', seed: i + 1, value: v, digest: 'd-noisy' }));
+  const clean5 = [1.5, 1.52, 1.48, 1.51, 1.49].map((v, i) => makeResult({ id: `c5-${i}`, studyId: 's5', seed: i + 1, value: v, digest: 'd-clean' }));
+
+  const policy5 = {
+    id: 's5',
+    protocol_epoch: 1,
+    baseline_run_ids: base5.map(r => r.run.id),
+    promote_after_seeds: 5,
+    promote_require_ci: true,
+    metric: 'val_loss',
+    direction: 'minimize' as const,
+  };
+  const noisyGate = evaluatePromotionEligibility({ study: policy5, candidates: noisy5, baseline: base5 });
+  assert.equal(noisyGate.eligible, false);
+  assert.match(noisyGate.reasons[0]!, /includes 0/);
+
+  const cleanGate = evaluatePromotionEligibility({ study: policy5, candidates: clean5, baseline: base5 });
+  assert.equal(cleanGate.eligible, true);
+
+  // findPromotableCandidateGroups discovers only clean5 and ranks best replicate first
+  const promotable = findPromotableCandidateGroups(policy5, [...base5, ...noisy5, ...clean5]);
+  assert.equal(promotable.length, 1);
+  assert.equal(promotable[0]!.source_digest, 'd-clean');
+  assert.equal(promotable[0]!.representative_run_id, 'c5-2'); // lowest val_loss (1.48)
+});
+
+test('buildRunTreeFromResults and buildReportData work purely on supplied JSON evidence', () => {
+  const fixture = loadFixture();
+  const all = [...fixture.baseline, ...fixture.candidates];
+
+  const tree = buildRunTreeFromResults(all);
+  assert.equal(tree.length, 1);
+  assert.equal(tree[0]!.id, 'run-base-1');
+  assert.equal(tree[0]!.children.length, 2);
+  assert.equal(
+    Number(tree[0]!.children[0]!.delta_vs_parent!.toFixed(6)),
+    Number((1.751234 - 2.449232).toFixed(6)),
+  );
+
+  const reportData = buildReportData({
+    study: fixture.study,
+    results: all,
+    eval_peeks: [{ dataset_version: 'bench-v1', split_role: 'val', peek_count: 3 }],
+    promotions: [
+      {
+        promoted_run_id: 'run-cand-1',
+        observed_distinct_seeds: 2,
+        required_seeds: 2,
+        delta: -0.702747,
+        created_at: '2026-12-12T00:10:00.000Z',
+      },
+    ],
+  });
+
+  assert.equal(reportData.metric, 'val_loss');
+  assert.equal(reportData.direction, 'minimize');
+  assert.equal(reportData.runs_count, 3);
+  assert.equal(reportData.best_value, 1.741736);
+  assert.equal(reportData.total_wall_time_sec, 33.7);
+  assert.equal(reportData.trajectory_points.length, 3);
+  assert.equal(reportData.pareto_points.length, 3);
+  assert.equal(reportData.rows[0]!.is_root, true);
+  assert.equal(reportData.promotions_count, 1);
+  assert.equal(reportData.eval_peeks[0]!.peek_count, 3);
+});
