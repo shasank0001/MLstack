@@ -457,7 +457,7 @@ writeFileSync('model.txt', 'weights-v1\\n');
     while (Date.now() < deadline1) {
       reconcile(store);
       const r = store.run(regexRun.id);
-      if (r.status !== 'active' && r.ingestion !== 'pending') break;
+      if (r.status !== 'active' && r.ingestion !== 'pending' && r.capture) break;
       await new Promise(res => setTimeout(res, 50));
     }
     const settledRegex = store.run(regexRun.id);
@@ -500,7 +500,7 @@ writeFileSync('model.txt', 'weights-v1\\n');
     while (Date.now() < deadline2) {
       reconcile(store);
       const r = store.run(logOnlyRun.id);
-      if (r.status !== 'active' && r.ingestion !== 'pending') break;
+      if (r.status !== 'active' && r.ingestion !== 'pending' && r.capture) break;
       await new Promise(res => setTimeout(res, 50));
     }
     const settledLogOnly = store.run(logOnlyRun.id);
