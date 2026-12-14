@@ -1,6 +1,6 @@
 # MLStack — project plan and progress
 
-**Sprint 1 complete · product direction locked · 13 December 2026.** Feature development remains frozen during Phase 1 modular refactoring (Sprints 2–7). Sprint 2 (`@mlstack/contracts`) is next and has not started.
+**Sprint 2 complete · product direction locked · 14 December 2026.** Feature development remains frozen during Phase 1 modular refactoring (Sprints 2–7). Sprint 3 (`@mlstack/engine`) is next and has not started.
 
 This is the persistent project tracker for MLStack. Update it as the project develops: keep the roadmap, locked decisions, completed work, current focus, verification results, and remaining work in one place. A written implementation is not considered validated until its behavior has been checked.
 
@@ -60,19 +60,19 @@ The active goal is to separate the existing v1.2 system into independently usabl
 - [x] Verify an offline clean install with lifecycle scripts disabled, workspace resolution, type check and build from an archive of `d51d277`. All 126 tests passed with zero skips, including real MLflow tests using the existing Python environment. CLI and workflow help matched the first cleanup checkpoint byte for byte. No live evaluations or retraining ran.
 - [x] Verify all 29 metric hashes and compare status, run trees, study steps and comparisons with Sprint 0 JSON. Both schema 2 studies migrated successfully on disposable copies. Original ledgers still match the baseline byte for byte.
 
-### Sprint 2 · Contracts (`@mlstack/contracts`) — Next
+### Sprint 2 · Contracts (`@mlstack/contracts`) (Completed 14 December 2026)
 
 Goal: Extract shared, pure-data experiment contracts and structural validators with zero runtime dependencies and zero I/O, preserving existing serialized formats and approval digests byte for byte.
 
-- [ ] Classify every symbol in [src/types.ts](src/types.ts) as shared contract, module-owned internal, or legacy—do not move execution/PID/SQLite/sandbox/Pi internals into `@mlstack/contracts`.
-- [ ] Wire workspace TypeScript compilation, `exports`, and unit tests for `packages/contracts/` (`experiment.ts`, `protocol.ts`, `metrics.ts`, `evidence.ts`, `diagnostics.ts`, `status.ts`) into root `npm run check`, `npm run build`, and `npm test` while preserving root `dist/cli.js`, `dist/mlctl.js`, and relative `python/` / `skills/` / `profiles/` paths.
-- [ ] Extract `MetricsDocument`, `MetricPoint`, JSON validation, and JSONL parsing from [src/core.ts](src/core.ts) without changing parsing semantics.
-- [ ] Extract `RunSpec`, `Protocol`, and structural spec validation from [src/provenance.ts](src/provenance.ts) while keeping filesystem/launcher/digest hashing in Engine.
-- [ ] Extract portable evidence, provenance, diagnostic summary, error-slice, and status definitions; keep extension points clean for future optional provenance tiers (extending existing `Run.kind: 'managed' | 'imported'`), `job_kind`, and `checkpoint_ref` without altering existing digests or schemas.
-- [ ] Preserve compatibility re-exports from `src/types.ts` and add an automated dependency-boundary check preventing forbidden cross-package imports.
-- [ ] Verify: `@mlstack/contracts` builds and tests independently with zero third-party runtime deps; all 126+ tests pass; Sprint 0 replay fixtures and approval digests match byte for byte.
+- [x] Classify every symbol in [src/types.ts](src/types.ts) as shared contract, module-owned internal, or legacy—keep execution/PID/SQLite/sandbox/watchdog-config/approval/worktree/MLflow/legacy-memory internals out of `@mlstack/contracts`.
+- [x] Wire workspace TypeScript compilation (`types: []` in `packages/contracts/tsconfig.json`), subpath `exports`, and unit tests for `packages/contracts/` (`experiment.ts`, `protocol.ts`, `metrics.ts`, `evidence.ts`, `diagnostics.ts`, `status.ts`) into root `npm run check`, `npm run build`, and `npm test` while preserving root `dist/cli.js`, `dist/mlctl.js`, and relative `python/` / `skills/` / `profiles/` paths.
+- [x] Extract `MetricsDocument`, `MetricPoint`, `RunSummaryMetrics`, `validateMetrics`, and `parseMetricsJsonl` from [src/core.ts](src/core.ts) without changing parsing semantics.
+- [x] Extract `RunSpec`, `Protocol`, `EvalPeek`, `inferSplitRole`, `validateProtocol`, and `validateSpec` from [src/provenance.ts](src/provenance.ts) and [src/core.ts](src/core.ts) while keeping filesystem/launcher/digest hashing in Engine.
+- [x] Extract portable evidence, provenance, diagnostic summary, error-slice, status, and experiment (`Project`, `StudyRecord`, `RunRecord`, `Comparison`) definitions; expose clean Phase 2 extension points (`RunKind`, `JobKind`, `CheckpointRef`) without altering existing digests or schemas.
+- [x] Preserve compatibility re-exports from `src/types.ts`, `src/core.ts`, and `src/provenance.ts`, and add an automated AST-based dependency-boundary check ([package-boundaries.test.ts](test/package-boundaries.test.ts)) enforcing cross-package import rules.
+- [x] Verify: `@mlstack/contracts` builds and passes 6/6 unit tests independently with zero runtime deps and zero `node:*` imports; `npm run check` and `npm test` pass (134/134 total: 6 contract tests + 128 root tests, zero skips); golden `executionDigest` and Sprint 0 replay fixtures (`work/sprint-0/v1.2.0/`, 29/29 SHA-256 hashes, schema 2 → 3 migrations, and `mlctl compare`) match byte for byte.
 
-### Sprint 3 · Engine (`@mlstack/engine`)
+### Sprint 3 · Engine (`@mlstack/engine`) — Next
 
 Goal: Isolate authorized execution, worktree/sandbox isolation, watchdogs, SQLite ledger, immutable evidence, and `ExecutionBackend` into a standalone package depending **only** on `@mlstack/contracts` (zero AI/Pi or Evaluate dependencies).
 
