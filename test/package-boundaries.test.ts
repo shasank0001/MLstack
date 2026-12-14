@@ -306,6 +306,12 @@ test('compatibility re-exports match @mlstack/contracts and preserve executionDi
   const expectedDigest = createHash('sha256').update(expectedJson).update(prov.source_digest).digest('hex');
   assert.equal(expectedDigest, 'd2bf997b7b97d4ca530895f6a07b5574306af53dad9ba200228e13aad5629e98');
   assert.equal(executionDigest(spec, prov), expectedDigest);
+
+  // Packaged @mlstack/engine python helper stays byte-identical to root python/mlstack_log.py
+  assert.equal(
+    readFileSync(join(REPO_ROOT, 'packages/engine/python/mlstack_log.py'), 'utf8'),
+    readFileSync(join(REPO_ROOT, 'python/mlstack_log.py'), 'utf8'),
+  );
 });
 
 test('workflows/ and integrations/ obey isolation boundaries (Pi/TypeBox isolated to integrations/pi/)', () => {

@@ -27,17 +27,17 @@ import { runPhase } from './worker-phase.js';
 import { finalizeWorkerRun } from './worker-finalize.js';
 
 export function resolvePythonHelperDir(): string {
-  if (process.env.MLSTACK_PYTHON_DIR && existsSync(process.env.MLSTACK_PYTHON_DIR)) {
+  if (process.env.MLSTACK_PYTHON_DIR && existsSync(join(process.env.MLSTACK_PYTHON_DIR, 'mlstack_log.py'))) {
     return resolve(process.env.MLSTACK_PYTHON_DIR);
   }
   let selfPath = fileURLToPath(import.meta.url);
   try { selfPath = realpathSync(selfPath); } catch { /* Use raw path if realpath fails. */ }
   const selfDir = dirname(selfPath);
-  for (const rel of ['../../../python', '../../python', '../../../../python']) {
+  for (const rel of ['../python', '../../../python', '../../python', '../../../../python']) {
     const candidate = resolve(selfDir, rel);
-    if (existsSync(candidate)) return candidate;
+    if (existsSync(join(candidate, 'mlstack_log.py'))) return candidate;
   }
-  return resolve(selfDir, '../../../python');
+  return resolve(selfDir, '../python');
 }
 
 export async function runWorker(root: string, jobId: string): Promise<void> {

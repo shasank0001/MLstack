@@ -3,6 +3,10 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
+  "files": [
+    "dist",
+    "python"
+  ],
   "dependencies": {
     "@mlstack/contracts": "0.0.0"
   },
