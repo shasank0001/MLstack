@@ -1,0 +1,40 @@
+import type { Store } from './store.js';
+import { ingest } from './core.js';
+import { computeAndSaveDiagnostics } from './diagnostics.js';
+import { applyRetentionPolicy } from './retention.js';
+import { findPromotableCandidates, promoteCandidate } from './study.js';
+import { dispatchAsyncSinks } from './telemetry-sink.js';
+import { appendWakeup } from './watchdogs.js';
+import type { Run, Study } from './types.js';
+
+/**
+ * Post-exit run finalization:
+ * ingest metrics, generate diagnostics, run optional autonomous auto-promote & auto-prune,
+ * emit run.settled wakeup, and dispatch non-blocking telemetry sinks.
+ */
+export function finalizeWorkerRun(store: Store, run: Run, study: Study): void {
+  ingest(store, run.id);
+  const diag = computeAndSaveDiagnostics(store, run.id);
+  if (study.mode === 'autonomous') {
+    const freshStudy = store.study(study.id);
+    if (freshStudy.config?.auto_promote) {
+      try {
+        const candidates = findPromotableCandidates(store, freshStudy.id);
+        const best = candidates[0];
+        if (best) promoteCandidate(store, freshStudy.id, best.run_ids);
+      } catch { /* Best-effort post-run auto-promote. */ }
+    }
+    if (freshStudy.config?.auto_prune) {
+      try { applyRetentionPolicy(store, freshStudy.id); } catch { /* Best-effort post-run auto-prune. */ }
+    }
+  }
+  appendWakeup(store.state, {
+    event: 'run.settled',
+    run_id: run.id,
+    study_id: run.study_id,
+    status: store.run(run.id).status,
+    flags: diag.flags,
+  });
+  // Non-blocking async telemetry sink publication.
+  dispatchAsyncSinks(store, run.id);
+}

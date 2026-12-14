@@ -1,0 +1,242 @@
+import { closeSync, existsSync, mkdirSync, openSync, realpathSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import type { MetricPoint } from '@mlstack/contracts';
+import { Store, now } from './store.js';
+import {
+  assertApproval,
+  metricPoints,
+  metricsJsonlPath,
+  metricsPath,
+  readLiveMetrics,
+  runDirectory,
+  runWorkspaceRoot,
+  snapshotSource,
+  trainMetricsJsonlPath,
+} from './core.js';
+import { captureTrainingEnvironment } from './artifacts.js';
+import {
+  assertAutonomousRunMatchesStudy,
+  assertAutonomousStudyReady,
+  verifyWorktreeLocks,
+} from './study.js';
+import { runOutputDirectories } from './worktree.js';
+import { identity } from './process.js';
+import { TelemetryCollector } from './telemetry.js';
+import { runPhase } from './worker-phase.js';
+import { finalizeWorkerRun } from './worker-finalize.js';
+
+export function resolvePythonHelperDir(): string {
+  if (process.env.MLSTACK_PYTHON_DIR && existsSync(process.env.MLSTACK_PYTHON_DIR)) {
+    return process.env.MLSTACK_PYTHON_DIR;
+  }
+  for (const rel of ['../../../python', '../../python']) {
+    const candidate = fileURLToPath(new URL(rel, import.meta.url));
+    if (existsSync(candidate)) return candidate;
+  }
+  return fileURLToPath(new URL('../../../python', import.meta.url));
+}
+
+export async function runWorker(root: string, jobId: string): Promise<void> {
+  const store = new Store(root);
+  const claimed = store.transaction(() => {
+    const job = store.job(jobId);
+    if (job.status !== 'queued') return false;
+    job.status = 'starting'; job.worker = identity(process.pid); job.heartbeat_at = now();
+    store.putJob(job); store.event('job.claimed', job.id, {}); return true;
+  });
+  if (!claimed) { store.close(); return; }
+  const job = store.job(jobId); const run = store.run(job.run_id);
+  const study = store.study(run.study_id);
+  const execCwd = runWorkspaceRoot(store, run);
+  const handles: number[] = [];
+  const telemetry = new TelemetryCollector();
+
+  // Load baseline points if opt-in baseline pruning is enabled.
+  let baselinePoints: MetricPoint[] = [];
+  if (study.config?.watchdogs?.enable_baseline_pruning) {
+    const baseId = run.parent_run_id ?? study.root_run_id;
+    if (baseId) {
+      try {
+        const baseRun = store.run(baseId);
+        if ((baseRun.protocol_epoch ?? 1) === (run.protocol_epoch ?? 1) && baseRun.ingestion === 'complete') {
+          baselinePoints = metricPoints(store, baseRun);
+        }
+      } catch { /* Baseline unavailable. */ }
+    }
+  }
+
+  // Load peer curves if opt-in ASHA-lite rungs are enabled.
+  const peerCurves: MetricPoint[][] = [];
+  if (study.config?.watchdogs?.asha_rungs?.length) {
+    const epoch = run.protocol_epoch ?? 1;
+    for (const peer of store.runsForStudy(study.id)) {
+      if (peer.id === run.id || peer.status !== 'completed' || peer.ingestion !== 'complete') continue;
+      if ((peer.protocol_epoch ?? 1) !== epoch || peer.spec.metric !== run.spec.metric) continue;
+      try { peerCurves.push(metricPoints(store, peer)); } catch { /* Skip unreadable peer. */ }
+    }
+  }
+
+  const verifyPreLaunch = () => {
+    if (study.mode === 'autonomous') {
+      const freshStudy = store.study(run.study_id);
+      assertAutonomousStudyReady(store, freshStudy);
+      assertAutonomousRunMatchesStudy(freshStudy, run);
+      verifyWorktreeLocks(freshStudy, execCwd);
+    } else {
+      assertApproval(store, run);
+    }
+  };
+
+  let executionStart = Date.now();
+  try {
+    verifyPreLaunch();
+    snapshotSource(store, run);
+    verifyPreLaunch();
+    const output = metricsPath(store, run);
+    const jsonlPath = metricsJsonlPath(store, run);
+    if (existsSync(output)) throw new Error('Metrics output appeared before launch; refusing stale evidence');
+    mkdirSync(dirname(output), { recursive: true });
+    mkdirSync(dirname(jsonlPath), { recursive: true });
+    const dir = runDirectory(store, run.id);
+    const { outputsDir, checkpointsDir } = runOutputDirectories(store, run.id);
+    handles.push(openSync(join(dir, 'stdout.log'), 'a', 0o600), openSync(join(dir, 'stderr.log'), 'a', 0o600));
+    if (store.job(jobId).cancel_requested) throw new Error('Cancelled before process launch');
+    writeFileSync(join(dir, 'environment.json'), JSON.stringify(captureTrainingEnvironment(run.spec.command, execCwd, Math.min(5000, run.spec.timeout_seconds * 500)), null, 2));
+    // The bounded probe is still an execution window: recheck approval/locks and cancellation
+    // immediately before starting training, after any source or state changes during it.
+    verifyPreLaunch();
+    if (store.job(jobId).cancel_requested) throw new Error('Cancelled before process launch');
+    // Start wall-time clock after environment probing completes.
+    executionStart = Date.now();
+
+    const pythonHelperDir = resolvePythonHelperDir();
+    const existingPyPath = process.env.PYTHONPATH;
+    const isTwoPhase = !!(run.spec.eval_command && run.spec.eval_command.length > 0);
+    const trainJsonl = isTwoPhase ? trainMetricsJsonlPath(store, run) : jsonlPath;
+    const trainMetricsJson = isTwoPhase ? join(dir, 'train.metrics.json') : output;
+    const baseEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      PYTHONDONTWRITEBYTECODE: study.mode === 'autonomous' ? '1' : (process.env.PYTHONDONTWRITEBYTECODE ?? '1'),
+      PYTHONPATH: existingPyPath ? `${existingPyPath}:${pythonHelperDir}` : pythonHelperDir,
+      MLSTACK_RUN_ID: run.id,
+      MLSTACK_OUTPUT_DIR: outputsDir,
+      MLSTACK_CHECKPOINT_DIR: checkpointsDir,
+      MLSTACK_WORKTREE_DIR: execCwd,
+      MLSTACK_ERROR_SLICES_PATH: join(dir, 'eval_slices.json'),
+      ...(run.spec.seed !== undefined ? { MLSTACK_SEED: String(run.spec.seed) } : {}),
+    };
+    const trainEnv: NodeJS.ProcessEnv = {
+      ...baseEnv,
+      MLSTACK_PHASE: 'train',
+      MLSTACK_METRICS_PATH: trainMetricsJson,
+      MLSTACK_METRICS_JSONL_PATH: trainJsonl,
+    };
+    const evalEnv: NodeJS.ProcessEnv = {
+      ...baseEnv,
+      MLSTACK_PHASE: 'eval',
+      MLSTACK_METRICS_PATH: output,
+      MLSTACK_METRICS_JSONL_PATH: jsonlPath,
+    };
+
+    const trainResult = await runPhase({
+      store,
+      jobId,
+      run,
+      study,
+      command: run.spec.command,
+      cwd: execCwd,
+      env: trainEnv,
+      handles: [handles[0]!, handles[1]!],
+      executionStart,
+      timeoutSeconds: run.spec.timeout_seconds,
+      isEvalPhase: false,
+      phaseMetricsJsonlPath: trainJsonl,
+      telemetry,
+      baselinePoints,
+      peerCurves,
+    });
+
+    let finalResult = trainResult;
+    if (!trainResult.stopReason && !trainResult.error && trainResult.code === 0 && isTwoPhase && run.spec.eval_command?.length) {
+      // Two-phase train -> eval: re-verify study readiness/approval, run match, and immutable locks before separate eval process.
+      if (study.mode === 'autonomous') {
+        const freshStudy = store.study(run.study_id);
+        assertAutonomousStudyReady(store, freshStudy);
+        assertAutonomousRunMatchesStudy(freshStudy, run);
+        verifyWorktreeLocks(freshStudy, execCwd);
+      }
+      if (store.job(jobId).cancel_requested) {
+        finalResult = { code: null, signal: null, stopReason: 'User requested cancellation', watchdogTrigger: null };
+      } else {
+        finalResult = await runPhase({
+          store,
+          jobId,
+          run,
+          study,
+          command: run.spec.eval_command,
+          cwd: execCwd,
+          env: evalEnv,
+          handles: [handles[0]!, handles[1]!],
+          executionStart,
+          timeoutSeconds: run.spec.timeout_seconds,
+          isEvalPhase: true,
+          phaseMetricsJsonlPath: jsonlPath,
+          telemetry,
+          baselinePoints,
+          peerCurves,
+        });
+      }
+    }
+
+    const wallSec = (Date.now() - executionStart) / 1000;
+    const finalLive = isTwoPhase
+      ? [...readLiveMetrics(store, run, trainJsonl), ...readLiveMetrics(store, run, jsonlPath)]
+      : readLiveMetrics(store, run, jsonlPath);
+    const finalTel = telemetry.summary(finalLive, wallSec);
+    writeFileSync(join(dir, 'telemetry.json'), JSON.stringify(finalTel, null, 2), { mode: 0o600 });
+
+    store.transaction(() => {
+      const finished = store.job(jobId);
+      finished.finished_at = now();
+      finished.exit_code = finalResult.code;
+      finished.signal = finalResult.signal;
+      finished.reason = finalResult.stopReason || finalResult.error || null;
+      finished.status = finalResult.stopReason ? 'terminated' : finalResult.code === 0 ? 'exited' : 'failed';
+      finished.telemetry = finalTel;
+      finished.watchdog_trigger = finalResult.watchdogTrigger;
+      const current = store.run(run.id);
+      current.status = finalResult.stopReason ? 'cancelled' : finalResult.code === 0 ? 'completed' : 'failed';
+      store.putJob(finished);
+      store.put('runs', current);
+      store.event('job.exited', jobId, { code: finalResult.code, signal: finalResult.signal, reason: finished.reason, watchdog_trigger: finalResult.watchdogTrigger });
+    });
+  } catch (error) {
+    store.transaction(() => {
+      const failed = store.job(jobId); failed.status = failed.cancel_requested ? 'terminated' : 'failed'; failed.finished_at = now();
+      failed.reason = error instanceof Error ? error.message : String(error);
+      const current = store.run(run.id); current.status = failed.cancel_requested ? 'cancelled' : 'failed';
+      store.putJob(failed); store.put('runs', current); store.event('job.failed', jobId, { reason: failed.reason });
+    });
+  } finally {
+    handles.forEach(handle => closeSync(handle));
+  }
+  finalizeWorkerRun(store, run, study);
+  store.close();
+}
+
+const isEntrypoint = (() => {
+  if (!process.argv[1]) return false;
+  try { return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
+  catch { return false; }
+})();
+
+if (isEntrypoint) {
+  const [root, jobId] = process.argv.slice(2);
+  if (!root || !jobId) {
+    console.error(new Error('worker requires project and job ID'));
+    process.exitCode = 1;
+  } else {
+    runWorker(root, jobId).catch(error => { console.error(error); process.exitCode = 1; });
+  }
+}

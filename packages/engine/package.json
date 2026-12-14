@@ -82,6 +82,30 @@
     "./study": {
       "types": "./dist/study.d.ts",
       "default": "./dist/study.js"
+    },
+    "./supervisor": {
+      "types": "./dist/supervisor.d.ts",
+      "default": "./dist/supervisor.js"
+    },
+    "./inspection": {
+      "types": "./dist/inspection.d.ts",
+      "default": "./dist/inspection.js"
+    },
+    "./worker": {
+      "types": "./dist/worker.d.ts",
+      "default": "./dist/worker.js"
+    },
+    "./worker-phase": {
+      "types": "./dist/worker-phase.d.ts",
+      "default": "./dist/worker-phase.js"
+    },
+    "./worker-monitor": {
+      "types": "./dist/worker-monitor.d.ts",
+      "default": "./dist/worker-monitor.js"
+    },
+    "./worker-finalize": {
+      "types": "./dist/worker-finalize.d.ts",
+      "default": "./dist/worker-finalize.js"
     }
   },
   "scripts": {
