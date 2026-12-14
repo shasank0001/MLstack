@@ -198,3 +198,100 @@ test('mlctl compare refuses cross-epoch runs and computes deterministic paired/u
     assert.deepEqual(res1.bootstrap_ci, res2.bootstrap_ci, 'Fixed RNG seed produces identical bootstrap CI');
   } finally { f.cleanup(); }
 });
+
+test('mlctl run launch wires detached worker statistical comparator so promote_require_ci both promotes winners and rejects noisy candidates', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'mlstack-mlctl-ci-'));
+  const cfgDir = mkdtempSync(join(tmpdir(), 'mlstack-mlctl-ci-cfg-'));
+  try {
+    writeFileSync(join(root, '.gitignore'), '.mlstack/\n');
+    writeFileSync(join(root, 'eval.mjs'), '// locked\n');
+    writeFileSync(
+      join(root, 'train.mjs'),
+      [
+        "import { writeFileSync } from 'node:fs';",
+        'const variant = "base";',
+        'const seed = Number(process.env.MLSTACK_SEED || "1");',
+        'const scores = {',
+        '  base: [0.60, 0.61, 0.59, 0.62, 0.60],',
+        '  noisy: [0.62, 0.58, 0.64, 0.57, 0.65],',
+        '  winner: [0.80, 0.82, 0.79, 0.81, 0.80],',
+        '};',
+        'const val = scores[variant][(seed - 1) % 5];',
+        "writeFileSync(process.env.MLSTACK_METRICS_JSONL_PATH, JSON.stringify({ name: 'val_acc', value: val, step: 1 }) + '\\n');",
+      ].join('\n') + '\n',
+    );
+    commitGitFixture(root);
+
+    const cfgFile = join(cfgDir, 'study.json');
+    writeFileSync(
+      cfgFile,
+      JSON.stringify({
+        command_template: [process.execPath, 'train.mjs'],
+        metric: 'val_acc',
+        direction: 'maximize',
+        immutable_paths: ['eval.mjs'],
+        mutable_paths: ['train.mjs'],
+        max_runs: 15,
+        max_wall_time_sec: 30,
+        max_total_wall_time_sec: 300,
+        promote_after_seeds: 5,
+        promote_require_ci: true,
+        auto_promote: true,
+      }),
+    );
+
+    const created = mlctlCli([
+      'study', 'create', '--project', root, '--title', 'CI Auto-Promote', '--hypothesis', '5-seed CI gate',
+      '--mode', 'autonomous', '--config', cfgFile,
+    ]) as { study: { id: string } };
+    const studyId = created.study.id;
+    mlctlCli(['study', 'approve', studyId, '--project', root, '--yes'], { MLSTACK_ALLOW_NON_INTERACTIVE_APPROVAL: '1' });
+
+    const runSeedViaCli = (variant: 'base' | 'noisy' | 'winner', seed: number, parentId?: string) => {
+      const specJson = JSON.stringify({
+        name: `${variant}-s${seed}`,
+        ...(parentId ? { parent_run_id: parentId } : {}),
+        metric: 'val_acc',
+        direction: 'maximize',
+        protocol: { dataset: 'synth', split: 'val', evaluation: 'top1' },
+        seed,
+      });
+      const proposed = mlctlCli(['run', 'propose', '--project', root, '--study', studyId, '--spec-json', specJson]) as {
+        run: { id: string; worktree_path: string };
+      };
+      if (variant !== 'base') {
+        const wtTrain = join(resolve(root, proposed.run.worktree_path), 'train.mjs');
+        writeFileSync(wtTrain, readFileSync(wtTrain, 'utf8').replace('const variant = "base";', `const variant = "${variant}";`));
+      }
+      mlctlCli(['run', 'launch', proposed.run.id, '--project', root]);
+      mlctlCli(['run', 'wait', proposed.run.id, '--project', root, '--timeout', '15']);
+      return proposed.run.id;
+    };
+
+    // 1. Run 5 baseline seeds -> auto-promoted as initial root (no prior baseline to compare against)
+    const baseIds: string[] = [];
+    for (let s = 1; s <= 5; s++) baseIds.push(runSeedViaCli('base', s));
+    const afterBase = mlctlCli(['study', 'show', studyId, '--project', root]) as { study: { root_run_id: string | null } };
+    assert.ok(afterBase.study.root_run_id && baseIds.includes(afterBase.study.root_run_id), 'Baseline 5-seed group promoted as root');
+
+    // 2. Run 5 noisy candidate seeds -> CI crosses 0, must NOT auto-promote
+    for (let s = 1; s <= 5; s++) runSeedViaCli('noisy', s, afterBase.study.root_run_id);
+    const afterNoisy = mlctlCli(['study', 'show', studyId, '--project', root]) as { study: { root_run_id: string | null } };
+    assert.equal(afterNoisy.study.root_run_id, afterBase.study.root_run_id, 'Noisy 5-seed candidate rejected by bootstrap CI');
+
+    // 3. Run 5 clearly improving candidate seeds -> CI strictly > 0, MUST auto-promote via detached mlctl worker
+    const winnerIds: string[] = [];
+    for (let s = 1; s <= 5; s++) winnerIds.push(runSeedViaCli('winner', s, afterBase.study.root_run_id));
+    const afterWinner = mlctlCli(['study', 'show', studyId, '--project', root]) as {
+      study: { root_run_id: string | null; baseline_run_ids: string[] | null };
+    };
+    assert.ok(
+      afterWinner.study.root_run_id && winnerIds.includes(afterWinner.study.root_run_id),
+      'Clearly improving 5-seed candidate must auto-promote through detached mlctl worker',
+    );
+    assert.equal(afterWinner.study.baseline_run_ids?.length, 5);
+  } finally {
+    rmSync(cfgDir, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});

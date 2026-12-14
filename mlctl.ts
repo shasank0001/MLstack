@@ -13,7 +13,9 @@ import {
   runMlctlCli,
   type MlctlOptions,
 } from '@mlstack/cli';
-// Side-effect import registers built-in MLflow/Trackio sinks & async sink runner script in @mlstack/engine.
+// Side-effect imports register the root detached worker (statistical promotion comparator + sinks)
+// and built-in MLflow/Trackio sinks in @mlstack/engine.
+import './src/supervisor.js';
 import './src/telemetry-sink.js';
 import { listProfiles, loadProfile } from './workflows/profiles.js';
 import { inspectDataset } from './integrations/dataset-inspect/index.js';
