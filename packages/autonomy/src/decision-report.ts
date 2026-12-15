@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
-import { resolveEvidenceProvenance } from '@mlstack/contracts';
+import { resolveEvidenceProvenance, resolveJobKind } from '@mlstack/contracts';
 import {
   finalPrimaryMetric,
   findPromotableCandidates,
@@ -88,11 +88,14 @@ export function buildDecisionReport(
   const runsFailed = runs.filter(r => r.status === 'failed').length;
   const runsCancelled = runs.filter(r => r.status === 'cancelled').length;
 
-  const baselineId = study.adopted_baseline_run_id ?? study.root_run_id ?? null;
+  const baselineId = study.root_run_id ?? study.adopted_baseline_run_id ?? null;
   let baselineRun: DecisionReportRunSummary | null = null;
   if (baselineId) {
     try {
-      baselineRun = summarizeRun(store, store.run(baselineId));
+      const bRun = store.run(baselineId);
+      if ((bRun.protocol_epoch ?? 1) === epoch) {
+        baselineRun = summarizeRun(store, bRun);
+      }
     } catch {
       baselineRun = null;
     }
@@ -104,6 +107,7 @@ export function buildDecisionReport(
       r =>
         r.status === 'completed' &&
         r.ingestion === 'complete' &&
+        resolveJobKind(r.spec) !== 'eval' &&
         (r.protocol_epoch ?? 1) === epoch &&
         resolveEvidenceProvenance(r) !== 'reported',
     )
@@ -113,6 +117,17 @@ export function buildDecisionReport(
   let chosenRun: { run: Run; summary: DecisionReportRunSummary } | null = null;
   if (options.candidateRunId) {
     const r = store.run(options.candidateRunId);
+    if (r.study_id !== studyId) throw new Error(`Candidate run ${r.id} does not belong to study ${studyId}`);
+    if (r.status !== 'completed') throw new Error(`Candidate run ${r.id} is not completed (${r.status})`);
+    if ((r.protocol_epoch ?? 1) !== epoch) {
+      throw new Error(`Candidate run ${r.id} protocol_epoch (${r.protocol_epoch ?? 1}) does not match study epoch (${epoch})`);
+    }
+    if (resolveEvidenceProvenance(r) === 'reported') {
+      throw new Error(`Candidate run ${r.id} has evidence_provenance=reported and cannot be recommended for apply`);
+    }
+    if (resolveJobKind(r.spec) === 'eval') {
+      throw new Error(`Candidate run ${r.id} is a standalone eval job (job_kind=eval) and cannot be applied`);
+    }
     const s = summarizeRun(store, r);
     if (s) chosenRun = { run: r, summary: s };
   } else if (promotable.length > 0) {
@@ -131,12 +146,19 @@ export function buildDecisionReport(
 
   let comparison: StatisticalComparison | null = null;
   let deltaVsBaseline: number | null = null;
+  let beatsBaseline = !baselineRun;
   if (baselineRun && chosenRun && baselineRun.id !== chosenRun.run.id) {
     try {
       comparison = compareRunsStatistical(store, [baselineRun.id], [chosenRun.run.id]);
       deltaVsBaseline = comparison.delta !== null ? Math.round(comparison.delta * 1e6) / 1e6 : null;
+      if (deltaVsBaseline !== null && comparison.compatibility === 'comparable') {
+        beatsBaseline = comparison.direction === 'maximize' ? deltaVsBaseline > 0 : deltaVsBaseline < 0;
+      }
     } catch {
-      deltaVsBaseline = Math.round((chosenRun.summary.value - baselineRun.value) * 1e6) / 1e6;
+      // Never synthesize a cross-epoch or incompatible delta on comparison error.
+      comparison = null;
+      deltaVsBaseline = null;
+      beatsBaseline = false;
     }
   }
 
@@ -187,8 +209,12 @@ export function buildDecisionReport(
     caveats.push(`Evaluation split peeks recorded: ${peeks}.`);
   }
 
+  if (chosenRun && baselineRun && chosenRun.run.id !== baselineRun.id && !beatsBaseline) {
+    caveats.push(`Top observed candidate ${chosenRun.run.id} did not beat baseline ${baselineRun.id}; apply_command omitted.`);
+  }
+
   const applyCommand =
-    chosenRun && chosenRun.run.worktree_branch
+    chosenRun && chosenRun.run.worktree_branch && (beatsBaseline || Boolean(options.candidateRunId))
       ? `mlctl study apply ${studyId} --run ${chosenRun.run.id}`
       : null;
 

@@ -436,6 +436,12 @@ export function buildStudyStatePacket(
 
   const fullTree = buildRunTree(store, studyId);
   const runById = new Map(studyRuns.map(r => [r.id, r]));
+  // Include cross-study adopted baseline/root run in runById so ancestry & sibling deltas resolve cleanly.
+  for (const extraId of [study.root_run_id, study.adopted_baseline_run_id]) {
+    if (extraId && !runById.has(extraId)) {
+      try { runById.set(extraId, store.run(extraId)); } catch { /* Missing external run. */ }
+    }
+  }
   const evalPeeks = store.listEvalPeeks();
 
   const searchGuidance = strategy.computeGuidance({
