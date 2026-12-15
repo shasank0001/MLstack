@@ -155,9 +155,44 @@ export function defaultPromotionComparison(
   };
 }
 
-const MAX_IMMUTABLE_FILE_BYTES = 4 * 1024 * 1024; // 4 MiB — lock small eval/split scripts & manifests, never multi-GB datasets.
+export const MAX_IMMUTABLE_FILE_BYTES = 4 * 1024 * 1024; // 4 MiB — lock small eval/split scripts & manifests, never multi-GB datasets.
 
 const sha256 = (data: Buffer | string) => createHash('sha256').update(data).digest('hex');
+
+function resolveGitCommitSha(repoRoot: string, ref: string): string {
+  try {
+    return execFileSync('git', ['rev-parse', '--verify', `${ref}^{commit}`], {
+      cwd: repoRoot,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    }).trim();
+  } catch {
+    throw new Error(`Git ref is missing or unreadable: ${ref}`);
+  }
+}
+
+function resolveFullGitRef(repoRoot: string, ref: string): string {
+  try {
+    const full = execFileSync('git', ['rev-parse', '--symbolic-full-name', ref], {
+      cwd: repoRoot,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    }).trim();
+    if (full) return full;
+  } catch {
+    /* Fall back to branch ref path. */
+  }
+  return ref.startsWith('refs/') ? ref : `refs/heads/${ref}`;
+}
+
+function resolveRootRunSourceDigest(store: Store, rootRunId: string | null | undefined): string | null {
+  if (!rootRunId) return null;
+  try {
+    return store.run(rootRunId).provenance?.source_digest ?? null;
+  } catch {
+    return null;
+  }
+}
 
 export interface CreateAutonomousStudyInput {
   title: string;
@@ -540,11 +575,20 @@ export function adoptBaselineRun(store: Store, studyId: string, runId: string): 
 export interface StudyApprovalBinding {
   expectedImmutableDigest?: string;
   expectedApprovalDigest?: string;
+  expectedBaseRef?: string;
+  expectedBaseRefSha?: string;
+  expectedProtocolEpoch?: number;
+  expectedStudyStatus?: string;
+  expectedRootRunId?: string | null;
+  expectedRootRunSourceDigest?: string | null;
+  expectedPriorApprovedAt?: string | null;
+  expectedPriorApprovalDigest?: string | null;
 }
 
 /** Pre-compute immutable & approval digests before prompting a human for study approval (TOCTOU binding). */
 export function prepareStudyApproval(store: Store, studyId: string): {
   study: Study;
+  baseRefSha: string;
   immutableDigest: string;
   approvalDigest: string;
   prompt: string;
@@ -559,10 +603,14 @@ export function prepareStudyApproval(store: Store, studyId: string): {
   if (!gitRefExists(store.root, study.base_ref)) {
     throw new Error(`Study base ref is missing: ${study.base_ref}`);
   }
-  const immutableDigest = computeImmutableDigestFromRef(store.root, study.base_ref, study.config.immutable_paths);
+  const baseRefSha = resolveGitCommitSha(store.root, study.base_ref);
+  const immutableDigest = computeImmutableDigestFromRef(store.root, baseRefSha, study.config.immutable_paths);
   const approvalDigest = studyApprovalDigest({ ...study, config: { ...study.config, immutable_digest: immutableDigest } });
-  const prompt = `Approve autonomous study ${studyId} (${study.title})?\nCommand: ${JSON.stringify(study.config.command_template)}\nImmutable: ${JSON.stringify(study.config.immutable_paths)} (sha256: ${immutableDigest})\nMutable: ${JSON.stringify(study.config.mutable_paths)}\nCaps: max_runs=${study.config.max_runs}, max_wall=${study.config.max_wall_time_sec}s, max_total=${study.config.max_total_wall_time_sec}s`;
-  return { study, immutableDigest, approvalDigest, prompt };
+  const evalLine = study.config.eval_command_template
+    ? `\nEval command: ${JSON.stringify(study.config.eval_command_template)}`
+    : '';
+  const prompt = `Approve autonomous study ${studyId} (${study.title})?\nCommand: ${JSON.stringify(study.config.command_template)}${evalLine}\nImmutable: ${JSON.stringify(study.config.immutable_paths)} (sha256: ${immutableDigest})\nMutable: ${JSON.stringify(study.config.mutable_paths)}\nCaps: max_runs=${study.config.max_runs}, max_wall=${study.config.max_wall_time_sec}s, max_total=${study.config.max_total_wall_time_sec}s`;
+  return { study, baseRefSha, immutableDigest, approvalDigest, prompt };
 }
 
 /** Study-level approval for autonomous study mode (binds template, locks, caps, base_ref, epoch). */
@@ -575,10 +623,38 @@ export function approveAutonomousStudy(store: Store, studyId: string, expected?:
     if (study.status === 'paused_awaiting_approval') {
       throw new Error('Study is paused awaiting unlock approval; resolve unlock first');
     }
+    if (expected?.expectedStudyStatus !== undefined && (study.status ?? 'active') !== expected.expectedStudyStatus) {
+      throw new Error('Study status changed while approval was pending. Review and approve again.');
+    }
+    if (expected?.expectedProtocolEpoch !== undefined && (study.protocol_epoch ?? 1) !== expected.expectedProtocolEpoch) {
+      throw new Error('Study protocol_epoch changed while approval was pending. Review and approve again.');
+    }
+    if (expected?.expectedBaseRef !== undefined && study.base_ref !== expected.expectedBaseRef) {
+      throw new Error('Study base_ref changed while approval was pending. Review and approve again.');
+    }
     if (!gitRefExists(store.root, study.base_ref)) {
       throw new Error(`Study base ref is missing: ${study.base_ref}`);
     }
-    const actualImmutableDigest = computeImmutableDigestFromRef(store.root, study.base_ref, study.config.immutable_paths);
+    const actualBaseRefSha = resolveGitCommitSha(store.root, study.base_ref);
+    if (expected?.expectedBaseRefSha !== undefined && actualBaseRefSha !== expected.expectedBaseRefSha) {
+      throw new Error('Study base_ref commit changed while approval was pending. Review and approve again.');
+    }
+    if (expected?.expectedRootRunId !== undefined && (study.root_run_id ?? null) !== expected.expectedRootRunId) {
+      throw new Error('Study baseline root_run_id changed while approval was pending. Review and approve again.');
+    }
+    if (expected?.expectedRootRunSourceDigest !== undefined) {
+      const actualRootSourceDigest = resolveRootRunSourceDigest(store, study.root_run_id);
+      if (actualRootSourceDigest !== expected.expectedRootRunSourceDigest) {
+        throw new Error('Baseline source_digest changed while approval was pending. Review and approve again.');
+      }
+    }
+    if (expected?.expectedPriorApprovedAt !== undefined && (study.config.approved_at ?? null) !== expected.expectedPriorApprovedAt) {
+      throw new Error('Study approval state changed while approval was pending. Refresh and review again.');
+    }
+    if (expected?.expectedPriorApprovalDigest !== undefined && (study.config.approval_digest ?? null) !== expected.expectedPriorApprovalDigest) {
+      throw new Error('Study approval digest changed while approval was pending. Refresh and review again.');
+    }
+    const actualImmutableDigest = computeImmutableDigestFromRef(store.root, actualBaseRefSha, study.config.immutable_paths);
     if (expected?.expectedImmutableDigest && actualImmutableDigest !== expected.expectedImmutableDigest) {
       throw new Error('Immutable files changed while study approval was pending. Review and approve again.');
     }
@@ -961,12 +1037,136 @@ export function proposeStudyUnlock(
 export interface UnlockApprovalBinding {
   expectedUnlockId?: string;
   expectedPatchSha256?: string;
+  expectedProtocolEpoch?: number;
+  expectedBaseRef?: string;
+  expectedBaseRefSha?: string;
+  expectedImmutableDigest?: string;
+  expectedPreUnlockApprovalDigest?: string;
+  expectedPriorApprovedAt?: string | null;
+  expectedPriorApprovalDigest?: string | null;
+  expectedRootRunId?: string | null;
+  expectedRootRunSourceDigest?: string | null;
+}
+
+export interface PreparedStudyUnlockApproval {
+  study: Study;
+  proposal: UnlockProposal;
+  baseRefSha: string;
+  immutableDigest: string;
+  preUnlockApprovalDigest: string;
+  priorApprovedAt: string | null;
+  priorApprovalDigest: string | null;
+  rootRunId: string | null;
+  rootRunSourceDigest: string | null;
+  patchBytes: Buffer;
+}
+
+/**
+ * Read-only preparation of a pending immutable-path unlock proposal with full pre-unlock config,
+ * prior approval state, pinned base_ref commit SHA, and verified patch bytes.
+ */
+export function prepareStudyUnlockApproval(store: Store, studyId: string): PreparedStudyUnlockApproval {
+  const study = store.study(studyId);
+  if (study.mode !== 'autonomous' || !study.config || !study.base_ref) {
+    throw new Error('Study is not an autonomous study');
+  }
+  if (study.status !== 'paused_awaiting_approval' || !study.pending_unlock) {
+    throw new Error('Study has no pending unlock proposal to approve');
+  }
+  const proposal = study.pending_unlock;
+  const storedPatch = resolve(store.root, proposal.patch_path);
+  if (!storedPatch.startsWith(store.root + sep)) {
+    throw new Error('Stored unlock patch file escapes repository root');
+  }
+  const st = lstatSafe(storedPatch);
+  if (!st || st.isSymbolicLink() || !st.isFile()) {
+    throw new Error('Stored unlock patch file is missing or is not a regular file');
+  }
+  if (st.size === 0 || st.size > MAX_IMMUTABLE_FILE_BYTES) {
+    throw new Error(`Stored unlock patch file must be nonempty and at most ${MAX_IMMUTABLE_FILE_BYTES} bytes`);
+  }
+  const patchBytes = readFileSync(storedPatch);
+  if (patchBytes.byteLength === 0 || patchBytes.byteLength > MAX_IMMUTABLE_FILE_BYTES) {
+    throw new Error(`Stored unlock patch file must be nonempty and at most ${MAX_IMMUTABLE_FILE_BYTES} bytes`);
+  }
+  if (sha256(patchBytes) !== proposal.patch_sha256) {
+    throw new Error('Unlock patch integrity check failed');
+  }
+  const baseRefSha = resolveGitCommitSha(store.root, study.base_ref);
+  const actualBaseImmutableDigest = computeImmutableDigestFromRef(store.root, baseRefSha, study.config.immutable_paths);
+  if (actualBaseImmutableDigest !== study.config.immutable_digest) {
+    throw new Error('Study base_ref immutable_paths changed outside unlock flow. Review and re-approve.');
+  }
+  const preUnlockApprovalDigest = studyApprovalDigest(study);
+  const rootRunId = study.root_run_id ?? null;
+  const rootRunSourceDigest = resolveRootRunSourceDigest(store, rootRunId);
+  return {
+    study,
+    proposal,
+    baseRefSha,
+    immutableDigest: study.config.immutable_digest,
+    preUnlockApprovalDigest,
+    priorApprovedAt: study.config.approved_at ?? null,
+    priorApprovalDigest: study.config.approval_digest ?? null,
+    rootRunId,
+    rootRunSourceDigest,
+    patchBytes,
+  };
+}
+
+function assertUnlockApprovalBinding(
+  study: Study,
+  actualBaseSha: string,
+  actualRootSourceDigest: string | null,
+  expected?: UnlockApprovalBinding,
+): void {
+  if (study.mode !== 'autonomous' || !study.config || !study.base_ref) {
+    throw new Error('Study is not an autonomous study');
+  }
+  if (study.status !== 'paused_awaiting_approval' || !study.pending_unlock) {
+    throw new Error('Study has no pending unlock proposal to approve');
+  }
+  const proposal = study.pending_unlock;
+  if (expected?.expectedUnlockId !== undefined && proposal.id !== expected.expectedUnlockId) {
+    throw new Error('Pending unlock proposal changed while approval was pending. Review and approve again.');
+  }
+  if (expected?.expectedPatchSha256 !== undefined && proposal.patch_sha256 !== expected.expectedPatchSha256) {
+    throw new Error('Pending unlock patch changed while approval was pending. Review and approve again.');
+  }
+  if (expected?.expectedProtocolEpoch !== undefined && (study.protocol_epoch ?? 1) !== expected.expectedProtocolEpoch) {
+    throw new Error('Study protocol_epoch changed while unlock approval was pending. Review and approve again.');
+  }
+  if (expected?.expectedBaseRef !== undefined && study.base_ref !== expected.expectedBaseRef) {
+    throw new Error('Study base_ref changed while unlock approval was pending. Review and approve again.');
+  }
+  if (expected?.expectedBaseRefSha !== undefined && actualBaseSha !== expected.expectedBaseRefSha) {
+    throw new Error('Study base_ref commit changed while unlock approval was pending. Review and approve again.');
+  }
+  if (expected?.expectedImmutableDigest !== undefined && study.config.immutable_digest !== expected.expectedImmutableDigest) {
+    throw new Error('Study immutable_digest changed while unlock approval was pending. Review and approve again.');
+  }
+  if (expected?.expectedPreUnlockApprovalDigest !== undefined && studyApprovalDigest(study) !== expected.expectedPreUnlockApprovalDigest) {
+    throw new Error('Study configuration changed while unlock approval was pending. Review and approve again.');
+  }
+  if (expected?.expectedPriorApprovedAt !== undefined && (study.config.approved_at ?? null) !== expected.expectedPriorApprovedAt) {
+    throw new Error('Prior study approval state changed while unlock approval was pending. Review and approve again.');
+  }
+  if (expected?.expectedPriorApprovalDigest !== undefined && (study.config.approval_digest ?? null) !== expected.expectedPriorApprovalDigest) {
+    throw new Error('Prior study approval digest changed while unlock approval was pending. Review and approve again.');
+  }
+  if (expected?.expectedRootRunId !== undefined && (study.root_run_id ?? null) !== expected.expectedRootRunId) {
+    throw new Error('Study baseline root_run_id changed while unlock approval was pending. Review and approve again.');
+  }
+  if (expected?.expectedRootRunSourceDigest !== undefined && actualRootSourceDigest !== expected.expectedRootRunSourceDigest) {
+    throw new Error('Baseline source_digest changed while unlock approval was pending. Review and approve again.');
+  }
 }
 
 /**
  * Escape hatch step 2: human approves the pending unlock patch.
- * Applies patch to study.base_ref (with rollback on error), bumps protocol_epoch & immutable_digest,
- * and marks pre-fix vs post-fix runs not_directly_comparable.
+ * Applies verified patch bytes onto pinned study.base_ref commit (with CAS ref update & rollback on error),
+ * re-verifies full pre-unlock config and prior approval inside the SQLite transaction,
+ * bumps protocol_epoch & immutable_digest, and marks pre-fix vs post-fix runs not_directly_comparable.
  * Never resets eval_peeks!
  */
 export function approveStudyUnlock(store: Store, studyId: string, expected?: UnlockApprovalBinding): {
@@ -976,37 +1176,24 @@ export function approveStudyUnlock(store: Store, studyId: string, expected?: Unl
   old_immutable_digest: string;
   new_immutable_digest: string;
 } {
-  const study = store.study(studyId);
-  if (study.mode !== 'autonomous' || !study.config || !study.base_ref) {
-    throw new Error('Study is not an autonomous study');
-  }
-  if (study.status !== 'paused_awaiting_approval' || !study.pending_unlock) {
-    throw new Error('Study has no pending unlock proposal to approve');
-  }
-  const proposal = study.pending_unlock;
-  if (expected?.expectedUnlockId && proposal.id !== expected.expectedUnlockId) {
-    throw new Error('Pending unlock proposal changed while approval was pending. Review and approve again.');
-  }
-  if (expected?.expectedPatchSha256 && proposal.patch_sha256 !== expected.expectedPatchSha256) {
-    throw new Error('Pending unlock patch changed while approval was pending. Review and approve again.');
-  }
-  const storedPatch = resolve(store.root, proposal.patch_path);
-  if (!existsSync(storedPatch)) throw new Error('Stored unlock patch file is missing');
-  const patchBytes = readFileSync(storedPatch);
-  if (sha256(patchBytes) !== proposal.patch_sha256) {
-    throw new Error('Unlock patch integrity check failed');
-  }
+  const prepared = prepareStudyUnlockApproval(store, studyId);
+  const { study, proposal, baseRefSha: oldBaseSha, patchBytes } = prepared;
+  assertUnlockApprovalBinding(study, oldBaseSha, prepared.rootRunSourceDigest, expected);
 
-  const oldBaseSha = execFileSync('git', ['rev-parse', study.base_ref], {
-    cwd: store.root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
-  }).trim();
+  const oldEpoch = study.protocol_epoch ?? 1;
+  const newEpoch = oldEpoch + 1;
+  const oldBaseRef = study.base_ref!;
+  const oldDigest = prepared.immutableDigest;
+  const fullBaseRef = resolveFullGitRef(store.root, oldBaseRef);
 
-  // Apply patch cleanly onto study.base_ref using a temporary worktree so user's main checkout is untouched.
+  // Apply verified patch bytes cleanly onto pinned oldBaseSha using a detached temporary worktree
+  // so user's main checkout is untouched and neither mutable patch files nor moving refs can race.
   const tempWt = join(store.state, 'worktrees', `unlock-${proposal.id}`);
   mkdirSync(join(store.state, 'worktrees'), { recursive: true, mode: 0o700 });
+  let newBaseSha: string;
   try {
-    execFileSync('git', ['worktree', 'add', tempWt, study.base_ref], { cwd: store.root, stdio: ['ignore', 'pipe', 'pipe'] });
-    execFileSync('git', ['apply', '--index', storedPatch], { cwd: tempWt, stdio: ['ignore', 'pipe', 'pipe'] });
+    execFileSync('git', ['worktree', 'add', '--detach', tempWt, oldBaseSha], { cwd: store.root, stdio: ['ignore', 'pipe', 'pipe'] });
+    execFileSync('git', ['apply', '--index', '-'], { cwd: tempWt, input: patchBytes, stdio: ['pipe', 'pipe', 'pipe'] });
     // Validate staged diff: unlock patches may ONLY modify regular file blobs inside immutable_paths.
     const rawDiff = execFileSync('git', ['diff', '--cached', '--raw', '-z'], {
       cwd: tempWt, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
@@ -1015,7 +1202,7 @@ export function approveStudyUnlock(store: Store, studyId: string, expected?: Unl
     if (tokens.length === 0) {
       throw new Error('Unlock patch produced no staged changes');
     }
-    const immutableSet = new Set(study.config.immutable_paths);
+    const immutableSet = new Set(study.config!.immutable_paths);
     for (let i = 0; i < tokens.length; i++) {
       const meta = tokens[i]!;
       const parts = meta.replace(/^:/, '').split(' ');
@@ -1035,8 +1222,11 @@ export function approveStudyUnlock(store: Store, studyId: string, expected?: Unl
     execFileSync('git', [
       '-c', 'user.name=MLStack',
       '-c', 'user.email=mlstack@local',
-      'commit', '--no-verify', '-m', `mlstack: unlock protocol_epoch ${(study.protocol_epoch ?? 1) + 1} (${proposal.reason})`,
+      'commit', '--no-verify', '-m', `mlstack: unlock protocol_epoch ${newEpoch} (${proposal.reason})`,
     ], { cwd: tempWt, stdio: ['ignore', 'pipe', 'pipe'] });
+    newBaseSha = execFileSync('git', ['rev-parse', 'HEAD'], {
+      cwd: tempWt, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+    }).trim();
   } finally {
     if (existsSync(tempWt)) {
       try { execFileSync('git', ['worktree', 'remove', '--force', tempWt], { cwd: store.root, stdio: ['ignore', 'pipe', 'pipe'] }); }
@@ -1044,23 +1234,45 @@ export function approveStudyUnlock(store: Store, studyId: string, expected?: Unl
     }
   }
 
+  let refUpdated = false;
   try {
-    const oldEpoch = study.protocol_epoch ?? 1;
-    const newEpoch = oldEpoch + 1;
-    const oldDigest = study.config.immutable_digest;
-    const newDigest = computeImmutableDigestFromRef(store.root, study.base_ref, study.config.immutable_paths);
+    const newDigest = computeImmutableDigestFromRef(store.root, newBaseSha, study.config!.immutable_paths);
 
     const updated = store.transaction(() => {
       const current = store.study(studyId);
-      if (
-        current.status !== 'paused_awaiting_approval' ||
-        current.pending_unlock?.id !== proposal.id ||
-        current.pending_unlock?.patch_sha256 !== proposal.patch_sha256 ||
-        (expected?.expectedUnlockId && current.pending_unlock?.id !== expected.expectedUnlockId) ||
-        (expected?.expectedPatchSha256 && current.pending_unlock?.patch_sha256 !== expected.expectedPatchSha256)
-      ) {
+      if (!current.base_ref) {
+        throw new Error('Study base_ref is missing before unlock approval commit');
+      }
+      const liveBaseSha = resolveGitCommitSha(store.root, current.base_ref);
+      const liveRootSourceDigest = resolveRootRunSourceDigest(store, current.root_run_id);
+      assertUnlockApprovalBinding(current, liveBaseSha, liveRootSourceDigest, {
+        expectedUnlockId: expected?.expectedUnlockId ?? proposal.id,
+        expectedPatchSha256: expected?.expectedPatchSha256 ?? proposal.patch_sha256,
+        expectedProtocolEpoch: expected?.expectedProtocolEpoch ?? oldEpoch,
+        expectedBaseRef: expected?.expectedBaseRef ?? oldBaseRef,
+        expectedBaseRefSha: expected?.expectedBaseRefSha ?? oldBaseSha,
+        expectedImmutableDigest: expected?.expectedImmutableDigest ?? oldDigest,
+        expectedPreUnlockApprovalDigest: expected?.expectedPreUnlockApprovalDigest ?? prepared.preUnlockApprovalDigest,
+        expectedPriorApprovedAt: expected?.expectedPriorApprovedAt !== undefined ? expected.expectedPriorApprovedAt : prepared.priorApprovedAt,
+        expectedPriorApprovalDigest: expected?.expectedPriorApprovalDigest !== undefined ? expected.expectedPriorApprovalDigest : prepared.priorApprovalDigest,
+        expectedRootRunId: expected?.expectedRootRunId !== undefined ? expected.expectedRootRunId : prepared.rootRunId,
+        expectedRootRunSourceDigest: expected?.expectedRootRunSourceDigest !== undefined ? expected.expectedRootRunSourceDigest : prepared.rootRunSourceDigest,
+      });
+      if (liveBaseSha !== oldBaseSha || current.pending_unlock?.id !== proposal.id || current.pending_unlock?.patch_sha256 !== proposal.patch_sha256) {
         throw new Error('Pending unlock state changed concurrently before approval commit');
       }
+
+      // Atomically compare-and-swap study.base_ref from pinned oldBaseSha to newBaseSha.
+      try {
+        execFileSync('git', ['update-ref', fullBaseRef, newBaseSha, oldBaseSha], {
+          cwd: store.root,
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+      } catch {
+        throw new Error('Study base_ref moved concurrently while unlock approval was committing. Review and approve again.');
+      }
+      refUpdated = true;
+
       const previousRootRunId = current.root_run_id ?? null;
       const previousBaselineRunIds = current.baseline_run_ids ?? null;
       current.protocol_epoch = newEpoch;
@@ -1095,7 +1307,13 @@ export function approveStudyUnlock(store: Store, studyId: string, expected?: Unl
     };
   } catch (error) {
     // Rollback study.base_ref so git and ledger.db never diverge on failure.
-    try { execFileSync('git', ['branch', '-f', study.base_ref, oldBaseSha], { cwd: store.root, stdio: ['ignore', 'pipe', 'pipe'] }); } catch { /* Best-effort rollback. */ }
+    if (refUpdated) {
+      try {
+        execFileSync('git', ['update-ref', fullBaseRef, oldBaseSha, newBaseSha], { cwd: store.root, stdio: ['ignore', 'pipe', 'pipe'] });
+      } catch {
+        try { execFileSync('git', ['branch', '-f', oldBaseRef, oldBaseSha], { cwd: store.root, stdio: ['ignore', 'pipe', 'pipe'] }); } catch { /* Best-effort rollback. */ }
+      }
+    }
     throw error;
   }
 }
@@ -1377,6 +1595,8 @@ export interface PreparedStudyRunApply {
   run: Run;
   branch: string;
   base_ref: string;
+  base_ref_sha: string;
+  run_branch_sha: string;
   patch: string;
   patch_sha256: string;
   files_changed: number;
@@ -1473,8 +1693,12 @@ export function prepareStudyRunApply(
     throw new Error(`Target apply branch already exists: ${branch}`);
   }
 
-  // Verify diff between study.base_ref and run.worktree_branch touches ONLY regular files in mutable_paths.
-  const rawDiff = execFileSync('git', ['diff', '--raw', '-z', study.base_ref, run.worktree_branch], {
+  // Pin resolved commit SHAs once so moving refs cannot race between diff validation and patch extraction.
+  const baseRefSha = resolveGitCommitSha(store.root, study.base_ref);
+  const runBranchSha = resolveGitCommitSha(store.root, run.worktree_branch);
+
+  // Verify diff between pinned baseRefSha and runBranchSha touches ONLY regular files in mutable_paths.
+  const rawDiff = execFileSync('git', ['diff', '--raw', '-z', baseRefSha, runBranchSha], {
     cwd: store.root,
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -1505,7 +1729,7 @@ export function prepareStudyRunApply(
     }
   }
 
-  const patch = execFileSync('git', ['diff', '--binary', '--no-ext-diff', study.base_ref, run.worktree_branch], {
+  const patch = execFileSync('git', ['diff', '--binary', '--no-ext-diff', baseRefSha, runBranchSha], {
     cwd: store.root,
     encoding: 'utf8',
     maxBuffer: 16 * 1024 * 1024,
@@ -1514,7 +1738,7 @@ export function prepareStudyRunApply(
   if (!patch.trim()) {
     throw new Error(`Run ${runId} produced an empty patch relative to ${study.base_ref}`);
   }
-  const numstat = execFileSync('git', ['diff', '--numstat', '--no-ext-diff', study.base_ref, run.worktree_branch], {
+  const numstat = execFileSync('git', ['diff', '--numstat', '--no-ext-diff', baseRefSha, runBranchSha], {
     cwd: store.root,
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -1533,6 +1757,8 @@ export function prepareStudyRunApply(
     run,
     branch,
     base_ref: study.base_ref,
+    base_ref_sha: baseRefSha,
+    run_branch_sha: runBranchSha,
     patch,
     patch_sha256: patchSha,
     files_changed: stats.files_changed,
@@ -1545,23 +1771,52 @@ export function prepareStudyRunApply(
 
 /**
  * Apply a winning run's verified mutable diff onto a new Git branch (`mlstack/apply-<run_id>`)
- * using a temporary worktree so `main` and the user's working directory stay completely untouched.
+ * using a temporary worktree pinned to the resolved base commit and verified in-memory patch bytes
+ * so `main` and the user's working directory stay completely untouched and moving-ref/patch races cannot occur.
  */
 export function applyStudyRunToBranch(
   store: Store,
   studyId: string,
   runId: string,
-  options: { branchName?: string; expectedPatchSha256?: string } = {},
+  options: {
+    branchName?: string;
+    expectedPatchSha256?: string;
+    expectedBaseRef?: string;
+    expectedBaseRefSha?: string;
+    expectedRunBranch?: string;
+    expectedRunBranchSha?: string;
+    expectedProtocolEpoch?: number;
+    expectedRunSourceDigest?: string | null;
+  } = {},
 ): ApplyStudyRunResult {
   const prepared = prepareStudyRunApply(store, studyId, runId, { branchName: options.branchName });
+  if (options.expectedBaseRef !== undefined && prepared.base_ref !== options.expectedBaseRef) {
+    throw new Error('Study base_ref changed while apply confirmation was pending. Review and apply again.');
+  }
+  if (options.expectedBaseRefSha !== undefined && prepared.base_ref_sha !== options.expectedBaseRefSha) {
+    throw new Error('Study base_ref commit changed while apply confirmation was pending. Review and apply again.');
+  }
+  if (options.expectedRunBranch !== undefined && prepared.run.worktree_branch !== options.expectedRunBranch) {
+    throw new Error('Candidate run worktree_branch changed while apply confirmation was pending. Review and apply again.');
+  }
+  if (options.expectedRunBranchSha !== undefined && prepared.run_branch_sha !== options.expectedRunBranchSha) {
+    throw new Error('Candidate run branch commit changed while apply confirmation was pending. Review and apply again.');
+  }
+  if (options.expectedProtocolEpoch !== undefined && (prepared.study.protocol_epoch ?? 1) !== options.expectedProtocolEpoch) {
+    throw new Error('Study protocol_epoch changed while apply confirmation was pending. Review and apply again.');
+  }
+  if (options.expectedRunSourceDigest !== undefined && (prepared.run.provenance?.source_digest ?? null) !== options.expectedRunSourceDigest) {
+    throw new Error('Candidate run source_digest changed while apply confirmation was pending. Review and apply again.');
+  }
   if (options.expectedPatchSha256 && prepared.patch_sha256 !== options.expectedPatchSha256) {
     throw new Error('Run diff changed while apply confirmation was pending. Review and apply again.');
   }
 
+  const patchBytes = Buffer.from(prepared.patch, 'utf8');
   const studyDir = join(store.state, 'studies', studyId);
   mkdirSync(studyDir, { recursive: true, mode: 0o700 });
   const patchAbs = join(studyDir, `apply-${runId}.patch`);
-  writeFileSync(patchAbs, prepared.patch, { mode: 0o600 });
+  writeFileSync(patchAbs, patchBytes, { mode: 0o600 });
 
   const tempWt = join(store.state, 'worktrees', `apply-${id('wt')}`);
   mkdirSync(join(store.state, 'worktrees'), { recursive: true, mode: 0o700 });
@@ -1576,13 +1831,14 @@ export function applyStudyRunToBranch(
   };
   let commitSha: string;
   try {
-    execFileSync('git', ['worktree', 'add', '-b', prepared.branch, tempWt, prepared.base_ref], {
+    execFileSync('git', ['worktree', 'add', '-b', prepared.branch, tempWt, prepared.base_ref_sha], {
       cwd: store.root,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
-    execFileSync('git', ['apply', '--index', patchAbs], {
+    execFileSync('git', ['apply', '--index', '-'], {
       cwd: tempWt,
-      stdio: ['ignore', 'pipe', 'pipe'],
+      input: patchBytes,
+      stdio: ['pipe', 'pipe', 'pipe'],
     });
     execFileSync(
       'git',

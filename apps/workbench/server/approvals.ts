@@ -1,16 +1,17 @@
-import { execFileSync } from 'node:child_process';
-import { createHash, randomBytes } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
-import { resolve, sep } from 'node:path';
+import { randomBytes } from 'node:crypto';
 import {
   approveAutonomousStudy,
   approveStudyUnlock,
   applyStudyRunToBranch,
+  MAX_IMMUTABLE_FILE_BYTES,
   prepareStudyApproval,
   prepareStudyRunApply,
+  prepareStudyUnlockApproval,
   Store,
   type ApplyStudyRunResult,
+  type SandboxConfig,
   type Study,
+  type WatchdogConfig,
 } from '@mlstack/engine';
 import { formatUnlockReviewPrompt } from '@mlstack/autonomy';
 
@@ -30,11 +31,26 @@ export interface StudyApprovalReviewBinding {
   root_run_source_digest: string | null;
   command_template: string[];
   eval_command_template: string[] | null;
+  metric: string | null;
+  direction: 'maximize' | 'minimize' | null;
+  protocol: { dataset: string | null; split: string | null; evaluation: string | null } | null;
   immutable_paths: string[];
   mutable_paths: string[];
+  allowed_output_paths: string[];
+  symlink_caches: Record<string, string>;
   max_runs: number;
   max_wall_time_sec: number;
   max_total_wall_time_sec: number;
+  max_concurrent_runs: number;
+  promote_after_seeds: number;
+  promote_require_ci: boolean;
+  keep_top_k: number | null;
+  auto_prune: boolean;
+  auto_promote: boolean;
+  warn_eval_peeks: number | null;
+  sandbox: SandboxConfig | null;
+  sinks: string[];
+  watchdogs: WatchdogConfig | null;
   immutable_digest: string;
   approval_digest: string;
   prior_approved_at: string | null;
@@ -51,10 +67,38 @@ export interface UnlockApprovalReviewBinding {
   next_protocol_epoch: number;
   base_ref: string;
   base_ref_sha: string;
+  root_run_id: string | null;
+  root_run_source_digest: string | null;
+  command_template: string[];
+  eval_command_template: string[] | null;
+  metric: string | null;
+  direction: 'maximize' | 'minimize' | null;
+  protocol: { dataset: string | null; split: string | null; evaluation: string | null } | null;
+  immutable_paths: string[];
+  mutable_paths: string[];
+  allowed_output_paths: string[];
+  symlink_caches: Record<string, string>;
+  max_runs: number;
+  max_wall_time_sec: number;
+  max_total_wall_time_sec: number;
+  max_concurrent_runs: number;
+  promote_after_seeds: number;
+  promote_require_ci: boolean;
+  keep_top_k: number | null;
+  auto_prune: boolean;
+  auto_promote: boolean;
+  warn_eval_peeks: number | null;
+  sandbox: SandboxConfig | null;
+  sinks: string[];
+  watchdogs: WatchdogConfig | null;
   immutable_digest: string;
+  pre_unlock_approval_digest: string;
+  prior_approved_at: string | null;
+  prior_approval_digest: string | null;
   unlock_id: string;
   patch_path: string;
   patch_sha256: string;
+  patch_bytes: number;
   reason: string;
   proposed_at: string;
   proposed_by: string;
@@ -98,26 +142,9 @@ interface StoredApprovalEntry<B extends ApprovalReviewBinding = ApprovalReviewBi
 
 const DEFAULT_APPROVAL_TTL_MS = 10 * 60 * 1000;
 const MAX_STORED_APPROVALS = 512;
-const MAX_UNLOCK_PREVIEW_BYTES = 64 * 1024;
 
 function httpError(statusCode: number, message: string): Error & { statusCode: number } {
   return Object.assign(new Error(message), { statusCode });
-}
-
-function sha256(bytes: Buffer | string): string {
-  return createHash('sha256').update(bytes).digest('hex');
-}
-
-function gitRevParse(repoRoot: string, ref: string): string {
-  try {
-    return execFileSync('git', ['rev-parse', '--verify', ref], {
-      cwd: repoRoot,
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'pipe'],
-    }).trim();
-  } catch {
-    throw httpError(409, `Git ref is missing or unreadable: ${ref}`);
-  }
 }
 
 function checkOptionalStringField(
@@ -257,7 +284,7 @@ export class ApprovalBindingStore {
     const study = prepared.study;
     const config = study.config!;
     const baseRef = study.base_ref!;
-    const baseRefSha = gitRevParse(store.root, baseRef);
+    const baseRefSha = prepared.baseRefSha;
     let rootRunSourceDigest: string | null = null;
     if (study.root_run_id) {
       try {
@@ -281,11 +308,32 @@ export class ApprovalBindingStore {
       root_run_source_digest: rootRunSourceDigest,
       command_template: [...config.command_template],
       eval_command_template: config.eval_command_template ? [...config.eval_command_template] : null,
+      metric: config.metric ?? null,
+      direction: config.direction ?? null,
+      protocol: config.protocol
+        ? {
+            dataset: config.protocol.dataset ?? null,
+            split: config.protocol.split ?? null,
+            evaluation: config.protocol.evaluation ?? null,
+          }
+        : null,
       immutable_paths: [...config.immutable_paths],
       mutable_paths: [...config.mutable_paths],
+      allowed_output_paths: config.allowed_output_paths ? [...config.allowed_output_paths] : [],
+      symlink_caches: config.symlink_caches ? { ...config.symlink_caches } : {},
       max_runs: config.max_runs,
       max_wall_time_sec: config.max_wall_time_sec,
       max_total_wall_time_sec: config.max_total_wall_time_sec,
+      max_concurrent_runs: config.max_concurrent_runs ?? 1,
+      promote_after_seeds: config.promote_after_seeds ?? 1,
+      promote_require_ci: Boolean(config.promote_require_ci),
+      keep_top_k: config.keep_top_k ?? null,
+      auto_prune: Boolean(config.auto_prune),
+      auto_promote: Boolean(config.auto_promote),
+      warn_eval_peeks: config.warn_eval_peeks ?? null,
+      sandbox: config.sandbox ? { ...config.sandbox } : null,
+      sinks: config.sinks ? [...config.sinks] : [],
+      watchdogs: config.watchdogs ? { ...config.watchdogs } : null,
       immutable_digest: prepared.immutableDigest,
       approval_digest: prepared.approvalDigest,
       prior_approved_at: config.approved_at ?? null,
@@ -295,37 +343,34 @@ export class ApprovalBindingStore {
     return { ...issued, binding, prompt: prepared.prompt };
   }
 
-  /** Read-only preparation of immutable-path unlock review state. */
+  /** Read-only preparation of immutable-path unlock review state with full unfrozen patch up to Engine limit. */
   prepareUnlock(store: Store, projectRoot: string, studyId: string): {
     approval_id: string;
     created_at: string;
     expires_at: string;
     binding: UnlockApprovalReviewBinding;
     patch_preview: string;
+    patch_bytes: number;
+    patch_truncated: false;
     prompt: string;
   } {
-    const study = store.study(studyId);
-    if (study.mode !== 'autonomous' || !study.config || !study.base_ref) {
-      throw httpError(400, 'Study is not an autonomous study');
+    let prepared: ReturnType<typeof prepareStudyUnlockApproval>;
+    try {
+      prepared = prepareStudyUnlockApproval(store, studyId);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      const isBadRequest = /not an autonomous study|no pending unlock proposal/i.test(msg);
+      throw httpError(isBadRequest ? 400 : 409, msg);
     }
-    if (study.status !== 'paused_awaiting_approval' || !study.pending_unlock) {
-      throw httpError(400, 'Study has no pending unlock proposal to review');
-    }
-    const proposal = study.pending_unlock;
-    const storedPatch = resolve(store.root, proposal.patch_path);
-    if (!storedPatch.startsWith(store.root + sep) || !existsSync(storedPatch)) {
-      throw httpError(409, 'Stored unlock patch file is missing or escapes repository root');
-    }
-    const patchBytes = readFileSync(storedPatch);
-    if (sha256(patchBytes) !== proposal.patch_sha256) {
-      throw httpError(409, 'Unlock patch integrity check failed');
+    const { study, proposal, patchBytes } = prepared;
+    const config = study.config!;
+    if (patchBytes.byteLength === 0 || patchBytes.byteLength > MAX_IMMUTABLE_FILE_BYTES) {
+      throw httpError(
+        409,
+        `Unlock patch exceeds Engine review limit (${MAX_IMMUTABLE_FILE_BYTES} bytes); refusing to issue approval`,
+      );
     }
     const patchText = patchBytes.toString('utf8');
-    const patchPreview =
-      patchText.length > MAX_UNLOCK_PREVIEW_BYTES
-        ? `${patchText.slice(0, MAX_UNLOCK_PREVIEW_BYTES)}\n... [truncated]`
-        : patchText;
-    const baseRefSha = gitRevParse(store.root, study.base_ref);
     const epoch = study.protocol_epoch ?? 1;
 
     const binding: UnlockApprovalReviewBinding = {
@@ -336,19 +381,60 @@ export class ApprovalBindingStore {
       study_title: study.title,
       protocol_epoch: epoch,
       next_protocol_epoch: epoch + 1,
-      base_ref: study.base_ref,
-      base_ref_sha: baseRefSha,
-      immutable_digest: study.config.immutable_digest,
+      base_ref: study.base_ref!,
+      base_ref_sha: prepared.baseRefSha,
+      root_run_id: prepared.rootRunId,
+      root_run_source_digest: prepared.rootRunSourceDigest,
+      command_template: [...config.command_template],
+      eval_command_template: config.eval_command_template ? [...config.eval_command_template] : null,
+      metric: config.metric ?? null,
+      direction: config.direction ?? null,
+      protocol: config.protocol
+        ? {
+            dataset: config.protocol.dataset ?? null,
+            split: config.protocol.split ?? null,
+            evaluation: config.protocol.evaluation ?? null,
+          }
+        : null,
+      immutable_paths: [...config.immutable_paths],
+      mutable_paths: [...config.mutable_paths],
+      allowed_output_paths: config.allowed_output_paths ? [...config.allowed_output_paths] : [],
+      symlink_caches: config.symlink_caches ? { ...config.symlink_caches } : {},
+      max_runs: config.max_runs,
+      max_wall_time_sec: config.max_wall_time_sec,
+      max_total_wall_time_sec: config.max_total_wall_time_sec,
+      max_concurrent_runs: config.max_concurrent_runs ?? 1,
+      promote_after_seeds: config.promote_after_seeds ?? 1,
+      promote_require_ci: Boolean(config.promote_require_ci),
+      keep_top_k: config.keep_top_k ?? null,
+      auto_prune: Boolean(config.auto_prune),
+      auto_promote: Boolean(config.auto_promote),
+      warn_eval_peeks: config.warn_eval_peeks ?? null,
+      sandbox: config.sandbox ? { ...config.sandbox } : null,
+      sinks: config.sinks ? [...config.sinks] : [],
+      watchdogs: config.watchdogs ? { ...config.watchdogs } : null,
+      immutable_digest: prepared.immutableDigest,
+      pre_unlock_approval_digest: prepared.preUnlockApprovalDigest,
+      prior_approved_at: prepared.priorApprovedAt,
+      prior_approval_digest: prepared.priorApprovalDigest,
       unlock_id: proposal.id,
       patch_path: proposal.patch_path,
       patch_sha256: proposal.patch_sha256,
+      patch_bytes: patchBytes.byteLength,
       reason: proposal.reason,
       proposed_at: proposal.proposed_at,
       proposed_by: proposal.proposed_by,
     };
     const prompt = formatUnlockReviewPrompt(store, study);
     const issued = this.issue(binding);
-    return { ...issued, binding, patch_preview: patchPreview, prompt };
+    return {
+      ...issued,
+      binding,
+      patch_preview: patchText,
+      patch_bytes: patchBytes.byteLength,
+      patch_truncated: false,
+      prompt,
+    };
   }
 
   /** Read-only preparation of candidate run apply review state + exact reviewed patch. */
@@ -367,9 +453,7 @@ export class ApprovalBindingStore {
     prompt: string;
   } {
     const prepared = prepareStudyRunApply(store, studyId, runId, { branchName });
-    const baseRefSha = gitRevParse(store.root, prepared.base_ref);
     const worktreeBranch = prepared.run.worktree_branch!;
-    const runBranchSha = gitRevParse(store.root, worktreeBranch);
 
     const binding: ApplyApprovalReviewBinding = {
       kind: 'apply_run',
@@ -382,9 +466,9 @@ export class ApprovalBindingStore {
       run_source_digest: prepared.run.provenance?.source_digest ?? null,
       protocol_epoch: prepared.study.protocol_epoch ?? 1,
       base_ref: prepared.base_ref,
-      base_ref_sha: baseRefSha,
+      base_ref_sha: prepared.base_ref_sha,
       worktree_branch: worktreeBranch,
-      run_branch_sha: runBranchSha,
+      run_branch_sha: prepared.run_branch_sha,
       branch: prepared.branch,
       patch_sha256: prepared.patch_sha256,
       files_changed: prepared.files_changed,
@@ -396,7 +480,7 @@ export class ApprovalBindingStore {
     return { ...issued, binding, patch: prepared.patch, prompt: prepared.prompt };
   }
 
-  /** Re-verify bound study approval against live Engine/Git state and commit via `approveAutonomousStudy`. */
+  /** Re-verify bound study approval against live Engine/Git state inside Engine's transaction and commit via `approveAutonomousStudy`. */
   commitStudyApproval(
     store: Store,
     projectRoot: string,
@@ -415,39 +499,18 @@ export class ApprovalBindingStore {
     checkOptionalStringField(body, 'immutable_digest', binding.immutable_digest, 'immutable_digest');
     checkOptionalStringField(body, 'approval_digest', binding.approval_digest, 'approval_digest');
 
-    const liveStudy = store.study(studyId);
-    if (liveStudy.mode !== 'autonomous' || !liveStudy.config || !liveStudy.base_ref) {
-      throw httpError(409, 'Study is no longer eligible for autonomous study approval');
-    }
-    if ((liveStudy.status ?? 'active') !== binding.study_status) {
-      throw httpError(409, 'Study status changed while approval was pending. Review and approve again.');
-    }
-    if ((liveStudy.protocol_epoch ?? 1) !== binding.protocol_epoch) {
-      throw httpError(409, 'Study protocol_epoch changed while approval was pending. Review and approve again.');
-    }
-    if (liveStudy.base_ref !== binding.base_ref || gitRevParse(store.root, liveStudy.base_ref) !== binding.base_ref_sha) {
-      throw httpError(409, 'Study base_ref changed while approval was pending. Review and approve again.');
-    }
-    if ((liveStudy.root_run_id ?? null) !== binding.root_run_id) {
-      throw httpError(409, 'Study baseline root_run_id changed while approval was pending. Review and approve again.');
-    }
-    if (binding.root_run_id) {
-      const liveRootSourceDigest = store.run(binding.root_run_id).provenance?.source_digest ?? null;
-      if (liveRootSourceDigest !== binding.root_run_source_digest) {
-        throw httpError(409, 'Baseline source_digest changed while approval was pending. Review and approve again.');
-      }
-    }
-    if (
-      (liveStudy.config.approved_at ?? null) !== binding.prior_approved_at ||
-      (liveStudy.config.approval_digest ?? null) !== binding.prior_approval_digest
-    ) {
-      throw httpError(409, 'Study approval state changed while approval was pending. Refresh and review again.');
-    }
-
     try {
       const study = approveAutonomousStudy(store, studyId, {
         expectedImmutableDigest: binding.immutable_digest,
         expectedApprovalDigest: binding.approval_digest,
+        expectedBaseRef: binding.base_ref,
+        expectedBaseRefSha: binding.base_ref_sha,
+        expectedProtocolEpoch: binding.protocol_epoch,
+        expectedStudyStatus: binding.study_status,
+        expectedRootRunId: binding.root_run_id,
+        expectedRootRunSourceDigest: binding.root_run_source_digest,
+        expectedPriorApprovedAt: binding.prior_approved_at,
+        expectedPriorApprovalDigest: binding.prior_approval_digest,
       });
       return { approved: true, study };
     } catch (error) {
@@ -456,7 +519,7 @@ export class ApprovalBindingStore {
     }
   }
 
-  /** Re-verify bound unlock approval against live Engine/Git state and commit via `approveStudyUnlock`. */
+  /** Re-verify bound unlock approval (full pre-unlock config, prior approval, refs, patch) inside Engine's transaction and commit via `approveStudyUnlock`. */
   commitUnlockApproval(
     store: Store,
     projectRoot: string,
@@ -475,25 +538,24 @@ export class ApprovalBindingStore {
     checkOptionalStringField(body, 'base_ref_sha', binding.base_ref_sha, 'base_ref_sha');
     checkOptionalNumberField(body, 'protocol_epoch', binding.protocol_epoch, 'protocol_epoch');
     checkOptionalStringField(body, 'immutable_digest', binding.immutable_digest, 'immutable_digest');
-
-    const liveStudy = store.study(studyId);
-    if (liveStudy.status !== 'paused_awaiting_approval' || !liveStudy.pending_unlock || !liveStudy.config || !liveStudy.base_ref) {
-      throw httpError(409, 'Study unlock state changed while approval was pending. Refresh and review again.');
-    }
-    if ((liveStudy.protocol_epoch ?? 1) !== binding.protocol_epoch) {
-      throw httpError(409, 'Study protocol_epoch changed while unlock approval was pending');
-    }
-    if (liveStudy.base_ref !== binding.base_ref || gitRevParse(store.root, liveStudy.base_ref) !== binding.base_ref_sha) {
-      throw httpError(409, 'Study base_ref changed while unlock approval was pending');
-    }
-    if (liveStudy.config.immutable_digest !== binding.immutable_digest) {
-      throw httpError(409, 'Study immutable_digest changed while unlock approval was pending');
-    }
+    checkOptionalStringField(body, 'pre_unlock_approval_digest', binding.pre_unlock_approval_digest, 'pre_unlock_approval_digest');
+    checkOptionalStringField(body, 'prior_approved_at', binding.prior_approved_at, 'prior_approved_at');
+    checkOptionalStringField(body, 'prior_approval_digest', binding.prior_approval_digest, 'prior_approval_digest');
+    checkOptionalStringField(body, 'root_run_id', binding.root_run_id, 'root_run_id');
 
     try {
       const result = approveStudyUnlock(store, studyId, {
         expectedUnlockId: binding.unlock_id,
         expectedPatchSha256: binding.patch_sha256,
+        expectedProtocolEpoch: binding.protocol_epoch,
+        expectedBaseRef: binding.base_ref,
+        expectedBaseRefSha: binding.base_ref_sha,
+        expectedImmutableDigest: binding.immutable_digest,
+        expectedPreUnlockApprovalDigest: binding.pre_unlock_approval_digest,
+        expectedPriorApprovedAt: binding.prior_approved_at,
+        expectedPriorApprovalDigest: binding.prior_approval_digest,
+        expectedRootRunId: binding.root_run_id,
+        expectedRootRunSourceDigest: binding.root_run_source_digest,
       });
       return { approved: true, result };
     } catch (error) {
@@ -533,34 +595,16 @@ export class ApprovalBindingStore {
     checkOptionalStringField(body, 'patch_sha256', binding.patch_sha256, 'patch_sha256');
     checkOptionalNumberField(body, 'protocol_epoch', binding.protocol_epoch, 'protocol_epoch');
 
-    const liveStudy = store.study(studyId);
-    if (!liveStudy.base_ref || liveStudy.base_ref !== binding.base_ref) {
-      throw httpError(409, 'Study base_ref changed while apply approval was pending');
-    }
-    if (gitRevParse(store.root, liveStudy.base_ref) !== binding.base_ref_sha) {
-      throw httpError(409, 'Study base_ref commit changed while apply approval was pending');
-    }
-    if ((liveStudy.protocol_epoch ?? 1) !== binding.protocol_epoch) {
-      throw httpError(409, 'Study protocol_epoch changed while apply approval was pending');
-    }
-    const liveRun = store.run(binding.run_id);
-    if (liveRun.study_id !== studyId) {
-      throw httpError(409, `Run ${binding.run_id} does not belong to study ${studyId}`);
-    }
-    if (!liveRun.worktree_branch || liveRun.worktree_branch !== binding.worktree_branch) {
-      throw httpError(409, 'Candidate run worktree_branch changed while apply approval was pending');
-    }
-    if (gitRevParse(store.root, liveRun.worktree_branch) !== binding.run_branch_sha) {
-      throw httpError(409, 'Candidate run branch commit changed while apply approval was pending');
-    }
-    if ((liveRun.provenance?.source_digest ?? null) !== binding.run_source_digest) {
-      throw httpError(409, 'Candidate run source_digest changed while apply approval was pending');
-    }
-
     try {
       const result = applyStudyRunToBranch(store, studyId, binding.run_id, {
         branchName: binding.branch,
         expectedPatchSha256: binding.patch_sha256,
+        expectedBaseRef: binding.base_ref,
+        expectedBaseRefSha: binding.base_ref_sha,
+        expectedRunBranch: binding.worktree_branch,
+        expectedRunBranchSha: binding.run_branch_sha,
+        expectedProtocolEpoch: binding.protocol_epoch,
+        expectedRunSourceDigest: binding.run_source_digest,
       });
       return { applied: true, result };
     } catch (error) {

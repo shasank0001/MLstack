@@ -21,6 +21,7 @@ import {
   prepareAutonomousRun,
   prepareStudyApproval,
   prepareStudyRunApply,
+  prepareStudyUnlockApproval,
   promoteCandidate,
   propose,
   proposeStudyUnlock,
@@ -141,6 +142,13 @@ export async function opApproveStudy(
   const study = approveAutonomousStudy(store, studyId, {
     expectedImmutableDigest: prepared.immutableDigest,
     expectedApprovalDigest: prepared.approvalDigest,
+    expectedBaseRef: prepared.study.base_ref ?? undefined,
+    expectedBaseRefSha: prepared.baseRefSha,
+    expectedProtocolEpoch: prepared.study.protocol_epoch ?? 1,
+    expectedStudyStatus: prepared.study.status ?? 'active',
+    expectedRootRunId: prepared.study.root_run_id ?? null,
+    expectedPriorApprovedAt: prepared.study.config?.approved_at ?? null,
+    expectedPriorApprovalDigest: prepared.study.config?.approval_digest ?? null,
   });
   return { approved: true, study };
 }
@@ -183,6 +191,12 @@ export async function opApplyStudyRun(
   const result = applyStudyRunToBranch(store, studyId, runId, {
     branchName: prepared.branch,
     expectedPatchSha256: prepared.patch_sha256,
+    expectedBaseRef: prepared.base_ref,
+    expectedBaseRefSha: prepared.base_ref_sha,
+    expectedRunBranch: prepared.run.worktree_branch ?? undefined,
+    expectedRunBranchSha: prepared.run_branch_sha,
+    expectedProtocolEpoch: prepared.study.protocol_epoch ?? 1,
+    expectedRunSourceDigest: prepared.run.provenance?.source_digest ?? null,
   });
   return { applied: true, result };
 }
@@ -220,7 +234,8 @@ export async function opApproveStudyUnlock(
         : 'Study has no pending unlock proposal to approve',
     );
   }
-  const proposal = target.pending_unlock;
+  const prepared = prepareStudyUnlockApproval(store, studyId);
+  const proposal = prepared.proposal;
   const message = options.detailedPrompt
     ? formatUnlockReviewPrompt(store, target)
     : `Approve unlock for study ${studyId} (epoch ${target.protocol_epoch ?? 1} -> ${(target.protocol_epoch ?? 1) + 1})?\nReason: ${proposal.reason}\nPatch: ${proposal.patch_path} (sha256: ${proposal.patch_sha256})`;
@@ -230,6 +245,15 @@ export async function opApproveStudyUnlock(
   const result = approveStudyUnlock(store, studyId, {
     expectedUnlockId: proposal.id,
     expectedPatchSha256: proposal.patch_sha256,
+    expectedProtocolEpoch: prepared.study.protocol_epoch ?? 1,
+    expectedBaseRef: prepared.study.base_ref ?? undefined,
+    expectedBaseRefSha: prepared.baseRefSha,
+    expectedImmutableDigest: prepared.immutableDigest,
+    expectedPreUnlockApprovalDigest: prepared.preUnlockApprovalDigest,
+    expectedPriorApprovedAt: prepared.priorApprovedAt,
+    expectedPriorApprovalDigest: prepared.priorApprovalDigest,
+    expectedRootRunId: prepared.rootRunId,
+    expectedRootRunSourceDigest: prepared.rootRunSourceDigest,
   });
   return { approved: true, result };
 }
