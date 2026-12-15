@@ -1,0 +1,167 @@
+import {
+  evaluateStudyReadiness,
+  Store,
+} from '@mlstack/engine';
+import {
+  runAutoModeStudy,
+  type AgentAdapter,
+  type AgentTurnEvent,
+  type AutoModeEvent,
+  type AutoModeOptions,
+  type AutoModeRunResult,
+} from '@mlstack/autonomy';
+
+export interface LiveAutoModeStatus {
+  study_id: string;
+  running: boolean;
+  adapter_name: string | null;
+  started_at: string | null;
+  finished_at: string | null;
+  last_stopped_reason: string | null;
+  last_error: string | null;
+  turns_executed: number;
+}
+
+interface ActiveSession {
+  studyId: string;
+  controller: AbortController;
+  promise: Promise<AutoModeRunResult>;
+  status: LiveAutoModeStatus;
+}
+
+/**
+ * Lightweight in-process supervisor for active Auto Mode loops triggered from the Workbench UI.
+ * Holds zero duplicate experiment state — only the live AbortController and transient execution status.
+ */
+export class AutoModeController {
+  private readonly sessions = new Map<string, ActiveSession>();
+  private readonly history = new Map<string, LiveAutoModeStatus>();
+
+  getStatus(studyId: string): LiveAutoModeStatus {
+    const active = this.sessions.get(studyId);
+    if (active) return { ...active.status };
+    const prev = this.history.get(studyId);
+    if (prev) return { ...prev };
+    return {
+      study_id: studyId,
+      running: false,
+      adapter_name: null,
+      started_at: null,
+      finished_at: null,
+      last_stopped_reason: null,
+      last_error: null,
+      turns_executed: 0,
+    };
+  }
+
+  getAllStatuses(): Record<string, LiveAutoModeStatus> {
+    const out: Record<string, LiveAutoModeStatus> = {};
+    for (const [id, st] of this.history.entries()) out[id] = { ...st };
+    for (const [id, sess] of this.sessions.entries()) out[id] = { ...sess.status };
+    return out;
+  }
+
+  start(
+    projectRoot: string,
+    studyId: string,
+    adapter: AgentAdapter,
+    options: {
+      maxTurns?: number;
+      pollIntervalMs?: number;
+      turnTimeoutSec?: number;
+      waitOnPause?: boolean;
+      onAutoModeEvent?: (studyId: string, event: AutoModeEvent) => void;
+      onTurnEvent?: (studyId: string, event: AgentTurnEvent) => void;
+    } = {},
+  ): LiveAutoModeStatus {
+    const existing = this.sessions.get(studyId);
+    if (existing) return { ...existing.status };
+
+    const checkStore = new Store(projectRoot, { readOnly: true });
+    try {
+      const readiness = evaluateStudyReadiness(checkStore, studyId);
+      if (!readiness.can_start_auto_mode) {
+        throw new Error(
+          `Study ${studyId} cannot start Auto Mode (readiness=${readiness.readiness}, approved=${readiness.approved}): ${readiness.next_steps[0] ?? 'resolve failing readiness checks'}`,
+        );
+      }
+    } finally {
+      checkStore.close();
+    }
+
+    const controller = new AbortController();
+    const status: LiveAutoModeStatus = {
+      study_id: studyId,
+      running: true,
+      adapter_name: adapter.name,
+      started_at: new Date().toISOString(),
+      finished_at: null,
+      last_stopped_reason: null,
+      last_error: null,
+      turns_executed: 0,
+    };
+
+    const runOptions: AutoModeOptions = {
+      maxTurns: options.maxTurns,
+      pollIntervalMs: options.pollIntervalMs ?? 200,
+      turnTimeoutSec: options.turnTimeoutSec ?? 120,
+      waitOnPause: options.waitOnPause ?? false,
+      waitForDrain: true,
+      signal: controller.signal,
+      onEvent: (ev) => {
+        if (ev.type === 'turn_completed') {
+          status.turns_executed += 1;
+        }
+        options.onAutoModeEvent?.(studyId, ev);
+      },
+      onTurnEvent: (ev) => {
+        options.onTurnEvent?.(studyId, ev);
+      },
+    };
+
+    const promise = (async () => {
+      const loopStore = new Store(projectRoot);
+      try {
+        const result = await runAutoModeStudy(loopStore, studyId, adapter, runOptions);
+        status.running = false;
+        status.finished_at = new Date().toISOString();
+        status.last_stopped_reason = result.stopped_reason;
+        status.turns_executed = result.turns_executed;
+        this.history.set(studyId, { ...status });
+        return result;
+      } catch (error) {
+        status.running = false;
+        status.finished_at = new Date().toISOString();
+        status.last_error = error instanceof Error ? error.message : String(error);
+        status.last_stopped_reason = 'error';
+        this.history.set(studyId, { ...status });
+        throw error;
+      } finally {
+        loopStore.close();
+        this.sessions.delete(studyId);
+      }
+    })();
+
+    // Prevent unhandled rejection when loop fails asynchronously.
+    promise.catch(() => {});
+
+    this.sessions.set(studyId, { studyId, controller, promise, status });
+    return { ...status };
+  }
+
+  stop(studyId: string): boolean {
+    const active = this.sessions.get(studyId);
+    if (!active) return false;
+    active.controller.abort();
+    return true;
+  }
+
+  async stopAll(): Promise<void> {
+    const pending: Promise<unknown>[] = [];
+    for (const sess of this.sessions.values()) {
+      sess.controller.abort();
+      pending.push(sess.promise.catch(() => {}));
+    }
+    await Promise.all(pending);
+  }
+}

@@ -19,11 +19,13 @@ import './src/supervisor.js';
 import './src/telemetry-sink.js';
 import { listProfiles, loadProfile } from './workflows/profiles.js';
 import { inspectDataset } from './integrations/dataset-inspect/index.js';
+import { startWorkbenchUi } from './apps/workbench/server/index.js';
 
 registerMlctlExtensions({
   listProfiles,
   loadProfile,
   inspectDataset,
+  launchWorkbenchUi: startWorkbenchUi,
 });
 
 export { formatMlctlHelp, runMlctl, type MlctlOptions };

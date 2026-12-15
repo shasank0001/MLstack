@@ -357,6 +357,24 @@ test('workflows/ and integrations/ obey isolation boundaries (Pi/TypeBox isolate
       }
     }
   }
+
+  const workbenchServerDir = join(REPO_ROOT, 'apps', 'workbench', 'server');
+  for (const file of collectTsFiles(workbenchServerDir)) {
+    const relFile = relative(REPO_ROOT, file);
+    for (const spec of extractModuleSpecifiers(file)) {
+      assert.ok(
+        !spec.startsWith('@earendil-works/') && !spec.startsWith('typebox') && !spec.startsWith('react') && !spec.startsWith('vite'),
+        `${relFile} in apps/workbench/server/ imports forbidden package "${spec}"`,
+      );
+      if (spec.startsWith('.')) {
+        const target = resolve(dirname(file), spec);
+        assert.ok(
+          relative(piDir, target).startsWith('..'),
+          `${relFile} in apps/workbench/server/ must not import from integrations/pi/: "${spec}"`,
+        );
+      }
+    }
+  }
 });
 
 test('src/, workflows/, integrations/, and all packages/*/src/ TypeScript module graphs have zero import cycles', () => {
@@ -364,6 +382,7 @@ test('src/, workflows/, integrations/, and all packages/*/src/ TypeScript module
     join(REPO_ROOT, 'src'),
     join(REPO_ROOT, 'workflows'),
     join(REPO_ROOT, 'integrations'),
+    join(REPO_ROOT, 'apps', 'workbench', 'server'),
     ...readdirSync(PACKAGES_DIR, { withFileTypes: true })
       .filter(e => e.isDirectory())
       .map(e => join(PACKAGES_DIR, e.name, 'src'))

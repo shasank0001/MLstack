@@ -99,6 +99,7 @@ Commands (read-only commands read .mlstack/ledger.db directly in WAL mode):
   mlctl cancel <run_id> [--orphan] [--yes]          (--orphan requires human TTY confirmation)
   mlctl sink list | status [<run_id>] | retry <run_id> [--sink <name>]
   mlctl events [--limit <n>] [--since <seq>] [--aggregate <id>] [--type <type>]
+  mlctl ui [--port <n>] [--host <addr>] [--project <dir>] [--mock-acp]
 `;
 }
 
@@ -226,6 +227,9 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
       'metrics-regex': { type: 'string' },
       sink: { type: 'string' },
       out: { type: 'string' },
+      port: { type: 'string' },
+      host: { type: 'string' },
+      'mock-acp': { type: 'boolean', default: false },
     },
   });
 
@@ -235,6 +239,20 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
   }
 
   const ext = resolveMlctlExtensions(options.extensions);
+  if (cmd === 'ui') {
+    if (!ext.launchWorkbenchUi) {
+      throw new Error('Workbench UI extension is not registered in this CLI runtime');
+    }
+    const root = resolve(values.project ?? process.env.MLSTACK_PROJECT ?? process.cwd());
+    const port = parseIntFlag(values.port, '--port', 0);
+    const result = await ext.launchWorkbenchUi({
+      projectRoot: root,
+      host: values.host ?? '127.0.0.1',
+      port: port ?? 4173,
+      mockAcp: values['mock-acp'],
+    });
+    return { code: 0, output: result };
+  }
   if (cmd === 'inspect' || (cmd === 'dataset' && sub === 'inspect')) {
     if (!ext.inspectDataset) {
       throw new Error('Dataset inspection extension is not registered in this CLI runtime');

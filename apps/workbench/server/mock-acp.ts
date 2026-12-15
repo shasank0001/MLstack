@@ -1,0 +1,170 @@
+import type {
+  AgentAdapter,
+  AgentTurnEvent,
+  AgentTurnRequest,
+  AgentTurnResult,
+  ProposedRunSpecInput,
+} from '@mlstack/autonomy';
+
+export interface MockAntigravityOptions {
+  /** Artificial per-event streaming delay in ms (default 0 for fast deterministic tests). */
+  delayMs?: number;
+  /** Optional canned proposal returned when running in act mode with a study statePacket. */
+  proposalFactory?: (request: AgentTurnRequest) => ProposedRunSpecInput[] | null;
+}
+
+function sleep(ms: number): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+/**
+ * Deterministic offline mock adapter matching `AntigravityAcpAdapter`'s streaming event contract.
+ * Used when `--mock-acp` is passed or when no local Antigravity ACP binary is installed,
+ * guaranteeing zero live provider calls in demos and automated tests.
+ */
+export class MockAntigravityAcpAdapter implements AgentAdapter {
+  readonly name = 'mock-antigravity-acp';
+
+  constructor(private readonly options: MockAntigravityOptions = {}) {}
+
+  async runTurn(request: AgentTurnRequest): Promise<AgentTurnResult> {
+    if (request.permissions.mode !== 'act' && request.permissions.allow_execution) {
+      throw new Error(
+        `Invalid adapter permissions: allow_execution=true is forbidden in ${request.permissions.mode} mode`,
+      );
+    }
+
+    const delay = this.options.delayMs ?? 0;
+    const events: AgentTurnEvent[] = [];
+    const emit = async (event: AgentTurnEvent) => {
+      events.push(event);
+      request.onEvent?.(event);
+      await sleep(delay);
+    };
+
+    if (request.signal?.aborted) {
+      return {
+        summary: 'Mock ACP turn cancelled before start',
+        status: 'cancelled',
+        transcriptRef: null,
+        events,
+      };
+    }
+
+    const mode = request.permissions.mode;
+    const promptLower = request.prompt.toLowerCase();
+
+    await emit({
+      type: 'status',
+      state: 'session_started',
+      detail: `mock-session-${Date.now()}`,
+      timestamp: new Date().toISOString(),
+    });
+
+    await emit({
+      type: 'thought',
+      text: `Inspecting workspace in ${mode} mode (offline mock ACP). Checking study contract, readiness, and recent runs.`,
+      timestamp: new Date().toISOString(),
+    });
+
+    await emit({
+      type: 'tool_call',
+      callId: 'mock-call-1',
+      name: 'inspect_workspace',
+      status: 'in_progress',
+      input: { mode, worktreeDir: request.worktreeDir },
+      timestamp: new Date().toISOString(),
+    });
+
+    await emit({
+      type: 'permission',
+      requestId: 'mock-perm-1',
+      action: 'read workspace state',
+      allowed: true,
+      reason: `Read-only inspection permitted in ${mode} mode`,
+      timestamp: new Date().toISOString(),
+    });
+
+    await emit({
+      type: 'tool_result',
+      callId: 'mock-call-1',
+      name: 'inspect_workspace',
+      output: {
+        study_id: request.statePacket?.study.id ?? null,
+        mode,
+        runs_completed: request.statePacket?.locks_and_budget?.runs_used ?? 0,
+      },
+      timestamp: new Date().toISOString(),
+    });
+
+    // Demonstrate host-enforced permission denial if prompt asks to edit while in discuss mode.
+    if (mode === 'discuss' && (promptLower.includes('edit') || promptLower.includes('modify') || promptLower.includes('run'))) {
+      await emit({
+        type: 'permission',
+        requestId: 'mock-perm-2',
+        action: 'edit repository files',
+        allowed: false,
+        reason: 'discuss mode is strictly read-only',
+        timestamp: new Date().toISOString(),
+      });
+    }
+
+    const customProposals = this.options.proposalFactory?.(request) ?? null;
+    if (customProposals && customProposals.length > 0 && mode === 'act') {
+      const limited =
+        request.maxProposedRuns && request.maxProposedRuns > 0
+          ? customProposals.slice(0, request.maxProposedRuns)
+          : customProposals;
+      const summary = `Mock Antigravity ACP proposed ${limited.length} candidate run(s): ${limited.map(r => r.name).join(', ')}.`;
+      await emit({
+        type: 'message',
+        text: summary,
+        timestamp: new Date().toISOString(),
+      });
+      return {
+        summary,
+        proposedRunSpec: limited[0],
+        proposedRuns: limited,
+        status: 'proposed',
+        transcriptRef: null,
+        events,
+      };
+    }
+
+    let reply: string;
+    if (promptLower.includes('onboard') || promptLower.includes('setup') || promptLower.includes('baseline')) {
+      reply = [
+        '### Onboarding Summary (Offline Mock ACP)',
+        '- **Step 1:** Verify or import historical runs (`mlctl run import`) or launch a managed baseline (`mlctl run propose` -> `approve` -> `launch`).',
+        '- **Step 2:** Adopt the Engine-verified baseline (`mlctl study adopt-baseline`) and attach an Autonomous Study Contract with locked `immutable_paths` and `mutable_paths`.',
+        '- **Step 3:** Review the **Study Contract Readiness** card and click **Approve Study** to unlock Auto Mode.',
+      ].join('\n');
+    } else if (request.statePacket) {
+      const st = request.statePacket.study;
+      const best = request.statePacket.best_run;
+      reply = [
+        `Reviewed study **${st.title}** (\`${st.id}\`, status: \`${st.status}\`, epoch ${st.protocol_epoch}).`,
+        best
+          ? `Current best run: \`${best.name}\` (\`${best.id}\`) with ${best.metric}=${best.value}.`
+          : 'No completed baseline/best run recorded yet.',
+        `Active mode: \`${mode}\`. Ready for your next instruction or Auto Mode launch.`,
+      ].join(' ');
+    } else {
+      reply = `[Offline Mock ACP · ${mode} mode] Received: "${request.prompt.slice(0, 140)}". Connect a local Antigravity ACP binary (or set MLSTACK_ANTIGRAVITY_ACP_BIN) for live reasoning turns.`;
+    }
+
+    await emit({
+      type: 'message',
+      text: reply,
+      timestamp: new Date().toISOString(),
+    });
+
+    return {
+      summary: reply,
+      status: 'completed',
+      transcriptRef: null,
+      events,
+    };
+  }
+}

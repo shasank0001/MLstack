@@ -5,22 +5,32 @@ export interface DatasetInspectOptions {
   maxColumns?: number;
 }
 
+export interface WorkbenchUiLaunchOptions {
+  projectRoot: string;
+  host?: string;
+  port?: number;
+  mockAcp?: boolean;
+  noWait?: boolean;
+}
+
 export interface MlctlExtensions {
   inspectDataset?: (targetPath: string, options?: DatasetInspectOptions) => unknown;
   listProfiles?: () => unknown[];
   loadProfile?: (name?: string) => unknown;
+  launchWorkbenchUi?: (options: WorkbenchUiLaunchOptions) => Promise<unknown>;
 }
 
 const registeredExtensions: MlctlExtensions = {};
 
 /**
- * Register optional external integration providers (dataset inspection, bundled profiles)
+ * Register optional external integration providers (dataset inspection, bundled profiles, workbench UI)
  * into `@mlstack/cli` while keeping the core CLI package free of external integration imports.
  */
 export function registerMlctlExtensions(extensions: Partial<MlctlExtensions>): void {
   if (extensions.inspectDataset) registeredExtensions.inspectDataset = extensions.inspectDataset;
   if (extensions.listProfiles) registeredExtensions.listProfiles = extensions.listProfiles;
   if (extensions.loadProfile) registeredExtensions.loadProfile = extensions.loadProfile;
+  if (extensions.launchWorkbenchUi) registeredExtensions.launchWorkbenchUi = extensions.launchWorkbenchUi;
 }
 
 export function resolveMlctlExtensions(overrides?: Partial<MlctlExtensions>): MlctlExtensions {
@@ -28,5 +38,6 @@ export function resolveMlctlExtensions(overrides?: Partial<MlctlExtensions>): Ml
     inspectDataset: overrides?.inspectDataset ?? registeredExtensions.inspectDataset,
     listProfiles: overrides?.listProfiles ?? registeredExtensions.listProfiles,
     loadProfile: overrides?.loadProfile ?? registeredExtensions.loadProfile,
+    launchWorkbenchUi: overrides?.launchWorkbenchUi ?? registeredExtensions.launchWorkbenchUi,
   };
 }

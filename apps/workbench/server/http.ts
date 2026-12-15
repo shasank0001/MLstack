@@ -1,0 +1,858 @@
+import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { dirname, extname, join, normalize, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import type { MetricPoint } from '@mlstack/contracts';
+import {
+  metricPoints,
+  readLiveMetrics,
+  Store,
+  type Run,
+} from '@mlstack/engine';
+import {
+  buildReportData,
+  type AggregationPoint,
+  type ExperimentResult,
+} from '@mlstack/evaluate';
+import {
+  buildDecisionReport,
+  buildStudyStatePacket,
+  type AgentAdapter,
+  type AgentPermissionMode,
+  type AgentTurnEvent,
+  type AutoModeEvent,
+  type StudyStatePacket,
+} from '@mlstack/autonomy';
+import {
+  opAdoptBaseline,
+  opApplyStudyRun,
+  opApproveStudy,
+  opApproveStudyUnlock,
+  opCancelRun,
+  opCompareRuns,
+  opCreateStudy,
+  opListEvents,
+  opListRuns,
+  opListStudies,
+  opPauseStudy,
+  opReconcile,
+  opRejectStudyUnlock,
+  opResumeStudy,
+  opRunDiff,
+  opRunLogs,
+  opRunTree,
+  opShowRun,
+  opShowStudy,
+  opStatus,
+  opSteerStudy,
+  opStopStudy,
+  opStudyReadiness,
+  opStudyStep,
+} from '@mlstack/cli';
+import {
+  AntigravityAcpAdapter,
+  discoverAntigravityAcpBinary,
+} from '../../../integrations/agents/antigravity/index.js';
+import { AutoModeController } from './auto-mode-controller.js';
+import { MockAntigravityAcpAdapter } from './mock-acp.js';
+
+export interface WorkbenchServerOptions {
+  projectRoot: string;
+  host?: string;
+  port?: number;
+  /** Force offline mock ACP mode (zero live provider calls). */
+  mockAcp?: boolean;
+  /** Optional explicit AgentAdapter override (primarily for tests). */
+  adapter?: AgentAdapter;
+  /** Optional explicit path to the built static web directory (defaults to apps/workbench/dist/web). */
+  staticDir?: string;
+  /** SSE SQLite WAL polling interval in ms (default 250ms). */
+  ssePollIntervalMs?: number;
+}
+
+export interface WorkbenchServerHandle {
+  server: Server;
+  host: string;
+  port: number;
+  url: string;
+  token: string;
+  acpMode: 'antigravity' | 'mock';
+  acpDetail: string;
+  close: () => Promise<void>;
+}
+
+const MIME_TYPES: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.ico': 'image/x-icon',
+  '.txt': 'text/plain; charset=utf-8',
+};
+
+const MAX_BODY_BYTES = 1024 * 1024; // 1 MiB
+
+function defaultStaticDir(): string {
+  const here = dirname(fileURLToPath(import.meta.url));
+  // Compiled path: <repoRoot>/dist/apps/workbench/server/http.js -> <repoRoot>/apps/workbench/dist/web
+  const fromDist = resolve(here, '../../../../apps/workbench/dist/web');
+  if (existsSync(fromDist)) return fromDist;
+  // Fallback when invoked from source tree
+  return resolve(here, '../dist/web');
+}
+
+function isLoopbackHost(host: string): boolean {
+  const clean = host.trim().toLowerCase();
+  return clean === '127.0.0.1' || clean === 'localhost' || clean === '::1';
+}
+
+function isAllowedHostHeader(hostHeader: string | undefined, boundHost: string): boolean {
+  if (!isLoopbackHost(boundHost)) return true;
+  if (!hostHeader) return true;
+  // Strip optional :port (handling IPv6 [::1]:port)
+  let hostname = hostHeader.trim().toLowerCase();
+  if (hostname.startsWith('[')) {
+    const end = hostname.indexOf(']');
+    hostname = end > 0 ? hostname.slice(1, end) : hostname;
+  } else {
+    const colon = hostname.lastIndexOf(':');
+    if (colon >= 0) hostname = hostname.slice(0, colon);
+  }
+  return isLoopbackHost(hostname);
+}
+
+function tokensMatch(expected: string, actual: string | undefined): boolean {
+  if (!actual) return false;
+  const a = Buffer.from(expected, 'utf8');
+  const b = Buffer.from(actual, 'utf8');
+  if (a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
+}
+
+function sendJson(res: ServerResponse, status: number, payload: unknown): void {
+  const body = JSON.stringify(payload);
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+  });
+  res.end(body);
+}
+
+async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for await (const chunk of req) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    total += buf.length;
+    if (total > MAX_BODY_BYTES) {
+      throw Object.assign(new Error('Request body exceeds 1 MiB limit'), { statusCode: 413 });
+    }
+    chunks.push(buf);
+  }
+  const raw = Buffer.concat(chunks).toString('utf8').trim();
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw Object.assign(new Error('Request body must be a JSON object'), { statusCode: 400 });
+    }
+    return parsed as Record<string, unknown>;
+  } catch (err) {
+    if (err instanceof Error && 'statusCode' in err) throw err;
+    throw Object.assign(new Error('Invalid JSON request body'), { statusCode: 400 });
+  }
+}
+
+function resolveAdapter(options: WorkbenchServerOptions): {
+  adapter: AgentAdapter;
+  acpMode: 'antigravity' | 'mock';
+  acpDetail: string;
+} {
+  if (options.adapter) {
+    return {
+      adapter: options.adapter,
+      acpMode: options.mockAcp ? 'mock' : 'antigravity',
+      acpDetail: `Custom adapter (${options.adapter.name})`,
+    };
+  }
+  if (options.mockAcp) {
+    return {
+      adapter: new MockAntigravityAcpAdapter(),
+      acpMode: 'mock',
+      acpDetail: 'Offline mock ACP mode (--mock-acp)',
+    };
+  }
+  try {
+    const found = discoverAntigravityAcpBinary();
+    return {
+      adapter: new AntigravityAcpAdapter({ executablePath: found.executable, args: found.args }),
+      acpMode: 'antigravity',
+      acpDetail: `Antigravity ACP (${found.source}: ${found.executable})`,
+    };
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    return {
+      adapter: new MockAntigravityAcpAdapter(),
+      acpMode: 'mock',
+      acpDetail: `Automatic offline fallback (${reason})`,
+    };
+  }
+}
+
+function buildStudyReportPayload(store: Store, studyId: string) {
+  const study = store.study(studyId);
+  const runs = store.list<Run>('runs').filter(r => r.study_id === studyId);
+  const results: ExperimentResult[] = runs.map(run => {
+    let pts: MetricPoint[] = [];
+    try {
+      pts = run.ingestion === 'complete' ? metricPoints(store, run) : readLiveMetrics(store, run);
+    } catch {
+      pts = [];
+    }
+    return { run, metrics: pts };
+  });
+  let packet: ReturnType<typeof buildStudyStatePacket> | null = null;
+  try {
+    packet = buildStudyStatePacket(store, studyId);
+  } catch {
+    packet = null;
+  }
+  const reportData = buildReportData({
+    study,
+    results,
+    best_run: packet?.best_run
+      ? { metric: packet.best_run.metric, value: packet.best_run.value }
+      : null,
+  });
+  const jobs = store.list('jobs').filter((j): j is { run_id: string } & Record<string, unknown> => {
+    return Boolean(j && typeof j === 'object' && runs.some(r => r.id === (j as { run_id?: string }).run_id));
+  });
+  return { report: reportData, jobs };
+}
+
+function parseMode(raw: unknown): AgentPermissionMode {
+  if (raw === 'discuss' || raw === 'plan' || raw === 'act') return raw;
+  throw Object.assign(new Error(`Invalid mode: ${String(raw)} (expected discuss, plan, or act)`), { statusCode: 400 });
+}
+
+function emptyOnboardingPacket(): StudyStatePacket {
+  return {
+    schema_version: 1,
+    iteration: 0,
+    can_continue: false,
+    next_action: 'study_inactive',
+    next_action_reason: 'Interactive onboarding session (no active study selected)',
+    study: {
+      id: 'onboarding',
+      title: 'Workspace Onboarding',
+      hypothesis: '',
+      mode: 'interactive',
+      status: 'active',
+      protocol_epoch: 1,
+      root_run_id: null,
+      base_ref: null,
+    },
+    locks_and_budget: null,
+    active_run_ids: [],
+    best_run: null,
+    recent_runs: [],
+    run_tree_summary: [],
+    eval_peeks_count: 0,
+    search_guidance: null,
+    prompt: '',
+  } as unknown as StudyStatePacket;
+}
+
+function requireConfirmed(body: Record<string, unknown>, actionName: string): void {
+  if (body.confirmed !== true) {
+    throw Object.assign(
+      new Error(`Explicit human confirmation (confirmed: true) is required for ${actionName}`),
+      { statusCode: 400 },
+    );
+  }
+}
+
+function decodeSegment(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    throw Object.assign(new Error('Invalid URL encoding'), { statusCode: 400 });
+  }
+}
+
+/**
+ * Create and start the thin local MLStack Workbench HTTP/SSE server.
+ * Binds strictly to 127.0.0.1 by default, requires a per-launch random CSRF token on all
+ * mutating endpoints, and reads all durable state directly from SQLite WAL.
+ */
+export async function createWorkbenchServer(
+  options: WorkbenchServerOptions,
+): Promise<WorkbenchServerHandle> {
+  const projectRoot = resolve(options.projectRoot);
+  const host = options.host ?? '127.0.0.1';
+  const requestedPort = options.port ?? 4173;
+  const staticDir = resolve(options.staticDir ?? defaultStaticDir());
+  const ssePollMs = Math.max(50, options.ssePollIntervalMs ?? 250);
+  const token = randomBytes(32).toString('hex');
+  const { adapter, acpMode, acpDetail } = resolveAdapter(options);
+  const autoMode = new AutoModeController();
+
+  // Active SSE clients for pushing live chat / auto-mode events alongside SQLite WAL events.
+  const sseClients = new Set<ServerResponse>();
+  const sseTimers = new Set<ReturnType<typeof setInterval>>();
+
+  const broadcastSse = (eventName: string, data: unknown) => {
+    const frame = `event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`;
+    for (const res of sseClients) {
+      try {
+        res.write(frame);
+      } catch {
+        sseClients.delete(res);
+      }
+    }
+  };
+
+  const withReadStore = <T>(fn: (store: Store) => T): T => {
+    const store = new Store(projectRoot, { readOnly: true });
+    try {
+      return fn(store);
+    } finally {
+      store.close();
+    }
+  };
+
+  const withWriteStore = <T>(fn: (store: Store) => T): T => {
+    const store = new Store(projectRoot);
+    try {
+      return fn(store);
+    } finally {
+      store.close();
+    }
+  };
+
+  const withWriteStoreAsync = async <T>(fn: (store: Store) => Promise<T>): Promise<T> => {
+    const store = new Store(projectRoot);
+    try {
+      return await fn(store);
+    } finally {
+      store.close();
+    }
+  };
+
+  const serveStatic = (pathname: string, res: ServerResponse): void => {
+    if (!existsSync(staticDir)) {
+      sendJson(res, 503, {
+        error: `Workbench frontend bundle not found at ${staticDir}. Run "npm run build" first.`,
+      });
+      return;
+    }
+
+    const rel = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
+    const candidate = resolve(staticDir, normalize(rel));
+    if (candidate !== staticDir && !candidate.startsWith(staticDir + sep)) {
+      sendJson(res, 403, { error: 'Forbidden path' });
+      return;
+    }
+
+    let filePath = candidate;
+    if (!existsSync(filePath) || !statSync(filePath).isFile()) {
+      // SPA fallback to index.html for non-API routes.
+      filePath = join(staticDir, 'index.html');
+      if (!existsSync(filePath)) {
+        sendJson(res, 404, { error: 'Not found' });
+        return;
+      }
+    }
+
+    const ext = extname(filePath).toLowerCase();
+    const contentType = MIME_TYPES[ext] ?? 'application/octet-stream';
+
+    if (filePath === join(staticDir, 'index.html')) {
+      const html = readFileSync(filePath, 'utf8');
+      const metaTag = `<meta name="mlstack-session-token" content="${token}" />`;
+      const injected = html.includes('</head>')
+        ? html.replace('</head>', `  ${metaTag}\n  </head>`)
+        : `${metaTag}\n${html}`;
+      res.writeHead(200, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
+      });
+      res.end(injected);
+      return;
+    }
+
+    const content = readFileSync(filePath);
+    res.writeHead(200, {
+      'Content-Type': contentType,
+      'Cache-Control': ext === '.html' ? 'no-store' : 'public, max-age=3600',
+      'X-Content-Type-Options': 'nosniff',
+    });
+    res.end(content);
+  };
+
+  const handleSseStream = (req: IncomingMessage, res: ServerResponse, urlObj: URL): void => {
+    const sinceParam = urlObj.searchParams.get('since') ?? req.headers['last-event-id'];
+    let lastSeq = 0;
+    if (sinceParam !== null && sinceParam !== undefined && sinceParam !== '') {
+      const parsed = Number(sinceParam);
+      if (Number.isInteger(parsed) && parsed >= 0) lastSeq = parsed;
+    }
+
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      Connection: 'keep-alive',
+      'X-Accel-Buffering': 'no',
+    });
+    res.write(`event: connected\ndata: ${JSON.stringify({ project: projectRoot, since_seq: lastSeq, acp_mode: acpMode })}\n\n`);
+    sseClients.add(res);
+
+    const pollOnce = () => {
+      try {
+        const result = withReadStore(store => opListEvents(store, { since_seq: lastSeq, limit: 100 }));
+        for (const ev of result.events) {
+          if (ev.seq > lastSeq) lastSeq = ev.seq;
+          res.write(`id: ${ev.seq}\nevent: mlstack\ndata: ${JSON.stringify(ev)}\n\n`);
+        }
+      } catch {
+        // Ledger may not be initialized yet; keep stream alive until created.
+      }
+    };
+
+    pollOnce();
+    let ticks = 0;
+    const timer = setInterval(() => {
+      ticks += 1;
+      pollOnce();
+      if (ticks % Math.max(1, Math.round(15_000 / ssePollMs)) === 0) {
+        try {
+          res.write(': keepalive\n\n');
+        } catch {
+          cleanup();
+        }
+      }
+    }, ssePollMs);
+    sseTimers.add(timer);
+
+    const cleanup = () => {
+      clearInterval(timer);
+      sseTimers.delete(timer);
+      sseClients.delete(res);
+    };
+
+    req.on('close', cleanup);
+    req.on('error', cleanup);
+  };
+
+  const handleApi = async (req: IncomingMessage, res: ServerResponse, urlObj: URL): Promise<void> => {
+    const method = (req.method ?? 'GET').toUpperCase();
+    const pathname = urlObj.pathname;
+
+    // Enforce per-launch CSRF session token on all mutating endpoints.
+    if (method !== 'GET' && method !== 'HEAD') {
+      const headerToken = Array.isArray(req.headers['x-mlstack-token'])
+        ? req.headers['x-mlstack-token'][0]
+        : req.headers['x-mlstack-token'];
+      if (!tokensMatch(token, headerToken)) {
+        sendJson(res, 403, { error: 'Missing or invalid session token (X-MLStack-Token)' });
+        return;
+      }
+    }
+
+    // --- Read endpoints ---
+    if (method === 'GET' && pathname === '/api/health') {
+      sendJson(res, 200, {
+        ok: true,
+        project: projectRoot,
+        acp_mode: acpMode,
+        acp_detail: acpDetail,
+        version: '1.2.0',
+      });
+      return;
+    }
+
+    if (method === 'GET' && pathname === '/api/events/stream') {
+      handleSseStream(req, res, urlObj);
+      return;
+    }
+
+    if (method === 'GET' && pathname === '/api/status') {
+      const studyId = urlObj.searchParams.get('study') ?? undefined;
+      const status = withReadStore(store => opStatus(store, studyId));
+      sendJson(res, 200, { ...status, auto_mode: autoMode.getAllStatuses() });
+      return;
+    }
+
+    if (method === 'GET' && pathname === '/api/studies') {
+      const studies = withReadStore(store => opListStudies(store, true));
+      sendJson(res, 200, { studies, auto_mode: autoMode.getAllStatuses() });
+      return;
+    }
+
+    if (method === 'GET' && pathname === '/api/runs') {
+      const studyId = urlObj.searchParams.get('study') ?? undefined;
+      const status = urlObj.searchParams.get('status') ?? undefined;
+      const limitParam = urlObj.searchParams.get('limit');
+      const limit = limitParam ? Number(limitParam) : undefined;
+      if (limit !== undefined && (!Number.isInteger(limit) || limit < 1)) {
+        sendJson(res, 400, { error: 'limit must be a positive integer' });
+        return;
+      }
+      sendJson(res, 200, withReadStore(store => opListRuns(store, { studyId, status, limit })));
+      return;
+    }
+
+    if (method === 'GET' && pathname === '/api/compare') {
+      const baseRaw = urlObj.searchParams.get('baseline') ?? '';
+      const candRaw = urlObj.searchParams.get('candidate') ?? '';
+      const baselineIds = baseRaw.split(',').map(s => s.trim()).filter(Boolean);
+      const candidateIds = candRaw.split(',').map(s => s.trim()).filter(Boolean);
+      if (baselineIds.length === 0 || candidateIds.length === 0) {
+        sendJson(res, 400, { error: 'baseline and candidate query parameters are required' });
+        return;
+      }
+      const agg = (urlObj.searchParams.get('aggregation') ?? 'final') as AggregationPoint;
+      if (!['final', 'best', 'mean'].includes(agg)) {
+        sendJson(res, 400, { error: 'aggregation must be final, best, or mean' });
+        return;
+      }
+      sendJson(res, 200, withReadStore(store => opCompareRuns(store, baselineIds, candidateIds, { aggregation: agg })));
+      return;
+    }
+
+    if (method === 'GET' && pathname === '/api/events') {
+      const limit = urlObj.searchParams.get('limit') ? Number(urlObj.searchParams.get('limit')) : 100;
+      const since = urlObj.searchParams.get('since') ? Number(urlObj.searchParams.get('since')) : undefined;
+      const aggregate = urlObj.searchParams.get('aggregate') ?? undefined;
+      const type = urlObj.searchParams.get('type') ?? undefined;
+      sendJson(res, 200, withReadStore(store => opListEvents(store, { limit, since_seq: since, aggregate_id: aggregate, type })));
+      return;
+    }
+
+    // Study-scoped routes: /api/studies/:id[/:action]
+    const studyMatch = /^\/api\/studies\/([^/]+)(?:\/([a-z-]+))?$/.exec(pathname);
+    if (studyMatch) {
+      const studyId = decodeSegment(studyMatch[1]!);
+      const action = studyMatch[2];
+
+      if (method === 'GET' && !action) {
+        const data = withReadStore(store => opShowStudy(store, studyId));
+        sendJson(res, 200, { ...data, auto_mode: autoMode.getStatus(studyId) });
+        return;
+      }
+      if (method === 'GET' && action === 'readiness') {
+        sendJson(res, 200, withReadStore(store => opStudyReadiness(store, studyId)));
+        return;
+      }
+      if (method === 'GET' && action === 'tree') {
+        sendJson(res, 200, withReadStore(store => opRunTree(store, studyId)));
+        return;
+      }
+      if (method === 'GET' && action === 'report-data') {
+        sendJson(res, 200, withReadStore(store => buildStudyReportPayload(store, studyId)));
+        return;
+      }
+      if (method === 'GET' && action === 'step') {
+        sendJson(res, 200, withReadStore(store => opStudyStep(store, studyId)));
+        return;
+      }
+      if (method === 'GET' && action === 'decision') {
+        const runId = urlObj.searchParams.get('run') ?? undefined;
+        const report = withWriteStore(store => buildDecisionReport(store, studyId, { candidateRunId: runId }));
+        let patchContent: string | null = null;
+        if (report.review_patch_path) {
+          const patchAbs = resolve(projectRoot, report.review_patch_path);
+          if (patchAbs.startsWith(projectRoot + sep) && existsSync(patchAbs)) {
+            patchContent = readFileSync(patchAbs, 'utf8');
+          }
+        }
+        sendJson(res, 200, { report, patch: patchContent });
+        return;
+      }
+
+      if (method === 'POST' && action === 'approve') {
+        const body = await readJsonBody(req);
+        requireConfirmed(body, 'approve study');
+        const result = await withWriteStoreAsync(store => opApproveStudy(store, studyId, async () => true));
+        sendJson(res, 200, result);
+        return;
+      }
+      if (method === 'POST' && action === 'approve-unlock') {
+        const body = await readJsonBody(req);
+        requireConfirmed(body, 'approve study unlock');
+        const result = await withWriteStoreAsync(store => opApproveStudyUnlock(store, studyId, async () => true));
+        sendJson(res, 200, result);
+        return;
+      }
+      if (method === 'POST' && action === 'reject-unlock') {
+        const body = await readJsonBody(req);
+        const reason = typeof body.reason === 'string' ? body.reason : undefined;
+        sendJson(res, 200, { study: withWriteStore(store => opRejectStudyUnlock(store, studyId, reason)) });
+        return;
+      }
+      if (method === 'POST' && action === 'pause') {
+        const body = await readJsonBody(req);
+        const reason = typeof body.reason === 'string' ? body.reason : undefined;
+        sendJson(res, 200, { study: withWriteStore(store => opPauseStudy(store, studyId, reason)) });
+        return;
+      }
+      if (method === 'POST' && action === 'steer') {
+        const body = await readJsonBody(req);
+        const note = typeof body.note === 'string' ? body.note.trim() : '';
+        if (!note) {
+          sendJson(res, 400, { error: 'Steering note is required' });
+          return;
+        }
+        const by = typeof body.by === 'string' && body.by.trim() ? body.by.trim() : 'workbench';
+        sendJson(res, 200, withWriteStore(store => opSteerStudy(store, studyId, note, by)));
+        return;
+      }
+      if (method === 'POST' && action === 'resume') {
+        const body = await readJsonBody(req);
+        const reason = typeof body.reason === 'string' ? body.reason : undefined;
+        sendJson(res, 200, { study: withWriteStore(store => opResumeStudy(store, studyId, reason)) });
+        return;
+      }
+      if (method === 'POST' && action === 'stop') {
+        const body = await readJsonBody(req);
+        const reason = typeof body.reason === 'string' ? body.reason : undefined;
+        autoMode.stop(studyId);
+        sendJson(res, 200, { study: withWriteStore(store => opStopStudy(store, studyId, reason)) });
+        return;
+      }
+      if (method === 'POST' && action === 'adopt-baseline') {
+        const body = await readJsonBody(req);
+        const runId = typeof body.run_id === 'string' ? body.run_id.trim() : '';
+        if (!runId) {
+          sendJson(res, 400, { error: 'run_id is required' });
+          return;
+        }
+        sendJson(res, 200, { study: withWriteStore(store => opAdoptBaseline(store, studyId, runId)) });
+        return;
+      }
+      if (method === 'POST' && action === 'apply') {
+        const body = await readJsonBody(req);
+        requireConfirmed(body, 'apply study run');
+        const runId = typeof body.run_id === 'string' ? body.run_id.trim() : '';
+        if (!runId) {
+          sendJson(res, 400, { error: 'run_id is required' });
+          return;
+        }
+        const branchName = typeof body.branch === 'string' && body.branch.trim() ? body.branch.trim() : undefined;
+        const result = await withWriteStoreAsync(store =>
+          opApplyStudyRun(store, studyId, runId, async () => true, { branchName }),
+        );
+        sendJson(res, 200, result);
+        return;
+      }
+    }
+
+    // Auto Mode lifecycle routes: /api/studies/:id/auto-mode/(start|stop)
+    const autoModeMatch = /^\/api\/studies\/([^/]+)\/auto-mode\/(start|stop)$/.exec(pathname);
+    if (autoModeMatch && method === 'POST') {
+      const studyId = decodeSegment(autoModeMatch[1]!);
+      const sub = autoModeMatch[2]!;
+      if (sub === 'start') {
+        const body = await readJsonBody(req);
+        const maxTurns = typeof body.max_turns === 'number' && Number.isInteger(body.max_turns) ? body.max_turns : undefined;
+        const waitOnPause = typeof body.wait_on_pause === 'boolean' ? body.wait_on_pause : true;
+        const status = autoMode.start(projectRoot, studyId, adapter, {
+          maxTurns,
+          waitOnPause,
+          onAutoModeEvent: (sid: string, ev: AutoModeEvent) => {
+            broadcastSse('auto_mode_event', { study_id: sid, event: ev });
+          },
+          onTurnEvent: (sid: string, ev: AgentTurnEvent) => {
+            broadcastSse('chat_event', { study_id: sid, source: 'auto_mode', event: ev });
+          },
+        });
+        sendJson(res, 200, { auto_mode: status });
+        return;
+      }
+      const stopped = autoMode.stop(studyId);
+      sendJson(res, 200, { stopped, auto_mode: autoMode.getStatus(studyId) });
+      return;
+    }
+
+    // Create study: POST /api/studies
+    if (method === 'POST' && pathname === '/api/studies') {
+      const body = await readJsonBody(req);
+      const title = typeof body.title === 'string' ? body.title.trim() : '';
+      const hypothesis = typeof body.hypothesis === 'string' ? body.hypothesis.trim() : '';
+      if (!title || !hypothesis) {
+        sendJson(res, 400, { error: 'title and hypothesis are required' });
+        return;
+      }
+      const mode = body.mode === 'autonomous' ? 'autonomous' : 'interactive';
+      const config = body.config && typeof body.config === 'object' ? (body.config as Record<string, unknown>) : undefined;
+      const rootRunId = typeof body.root_run_id === 'string' ? body.root_run_id : undefined;
+      const study = withWriteStore(store => opCreateStudy(store, { title, hypothesis, mode, config, rootRunId }));
+      sendJson(res, 201, { study });
+      return;
+    }
+
+    // Reconcile: POST /api/reconcile
+    if (method === 'POST' && pathname === '/api/reconcile') {
+      sendJson(res, 200, withWriteStore(store => opReconcile(store)));
+      return;
+    }
+
+    // Run-scoped routes: /api/runs/:id[/:action]
+    const runMatch = /^\/api\/runs\/([^/]+)(?:\/([a-z-]+))?$/.exec(pathname);
+    if (runMatch) {
+      const runId = decodeSegment(runMatch[1]!);
+      const action = runMatch[2];
+
+      if (method === 'GET' && !action) {
+        sendJson(res, 200, withReadStore(store => opShowRun(store, runId)));
+        return;
+      }
+      if (method === 'GET' && action === 'diff') {
+        sendJson(res, 200, withReadStore(store => opRunDiff(store, runId)));
+        return;
+      }
+      if (method === 'GET' && action === 'logs') {
+        const tailParam = urlObj.searchParams.get('tail');
+        const tailBytes = tailParam ? Math.min(65536, Math.max(256, Number(tailParam))) : 6000;
+        sendJson(res, 200, withReadStore(store => opRunLogs(store, runId, tailBytes)));
+        return;
+      }
+      if (method === 'POST' && action === 'cancel') {
+        const resCancel = await withWriteStoreAsync(store => opCancelRun(store, runId));
+        sendJson(res, 200, resCancel);
+        return;
+      }
+    }
+
+    // Interactive Antigravity / Mock ACP chat turn: POST /api/chat/turn
+    if (method === 'POST' && pathname === '/api/chat/turn') {
+      const body = await readJsonBody(req);
+      const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
+      if (!prompt) {
+        sendJson(res, 400, { error: 'prompt is required' });
+        return;
+      }
+      const mode = parseMode(body.mode ?? 'discuss');
+      const studyId = typeof body.study_id === 'string' && body.study_id.trim() ? body.study_id.trim() : null;
+
+      let statePacket: ReturnType<typeof buildStudyStatePacket> | null = null;
+      let mutablePaths: string[] = [];
+      let immutablePaths: string[] = [];
+      if (studyId) {
+        try {
+          withReadStore(store => {
+            const study = store.study(studyId);
+            mutablePaths = study.config?.mutable_paths ?? [];
+            immutablePaths = study.config?.immutable_paths ?? [];
+            statePacket = buildStudyStatePacket(store, studyId);
+          });
+        } catch {
+          statePacket = null;
+        }
+      }
+
+      const turnEvents: AgentTurnEvent[] = [];
+      const result = await adapter.runTurn({
+        worktreeDir: projectRoot,
+        statePacket: statePacket ?? emptyOnboardingPacket(),
+        prompt,
+        permissions: {
+          mode,
+          // Interactive chat turns never auto-execute commands; execution remains gated.
+          allow_execution: false,
+          mutable_paths: mutablePaths,
+          immutable_paths: immutablePaths,
+        },
+        timeout: 120,
+        onEvent: (ev) => {
+          turnEvents.push(ev);
+          broadcastSse('chat_event', { study_id: studyId, source: 'chat', mode, event: ev });
+        },
+      });
+
+      sendJson(res, 200, {
+        adapter: adapter.name,
+        acp_mode: acpMode,
+        mode,
+        study_id: studyId,
+        result,
+        events: result.events ?? turnEvents,
+      });
+      return;
+    }
+
+    sendJson(res, 404, { error: `Unknown API route: ${method} ${pathname}` });
+  };
+
+  const server = createServer((req, res) => {
+    void (async () => {
+      try {
+        if (!isAllowedHostHeader(req.headers.host, host)) {
+          sendJson(res, 403, { error: 'Forbidden Host header (localhost only)' });
+          return;
+        }
+        const urlObj = new URL(req.url ?? '/', `http://${req.headers.host ?? `${host}:${requestedPort}`}`);
+        if (urlObj.pathname.startsWith('/api/')) {
+          await handleApi(req, res, urlObj);
+        } else {
+          serveStatic(urlObj.pathname, res);
+        }
+      } catch (error) {
+        const statusCode =
+          error && typeof error === 'object' && 'statusCode' in error && typeof (error as { statusCode: unknown }).statusCode === 'number'
+            ? (error as { statusCode: number }).statusCode
+            : 400;
+        const msg = error instanceof Error ? error.message : String(error);
+        if (!res.headersSent) {
+          sendJson(res, statusCode, { error: msg });
+        } else {
+          res.end();
+        }
+      }
+    })();
+  });
+
+  await new Promise<void>((resolveListen, rejectListen) => {
+    server.once('error', rejectListen);
+    server.listen(requestedPort, host, () => {
+      server.removeListener('error', rejectListen);
+      resolveListen();
+    });
+  });
+
+  const addr = server.address();
+  const actualPort = typeof addr === 'object' && addr ? addr.port : requestedPort;
+  const url = `http://${host}:${actualPort}`;
+
+  const close = async () => {
+    await autoMode.stopAll();
+    for (const timer of sseTimers) clearInterval(timer);
+    sseTimers.clear();
+    for (const client of sseClients) {
+      try {
+        client.end();
+      } catch { /* ignore */ }
+    }
+    sseClients.clear();
+    await new Promise<void>((resolveClose, rejectClose) => {
+      server.close(err => (err ? rejectClose(err) : resolveClose()));
+    });
+  };
+
+  return {
+    server,
+    host,
+    port: actualPort,
+    url,
+    token,
+    acpMode,
+    acpDetail,
+    close,
+  };
+}

@@ -1,0 +1,55 @@
+import React from 'react';
+
+export interface ConfirmModalProps {
+  open: boolean;
+  title: string;
+  description: string;
+  details?: string[];
+  confirmLabel: string;
+  variant?: 'ok' | 'warn' | 'danger' | 'primary';
+  busy?: boolean;
+  onCancel: () => void;
+  onConfirm: () => void;
+}
+
+export const ConfirmModal: React.FC<ConfirmModalProps> = ({
+  open,
+  title,
+  description,
+  details,
+  confirmLabel,
+  variant = 'primary',
+  busy = false,
+  onCancel,
+  onConfirm,
+}) => {
+  if (!open) return null;
+
+  return (
+    <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="confirm-modal-title">
+      <div className="modal-card">
+        <h3 id="confirm-modal-title" style={{ marginTop: 0, marginBottom: 8 }}>
+          {title}
+        </h3>
+        <p style={{ marginTop: 0, color: '#cbd5e1' }}>{description}</p>
+        {details && details.length > 0 && (
+          <ul className="muted" style={{ paddingLeft: 18, marginBottom: 14 }}>
+            {details.map((line, idx) => (
+              <li key={idx} className="mono" style={{ fontSize: 12 }}>
+                {line}
+              </li>
+            ))}
+          </ul>
+        )}
+        <div className="row" style={{ justifyContent: 'flex-end', marginTop: 14 }}>
+          <button type="button" onClick={onCancel} disabled={busy}>
+            Cancel
+          </button>
+          <button type="button" className={`btn-${variant}`} onClick={onConfirm} disabled={busy}>
+            {busy ? 'Working...' : confirmLabel}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
