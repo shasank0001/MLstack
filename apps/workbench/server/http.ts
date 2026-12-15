@@ -304,17 +304,48 @@ export async function createWorkbenchServer(
   const autoMode = new AutoModeController();
   const approvals = new ApprovalBindingStore({ ttlMs: options.approvalTtlMs });
 
-  // Active SSE clients for pushing live chat / auto-mode events alongside SQLite WAL events.
-  const sseClients = new Set<ServerResponse>();
+  // Active SSE clients (scoped by optional tab client_id and study filter) and interactive chat turns.
+  interface SseClient {
+    res: ServerResponse;
+    clientId: string | null;
+    studyId: string | null;
+    onboardingOnly: boolean;
+  }
+  interface ActiveChatTurn {
+    turnId: string;
+    clientId: string | null;
+    studyId: string | null;
+    controller: AbortController;
+  }
+  const sseClients = new Set<SseClient>();
   const sseTimers = new Set<ReturnType<typeof setInterval>>();
+  const activeChatTurns = new Map<string, ActiveChatTurn>();
 
-  const broadcastSse = (eventName: string, data: unknown) => {
+  const broadcastSse = (
+    eventName: string,
+    data: unknown,
+    scope: { studyId?: string | null; clientId?: string | null; interactive?: boolean } = {},
+  ) => {
     const frame = `event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`;
-    for (const res of sseClients) {
+    for (const client of sseClients) {
+      if (scope.interactive) {
+        // Strict tab isolation for interactive chat turn events:
+        // scoped turns go only to matching client_id; unscoped turns go only to unscoped listeners.
+        if (scope.clientId !== undefined) {
+          if (client.clientId !== scope.clientId) continue;
+        }
+      }
+      if (scope.studyId !== undefined) {
+        if (client.onboardingOnly) {
+          if (scope.studyId !== null) continue;
+        } else if (client.studyId !== null && client.studyId !== scope.studyId) {
+          continue;
+        }
+      }
       try {
-        res.write(frame);
+        client.res.write(frame);
       } catch {
-        sseClients.delete(res);
+        sseClients.delete(client);
       }
     }
   };
@@ -405,6 +436,13 @@ export async function createWorkbenchServer(
       const parsed = Number(sinceParam);
       if (Number.isInteger(parsed) && parsed >= 0) lastSeq = parsed;
     }
+    const rawClientId = urlObj.searchParams.get('client_id')?.trim() ?? '';
+    const clientId = rawClientId ? rawClientId : null;
+    const rawStudy = urlObj.searchParams.get('study')?.trim() ?? '';
+    const onboardingOnly = rawStudy === '__none__' || rawStudy === '__onboarding__';
+    const studyFilter = rawStudy && !onboardingOnly ? rawStudy : null;
+
+    const client: SseClient = { res, clientId, studyId: studyFilter, onboardingOnly };
 
     res.writeHead(200, {
       'Content-Type': 'text/event-stream; charset=utf-8',
@@ -412,14 +450,41 @@ export async function createWorkbenchServer(
       Connection: 'keep-alive',
       'X-Accel-Buffering': 'no',
     });
-    res.write(`event: connected\ndata: ${JSON.stringify({ project: projectRoot, since_seq: lastSeq, acp_mode: acpMode })}\n\n`);
-    sseClients.add(res);
+    res.write(
+      `event: connected\ndata: ${JSON.stringify({
+        project: projectRoot,
+        since_seq: lastSeq,
+        acp_mode: acpMode,
+        client_id: clientId,
+        study: onboardingOnly ? null : studyFilter,
+      })}\n\n`,
+    );
+    sseClients.add(client);
 
     const pollOnce = () => {
       try {
-        const result = withReadStore(store => opListEvents(store, { since_seq: lastSeq, limit: 100 }));
+        const result = withReadStore(store => {
+          const listed = opListEvents(store, { since_seq: lastSeq, limit: 100 });
+          if (onboardingOnly) {
+            return { events: [], maxSeq: listed.events.at(-1)?.seq ?? lastSeq };
+          }
+          if (!studyFilter) {
+            return { events: listed.events, maxSeq: listed.events.at(-1)?.seq ?? lastSeq };
+          }
+          const studyRuns = store.runsForStudy(studyFilter);
+          const runIds = new Set(studyRuns.map(r => r.id));
+          const jobIds = new Set<string>();
+          for (const r of studyRuns) {
+            const job = store.jobFor(r.id);
+            if (job) jobIds.add(job.id);
+          }
+          const filtered = listed.events.filter(
+            ev => ev.aggregate_id === studyFilter || runIds.has(ev.aggregate_id) || jobIds.has(ev.aggregate_id),
+          );
+          return { events: filtered, maxSeq: listed.events.at(-1)?.seq ?? lastSeq };
+        });
+        if (result.maxSeq > lastSeq) lastSeq = result.maxSeq;
         for (const ev of result.events) {
-          if (ev.seq > lastSeq) lastSeq = ev.seq;
           res.write(`id: ${ev.seq}\nevent: mlstack\ndata: ${JSON.stringify(ev)}\n\n`);
         }
       } catch {
@@ -445,7 +510,7 @@ export async function createWorkbenchServer(
     const cleanup = () => {
       clearInterval(timer);
       sseTimers.delete(timer);
-      sseClients.delete(res);
+      sseClients.delete(client);
     };
 
     req.on('close', cleanup);
@@ -487,13 +552,15 @@ export async function createWorkbenchServer(
     if (method === 'GET' && pathname === '/api/status') {
       const studyId = urlObj.searchParams.get('study') ?? undefined;
       const status = withReadStore(store => opStatus(store, studyId));
-      sendJson(res, 200, { ...status, auto_mode: autoMode.getAllStatuses() });
+      const statusById = new Map(status.studies.map(s => [s.id, s.status ?? 'active']));
+      sendJson(res, 200, { ...status, auto_mode: autoMode.getAllStatuses(statusById) });
       return;
     }
 
     if (method === 'GET' && pathname === '/api/studies') {
       const studies = withReadStore(store => opListStudies(store, true));
-      sendJson(res, 200, { studies, auto_mode: autoMode.getAllStatuses() });
+      const statusById = new Map(studies.map(s => [s.id, s.status ?? 'active']));
+      sendJson(res, 200, { studies, auto_mode: autoMode.getAllStatuses(statusById) });
       return;
     }
 
@@ -572,7 +639,7 @@ export async function createWorkbenchServer(
 
       if (method === 'GET' && !action) {
         const data = withReadStore(store => opShowStudy(store, studyId));
-        sendJson(res, 200, { ...data, auto_mode: autoMode.getStatus(studyId) });
+        sendJson(res, 200, { ...data, auto_mode: autoMode.getStatusForStudy(studyId, data.study.status) });
         return;
       }
       if (method === 'GET' && action === 'readiness') {
@@ -621,7 +688,8 @@ export async function createWorkbenchServer(
       if (method === 'POST' && action === 'pause') {
         const body = await readJsonBody(req);
         const reason = typeof body.reason === 'string' ? body.reason : undefined;
-        sendJson(res, 200, { study: withWriteStore(store => opPauseStudy(store, studyId, reason)) });
+        const study = withWriteStore(store => opPauseStudy(store, studyId, reason));
+        sendJson(res, 200, { study, auto_mode: autoMode.getStatusForStudy(studyId, study.status) });
         return;
       }
       if (method === 'POST' && action === 'steer') {
@@ -638,14 +706,18 @@ export async function createWorkbenchServer(
       if (method === 'POST' && action === 'resume') {
         const body = await readJsonBody(req);
         const reason = typeof body.reason === 'string' ? body.reason : undefined;
-        sendJson(res, 200, { study: withWriteStore(store => opResumeStudy(store, studyId, reason)) });
+        const study = withWriteStore(store => opResumeStudy(store, studyId, reason));
+        sendJson(res, 200, { study, auto_mode: autoMode.getStatusForStudy(studyId, study.status) });
         return;
       }
       if (method === 'POST' && action === 'stop') {
         const body = await readJsonBody(req);
         const reason = typeof body.reason === 'string' ? body.reason : undefined;
-        autoMode.stop(studyId);
-        sendJson(res, 200, { study: withWriteStore(store => opStopStudy(store, studyId, reason)) });
+        // Persist study status=stopped BEFORE awaiting Auto Mode stop so in-flight turns cannot dispatch.
+        // Detached jobs stay independent and are cancelled only via POST /api/runs/:id/cancel.
+        const study = withWriteStore(store => opStopStudy(store, studyId, reason));
+        await autoMode.stopAndWait(studyId);
+        sendJson(res, 200, { study, auto_mode: autoMode.getStatusForStudy(studyId, study.status) });
         return;
       }
       if (method === 'POST' && action === 'adopt-baseline') {
@@ -680,19 +752,25 @@ export async function createWorkbenchServer(
           maxTurns,
           waitOnPause,
           onAutoModeEvent: (sid: string, ev: AutoModeEvent) => {
-            broadcastSse('auto_mode_event', { study_id: sid, event: ev });
+            broadcastSse('auto_mode_event', { study_id: sid, event: ev }, { studyId: sid });
           },
           onTurnEvent: (sid: string, ev: AgentTurnEvent) => {
             const safeEv = sanitizeUiTurnEvent(ev);
             if (!safeEv) return;
-            broadcastSse('auto_mode_turn_event', { study_id: sid, source: 'auto_mode', event: safeEv });
+            broadcastSse('auto_mode_turn_event', { study_id: sid, source: 'auto_mode', event: safeEv }, { studyId: sid });
           },
         });
         sendJson(res, 200, { auto_mode: status });
         return;
       }
-      const stopped = autoMode.stop(studyId);
-      sendJson(res, 200, { stopped, auto_mode: autoMode.getStatus(studyId) });
+      const stopped = await autoMode.stopAndWait(studyId);
+      let liveStudyStatus: string | null = null;
+      try {
+        liveStudyStatus = withReadStore(store => store.study(studyId).status ?? null);
+      } catch {
+        liveStudyStatus = null;
+      }
+      sendJson(res, 200, { stopped, auto_mode: autoMode.getStatusForStudy(studyId, liveStudyStatus) });
       return;
     }
 
@@ -746,6 +824,34 @@ export async function createWorkbenchServer(
       }
     }
 
+    // Cancel an in-flight interactive chat turn (does not stop Auto Mode or detached jobs): POST /api/chat/cancel
+    if (method === 'POST' && pathname === '/api/chat/cancel') {
+      const body = await readJsonBody(req);
+      const turnId = typeof body.turn_id === 'string' && body.turn_id.trim() ? body.turn_id.trim() : null;
+      const clientId = typeof body.client_id === 'string' && body.client_id.trim() ? body.client_id.trim() : null;
+      const hasStudyFilter = body.study_id !== undefined;
+      const studyFilter =
+        body.study_id === null
+          ? null
+          : typeof body.study_id === 'string' && body.study_id.trim()
+            ? body.study_id.trim()
+            : null;
+      if (!turnId && !clientId) {
+        sendJson(res, 400, { error: 'turn_id or client_id is required to cancel an interactive chat turn' });
+        return;
+      }
+      const cancelledIds: string[] = [];
+      for (const active of activeChatTurns.values()) {
+        if (turnId && active.turnId !== turnId) continue;
+        if (clientId && active.clientId !== clientId) continue;
+        if (hasStudyFilter && active.studyId !== studyFilter) continue;
+        active.controller.abort();
+        cancelledIds.push(active.turnId);
+      }
+      sendJson(res, 200, { cancelled: cancelledIds.length > 0, turn_ids: cancelledIds });
+      return;
+    }
+
     // Interactive Antigravity / Mock ACP chat turn: POST /api/chat/turn
     if (method === 'POST' && pathname === '/api/chat/turn') {
       const body = await readJsonBody(req);
@@ -755,6 +861,16 @@ export async function createWorkbenchServer(
         return;
       }
       const mode = parseMode(body.mode ?? 'discuss');
+      const clientId = typeof body.client_id === 'string' && body.client_id.trim() ? body.client_id.trim() : null;
+      const turnId =
+        typeof body.turn_id === 'string' && body.turn_id.trim()
+          ? body.turn_id.trim()
+          : `turn-${randomBytes(8).toString('hex')}`;
+      if (activeChatTurns.has(turnId)) {
+        sendJson(res, 409, { error: `Interactive chat turn ${turnId} is already in flight` });
+        return;
+      }
+
       // Explicit no-study onboarding is permitted only when study_id is omitted or null.
       // Any supplied invalid, missing, or unreadable study context fails closed.
       let studyId: string | null = null;
@@ -789,38 +905,63 @@ export async function createWorkbenchServer(
         }
       }
 
+      const turnController = new AbortController();
+      const activeTurn: ActiveChatTurn = { turnId, clientId, studyId, controller: turnController };
+      activeChatTurns.set(turnId, activeTurn);
+      const onDisconnect = () => {
+        if (!res.writableEnded) {
+          turnController.abort();
+        }
+      };
+      res.once('close', onDisconnect);
+
       const turnEvents: AgentTurnEvent[] = [];
-      const result = await adapter.runTurn({
-        worktreeDir: projectRoot,
-        statePacket: statePacket ?? emptyOnboardingPacket(),
-        prompt,
-        permissions: {
-          mode,
-          // Interactive chat turns never auto-execute commands; execution remains gated.
-          allow_execution: false,
-          mutable_paths: mutablePaths,
-          immutable_paths: immutablePaths,
-        },
-        timeout: 120,
-        // Never persist interactive chat transcripts into the repository for any outcome.
-        persistTranscript: false,
-        onEvent: (ev) => {
-          turnEvents.push(ev);
-          const safeEv = sanitizeUiTurnEvent(ev);
-          if (!safeEv) return;
-          broadcastSse('chat_event', { study_id: studyId, source: 'chat', mode, event: safeEv });
-        },
-      });
+      let result: Awaited<ReturnType<AgentAdapter['runTurn']>>;
+      try {
+        result = await adapter.runTurn({
+          worktreeDir: projectRoot,
+          statePacket: statePacket ?? emptyOnboardingPacket(),
+          prompt,
+          permissions: {
+            mode,
+            // Interactive chat turns never auto-execute commands; execution remains gated.
+            allow_execution: false,
+            mutable_paths: mutablePaths,
+            immutable_paths: immutablePaths,
+          },
+          timeout: 120,
+          // Never persist interactive chat transcripts into the repository for any outcome.
+          persistTranscript: false,
+          signal: turnController.signal,
+          onEvent: (ev) => {
+            turnEvents.push(ev);
+            const safeEv = sanitizeUiTurnEvent(ev);
+            if (!safeEv) return;
+            broadcastSse(
+              'chat_event',
+              { study_id: studyId, source: 'chat', client_id: clientId, turn_id: turnId, mode, event: safeEv },
+              { studyId, clientId, interactive: true },
+            );
+          },
+        });
+      } finally {
+        res.removeListener('close', onDisconnect);
+        activeChatTurns.delete(turnId);
+      }
 
       const sanitized = sanitizeInteractiveTurnResult(result, turnEvents);
-      sendJson(res, 200, {
-        adapter: adapter.name,
-        acp_mode: acpMode,
-        mode,
-        study_id: studyId,
-        result: sanitized.result,
-        events: sanitized.events,
-      });
+      if (!res.writableEnded) {
+        sendJson(res, 200, {
+          adapter: adapter.name,
+          acp_mode: acpMode,
+          mode,
+          study_id: studyId,
+          client_id: clientId,
+          turn_id: turnId,
+          result: sanitized.result,
+          events: sanitized.events,
+        });
+      }
       return;
     }
 
@@ -868,12 +1009,16 @@ export async function createWorkbenchServer(
   const url = `http://${host}:${actualPort}`;
 
   const close = async () => {
+    for (const active of activeChatTurns.values()) {
+      active.controller.abort();
+    }
+    activeChatTurns.clear();
     await autoMode.stopAll();
     for (const timer of sseTimers) clearInterval(timer);
     sseTimers.clear();
     for (const client of sseClients) {
       try {
-        client.end();
+        client.res.end();
       } catch { /* ignore */ }
     }
     sseClients.clear();

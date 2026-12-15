@@ -112,8 +112,19 @@ export interface AutoModeRunResult {
   final_packet: StudyStatePacket;
 }
 
-async function sleep(ms: number): Promise<void> {
-  await new Promise(resolvePromise => setTimeout(resolvePromise, ms));
+async function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0 || signal?.aborted) return;
+  await new Promise<void>(resolvePromise => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolvePromise();
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolvePromise();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
 }
 
 function getLatestEventSeq(store: Store): number {
@@ -256,9 +267,12 @@ export async function runAutoModeStudy(
       }
     }
 
-    // Dispatch queued checkpoints whenever a free slot and run budget are available.
+    // Dispatch queued checkpoints whenever a free slot, run budget, and active unstopped state are available.
     if (options.onCheckpointSaved && pendingCheckpoints.length > 0) {
       while (pendingCheckpoints.length > 0) {
+        if (options.signal?.aborted) break;
+        const freshStudy = store.study(studyId);
+        if (freshStudy.status !== 'active') break;
         const pool = getSlotPoolStatus(store, studyId);
         const budget = buildStudyStatePacket(store, studyId, packetOpts).locks_and_budget;
         if (pool.free_slots <= 0) break;
@@ -267,6 +281,10 @@ export async function runAutoModeStudy(
         try {
           const evalSpec = await options.onCheckpointSaved(ckpt, store, studyId);
           if (!evalSpec) continue;
+          if (options.signal?.aborted || store.study(studyId).status !== 'active') {
+            pendingCheckpoints.unshift(ckpt);
+            break;
+          }
           const evalRun: Run = prepareAutonomousRun(store, studyId, {
             ...evalSpec,
             name: evalSpec.name ?? `eval-${ckpt.run_id}-step-${ckpt.step}`,
@@ -274,6 +292,9 @@ export async function runAutoModeStudy(
             job_kind: 'eval',
             checkpoint_ref: evalSpec.checkpoint_ref ?? ckpt,
           });
+          if (options.signal?.aborted || store.study(studyId).status !== 'active') {
+            break;
+          }
           const evalJob: Job = launch(store, evalRun.id);
           const deviceIds = evalJob.device_ids ?? [];
           const rec = {
@@ -345,9 +366,9 @@ export async function runAutoModeStudy(
           return 'woke';
         }
       }
-      await sleep(pollMs);
+      await sleep(pollMs, options.signal);
     }
-    return 'timeout';
+    return options.signal?.aborted ? 'aborted' : 'timeout';
   };
 
   const drainActiveRuns = async (): Promise<void> => {
@@ -358,7 +379,7 @@ export async function runAutoModeStudy(
       await processCheckpointEvents();
       const active = store.runsForStudy(studyId).filter(r => r.status === 'active');
       if (active.length === 0) return;
-      await sleep(pollMs);
+      await sleep(pollMs, options.signal);
     }
   };
 
@@ -406,22 +427,41 @@ export async function runAutoModeStudy(
         if (options.signal?.aborted) break;
         const s = store.study(studyId);
         if (s.status !== 'paused') {
-          emit({ type: 'resumed', timestamp: new Date().toISOString() });
-          wakeReason = 'resumed';
+          if (s.status === 'active') {
+            emit({ type: 'resumed', timestamp: new Date().toISOString() });
+            wakeReason = 'resumed';
+          }
           break;
         }
-        await sleep(pollMs);
+        await sleep(pollMs, options.signal);
       }
-      packet = buildStudyStatePacket(store, studyId, packetOpts);
-      if (packet.next_action === 'paused') {
-        packets.push(packet);
+      if (options.signal?.aborted) {
+        const finalPacket = buildStudyStatePacket(store, studyId, packetOpts);
+        packets.push(finalPacket);
+        emit({ type: 'stopped', reason: 'aborted', timestamp: new Date().toISOString() });
         return {
           study_id: studyId,
           adapter_name: adapter.name,
           turns_executed: turnsExecuted,
           dispatched_runs: dispatchedRuns,
           checkpoint_evals_dispatched: checkpointEvals,
-          stopped_reason: options.signal?.aborted ? 'aborted' : 'paused',
+          stopped_reason: 'aborted',
+          packets,
+          turns,
+          final_packet: finalPacket,
+        };
+      }
+      packet = buildStudyStatePacket(store, studyId, packetOpts);
+      if (packet.next_action === 'paused') {
+        packets.push(packet);
+        emit({ type: 'stopped', reason: 'paused', timestamp: new Date().toISOString() });
+        return {
+          study_id: studyId,
+          adapter_name: adapter.name,
+          turns_executed: turnsExecuted,
+          dispatched_runs: dispatchedRuns,
+          checkpoint_evals_dispatched: checkpointEvals,
+          stopped_reason: 'paused',
           packets,
           turns,
           final_packet: packet,
@@ -536,12 +576,25 @@ export async function runAutoModeStudy(
       turns.push(turnResult);
       turnsExecuted += 1;
 
-      // Consume steering notes ONLY when the turn succeeded (never drop guidance on failed/timeout/cancelled turns).
-      if (deliveredSteeringIds.length > 0 && (turnResult.status === 'completed' || turnResult.status === 'proposed')) {
+      const abortedAfterTurn = Boolean(options.signal?.aborted);
+      const postTurnStudyStatus = store.study(studyId).status ?? 'active';
+
+      // Never consume steering notes or dispatch proposals after stop/abort or when study is no longer active.
+      if (
+        !abortedAfterTurn &&
+        postTurnStudyStatus === 'active' &&
+        deliveredSteeringIds.length > 0 &&
+        (turnResult.status === 'completed' || turnResult.status === 'proposed')
+      ) {
         consumeSteeringNotes(store, studyId, deliveredSteeringIds);
       }
 
-      if (autoDispatch && (turnResult.status === 'completed' || turnResult.status === 'proposed')) {
+      if (
+        !abortedAfterTurn &&
+        postTurnStudyStatus === 'active' &&
+        autoDispatch &&
+        (turnResult.status === 'completed' || turnResult.status === 'proposed')
+      ) {
         const proposals: ProposedRunSpecInput[] =
           turnResult.proposedRuns && turnResult.proposedRuns.length > 0
             ? turnResult.proposedRuns
@@ -565,6 +618,7 @@ export async function runAutoModeStudy(
         }
 
         for (const proposal of proposals) {
+          if (options.signal?.aborted) break;
           const freshPool = getSlotPoolStatus(store, studyId);
           const freshPacket = buildStudyStatePacket(store, studyId, packetOpts);
           if (freshPool.free_slots <= 0) break;
@@ -580,6 +634,7 @@ export async function runAutoModeStudy(
             if (verifiedTurnPatch) {
               applyTurnPatchToRunWorktree(store, run, verifiedTurnPatch);
             }
+            if (options.signal?.aborted || store.study(studyId).status !== 'active') break;
             const job = launch(store, run.id);
             const deviceIds = job.device_ids ?? [];
             const rec = {
@@ -614,10 +669,26 @@ export async function runAutoModeStudy(
     emit({
       type: 'turn_completed',
       iteration: packet.iteration,
-      status: turnResult.status,
+      status: options.signal?.aborted ? 'cancelled' : turnResult.status,
       dispatched_run_ids: turnDispatchedIds,
       timestamp: new Date().toISOString(),
     });
+
+    if (options.signal?.aborted) {
+      const abortedPacket = buildStudyStatePacket(store, studyId, packetOpts);
+      emit({ type: 'stopped', reason: 'aborted', timestamp: new Date().toISOString() });
+      return {
+        study_id: studyId,
+        adapter_name: adapter.name,
+        turns_executed: turnsExecuted,
+        dispatched_runs: dispatchedRuns,
+        checkpoint_evals_dispatched: checkpointEvals,
+        stopped_reason: 'aborted',
+        packets,
+        turns,
+        final_packet: abortedPacket,
+      };
+    }
 
     if (
       turnResult.status === 'paused' ||
@@ -642,6 +713,10 @@ export async function runAutoModeStudy(
     }
 
     // Prevent tight spin loops when the adapter dispatches 0 runs (and created no runs directly).
+    const postStudyStatus = store.study(studyId).status ?? 'active';
+    if (postStudyStatus !== 'active') {
+      continue;
+    }
     const runsAfterTurn = store.runsForStudy(studyId).length;
     const madeProgress = turnDispatchedIds.length > 0 || runsAfterTurn > runsBeforeTurn;
     if (!madeProgress) {
@@ -684,11 +759,15 @@ export async function runAutoModeStudy(
     wakeReason = 'slot_free';
   }
 
-  if (waitForDrain) {
+  if (waitForDrain && !options.signal?.aborted) {
     await drainActiveRuns();
   }
   const finalPacket = buildStudyStatePacket(store, studyId, packetOpts);
-  const reason = finalPacket.can_continue ? 'max_turns_reached' : finalPacket.next_action;
+  const reason = options.signal?.aborted
+    ? 'aborted'
+    : finalPacket.can_continue
+      ? 'max_turns_reached'
+      : finalPacket.next_action;
   emit({ type: 'stopped', reason, timestamp: new Date().toISOString() });
   return {
     study_id: studyId,

@@ -13,9 +13,19 @@ export interface MockAntigravityOptions {
   proposalFactory?: (request: AgentTurnRequest) => ProposedRunSpecInput[] | null;
 }
 
-function sleep(ms: number): Promise<void> {
-  if (ms <= 0) return Promise.resolve();
-  return new Promise(resolve => setTimeout(resolve, ms));
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0 || signal?.aborted) return Promise.resolve();
+  return new Promise(resolve => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
 }
 
 /**
@@ -37,11 +47,19 @@ export class MockAntigravityAcpAdapter implements AgentAdapter {
 
     const delay = this.options.delayMs ?? 0;
     const events: AgentTurnEvent[] = [];
-    const emit = async (event: AgentTurnEvent) => {
+    const emit = async (event: AgentTurnEvent): Promise<boolean> => {
+      if (request.signal?.aborted) return false;
       events.push(event);
       request.onEvent?.(event);
-      await sleep(delay);
+      await sleep(delay, request.signal);
+      return !request.signal?.aborted;
     };
+    const cancelledResult = (): AgentTurnResult => ({
+      summary: 'Mock ACP turn cancelled',
+      status: 'cancelled',
+      transcriptRef: null,
+      events,
+    });
 
     if (request.signal?.aborted) {
       return {
@@ -55,60 +73,86 @@ export class MockAntigravityAcpAdapter implements AgentAdapter {
     const mode = request.permissions.mode;
     const promptLower = request.prompt.toLowerCase();
 
-    await emit({
-      type: 'status',
-      state: 'session_started',
-      detail: `mock-session-${Date.now()}`,
-      timestamp: new Date().toISOString(),
-    });
+    if (
+      !(await emit({
+        type: 'status',
+        state: 'session_started',
+        detail: `mock-session-${Date.now()}`,
+        timestamp: new Date().toISOString(),
+      }))
+    ) {
+      return cancelledResult();
+    }
 
-    await emit({
-      type: 'thought',
-      text: `Inspecting workspace in ${mode} mode (offline mock ACP). Checking study contract, readiness, and recent runs.`,
-      timestamp: new Date().toISOString(),
-    });
+    if (
+      !(await emit({
+        type: 'thought',
+        text: `Inspecting workspace in ${mode} mode (offline mock ACP). Checking study contract, readiness, and recent runs.`,
+        timestamp: new Date().toISOString(),
+      }))
+    ) {
+      return cancelledResult();
+    }
 
-    await emit({
-      type: 'tool_call',
-      callId: 'mock-call-1',
-      name: 'inspect_workspace',
-      status: 'in_progress',
-      input: { mode, worktreeDir: request.worktreeDir },
-      timestamp: new Date().toISOString(),
-    });
+    if (
+      !(await emit({
+        type: 'tool_call',
+        callId: 'mock-call-1',
+        name: 'inspect_workspace',
+        status: 'in_progress',
+        input: { mode, worktreeDir: request.worktreeDir },
+        timestamp: new Date().toISOString(),
+      }))
+    ) {
+      return cancelledResult();
+    }
 
-    await emit({
-      type: 'permission',
-      requestId: 'mock-perm-1',
-      action: 'read workspace state',
-      allowed: true,
-      reason: `Read-only inspection permitted in ${mode} mode`,
-      timestamp: new Date().toISOString(),
-    });
+    if (
+      !(await emit({
+        type: 'permission',
+        requestId: 'mock-perm-1',
+        action: 'read workspace state',
+        allowed: true,
+        reason: `Read-only inspection permitted in ${mode} mode`,
+        timestamp: new Date().toISOString(),
+      }))
+    ) {
+      return cancelledResult();
+    }
 
-    await emit({
-      type: 'tool_result',
-      callId: 'mock-call-1',
-      name: 'inspect_workspace',
-      output: {
-        study_id: request.statePacket?.study.id ?? null,
-        mode,
-        runs_completed: request.statePacket?.locks_and_budget?.runs_used ?? 0,
-      },
-      timestamp: new Date().toISOString(),
-    });
+    if (
+      !(await emit({
+        type: 'tool_result',
+        callId: 'mock-call-1',
+        name: 'inspect_workspace',
+        output: {
+          study_id: request.statePacket?.study.id ?? null,
+          mode,
+          runs_completed: request.statePacket?.locks_and_budget?.runs_used ?? 0,
+        },
+        timestamp: new Date().toISOString(),
+      }))
+    ) {
+      return cancelledResult();
+    }
 
     // Demonstrate host-enforced permission denial if prompt asks to edit while in discuss mode.
     if (mode === 'discuss' && (promptLower.includes('edit') || promptLower.includes('modify') || promptLower.includes('run'))) {
-      await emit({
-        type: 'permission',
-        requestId: 'mock-perm-2',
-        action: 'edit repository files',
-        allowed: false,
-        reason: 'discuss mode is strictly read-only',
-        timestamp: new Date().toISOString(),
-      });
+      if (
+        !(await emit({
+          type: 'permission',
+          requestId: 'mock-perm-2',
+          action: 'edit repository files',
+          allowed: false,
+          reason: 'discuss mode is strictly read-only',
+          timestamp: new Date().toISOString(),
+        }))
+      ) {
+        return cancelledResult();
+      }
     }
+
+    if (request.signal?.aborted) return cancelledResult();
 
     const customProposals = this.options.proposalFactory?.(request) ?? null;
     if (customProposals && customProposals.length > 0 && mode === 'act') {

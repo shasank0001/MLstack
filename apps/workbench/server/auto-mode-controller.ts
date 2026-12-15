@@ -11,9 +11,19 @@ import {
   type AutoModeRunResult,
 } from '@mlstack/autonomy';
 
+export type AutoModeState = 'idle' | 'running' | 'paused' | 'stopping' | 'stopped';
+
 export interface LiveAutoModeStatus {
   study_id: string;
+  state: AutoModeState;
+  /** True only while actively running/scheduling turns (false when paused, stopping, or stopped). */
   running: boolean;
+  /** True while paused waiting for user steer/resume or unlock approval. */
+  paused: boolean;
+  /** True while winding down after a stop request. */
+  stopping: boolean;
+  /** True whenever an in-process Auto Mode loop is attached to this study (running, paused, or stopping). */
+  loop_active: boolean;
   adapter_name: string | null;
   started_at: string | null;
   finished_at: string | null;
@@ -29,9 +39,27 @@ interface ActiveSession {
   status: LiveAutoModeStatus;
 }
 
+function makeIdleStatus(studyId: string): LiveAutoModeStatus {
+  return {
+    study_id: studyId,
+    state: 'idle',
+    running: false,
+    paused: false,
+    stopping: false,
+    loop_active: false,
+    adapter_name: null,
+    started_at: null,
+    finished_at: null,
+    last_stopped_reason: null,
+    last_error: null,
+    turns_executed: 0,
+  };
+}
+
 /**
  * Lightweight in-process supervisor for active Auto Mode loops triggered from the Workbench UI.
  * Holds zero duplicate experiment state — only the live AbortController and transient execution status.
+ * Detached jobs remain managed independently by Engine and are never stopped by Auto Mode stop/pause.
  */
 export class AutoModeController {
   private readonly sessions = new Map<string, ActiveSession>();
@@ -42,22 +70,44 @@ export class AutoModeController {
     if (active) return { ...active.status };
     const prev = this.history.get(studyId);
     if (prev) return { ...prev };
-    return {
-      study_id: studyId,
-      running: false,
-      adapter_name: null,
-      started_at: null,
-      finished_at: null,
-      last_stopped_reason: null,
-      last_error: null,
-      turns_executed: 0,
-    };
+    return makeIdleStatus(studyId);
   }
 
-  getAllStatuses(): Record<string, LiveAutoModeStatus> {
+  /**
+   * Reconcile live in-process Auto Mode status with the durable `study.status` from SQLite WAL
+   * so paused / awaiting-unlock studies never report `running: true`.
+   */
+  getStatusForStudy(studyId: string, studyStatus?: string | null): LiveAutoModeStatus {
+    const base = this.getStatus(studyId);
+    const isStudyPaused = studyStatus === 'paused' || studyStatus === 'paused_awaiting_approval';
+    if (base.loop_active) {
+      if (base.stopping) {
+        return { ...base, state: 'stopping', running: false, paused: false, stopping: true, loop_active: true };
+      }
+      if (isStudyPaused) {
+        return { ...base, state: 'paused', running: false, paused: true, stopping: false, loop_active: true };
+      }
+      if (studyStatus === 'active') {
+        return { ...base, state: 'running', running: true, paused: false, stopping: false, loop_active: true };
+      }
+      return base;
+    }
+    if (isStudyPaused) {
+      return { ...base, state: 'paused', running: false, paused: true, stopping: false, loop_active: false };
+    }
+    return base;
+  }
+
+  getAllStatuses(studyStatusById?: ReadonlyMap<string, string>): Record<string, LiveAutoModeStatus> {
+    const ids = new Set<string>([
+      ...this.history.keys(),
+      ...this.sessions.keys(),
+      ...(studyStatusById ? studyStatusById.keys() : []),
+    ]);
     const out: Record<string, LiveAutoModeStatus> = {};
-    for (const [id, st] of this.history.entries()) out[id] = { ...st };
-    for (const [id, sess] of this.sessions.entries()) out[id] = { ...sess.status };
+    for (const id of ids) {
+      out[id] = this.getStatusForStudy(id, studyStatusById?.get(id));
+    }
     return out;
   }
 
@@ -75,7 +125,15 @@ export class AutoModeController {
     } = {},
   ): LiveAutoModeStatus {
     const existing = this.sessions.get(studyId);
-    if (existing) return { ...existing.status };
+    if (existing) {
+      if (existing.status.stopping) {
+        throw Object.assign(
+          new Error(`Auto Mode for study ${studyId} is currently stopping; wait for it to finish before restarting`),
+          { statusCode: 409 },
+        );
+      }
+      return { ...existing.status };
+    }
 
     const checkStore = new Store(projectRoot, { readOnly: true });
     try {
@@ -92,7 +150,11 @@ export class AutoModeController {
     const controller = new AbortController();
     const status: LiveAutoModeStatus = {
       study_id: studyId,
+      state: 'running',
       running: true,
+      paused: false,
+      stopping: false,
+      loop_active: true,
       adapter_name: adapter.name,
       started_at: new Date().toISOString(),
       finished_at: null,
@@ -111,6 +173,14 @@ export class AutoModeController {
       onEvent: (ev) => {
         if (ev.type === 'turn_completed') {
           status.turns_executed += 1;
+        } else if (ev.type === 'paused' && !status.stopping) {
+          status.state = 'paused';
+          status.paused = true;
+          status.running = false;
+        } else if (ev.type === 'resumed' && !status.stopping) {
+          status.state = 'running';
+          status.paused = false;
+          status.running = true;
         }
         options.onAutoModeEvent?.(studyId, ev);
       },
@@ -123,14 +193,22 @@ export class AutoModeController {
       const loopStore = new Store(projectRoot);
       try {
         const result = await runAutoModeStudy(loopStore, studyId, adapter, runOptions);
+        status.state = 'stopped';
         status.running = false;
+        status.paused = false;
+        status.stopping = false;
+        status.loop_active = false;
         status.finished_at = new Date().toISOString();
         status.last_stopped_reason = result.stopped_reason;
         status.turns_executed = result.turns_executed;
         this.history.set(studyId, { ...status });
         return result;
       } catch (error) {
+        status.state = 'stopped';
         status.running = false;
+        status.paused = false;
+        status.stopping = false;
+        status.loop_active = false;
         status.finished_at = new Date().toISOString();
         status.last_error = error instanceof Error ? error.message : String(error);
         status.last_stopped_reason = 'error';
@@ -152,13 +230,32 @@ export class AutoModeController {
   stop(studyId: string): boolean {
     const active = this.sessions.get(studyId);
     if (!active) return false;
+    active.status.state = 'stopping';
+    active.status.running = false;
+    active.status.paused = false;
+    active.status.stopping = true;
     active.controller.abort();
+    return true;
+  }
+
+  async stopAndWait(studyId: string, timeoutMs = 3000): Promise<boolean> {
+    const active = this.sessions.get(studyId);
+    if (!active) return false;
+    this.stop(studyId);
+    await Promise.race([
+      active.promise.catch(() => {}),
+      new Promise<void>(resolveWait => setTimeout(resolveWait, Math.max(50, timeoutMs))),
+    ]);
     return true;
   }
 
   async stopAll(): Promise<void> {
     const pending: Promise<unknown>[] = [];
     for (const sess of this.sessions.values()) {
+      sess.status.state = 'stopping';
+      sess.status.running = false;
+      sess.status.paused = false;
+      sess.status.stopping = true;
       sess.controller.abort();
       pending.push(sess.promise.catch(() => {}));
     }

@@ -6,7 +6,11 @@ export {
   type StudyApprovalReviewBinding,
   type UnlockApprovalReviewBinding,
 } from './approvals.js';
-export { AutoModeController, type LiveAutoModeStatus } from './auto-mode-controller.js';
+export {
+  AutoModeController,
+  type AutoModeState,
+  type LiveAutoModeStatus,
+} from './auto-mode-controller.js';
 export {
   createWorkbenchServer,
   type WorkbenchServerHandle,
