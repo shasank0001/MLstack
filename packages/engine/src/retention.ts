@@ -81,7 +81,13 @@ export function applyRetentionPolicy(
   for (const id of topKIds) keepSet.add(id);
   for (const run of runs) {
     // Protect 'unknown' runs too: supervisor may have died while an orphaned child is still running.
-    if (['proposed', 'approved', 'active', 'unknown'].includes(run.status)) keepSet.add(run.id);
+    if (['proposed', 'approved', 'active', 'unknown'].includes(run.status)) {
+      keepSet.add(run.id);
+      // Pin the source run's checkpoints while any non-terminal standalone eval job references them.
+      if (run.spec.checkpoint_ref?.run_id) {
+        keepSet.add(run.spec.checkpoint_ref.run_id);
+      }
+    }
   }
 
   const kept_checkpoints: string[] = [];

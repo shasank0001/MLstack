@@ -4,7 +4,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { artifactLimits, type ArtifactCapture, type CaptureManifest, type CapturedFile } from '@mlstack/contracts';
 import { now, type Store } from './store.js';
-import { readEvidence } from './evidence.js';
+import { readEvidence, sha256RegularFileStream, verifyCheckpointRef } from './evidence.js';
 import { isGpuCapableLauncher, isPythonExecutable, runWorkspaceRoot } from './provenance.js';
 import type { Run } from './types.js';
 
@@ -183,11 +183,21 @@ export function readCaptureManifest(store: Store, run: Run): CaptureManifest | n
 export function verifyCapture(store: Store, run: Run): CaptureManifest {
   const manifest = readCaptureManifest(store, run);
   if (!manifest) throw new Error('No artifact capture available');
+  const blobsDir = join(directory(store, run.id), 'captures', 'blobs') + sep;
+  const ckptsDir = join(directory(store, run.id), 'checkpoints') + sep;
   for (const file of manifest.files) {
     const path = resolve(store.root, file.captured_path);
-    if (!path.startsWith(join(directory(store, run.id), 'captures', 'blobs') + sep)) throw new Error('Captured artifact path is outside this run');
-    const bytes = readFileSync(path);
-    if (bytes.byteLength !== file.size_bytes || sha(bytes) !== file.sha256) throw new Error(`Captured artifact integrity check failed: ${file.path}`);
+    const allowedDir = file.role === 'checkpoint' ? ckptsDir : blobsDir;
+    if (!path.startsWith(allowedDir)) throw new Error('Captured artifact path is outside this run');
+    if (file.role === 'checkpoint') {
+      const { sha256: actualSha, sizeBytes } = sha256RegularFileStream(path);
+      if (sizeBytes !== file.size_bytes || actualSha !== file.sha256) {
+        throw new Error(`Captured checkpoint integrity check failed: ${file.path}`);
+      }
+    } else {
+      const bytes = readFileSync(path);
+      if (bytes.byteLength !== file.size_bytes || sha(bytes) !== file.sha256) throw new Error(`Captured artifact integrity check failed: ${file.path}`);
+    }
   }
   return manifest;
 }
@@ -234,13 +244,21 @@ export function captureRunArtifacts(store: Store, runId: string, options: { refr
     catch (error) { errors.push(error instanceof Error ? error.message : String(error)); }
   }
   for (const ckpt of run.checkpoints ?? []) {
-    const absCkpt = resolve(store.root, ckpt.path);
-    const ckptDir = join(dir, 'checkpoints') + sep;
-    if (!absCkpt.startsWith(ckptDir)) {
-      errors.push(`Checkpoint path is outside run directory: ${ckpt.path}`);
+    const state = verifyCheckpointRef(store, ckpt);
+    if (state !== 'verified') {
+      errors.push(`Checkpoint integrity check failed (${state}): ${ckpt.path}`);
       continue;
     }
-    addFile(`checkpoints/step-${ckpt.step}-${ckpt.sha256.slice(0, 12)}`, 'checkpoint', absCkpt);
+    const absCkpt = resolve(store.root, ckpt.path);
+    const sizeBytes = lstatSync(absCkpt).size;
+    // Reference immutable checkpoints directly in-place without duplicating multi-GB files into captures/blobs/.
+    files.push({
+      path: `checkpoints/step-${ckpt.step}-${ckpt.sha256.slice(0, 12)}`,
+      role: 'checkpoint',
+      size_bytes: sizeBytes,
+      sha256: ckpt.sha256,
+      captured_path: ckpt.path,
+    });
   }
   const content = { schema_version: 1 as const, run_id: runId, command: run.spec.command, protocol: run.spec.protocol, source: run.provenance, environment, files, errors };
   const contentDigest = sha(JSON.stringify(content));

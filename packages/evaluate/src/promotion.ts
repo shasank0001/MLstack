@@ -1,4 +1,4 @@
-import { resolveEvidenceProvenance } from '@mlstack/contracts';
+import { resolveEvidenceProvenance, resolveJobKind } from '@mlstack/contracts';
 import { compareExperimentGroups, resolveFinalPrimaryMetric } from './compare.js';
 import type {
   AggregationPoint,
@@ -49,6 +49,9 @@ export function evaluatePromotionEligibility(input: PromotionEligibilityInput): 
     }
     if (resolveEvidenceProvenance(run) === 'reported') {
       reasons.push(`Run ${run.id} has evidence_provenance=reported and cannot be promoted without Engine-verified execution or reproduction`);
+    }
+    if (resolveJobKind(run.spec) === 'eval') {
+      reasons.push(`Run ${run.id} is a standalone eval job (job_kind=eval) and cannot be promoted as a training candidate`);
     }
   }
 
@@ -143,6 +146,7 @@ export function findPromotableCandidateGroups(
       r.study_id === study.id &&
       r.status === 'completed' &&
       r.ingestion === 'complete' &&
+      resolveJobKind(r.spec) !== 'eval' &&
       (r.protocol_epoch ?? 1) === currentEpoch &&
       !!r.provenance?.source_digest &&
       (!study.metric || r.spec.metric === study.metric) &&

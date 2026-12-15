@@ -63,6 +63,11 @@ export function probeSandboxCapabilities(force = false): SandboxCapabilities {
 }
 
 function gpuDeviceNodes(visibleDevicesEnv?: string): string[] {
+  // Explicit empty string or "none"/"-1" means CPU-only allocation: do not expose /dev/nvidia* nodes.
+  if (visibleDevicesEnv !== undefined) {
+    const trimmed = visibleDevicesEnv.trim().toLowerCase();
+    if (trimmed === '' || trimmed === 'none' || trimmed === '-1') return [];
+  }
   const devices: string[] = [];
   if (existsSync('/dev/dri')) devices.push('/dev/dri');
   try {

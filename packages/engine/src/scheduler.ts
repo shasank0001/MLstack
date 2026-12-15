@@ -124,6 +124,8 @@ export function resolveStudyConcurrency(
 /** Returns true if a job is currently occupying an execution slot. */
 export function isJobHoldingLease(job: Job, nowMs = Date.now()): boolean {
   if (!['queued', 'starting', 'running'].includes(job.status)) return false;
+  // If a worker identity has already been recorded and is verified dead, release slot immediately.
+  if (job.worker && !alive(job.worker)) return false;
   if (job.lease?.expires_at) {
     const expMs = Date.parse(job.lease.expires_at);
     if (Number.isFinite(expMs) && expMs > nowMs) return true;
@@ -215,7 +217,18 @@ export function allocateSlotForRun(
 
   if (options.requestedDeviceIds !== undefined) {
     const requested = [...new Set(options.requestedDeviceIds.map(d => d.trim()).filter(Boolean))];
+    if (study.mode === 'autonomous' && pool.free_slots <= 0) {
+      throw new Error(
+        `No free execution slot available for study ${study.id} ` +
+        `(active=${pool.active_job_ids.length}/${pool.effective_max_concurrent_runs}, mode=${pool.mode})`,
+      );
+    }
     if (pool.mode === 'gpu' && requested.length > 0) {
+      const availableSet = new Set(pool.available_device_ids);
+      const unknown = requested.find(id => !availableSet.has(id));
+      if (unknown !== undefined) {
+        throw new Error(`Requested GPU device ${unknown} is not in available_device_ids ([${pool.available_device_ids.join(',')}])`);
+      }
       const leased = new Set(pool.leased_device_ids);
       const conflict = requested.find(id => leased.has(id));
       if (conflict !== undefined) {

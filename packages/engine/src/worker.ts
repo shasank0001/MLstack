@@ -151,11 +151,8 @@ export async function runWorker(root: string, jobId: string): Promise<void> {
         : {}),
     };
     if (Array.isArray(job.device_ids)) {
-      if (job.device_ids.length > 0) {
-        baseEnv.CUDA_VISIBLE_DEVICES = job.device_ids.join(',');
-      } else {
-        delete baseEnv.CUDA_VISIBLE_DEVICES;
-      }
+      // Explicit empty string hides host GPUs from PyTorch/CUDA in CPU-slot mode.
+      baseEnv.CUDA_VISIBLE_DEVICES = job.device_ids.join(',');
     }
     const trainEnv: NodeJS.ProcessEnv = {
       ...baseEnv,

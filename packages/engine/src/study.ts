@@ -1035,7 +1035,7 @@ export function approveStudyUnlock(store: Store, studyId: string, expected?: Unl
     execFileSync('git', [
       '-c', 'user.name=MLStack',
       '-c', 'user.email=mlstack@local',
-      'commit', '-m', `mlstack: unlock protocol_epoch ${(study.protocol_epoch ?? 1) + 1} (${proposal.reason})`,
+      'commit', '--no-verify', '-m', `mlstack: unlock protocol_epoch ${(study.protocol_epoch ?? 1) + 1} (${proposal.reason})`,
     ], { cwd: tempWt, stdio: ['ignore', 'pipe', 'pipe'] });
   } finally {
     if (existsSync(tempWt)) {
@@ -1065,6 +1065,7 @@ export function approveStudyUnlock(store: Store, studyId: string, expected?: Unl
       const previousBaselineRunIds = current.baseline_run_ids ?? null;
       current.protocol_epoch = newEpoch;
       current.root_run_id = null;
+      current.adopted_baseline_run_id = null;
       current.baseline_run_ids = null;
       current.config!.immutable_digest = newDigest;
       current.config!.approved_at = now();
@@ -1181,6 +1182,9 @@ export function evaluatePromotionGate(
     }
     if (resolveEvidenceProvenance(run) === 'reported') {
       reasons.push(`Run ${run.id} has evidence_provenance=reported and cannot be promoted without Engine-verified execution or reproduction`);
+    }
+    if (resolveJobKind(run.spec) === 'eval') {
+      reasons.push(`Run ${run.id} is a standalone eval job (job_kind=eval) and cannot be promoted as a training candidate`);
     }
   }
 
@@ -1322,6 +1326,7 @@ export function findPromotableCandidates(
     r.study_id === studyId &&
     r.status === 'completed' &&
     r.ingestion === 'complete' &&
+    resolveJobKind(r.spec) !== 'eval' &&
     (r.protocol_epoch ?? 1) === currentEpoch &&
     !!r.provenance?.source_digest &&
     (!study.config?.metric || r.spec.metric === study.config.metric) &&
@@ -1395,13 +1400,34 @@ export interface ApplyStudyRunResult {
   main_untouched: true;
 }
 
-function validateApplyBranchName(branch: string): string {
+function validateApplyBranchName(repoRoot: string, branch: string): string {
   const clean = branch.trim();
   if (!clean || clean.includes('\0') || clean.includes('..') || clean.startsWith('-') || /\s/.test(clean)) {
     throw new Error(`Invalid target branch name: ${branch}`);
   }
   if (clean === 'main' || clean === 'master' || clean === 'HEAD') {
     throw new Error(`Refusing to apply directly onto protected branch "${clean}"; use a new branch such as mlstack/apply-<run_id>`);
+  }
+  try {
+    execFileSync('git', ['check-ref-format', '--branch', clean], {
+      cwd: repoRoot,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+  } catch {
+    throw new Error(`Invalid Git branch name: ${clean}`);
+  }
+  try {
+    const currentHead = execFileSync('git', ['symbolic-ref', '--short', 'HEAD'], {
+      cwd: repoRoot,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    }).trim();
+    if (currentHead && clean === currentHead) {
+      throw new Error(`Refusing to apply directly onto currently checked-out branch "${clean}"; use a new branch such as mlstack/apply-<run_id>`);
+    }
+  } catch (err) {
+    if (err instanceof Error && err.message.startsWith('Refusing to apply')) throw err;
+    /* Detached HEAD has no symbolic branch name. */
   }
   return clean;
 }
@@ -1442,7 +1468,7 @@ export function prepareStudyRunApply(
     throw new Error(`Run ${runId} has no available Git worktree branch to apply`);
   }
 
-  const branch = validateApplyBranchName(options.branchName ?? `mlstack/apply-${run.id}`);
+  const branch = validateApplyBranchName(store.root, options.branchName ?? `mlstack/apply-${run.id}`);
   if (gitRefExists(store.root, branch)) {
     throw new Error(`Target apply branch already exists: ${branch}`);
   }
@@ -1479,7 +1505,7 @@ export function prepareStudyRunApply(
     }
   }
 
-  const patch = execFileSync('git', ['diff', '--no-ext-diff', study.base_ref, run.worktree_branch], {
+  const patch = execFileSync('git', ['diff', '--binary', '--no-ext-diff', study.base_ref, run.worktree_branch], {
     cwd: store.root,
     encoding: 'utf8',
     maxBuffer: 16 * 1024 * 1024,
@@ -1539,6 +1565,15 @@ export function applyStudyRunToBranch(
 
   const tempWt = join(store.state, 'worktrees', `apply-${id('wt')}`);
   mkdirSync(join(store.state, 'worktrees'), { recursive: true, mode: 0o700 });
+  const removeTempWorktree = () => {
+    if (existsSync(tempWt)) {
+      try {
+        execFileSync('git', ['worktree', 'remove', '--force', tempWt], { cwd: store.root, stdio: ['ignore', 'pipe', 'pipe'] });
+      } catch {
+        rmSync(tempWt, { recursive: true, force: true });
+      }
+    }
+  };
   let commitSha: string;
   try {
     execFileSync('git', ['worktree', 'add', '-b', prepared.branch, tempWt, prepared.base_ref], {
@@ -1554,7 +1589,7 @@ export function applyStudyRunToBranch(
       [
         '-c', 'user.name=MLStack',
         '-c', 'user.email=mlstack@local',
-        'commit', '-m', `mlstack: apply ${prepared.run.id} (${prepared.run.spec.name})`,
+        'commit', '--no-verify', '-m', `mlstack: apply ${prepared.run.id} (${prepared.run.spec.name})`,
       ],
       { cwd: tempWt, stdio: ['ignore', 'pipe', 'pipe'] },
     );
@@ -1564,6 +1599,8 @@ export function applyStudyRunToBranch(
       stdio: ['ignore', 'pipe', 'pipe'],
     }).trim();
   } catch (error) {
+    // Remove temporary worktree FIRST so git allows deleting the checked-out branch on rollback.
+    removeTempWorktree();
     try {
       if (gitRefExists(store.root, prepared.branch)) {
         execFileSync('git', ['branch', '-D', prepared.branch], { cwd: store.root, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -1571,13 +1608,7 @@ export function applyStudyRunToBranch(
     } catch { /* Best-effort rollback. */ }
     throw error;
   } finally {
-    if (existsSync(tempWt)) {
-      try {
-        execFileSync('git', ['worktree', 'remove', '--force', tempWt], { cwd: store.root, stdio: ['ignore', 'pipe', 'pipe'] });
-      } catch {
-        rmSync(tempWt, { recursive: true, force: true });
-      }
-    }
+    removeTempWorktree();
   }
 
   const result: ApplyStudyRunResult = {

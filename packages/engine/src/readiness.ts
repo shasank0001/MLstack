@@ -3,10 +3,12 @@ import { finalPrimaryMetric } from './core.js';
 import type { Store } from './store.js';
 import {
   computeImmutableDigest,
+  computeImmutableDigestFromRef,
   resolveStudyConcurrency,
   studyApprovalDigest,
   studyBudgetUsage,
 } from './study.js';
+import { gitRefExists } from './worktree.js';
 import type { Run } from './types.js';
 
 export type ReadinessCheckStatus = 'pass' | 'warn' | 'fail';
@@ -28,6 +30,8 @@ export interface StudyReadinessReport {
   study_status: StudyStatus;
   readiness: StudyReadinessStatus;
   ready_for_auto_mode: boolean;
+  approved: boolean;
+  can_start_auto_mode: boolean;
   summary: { pass: number; warn: number; fail: number };
   configured_max_concurrent_runs: number;
   effective_max_concurrent_runs: number;
@@ -110,7 +114,8 @@ export function evaluateStudyReadiness(store: Store, studyId: string): StudyRead
     });
   }
 
-  // 3. Baseline run present, completed, verified provenance, and primary metric ingested
+  // 3. Baseline run present, completed, verified provenance, matching protocol_epoch, and primary metric ingested
+  const studyEpoch = study.protocol_epoch ?? 1;
   let baseRun: Run | null = null;
   if (study.root_run_id) {
     try {
@@ -124,6 +129,7 @@ export function evaluateStudyReadiness(store: Store, studyId: string): StudyRead
       .filter(r =>
         r.status === 'completed' &&
         r.ingestion === 'complete' &&
+        (r.protocol_epoch ?? 1) === studyEpoch &&
         resolveEvidenceProvenance(r) !== 'reported' &&
         finalPrimaryMetric(store, r) !== null,
       )
@@ -145,7 +151,16 @@ export function evaluateStudyReadiness(store: Store, studyId: string): StudyRead
   } else {
     const prov = resolveEvidenceProvenance(baseRun);
     const primaryVal = finalPrimaryMetric(store, baseRun);
-    if (prov === 'reported') {
+    if ((baseRun.protocol_epoch ?? 1) !== studyEpoch) {
+      checks.push({
+        id: 'baseline_run',
+        label: 'Verified baseline run',
+        status: 'fail',
+        message: `Adopted baseline ${baseRun.id} protocol_epoch (${baseRun.protocol_epoch ?? 1}) does not match current study epoch (${studyEpoch}).`,
+        remediation: `Run a fresh baseline in protocol_epoch ${studyEpoch} and adopt it via: mlctl study adopt-baseline ${studyId} --run <run_id>`,
+        details: { run_id: baseRun.id, run_epoch: baseRun.protocol_epoch ?? 1, study_epoch: studyEpoch },
+      });
+    } else if (prov === 'reported') {
       checks.push({
         id: 'baseline_run',
         label: 'Verified baseline run',
@@ -237,7 +252,16 @@ export function evaluateStudyReadiness(store: Store, studyId: string): StudyRead
       });
     } else {
       try {
-        const currentDigest = computeImmutableDigest(store.root, config.immutable_paths);
+        // When study.base_ref exists, hash immutable_paths from study.base_ref (where approve-unlock applies patches).
+        let currentDigest: string;
+        if (study.base_ref) {
+          if (!gitRefExists(store.root, study.base_ref)) {
+            throw new Error(`Study base ref is missing: ${study.base_ref}`);
+          }
+          currentDigest = computeImmutableDigestFromRef(store.root, study.base_ref, config.immutable_paths);
+        } else {
+          currentDigest = computeImmutableDigest(store.root, config.immutable_paths);
+        }
         if (config.immutable_digest && currentDigest !== config.immutable_digest) {
           checks.push({
             id: 'path_boundaries',
@@ -456,6 +480,9 @@ export function evaluateStudyReadiness(store: Store, studyId: string): StudyRead
     ]),
   ];
 
+  const approvalCheck = checks.find(c => c.id === 'study_approval');
+  const isApproved = approvalCheck?.status === 'pass';
+
   return {
     study_id: study.id,
     title: study.title,
@@ -463,6 +490,8 @@ export function evaluateStudyReadiness(store: Store, studyId: string): StudyRead
     study_status: study.status ?? 'active',
     readiness,
     ready_for_auto_mode: fail === 0,
+    approved: isApproved,
+    can_start_auto_mode: fail === 0 && isApproved,
     summary: { pass, warn, fail },
     configured_max_concurrent_runs: concurrency.configured_max_concurrent_runs,
     effective_max_concurrent_runs: concurrency.effective_max_concurrent_runs,

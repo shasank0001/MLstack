@@ -1,10 +1,27 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, writeFileSync } from 'node:fs';
-import { extname, join, relative, resolve, sep } from 'node:path';
+import {
+  closeSync,
+  constants,
+  existsSync,
+  fstatSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+  writeSync,
+} from 'node:fs';
+import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { CheckpointRef, EvidenceRef } from '@mlstack/contracts';
 import { now, type Store } from './store.js';
 import { projectPath } from './provenance.js';
 import type { Run } from './types.js';
+
+const STREAM_CHUNK_BYTES = 1024 * 1024; // 1 MiB chunks for streaming checkpoint copy/hash
 
 export function readTail(path: string, maxBytes = 6000): { text: string; truncated: boolean; bytes: number; error?: string } {
   let fd: number | undefined;
@@ -51,44 +68,121 @@ export function readEvidence(store: Store, ref: EvidenceRef): unknown {
   return JSON.parse(readFileSync(projectPath(store.root, ref.artifact), 'utf8')) as unknown;
 }
 
-function readRegularFileBytes(absPath: string): Buffer {
+/** Stream-hash a regular file (O_NOFOLLOW) without loading multi-GB files into memory. */
+export function sha256RegularFileStream(absPath: string): { sha256: string; sizeBytes: number } {
   const fd = openSync(absPath, constants.O_RDONLY | constants.O_NOFOLLOW);
   try {
     const info = fstatSync(fd);
-    if (!info.isFile()) throw new Error(`Checkpoint source is not a regular file: ${absPath}`);
-    return readFileSync(fd);
+    if (!info.isFile()) throw new Error(`Path is not a regular file: ${absPath}`);
+    const hash = createHash('sha256');
+    const buf = Buffer.allocUnsafe(STREAM_CHUNK_BYTES);
+    let total = 0;
+    while (true) {
+      const read = readSync(fd, buf, 0, buf.length, null);
+      if (read <= 0) break;
+      hash.update(buf.subarray(0, read));
+      total += read;
+    }
+    return { sha256: hash.digest('hex'), sizeBytes: total };
   } finally {
     closeSync(fd);
   }
 }
 
+function streamCopyAndHashRegularFile(absSource: string, absDestTmp: string, mode: number): { sha256: string; sizeBytes: number } {
+  const srcFd = openSync(absSource, constants.O_RDONLY | constants.O_NOFOLLOW);
+  let dstFd: number | undefined;
+  try {
+    const info = fstatSync(srcFd);
+    if (!info.isFile()) throw new Error(`Checkpoint source is not a regular file: ${absSource}`);
+    dstFd = openSync(absDestTmp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, mode);
+    const hash = createHash('sha256');
+    const buf = Buffer.allocUnsafe(STREAM_CHUNK_BYTES);
+    let total = 0;
+    while (true) {
+      const read = readSync(srcFd, buf, 0, buf.length, null);
+      if (read <= 0) break;
+      const slice = buf.subarray(0, read);
+      hash.update(slice);
+      let written = 0;
+      while (written < read) {
+        written += writeSync(dstFd, slice, written, read - written);
+      }
+      total += read;
+    }
+    return { sha256: hash.digest('hex'), sizeBytes: total };
+  } catch (err) {
+    if (dstFd !== undefined) {
+      try { closeSync(dstFd); } catch { /* Ignore. */ }
+      dstFd = undefined;
+    }
+    try { rmSync(absDestTmp, { force: true }); } catch { /* Ignore. */ }
+    throw err;
+  } finally {
+    closeSync(srcFd);
+    if (dstFd !== undefined) closeSync(dstFd);
+  }
+}
+
+function assertSafeRunId(runId: string): void {
+  if (!runId || runId === '.' || runId === '..' || !/^[a-zA-Z0-9._-]+$/.test(runId)) {
+    throw new Error(`Invalid run_id for checkpoint: ${runId}`);
+  }
+}
+
+function resolveContainedCheckpointSource(store: Store, sourcePath: string): string {
+  const realRoot = realpathSync(store.root);
+  const absSource = isAbsolute(sourcePath) ? resolve(sourcePath) : resolve(realRoot, sourcePath);
+  const rel = relative(realRoot, absSource);
+  if (!rel || rel.startsWith(`..${sep}`) || rel === '..' || isAbsolute(rel)) {
+    throw new Error(`Checkpoint source path escapes project root: ${sourcePath}`);
+  }
+  // Reject any symlink along the path from project root to source file.
+  let cur = realRoot;
+  for (const part of rel.split(sep).filter(Boolean)) {
+    cur = join(cur, part);
+    const st = lstatSync(cur);
+    if (st.isSymbolicLink()) {
+      throw new Error(`Checkpoint source path must not traverse symlinks: ${sourcePath}`);
+    }
+  }
+  const realSource = realpathSync(absSource);
+  const realRel = relative(realRoot, realSource);
+  if (!realRel || realRel.startsWith(`..${sep}`) || realRel === '..' || isAbsolute(realRel)) {
+    throw new Error(`Canonical checkpoint source escapes project root: ${sourcePath}`);
+  }
+  return realSource;
+}
+
 /**
- * Save a first-class immutable checkpoint artifact using atomic write (temp file -> rename),
- * record it on `run.checkpoints`, and emit a `checkpoint_saved` event in SQLite.
+ * Save a first-class immutable checkpoint artifact using streaming copy + atomic rename,
+ * restricted to project-contained non-symlink files, with owner-only read permissions (0o400).
+ * Records the checkpoint on `run.checkpoints` and emits a `checkpoint_saved` event in SQLite.
  */
 export function saveCheckpoint(store: Store, runId: string, step: number, sourcePath: string): CheckpointRef {
+  assertSafeRunId(runId);
   if (!Number.isSafeInteger(step) || step < 0) {
     throw new Error('Checkpoint step must be a nonnegative safe integer');
   }
   store.run(runId); // Ensure run exists
-  const absSource = resolve(sourcePath);
-  const bytes = readRegularFileBytes(absSource);
-  const sha256 = createHash('sha256').update(bytes).digest('hex');
+  const absSource = resolveContainedCheckpointSource(store, sourcePath);
 
   const rawExt = extname(absSource);
   const safeExt = /^[.][a-zA-Z0-9_-]{1,16}$/.test(rawExt) ? rawExt : '.ckpt';
   const dir = join(store.state, 'runs', runId, 'checkpoints');
-  mkdirSync(dir, { recursive: true });
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+
+  const tmpPath = join(dir, `.${randomUUID()}.tmp`);
+  const { sha256 } = streamCopyAndHashRegularFile(absSource, tmpPath, 0o400);
   const targetPath = join(dir, `step-${step}-${sha256.slice(0, 12)}${safeExt}`);
 
   if (existsSync(targetPath)) {
-    const existingSha = createHash('sha256').update(readRegularFileBytes(targetPath)).digest('hex');
-    if (existingSha !== sha256) {
+    rmSync(tmpPath, { force: true });
+    const existing = sha256RegularFileStream(targetPath);
+    if (existing.sha256 !== sha256) {
       throw new Error(`Existing immutable checkpoint was modified: ${relative(store.root, targetPath)}`);
     }
   } else {
-    const tmpPath = join(dir, `.${randomUUID()}.tmp`);
-    writeFileSync(tmpPath, bytes, { mode: 0o444 });
     renameSync(tmpPath, targetPath);
   }
 
@@ -114,12 +208,18 @@ export function saveCheckpoint(store: Store, runId: string, step: number, source
 
 export function verifyCheckpointRef(store: Store, ref: CheckpointRef): 'verified' | 'missing' | 'changed' {
   try {
+    assertSafeRunId(ref.run_id);
+    if (!ref.path || isAbsolute(ref.path) || ref.path.includes('\0') || ref.path.includes('\\')) return 'changed';
+    if (ref.path.split('/').some(p => !p || p === '.' || p === '..')) return 'changed';
+    const expectedDir = resolve(store.state, 'runs', ref.run_id, 'checkpoints');
     const abs = resolve(store.root, ref.path);
-    const expectedDir = join(store.state, 'runs', ref.run_id, 'checkpoints') + sep;
-    if (!abs.startsWith(expectedDir)) return 'changed';
+    if (!abs.startsWith(expectedDir + sep)) return 'changed';
     if (!existsSync(abs)) return 'missing';
     if (lstatSync(abs).isSymbolicLink()) return 'changed';
-    const actualSha = createHash('sha256').update(readRegularFileBytes(abs)).digest('hex');
+    const realExpectedDir = realpathSync(expectedDir);
+    const realAbs = realpathSync(abs);
+    if (!realAbs.startsWith(realExpectedDir + sep)) return 'changed';
+    const { sha256: actualSha } = sha256RegularFileStream(realAbs);
     return actualSha === ref.sha256 ? 'verified' : 'changed';
   } catch {
     return 'changed';

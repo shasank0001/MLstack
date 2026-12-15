@@ -22,6 +22,10 @@ export function validateCheckpointRef(value: unknown): CheckpointRef {
   if (typeof obj.run_id !== 'string' || !obj.run_id.trim()) {
     throw new Error('checkpoint_ref.run_id must be a nonempty string');
   }
+  const cleanRunId = obj.run_id.trim();
+  if (cleanRunId === '.' || cleanRunId === '..' || !/^[a-zA-Z0-9._-]+$/.test(cleanRunId)) {
+    throw new Error('checkpoint_ref.run_id must be a safe identifier without path separators or traversal');
+  }
   if (typeof obj.step !== 'number' || !Number.isSafeInteger(obj.step) || obj.step < 0) {
     throw new Error('checkpoint_ref.step must be a nonnegative safe integer');
   }
@@ -35,7 +39,7 @@ export function validateCheckpointRef(value: unknown): CheckpointRef {
     throw new Error('checkpoint_ref.sha256 must be a 64-character hex SHA-256 digest');
   }
   return {
-    run_id: obj.run_id.trim(),
+    run_id: cleanRunId,
     step: obj.step,
     path: obj.path,
     sha256: obj.sha256.toLowerCase(),
@@ -159,6 +163,14 @@ export function validateSpec(value: unknown): RunSpec {
       if (!metricName.trim()) throw new Error('metrics_regex keys must be nonempty metric names');
       if (typeof pattern !== 'string' || !pattern.trim() || pattern.length > 512) {
         throw new Error(`metrics_regex pattern for "${metricName}" must be a nonempty string (<= 512 chars)`);
+      }
+      // Reject obvious catastrophic-backtracking (ReDoS) nested quantifier patterns.
+      if (/\([^)]*[+*][^)]*\)[+*]|\([^)]*\|[^)]*\)[+*]\{/.test(pattern)) {
+        throw new Error(`metrics_regex pattern for "${metricName}" contains nested quantifiers (ReDoS risk)`);
+      }
+      // Require at least one capturing group (named `(?<value>...)` or positional `(...)`).
+      if (!/(?<!\\)\((?!\?(?:[:=!]|<[=!]))/.test(pattern)) {
+        throw new Error(`metrics_regex pattern for "${metricName}" must include a capturing group for the numeric value`);
       }
       try {
         new RegExp(pattern);

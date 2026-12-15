@@ -4,6 +4,8 @@ import {
   externalImportToRunRecord,
   inferSplitRole,
   parseMetricsJsonl,
+  resolveEvidenceProvenance,
+  resolveJobKind,
   validateExternalExperimentImport,
   validateMetrics,
   type ComparabilityTier,
@@ -13,7 +15,7 @@ import {
 } from '@mlstack/contracts';
 import { captureRunArtifacts, selectedArtifactPath } from './artifacts.js';
 import { Store, id, now } from './store.js';
-import { saveEvidence, readEvidence } from './evidence.js';
+import { saveEvidence, readEvidence, readTail } from './evidence.js';
 import { provenance, executionDigest, projectPath, runWorkspaceRoot, validateSpec } from './provenance.js';
 import type { Run, Study } from './types.js';
 
@@ -169,14 +171,15 @@ function readBoundedLogFile(filePath: string): string {
 }
 
 export function readLiveMetrics(store: Store, run: Run, overridePath?: string): MetricPoint[] {
-  const jsonl = overridePath ?? metricsJsonlPath(store, run);
+  const defaultJsonl = metricsJsonlPath(store, run);
+  const jsonl = overridePath ?? defaultJsonl;
   if (!existsSync(jsonl)) {
-    if (!overridePath && run.spec.metrics_regex) {
+    if ((!overridePath || overridePath === defaultJsonl) && run.spec.metrics_regex) {
       try {
         const dir = runDirectory(store, run.id);
         return extractMetricsFromLogs(
-          readBoundedLogFile(join(dir, 'stdout.log')),
-          readBoundedLogFile(join(dir, 'stderr.log')),
+          readTail(join(dir, 'stdout.log'), 262144).text,
+          readTail(join(dir, 'stderr.log'), 262144).text,
           run.spec.metrics_regex,
         );
       } catch {
@@ -282,6 +285,14 @@ export function ingest(store: Store, runId: string): { status: string; points: n
         const current = store.run(run.id); current.ingestion = 'not_available'; current.ingestion_error = null;
         if (current.mlflow) current.mlflow_error = 'Metric evidence is unavailable; MLflow still points to the previous captured revision';
         store.put('runs', current); store.event('metrics.unavailable', run.id, {});
+        // Still record eval_peeks when a completed eval run ran to completion even without structured metrics.
+        const datasetVersion = current.spec.protocol.dataset;
+        const splitDigest = current.spec.split_digest ?? current.spec.protocol.split;
+        const isEvalRun = resolveJobKind(current.spec) === 'eval' || Boolean(current.spec.eval_command?.length);
+        if (current.status === 'completed' && isEvalRun && datasetVersion && splitDigest) {
+          const role = inferSplitRole(current.spec.protocol.split, current.spec.split_role);
+          store.recordEvalPeek(datasetVersion, splitDigest, role, current.id);
+        }
       });
       captureAfterIngest(store, run.id);
       return { status: 'not_available', points: 0 };
@@ -383,6 +394,15 @@ export function comparisonFacts(store: Store, leftId: string, rightId: string): 
     mismatch = true; reasons.push('Different primary metric or optimization direction');
   }
   const warnings: string[] = [];
+  const leftProv = resolveEvidenceProvenance(left);
+  const rightProv = resolveEvidenceProvenance(right);
+  if (leftProv === 'reported' || rightProv === 'reported') {
+    warnings.push(
+      `Includes unverified reported provenance (${left.id}=${leftProv}, ${right.id}=${rightProv}); reproduce under Engine before promotion.`,
+    );
+  } else if (leftProv !== rightProv) {
+    warnings.push(`Mixed evidence provenance: ${left.id}=${leftProv} / ${right.id}=${rightProv}`);
+  }
   if (Boolean(left.spec.split_digest) !== Boolean(right.spec.split_digest)) {
     warnings.push('Partial split_digest coverage: only one run declares split_digest');
   }
