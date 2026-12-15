@@ -1,14 +1,7 @@
-import React, { useState } from 'react';
-import type { AgentMode, AgentTurnEvent } from '../types';
+import React from 'react';
+import type { AgentMode, AgentTurnEvent, ChatMessage } from '../types';
 
-export interface ChatMessage {
-  id: string;
-  role: 'user' | 'assistant';
-  mode: AgentMode;
-  text: string;
-  events?: AgentTurnEvent[];
-  timestamp: string;
-}
+export type { ChatMessage };
 
 export interface ChatPanelProps {
   acpMode: 'antigravity' | 'mock';
@@ -17,8 +10,11 @@ export interface ChatPanelProps {
   onModeChange: (mode: AgentMode) => void;
   messages: ChatMessage[];
   liveEvents: AgentTurnEvent[];
+  draft: string;
+  onDraftChange: (text: string) => void;
   busy: boolean;
   onSend: (prompt: string) => Promise<void>;
+  onCancel?: () => Promise<void>;
 }
 
 const ONBOARDING_PROMPTS = [
@@ -34,16 +30,17 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   onModeChange,
   messages,
   liveEvents,
+  draft,
+  onDraftChange,
   busy,
   onSend,
+  onCancel,
 }) => {
-  const [input, setInput] = useState('');
-
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const text = input.trim();
+    const text = draft.trim();
     if (!text || busy) return;
-    setInput('');
+    onDraftChange('');
     await onSend(text);
   };
 
@@ -115,7 +112,6 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                   .filter(ev => ev.type !== 'message')
                   .map((ev, idx) => (
                     <div key={idx} className="event-chip">
-                      {ev.type === 'thought' && <span className="muted">thought: {ev.text}</span>}
                       {ev.type === 'tool_call' && (
                         <span className="mono">
                           tool: {ev.name} ({ev.status ?? 'called'})
@@ -153,15 +149,21 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
       <form onSubmit={e => void handleSubmit(e)} style={{ display: 'flex', gap: 8 }}>
         <input
           type="text"
-          value={input}
-          onChange={e => setInput(e.target.value)}
+          value={draft}
+          onChange={e => onDraftChange(e.target.value)}
           placeholder={`Ask Antigravity in ${mode} mode...`}
           style={{ flex: 1 }}
           disabled={busy}
         />
-        <button type="submit" className="btn-primary" disabled={busy || !input.trim()}>
-          {busy ? 'Sending...' : 'Send'}
-        </button>
+        {busy && onCancel ? (
+          <button type="button" className="btn-danger" onClick={() => void onCancel()}>
+            Cancel
+          </button>
+        ) : (
+          <button type="submit" className="btn-primary" disabled={busy || !draft.trim()}>
+            {busy ? 'Sending...' : 'Send'}
+          </button>
+        )}
       </form>
     </div>
   );

@@ -1,5 +1,7 @@
 export type AgentMode = 'discuss' | 'plan' | 'act';
 
+export type AutoModeState = 'idle' | 'running' | 'paused' | 'stopping' | 'stopped';
+
 export interface HealthResponse {
   ok: boolean;
   project: string;
@@ -22,7 +24,11 @@ export interface SlotPoolStatus {
 
 export interface LiveAutoModeStatus {
   study_id: string;
+  state: AutoModeState;
   running: boolean;
+  paused: boolean;
+  stopping: boolean;
+  loop_active: boolean;
   adapter_name: string | null;
   started_at: string | null;
   finished_at: string | null;
@@ -228,8 +234,94 @@ export interface DecisionReportResponse {
   patch: string | null;
 }
 
+export interface PreparedStudyApprovalResponse {
+  approval_id: string;
+  created_at: string;
+  expires_at: string;
+  binding: {
+    kind: 'approve_study';
+    project_id: string;
+    project_root: string;
+    study_id: string;
+    study_title: string;
+    study_status: string;
+    protocol_epoch: number;
+    base_ref: string;
+    base_ref_sha: string;
+    root_run_id: string | null;
+    root_run_source_digest: string | null;
+    command_template: string[];
+    eval_command_template: string[] | null;
+    immutable_paths: string[];
+    mutable_paths: string[];
+    max_runs: number;
+    max_wall_time_sec: number;
+    max_total_wall_time_sec: number;
+    immutable_digest: string;
+    approval_digest: string;
+  };
+  prompt: string;
+}
+
+export interface PreparedUnlockApprovalResponse {
+  approval_id: string;
+  created_at: string;
+  expires_at: string;
+  binding: {
+    kind: 'approve_unlock';
+    project_id: string;
+    project_root: string;
+    study_id: string;
+    study_title: string;
+    protocol_epoch: number;
+    next_protocol_epoch: number;
+    base_ref: string;
+    base_ref_sha: string;
+    immutable_digest: string;
+    unlock_id: string;
+    patch_path: string;
+    patch_sha256: string;
+    reason: string;
+    proposed_at: string;
+    proposed_by: string;
+  };
+  patch_preview: string;
+  prompt: string;
+}
+
+export interface PreparedApplyApprovalResponse {
+  approval_id: string;
+  created_at: string;
+  expires_at: string;
+  binding: {
+    kind: 'apply_run';
+    project_id: string;
+    project_root: string;
+    study_id: string;
+    study_title: string;
+    run_id: string;
+    run_name: string;
+    run_source_digest: string | null;
+    protocol_epoch: number;
+    base_ref: string;
+    base_ref_sha: string;
+    worktree_branch: string;
+    run_branch_sha: string;
+    branch: string;
+    patch_sha256: string;
+    files_changed: number;
+    lines_added: number;
+    lines_removed: number;
+    modified_files: string[];
+  };
+  patch: string;
+  prompt: string;
+}
+
 export interface AgentTurnEvent {
-  type: 'thought' | 'message' | 'tool_call' | 'tool_result' | 'permission' | 'status';
+  type: 'message' | 'tool_call' | 'tool_result' | 'permission' | 'status';
+  callId?: string;
+  requestId?: string | number;
   text?: string;
   name?: string;
   status?: string;
@@ -237,8 +329,25 @@ export interface AgentTurnEvent {
   allowed?: boolean;
   reason?: string;
   state?: string;
-  detail?: string;
   timestamp: string;
+}
+
+export interface ChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  mode: AgentMode;
+  text: string;
+  events?: AgentTurnEvent[];
+  timestamp: string;
+}
+
+export interface ChatSsePayload {
+  study_id?: string | null;
+  source?: string;
+  client_id?: string | null;
+  turn_id?: string;
+  mode?: AgentMode;
+  event?: AgentTurnEvent;
 }
 
 export interface ChatTurnResponse {
@@ -246,6 +355,8 @@ export interface ChatTurnResponse {
   acp_mode: 'antigravity' | 'mock';
   mode: AgentMode;
   study_id: string | null;
+  client_id?: string | null;
+  turn_id?: string;
   result: {
     summary: string;
     status: string;
@@ -258,6 +369,7 @@ export interface LedgerEvent {
   seq: number;
   type: string;
   aggregate_id: string;
-  timestamp: string;
+  timestamp?: string;
+  created_at?: string;
   payload: unknown;
 }

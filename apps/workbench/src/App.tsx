@@ -3,6 +3,7 @@ import {
   applyStudyRun,
   approveStudy,
   approveUnlock,
+  cancelChatTurn,
   fetchDecisionReport,
   fetchHealth,
   fetchReadiness,
@@ -12,6 +13,9 @@ import {
   fetchRunTree,
   fetchStatus,
   pauseStudy,
+  prepareApplyStudyRun,
+  prepareApproveStudy,
+  prepareApproveUnlock,
   rejectUnlock,
   resumeStudy,
   sendChatTurn,
@@ -24,18 +28,47 @@ import { ChartsAndTree } from './components/ChartsAndTree';
 import { ChatPanel, type ChatMessage } from './components/ChatPanel';
 import { EvidenceAndDecision } from './components/EvidenceAndDecision';
 import { ReadinessCard } from './components/ReadinessCard';
+import {
+  acceptScopedChatSseEvent,
+  AsyncEpochGuard,
+  beginScopedChatTurn,
+  commitScopedSteeringResult,
+  createScopedChatState,
+  createScopedSteeringState,
+  finishScopedChatTurn,
+  setScopedChatDraft,
+  setScopedSteeringDraft,
+  studyScopeKey,
+} from './state';
 import type {
   AgentMode,
-  AgentTurnEvent,
+  ChatSsePayload,
   DecisionReportResponse,
   HealthResponse,
   LedgerEvent,
+  PreparedApplyApprovalResponse,
+  PreparedStudyApprovalResponse,
+  PreparedUnlockApprovalResponse,
   ReportDataResponse,
   RunDiffResponse,
   RunTreeNode,
   StatusResponse,
   StudyReadinessReport,
 } from './types';
+
+function createTabId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `tab-${crypto.randomUUID()}`;
+  }
+  return `tab-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`;
+}
+
+function createTurnId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `turn-${crypto.randomUUID()}`;
+  }
+  return `turn-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`;
+}
 
 export const App: React.FC = () => {
   const [health, setHealth] = useState<HealthResponse | null>(null);
@@ -52,53 +85,90 @@ export const App: React.FC = () => {
   const [sseConnected, setSseConnected] = useState(false);
   const [recentEvents, setRecentEvents] = useState<LedgerEvent[]>([]);
   const [chatMode, setChatMode] = useState<AgentMode>('discuss');
-  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
-  const [liveChatEvents, setLiveChatEvents] = useState<AgentTurnEvent[]>([]);
+  const [chatState, setChatState] = useState(createScopedChatState);
+  const [steeringState, setSteeringState] = useState(createScopedSteeringState);
   const [busy, setBusy] = useState(false);
-  const [chatBusy, setChatBusy] = useState(false);
   const [notice, setNotice] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
 
+  const tabClientIdRef = useRef<string>(createTabId());
+  const selectedStudyIdRef = useRef<string | null>(null);
+  const selectedRunIdRef = useRef<string | null>(null);
+  const epochGuardRef = useRef(new AsyncEpochGuard());
   const refreshTimerRef = useRef<number | null>(null);
+  const chatAbortByScopeRef = useRef(new Map<string, { turnId: string; controller: AbortController }>());
+
+  selectedStudyIdRef.current = selectedStudyId;
+  selectedRunIdRef.current = selectedRunId;
 
   const refreshStudyDetails = useCallback(async (studyId: string) => {
-    const [r, t, rep] = await Promise.all([
+    const req = epochGuardRef.current.begin('studyDetails');
+    const [r, t, rep, dec] = await Promise.all([
       fetchReadiness(studyId).catch(() => null),
       fetchRunTree(studyId).catch(() => ({ study_id: studyId, tree: [] })),
       fetchReportData(studyId).catch(() => null),
+      fetchDecisionReport(studyId).catch(() => null),
     ]);
+    if (!req.isCurrent() || selectedStudyIdRef.current !== studyId) return;
     setReadiness(r);
     setTree(t.tree);
     setReportData(rep);
-    try {
-      const dec = await fetchDecisionReport(studyId);
-      setDecision(dec);
-    } catch {
-      setDecision(null);
-    }
+    setDecision(dec);
   }, []);
 
   const refreshAll = useCallback(async () => {
+    const req = epochGuardRef.current.begin('status');
     try {
       const [h, st] = await Promise.all([fetchHealth(), fetchStatus()]);
+      if (!req.isCurrent()) return;
       setHealth(h);
       setStatus(st);
+      const currentSelected = selectedStudyIdRef.current;
       const activeId =
-        selectedStudyId && st.studies.some(s => s.id === selectedStudyId)
-          ? selectedStudyId
+        currentSelected && st.studies.some(s => s.id === currentSelected)
+          ? currentSelected
           : (st.studies.at(-1)?.id ?? null);
-      if (activeId !== selectedStudyId) setSelectedStudyId(activeId);
+      if (activeId !== currentSelected) {
+        selectedStudyIdRef.current = activeId;
+        setSelectedStudyId(activeId);
+      }
       if (activeId) {
         await refreshStudyDetails(activeId);
       } else {
+        epochGuardRef.current.invalidate('studyDetails');
         setReadiness(null);
         setTree([]);
         setReportData(null);
         setDecision(null);
       }
     } catch (error) {
+      if (!req.isCurrent()) return;
       setNotice({ kind: 'error', text: error instanceof Error ? error.message : String(error) });
     }
-  }, [selectedStudyId, refreshStudyDetails]);
+  }, [refreshStudyDetails]);
+
+  const handleSelectStudy = useCallback(
+    (nextStudyId: string | null) => {
+      if (nextStudyId === selectedStudyIdRef.current) return;
+      // Invalidate any in-flight study/run fetches so stale responses never overwrite the new study.
+      epochGuardRef.current.invalidate('studyDetails');
+      epochGuardRef.current.invalidate('runDetails');
+      selectedStudyIdRef.current = nextStudyId;
+      selectedRunIdRef.current = null;
+      setSelectedStudyId(nextStudyId);
+      setSelectedRunId(null);
+      setReadiness(null);
+      setTree([]);
+      setReportData(null);
+      setDecision(null);
+      setRunDiff(null);
+      setRunLogs(null);
+      setRecentEvents([]);
+      if (nextStudyId) {
+        void refreshStudyDetails(nextStudyId);
+      }
+    },
+    [refreshStudyDetails],
+  );
 
   const scheduleRefresh = useCallback(() => {
     if (refreshTimerRef.current !== null) return;
@@ -114,41 +184,63 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     if (!selectedRunId) {
+      epochGuardRef.current.invalidate('runDetails');
       setRunDiff(null);
       setRunLogs(null);
       return;
     }
+    const targetRunId = selectedRunId;
+    const originStudyId = selectedStudyIdRef.current;
+    const req = epochGuardRef.current.begin('runDetails');
     void Promise.all([
-      fetchRunDiff(selectedRunId).catch(() => null),
-      fetchRunLogs(selectedRunId).catch(() => null),
+      fetchRunDiff(targetRunId).catch(() => null),
+      fetchRunLogs(targetRunId).catch(() => null),
     ]).then(([diff, logs]) => {
+      if (
+        !req.isCurrent() ||
+        selectedRunIdRef.current !== targetRunId ||
+        selectedStudyIdRef.current !== originStudyId
+      ) {
+        return;
+      }
       setRunDiff(diff);
       setRunLogs(logs);
     });
   }, [selectedRunId]);
 
-  // Live SSE subscription tailing SQLite WAL `events.seq` + live chat/auto-mode events.
+  // Live SSE subscription scoped by this tab's client_id and active study.
   useEffect(() => {
-    const es = new EventSource('/api/events/stream');
+    const tabClientId = tabClientIdRef.current;
+    const studyQuery = selectedStudyId ?? '__none__';
+    const url = `/api/events/stream?client_id=${encodeURIComponent(tabClientId)}&study=${encodeURIComponent(studyQuery)}`;
+    setSseConnected(false);
+    const es = new EventSource(url);
     es.addEventListener('connected', () => setSseConnected(true));
     es.addEventListener('mlstack', (ev: MessageEvent) => {
       try {
         const parsed = JSON.parse(ev.data) as LedgerEvent;
-        setRecentEvents(prev => [...prev.slice(-24), parsed]);
+        setRecentEvents(prev => {
+          if (prev.some(item => item.seq === parsed.seq)) return prev;
+          return [...prev.slice(-24), parsed];
+        });
       } catch {
         /* ignore */
       }
       scheduleRefresh();
     });
-    es.addEventListener('auto_mode_event', () => {
+    es.addEventListener('auto_mode_event', (ev: MessageEvent) => {
+      try {
+        const parsed = JSON.parse(ev.data) as { study_id?: string };
+        if (parsed.study_id && parsed.study_id !== selectedStudyIdRef.current) return;
+      } catch {
+        /* ignore */
+      }
       scheduleRefresh();
     });
     es.addEventListener('chat_event', (ev: MessageEvent) => {
       try {
-        const parsed = JSON.parse(ev.data) as { event?: AgentTurnEvent };
-        if (parsed.event) {
-          setLiveChatEvents(prev => [...prev.slice(-15), parsed.event!]);
-        }
+        const parsed = JSON.parse(ev.data) as ChatSsePayload;
+        setChatState(prev => acceptScopedChatSseEvent(prev, parsed, tabClientId));
       } catch {
         /* ignore */
       }
@@ -161,51 +253,105 @@ export const App: React.FC = () => {
         refreshTimerRef.current = null;
       }
     };
-  }, [scheduleRefresh]);
+  }, [selectedStudyId, scheduleRefresh]);
 
-  const runAction = async (label: string, fn: () => Promise<void>) => {
+  const runAction = async (label: string, fn: () => Promise<void>): Promise<boolean> => {
     setBusy(true);
     setNotice(null);
     try {
       await fn();
       setNotice({ kind: 'ok', text: label });
       await refreshAll();
+      return true;
     } catch (error) {
       setNotice({ kind: 'error', text: error instanceof Error ? error.message : String(error) });
+      return false;
     } finally {
       setBusy(false);
     }
   };
 
+  const handlePrepare = async <T,>(fn: () => Promise<T>): Promise<T | null> => {
+    setNotice(null);
+    try {
+      return await fn();
+    } catch (error) {
+      setNotice({ kind: 'error', text: error instanceof Error ? error.message : String(error) });
+      return null;
+    }
+  };
+
   const handleSendChat = async (prompt: string) => {
+    const originStudyId = selectedStudyIdRef.current;
+    const originScope = studyScopeKey(originStudyId);
+    const turnId = createTurnId();
+    const controller = new AbortController();
+    chatAbortByScopeRef.current.set(originScope, { turnId, controller });
+
     const userMsg: ChatMessage = {
-      id: `u-${Date.now()}`,
+      id: `u-${Date.now()}-${turnId.slice(-6)}`,
       role: 'user',
       mode: chatMode,
       text: prompt,
       timestamp: new Date().toISOString(),
     };
-    setChatMessages(prev => [...prev, userMsg]);
-    setLiveChatEvents([]);
-    setChatBusy(true);
+    setChatState(prev => beginScopedChatTurn(prev, originScope, turnId, userMsg));
     try {
-      const res = await sendChatTurn(prompt, chatMode, selectedStudyId);
+      const res = await sendChatTurn(prompt, chatMode, originStudyId, {
+        clientId: tabClientIdRef.current,
+        turnId,
+        signal: controller.signal,
+      });
       const assistantMsg: ChatMessage = {
-        id: `a-${Date.now()}`,
+        id: `a-${Date.now()}-${turnId.slice(-6)}`,
         role: 'assistant',
         mode: res.mode,
         text: res.result.summary,
         events: res.events,
         timestamp: new Date().toISOString(),
       };
-      setChatMessages(prev => [...prev, assistantMsg]);
+      setChatState(prev => finishScopedChatTurn(prev, originScope, turnId, assistantMsg));
     } catch (error) {
-      setNotice({ kind: 'error', text: error instanceof Error ? error.message : String(error) });
+      const aborted = controller.signal.aborted;
+      setChatState(prev => finishScopedChatTurn(prev, originScope, turnId));
+      setNotice({
+        kind: aborted ? 'ok' : 'error',
+        text: aborted
+          ? 'Interactive chat turn cancelled.'
+          : error instanceof Error
+            ? error.message
+            : String(error),
+      });
     } finally {
-      setLiveChatEvents([]);
-      setChatBusy(false);
+      const current = chatAbortByScopeRef.current.get(originScope);
+      if (current?.turnId === turnId) {
+        chatAbortByScopeRef.current.delete(originScope);
+      }
     }
   };
+
+  const handleCancelChat = async () => {
+    const scope = studyScopeKey(selectedStudyIdRef.current);
+    const active = chatAbortByScopeRef.current.get(scope);
+    if (!active) return;
+    try {
+      await cancelChatTurn({
+        turnId: active.turnId,
+        clientId: tabClientIdRef.current,
+        studyId: selectedStudyIdRef.current,
+      });
+    } catch {
+      /* Also abort locally below. */
+    }
+    active.controller.abort();
+  };
+
+  const currentScope = studyScopeKey(selectedStudyId);
+  const currentChatMessages = chatState.messagesByScope[currentScope] ?? [];
+  const currentChatDraft = chatState.draftByScope[currentScope] ?? '';
+  const currentLiveChatEvents = chatState.liveEventsByScope[currentScope] ?? [];
+  const currentChatBusy = Boolean(chatState.activeTurnByScope[currentScope]);
+  const currentSteeringDraft = selectedStudyId ? (steeringState.draftByStudy[selectedStudyId] ?? '') : '';
 
   const selectedStudy = status?.studies.find(s => s.id === selectedStudyId) ?? null;
   const activeAutoMode = selectedStudyId ? (status?.auto_mode[selectedStudyId] ?? null) : null;
@@ -230,10 +376,7 @@ export const App: React.FC = () => {
           <select
             id="study-select"
             value={selectedStudyId ?? ''}
-            onChange={e => {
-              setSelectedStudyId(e.target.value || null);
-              setSelectedRunId(null);
-            }}
+            onChange={e => handleSelectStudy(e.target.value || null)}
           >
             {status?.studies.length ? (
               status.studies.map(st => (
@@ -274,10 +417,13 @@ export const App: React.FC = () => {
             acpDetail={health?.acp_detail ?? 'Connecting...'}
             mode={chatMode}
             onModeChange={setChatMode}
-            messages={chatMessages}
-            liveEvents={liveChatEvents}
-            busy={chatBusy}
+            messages={currentChatMessages}
+            liveEvents={currentLiveChatEvents}
+            draft={currentChatDraft}
+            onDraftChange={text => setChatState(prev => setScopedChatDraft(prev, currentScope, text))}
+            busy={currentChatBusy}
             onSend={handleSendChat}
+            onCancel={handleCancelChat}
           />
 
           <div className="card">
@@ -311,61 +457,72 @@ export const App: React.FC = () => {
             readiness={readiness}
             slotPool={status?.slot_pool ?? null}
             autoMode={activeAutoMode}
+            steeringDraft={currentSteeringDraft}
+            onSteeringDraftChange={note => {
+              if (!selectedStudyId) return;
+              setSteeringState(prev => setScopedSteeringDraft(prev, selectedStudyId, note));
+            }}
             busy={busy}
-            onStartAutoMode={() =>
-              runAction('Auto Mode started.', async () => {
-                if (!selectedStudyId) return;
-                await startAutoMode(selectedStudyId);
-              })
-            }
-            onStopAutoMode={() =>
-              runAction('Auto Mode stop requested.', async () => {
-                if (!selectedStudyId) return;
-                await stopAutoMode(selectedStudyId);
-              })
-            }
-            onPause={() =>
-              runAction('Study paused.', async () => {
-                if (!selectedStudyId) return;
-                await pauseStudy(selectedStudyId, 'Paused from Workbench UI');
-              })
-            }
-            onSteer={note =>
-              runAction('Steering note saved.', async () => {
-                if (!selectedStudyId) return;
-                await steerStudy(selectedStudyId, note);
-              })
-            }
-            onResume={() =>
-              runAction('Study resumed.', async () => {
-                if (!selectedStudyId) return;
-                await resumeStudy(selectedStudyId, 'Resumed from Workbench UI');
-              })
-            }
+            onStartAutoMode={async () => {
+              const targetId = selectedStudyIdRef.current;
+              if (!targetId) return;
+              await runAction('Auto Mode started.', async () => {
+                await startAutoMode(targetId);
+              });
+            }}
+            onStopAutoMode={async () => {
+              const targetId = selectedStudyIdRef.current;
+              if (!targetId) return;
+              await runAction('Auto Mode stopped (detached jobs remain independent).', async () => {
+                await stopAutoMode(targetId);
+              });
+            }}
+            onPause={async () => {
+              const targetId = selectedStudyIdRef.current;
+              if (!targetId) return;
+              await runAction('Study paused (detached jobs continue independently).', async () => {
+                await pauseStudy(targetId, 'Paused from Workbench UI');
+              });
+            }}
+            onSteer={async note => {
+              const targetId = selectedStudyIdRef.current;
+              if (!targetId) return false;
+              const ok = await runAction('Steering note saved.', async () => {
+                await steerStudy(targetId, note);
+              });
+              setSteeringState(prev => commitScopedSteeringResult(prev, targetId, note, ok));
+              return ok;
+            }}
+            onResume={async () => {
+              const targetId = selectedStudyIdRef.current;
+              if (!targetId) return;
+              await runAction('Study resumed.', async () => {
+                await resumeStudy(targetId, 'Resumed from Workbench UI');
+              });
+            }}
           />
 
           <ReadinessCard
             study={selectedStudy}
             readiness={readiness}
             busy={busy}
-            onApproveStudy={() =>
-              runAction('Study approved for Auto Mode.', async () => {
-                if (!selectedStudyId) return;
-                await approveStudy(selectedStudyId);
-              })
-            }
-            onApproveUnlock={() =>
-              runAction('Immutable-path unlock approved (protocol_epoch bumped).', async () => {
-                if (!selectedStudyId) return;
-                await approveUnlock(selectedStudyId);
-              })
-            }
-            onRejectUnlock={() =>
-              runAction('Immutable-path unlock rejected.', async () => {
-                if (!selectedStudyId) return;
-                await rejectUnlock(selectedStudyId, 'Rejected from Workbench UI');
-              })
-            }
+            onPrepareApproveStudy={studyId => handlePrepare(() => prepareApproveStudy(studyId))}
+            onApproveStudy={async (studyId: string, prepared: PreparedStudyApprovalResponse) => {
+              await runAction('Study approved for Auto Mode.', async () => {
+                await approveStudy(studyId, prepared);
+              });
+            }}
+            onPrepareApproveUnlock={studyId => handlePrepare(() => prepareApproveUnlock(studyId))}
+            onApproveUnlock={async (studyId: string, prepared: PreparedUnlockApprovalResponse) => {
+              await runAction('Immutable-path unlock approved (protocol_epoch bumped).', async () => {
+                await approveUnlock(studyId, prepared);
+              });
+            }}
+            onRejectUnlock={async (studyId: string) => {
+              await runAction('Immutable-path unlock rejected.', async () => {
+                await rejectUnlock(studyId, 'Rejected from Workbench UI');
+              });
+            }}
           />
 
           <ChartsAndTree
@@ -382,12 +539,15 @@ export const App: React.FC = () => {
             runLogs={runLogs}
             decision={decision}
             busy={busy}
-            onApplyRun={runId =>
-              runAction(`Applied run ${runId} to review branch mlstack/apply-${runId} (main untouched).`, async () => {
-                if (!selectedStudyId) return;
-                await applyStudyRun(selectedStudyId, runId);
-              })
-            }
+            onPrepareApplyRun={(studyId, runId) => handlePrepare(() => prepareApplyStudyRun(studyId, runId))}
+            onApplyRun={async (studyId: string, prepared: PreparedApplyApprovalResponse) => {
+              await runAction(
+                `Applied run ${prepared.binding.run_id} to review branch ${prepared.binding.branch} (main untouched).`,
+                async () => {
+                  await applyStudyRun(studyId, prepared);
+                },
+              );
+            }}
           />
         </section>
       </main>

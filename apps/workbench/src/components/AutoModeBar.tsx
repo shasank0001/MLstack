@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React from 'react';
+import { resolveAutoModeDisplay } from '../state';
 import type { LiveAutoModeStatus, SlotPoolStatus, StudyReadinessReport, StudySummary } from '../types';
 
 export interface AutoModeBarProps {
@@ -6,11 +7,13 @@ export interface AutoModeBarProps {
   readiness: StudyReadinessReport | null;
   slotPool: SlotPoolStatus | null;
   autoMode: LiveAutoModeStatus | null;
+  steeringDraft: string;
+  onSteeringDraftChange: (note: string) => void;
   busy: boolean;
   onStartAutoMode: () => Promise<void>;
   onStopAutoMode: () => Promise<void>;
   onPause: () => Promise<void>;
-  onSteer: (note: string) => Promise<void>;
+  onSteer: (note: string) => Promise<boolean>;
   onResume: () => Promise<void>;
 }
 
@@ -19,6 +22,8 @@ export const AutoModeBar: React.FC<AutoModeBarProps> = ({
   readiness,
   slotPool,
   autoMode,
+  steeringDraft,
+  onSteeringDraftChange,
   busy,
   onStartAutoMode,
   onStopAutoMode,
@@ -26,56 +31,56 @@ export const AutoModeBar: React.FC<AutoModeBarProps> = ({
   onSteer,
   onResume,
 }) => {
-  const [steeringNote, setSteeringNote] = useState('');
-
   const handleSteerSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const note = steeringNote.trim();
+    const note = steeringDraft.trim();
     if (!note) return;
     await onSteer(note);
-    setSteeringNote('');
   };
 
-  const isRunning = Boolean(autoMode?.running);
-  const isPaused = study?.status === 'paused';
-  const canStart = Boolean(study && readiness?.can_start_auto_mode && !isRunning);
+  const display = resolveAutoModeDisplay(study, readiness, autoMode);
 
   return (
     <div className="card">
       <div className="card-header">
         <div className="row">
           <h2 className="card-title">Auto Mode &amp; Slot Pool</h2>
-          <span className={`badge ${isRunning ? 'badge-ok' : isPaused ? 'badge-warn' : 'badge-accent'}`}>
-            {isRunning ? 'Auto Mode Running' : study ? `Study: ${study.status}` : 'Idle'}
-          </span>
+          <span className={`badge ${display.badgeClass}`}>{display.label}</span>
           {autoMode?.turns_executed ? (
             <span className="badge">turns: {autoMode.turns_executed}</span>
           ) : null}
-          {autoMode?.last_stopped_reason && !isRunning ? (
+          {autoMode?.last_stopped_reason && !display.isLoopActive ? (
             <span className="muted">last stop: {autoMode.last_stopped_reason}</span>
           ) : null}
         </div>
 
         <div className="row">
-          {!isRunning ? (
+          {!display.isLoopActive ? (
             <button
               type="button"
               className="btn-ok"
-              disabled={busy || !canStart}
-              title={canStart ? 'Start single-agent multi-GPU Auto Mode' : 'Study must be approved and ready'}
+              disabled={busy || !display.canStart}
+              title={display.canStart ? 'Start single-agent multi-GPU Auto Mode' : 'Study must be approved, active, and ready'}
               onClick={() => void onStartAutoMode()}
             >
               Start Auto Mode
             </button>
           ) : (
-            <button type="button" className="btn-danger" disabled={busy} onClick={() => void onStopAutoMode()}>
-              Stop Auto Mode
+            <button
+              type="button"
+              className="btn-danger"
+              disabled={busy || display.isStopping}
+              title="Stops the Auto Mode coordinator loop; detached jobs continue running independently"
+              onClick={() => void onStopAutoMode()}
+            >
+              {display.isStopping ? 'Stopping...' : 'Stop Auto Mode'}
             </button>
           )}
           <button
             type="button"
             className="btn-warn"
             disabled={busy || !study || study.status !== 'active'}
+            title="Pauses Auto Mode dispatch while leaving detached running jobs unaffected"
             onClick={() => void onPause()}
           >
             Pause
@@ -83,7 +88,7 @@ export const AutoModeBar: React.FC<AutoModeBarProps> = ({
           <button
             type="button"
             className="btn-primary"
-            disabled={busy || !study || !isPaused}
+            disabled={busy || !study || study.status !== 'paused'}
             onClick={() => void onResume()}
           >
             Resume
@@ -104,7 +109,7 @@ export const AutoModeBar: React.FC<AutoModeBarProps> = ({
               : ' · CPU slot mode'}
           </span>
           {slotPool.active_run_ids.length > 0 && (
-            <span className="badge badge-accent">active runs: {slotPool.active_run_ids.join(', ')}</span>
+            <span className="badge badge-accent">detached active runs: {slotPool.active_run_ids.join(', ')}</span>
           )}
         </div>
       )}
@@ -113,13 +118,13 @@ export const AutoModeBar: React.FC<AutoModeBarProps> = ({
         <form onSubmit={e => void handleSteerSubmit(e)} className="row">
           <input
             type="text"
-            value={steeringNote}
-            onChange={e => setSteeringNote(e.target.value)}
+            value={steeringDraft}
+            onChange={e => onSteeringDraftChange(e.target.value)}
             placeholder="Pause -> Steer -> Resume: add durable steering note for next agent turn..."
             style={{ flex: 1, minWidth: 240 }}
             disabled={busy}
           />
-          <button type="submit" disabled={busy || !steeringNote.trim()}>
+          <button type="submit" disabled={busy || !steeringDraft.trim()}>
             Save Steering Note
           </button>
         </form>

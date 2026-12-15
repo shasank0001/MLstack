@@ -14,5 +14,5 @@
     "declaration": true,
     "sourceMap": true
   },
-  "include": ["src/**/*.ts", "workflows/**/*.ts", "integrations/**/*.ts", "apps/workbench/server/**/*.ts", "cli.ts", "mlctl.ts", "demo.ts", "test/**/*.ts", "scripts/**/*.ts"]
+  "include": ["src/**/*.ts", "workflows/**/*.ts", "integrations/**/*.ts", "apps/workbench/server/**/*.ts", "apps/workbench/src/state.ts", "apps/workbench/src/types.ts", "cli.ts", "mlctl.ts", "demo.ts", "test/**/*.ts", "scripts/**/*.ts"]
 }

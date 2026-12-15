@@ -1,5 +1,10 @@
-import React, { useState } from 'react';
-import type { DecisionReportResponse, RunDiffResponse } from '../types';
+import React, { useEffect, useRef, useState } from 'react';
+import { AsyncEpochGuard, shouldAcceptPreparedApproval } from '../state';
+import type {
+  DecisionReportResponse,
+  PreparedApplyApprovalResponse,
+  RunDiffResponse,
+} from '../types';
 import { ConfirmModal } from './ConfirmModal';
 
 export interface EvidenceAndDecisionProps {
@@ -9,7 +14,8 @@ export interface EvidenceAndDecisionProps {
   runLogs: { stdout: { text: string }; stderr: { text: string } } | null;
   decision: DecisionReportResponse | null;
   busy: boolean;
-  onApplyRun: (runId: string) => Promise<void>;
+  onPrepareApplyRun: (studyId: string, runId: string) => Promise<PreparedApplyApprovalResponse | null>;
+  onApplyRun: (studyId: string, prepared: PreparedApplyApprovalResponse) => Promise<void>;
 }
 
 export const EvidenceAndDecision: React.FC<EvidenceAndDecisionProps> = ({
@@ -19,13 +25,48 @@ export const EvidenceAndDecision: React.FC<EvidenceAndDecisionProps> = ({
   runLogs,
   decision,
   busy,
+  onPrepareApplyRun,
   onApplyRun,
 }) => {
   const [tab, setTab] = useState<'decision' | 'diff' | 'logs'>('decision');
-  const [confirmApplyOpen, setConfirmApplyOpen] = useState(false);
+  const [preparedApply, setPreparedApply] = useState<PreparedApplyApprovalResponse | null>(null);
+  const [preparing, setPreparing] = useState(false);
+
+  const studyIdRef = useRef<string | null>(studyId);
+  const prepareGuardRef = useRef(new AsyncEpochGuard());
+
+  // Dismiss any open apply modal and invalidate in-flight prepare requests on study navigation.
+  useEffect(() => {
+    studyIdRef.current = studyId;
+    prepareGuardRef.current.invalidate('apply_run');
+    setPreparedApply(null);
+    setPreparing(false);
+  }, [studyId]);
 
   const recommended = decision?.report.recommended_run ?? null;
-  const applyTargetRunId = recommended?.id ?? selectedRunId;
+
+  const handleOpenApply = async (targetRunId: string) => {
+    if (!studyId) return;
+    const originStudyId = studyId;
+    const req = prepareGuardRef.current.begin('apply_run');
+    setPreparing(true);
+    try {
+      const prepared = await onPrepareApplyRun(originStudyId, targetRunId);
+      if (
+        prepared &&
+        shouldAcceptPreparedApproval(
+          studyIdRef.current,
+          originStudyId,
+          req.token,
+          prepareGuardRef.current.current('apply_run'),
+        )
+      ) {
+        setPreparedApply(prepared);
+      }
+    } finally {
+      if (req.isCurrent()) setPreparing(false);
+    }
+  };
 
   return (
     <div className="card">
@@ -35,8 +76,8 @@ export const EvidenceAndDecision: React.FC<EvidenceAndDecisionProps> = ({
           <button
             type="button"
             className="btn-ok"
-            disabled={busy}
-            onClick={() => setConfirmApplyOpen(true)}
+            disabled={busy || preparing}
+            onClick={() => void handleOpenApply(recommended.id)}
           >
             Apply Change ({recommended.id})
           </button>
@@ -169,22 +210,32 @@ export const EvidenceAndDecision: React.FC<EvidenceAndDecisionProps> = ({
       )}
 
       <ConfirmModal
-        open={confirmApplyOpen}
+        open={Boolean(preparedApply)}
         title="Apply Candidate Change to Review Branch"
-        description="This applies the verified candidate patch onto a new isolated Git branch while leaving your main branch completely untouched."
-        details={[
-          `Study ID: ${studyId ?? ''}`,
-          `Candidate Run: ${applyTargetRunId ?? ''}`,
-          `Target Branch: mlstack/apply-${applyTargetRunId ?? ''}`,
-          'Main branch: UNTOUCHED',
-        ]}
+        description="This applies the exact reviewed candidate patch below onto a new isolated Git branch while leaving your main branch completely untouched."
+        details={
+          preparedApply
+            ? [
+                `Project: ${preparedApply.binding.project_root}`,
+                `Study ID: ${preparedApply.binding.study_id} (epoch ${preparedApply.binding.protocol_epoch})`,
+                `Candidate Run: ${preparedApply.binding.run_id} (${preparedApply.binding.run_name})`,
+                `Base ref: ${preparedApply.binding.base_ref} (${preparedApply.binding.base_ref_sha.slice(0, 12)})`,
+                `Target Branch: ${preparedApply.binding.branch}`,
+                `Files (${preparedApply.binding.files_changed}): ${preparedApply.binding.modified_files.join(', ')} (+${preparedApply.binding.lines_added}/-${preparedApply.binding.lines_removed})`,
+                `Patch SHA-256: ${preparedApply.binding.patch_sha256}`,
+                'Main branch: UNTOUCHED',
+              ]
+            : []
+        }
+        codePreview={preparedApply?.patch ?? null}
         confirmLabel="Confirm & Apply to Branch"
         variant="ok"
         busy={busy}
-        onCancel={() => setConfirmApplyOpen(false)}
+        onCancel={() => setPreparedApply(null)}
         onConfirm={() => {
-          if (!applyTargetRunId) return;
-          void onApplyRun(applyTargetRunId).finally(() => setConfirmApplyOpen(false));
+          const frozen = preparedApply;
+          if (!frozen) return;
+          void onApplyRun(frozen.binding.study_id, frozen).finally(() => setPreparedApply(null));
         }}
       />
     </div>

@@ -3,6 +3,9 @@ import type {
   ChatTurnResponse,
   DecisionReportResponse,
   HealthResponse,
+  PreparedApplyApprovalResponse,
+  PreparedStudyApprovalResponse,
+  PreparedUnlockApprovalResponse,
   ReportDataResponse,
   RunDiffResponse,
   RunTreeNode,
@@ -75,16 +78,49 @@ export const fetchRunLogs = (runId: string) =>
     stderr: { text: string };
   }>(`/api/runs/${encodeURIComponent(runId)}/logs?tail=8192`);
 
-export const approveStudy = (studyId: string) =>
-  apiFetch<{ approved: boolean; study?: unknown }>(`/api/studies/${encodeURIComponent(studyId)}/approve`, {
+export const prepareApproveStudy = (studyId: string) =>
+  apiFetch<PreparedStudyApprovalResponse>(`/api/studies/${encodeURIComponent(studyId)}/approve/prepare`, {
     method: 'POST',
-    body: JSON.stringify({ confirmed: true }),
+    body: JSON.stringify({}),
   });
 
-export const approveUnlock = (studyId: string) =>
+export const approveStudy = (studyId: string, prepared: PreparedStudyApprovalResponse) =>
+  apiFetch<{ approved: boolean; study?: unknown }>(`/api/studies/${encodeURIComponent(studyId)}/approve`, {
+    method: 'POST',
+    body: JSON.stringify({
+      confirmed: true,
+      approval_id: prepared.approval_id,
+      project_id: prepared.binding.project_id,
+      study_id: prepared.binding.study_id,
+      base_ref: prepared.binding.base_ref,
+      base_ref_sha: prepared.binding.base_ref_sha,
+      protocol_epoch: prepared.binding.protocol_epoch,
+      immutable_digest: prepared.binding.immutable_digest,
+      approval_digest: prepared.binding.approval_digest,
+    }),
+  });
+
+export const prepareApproveUnlock = (studyId: string) =>
+  apiFetch<PreparedUnlockApprovalResponse>(`/api/studies/${encodeURIComponent(studyId)}/approve-unlock/prepare`, {
+    method: 'POST',
+    body: JSON.stringify({}),
+  });
+
+export const approveUnlock = (studyId: string, prepared: PreparedUnlockApprovalResponse) =>
   apiFetch<{ approved: boolean; result?: unknown }>(`/api/studies/${encodeURIComponent(studyId)}/approve-unlock`, {
     method: 'POST',
-    body: JSON.stringify({ confirmed: true }),
+    body: JSON.stringify({
+      confirmed: true,
+      approval_id: prepared.approval_id,
+      project_id: prepared.binding.project_id,
+      study_id: prepared.binding.study_id,
+      unlock_id: prepared.binding.unlock_id,
+      patch_sha256: prepared.binding.patch_sha256,
+      base_ref: prepared.binding.base_ref,
+      base_ref_sha: prepared.binding.base_ref_sha,
+      protocol_epoch: prepared.binding.protocol_epoch,
+      immutable_digest: prepared.binding.immutable_digest,
+    }),
   });
 
 export const rejectUnlock = (studyId: string, reason?: string) =>
@@ -94,7 +130,7 @@ export const rejectUnlock = (studyId: string, reason?: string) =>
   });
 
 export const pauseStudy = (studyId: string, reason?: string) =>
-  apiFetch<{ study: unknown }>(`/api/studies/${encodeURIComponent(studyId)}/pause`, {
+  apiFetch<{ study: unknown; auto_mode?: unknown }>(`/api/studies/${encodeURIComponent(studyId)}/pause`, {
     method: 'POST',
     body: JSON.stringify({ reason }),
   });
@@ -106,13 +142,13 @@ export const steerStudy = (studyId: string, note: string) =>
   });
 
 export const resumeStudy = (studyId: string, reason?: string) =>
-  apiFetch<{ study: unknown }>(`/api/studies/${encodeURIComponent(studyId)}/resume`, {
+  apiFetch<{ study: unknown; auto_mode?: unknown }>(`/api/studies/${encodeURIComponent(studyId)}/resume`, {
     method: 'POST',
     body: JSON.stringify({ reason }),
   });
 
 export const stopStudy = (studyId: string, reason?: string) =>
-  apiFetch<{ study: unknown }>(`/api/studies/${encodeURIComponent(studyId)}/stop`, {
+  apiFetch<{ study: unknown; auto_mode?: unknown }>(`/api/studies/${encodeURIComponent(studyId)}/stop`, {
     method: 'POST',
     body: JSON.stringify({ reason }),
   });
@@ -129,17 +165,64 @@ export const stopAutoMode = (studyId: string) =>
     body: JSON.stringify({}),
   });
 
-export const applyStudyRun = (studyId: string, runId: string, branch?: string) =>
+export const prepareApplyStudyRun = (studyId: string, runId: string, branch?: string) =>
+  apiFetch<PreparedApplyApprovalResponse>(`/api/studies/${encodeURIComponent(studyId)}/apply/prepare`, {
+    method: 'POST',
+    body: JSON.stringify({ run_id: runId, ...(branch ? { branch } : {}) }),
+  });
+
+export const applyStudyRun = (studyId: string, prepared: PreparedApplyApprovalResponse) =>
   apiFetch<{ applied: boolean; result?: { branch: string; commit: string } }>(
     `/api/studies/${encodeURIComponent(studyId)}/apply`,
     {
       method: 'POST',
-      body: JSON.stringify({ confirmed: true, run_id: runId, ...(branch ? { branch } : {}) }),
+      body: JSON.stringify({
+        confirmed: true,
+        approval_id: prepared.approval_id,
+        project_id: prepared.binding.project_id,
+        study_id: prepared.binding.study_id,
+        run_id: prepared.binding.run_id,
+        branch: prepared.binding.branch,
+        base_ref: prepared.binding.base_ref,
+        base_ref_sha: prepared.binding.base_ref_sha,
+        worktree_branch: prepared.binding.worktree_branch,
+        run_branch_sha: prepared.binding.run_branch_sha,
+        patch_sha256: prepared.binding.patch_sha256,
+        protocol_epoch: prepared.binding.protocol_epoch,
+      }),
     },
   );
 
-export const sendChatTurn = (prompt: string, mode: AgentMode, studyId?: string | null) =>
+export const cancelRun = (runId: string) =>
+  apiFetch<{ cancelled: boolean; job?: unknown }>(`/api/runs/${encodeURIComponent(runId)}/cancel`, {
+    method: 'POST',
+    body: JSON.stringify({}),
+  });
+
+export const sendChatTurn = (
+  prompt: string,
+  mode: AgentMode,
+  studyId?: string | null,
+  options: { clientId?: string; turnId?: string; signal?: AbortSignal } = {},
+) =>
   apiFetch<ChatTurnResponse>('/api/chat/turn', {
     method: 'POST',
-    body: JSON.stringify({ prompt, mode, ...(studyId ? { study_id: studyId } : {}) }),
+    signal: options.signal,
+    body: JSON.stringify({
+      prompt,
+      mode,
+      ...(studyId ? { study_id: studyId } : {}),
+      ...(options.clientId ? { client_id: options.clientId } : {}),
+      ...(options.turnId ? { turn_id: options.turnId } : {}),
+    }),
+  });
+
+export const cancelChatTurn = (options: { turnId?: string; clientId?: string; studyId?: string | null }) =>
+  apiFetch<{ cancelled: boolean; turn_ids: string[] }>('/api/chat/cancel', {
+    method: 'POST',
+    body: JSON.stringify({
+      ...(options.turnId ? { turn_id: options.turnId } : {}),
+      ...(options.clientId ? { client_id: options.clientId } : {}),
+      ...(options.studyId !== undefined ? { study_id: options.studyId } : {}),
+    }),
   });

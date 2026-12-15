@@ -5,6 +5,7 @@ export interface ConfirmModalProps {
   title: string;
   description: string;
   details?: string[];
+  codePreview?: string | null;
   confirmLabel: string;
   variant?: 'ok' | 'warn' | 'danger' | 'primary';
   busy?: boolean;
@@ -17,6 +18,7 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
   title,
   description,
   details,
+  codePreview,
   confirmLabel,
   variant = 'primary',
   busy = false,
@@ -40,6 +42,11 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
               </li>
             ))}
           </ul>
+        )}
+        {codePreview && (
+          <pre className="diff-box" style={{ maxHeight: 220, marginBottom: 14 }}>
+            {codePreview}
+          </pre>
         )}
         <div className="row" style={{ justifyContent: 'flex-end', marginTop: 14 }}>
           <button type="button" onClick={onCancel} disabled={busy}>
