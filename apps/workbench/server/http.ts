@@ -735,12 +735,23 @@ export async function createWorkbenchServer(
         return;
       }
       const mode = parseMode(body.mode ?? 'discuss');
-      const studyId = typeof body.study_id === 'string' && body.study_id.trim() ? body.study_id.trim() : null;
+      // Explicit no-study onboarding is permitted only when study_id is omitted or null.
+      // Any supplied invalid, missing, or unreadable study context fails closed.
+      let studyId: string | null = null;
+      if (body.study_id !== undefined && body.study_id !== null) {
+        if (typeof body.study_id !== 'string' || !body.study_id.trim()) {
+          sendJson(res, 400, {
+            error: 'Invalid study_id: must be a non-empty string, or omit/null study_id for explicit onboarding',
+          });
+          return;
+        }
+        studyId = body.study_id.trim();
+      }
 
       let statePacket: ReturnType<typeof buildStudyStatePacket> | null = null;
       let mutablePaths: string[] = [];
       let immutablePaths: string[] = [];
-      if (studyId) {
+      if (studyId !== null) {
         try {
           withReadStore(store => {
             const study = store.study(studyId);
@@ -748,8 +759,13 @@ export async function createWorkbenchServer(
             immutablePaths = study.config?.immutable_paths ?? [];
             statePacket = buildStudyStatePacket(store, studyId);
           });
-        } catch {
-          statePacket = null;
+        } catch (error) {
+          const msg = error instanceof Error ? error.message : String(error);
+          const isMissing = /not found|must be a real project-local directory/i.test(msg);
+          sendJson(res, isMissing ? 404 : 500, {
+            error: `Failed to load study context "${studyId}": ${msg}`,
+          });
+          return;
         }
       }
 
