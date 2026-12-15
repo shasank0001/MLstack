@@ -207,12 +207,38 @@ test('Sprint 11: full workbench lifecycle (readiness, Approve Study, Pause/Steer
     const startBeforeRes = await authedPost(`/api/studies/${study.id}/auto-mode/start`, { max_turns: 1 });
     assert.equal(startBeforeRes.status, 400);
 
-    // 3. Human-gated Approve Study without confirmed:true fails closed (400)
+    // 3. Human-gated Approve Study without confirmed:true or without server-prepared approval_id fails closed (400)
     const unconfirmedApprove = await authedPost(`/api/studies/${study.id}/approve`, {});
     assert.equal(unconfirmedApprove.status, 400);
+    const unpreparedApprove = await authedPost(`/api/studies/${study.id}/approve`, { confirmed: true });
+    assert.equal(unpreparedApprove.status, 400);
 
-    // 4. Approve Study with token + confirmed:true succeeds
-    const approveRes = await authedPost(`/api/studies/${study.id}/approve`, { confirmed: true });
+    // 4. Prepare review then Approve Study with token + confirmed:true + approval_id succeeds
+    const prepApproveRes = await authedPost(`/api/studies/${study.id}/approve/prepare`, {});
+    assert.equal(prepApproveRes.status, 200);
+    const prepApprove = (await prepApproveRes.json()) as {
+      approval_id: string;
+      binding: {
+        project_id: string;
+        study_id: string;
+        base_ref: string;
+        base_ref_sha: string;
+        protocol_epoch: number;
+        immutable_digest: string;
+        approval_digest: string;
+      };
+    };
+    const approveRes = await authedPost(`/api/studies/${study.id}/approve`, {
+      confirmed: true,
+      approval_id: prepApprove.approval_id,
+      project_id: prepApprove.binding.project_id,
+      study_id: prepApprove.binding.study_id,
+      base_ref: prepApprove.binding.base_ref,
+      base_ref_sha: prepApprove.binding.base_ref_sha,
+      protocol_epoch: prepApprove.binding.protocol_epoch,
+      immutable_digest: prepApprove.binding.immutable_digest,
+      approval_digest: prepApprove.binding.approval_digest,
+    });
     assert.equal(approveRes.status, 200);
     const r2 = (await (await fetch(`${handle.url}/api/studies/${study.id}/readiness`)).json()) as {
       approved: boolean;
@@ -296,12 +322,47 @@ print(f'val_loss={val_loss:.6f}')
     assert.equal(decJson.report.recommended_run?.id, cand.id);
     assert.ok(decJson.patch && decJson.patch.includes('Candidate improvement'));
 
-    // Unconfirmed apply fails closed (400)
+    // Unconfirmed or un-prepared apply fails closed (400)
     const unconfirmedApply = await authedPost(`/api/studies/${study.id}/apply`, { run_id: cand.id });
     assert.equal(unconfirmedApply.status, 400);
+    const unpreparedApply = await authedPost(`/api/studies/${study.id}/apply`, { confirmed: true, run_id: cand.id });
+    assert.equal(unpreparedApply.status, 400);
 
-    // Confirmed apply creates mlstack/apply-<run_id> and leaves main untouched
-    const applyRes = await authedPost(`/api/studies/${study.id}/apply`, { confirmed: true, run_id: cand.id });
+    // Prepare apply review then confirm with bound approval_id -> creates mlstack/apply-<run_id> and leaves main untouched
+    const prepApplyRes = await authedPost(`/api/studies/${study.id}/apply/prepare`, { run_id: cand.id });
+    assert.equal(prepApplyRes.status, 200);
+    const prepApply = (await prepApplyRes.json()) as {
+      approval_id: string;
+      binding: {
+        project_id: string;
+        study_id: string;
+        run_id: string;
+        branch: string;
+        base_ref: string;
+        base_ref_sha: string;
+        worktree_branch: string;
+        run_branch_sha: string;
+        patch_sha256: string;
+        protocol_epoch: number;
+      };
+      patch: string;
+    };
+    assert.equal(prepApply.binding.run_id, cand.id);
+    assert.ok(prepApply.patch.includes('Candidate improvement'));
+    const applyRes = await authedPost(`/api/studies/${study.id}/apply`, {
+      confirmed: true,
+      approval_id: prepApply.approval_id,
+      project_id: prepApply.binding.project_id,
+      study_id: prepApply.binding.study_id,
+      run_id: prepApply.binding.run_id,
+      branch: prepApply.binding.branch,
+      base_ref: prepApply.binding.base_ref,
+      base_ref_sha: prepApply.binding.base_ref_sha,
+      worktree_branch: prepApply.binding.worktree_branch,
+      run_branch_sha: prepApply.binding.run_branch_sha,
+      patch_sha256: prepApply.binding.patch_sha256,
+      protocol_epoch: prepApply.binding.protocol_epoch,
+    });
     assert.equal(applyRes.status, 200);
     const applyJson = (await applyRes.json()) as { applied: boolean; result: { branch: string } };
     assert.equal(applyJson.applied, true);
