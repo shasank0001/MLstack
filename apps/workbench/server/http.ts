@@ -8,7 +8,9 @@ import {
   metricPoints,
   readLiveMetrics,
   Store,
+  validateRelativeWorktreePath,
   type Run,
+  type Study,
 } from '@mlstack/engine';
 import {
   buildReportData,
@@ -54,7 +56,12 @@ import {
 import { ApprovalBindingStore } from './approvals.js';
 import { AutoModeController } from './auto-mode-controller.js';
 import { MockAntigravityAcpAdapter } from './mock-acp.js';
-import { sanitizeInteractiveTurnResult, sanitizeUiTurnEvent } from './sanitize.js';
+import {
+  sanitizeAutoModeEvent,
+  sanitizeInteractiveTurnResult,
+  sanitizePublicFailureMessage,
+  sanitizeUiTurnEvent,
+} from './sanitize.js';
 
 export interface WorkbenchServerOptions {
   projectRoot: string;
@@ -70,6 +77,8 @@ export interface WorkbenchServerOptions {
   ssePollIntervalMs?: number;
   /** Optional TTL in ms for server-prepared human approval bindings (default 10 minutes). */
   approvalTtlMs?: number;
+  /** Optional per-turn interactive chat timeout in seconds (default 120s). */
+  chatTurnTimeoutSec?: number;
 }
 
 export interface WorkbenchServerHandle {
@@ -286,6 +295,91 @@ function decodeSegment(raw: string): string {
   }
 }
 
+function pathMatchesTier(filePath: string, patterns: string[]): boolean {
+  for (const pattern of patterns) {
+    const clean = pattern.endsWith('/') ? pattern.slice(0, -1) : pattern;
+    if (filePath === clean || filePath.startsWith(`${clean}/`)) return true;
+  }
+  return false;
+}
+
+function validateStudyPathArray(raw: unknown, label: string, requireNonEmpty: boolean): string[] {
+  if (!Array.isArray(raw)) {
+    throw new Error(`Malformed study configuration: ${label} must be an array of relative paths`);
+  }
+  if (requireNonEmpty && raw.length === 0) {
+    throw new Error(`Malformed study configuration: ${label} must be a non-empty array of relative paths`);
+  }
+  const normalized: string[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (typeof item !== 'string' || !item.trim() || item !== item.trim()) {
+      throw new Error(`Malformed study configuration: ${label} contains an invalid path entry`);
+    }
+    const clean = validateRelativeWorktreePath(item);
+    if (seen.has(clean)) {
+      throw new Error(`Malformed study configuration: ${label} contains duplicate path "${clean}"`);
+    }
+    seen.add(clean);
+    normalized.push(clean);
+  }
+  return normalized;
+}
+
+function resolveValidatedChatStudyPaths(study: Study): { mutablePaths: string[]; immutablePaths: string[] } {
+  const mode = study.mode ?? 'interactive';
+  if (mode === 'autonomous') {
+    const cfg = study.config as unknown;
+    if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) {
+      throw new Error('Malformed autonomous study: missing or invalid study.config');
+    }
+    const cfgObj = cfg as Record<string, unknown>;
+    const mutablePaths = validateStudyPathArray(cfgObj.mutable_paths, 'mutable_paths', true);
+    const immutablePaths = validateStudyPathArray(cfgObj.immutable_paths, 'immutable_paths', true);
+    for (const imm of immutablePaths) {
+      if (pathMatchesTier(imm, mutablePaths)) {
+        throw new Error(`Malformed autonomous study: path "${imm}" overlaps mutable_paths and immutable_paths`);
+      }
+    }
+    for (const mut of mutablePaths) {
+      if (pathMatchesTier(mut, immutablePaths)) {
+        throw new Error(`Malformed autonomous study: path "${mut}" overlaps mutable_paths and immutable_paths`);
+      }
+    }
+    return { mutablePaths, immutablePaths };
+  }
+  if (mode === 'interactive') {
+    if (study.config === undefined || study.config === null) {
+      return { mutablePaths: [], immutablePaths: [] };
+    }
+    const cfg = study.config as unknown;
+    if (typeof cfg !== 'object' || Array.isArray(cfg)) {
+      throw new Error('Malformed interactive study: invalid study.config');
+    }
+    const cfgObj = cfg as Record<string, unknown>;
+    const mutablePaths =
+      cfgObj.mutable_paths === undefined
+        ? []
+        : validateStudyPathArray(cfgObj.mutable_paths, 'mutable_paths', false);
+    const immutablePaths =
+      cfgObj.immutable_paths === undefined
+        ? []
+        : validateStudyPathArray(cfgObj.immutable_paths, 'immutable_paths', false);
+    for (const imm of immutablePaths) {
+      if (pathMatchesTier(imm, mutablePaths)) {
+        throw new Error(`Malformed study configuration: path "${imm}" overlaps mutable_paths and immutable_paths`);
+      }
+    }
+    for (const mut of mutablePaths) {
+      if (pathMatchesTier(mut, immutablePaths)) {
+        throw new Error(`Malformed study configuration: path "${mut}" overlaps mutable_paths and immutable_paths`);
+      }
+    }
+    return { mutablePaths, immutablePaths };
+  }
+  throw new Error(`Malformed study configuration: unsupported study mode "${String(mode)}"`);
+}
+
 /**
  * Create and start the thin local MLStack Workbench HTTP/SSE server.
  * Binds strictly to 127.0.0.1 by default, requires a per-launch random CSRF token on all
@@ -299,6 +393,7 @@ export async function createWorkbenchServer(
   const requestedPort = options.port ?? 4173;
   const staticDir = resolve(options.staticDir ?? defaultStaticDir());
   const ssePollMs = Math.max(50, options.ssePollIntervalMs ?? 250);
+  const chatTurnTimeoutSec = Math.max(1, options.chatTurnTimeoutSec ?? 120);
   const token = randomBytes(32).toString('hex');
   const { adapter, acpMode, acpDetail } = resolveAdapter(options);
   const autoMode = new AutoModeController();
@@ -752,7 +847,7 @@ export async function createWorkbenchServer(
           maxTurns,
           waitOnPause,
           onAutoModeEvent: (sid: string, ev: AutoModeEvent) => {
-            broadcastSse('auto_mode_event', { study_id: sid, event: ev }, { studyId: sid });
+            broadcastSse('auto_mode_event', { study_id: sid, event: sanitizeAutoModeEvent(ev) }, { studyId: sid });
           },
           onTurnEvent: (sid: string, ev: AgentTurnEvent) => {
             const safeEv = sanitizeUiTurnEvent(ev);
@@ -891,8 +986,9 @@ export async function createWorkbenchServer(
         try {
           withReadStore(store => {
             const study = store.study(studyId);
-            mutablePaths = study.config?.mutable_paths ?? [];
-            immutablePaths = study.config?.immutable_paths ?? [];
+            const validated = resolveValidatedChatStudyPaths(study);
+            mutablePaths = validated.mutablePaths;
+            immutablePaths = validated.immutablePaths;
             statePacket = buildStudyStatePacket(store, studyId);
           });
         } catch (error) {
@@ -929,7 +1025,7 @@ export async function createWorkbenchServer(
             mutable_paths: mutablePaths,
             immutable_paths: immutablePaths,
           },
-          timeout: 120,
+          timeout: chatTurnTimeoutSec,
           // Never persist interactive chat transcripts into the repository for any outcome.
           persistTranscript: false,
           signal: turnController.signal,
@@ -944,6 +1040,11 @@ export async function createWorkbenchServer(
             );
           },
         });
+      } catch {
+        if (!res.writableEnded) {
+          sendJson(res, 502, { error: sanitizePublicFailureMessage('chat_turn') });
+        }
+        return;
       } finally {
         res.removeListener('close', onDisconnect);
         activeChatTurns.delete(turnId);

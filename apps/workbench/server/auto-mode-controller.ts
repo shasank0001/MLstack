@@ -10,6 +10,7 @@ import {
   type AutoModeOptions,
   type AutoModeRunResult,
 } from '@mlstack/autonomy';
+import { sanitizeAutoModeError } from './sanitize.js';
 
 export type AutoModeState = 'idle' | 'running' | 'paused' | 'stopping' | 'stopped';
 
@@ -210,7 +211,7 @@ export class AutoModeController {
         status.stopping = false;
         status.loop_active = false;
         status.finished_at = new Date().toISOString();
-        status.last_error = error instanceof Error ? error.message : String(error);
+        status.last_error = sanitizeAutoModeError(error);
         status.last_stopped_reason = 'error';
         this.history.set(studyId, { ...status });
         throw error;
