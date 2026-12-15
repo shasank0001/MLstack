@@ -34,6 +34,7 @@ import {
   opRunDiff,
   opRunLogs,
   opRunTree,
+  opSaveCheckpoint,
   opShowRun,
   opShowStudy,
   opSinkList,
@@ -87,6 +88,7 @@ Commands (read-only commands read .mlstack/ledger.db directly in WAL mode):
   mlctl run launch <run_id>
   mlctl run wait <run_id> [--timeout <sec>]
   mlctl run show <run_id>
+  mlctl checkpoint save <run_id> --step <int> --file <path>
   mlctl runs [--study <study_id>] [--status <status>] [--limit <n>]
   mlctl runs tree [--study <study_id>]
   mlctl tree [--study <study_id>]
@@ -208,6 +210,7 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
       candidate: { type: 'string' },
       aggregation: { type: 'string' },
       seed: { type: 'string' },
+      step: { type: 'string' },
       orphan: { type: 'boolean', default: false },
       label: { type: 'string' },
       'no-cache': { type: 'boolean', default: false },
@@ -267,7 +270,7 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
     cmd === 'logs' ||
     cmd === 'events' ||
     (cmd === 'sink' && (sub === 'list' || sub === 'status')) ||
-    (cmd === 'study' && (sub === 'list' || sub === 'show' || sub === 'readiness' || sub === 'step' || sub === 'candidates' || sub === 'report' || (sub === 'prune' && values['dry-run']) || (sub === 'promote' && values['dry-run']))) ||
+    (cmd === 'study' && (sub === 'list' || sub === 'show' || sub === 'readiness' || sub === 'step' || sub === 'candidates' || sub === 'report' || sub === 'decision' || (sub === 'prune' && values['dry-run']) || (sub === 'promote' && values['dry-run']))) ||
     (cmd === 'run' && (sub === 'show' || sub === 'wait'));
 
   const humanConfirm = makeHumanConfirm(values.yes, options.confirm);
@@ -439,20 +442,23 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
             } else if (values.name) {
               const command = values['command-json'] ? JSON.parse(values['command-json']) : undefined;
               const metricsRegex = values['metrics-regex'] ? JSON.parse(values['metrics-regex']) : undefined;
+              const hasExplicitProtocol = values.dataset !== undefined || values.split !== undefined || values.evaluation !== undefined;
               specObj = {
                 name: values.name,
                 ...(command !== undefined ? { command } : {}),
                 ...(values.metric ? { metric: values.metric } : {}),
                 ...(values.direction ? { direction: values.direction } : {}),
-                ...(command !== undefined
+                ...(hasExplicitProtocol || command !== undefined
                   ? {
                       protocol: {
                         dataset: values.dataset ?? null,
                         split: values.split ?? null,
                         evaluation: values.evaluation ?? null,
                       },
-                      timeout_seconds: parseIntFlag(values.timeout, '--timeout', 1) ?? 300,
                     }
+                  : {}),
+                ...(command !== undefined
+                  ? { timeout_seconds: parseIntFlag(values.timeout, '--timeout', 1) ?? 300 }
                   : values.timeout !== undefined
                     ? { timeout_seconds: parseIntFlag(values.timeout, '--timeout', 1) }
                     : {}),
@@ -491,6 +497,16 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
           default:
             throw new Error(`Unknown run subcommand: ${sub ?? '(none)'}`);
         }
+      }
+
+      case 'checkpoint': {
+        if (sub === 'save') {
+          const runId = required(arg3 ?? values.run, '<run_id>');
+          const step = parseIntFlag(required(values.step, '--step'), '--step', 0)!;
+          const filePath = required(values.file, '--file');
+          return { code: 0, output: { checkpoint: opSaveCheckpoint(store, runId, step, filePath) } };
+        }
+        throw new Error(`Unknown checkpoint subcommand: ${sub ?? '(none)'}`);
       }
 
       case 'runs': {

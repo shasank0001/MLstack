@@ -13,6 +13,7 @@ import {
   evaluatePromotionGate,
   evaluateStudyReadiness,
   findPromotableCandidates,
+  getSlotPoolStatus,
   importExternalRun,
   launch,
   metricPoints,
@@ -33,6 +34,7 @@ import {
   resolveStudyConcurrency,
   resumeStudy,
   runDirectory,
+  saveCheckpoint,
   steerStudy,
   stopManagedRun,
   stopStudy,
@@ -78,6 +80,7 @@ export function opStatus(store: Store, studyId?: string) {
     studies,
     runs_count: runs.length,
     active_runs: runs.filter(r => r.status === 'active').map(r => r.id),
+    slot_pool: getSlotPoolStatus(store, studyId),
     jobs,
     eval_peeks: store.listEvalPeeks(),
   };
@@ -91,6 +94,7 @@ export function opListStudies(store: Store, includeBudgetUsage = true) {
 export function opShowStudy(store: Store, studyId: string) {
   const study = store.study(studyId);
   const concurrency = study.config ? resolveStudyConcurrency(study.config) : null;
+  const slotPool = study.config ? getSlotPoolStatus(store, studyId) : null;
   return {
     study,
     budget_usage: studyBudgetUsage(store, studyId),
@@ -98,6 +102,7 @@ export function opShowStudy(store: Store, studyId: string) {
       effective_max_concurrent_runs: concurrency.effective_max_concurrent_runs,
       ...(concurrency.note ? { concurrency_note: concurrency.note } : {}),
     } : {}),
+    ...(slotPool ? { slot_pool: slotPool } : {}),
   };
 }
 
@@ -264,6 +269,10 @@ export function opStudyReport(store: Store, studyId: string, outPath?: string) {
 
 export function opImportRun(store: Store, studyId: string, input: unknown): Run {
   return importExternalRun(store, studyId, input);
+}
+
+export function opSaveCheckpoint(store: Store, runId: string, step: number, sourcePath: string) {
+  return saveCheckpoint(store, runId, step, sourcePath);
 }
 
 export function opProposeRun(
