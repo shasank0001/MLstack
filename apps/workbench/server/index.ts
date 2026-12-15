@@ -5,6 +5,12 @@ export {
   type WorkbenchServerOptions,
 } from './http.js';
 export { MockAntigravityAcpAdapter, type MockAntigravityOptions } from './mock-acp.js';
+export {
+  sanitizeInteractiveTurnResult,
+  sanitizeUiTurnEvent,
+  sanitizeUiTurnEvents,
+  type SafeUiTurnEvent,
+} from './sanitize.js';
 
 import { createWorkbenchServer, type WorkbenchServerOptions } from './http.js';
 

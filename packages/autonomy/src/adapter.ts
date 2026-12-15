@@ -30,6 +30,11 @@ export interface AgentTurnRequest {
   permissions: AgentAdapterPermissions;
   timeout: number;
   maxProposedRuns?: number;
+  /**
+   * When false, adapters must not write turn transcripts to disk/repository for any outcome
+   * (used by interactive workbench chat to keep interactive turns out of repo `.mlstack/`).
+   */
+  persistTranscript?: boolean;
   onEvent?: (event: AgentTurnEvent) => void;
   signal?: AbortSignal;
 }

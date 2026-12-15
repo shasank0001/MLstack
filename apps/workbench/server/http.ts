@@ -56,6 +56,7 @@ import {
 } from '../../../integrations/agents/antigravity/index.js';
 import { AutoModeController } from './auto-mode-controller.js';
 import { MockAntigravityAcpAdapter } from './mock-acp.js';
+import { sanitizeInteractiveTurnResult, sanitizeUiTurnEvent } from './sanitize.js';
 
 export interface WorkbenchServerOptions {
   projectRoot: string;
@@ -669,7 +670,9 @@ export async function createWorkbenchServer(
             broadcastSse('auto_mode_event', { study_id: sid, event: ev });
           },
           onTurnEvent: (sid: string, ev: AgentTurnEvent) => {
-            broadcastSse('chat_event', { study_id: sid, source: 'auto_mode', event: ev });
+            const safeEv = sanitizeUiTurnEvent(ev);
+            if (!safeEv) return;
+            broadcastSse('auto_mode_turn_event', { study_id: sid, source: 'auto_mode', event: safeEv });
           },
         });
         sendJson(res, 200, { auto_mode: status });
@@ -770,19 +773,24 @@ export async function createWorkbenchServer(
           immutable_paths: immutablePaths,
         },
         timeout: 120,
+        // Never persist interactive chat transcripts into the repository for any outcome.
+        persistTranscript: false,
         onEvent: (ev) => {
           turnEvents.push(ev);
-          broadcastSse('chat_event', { study_id: studyId, source: 'chat', mode, event: ev });
+          const safeEv = sanitizeUiTurnEvent(ev);
+          if (!safeEv) return;
+          broadcastSse('chat_event', { study_id: studyId, source: 'chat', mode, event: safeEv });
         },
       });
 
+      const sanitized = sanitizeInteractiveTurnResult(result, turnEvents);
       sendJson(res, 200, {
         adapter: adapter.name,
         acp_mode: acpMode,
         mode,
         study_id: studyId,
-        result,
-        events: result.events ?? turnEvents,
+        result: sanitized.result,
+        events: sanitized.events,
       });
       return;
     }

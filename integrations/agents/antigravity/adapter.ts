@@ -141,12 +141,28 @@ export class AntigravityAcpAdapter implements AgentAdapter {
 
     const bin = discoverAntigravityAcpBinary(this.options);
     const turnId = `acp-${Date.now()}-${randomUUID().slice(0, 8)}`;
+    // Never write transcripts into the repository in discuss (read-only) mode or when disabled (e.g. interactive chat).
+    const shouldPersistTranscript =
+      request.persistTranscript !== false && request.permissions.mode !== 'discuss';
+    const maybeSaveTranscript = () =>
+      shouldPersistTranscript
+        ? saveTranscript(request.worktreeDir, this.options.transcriptDir, turnId, events)
+        : null;
     const events: AgentTurnEvent[] = [];
     const messageChunks: string[] = [];
     const emit = (event: AgentTurnEvent) => {
       events.push(event);
       request.onEvent?.(event);
     };
+
+    if (request.signal?.aborted) {
+      return {
+        summary: 'Turn cancelled before start',
+        status: 'cancelled',
+        transcriptRef: maybeSaveTranscript(),
+        events,
+      };
+    }
 
     const client = new AcpStdioClient({
       executable: bin.executable,
@@ -213,7 +229,7 @@ export class AntigravityAcpAdapter implements AgentAdapter {
       return {
         summary: 'Turn cancelled before start',
         status: 'cancelled',
-        transcriptRef: saveTranscript(request.worktreeDir, this.options.transcriptDir, turnId, events),
+        transcriptRef: maybeSaveTranscript(),
         events,
       };
     }
@@ -293,7 +309,7 @@ export class AntigravityAcpAdapter implements AgentAdapter {
         ...(limitedRuns[0] ? { proposedRunSpec: limitedRuns[0] } : {}),
         ...(limitedRuns.length > 0 ? { proposedRuns: limitedRuns } : {}),
         status,
-        transcriptRef: saveTranscript(request.worktreeDir, this.options.transcriptDir, turnId, events),
+        transcriptRef: maybeSaveTranscript(),
         events,
       };
     } catch (error) {
@@ -302,7 +318,7 @@ export class AntigravityAcpAdapter implements AgentAdapter {
         return {
           summary: `Antigravity ACP turn timed out after ${request.timeout}s`,
           status: 'timeout',
-          transcriptRef: saveTranscript(request.worktreeDir, this.options.transcriptDir, turnId, events),
+          transcriptRef: maybeSaveTranscript(),
           events,
         };
       }
@@ -310,14 +326,14 @@ export class AntigravityAcpAdapter implements AgentAdapter {
         return {
           summary: 'Antigravity ACP turn cancelled',
           status: 'cancelled',
-          transcriptRef: saveTranscript(request.worktreeDir, this.options.transcriptDir, turnId, events),
+          transcriptRef: maybeSaveTranscript(),
           events,
         };
       }
       return {
         summary: `Antigravity ACP turn failed: ${msg}`,
         status: 'failed',
-        transcriptRef: saveTranscript(request.worktreeDir, this.options.transcriptDir, turnId, events),
+        transcriptRef: maybeSaveTranscript(),
         events,
       };
     } finally {
