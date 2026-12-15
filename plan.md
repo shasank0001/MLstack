@@ -172,18 +172,67 @@ Goal: Prove every package works independently and together before unfreezing fea
 
 ## Conversation-first workbench
 
-**Planning · 15 December 2026.** Keep the existing Linux web app and `mlctl ui` entry point. Use the selected T3 Code-style Version A design with a project → study → thread sidebar, central conversation, bottom composer and expandable experiment inspector. Antigravity handles interactive reasoning. MLStack owns permissions, jobs, evidence and scientific decisions. This is a proposed sequence, with no runtime changes shipped.
+**First release scope · 15 December 2026.** Ship a T3 Code-style workspace in the existing Linux web app. Version A is the selected design. Users can switch between several local repositories in one workbench and reopen their conversations after a restart. Keep chat history in private local application storage, outside every repository and its experiment ledger. This section is the implementation plan. Sprint 11 remains the shipped UI.
 
-### Migration outline
+### User workflow
 
-- [ ] **1. Prove the chat integration.** Render one offline mock turn with text, tool progress, cancellation and an error using assistant-ui in the React 19 client. Check dependency compatibility and keep the existing UI available. Verify Antigravity discovery and initialization separately from provider availability.
-- [ ] **2. Isolate conversations.** Scope requests, replies, events and drafts by project, study, thread and turn. Test switching studies mid-response and reconnecting without duplicate messages. Decide project switching and transcript storage before implementing persistence. Keep interactive context separate from Auto Mode’s fresh turns.
-- [ ] **3. Build the workspace.** Add the Version A shell, thread search and creation, keyboard navigation, theme controls, onboarding and clear offline or disconnected states. Wire study creation and baseline adoption to existing operations. Keep chat usable with no study selected.
-- [ ] **4. Connect experiments.** Reuse run detail for live steps, compare for selected runs and report data for completed trajectories and Pareto analysis. Add lineage, logs, artifacts, resource usage and watchdog events to the resizable inspector. Label missing live samples and separate training steps from protocol epochs.
-- [ ] **5. Complete supervision and review.** Preserve readiness, unlock review, explicit approval and separate start. Distinguish Pause, Steer, Resume, Stop Auto Mode and Cancel Run. Link the morning summary to evidence, caveats and the exact candidate diff. Bind confirmation to that candidate and show the returned branch and commit.
-- [ ] **6. Validate and switch defaults.** Exercise cold start, two simultaneous threads, stale events, failure recovery, approvals, branch-only apply and narrow screens offline. Run type checks, boundary tests and the deterministic suite. Verify the previous UI can still use the same studies and evidence before retiring it.
+1. Launch `mlctl ui` with the existing project flag. Open another local repository from the sidebar without restarting the first. Show the path when names collide. An invalid path gets a correction action. An uninitialized repository gets onboarding and an explicit setup action.
+2. Expand **Project → Study → Thread**. Start a conversation before creating a study, or open several threads that share one study’s evidence. Switching projects restores the last thread and draft. Jobs continue in their original project. A background indicator shows activity and pending decisions without inserting messages into the open thread.
+3. Keep the conversation central, with a bottom composer and visible mode, agent and connection state. Distinguish a real connection, mock mode, reconnecting and failed initialization. Support thread search, new threads, keyboard navigation, dark and light themes, and a collapsible sidebar.
+4. Open **Experiments** in one click. Resize the right panel or expand it to the workspace. Use a full-width view on small screens. Closing it restores the conversation and focus. A link to a run selects that exact run.
+5. Review a short readiness checklist in chat. Open the full contract for the goal, evaluation protocol, mutable paths, limits and blockers. Approve and start separately. During Auto Mode, show progress, CPU or GPU occupancy and Pause. Explain what continues while paused. Allow steering, resume and stop. Give individual run cancellation a distinct action.
+6. Return to a short morning summary with provenance, caveats and links to comparisons, logs and the candidate patch. Clearly distinguish the inspected and recommended runs. Show the exact project, study, candidate and destination branch before applying. Report the actual branch and commit on success. Leave main untouched.
 
-Keep ledger schemas 2 and 3 readable, existing jobs and evidence intact, and the CLI and Pi integration independent of frontend dependencies. Preserve localhost and session-token enforcement, host workflow modes and source-bound approvals. No automatic session imports, provider substitutions or live evaluations.
+### Reuse and migration boundaries
+
+| Area | Reuse | Change for the first release |
+| --- | --- | --- |
+| Browser | React 19, Vite, `apps/workbench/src` | Replace the dashboard with Version A. Evaluate assistant-ui as a rendering layer over MLStack state. Keep credentials, execution and approvals on the host. |
+| Local server | `apps/workbench/server/http.ts`, Node HTTP, SSE, localhost binding, Host checks and per-launch token | Replace the single captured root and global event audience with explicit project contexts and scoped subscriptions. |
+| Agent | `integrations/agents/antigravity`, existing permission checks, cancellation and mock adapter | Add interactive thread continuity and connection diagnostics. Preserve fresh context per autonomous turn. Keep Pi isolated, its SDK pin and dependency overrides intact. Codex stays in Phase 3. |
+| Experiments | Engine, Evaluate, Autonomy, CLI operations and existing per-repo ledgers | Add project routing and connect missing UI controls. Preserve readable ledger schemas 2 and 3, replay fixtures, approvals, jobs, evidence hashes and run IDs. No experiment data conversion is planned. |
+| Chat | Existing turn events and study state packets | Add private, app-owned history with independent versioning. Current React messages are transient. There is no durable transcript to backfill. Never import native agent sessions automatically. |
+
+### Project and API migration
+
+- **Registration.** Retain `mlctl ui --project <dir>` as the initial project. Use a deliberate local user action to register another root. Canonicalize and validate it, reject symlinks, ambiguous paths and duplicate registrations, and assign an opaque project ID. Only registered roots can serve requests. Keep missing projects offline. Require explicit relinking if ownership of a path changes. Never attach old history to a replacement checkout by name alone.
+- **Routing.** Proposed endpoints are `/api/projects` for registration and listing, with existing study, run, chat and event routes under `/api/projects/:projectId/…`. Keep legacy unscoped routes bound to the original launch root throughout migration. Resolve the project once per request. Never use whichever project a browser tab last selected. Verify the study, thread, run and job belong to the requested context before reads and mutations.
+- **Isolation.** Bind each store, working directory, agent turn, patch read, event audience and Auto Mode controller to its project. The current controller keys sessions by study ID. Give each project its own controller or use composite keys. Coordinate reservations for shared physical GPUs across projects before permitting concurrent scheduling. Until safe coordination is verified, queue conflicting launches with a visible reason.
+- **Events.** Include project, study, source and applicable thread, turn and run IDs. Keep ledger cursors per project and chat ordering per turn. Reconnect from the correct cursor, deduplicate events and refresh canonical state after gaps. Discard stale responses after navigation. Closing the chat view must never send a stop command.
+- **Approvals.** Keep pending decisions with their originating project. Dismiss an open confirmation on navigation and require fresh review when returning. Revalidate permission mode, source digest, config, command or patch and target identity at execution time. Never replay a refusal, retry a launch automatically or treat a mode change as approval.
+
+### Private storage and interactive context
+
+The proposed Linux location is `$XDG_STATE_HOME/mlstack/workbench.sqlite`, falling back to `~/.local/state/mlstack/workbench.sqlite`. Use a server-owned SQLite database with a private directory (0700) and files (0600), including journal files. Reject unsafe or in-repository locations. On storage failure, surface the issue and offer a clearly marked temporary session. Never fall back to writing chats into the project.
+
+| Record | Stored information |
+| --- | --- |
+| Projects | Stable ID, validated root, identity check, display name and last active thread |
+| Threads | ID, project ID, optional study ID for onboarding, title, timestamps and archive state |
+| Turns and messages | Thread ID, client request ID, sequence, role, visible text, mode, safe tool summaries, evidence references and completion state |
+| Local preferences | Theme, panel widths and scoped drafts. Keep separate from study configuration. |
+
+- Initialize a versioned schema transactionally. Back up before later schema upgrades, reject unknown newer versions and test recovery. Enforce foreign keys and unique request IDs. Mark interrupted turns explicitly on restart. Restoring a transcript must never rerun a command, resume a provider session implicitly or resubmit a prompt.
+- Keep chat bookkeeping separate from agent tools. Preserve zero database mutations, file writes and approval prompts from Discuss turns. Keep Discuss content in memory during the turn and provide an explicit user-initiated save outside the read-only operation. Make unsaved state visible. Test this boundary before enabling automatic persistence in any mode.
+- Store only user-visible content. Exclude credentials, session tokens, hidden reasoning and raw tool payloads. Limit transcript access to the local workbench session. Provide clear-history and forget-project controls with distinct confirmation and effects. Neither operation deletes a repository or ledger. Block forgetting a project with active work until it is settled.
+- A saved transcript and agent context have separate lifecycles. First use a bounded selection of that thread’s visible messages plus current study state for interactive follow-ups. Keep prior text untrusted. Do not forward unrelated threads, prior approval authority or hidden events. Use native continuity only after capability and permission checks. Keep automated study turns independent.
+
+### Delivery checklist
+
+Each sprint ends with a testable increment. Keep the existing UI selectable until the release checks pass.
+
+- [ ] **Sprint 12 — Chat integration.** Prototype a React 19 assistant-ui adapter against offline mock events. Verify dependency compatibility, streaming text, sanitized Markdown, tool updates, cancellation and errors. Check Antigravity executable discovery and ACP initialization separately. Show actionable setup errors and never silently substitute a provider. Exit when one mock turn renders once, can be cancelled and recovers from failure.
+- [ ] **Sprint 13 — Multi-project server and private history.** Implement registration, scoped HTTP and SSE, private storage, thread lifecycle, request deduplication and interactive context. Test two repositories with identical study and run IDs, two tabs, delayed replies, overlapping GPU requests, restart, missing paths and read-only mode. Exit when each conversation reopens in its original project and no action crosses roots.
+- [ ] **Sprint 14 — Version A workspace.** Build the sidebar, onboarding, thread search and creation, composer, independent drafts, project switching and background indicators. Connect existing study creation and baseline adoption operations. Exit when a user can switch repositories mid-response, return to the original draft and inspect the right evidence without restarting the app.
+- [ ] **Sprint 15 — Experiment inspector.** Connect run list, run detail, selected-run comparison, Pareto frontier, lineage, resources, logs, checkpoint and artifact references, and watchdog events. Reuse `opShowRun` for live metric points. Refresh visible active runs at a bounded rate and stop on completion. Label training steps accurately, separate protocol epochs and show unavailable samples explicitly. Exit when a streaming run and a final-only run both render honestly.
+- [ ] **Sprint 16 — Supervision and review.** Connect readiness, approval, immutable-path unlock or rejection, Auto Mode controls and individual cancellation. Scope steering notes and retain unsent notes after errors. Build the morning summary from the decision report. Exit when stale or mismatched confirmations fail safely and a reviewed candidate applies only to its review branch.
+- [ ] **Sprint 17 — Cutover.** Exercise the complete workflow on disposable repositories. Check narrow screens, keyboard focus, reconnects, storage migration failure, offline mock labeling, provider failure, active jobs and rollback. Run `npm run check`, `npm test` and the new UI interaction suite. Keep live provider evaluation opt-in. Switch the default only after these checks pass.
+
+### Rollout and rollback
+
+Introduce a temporary UI selector in the existing launcher. Start with the current UI as default and Version A opt-in. Validate both against the same disposable project, then flip the default while keeping the old UI available for one transition release. Keep private history migrations independent of frontend selection.
+
+If rollback is needed, select the previous UI for the original root. Preserve other project contexts and active jobs, and keep private history intact. Never redirect a background project into the legacy view. Before a server downgrade, check active Auto Mode loops and coordinate their shutdown separately from detached jobs. An older server can ignore the private database. Restore a compatible private backup only after closing writers and preserving the newer file. Verify job status, evidence hashes and ledger readability before and after rollback.
 
 **Planning baseline.** `npm run check` passed. The compiled workbench, Antigravity ACP, Auto Mode and package-boundary suites passed 13/13 offline. This checks the existing implementation only.
 
