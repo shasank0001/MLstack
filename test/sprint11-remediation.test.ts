@@ -415,14 +415,14 @@ test('Sprint 11.1 Remediation (1): unlock binds complete pre-unlock config, prio
   }
 });
 
-test('Sprint 11.1 Remediation (2): malformed autonomous study config or mutable/immutable arrays reject before ACP while keeping interactive and onboarding working', async () => {
+test('Sprint 11.1 Remediation (2): malformed persisted autonomous study config (watchdogs, digests, approvals, paths, budgets) rejects before ACP while keeping draft, approved, interactive, and onboarding controls working', async () => {
   const { dir } = setupRepo();
   const store = new Store(dir);
 
   const interactiveStudy = createStudy(store, 'Legitimate Interactive', 'No config required');
-  const autonomousStudy = createAutonomousStudy(store, {
-    title: 'Autonomous To Corrupt',
-    hypothesis: 'Test fail-closed config validation before ACP',
+  const draftAutonomousStudy = createAutonomousStudy(store, {
+    title: 'Autonomous Draft To Corrupt',
+    hypothesis: 'Test fail-closed persisted config validation before ACP',
     command_template: ['python3', 'train.py'],
     metric: 'val_loss',
     direction: 'minimize',
@@ -431,7 +431,46 @@ test('Sprint 11.1 Remediation (2): malformed autonomous study config or mutable/
     max_runs: 3,
     max_wall_time_sec: 60,
     max_total_wall_time_sec: 180,
+    sandbox: { mode: 'auto', allow_network: false, memory_max: '8G', tasks_max: 128 },
+    sinks: ['mlflow'],
+    watchdogs: {
+      heartbeat_interval_ms: 2500,
+      startup_grace_sec: 45,
+      idle_window_sec: 120,
+      nan_inf_enabled: true,
+      oom_enabled: true,
+      divergence_enabled: true,
+      flatline_steps: 12,
+      enable_baseline_pruning: false,
+      prune_after_fraction: 0.25,
+      prune_margin_fraction: 0.25,
+      baseline_prune_align: 'wall_time',
+      asha_rungs: [0.25, 0.5],
+    },
   });
+  const approvedAutonomousStudy = createAutonomousStudy(store, {
+    title: 'Autonomous Approved Control',
+    hypothesis: 'Verify approved persisted autonomous study with legitimate watchdog edge values succeeds',
+    command_template: ['python3', 'train.py'],
+    metric: 'val_loss',
+    direction: 'minimize',
+    immutable_paths: ['eval.py'],
+    mutable_paths: ['train.py'],
+    max_runs: 3,
+    max_wall_time_sec: 60,
+    max_total_wall_time_sec: 180,
+    watchdogs: {
+      heartbeat_interval_ms: 2000,
+      startup_grace_sec: 0,
+      idle_window_sec: 1,
+      flatline_steps: 0,
+      prune_after_fraction: 1,
+      prune_margin_fraction: 0,
+      baseline_prune_align: 'step',
+      asha_rungs: [],
+    },
+  });
+  approveAutonomousStudy(store, approvedAutonomousStudy.id);
 
   let adapterCalls = 0;
   const spyAdapter: AgentAdapter = {
@@ -456,15 +495,76 @@ test('Sprint 11.1 Remediation (2): malformed autonomous study config or mutable/
     });
 
   try {
-    // Legitimate onboarding (omitted / null) and interactive study succeed
+    // Valid controls: explicit onboarding (omitted / null), interactive (config: null), valid draft autonomous, valid approved autonomous
     assert.equal((await postChat({ prompt: 'Onboard', mode: 'act' })).status, 200);
     assert.equal((await postChat({ prompt: 'Onboard null', mode: 'act', study_id: null })).status, 200);
     assert.equal((await postChat({ prompt: 'Interactive', mode: 'act', study_id: interactiveStudy.id })).status, 200);
-    assert.equal((await postChat({ prompt: 'Valid autonomous', mode: 'act', study_id: autonomousStudy.id })).status, 200);
-    assert.equal(adapterCalls, 4);
+    assert.equal((await postChat({ prompt: 'Valid draft autonomous', mode: 'act', study_id: draftAutonomousStudy.id })).status, 200);
+    assert.equal((await postChat({ prompt: 'Valid approved autonomous', mode: 'act', study_id: approvedAutonomousStudy.id })).status, 200);
+    assert.equal(adapterCalls, 5);
 
-    const validSnapshot = JSON.parse(JSON.stringify(store.study(autonomousStudy.id)));
-    const corruptCases: Array<{ label: string; mutate: (s: Record<string, unknown>) => void }> = [
+    const validDraftSnapshot = JSON.parse(JSON.stringify(store.study(draftAutonomousStudy.id)));
+    const validApprovedSnapshot = JSON.parse(JSON.stringify(store.study(approvedAutonomousStudy.id)));
+
+    const assertRejectedBeforeAcp = async (
+      baseSnapshot: Record<string, unknown>,
+      studyId: string,
+      label: string,
+      mutate: (s: Record<string, unknown>) => void,
+      expectedErrorPattern?: RegExp,
+    ) => {
+      const callsBefore = adapterCalls;
+      const corrupted = JSON.parse(JSON.stringify(baseSnapshot)) as Record<string, unknown>;
+      mutate(corrupted);
+      store.put('studies', corrupted as unknown as ReturnType<Store['study']>);
+      const res = await postChat({ prompt: 'Edit anything', mode: 'act', study_id: studyId });
+      assert.equal(res.status, 500, `malformed autonomous study (${label}) must fail closed with HTTP 500`);
+      assert.equal(adapterCalls, callsBefore, `ACP must NOT be invoked for malformed study (${label})`);
+      if (expectedErrorPattern) {
+        const body = (await res.json()) as { error?: string };
+        assert.match(body.error ?? '', expectedErrorPattern, `unexpected error payload for (${label})`);
+      }
+    };
+
+    // Independently reproduced blocker corruptions (each verified individually before any ACP call)
+    await assertRejectedBeforeAcp(
+      validDraftSnapshot,
+      draftAutonomousStudy.id,
+      "watchdogs: { asha_rungs: 'oops' }",
+      s => { (s.config as Record<string, unknown>).watchdogs = { asha_rungs: 'oops' }; },
+      /asha_rungs/i,
+    );
+    await assertRejectedBeforeAcp(
+      validDraftSnapshot,
+      draftAutonomousStudy.id,
+      "watchdogs: { oom_enabled: 'no' }",
+      s => { (s.config as Record<string, unknown>).watchdogs = { oom_enabled: 'no' }; },
+      /oom_enabled/i,
+    );
+    await assertRejectedBeforeAcp(
+      validDraftSnapshot,
+      draftAutonomousStudy.id,
+      'missing immutable_digest',
+      s => { delete (s.config as Record<string, unknown>).immutable_digest; },
+      /requires immutable_digest/i,
+    );
+    await assertRejectedBeforeAcp(
+      validDraftSnapshot,
+      draftAutonomousStudy.id,
+      "immutable_digest: 'oops'",
+      s => { (s.config as Record<string, unknown>).immutable_digest = 'oops'; },
+      /immutable_digest must be a 64-character/i,
+    );
+    await assertRejectedBeforeAcp(
+      validDraftSnapshot,
+      draftAutonomousStudy.id,
+      'approved_at: 123',
+      s => { (s.config as Record<string, unknown>).approved_at = 123; },
+      /approved_at must be a valid ISO-8601/i,
+    );
+
+    // Remaining bad watchdog, sandbox, sinks, digest, approval, budget, command, protocol, and path corruptions
+    const corruptCases: Array<{ label: string; mutate: (s: Record<string, unknown>) => void; match?: RegExp }> = [
       { label: 'config: null', mutate: s => { s.config = null; } },
       { label: 'command_template: null', mutate: s => { (s.config as Record<string, unknown>).command_template = null; } },
       { label: 'command_template: []', mutate: s => { (s.config as Record<string, unknown>).command_template = []; } },
@@ -483,7 +583,64 @@ test('Sprint 11.1 Remediation (2): malformed autonomous study config or mutable/
       { label: 'max_concurrent_runs: 0', mutate: s => { (s.config as Record<string, unknown>).max_concurrent_runs = 0; } },
       { label: 'promote_after_seeds: -1', mutate: s => { (s.config as Record<string, unknown>).promote_after_seeds = -1; } },
       { label: 'keep_top_k: 0', mutate: s => { (s.config as Record<string, unknown>).keep_top_k = 0; } },
-      { label: 'invalid sandbox.mode', mutate: s => { (s.config as Record<string, unknown>).sandbox = { mode: 'bogus' }; } },
+      { label: 'invalid sandbox.mode', mutate: s => { (s.config as Record<string, unknown>).sandbox = { mode: 'bogus' }; }, match: /sandbox\.mode/i },
+      { label: 'unknown sandbox field', mutate: s => { (s.config as Record<string, unknown>).sandbox = { unknown_opt: true }; }, match: /Unknown sandbox field/i },
+      { label: 'sandbox.memory_max newline injection', mutate: s => { (s.config as Record<string, unknown>).sandbox = { memory_max: '16G\nEvil=1' }; }, match: /sandbox\.memory_max/i },
+      { label: 'sinks empty entry', mutate: s => { (s.config as Record<string, unknown>).sinks = ['']; }, match: /sinks/i },
+      { label: 'watchdogs: null', mutate: s => { (s.config as Record<string, unknown>).watchdogs = null; }, match: /watchdogs must be a non-null object/i },
+      { label: 'watchdogs: []', mutate: s => { (s.config as Record<string, unknown>).watchdogs = []; }, match: /watchdogs must be a non-null object/i },
+      { label: 'watchdogs unknown key', mutate: s => { (s.config as Record<string, unknown>).watchdogs = { oom_enable: false }; }, match: /Unknown watchdogs field/i },
+      { label: 'watchdogs.heartbeat_interval_ms too low', mutate: s => { (s.config as Record<string, unknown>).watchdogs = { heartbeat_interval_ms: 1999 }; }, match: /heartbeat_interval_ms/i },
+      { label: 'watchdogs.heartbeat_interval_ms too high', mutate: s => { (s.config as Record<string, unknown>).watchdogs = { heartbeat_interval_ms: 5001 }; }, match: /heartbeat_interval_ms/i },
+      { label: 'watchdogs.heartbeat_interval_ms float', mutate: s => { (s.config as Record<string, unknown>).watchdogs = { heartbeat_interval_ms: 2500.5 }; }, match: /heartbeat_interval_ms/i },
+      { label: 'watchdogs.startup_grace_sec negative', mutate: s => { (s.config as Record<string, unknown>).watchdogs = { startup_grace_sec: -1 }; }, match: /startup_grace_sec/i },
+      { label: 'watchdogs.startup_grace_sec above max', mutate: s => { (s.config as Record<string, unknown>).watchdogs = { startup_grace_sec: 604801 }; }, match: /startup_grace_sec/i },
+      { label: 'watchdogs.idle_window_sec zero', mutate: s => { (s.config as Record<string, unknown>).watchdogs = { idle_window_sec: 0 }; }, match: /idle_window_sec/i },
+      { label: 'watchdogs.idle_window_sec negative', mutate: s => { (s.config as Record<string, unknown>).watchdogs = { idle_window_sec: -5 }; }, match: /idle_window_sec/i },
+      { label: 'watchdogs.nan_inf_enabled string', mutate: s => { (s.config as Record<string, unknown>).watchdogs = { nan_inf_enabled: 'yes' }; }, match: /nan_inf_enabled/i },
+      { label: 'watchdogs.divergence_enabled number', mutate: s => { (s.config as Record<string, unknown>).watchdogs = { divergence_enabled: 1 }; }, match: /divergence_enabled/i },
+      { label: 'watchdogs.enable_baseline_pruning string', mutate: s => { (s.config as Record<string, unknown>).watchdogs = { enable_baseline_pruning: 'false' }; }, match: /enable_baseline_pruning/i },
+      { label: 'watchdogs.flatline_steps below 4', mutate: s => { (s.config as Record<string, unknown>).watchdogs = { flatline_steps: 2 }; }, match: /flatline_steps/i },
+      { label: 'watchdogs.flatline_steps negative', mutate: s => { (s.config as Record<string, unknown>).watchdogs = { flatline_steps: -1 }; }, match: /flatline_steps/i },
+      { label: 'watchdogs.flatline_steps float', mutate: s => { (s.config as Record<string, unknown>).watchdogs = { flatline_steps: 4.5 }; }, match: /flatline_steps/i },
+      { label: 'watchdogs.prune_after_fraction zero', mutate: s => { (s.config as Record<string, unknown>).watchdogs = { prune_after_fraction: 0 }; }, match: /prune_after_fraction/i },
+      { label: 'watchdogs.prune_after_fraction > 1', mutate: s => { (s.config as Record<string, unknown>).watchdogs = { prune_after_fraction: 1.5 }; }, match: /prune_after_fraction/i },
+      { label: 'watchdogs.prune_margin_fraction negative', mutate: s => { (s.config as Record<string, unknown>).watchdogs = { prune_margin_fraction: -0.1 }; }, match: /prune_margin_fraction/i },
+      { label: 'watchdogs.baseline_prune_align invalid enum', mutate: s => { (s.config as Record<string, unknown>).watchdogs = { baseline_prune_align: 'epoch' }; }, match: /baseline_prune_align/i },
+      { label: 'watchdogs.asha_rungs contains 0', mutate: s => { (s.config as Record<string, unknown>).watchdogs = { asha_rungs: [0] }; }, match: /asha_rungs/i },
+      { label: 'watchdogs.asha_rungs contains 1', mutate: s => { (s.config as Record<string, unknown>).watchdogs = { asha_rungs: [1] }; }, match: /asha_rungs/i },
+      { label: 'watchdogs.asha_rungs contains negative', mutate: s => { (s.config as Record<string, unknown>).watchdogs = { asha_rungs: [-0.25] }; }, match: /asha_rungs/i },
+      { label: 'watchdogs.asha_rungs contains > 1', mutate: s => { (s.config as Record<string, unknown>).watchdogs = { asha_rungs: [0.25, 1.2] }; }, match: /asha_rungs/i },
+      { label: 'watchdogs.asha_rungs contains non-number', mutate: s => { (s.config as Record<string, unknown>).watchdogs = { asha_rungs: [0.25, '0.5'] }; }, match: /asha_rungs/i },
+      { label: 'watchdogs.asha_rungs contains null', mutate: s => { (s.config as Record<string, unknown>).watchdogs = { asha_rungs: [null] }; }, match: /asha_rungs/i },
+      { label: 'immutable_digest: null', mutate: s => { (s.config as Record<string, unknown>).immutable_digest = null; }, match: /immutable_digest/i },
+      { label: 'immutable_digest: empty string', mutate: s => { (s.config as Record<string, unknown>).immutable_digest = ''; }, match: /immutable_digest/i },
+      { label: 'immutable_digest: short hex', mutate: s => { (s.config as Record<string, unknown>).immutable_digest = 'a'.repeat(63); }, match: /immutable_digest/i },
+      { label: 'immutable_digest: uppercase hex', mutate: s => { (s.config as Record<string, unknown>).immutable_digest = 'A'.repeat(64); }, match: /immutable_digest/i },
+      { label: 'missing approved_at', mutate: s => { delete (s.config as Record<string, unknown>).approved_at; }, match: /requires approved_at/i },
+      { label: 'approved_at: non-ISO string', mutate: s => { (s.config as Record<string, unknown>).approved_at = 'not-a-date'; }, match: /approved_at/i },
+      { label: 'approved_at: date-only string', mutate: s => { (s.config as Record<string, unknown>).approved_at = '2026-12-15'; }, match: /approved_at/i },
+      { label: 'approved_at: impossible calendar date', mutate: s => { (s.config as Record<string, unknown>).approved_at = '2026-02-31T00:00:00.000Z'; }, match: /approved_at/i },
+      { label: 'missing approval_digest', mutate: s => { delete (s.config as Record<string, unknown>).approval_digest; }, match: /requires approval_digest/i },
+      { label: 'approval_digest: oops', mutate: s => { (s.config as Record<string, unknown>).approval_digest = 'oops'; }, match: /approval_digest/i },
+      { label: 'approval_digest: number', mutate: s => { (s.config as Record<string, unknown>).approval_digest = 456; }, match: /approval_digest/i },
+      { label: 'approval_digest: uppercase hex', mutate: s => { (s.config as Record<string, unknown>).approval_digest = 'B'.repeat(64); }, match: /approval_digest/i },
+      {
+        label: 'half-approved: approved_at set without approval_digest',
+        mutate: s => {
+          (s.config as Record<string, unknown>).approved_at = '2026-12-15T12:00:00.000Z';
+          (s.config as Record<string, unknown>).approval_digest = null;
+        },
+        match: /must both be null.*or both be non-null/i,
+      },
+      {
+        label: 'half-approved: approval_digest set without approved_at',
+        mutate: s => {
+          (s.config as Record<string, unknown>).approved_at = null;
+          (s.config as Record<string, unknown>).approval_digest = 'c'.repeat(64);
+        },
+        match: /must both be null.*or both be non-null/i,
+      },
       { label: 'invalid protocol field', mutate: s => { (s.config as Record<string, unknown>).protocol = { dataset: 123, split: 'val', evaluation: 'mse' }; } },
       { label: 'empty mutable_paths', mutate: s => { (s.config as Record<string, unknown>).mutable_paths = []; } },
       { label: 'empty immutable_paths', mutate: s => { (s.config as Record<string, unknown>).immutable_paths = []; } },
@@ -500,18 +657,26 @@ test('Sprint 11.1 Remediation (2): malformed autonomous study config or mutable/
     ];
 
     for (const c of corruptCases) {
-      const corrupted = JSON.parse(JSON.stringify(validSnapshot)) as Record<string, unknown>;
-      c.mutate(corrupted);
-      store.put('studies', corrupted as unknown as ReturnType<Store['study']>);
-      const res = await postChat({ prompt: 'Edit anything', mode: 'act', study_id: autonomousStudy.id });
-      assert.equal(res.status, 500, `malformed autonomous study (${c.label}) must fail closed`);
-      assert.equal(adapterCalls, 4, `ACP must NOT be invoked for malformed study (${c.label})`);
+      await assertRejectedBeforeAcp(validDraftSnapshot, draftAutonomousStudy.id, c.label, c.mutate, c.match);
     }
-    // Restore valid snapshot and verify interactive (config: null) + onboarding still work
-    store.put('studies', validSnapshot as unknown as ReturnType<Store['study']>);
+
+    // Also verify corrupting an already-approved study fails closed before ACP
+    await assertRejectedBeforeAcp(
+      validApprovedSnapshot,
+      approvedAutonomousStudy.id,
+      'approved study with approval_digest: oops',
+      s => { (s.config as Record<string, unknown>).approval_digest = 'oops'; },
+      /approval_digest/i,
+    );
+
+    // Restore valid draft & approved snapshots and verify draft, approved, interactive (config: null), and onboarding still work
+    store.put('studies', validDraftSnapshot as unknown as ReturnType<Store['study']>);
+    store.put('studies', validApprovedSnapshot as unknown as ReturnType<Store['study']>);
+    assert.equal((await postChat({ prompt: 'Draft after corrupt', mode: 'discuss', study_id: draftAutonomousStudy.id })).status, 200);
+    assert.equal((await postChat({ prompt: 'Approved after corrupt', mode: 'discuss', study_id: approvedAutonomousStudy.id })).status, 200);
     assert.equal((await postChat({ prompt: 'Interactive after corrupt', mode: 'discuss', study_id: interactiveStudy.id })).status, 200);
     assert.equal((await postChat({ prompt: 'Onboarding after corrupt', mode: 'discuss' })).status, 200);
-    assert.equal(adapterCalls, 6);
+    assert.equal(adapterCalls, 9);
   } finally {
     await handle.close();
     store.close();

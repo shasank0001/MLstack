@@ -8,7 +8,7 @@ import {
   metricPoints,
   readLiveMetrics,
   Store,
-  validateAutonomousStudyConfig,
+  validatePersistedAutonomousStudyConfig,
   validateRelativeWorktreePath,
   type Run,
   type Study,
@@ -330,7 +330,7 @@ function validateStudyPathArray(raw: unknown, label: string, requireNonEmpty: bo
 function resolveValidatedChatStudyPaths(study: Study): { mutablePaths: string[]; immutablePaths: string[] } {
   const mode = study.mode ?? 'interactive';
   if (mode === 'autonomous') {
-    const validated = validateAutonomousStudyConfig(study.config);
+    const validated = validatePersistedAutonomousStudyConfig(study.config);
     return {
       mutablePaths: validated.mutable_paths,
       immutablePaths: validated.immutable_paths,
