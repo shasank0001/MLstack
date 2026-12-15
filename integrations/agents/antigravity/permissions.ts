@@ -159,21 +159,23 @@ function resolveSafeCanonicalRelativePath(
     }
   }
 
-  // Verify the nearest existing ancestor resolves inside realRoot via realpathSync.
-  let ancestor = lexicalAbs;
-  while (!existsSync(ancestor)) {
-    const parent = dirname(ancestor);
-    if (parent === ancestor) break;
-    ancestor = parent;
-  }
-  try {
-    const realAncestor = realpathSync(ancestor);
-    const ancRel = relative(realRoot, realAncestor);
-    if (ancRel.startsWith(`..${sep}`) || ancRel === '..' || isAbsolute(ancRel)) {
-      return { ok: false, reason: `Canonical path escapes worktreeDir: ${targetPath}` };
+  // Verify the nearest existing ancestor inside realRoot resolves inside realRoot via realpathSync.
+  if (existsSync(realRoot)) {
+    let ancestor = lexicalAbs;
+    while (ancestor !== realRoot && !existsSync(ancestor)) {
+      const parent = dirname(ancestor);
+      if (parent === ancestor) break;
+      ancestor = parent;
     }
-  } catch {
-    return { ok: false, reason: `Unable to canonicalize path: ${targetPath}` };
+    try {
+      const realAncestor = realpathSync(ancestor);
+      const ancRel = relative(realRoot, realAncestor);
+      if (ancRel.startsWith(`..${sep}`) || ancRel === '..' || isAbsolute(ancRel)) {
+        return { ok: false, reason: `Canonical path escapes worktreeDir: ${targetPath}` };
+      }
+    } catch {
+      return { ok: false, reason: `Unable to canonicalize path: ${targetPath}` };
+    }
   }
 
   return { ok: true, rel: lexicalRel.replace(/\\/g, '/') };

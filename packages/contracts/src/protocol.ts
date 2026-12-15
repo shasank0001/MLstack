@@ -164,6 +164,11 @@ export function validateSpec(value: unknown): RunSpec {
       if (typeof pattern !== 'string' || !pattern.trim() || pattern.length > 512) {
         throw new Error(`metrics_regex pattern for "${metricName}" must be a nonempty string (<= 512 chars)`);
       }
+      try {
+        new RegExp(pattern);
+      } catch (err) {
+        throw new Error(`Invalid regex in metrics_regex["${metricName}"]: ${err instanceof Error ? err.message : String(err)}`);
+      }
       // Reject obvious catastrophic-backtracking (ReDoS) nested quantifier patterns.
       if (/\([^)]*[+*][^)]*\)[+*]|\([^)]*\|[^)]*\)[+*]\{/.test(pattern)) {
         throw new Error(`metrics_regex pattern for "${metricName}" contains nested quantifiers (ReDoS risk)`);
@@ -171,11 +176,6 @@ export function validateSpec(value: unknown): RunSpec {
       // Require at least one capturing group (named `(?<value>...)` or positional `(...)`).
       if (!/(?<!\\)\((?!\?(?:[:=!]|<[=!]))/.test(pattern)) {
         throw new Error(`metrics_regex pattern for "${metricName}" must include a capturing group for the numeric value`);
-      }
-      try {
-        new RegExp(pattern);
-      } catch (err) {
-        throw new Error(`Invalid regex in metrics_regex["${metricName}"]: ${err instanceof Error ? err.message : String(err)}`);
       }
       canonical[metricName.trim()] = pattern;
     }
