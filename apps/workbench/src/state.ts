@@ -252,6 +252,47 @@ export function beginRunEvidenceLoad(
   };
 }
 
+export type RunSelectionTransition =
+  | {
+      changed: false;
+      selectedRunId: string | null;
+      evidence: ScopedRunEvidenceState | null;
+    }
+  | {
+      changed: true;
+      selectedRunId: string | null;
+      evidence: ScopedRunEvidenceState;
+    };
+
+/**
+ * Apply a lineage-node run selection transition idempotently.
+ * Re-selecting the currently selected run (whether its evidence load is in-flight or already resolved)
+ * is a strict no-op: it preserves the active epoch token and current evidence state.
+ */
+export function applyRunSelectionChange(params: {
+  currentStudyId: string | null;
+  currentRunId: string | null;
+  nextRunId: string | null;
+  currentEvidence?: ScopedRunEvidenceState;
+  epochGuard: AsyncEpochGuard;
+}): RunSelectionTransition {
+  if (params.nextRunId === params.currentRunId) {
+    return {
+      changed: false,
+      selectedRunId: params.currentRunId,
+      evidence: params.currentEvidence ?? null,
+    };
+  }
+  params.epochGuard.invalidate('runDetails');
+  return {
+    changed: true,
+    selectedRunId: params.nextRunId,
+    evidence: params.nextRunId
+      ? beginRunEvidenceLoad(params.currentStudyId, params.nextRunId)
+      : clearRunEvidenceState(),
+  };
+}
+
 export function commitRunEvidenceResult(params: {
   currentStudyId: string | null;
   currentRunId: string | null;

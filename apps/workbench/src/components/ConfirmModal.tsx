@@ -32,25 +32,27 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
   return (
     <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="confirm-modal-title">
       <div className="modal-card">
-        <h3 id="confirm-modal-title" style={{ marginTop: 0, marginBottom: 8 }}>
+        <h3 id="confirm-modal-title" style={{ marginTop: 0, marginBottom: 8, flexShrink: 0 }}>
           {title}
         </h3>
-        <p style={{ marginTop: 0, color: '#cbd5e1' }}>{description}</p>
-        {details && details.length > 0 && (
-          <ul className="muted" style={{ paddingLeft: 18, marginBottom: 14 }}>
-            {details.map((line, idx) => (
-              <li key={idx} className="mono" style={{ fontSize: 12 }}>
-                {line}
-              </li>
-            ))}
-          </ul>
-        )}
-        {codePreview && (
-          <pre className="diff-box" style={{ maxHeight: 220, marginBottom: 14 }}>
-            {codePreview}
-          </pre>
-        )}
-        <div className="row" style={{ justifyContent: 'flex-end', marginTop: 14 }}>
+        <div className="modal-body">
+          <p style={{ marginTop: 0, color: '#cbd5e1' }}>{description}</p>
+          {details && details.length > 0 && (
+            <ul className="muted modal-details">
+              {details.map((line, idx) => (
+                <li key={idx} className="mono" style={{ fontSize: 12 }}>
+                  {line}
+                </li>
+              ))}
+            </ul>
+          )}
+          {codePreview && (
+            <pre className="diff-box" style={{ maxHeight: 220, marginBottom: 14 }}>
+              {codePreview}
+            </pre>
+          )}
+        </div>
+        <div className="row modal-actions">
           <button type="button" onClick={onCancel} disabled={busy}>
             Cancel
           </button>

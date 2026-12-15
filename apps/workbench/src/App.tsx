@@ -30,6 +30,7 @@ import { EvidenceAndDecision } from './components/EvidenceAndDecision';
 import { ReadinessCard } from './components/ReadinessCard';
 import {
   acceptScopedChatSseEvent,
+  applyRunSelectionChange,
   AsyncEpochGuard,
   beginRunEvidenceLoad,
   beginScopedChatTurn,
@@ -178,10 +179,16 @@ export const App: React.FC = () => {
   );
 
   const handleSelectRun = useCallback((nextRunId: string | null) => {
-    epochGuardRef.current.invalidate('runDetails');
-    selectedRunIdRef.current = nextRunId;
-    setSelectedRunId(nextRunId);
-    setRunEvidence(nextRunId ? beginRunEvidenceLoad(selectedStudyIdRef.current, nextRunId) : clearRunEvidenceState());
+    const transition = applyRunSelectionChange({
+      currentStudyId: selectedStudyIdRef.current,
+      currentRunId: selectedRunIdRef.current,
+      nextRunId,
+      epochGuard: epochGuardRef.current,
+    });
+    if (!transition.changed) return;
+    selectedRunIdRef.current = transition.selectedRunId;
+    setSelectedRunId(transition.selectedRunId);
+    setRunEvidence(transition.evidence);
   }, []);
 
   const scheduleRefresh = useCallback(() => {
