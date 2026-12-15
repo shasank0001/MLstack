@@ -15,21 +15,34 @@ export type ProposedRunSpecInput = Partial<RunSpec> & {
   parent_run_id?: string;
 };
 
+export type AgentTurnEvent =
+  | { type: 'thought'; text: string; timestamp: string }
+  | { type: 'message'; text: string; timestamp: string }
+  | { type: 'tool_call'; callId?: string; name: string; status?: string; input?: unknown; timestamp: string }
+  | { type: 'tool_result'; callId?: string; name?: string; output?: unknown; timestamp: string }
+  | { type: 'permission'; requestId?: string | number; action: string; allowed: boolean; reason: string; timestamp: string }
+  | { type: 'status'; state: string; detail?: string; timestamp: string };
+
 export interface AgentTurnRequest {
   worktreeDir: string;
   statePacket: StudyStatePacket;
   prompt: string;
   permissions: AgentAdapterPermissions;
   timeout: number;
+  maxProposedRuns?: number;
+  onEvent?: (event: AgentTurnEvent) => void;
+  signal?: AbortSignal;
 }
 
-export type AgentTurnStatus = 'completed' | 'proposed' | 'idle' | 'paused' | 'failed' | 'timeout';
+export type AgentTurnStatus = 'completed' | 'proposed' | 'idle' | 'paused' | 'failed' | 'timeout' | 'cancelled';
 
 export interface AgentTurnResult {
   summary: string;
   proposedRunSpec?: ProposedRunSpecInput;
+  proposedRuns?: ProposedRunSpecInput[];
   status: AgentTurnStatus;
   transcriptRef: string | null;
+  events?: AgentTurnEvent[];
 }
 
 /**
