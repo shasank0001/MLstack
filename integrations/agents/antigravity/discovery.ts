@@ -1,4 +1,4 @@
-import { accessSync, constants, existsSync, readdirSync } from 'node:fs';
+import { accessSync, constants, existsSync, readdirSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { delimiter, join, resolve } from 'node:path';
 
@@ -22,6 +22,7 @@ export interface AntigravityBinaryResolution {
 function isRunnableFile(filePath: string): boolean {
   if (!existsSync(filePath)) return false;
   try {
+    if (!statSync(filePath).isFile()) return false;
     accessSync(filePath, constants.X_OK);
     return true;
   } catch {
@@ -86,8 +87,8 @@ export function discoverAntigravityAcpBinary(
 
   if (options.executablePath && options.executablePath.trim()) {
     const resolved = resolve(options.executablePath.trim());
-    if (!existsSync(resolved)) {
-      throw new Error(`Explicit Antigravity ACP executable not found: ${resolved}`);
+    if (!isRunnableFile(resolved)) {
+      throw new Error(`Explicit Antigravity ACP executable not found or not executable: ${resolved}`);
     }
     return { executable: resolved, args: extraArgs, source: 'explicit' };
   }
@@ -95,8 +96,8 @@ export function discoverAntigravityAcpBinary(
   const envBin = env.MLSTACK_ANTIGRAVITY_ACP_BIN?.trim() || env.ANTIGRAVITY_ACP_BIN?.trim();
   if (envBin) {
     const resolved = resolve(envBin);
-    if (!existsSync(resolved)) {
-      throw new Error(`Antigravity ACP binary from env (${envBin}) not found: ${resolved}`);
+    if (!isRunnableFile(resolved)) {
+      throw new Error(`Antigravity ACP binary from env (${envBin}) not found or not executable: ${resolved}`);
     }
     return { executable: resolved, args: extraArgs, source: 'env' };
   }

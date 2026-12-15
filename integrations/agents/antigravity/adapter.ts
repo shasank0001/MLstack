@@ -232,12 +232,13 @@ export class AntigravityAcpAdapter implements AgentAdapter {
         'initialize',
         {
           protocolVersion: 1,
+          // Advertise only client capabilities actually implemented by onServerRequest.
           clientCapabilities: {
             fs: {
-              readTextFile: true,
-              writeTextFile: request.permissions.mode !== 'discuss',
+              readTextFile: false,
+              writeTextFile: false,
             },
-            terminal: request.permissions.mode === 'act' && request.permissions.allow_execution,
+            terminal: false,
           },
           clientInfo: this.options.clientInfo ?? { name: 'mlstack', version: '1.2.0' },
         },

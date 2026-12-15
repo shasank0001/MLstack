@@ -41,6 +41,7 @@ export class AcpStdioClient {
   private readonly stderrRl: ReadlineInterface;
   private nextId = 1;
   private closed = false;
+  private closePromise: Promise<void> | null = null;
   private readonly pending = new Map<
     number | string,
     { resolve: (value: unknown) => void; reject: (error: Error) => void; timer?: NodeJS.Timeout }
@@ -51,7 +52,13 @@ export class AcpStdioClient {
     this.child = spawn(options.executable, options.args ?? [], {
       cwd: options.cwd,
       env: options.env ?? process.env,
+      detached: true,
       stdio: ['pipe', 'pipe', 'pipe'],
+    });
+
+    // Guard against uncaught EPIPE when writing to an exiting subprocess.
+    this.child.stdin.on('error', () => {
+      /* Handled via child exit / pending request rejection. */
     });
 
     this.stdoutRl = createInterface({ input: this.child.stdout, crlfDelay: Infinity });
@@ -100,12 +107,14 @@ export class AcpStdioClient {
   }
 
   private handleLine(line: string): void {
-    let parsed: Record<string, unknown>;
+    let raw: unknown;
     try {
-      parsed = JSON.parse(line) as Record<string, unknown>;
+      raw = JSON.parse(line);
     } catch {
       return;
     }
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
+    const parsed = raw as Record<string, unknown>;
 
     const hasId = typeof parsed.id === 'number' || typeof parsed.id === 'string';
     const hasMethod = typeof parsed.method === 'string';
@@ -201,8 +210,8 @@ export class AcpStdioClient {
     }
   }
 
-  async close(): Promise<void> {
-    if (this.closed) return;
+  close(): Promise<void> {
+    if (this.closePromise) return this.closePromise;
     this.closed = true;
     this.stdoutRl.close();
     this.stderrRl.close();
@@ -211,28 +220,38 @@ export class AcpStdioClient {
     } catch {
       /* Ignore. */
     }
-    if (this.child.exitCode === null && this.child.signalCode === null) {
+    const signalGroupOrChild = (sig: NodeJS.Signals) => {
+      if (this.child.pid) {
+        try {
+          process.kill(-this.child.pid, sig);
+          return;
+        } catch {
+          /* Fallback to direct child signal. */
+        }
+      }
       try {
-        this.child.kill('SIGTERM');
+        this.child.kill(sig);
       } catch {
         /* Already exited. */
       }
-      await new Promise<void>(resolveDone => {
-        const killTimer = setTimeout(() => {
-          if (this.child.exitCode === null && this.child.signalCode === null) {
-            try {
-              this.child.kill('SIGKILL');
-            } catch {
-              /* Already exited. */
+    };
+    this.closePromise = (async () => {
+      if (this.child.exitCode === null && this.child.signalCode === null) {
+        signalGroupOrChild('SIGTERM');
+        await new Promise<void>(resolveDone => {
+          const killTimer = setTimeout(() => {
+            if (this.child.exitCode === null && this.child.signalCode === null) {
+              signalGroupOrChild('SIGKILL');
             }
-          }
-          resolveDone();
-        }, 1200);
-        this.child.once('exit', () => {
-          clearTimeout(killTimer);
-          resolveDone();
+            resolveDone();
+          }, 1200);
+          this.child.once('exit', () => {
+            clearTimeout(killTimer);
+            resolveDone();
+          });
         });
-      });
-    }
+      }
+    })();
+    return this.closePromise;
   }
 }
