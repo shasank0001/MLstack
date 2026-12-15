@@ -14,6 +14,7 @@ import {
   gitIgnoredEntries,
   gitRefExists,
   gitStatusEntries,
+  parseNumstat,
   removeRunWorktree,
   validateRelativeWorktreePath,
 } from './worktree.js';
@@ -1364,4 +1365,234 @@ export function findPromotableCandidates(
 
   candidates.sort((a, b) => (a.direction === 'maximize' ? b.mean_value - a.mean_value : a.mean_value - b.mean_value));
   return candidates;
+}
+
+export interface PreparedStudyRunApply {
+  study: Study;
+  run: Run;
+  branch: string;
+  base_ref: string;
+  patch: string;
+  patch_sha256: string;
+  files_changed: number;
+  lines_added: number;
+  lines_removed: number;
+  modified_files: string[];
+  prompt: string;
+}
+
+export interface ApplyStudyRunResult {
+  study_id: string;
+  run_id: string;
+  branch: string;
+  base_ref: string;
+  commit: string;
+  files_changed: number;
+  lines_added: number;
+  lines_removed: number;
+  modified_files: string[];
+  patch_path: string;
+  main_untouched: true;
+}
+
+function validateApplyBranchName(branch: string): string {
+  const clean = branch.trim();
+  if (!clean || clean.includes('\0') || clean.includes('..') || clean.startsWith('-') || /\s/.test(clean)) {
+    throw new Error(`Invalid target branch name: ${branch}`);
+  }
+  if (clean === 'main' || clean === 'master' || clean === 'HEAD') {
+    throw new Error(`Refusing to apply directly onto protected branch "${clean}"; use a new branch such as mlstack/apply-<run_id>`);
+  }
+  return clean;
+}
+
+/**
+ * Validate a winning run's mutable diff against `study.base_ref` and prepare a reviewable
+ * confirmation prompt + TOCTOU patch digest before creating a new Git branch.
+ */
+export function prepareStudyRunApply(
+  store: Store,
+  studyId: string,
+  runId: string,
+  options: { branchName?: string } = {},
+): PreparedStudyRunApply {
+  const study = store.study(studyId);
+  if (study.mode !== 'autonomous' || !study.config || !study.base_ref) {
+    throw new Error('Only autonomous studies with a Git base_ref support `study apply`');
+  }
+  if (!gitRefExists(store.root, study.base_ref)) {
+    throw new Error(`Study base ref is missing: ${study.base_ref}`);
+  }
+  const run = store.run(runId);
+  if (run.study_id !== studyId) {
+    throw new Error(`Run ${runId} does not belong to study ${studyId}`);
+  }
+  if (run.status !== 'completed') {
+    throw new Error(`Only completed runs can be applied (got status=${run.status})`);
+  }
+  if (resolveEvidenceProvenance(run) === 'reported') {
+    throw new Error(`Run ${runId} has evidence_provenance=reported and cannot be applied`);
+  }
+  if ((run.protocol_epoch ?? 1) !== (study.protocol_epoch ?? 1)) {
+    throw new Error(
+      `Run ${runId} protocol_epoch (${run.protocol_epoch ?? 1}) does not match current study epoch (${study.protocol_epoch ?? 1})`,
+    );
+  }
+  if (!run.worktree_branch || !gitRefExists(store.root, run.worktree_branch)) {
+    throw new Error(`Run ${runId} has no available Git worktree branch to apply`);
+  }
+
+  const branch = validateApplyBranchName(options.branchName ?? `mlstack/apply-${run.id}`);
+  if (gitRefExists(store.root, branch)) {
+    throw new Error(`Target apply branch already exists: ${branch}`);
+  }
+
+  // Verify diff between study.base_ref and run.worktree_branch touches ONLY regular files in mutable_paths.
+  const rawDiff = execFileSync('git', ['diff', '--raw', '-z', study.base_ref, run.worktree_branch], {
+    cwd: store.root,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const tokens = rawDiff.split('\0').filter(Boolean);
+  if (tokens.length === 0) {
+    throw new Error(`Run ${runId} has no code changes relative to ${study.base_ref}`);
+  }
+  const modifiedFiles = new Set<string>();
+  for (let i = 0; i < tokens.length; i++) {
+    const meta = tokens[i]!;
+    const parts = meta.replace(/^:/, '').split(' ');
+    const newMode = parts[1];
+    const status = parts[4] ?? '';
+    const firstPath = tokens[++i];
+    const secondPath = (status.startsWith('R') || status.startsWith('C')) ? tokens[++i] : undefined;
+    if (status !== 'D' && newMode !== '100644' && newMode !== '100755') {
+      throw new Error(`Apply diff may only contain regular files (got mode ${newMode ?? 'unknown'} for ${firstPath ?? 'unknown'})`);
+    }
+    for (const touched of [firstPath, secondPath].filter((p): p is string => !!p)) {
+      if (pathMatchesTier(touched, study.config.immutable_paths)) {
+        throw new Error(`Refusing to apply diff touching immutable_paths: ${touched}`);
+      }
+      if (!pathMatchesTier(touched, study.config.mutable_paths)) {
+        throw new Error(`Refusing to apply diff touching path outside mutable_paths: ${touched}`);
+      }
+      modifiedFiles.add(touched);
+    }
+  }
+
+  const patch = execFileSync('git', ['diff', '--no-ext-diff', study.base_ref, run.worktree_branch], {
+    cwd: store.root,
+    encoding: 'utf8',
+    maxBuffer: 16 * 1024 * 1024,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  if (!patch.trim()) {
+    throw new Error(`Run ${runId} produced an empty patch relative to ${study.base_ref}`);
+  }
+  const numstat = execFileSync('git', ['diff', '--numstat', '--no-ext-diff', study.base_ref, run.worktree_branch], {
+    cwd: store.root,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const stats = parseNumstat(numstat);
+  const patchSha = sha256(patch);
+  const fileList = [...modifiedFiles].sort();
+  const prompt =
+    `Apply verified mutable diff from run ${run.id} (${run.spec.name}) onto NEW Git branch "${branch}" (from ${study.base_ref})?\n` +
+    `Your current branch (e.g. main) will remain untouched.\n` +
+    `Files (${fileList.length}): ${fileList.join(', ')}\n` +
+    `Diff: +${stats.lines_added}/-${stats.lines_removed} lines | sha256: ${patchSha.slice(0, 16)}`;
+
+  return {
+    study,
+    run,
+    branch,
+    base_ref: study.base_ref,
+    patch,
+    patch_sha256: patchSha,
+    files_changed: stats.files_changed,
+    lines_added: stats.lines_added,
+    lines_removed: stats.lines_removed,
+    modified_files: fileList,
+    prompt,
+  };
+}
+
+/**
+ * Apply a winning run's verified mutable diff onto a new Git branch (`mlstack/apply-<run_id>`)
+ * using a temporary worktree so `main` and the user's working directory stay completely untouched.
+ */
+export function applyStudyRunToBranch(
+  store: Store,
+  studyId: string,
+  runId: string,
+  options: { branchName?: string; expectedPatchSha256?: string } = {},
+): ApplyStudyRunResult {
+  const prepared = prepareStudyRunApply(store, studyId, runId, { branchName: options.branchName });
+  if (options.expectedPatchSha256 && prepared.patch_sha256 !== options.expectedPatchSha256) {
+    throw new Error('Run diff changed while apply confirmation was pending. Review and apply again.');
+  }
+
+  const studyDir = join(store.state, 'studies', studyId);
+  mkdirSync(studyDir, { recursive: true, mode: 0o700 });
+  const patchAbs = join(studyDir, `apply-${runId}.patch`);
+  writeFileSync(patchAbs, prepared.patch, { mode: 0o600 });
+
+  const tempWt = join(store.state, 'worktrees', `apply-${id('wt')}`);
+  mkdirSync(join(store.state, 'worktrees'), { recursive: true, mode: 0o700 });
+  let commitSha: string;
+  try {
+    execFileSync('git', ['worktree', 'add', '-b', prepared.branch, tempWt, prepared.base_ref], {
+      cwd: store.root,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    execFileSync('git', ['apply', '--index', patchAbs], {
+      cwd: tempWt,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    execFileSync(
+      'git',
+      [
+        '-c', 'user.name=MLStack',
+        '-c', 'user.email=mlstack@local',
+        'commit', '-m', `mlstack: apply ${prepared.run.id} (${prepared.run.spec.name})`,
+      ],
+      { cwd: tempWt, stdio: ['ignore', 'pipe', 'pipe'] },
+    );
+    commitSha = execFileSync('git', ['rev-parse', 'HEAD'], {
+      cwd: tempWt,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    }).trim();
+  } catch (error) {
+    try {
+      if (gitRefExists(store.root, prepared.branch)) {
+        execFileSync('git', ['branch', '-D', prepared.branch], { cwd: store.root, stdio: ['ignore', 'pipe', 'pipe'] });
+      }
+    } catch { /* Best-effort rollback. */ }
+    throw error;
+  } finally {
+    if (existsSync(tempWt)) {
+      try {
+        execFileSync('git', ['worktree', 'remove', '--force', tempWt], { cwd: store.root, stdio: ['ignore', 'pipe', 'pipe'] });
+      } catch {
+        rmSync(tempWt, { recursive: true, force: true });
+      }
+    }
+  }
+
+  const result: ApplyStudyRunResult = {
+    study_id: studyId,
+    run_id: runId,
+    branch: prepared.branch,
+    base_ref: prepared.base_ref,
+    commit: commitSha,
+    files_changed: prepared.files_changed,
+    lines_added: prepared.lines_added,
+    lines_removed: prepared.lines_removed,
+    modified_files: prepared.modified_files,
+    patch_path: relative(store.root, patchAbs),
+    main_untouched: true,
+  };
+  store.event('study.run_applied', studyId, result);
+  return result;
 }

@@ -3,6 +3,7 @@ import { join, resolve, sep } from 'node:path';
 import {
   adoptBaselineRun,
   applyRetentionPolicy,
+  applyStudyRunToBranch,
   approveAutonomousStudy,
   approveStudyUnlock,
   approveWithConfirmation,
@@ -15,8 +16,10 @@ import {
   importExternalRun,
   launch,
   metricPoints,
+  pauseStudy,
   prepareAutonomousRun,
   prepareStudyApproval,
+  prepareStudyRunApply,
   promoteCandidate,
   propose,
   proposeStudyUnlock,
@@ -30,10 +33,12 @@ import {
   resolveStudyConcurrency,
   resumeStudy,
   runDirectory,
+  steerStudy,
   stopManagedRun,
   stopStudy,
   Store,
   studyBudgetUsage,
+  type ApplyStudyRunResult,
   type Job,
   type Run,
   type Study,
@@ -45,6 +50,7 @@ import {
   compareRunsStatistical,
   formatUnlockReviewPrompt,
   runMutableDiffVsParent,
+  writeDecisionReport,
 } from '@mlstack/autonomy';
 import { writeStudyReportHtml } from './report.js';
 
@@ -138,6 +144,14 @@ export function opAdoptBaseline(store: Store, studyId: string, runId: string): S
   return adoptBaselineRun(store, studyId, runId);
 }
 
+export function opPauseStudy(store: Store, studyId: string, reason?: string): Study {
+  return pauseStudy(store, studyId, reason);
+}
+
+export function opSteerStudy(store: Store, studyId: string, note: string, author?: string) {
+  return steerStudy(store, studyId, note, author);
+}
+
 export function opStopStudy(store: Store, studyId: string, reason?: string): Study {
   return stopStudy(store, studyId, reason);
 }
@@ -148,6 +162,35 @@ export function opCompleteStudy(store: Store, studyId: string, reason?: string):
 
 export function opResumeStudy(store: Store, studyId: string, reason?: string): Study {
   return resumeStudy(store, studyId, reason);
+}
+
+export async function opApplyStudyRun(
+  store: Store,
+  studyId: string,
+  runId: string,
+  confirm: OperationalConfirm,
+  options: { branchName?: string } = {},
+): Promise<{ applied: true; result: ApplyStudyRunResult } | { applied: false; study_id: string; run_id: string }> {
+  const prepared = prepareStudyRunApply(store, studyId, runId, { branchName: options.branchName });
+  if (!(await confirm(prepared.prompt))) {
+    return { applied: false, study_id: studyId, run_id: runId };
+  }
+  const result = applyStudyRunToBranch(store, studyId, runId, {
+    branchName: prepared.branch,
+    expectedPatchSha256: prepared.patch_sha256,
+  });
+  return { applied: true, result };
+}
+
+export function opStudyDecisionReport(
+  store: Store,
+  studyId: string,
+  options: { outPath?: string; runId?: string } = {},
+) {
+  return writeDecisionReport(store, studyId, {
+    outPath: options.outPath ? resolve(options.outPath) : undefined,
+    candidateRunId: options.runId,
+  });
 }
 
 export function opFindPromotableCandidates(store: Store, studyId: string) {

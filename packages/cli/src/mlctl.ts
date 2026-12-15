@@ -8,6 +8,7 @@ import type { AggregationPoint } from '@mlstack/evaluate';
 import { resolveMlctlExtensions, type MlctlExtensions } from './extensions.js';
 import {
   opAdoptBaseline,
+  opApplyStudyRun,
   opApproveRun,
   opApproveStudy,
   opApproveStudyUnlock,
@@ -22,6 +23,7 @@ import {
   opListEvents,
   opListRuns,
   opListStudies,
+  opPauseStudy,
   opPromoteCandidate,
   opProposeRun,
   opProposeStudyUnlock,
@@ -38,7 +40,9 @@ import {
   opSinkRetry,
   opSinkStatus,
   opStatus,
+  opSteerStudy,
   opStopStudy,
+  opStudyDecisionReport,
   opStudyReadiness,
   opStudyReport,
   opStudyStep,
@@ -61,7 +65,10 @@ Commands (read-only commands read .mlstack/ledger.db directly in WAL mode):
   mlctl study show <study_id>
   mlctl study approve <study_id> [--yes]            (human TTY confirmation required)
   mlctl study adopt-baseline <study_id> --run <run_id>
-  mlctl study stop|complete|resume <study_id> [--reason <text>]
+  mlctl study pause|stop|complete|resume <study_id> [--reason <text>]
+  mlctl study steer <study_id> --note <text> [--by <author>]
+  mlctl study apply <study_id> --run <run_id> [--branch <name>] [--yes] (human TTY confirmation required)
+  mlctl study decision <study_id> [--run <run_id>] [--out <file.md>]
   mlctl study propose-unlock <study_id> --patch <file> --reason <text> [--by <author>]
   mlctl study approve-unlock <study_id> [--yes]     (human TTY confirmation required)
   mlctl study reject-unlock <study_id> [--reason <text>]
@@ -181,6 +188,8 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
       prompt: { type: 'boolean', default: false },
       patch: { type: 'string' },
       reason: { type: 'string' },
+      note: { type: 'string' },
+      branch: { type: 'string' },
       by: { type: 'string' },
       spec: { type: 'string' },
       'spec-json': { type: 'string' },
@@ -312,6 +321,26 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
             const studyId = required(arg3 ?? values.study, '<study_id>');
             const runId = required(values.run, '--run');
             return { code: 0, output: { study: opAdoptBaseline(store, studyId, runId) } };
+          }
+          case 'pause': {
+            const studyId = required(arg3 ?? values.study, '<study_id>');
+            return { code: 0, output: { study: opPauseStudy(store, studyId, values.reason) } };
+          }
+          case 'steer': {
+            const studyId = required(arg3 ?? values.study, '<study_id>');
+            const note = required(values.note, '--note');
+            return { code: 0, output: opSteerStudy(store, studyId, note, values.by) };
+          }
+          case 'apply': {
+            const studyId = required(arg3 ?? values.study, '<study_id>');
+            const runId = required(values.run, '--run');
+            const res = await opApplyStudyRun(store, studyId, runId, humanConfirm, { branchName: values.branch });
+            if (!res.applied) throw new Error('Human approval declined');
+            return { code: 0, output: res.result };
+          }
+          case 'decision': {
+            const studyId = required(arg3 ?? values.study, '<study_id>');
+            return { code: 0, output: opStudyDecisionReport(store, studyId, { outPath: values.out, runId: values.run }) };
           }
           case 'stop': {
             const studyId = required(arg3 ?? values.study, '<study_id>');
