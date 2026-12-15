@@ -16,7 +16,7 @@ import {
   type ExperimentResult,
 } from '@mlstack/evaluate';
 import {
-  buildDecisionReport,
+  buildDecisionReportPreview,
   buildStudyStatePacket,
   type AgentAdapter,
   type AgentPermissionMode,
@@ -565,15 +565,8 @@ export async function createWorkbenchServer(
       }
       if (method === 'GET' && action === 'decision') {
         const runId = urlObj.searchParams.get('run') ?? undefined;
-        const report = withWriteStore(store => buildDecisionReport(store, studyId, { candidateRunId: runId }));
-        let patchContent: string | null = null;
-        if (report.review_patch_path) {
-          const patchAbs = resolve(projectRoot, report.review_patch_path);
-          if (patchAbs.startsWith(projectRoot + sep) && existsSync(patchAbs)) {
-            patchContent = readFileSync(patchAbs, 'utf8');
-          }
-        }
-        sendJson(res, 200, { report, patch: patchContent });
+        const preview = withReadStore(store => buildDecisionReportPreview(store, studyId, { candidateRunId: runId }));
+        sendJson(res, 200, preview);
         return;
       }
 

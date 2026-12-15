@@ -70,15 +70,21 @@ function summarizeRun(store: Store, run: Run): DecisionReportRunSummary | null {
   };
 }
 
+export interface DecisionReportPreview {
+  report: DecisionReport;
+  patch: string | null;
+}
+
 /**
- * Build a concise morning-after decision report + reviewable Git patch for a study.
+ * Build a concise morning-after decision report + in-memory reviewable Git diff preview for a study.
+ * Strictly read-only unless `writePatch: true` is explicitly passed (used by `writeDecisionReport` / CLI export).
  * Keeps `main` untouched and surfaces the exact `mlctl study apply <study_id> --run <run_id>` command.
  */
-export function buildDecisionReport(
+export function buildDecisionReportPreview(
   store: Store,
   studyId: string,
-  options: { candidateRunId?: string } = {},
-): DecisionReport {
+  options: { candidateRunId?: string; writePatch?: boolean } = {},
+): DecisionReportPreview {
   const study = store.study(studyId);
   const epoch = study.protocol_epoch ?? 1;
   const runs = store.runsForStudy(studyId);
@@ -163,6 +169,7 @@ export function buildDecisionReport(
   }
 
   let reviewPatchPath: string | null = null;
+  let patchContent: string | null = null;
   let diffStats: { files_changed: number; lines_added: number; lines_removed: number } | null = null;
   if (
     chosenRun &&
@@ -178,17 +185,20 @@ export function buildDecisionReport(
         { cwd: store.root, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] },
       );
       if (patch.trim()) {
-        const studyDir = join(store.state, 'studies', studyId);
-        mkdirSync(studyDir, { recursive: true, mode: 0o700 });
-        const patchAbs = join(studyDir, `decision-${chosenRun.run.id}.patch`);
-        writeFileSync(patchAbs, patch, { mode: 0o600 });
-        reviewPatchPath = relative(store.root, patchAbs);
+        patchContent = patch;
         const numstat = execFileSync(
           'git',
           ['diff', '--numstat', '--no-ext-diff', study.base_ref, chosenRun.run.worktree_branch],
           { cwd: store.root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
         );
         diffStats = parseNumstat(numstat);
+        if (options.writePatch) {
+          const studyDir = join(store.state, 'studies', studyId);
+          mkdirSync(studyDir, { recursive: true, mode: 0o700 });
+          const patchAbs = join(studyDir, `decision-${chosenRun.run.id}.patch`);
+          writeFileSync(patchAbs, patch, { mode: 0o600 });
+          reviewPatchPath = relative(store.root, patchAbs);
+        }
       }
     } catch {
       /* Patch generation is best-effort when git refs are unavailable. */
@@ -248,6 +258,10 @@ export function buildDecisionReport(
     mdLines.push(
       `- **Reviewable Git patch:** \`${reviewPatchPath}\` (${diffStats.files_changed} file(s), +${diffStats.lines_added}/-${diffStats.lines_removed} lines)`,
     );
+  } else if (patchContent && diffStats) {
+    mdLines.push(
+      `- **Reviewable Git diff:** ${diffStats.files_changed} file(s), +${diffStats.lines_added}/-${diffStats.lines_removed} lines (in-memory preview)`,
+    );
   }
   if (caveats.length > 0) {
     mdLines.push('', '## Caveats');
@@ -266,7 +280,7 @@ export function buildDecisionReport(
     mdLines.push('Inspect runs via `mlctl runs --study ' + studyId + '` before deciding next steps.');
   }
 
-  return {
+  const report: DecisionReport = {
     schema_version: 1,
     study_id: study.id,
     title: study.title,
@@ -294,6 +308,18 @@ export function buildDecisionReport(
     apply_command: applyCommand,
     markdown: `${mdLines.join('\n')}\n`,
   };
+  return { report, patch: patchContent };
+}
+
+/**
+ * Build a concise morning-after decision report (read-only by default; pass `writePatch: true` to persist patch).
+ */
+export function buildDecisionReport(
+  store: Store,
+  studyId: string,
+  options: { candidateRunId?: string; writePatch?: boolean } = {},
+): DecisionReport {
+  return buildDecisionReportPreview(store, studyId, options).report;
 }
 
 /**
@@ -304,7 +330,10 @@ export function writeDecisionReport(
   studyId: string,
   options: { outPath?: string; candidateRunId?: string } = {},
 ): { report: DecisionReport; markdown_path: string; patch_path: string | null } {
-  const report = buildDecisionReport(store, studyId, { candidateRunId: options.candidateRunId });
+  const { report } = buildDecisionReportPreview(store, studyId, {
+    candidateRunId: options.candidateRunId,
+    writePatch: true,
+  });
   const targetMd = options.outPath
     ? resolve(options.outPath)
     : join(store.state, 'studies', studyId, 'decision-report.md');
