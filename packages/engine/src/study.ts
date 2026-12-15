@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join, relative, resolve, sep, isAbsolute } from 'node:path';
-import { resolveEvidenceProvenance, resolveJobKind, type Protocol, type RunSpec, type StudyStatus } from '@mlstack/contracts';
+import { resolveEvidenceProvenance, resolveJobKind, type Protocol, type RunSpec, type SteeringNote, type StudyStatus } from '@mlstack/contracts';
 import { Store, id, now } from './store.js';
 import { comparisonFacts, finalPrimaryMetric } from './core.js';
 import { verifyCheckpointRef } from './evidence.js';
@@ -434,7 +434,12 @@ export function createAutonomousStudy(store: Store, input: CreateAutonomousStudy
   }
 }
 
-export function setStudyStatus(store: Store, studyId: string, nextStatus: Extract<StudyStatus, 'active' | 'completed' | 'stopped'>, reason?: string): Study {
+export function setStudyStatus(
+  store: Store,
+  studyId: string,
+  nextStatus: Extract<StudyStatus, 'active' | 'paused' | 'completed' | 'stopped'>,
+  reason?: string,
+): Study {
   return store.transaction(() => {
     const study = store.study(studyId);
     if (study.status === 'paused_awaiting_approval' && nextStatus === 'active') {
@@ -442,18 +447,71 @@ export function setStudyStatus(store: Store, studyId: string, nextStatus: Extrac
     }
     const previous = study.status ?? 'active';
     study.status = nextStatus;
+    study.paused_reason = nextStatus === 'paused' ? (reason?.trim() || 'Paused by user') : null;
     store.put('studies', study);
     store.event('study.status_changed', study.id, { previous, status: nextStatus, reason: reason ?? null });
     return study;
   });
 }
 
+export const pauseStudy = (store: Store, studyId: string, reason = 'Paused by user'): Study =>
+  setStudyStatus(store, studyId, 'paused', reason);
 export const stopStudy = (store: Store, studyId: string, reason = 'Stopped by user'): Study =>
   setStudyStatus(store, studyId, 'stopped', reason);
 export const completeStudy = (store: Store, studyId: string, reason = 'Completed by user'): Study =>
   setStudyStatus(store, studyId, 'completed', reason);
 export const resumeStudy = (store: Store, studyId: string, reason = 'Resumed by user'): Study =>
   setStudyStatus(store, studyId, 'active', reason);
+
+/** Attach durable user steering guidance to a study for injection into the next fresh-turn state packet. */
+export function steerStudy(
+  store: Store,
+  studyId: string,
+  note: string,
+  author = 'user',
+): { study: Study; steering_note: SteeringNote } {
+  const trimmed = note?.trim();
+  if (!trimmed) throw new Error('Steering note must be a non-empty string');
+  return store.transaction(() => {
+    const study = store.study(studyId);
+    const steering_note: SteeringNote = {
+      id: id('steer'),
+      note: trimmed,
+      author: author.trim() || 'user',
+      created_at: now(),
+      consumed_at: null,
+    };
+    study.steering_notes = [...(study.steering_notes ?? []), steering_note];
+    store.put('studies', study);
+    store.event('study.steered', study.id, steering_note);
+    return { study, steering_note };
+  });
+}
+
+/** Mark delivered steering notes as consumed so they are not repeatedly injected on later turns. */
+export function consumeSteeringNotes(store: Store, studyId: string, noteIds?: string[]): SteeringNote[] {
+  return store.transaction(() => {
+    const study = store.study(studyId);
+    const notes = study.steering_notes ?? [];
+    const targetIds = noteIds ? new Set(noteIds) : null;
+    const consumed: SteeringNote[] = [];
+    const stamp = now();
+    let changed = false;
+    for (const n of notes) {
+      if (n.consumed_at) continue;
+      if (targetIds && !targetIds.has(n.id)) continue;
+      n.consumed_at = stamp;
+      consumed.push({ ...n });
+      changed = true;
+    }
+    if (changed) {
+      study.steering_notes = notes;
+      store.put('studies', study);
+      store.event('study.steering_consumed', study.id, { note_ids: consumed.map(c => c.id), consumed_at: stamp });
+    }
+    return consumed;
+  });
+}
 
 /** Adopt an existing completed interactive baseline run as the study's root parent_run_id. */
 export function adoptBaselineRun(store: Store, studyId: string, runId: string): Study {

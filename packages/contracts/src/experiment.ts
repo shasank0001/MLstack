@@ -11,6 +11,14 @@ export interface Project {
   created_at: string;
 }
 
+export interface SteeringNote {
+  id: string;
+  note: string;
+  author: string;
+  created_at: string;
+  consumed_at?: string | null;
+}
+
 export interface StudyRecord {
   id: string;
   title: string;
@@ -18,6 +26,8 @@ export interface StudyRecord {
   created_at: string;
   mode?: StudyMode;
   status?: StudyStatus;
+  paused_reason?: string | null;
+  steering_notes?: SteeringNote[];
   protocol_epoch?: number;
   base_ref?: string | null;
   root_run_id?: string | null;

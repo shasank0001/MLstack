@@ -1,9 +1,10 @@
 import { existsSync, lstatSync, readFileSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
-import type { EvalPeek, RunDiagnostics } from '@mlstack/contracts';
+import type { CheckpointRef, EvalPeek, RunDiagnostics, SteeringNote } from '@mlstack/contracts';
 import {
   finalPrimaryMetric,
   findPromotableCandidates,
+  getSlotPoolStatus,
   projectPath,
   readTail,
   resolveStudyConcurrency,
@@ -12,6 +13,7 @@ import {
   studyBudgetUsage,
   type PromotableCandidate,
   type Run,
+  type SlotPoolStatus,
   type Study,
 } from '@mlstack/engine';
 import type { RunTreeNode } from '@mlstack/evaluate';
@@ -21,6 +23,7 @@ import { defaultSearchStrategy, type SearchGuidance, type SearchStrategy } from 
 export type StudyNextAction =
   | 'ready_for_iteration'
   | 'awaiting_active_run'
+  | 'paused'
   | 'paused_awaiting_unlock'
   | 'needs_approval'
   | 'budget_exhausted'
@@ -68,6 +71,9 @@ export interface StudyStatePacket {
     concurrency_note?: string | null;
   } | null;
   active_run_ids: string[];
+  slot_pool?: SlotPoolStatus | null;
+  steering_notes?: SteeringNote[];
+  recent_checkpoints?: CheckpointRef[];
   best_run: {
     id: string;
     name: string;
@@ -201,6 +207,22 @@ export function renderFreshTurnPrompt(packet: Omit<StudyStatePacket, 'prompt'>):
     if (b.concurrency_note) {
       lines.push(`Concurrency note: ${b.concurrency_note}`);
     }
+    if (packet.slot_pool) {
+      lines.push(
+        `Execution slots: ${packet.slot_pool.free_slots}/${packet.slot_pool.effective_max_concurrent_runs} free (mode=${packet.slot_pool.mode}${packet.slot_pool.free_device_ids.length ? `, free_gpus=[${packet.slot_pool.free_device_ids.join(',')}]` : ''})`,
+      );
+    }
+  }
+  if (packet.steering_notes && packet.steering_notes.length > 0) {
+    lines.push('', '## User Steering Guidance (apply in this turn)');
+    for (const s of packet.steering_notes) {
+      lines.push(`- [${s.author} @ ${s.created_at}] ${s.note}`);
+    }
+  }
+  if (packet.recent_checkpoints && packet.recent_checkpoints.length > 0) {
+    lines.push(
+      `Active/recent checkpoints available for standalone eval: ${packet.recent_checkpoints.map(c => `${c.run_id}@step=${c.step}(${c.sha256.slice(0, 8)})`).join(', ')}`,
+    );
   }
   if (packet.budget_summary) {
     const bs = packet.budget_summary;
@@ -321,9 +343,11 @@ export function buildStudyStatePacket(
   const usage = studyBudgetUsage(store, studyId);
 
   let locksAndBudget: StudyStatePacket['locks_and_budget'] = null;
+  let slotPool: SlotPoolStatus | null = null;
   if (study.mode === 'autonomous' && study.config) {
     const c = study.config;
     const concurrency = resolveStudyConcurrency(c);
+    slotPool = getSlotPoolStatus(store, studyId);
     locksAndBudget = {
       command_template: c.command_template,
       eval_command_template: c.eval_command_template ?? null,
@@ -348,18 +372,26 @@ export function buildStudyStatePacket(
   if (study.status === 'paused_awaiting_approval') {
     nextAction = 'paused_awaiting_unlock';
     nextReason = `Paused awaiting human unlock approval (${study.pending_unlock?.reason ?? 'unlock pending'}).`;
+  } else if (study.status === 'paused') {
+    nextAction = 'paused';
+    nextReason = `Study paused (${study.paused_reason ?? 'paused by user'}). Steer and resume to continue.`;
   } else if (study.status && study.status !== 'active') {
     nextAction = 'study_inactive';
     nextReason = `Study status is ${study.status}.`;
   } else if (study.mode === 'autonomous' && (!study.config?.approved_at || !study.config.approval_digest)) {
     nextAction = 'needs_approval';
     nextReason = 'Autonomous study requires study-level approval (`mlctl study approve`).';
-  } else if (activeRunIds.length > 0) {
-    nextAction = 'awaiting_active_run';
-    nextReason = `Active run(s) still running: ${activeRunIds.join(', ')}.`;
   } else if (locksAndBudget && (locksAndBudget.runs_remaining <= 0 || locksAndBudget.wall_time_remaining_sec <= 0)) {
-    nextAction = 'budget_exhausted';
-    nextReason = `Study budget exhausted (runs_remaining=${locksAndBudget.runs_remaining}, wall_time_remaining_sec=${locksAndBudget.wall_time_remaining_sec}).`;
+    if (activeRunIds.length > 0) {
+      nextAction = 'awaiting_active_run';
+      nextReason = `Active run(s) still running while run/wall budget reached: ${activeRunIds.join(', ')}.`;
+    } else {
+      nextAction = 'budget_exhausted';
+      nextReason = `Study budget exhausted (runs_remaining=${locksAndBudget.runs_remaining}, wall_time_remaining_sec=${locksAndBudget.wall_time_remaining_sec}).`;
+    }
+  } else if (activeRunIds.length > 0 && (!slotPool || slotPool.free_slots <= 0)) {
+    nextAction = 'awaiting_active_run';
+    nextReason = `All execution slots occupied by active run(s): ${activeRunIds.join(', ')}.`;
   }
 
   // Find best completed run in current protocol_epoch on a consistent (metric, direction) basis.
@@ -464,6 +496,14 @@ export function buildStudyStatePacket(
     }
   }
 
+  const unconsumedSteering = (study.steering_notes ?? []).filter(n => !n.consumed_at);
+  const recentCheckpoints: CheckpointRef[] = [];
+  for (const r of studyRuns.slice(-8)) {
+    for (const ckpt of r.checkpoints ?? []) {
+      recentCheckpoints.push(ckpt);
+    }
+  }
+
   const basePacket: Omit<StudyStatePacket, 'prompt'> = {
     schema_version: 1,
     iteration: usage.runs_used + 1,
@@ -482,6 +522,9 @@ export function buildStudyStatePacket(
     },
     locks_and_budget: locksAndBudget,
     active_run_ids: activeRunIds,
+    ...(slotPool ? { slot_pool: slotPool } : {}),
+    ...(unconsumedSteering.length > 0 ? { steering_notes: unconsumedSteering } : {}),
+    ...(recentCheckpoints.length > 0 ? { recent_checkpoints: recentCheckpoints.slice(-8) } : {}),
     best_run: bestRun,
     latest_run: latestRun,
     total_runs_in_study: studyRuns.length,

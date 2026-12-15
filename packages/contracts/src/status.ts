@@ -2,7 +2,7 @@ export type RunStatus = 'proposed' | 'approved' | 'active' | 'completed' | 'fail
 export type JobStatus = 'queued' | 'starting' | 'running' | 'exited' | 'failed' | 'terminated' | 'unreconciled';
 export type IngestionStatus = 'pending' | 'complete' | 'error' | 'not_available';
 export type StudyMode = 'interactive' | 'autonomous';
-export type StudyStatus = 'active' | 'paused_awaiting_approval' | 'completed' | 'stopped';
+export type StudyStatus = 'active' | 'paused' | 'paused_awaiting_approval' | 'completed' | 'stopped';
 
 /**
  * Current run storage kind (preserved for v2/v3 SQLite compatibility).
