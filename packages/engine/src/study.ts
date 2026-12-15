@@ -2,10 +2,12 @@ import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join, relative, resolve, sep, isAbsolute } from 'node:path';
-import { resolveEvidenceProvenance, type Protocol, type RunSpec, type StudyStatus } from '@mlstack/contracts';
+import { resolveEvidenceProvenance, resolveJobKind, type Protocol, type RunSpec, type StudyStatus } from '@mlstack/contracts';
 import { Store, id, now } from './store.js';
 import { comparisonFacts, finalPrimaryMetric } from './core.js';
+import { verifyCheckpointRef } from './evidence.js';
 import { provenance, executionDigest, projectPath, validateSpec } from './provenance.js';
+export { resolveStudyConcurrency, type StudyConcurrencyInfo } from './scheduler.js';
 import {
   createRunWorktree,
   createStudyBaseRef,
@@ -538,24 +540,7 @@ export function approveAutonomousStudy(store: Store, studyId: string, expected?:
   });
 }
 
-export interface StudyConcurrencyInfo {
-  configured_max_concurrent_runs: number;
-  effective_max_concurrent_runs: 1;
-  note: string | null;
-}
-
-export function resolveStudyConcurrency(config: AutonomousStudyConfig | null | undefined): StudyConcurrencyInfo {
-  const configured = typeof config?.max_concurrent_runs === 'number' && Number.isInteger(config.max_concurrent_runs) && config.max_concurrent_runs >= 1
-    ? config.max_concurrent_runs
-    : 1;
-  return {
-    configured_max_concurrent_runs: configured,
-    effective_max_concurrent_runs: 1,
-    note: configured > 1
-      ? `Configured max_concurrent_runs=${configured}, but multi-GPU slot scheduling is not yet active; effective_max_concurrent_runs=1.`
-      : null,
-  };
-}
+// Concurrency resolution is owned by `./scheduler.js` and re-exported at top of file.
 
 export function studyBudgetUsage(store: Store, studyId: string): {
   runs_used: number;
@@ -607,15 +592,29 @@ export function assertAutonomousStudyReady(store: Store, study: Study, options: 
 export function assertAutonomousRunMatchesStudy(study: Study, run: Run): void {
   const config = study.config;
   if (!config) throw new Error('Study has no autonomous configuration');
-  if (!arraysEqual(run.spec.command, config.command_template)) {
-    throw new Error('Autonomous run command does not match the approved study command_template');
-  }
-  if (config.eval_command_template) {
-    if (!run.spec.eval_command || !arraysEqual(run.spec.eval_command, config.eval_command_template)) {
-      throw new Error('Autonomous run eval_command does not match the approved study eval_command_template');
+  const jobKind = resolveJobKind(run.spec);
+  if (jobKind === 'eval') {
+    const allowedEvalCmd = config.eval_command_template ?? config.command_template;
+    if (!arraysEqual(run.spec.command, allowedEvalCmd)) {
+      throw new Error('Autonomous standalone eval run command does not match the approved study eval_command_template/command_template');
     }
-  } else if (run.spec.eval_command !== undefined) {
-    throw new Error('Autonomous study does not approve an eval_command');
+    if (run.spec.eval_command !== undefined) {
+      throw new Error('Standalone eval run must not specify a nested eval_command');
+    }
+    if (!run.spec.checkpoint_ref) {
+      throw new Error('Autonomous standalone eval run requires an immutable checkpoint_ref');
+    }
+  } else {
+    if (!arraysEqual(run.spec.command, config.command_template)) {
+      throw new Error('Autonomous run command does not match the approved study command_template');
+    }
+    if (config.eval_command_template) {
+      if (!run.spec.eval_command || !arraysEqual(run.spec.eval_command, config.eval_command_template)) {
+        throw new Error('Autonomous run eval_command does not match the approved study eval_command_template');
+      }
+    } else if (run.spec.eval_command !== undefined) {
+      throw new Error('Autonomous study does not approve an eval_command');
+    }
   }
   if (run.spec.timeout_seconds > config.max_wall_time_sec) {
     throw new Error(`Run timeout_seconds (${run.spec.timeout_seconds}s) exceeds study max_wall_time_sec (${config.max_wall_time_sec}s)`);
@@ -747,8 +746,18 @@ export function prepareAutonomousRun(store: Store, studyId: string, input: Parti
   assertAutonomousStudyReady(store, study, { checkNewRunCap: true });
   const config = study.config!;
 
-  const command = input.command ?? config.command_template;
-  const evalCommand = input.eval_command ?? config.eval_command_template;
+  const isStandaloneEval = input.job_kind === 'eval';
+  if (isStandaloneEval) {
+    if (!input.checkpoint_ref) {
+      throw new Error('Standalone eval run requires checkpoint_ref');
+    }
+    const ckptState = verifyCheckpointRef(store, input.checkpoint_ref);
+    if (ckptState !== 'verified') {
+      throw new Error(`Checkpoint integrity check failed (${ckptState}): ${input.checkpoint_ref.path}`);
+    }
+  }
+  const command = input.command ?? (isStandaloneEval ? (config.eval_command_template ?? config.command_template) : config.command_template);
+  const evalCommand = isStandaloneEval ? undefined : (input.eval_command ?? config.eval_command_template);
   const timeoutSec = input.timeout_seconds ?? config.max_wall_time_sec;
   const metric = input.metric ?? config.metric;
   const direction = input.direction ?? config.direction;

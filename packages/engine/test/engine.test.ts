@@ -1,32 +1,39 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   Store,
   approve,
+  approveAutonomousStudy,
   assertApproval,
   captureRunArtifacts,
+  createAutonomousStudy,
   createStudy,
   defaultPromotionComparison,
+  detectAvailableGpuIds,
   dispatchAsyncSinks,
   evaluatePromotionGate,
   evaluateStudyReadiness,
   evidenceState,
   executionDigest,
   extractMetricsFromLogs,
+  getSlotPoolStatus,
   ingest,
   inspectRuns,
   launch,
   listRunCheckpoints,
   metricPoints,
+  prepareAutonomousRun,
   propose,
   provenance,
   readCaptureManifest,
   readEventWakeups,
   reconcile,
   resolvePythonHelperDir,
+  resolveStudyConcurrency,
   runDirectory,
   saveCheckpoint,
   setAsyncSinkRunnerScript,
@@ -572,13 +579,20 @@ test('@mlstack/engine evaluateStudyReadiness classifies blocked, partially_ready
     };
     store.put('studies', studyWithRegexBase);
 
-    const rRegexBlocked = evaluateStudyReadiness(store, studyWithRegexBase.id);
-    assert.equal(rRegexBlocked.readiness, 'blocked');
-    assert.equal(rRegexBlocked.ready_for_auto_mode, false);
-    assert.equal(rRegexBlocked.checks.find(c => c.id === 'metrics_and_protocol')?.status, 'fail');
-    assert.match(rRegexBlocked.checks.find(c => c.id === 'metrics_and_protocol')?.message ?? '', /metrics_regex/);
-    assert.equal(rRegexBlocked.effective_max_concurrent_runs, 1);
-    assert.equal(rRegexBlocked.checks.find(c => c.id === 'concurrency_and_gpus')?.status, 'warn');
+    const prevGpuIds = process.env.MLSTACK_GPU_IDS;
+    process.env.MLSTACK_GPU_IDS = '0';
+    try {
+      const rRegexBlocked = evaluateStudyReadiness(store, studyWithRegexBase.id);
+      assert.equal(rRegexBlocked.readiness, 'blocked');
+      assert.equal(rRegexBlocked.ready_for_auto_mode, false);
+      assert.equal(rRegexBlocked.checks.find(c => c.id === 'metrics_and_protocol')?.status, 'fail');
+      assert.match(rRegexBlocked.checks.find(c => c.id === 'metrics_and_protocol')?.message ?? '', /metrics_regex/);
+      assert.equal(rRegexBlocked.effective_max_concurrent_runs, 1);
+      assert.equal(rRegexBlocked.checks.find(c => c.id === 'concurrency_and_gpus')?.status, 'warn');
+    } finally {
+      if (prevGpuIds === undefined) delete process.env.MLSTACK_GPU_IDS;
+      else process.env.MLSTACK_GPU_IDS = prevGpuIds;
+    }
 
     // 3. Upgrade baseline to structured metrics (without split_digest, unapproved) -> partially_ready
     const structBase = propose(store, interactive.id, {
@@ -609,6 +623,188 @@ test('@mlstack/engine evaluateStudyReadiness classifies blocked, partially_ready
     assert.equal(rOverlap.checks.find(c => c.id === 'path_boundaries')?.status, 'fail');
   } finally {
     store.close();
+    cleanup();
+  }
+});
+
+test('@mlstack/engine multi-GPU/CPU slot scheduler allocates distinct CUDA_VISIBLE_DEVICES, leases, and runs mid-training eval jobs', async () => {
+  const { root, cleanup } = makeTempProject();
+  const prevGpuIds = process.env.MLSTACK_GPU_IDS;
+  try {
+    // 1. Unit checks for GPU detection & concurrency resolution
+    assert.deepEqual(detectAvailableGpuIds({ MLSTACK_GPU_IDS: '0,1,2' }), ['0', '1', '2']);
+    assert.deepEqual(detectAvailableGpuIds({ MLSTACK_GPU_IDS: '' }), []);
+    assert.deepEqual(detectAvailableGpuIds({ MLSTACK_GPU_IDS: 'none' }), []);
+
+    const gpuClamped = resolveStudyConcurrency(
+      { max_concurrent_runs: 4 } as Parameters<typeof resolveStudyConcurrency>[0],
+      { availableGpuIds: ['0', '1'] },
+    );
+    assert.equal(gpuClamped.mode, 'gpu');
+    assert.equal(gpuClamped.effective_max_concurrent_runs, 2);
+    assert.match(gpuClamped.note ?? '', /effective_max_concurrent_runs=2/);
+
+    const cpuSlots = resolveStudyConcurrency(
+      { max_concurrent_runs: 3 } as Parameters<typeof resolveStudyConcurrency>[0],
+      { availableGpuIds: [] },
+    );
+    assert.equal(cpuSlots.mode, 'cpu');
+    assert.equal(cpuSlots.effective_max_concurrent_runs, 3);
+    assert.equal(cpuSlots.note, null);
+
+    // 2. End-to-end parallel multi-GPU execution with MLSTACK_GPU_IDS=0,1 + mid-training standalone eval job
+    process.env.MLSTACK_GPU_IDS = '0,1';
+    writeFileSync(join(root, '.gitignore'), '.mlstack/\n');
+    writeFileSync(
+      join(root, 'train.mjs'),
+      `import { existsSync, writeFileSync } from 'node:fs';
+const out = process.env.MLSTACK_METRICS_PATH;
+const readyFlag = process.env.MLSTACK_OUTPUT_DIR + '/ready.txt';
+const ckptFile = process.env.MLSTACK_CHECKPOINT_DIR + '/raw-step1.pt';
+writeFileSync(ckptFile, JSON.stringify({ weights: 42, cuda: process.env.CUDA_VISIBLE_DEVICES }));
+writeFileSync(readyFlag, process.env.CUDA_VISIBLE_DEVICES ?? 'none');
+// Stay alive briefly so a concurrent slot & mid-training eval can run in parallel.
+const stopAt = Date.now() + 1800;
+while (Date.now() < stopAt) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+  if (existsSync(process.env.MLSTACK_OUTPUT_DIR + '/done.flag')) break;
+}
+writeFileSync(out, JSON.stringify({
+  schema_version: 1,
+  metrics: [{ name: 'val_acc', value: 0.72, step: 2 }],
+}));
+`,
+    );
+    writeFileSync(
+      join(root, 'eval.mjs'),
+      `import { readFileSync, writeFileSync } from 'node:fs';
+const ckptPath = process.env.MLSTACK_CHECKPOINT_PATH || (process.env.MLSTACK_CHECKPOINT_DIR + '/raw-step1.pt');
+const ckpt = JSON.parse(readFileSync(ckptPath, 'utf8'));
+writeFileSync(process.env.MLSTACK_OUTPUT_DIR + '/eval_cuda.txt', String(process.env.CUDA_VISIBLE_DEVICES ?? 'none'));
+writeFileSync(process.env.MLSTACK_METRICS_PATH, JSON.stringify({
+  schema_version: 1,
+  metrics: [{ name: 'val_acc', value: ckpt.weights === 42 ? 0.68 : 0.0, step: Number(process.env.MLSTACK_CHECKPOINT_STEP || 2) }],
+}));
+`,
+    );
+
+    execFileSync('git', ['init', '-b', 'main'], { cwd: root, stdio: ['ignore', 'pipe', 'pipe'] });
+    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: root, stdio: ['ignore', 'pipe', 'pipe'] });
+    execFileSync('git', ['config', 'user.email', 'test@local'], { cwd: root, stdio: ['ignore', 'pipe', 'pipe'] });
+    execFileSync('git', ['add', '-A'], { cwd: root, stdio: ['ignore', 'pipe', 'pipe'] });
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: root, stdio: ['ignore', 'pipe', 'pipe'] });
+
+    const store = new Store(root);
+    try {
+      const study = createAutonomousStudy(store, {
+        title: 'Multi-GPU Study',
+        hypothesis: 'Run training and mid-training eval concurrently across 2 GPUs',
+        command_template: [process.execPath, 'train.mjs'],
+        eval_command_template: [process.execPath, 'eval.mjs'],
+        metric: 'val_acc',
+        direction: 'maximize',
+        protocol: { dataset: 'bench', split: 'val', evaluation: 'acc' },
+        immutable_paths: ['eval.mjs'],
+        mutable_paths: ['train.mjs'],
+        max_runs: 4,
+        max_wall_time_sec: 30,
+        max_total_wall_time_sec: 120,
+        max_concurrent_runs: 2,
+        sandbox: { mode: 'off' },
+      });
+      approveAutonomousStudy(store, study.id);
+
+      const poolBefore = getSlotPoolStatus(store, study.id);
+      assert.equal(poolBefore.mode, 'gpu');
+      assert.equal(poolBefore.free_slots, 2);
+      assert.deepEqual(poolBefore.free_device_ids, ['0', '1']);
+
+      // Launch training run on GPU 0 (note: no eval_command on this run; we test standalone mid-training eval)
+      const trainRun = prepareAutonomousRun(store, study.id, {
+        name: 'train-slot-0',
+        seed: 1,
+        eval_command: [process.execPath, 'eval.mjs'],
+      });
+      const trainJob = launch(store, trainRun.id);
+      assert.deepEqual(trainJob.device_ids, ['0']);
+      assert.ok(trainJob.lease?.expires_at);
+
+      // Wait for training run to write raw checkpoint on GPU 0 while still alive
+      const readyPath = join(runDirectory(store, trainRun.id), 'outputs', 'ready.txt');
+      const rawCkptPath = join(runDirectory(store, trainRun.id), 'checkpoints', 'raw-step1.pt');
+      const waitReady = Date.now() + 5000;
+      while (Date.now() < waitReady && (!existsSync(readyPath) || !existsSync(rawCkptPath))) {
+        await new Promise(res => setTimeout(res, 40));
+      }
+      assert.equal(readFileSync(readyPath, 'utf8'), '0');
+
+      // Save immutable checkpoint while training is still active
+      const ckptRef = saveCheckpoint(store, trainRun.id, 1, rawCkptPath);
+      assert.equal(verifyCheckpointRef(store, ckptRef), 'verified');
+
+      // Slot pool should show GPU 0 leased and GPU 1 free
+      const poolMid = getSlotPoolStatus(store, study.id);
+      assert.equal(poolMid.free_slots, 1);
+      assert.deepEqual(poolMid.leased_device_ids, ['0']);
+      assert.deepEqual(poolMid.free_device_ids, ['1']);
+
+      // Launch standalone mid-training eval job on GPU 1 without interrupting training
+      const evalRun = prepareAutonomousRun(store, study.id, {
+        name: 'eval-step1-slot-1',
+        parent_run_id: trainRun.id,
+        job_kind: 'eval',
+        checkpoint_ref: ckptRef,
+        split_digest: 'sha256:val-v1',
+      });
+      const evalJob = launch(store, evalRun.id);
+      assert.equal(evalJob.job_kind, 'eval');
+      assert.deepEqual(evalJob.device_ids, ['1']);
+      assert.deepEqual(evalJob.checkpoint_ref, ckptRef);
+
+      // Third concurrent launch must fail closed while both slots are occupied
+      const thirdRun = prepareAutonomousRun(store, study.id, {
+        name: 'blocked-slot-2',
+        seed: 2,
+      });
+      assert.throws(() => launch(store, thirdRun.id), /No free execution slot available/);
+
+      // Wait for standalone eval to finish while training is still running (or finishing)
+      const evalDeadline = Date.now() + 8000;
+      while (Date.now() < evalDeadline) {
+        reconcile(store);
+        const er = store.run(evalRun.id);
+        if (er.status !== 'active' && er.ingestion !== 'pending') break;
+        await new Promise(res => setTimeout(res, 50));
+      }
+      const settledEval = store.run(evalRun.id);
+      assert.equal(settledEval.status, 'completed');
+      assert.equal(settledEval.ingestion, 'complete');
+      assert.equal(metricPoints(store, settledEval)[0]?.value, 0.68);
+      assert.equal(readFileSync(join(runDirectory(store, evalRun.id), 'outputs', 'eval_cuda.txt'), 'utf8'), '1');
+
+      // Signal training run to wrap up
+      writeFileSync(join(runDirectory(store, trainRun.id), 'outputs', 'done.flag'), '1');
+      const trainDeadline = Date.now() + 8000;
+      while (Date.now() < trainDeadline) {
+        reconcile(store);
+        const tr = store.run(trainRun.id);
+        if (tr.status !== 'active' && tr.ingestion !== 'pending') break;
+        await new Promise(res => setTimeout(res, 50));
+      }
+      assert.equal(store.run(trainRun.id).status, 'completed');
+
+      // After both finish, all slots and leases are released
+      const poolAfter = getSlotPoolStatus(store, study.id);
+      assert.equal(poolAfter.free_slots, 2);
+      assert.deepEqual(poolAfter.leased_device_ids, []);
+      assert.equal(store.job(trainJob.id).lease, null);
+      assert.equal(store.job(evalJob.id).lease, null);
+    } finally {
+      store.close();
+    }
+  } finally {
+    if (prevGpuIds === undefined) delete process.env.MLSTACK_GPU_IDS;
+    else process.env.MLSTACK_GPU_IDS = prevGpuIds;
     cleanup();
   }
 });

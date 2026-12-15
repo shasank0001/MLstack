@@ -1,8 +1,10 @@
 import { closeSync, existsSync, mkdirSync, openSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { MetricPoint } from '@mlstack/contracts';
+import { resolveJobKind, type MetricPoint } from '@mlstack/contracts';
 import { Store, now } from './store.js';
+import { verifyCheckpointRef } from './evidence.js';
+import { createRenewedLease } from './scheduler.js';
 import {
   assertApproval,
   metricPoints,
@@ -46,6 +48,7 @@ export async function runWorker(root: string, jobId: string): Promise<void> {
     const job = store.job(jobId);
     if (job.status !== 'queued') return false;
     job.status = 'starting'; job.worker = identity(process.pid); job.heartbeat_at = now();
+    job.lease = createRenewedLease(job.lease, `worker:${process.pid}`);
     store.putJob(job); store.event('job.claimed', job.id, {}); return true;
   });
   if (!claimed) { store.close(); return; }
@@ -115,7 +118,15 @@ export async function runWorker(root: string, jobId: string): Promise<void> {
 
     const pythonHelperDir = resolvePythonHelperDir();
     const existingPyPath = process.env.PYTHONPATH;
-    const isTwoPhase = !!(run.spec.eval_command && run.spec.eval_command.length > 0);
+    const jobKind = job.job_kind ?? resolveJobKind(run.spec);
+    const isStandaloneEval = jobKind === 'eval';
+    if (run.spec.checkpoint_ref) {
+      const ckptState = verifyCheckpointRef(store, run.spec.checkpoint_ref);
+      if (ckptState !== 'verified') {
+        throw new Error(`Checkpoint integrity check failed (${ckptState}): ${run.spec.checkpoint_ref.path}`);
+      }
+    }
+    const isTwoPhase = !isStandaloneEval && !!(run.spec.eval_command && run.spec.eval_command.length > 0);
     const trainJsonl = isTwoPhase ? trainMetricsJsonlPath(store, run) : jsonlPath;
     const trainMetricsJson = isTwoPhase ? join(dir, 'train.metrics.json') : output;
     const baseEnv: NodeJS.ProcessEnv = {
@@ -123,12 +134,29 @@ export async function runWorker(root: string, jobId: string): Promise<void> {
       PYTHONDONTWRITEBYTECODE: study.mode === 'autonomous' ? '1' : (process.env.PYTHONDONTWRITEBYTECODE ?? '1'),
       PYTHONPATH: existingPyPath ? `${existingPyPath}:${pythonHelperDir}` : pythonHelperDir,
       MLSTACK_RUN_ID: run.id,
+      MLSTACK_JOB_KIND: jobKind,
+      MLSTACK_DEVICE_IDS: (job.device_ids ?? []).join(','),
       MLSTACK_OUTPUT_DIR: outputsDir,
       MLSTACK_CHECKPOINT_DIR: checkpointsDir,
       MLSTACK_WORKTREE_DIR: execCwd,
       MLSTACK_ERROR_SLICES_PATH: join(dir, 'eval_slices.json'),
       ...(run.spec.seed !== undefined ? { MLSTACK_SEED: String(run.spec.seed) } : {}),
+      ...(run.spec.checkpoint_ref
+        ? {
+            MLSTACK_CHECKPOINT_PATH: resolve(store.root, run.spec.checkpoint_ref.path),
+            MLSTACK_CHECKPOINT_RUN_ID: run.spec.checkpoint_ref.run_id,
+            MLSTACK_CHECKPOINT_STEP: String(run.spec.checkpoint_ref.step),
+            MLSTACK_CHECKPOINT_SHA256: run.spec.checkpoint_ref.sha256,
+          }
+        : {}),
     };
+    if (Array.isArray(job.device_ids)) {
+      if (job.device_ids.length > 0) {
+        baseEnv.CUDA_VISIBLE_DEVICES = job.device_ids.join(',');
+      } else {
+        delete baseEnv.CUDA_VISIBLE_DEVICES;
+      }
+    }
     const trainEnv: NodeJS.ProcessEnv = {
       ...baseEnv,
       MLSTACK_PHASE: 'train',
@@ -142,26 +170,26 @@ export async function runWorker(root: string, jobId: string): Promise<void> {
       MLSTACK_METRICS_JSONL_PATH: jsonlPath,
     };
 
-    const trainResult = await runPhase({
+    const firstPhaseResult = await runPhase({
       store,
       jobId,
       run,
       study,
       command: run.spec.command,
       cwd: execCwd,
-      env: trainEnv,
+      env: isStandaloneEval ? evalEnv : trainEnv,
       handles: [handles[0]!, handles[1]!],
       executionStart,
       timeoutSeconds: run.spec.timeout_seconds,
-      isEvalPhase: false,
-      phaseMetricsJsonlPath: trainJsonl,
+      isEvalPhase: isStandaloneEval,
+      phaseMetricsJsonlPath: isStandaloneEval ? jsonlPath : trainJsonl,
       telemetry,
       baselinePoints,
       peerCurves,
     });
 
-    let finalResult = trainResult;
-    if (!trainResult.stopReason && !trainResult.error && trainResult.code === 0 && isTwoPhase && run.spec.eval_command?.length) {
+    let finalResult = firstPhaseResult;
+    if (!firstPhaseResult.stopReason && !firstPhaseResult.error && firstPhaseResult.code === 0 && isTwoPhase && run.spec.eval_command?.length) {
       // Two-phase train -> eval: re-verify study readiness/approval, run match, and immutable locks before separate eval process.
       if (study.mode === 'autonomous') {
         const freshStudy = store.study(run.study_id);
@@ -208,6 +236,7 @@ export async function runWorker(root: string, jobId: string): Promise<void> {
       finished.status = finalResult.stopReason ? 'terminated' : finalResult.code === 0 ? 'exited' : 'failed';
       finished.telemetry = finalTel;
       finished.watchdog_trigger = finalResult.watchdogTrigger;
+      finished.lease = null;
       const current = store.run(run.id);
       current.status = finalResult.stopReason ? 'cancelled' : finalResult.code === 0 ? 'completed' : 'failed';
       store.putJob(finished);
@@ -218,6 +247,7 @@ export async function runWorker(root: string, jobId: string): Promise<void> {
     store.transaction(() => {
       const failed = store.job(jobId); failed.status = failed.cancel_requested ? 'terminated' : 'failed'; failed.finished_at = now();
       failed.reason = error instanceof Error ? error.message : String(error);
+      failed.lease = null;
       const current = store.run(run.id); current.status = failed.cancel_requested ? 'cancelled' : 'failed';
       store.putJob(failed); store.put('runs', current); store.event('job.failed', jobId, { reason: failed.reason });
     });

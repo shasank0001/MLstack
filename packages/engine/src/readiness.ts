@@ -382,8 +382,10 @@ export function evaluateStudyReadiness(store: Store, studyId: string): StudyRead
       label: 'GPU slots & concurrency',
       status: 'warn',
       message: concurrency.note,
-      remediation: 'Set max_concurrent_runs=1 to silence this notice, or proceed with sequential execution (effective_max_concurrent_runs=1).',
+      remediation: `Set max_concurrent_runs <= ${concurrency.effective_max_concurrent_runs} to match available ${concurrency.mode.toUpperCase()} capacity, or proceed with effective_max_concurrent_runs=${concurrency.effective_max_concurrent_runs}.`,
       details: {
+        mode: concurrency.mode,
+        available_device_ids: concurrency.available_device_ids,
         configured_max_concurrent_runs: concurrency.configured_max_concurrent_runs,
         effective_max_concurrent_runs: concurrency.effective_max_concurrent_runs,
       },
@@ -393,8 +395,13 @@ export function evaluateStudyReadiness(store: Store, studyId: string): StudyRead
       id: 'concurrency_and_gpus',
       label: 'GPU slots & concurrency',
       status: 'pass',
-      message: `Concurrency configured cleanly (effective_max_concurrent_runs=${concurrency.effective_max_concurrent_runs}).`,
+      message:
+        concurrency.mode === 'gpu'
+          ? `Multi-GPU slot pool ready (${concurrency.effective_max_concurrent_runs}/${concurrency.available_device_ids.length} GPU slot(s): [${concurrency.available_device_ids.join(', ')}]).`
+          : `CPU slot pool ready (effective_max_concurrent_runs=${concurrency.effective_max_concurrent_runs}, mode=cpu).`,
       details: {
+        mode: concurrency.mode,
+        available_device_ids: concurrency.available_device_ids,
         configured_max_concurrent_runs: concurrency.configured_max_concurrent_runs,
         effective_max_concurrent_runs: concurrency.effective_max_concurrent_runs,
       },

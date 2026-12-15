@@ -451,8 +451,9 @@ test('evaluatePromotionGate delegates to canonical @mlstack/evaluate evaluator w
   }
 });
 
-test('C1: max_concurrent_runs validates integer >= 1 and surfaces effective_max_concurrent_runs=1 with note when > 1', () => {
+test('C1: max_concurrent_runs validates integer >= 1 and reflects active GPU/CPU slot capacity', () => {
   const root = mkdtempSync(join(tmpdir(), 'mlstack-autonomy-c1-'));
+  const prevGpuIds = process.env.MLSTACK_GPU_IDS;
   try {
     writeFileSync(join(root, '.gitignore'), '.mlstack/\n');
     writeFileSync(join(root, 'train.mjs'), 'console.log("ok");\n');
@@ -475,22 +476,32 @@ test('C1: max_concurrent_runs validates integer >= 1 and surfaces effective_max_
       assert.throws(() => createAutonomousStudy(store, { ...baseInput, max_concurrent_runs: -2 }), /max_concurrent_runs must be an integer >= 1/);
       assert.throws(() => createAutonomousStudy(store, { ...baseInput, max_concurrent_runs: 1.5 }), /max_concurrent_runs must be an integer >= 1/);
 
+      process.env.MLSTACK_GPU_IDS = '0,1';
       const sDefault = createAutonomousStudy(store, baseInput);
       const pDefault = buildStudyStatePacket(store, sDefault.id);
       assert.equal(pDefault.locks_and_budget?.max_concurrent_runs, 1);
       assert.equal(pDefault.locks_and_budget?.effective_max_concurrent_runs, 1);
       assert.equal(pDefault.locks_and_budget?.concurrency_note, undefined);
 
+      // Configured 4 on a 2-GPU host -> clamped to 2 with explicit note
       const sMulti = createAutonomousStudy(store, { ...baseInput, max_concurrent_runs: 4 });
       const pMulti = buildStudyStatePacket(store, sMulti.id);
       assert.equal(pMulti.locks_and_budget?.max_concurrent_runs, 4);
-      assert.equal(pMulti.locks_and_budget?.effective_max_concurrent_runs, 1);
-      assert.match(pMulti.locks_and_budget?.concurrency_note ?? '', /effective_max_concurrent_runs=1/);
+      assert.equal(pMulti.locks_and_budget?.effective_max_concurrent_runs, 2);
+      assert.match(pMulti.locks_and_budget?.concurrency_note ?? '', /effective_max_concurrent_runs=2/);
       assert.match(pMulti.prompt, /Concurrency note:/);
+
+      // CPU-only host -> allows up to configured max_concurrent_runs CPU slots
+      process.env.MLSTACK_GPU_IDS = '';
+      const pCpu = buildStudyStatePacket(store, sMulti.id);
+      assert.equal(pCpu.locks_and_budget?.effective_max_concurrent_runs, 4);
+      assert.equal(pCpu.locks_and_budget?.concurrency_note, undefined);
     } finally {
       store.close();
     }
   } finally {
+    if (prevGpuIds === undefined) delete process.env.MLSTACK_GPU_IDS;
+    else process.env.MLSTACK_GPU_IDS = prevGpuIds;
     rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });

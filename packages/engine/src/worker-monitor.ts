@@ -4,6 +4,7 @@ import { Store, now } from './store.js';
 import { readLiveMetrics } from './core.js';
 import { readTail } from './evidence.js';
 import { studyBudgetUsage } from './study.js';
+import { createRenewedLease } from './scheduler.js';
 import {
   readOutputBytes,
   readProcessGroupCpuTicks,
@@ -125,6 +126,7 @@ export async function runWatchdogPoll(ctx: PhaseMonitorContext): Promise<number>
       if (!['queued', 'starting', 'running'].includes(current.status)) return;
       current.heartbeat_at = now();
       current.telemetry = summary;
+      current.lease = createRenewedLease(current.lease, `worker:${process.pid}`);
       ctx.store.putJob(current);
     });
     return sampleNowMs;

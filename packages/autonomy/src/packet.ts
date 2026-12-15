@@ -64,7 +64,7 @@ export interface StudyStatePacket {
     wall_time_remaining_sec: number;
     promote_after_seeds: number;
     max_concurrent_runs: number;
-    effective_max_concurrent_runs: 1;
+    effective_max_concurrent_runs: number;
     concurrency_note?: string | null;
   } | null;
   active_run_ids: string[];

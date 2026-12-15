@@ -9,7 +9,9 @@ import { provenance, executionDigest } from './provenance.js';
 import { assertAutonomousRunMatchesStudy, assertAutonomousStudyReady, verifyWorktreeLocks } from './study.js';
 import { archiveRunDiff, commitWorktreeSnapshot, gitRefExists } from './worktree.js';
 import { alive, identity, readProcessStat } from './process.js';
-import { localNodeId, visibleDeviceIds, type ExecutionBackend } from './backend.js';
+import { localNodeId, type ExecutionBackend } from './backend.js';
+import { allocateSlotForRun } from './scheduler.js';
+import { verifyCheckpointRef } from './evidence.js';
 import { getAsyncSinkRunnerScript } from './telemetry-sink.js';
 import type { Job, ProcessIdentity } from './types.js';
 
@@ -47,7 +49,7 @@ export const localPosixBackend: ExecutionBackend = {
           store.transaction(() => {
             const current = store.job(job.id);
             if (current.status !== 'queued') return;
-            current.status = 'failed'; current.reason = `Supervisor launch failed: ${error.message}`; current.finished_at = now();
+            current.status = 'failed'; current.reason = `Supervisor launch failed: ${error.message}`; current.finished_at = now(); current.lease = null;
             const run = store.run(runId); run.status = 'failed'; store.putJob(current); store.put('runs', run); store.event('job.failed', job.id, { reason: current.reason });
           });
         } catch { /* A closed client database will be reconciled on the next open. */ }
@@ -64,6 +66,7 @@ export const localPosixBackend: ExecutionBackend = {
     if (job.backend && job.backend !== 'local') return null;
     if (alive(job.worker)) return null;
     job.status = 'unreconciled';
+    job.lease = null;
     job.reason = alive(job.child) ? 'Supervisor is missing but the recorded child is alive; manual inspection required.' : 'No live supervisor identity could be verified. Outcome is unknown; no automatic relaunch.';
     const run = store.run(job.run_id); run.status = 'unknown'; store.putJob(job); store.put('runs', run); store.event('job.unreconciled', job.id, { reason: job.reason });
     return job;
@@ -118,7 +121,13 @@ function withLaunchLock<T>(store: Store, runId: string, fn: () => T): T {
   }
 }
 
-export function launch(store: Store, runId: string): Job {
+export interface LaunchOptions {
+  deviceIds?: string[];
+  leaseOwner?: string;
+  leaseTtlMs?: number;
+}
+
+export function launch(store: Store, runId: string, options: LaunchOptions = {}): Job {
   const existing = store.jobFor(runId);
   if (existing) return existing;
 
@@ -178,17 +187,30 @@ export function launch(store: Store, runId: string): Job {
         throw new Error('Run approval changed concurrently; retry launch');
       }
       if (existsSync(metricsPath(store, run))) throw new Error('Metrics output already exists. Use a new output path to avoid stale evidence.');
+      if (run.spec.checkpoint_ref) {
+        const ckptState = verifyCheckpointRef(store, run.spec.checkpoint_ref);
+        if (ckptState !== 'verified') {
+          throw new Error(`Checkpoint integrity check failed (${ckptState}): ${run.spec.checkpoint_ref.path}`);
+        }
+      }
       const jobKind = resolveJobKind(run.spec);
+      const jobId = id('job');
+      const slot = allocateSlotForRun(store, study, {
+        requestedDeviceIds: options.deviceIds,
+        leaseOwner: options.leaseOwner ?? `job:${jobId}`,
+        leaseTtlMs: options.leaseTtlMs,
+      });
       const record: Job = {
-        id: id('job'), run_id: runId, job_kind: jobKind,
+        id: jobId, run_id: runId, job_kind: jobKind,
         ...(run.spec.checkpoint_ref ? { checkpoint_ref: run.spec.checkpoint_ref } : {}),
         status: 'queued', worker: null, child: null, created_at: now(),
         started_at: null, finished_at: null, heartbeat_at: null, exit_code: null, signal: null, reason: null, cancel_requested: false,
         backend: localPosixBackend.name,
         node_id: localPosixBackend.nodeId,
-        device_ids: visibleDeviceIds(),
+        device_ids: slot.device_ids,
+        lease: slot.lease,
       };
-      store.insertJob(record); run.status = 'active'; store.put('runs', run); store.event('job.queued', record.id, { run_id: runId, job_kind: jobKind, backend: record.backend, node_id: record.node_id });
+      store.insertJob(record); run.status = 'active'; store.put('runs', run); store.event('job.queued', record.id, { run_id: runId, job_kind: jobKind, backend: record.backend, node_id: record.node_id, device_ids: record.device_ids, lease: record.lease });
       return record;
     });
     return { job, created: true as const };

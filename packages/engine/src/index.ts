@@ -16,6 +16,7 @@ export * from './watchdogs.js';
 export * from './diagnostics.js';
 export * from './telemetry-sink.js';
 export * from './study.js';
+export * from './scheduler.js';
 export * from './readiness.js';
 export * from './supervisor.js';
 export * from './inspection.js';
