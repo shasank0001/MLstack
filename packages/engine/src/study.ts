@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join, relative, resolve, sep, isAbsolute } from 'node:path';
-import { resolveEvidenceProvenance, resolveJobKind, type Protocol, type RunSpec, type SteeringNote, type StudyStatus } from '@mlstack/contracts';
+import { resolveEvidenceProvenance, resolveJobKind, validateProtocol, type Protocol, type RunSpec, type SteeringNote, type StudyStatus } from '@mlstack/contracts';
 import { Store, id, now } from './store.js';
 import { comparisonFacts, finalPrimaryMetric } from './core.js';
 import { verifyCheckpointRef } from './evidence.js';
@@ -375,11 +375,228 @@ export interface ValidatedAutonomousStudyConfig {
   watchdogs?: WatchdogConfig;
 }
 
-/**
- * Shared pure validator for autonomous study execution configuration.
- * Used both at Engine study creation (`createAutonomousStudy`) and before Workbench packet construction / ACP invocation.
- */
-export function validateAutonomousStudyConfig(raw: unknown): ValidatedAutonomousStudyConfig {
+const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
+const ISO_TIMESTAMP_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
+
+function isValidSha256Hex(value: unknown): value is string {
+  return typeof value === 'string' && SHA256_HEX_RE.test(value);
+}
+
+function isValidIsoTimestamp(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  const match = ISO_TIMESTAMP_RE.exec(value);
+  if (!match) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = Number(match[6]);
+  if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) {
+    return false;
+  }
+  const check = new Date(Date.UTC(year, month - 1, day));
+  if (
+    check.getUTCFullYear() !== year ||
+    check.getUTCMonth() !== month - 1 ||
+    check.getUTCDate() !== day
+  ) {
+    return false;
+  }
+  return Number.isFinite(Date.parse(value));
+}
+
+const SANDBOX_CONFIG_KEYS = new Set([
+  'mode',
+  'allow_network',
+  'memory_max',
+  'cpu_quota',
+  'tasks_max',
+]);
+
+const WATCHDOG_CONFIG_KEYS = new Set([
+  'heartbeat_interval_ms',
+  'startup_grace_sec',
+  'idle_window_sec',
+  'nan_inf_enabled',
+  'oom_enabled',
+  'divergence_enabled',
+  'flatline_steps',
+  'enable_baseline_pruning',
+  'prune_after_fraction',
+  'prune_margin_fraction',
+  'baseline_prune_align',
+  'asha_rungs',
+]);
+
+const PERSISTED_ONLY_STUDY_CONFIG_KEYS = ['immutable_digest', 'approved_at', 'approval_digest'] as const;
+
+export function validateSandboxConfig(raw: unknown): SandboxConfig {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('sandbox must be a non-null object when specified');
+  }
+  const sb = raw as Record<string, unknown>;
+  for (const key of Object.keys(sb)) {
+    if (!SANDBOX_CONFIG_KEYS.has(key)) {
+      throw new Error(`Unknown sandbox field: ${key}`);
+    }
+  }
+  const out: SandboxConfig = {};
+  if (sb.mode !== undefined) {
+    if (sb.mode !== 'auto' && sb.mode !== 'required' && sb.mode !== 'off') {
+      throw new Error('sandbox.mode must be auto, required, or off');
+    }
+    out.mode = sb.mode;
+  }
+  if (sb.allow_network !== undefined) {
+    if (typeof sb.allow_network !== 'boolean') {
+      throw new Error('sandbox.allow_network must be a boolean');
+    }
+    out.allow_network = sb.allow_network;
+  }
+  if (sb.memory_max !== undefined) {
+    if (typeof sb.memory_max !== 'string' || !sb.memory_max.trim() || /[\0\r\n]/.test(sb.memory_max)) {
+      throw new Error('sandbox.memory_max must be a nonempty single-line string');
+    }
+    out.memory_max = sb.memory_max.trim();
+  }
+  if (sb.cpu_quota !== undefined) {
+    if (typeof sb.cpu_quota !== 'string' || !sb.cpu_quota.trim() || /[\0\r\n]/.test(sb.cpu_quota)) {
+      throw new Error('sandbox.cpu_quota must be a nonempty single-line string');
+    }
+    out.cpu_quota = sb.cpu_quota.trim();
+  }
+  if (sb.tasks_max !== undefined) {
+    if (typeof sb.tasks_max !== 'number' || !Number.isSafeInteger(sb.tasks_max) || sb.tasks_max < 1) {
+      throw new Error('sandbox.tasks_max must be a positive integer');
+    }
+    out.tasks_max = sb.tasks_max;
+  }
+  return out;
+}
+
+export function validateWatchdogConfig(raw: unknown): WatchdogConfig {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('watchdogs must be a non-null object when specified');
+  }
+  const wd = raw as Record<string, unknown>;
+  for (const key of Object.keys(wd)) {
+    if (!WATCHDOG_CONFIG_KEYS.has(key)) {
+      throw new Error(`Unknown watchdogs field: ${key}`);
+    }
+  }
+  const out: WatchdogConfig = {};
+  if (wd.heartbeat_interval_ms !== undefined) {
+    if (
+      typeof wd.heartbeat_interval_ms !== 'number' ||
+      !Number.isInteger(wd.heartbeat_interval_ms) ||
+      wd.heartbeat_interval_ms < 2000 ||
+      wd.heartbeat_interval_ms > 5000
+    ) {
+      throw new Error('watchdogs.heartbeat_interval_ms must be an integer between 2000 and 5000');
+    }
+    out.heartbeat_interval_ms = wd.heartbeat_interval_ms;
+  }
+  if (wd.startup_grace_sec !== undefined) {
+    if (
+      typeof wd.startup_grace_sec !== 'number' ||
+      !Number.isFinite(wd.startup_grace_sec) ||
+      wd.startup_grace_sec < 0 ||
+      wd.startup_grace_sec > 604800
+    ) {
+      throw new Error('watchdogs.startup_grace_sec must be a finite number between 0 and 604800');
+    }
+    out.startup_grace_sec = wd.startup_grace_sec;
+  }
+  if (wd.idle_window_sec !== undefined) {
+    if (
+      typeof wd.idle_window_sec !== 'number' ||
+      !Number.isFinite(wd.idle_window_sec) ||
+      wd.idle_window_sec <= 0 ||
+      wd.idle_window_sec > 604800
+    ) {
+      throw new Error('watchdogs.idle_window_sec must be a finite number > 0 and <= 604800');
+    }
+    out.idle_window_sec = wd.idle_window_sec;
+  }
+  if (wd.nan_inf_enabled !== undefined) {
+    if (typeof wd.nan_inf_enabled !== 'boolean') {
+      throw new Error('watchdogs.nan_inf_enabled must be a boolean');
+    }
+    out.nan_inf_enabled = wd.nan_inf_enabled;
+  }
+  if (wd.oom_enabled !== undefined) {
+    if (typeof wd.oom_enabled !== 'boolean') {
+      throw new Error('watchdogs.oom_enabled must be a boolean');
+    }
+    out.oom_enabled = wd.oom_enabled;
+  }
+  if (wd.divergence_enabled !== undefined) {
+    if (typeof wd.divergence_enabled !== 'boolean') {
+      throw new Error('watchdogs.divergence_enabled must be a boolean');
+    }
+    out.divergence_enabled = wd.divergence_enabled;
+  }
+  if (wd.flatline_steps !== undefined) {
+    if (
+      typeof wd.flatline_steps !== 'number' ||
+      !Number.isSafeInteger(wd.flatline_steps) ||
+      (wd.flatline_steps !== 0 && wd.flatline_steps < 4)
+    ) {
+      throw new Error('watchdogs.flatline_steps must be 0 (disabled) or an integer >= 4');
+    }
+    out.flatline_steps = wd.flatline_steps;
+  }
+  if (wd.enable_baseline_pruning !== undefined) {
+    if (typeof wd.enable_baseline_pruning !== 'boolean') {
+      throw new Error('watchdogs.enable_baseline_pruning must be a boolean');
+    }
+    out.enable_baseline_pruning = wd.enable_baseline_pruning;
+  }
+  if (wd.prune_after_fraction !== undefined) {
+    if (
+      typeof wd.prune_after_fraction !== 'number' ||
+      !Number.isFinite(wd.prune_after_fraction) ||
+      wd.prune_after_fraction <= 0 ||
+      wd.prune_after_fraction > 1
+    ) {
+      throw new Error('watchdogs.prune_after_fraction must be a finite number > 0 and <= 1');
+    }
+    out.prune_after_fraction = wd.prune_after_fraction;
+  }
+  if (wd.prune_margin_fraction !== undefined) {
+    if (
+      typeof wd.prune_margin_fraction !== 'number' ||
+      !Number.isFinite(wd.prune_margin_fraction) ||
+      wd.prune_margin_fraction < 0
+    ) {
+      throw new Error('watchdogs.prune_margin_fraction must be a finite number >= 0');
+    }
+    out.prune_margin_fraction = wd.prune_margin_fraction;
+  }
+  if (wd.baseline_prune_align !== undefined) {
+    if (wd.baseline_prune_align !== 'step' && wd.baseline_prune_align !== 'wall_time') {
+      throw new Error("watchdogs.baseline_prune_align must be 'step' or 'wall_time'");
+    }
+    out.baseline_prune_align = wd.baseline_prune_align;
+  }
+  if (wd.asha_rungs !== undefined) {
+    if (!Array.isArray(wd.asha_rungs)) {
+      throw new Error('watchdogs.asha_rungs must be an array of finite budget fractions strictly between 0 and 1');
+    }
+    const rungs: number[] = [];
+    for (const rung of wd.asha_rungs) {
+      if (typeof rung !== 'number' || !Number.isFinite(rung) || rung <= 0 || rung >= 1) {
+        throw new Error('watchdogs.asha_rungs entries must be finite numbers strictly between 0 and 1');
+      }
+      rungs.push(rung);
+    }
+    out.asha_rungs = rungs;
+  }
+  return out;
+}
+
+function validateCommonAutonomousStudyConfig(raw: unknown): ValidatedAutonomousStudyConfig {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     throw new Error('Autonomous study configuration must be a non-null object');
   }
@@ -388,7 +605,8 @@ export function validateAutonomousStudyConfig(raw: unknown): ValidatedAutonomous
   if (
     !Array.isArray(cfg.command_template) ||
     cfg.command_template.length === 0 ||
-    cfg.command_template.some(x => typeof x !== 'string' || !x || x.includes('\0'))
+    cfg.command_template.some(x => typeof x !== 'string' || !x || x.includes('\0')) ||
+    !(cfg.command_template[0] as string).trim()
   ) {
     throw new Error('command_template must be a nonempty array of strings');
   }
@@ -399,7 +617,8 @@ export function validateAutonomousStudyConfig(raw: unknown): ValidatedAutonomous
     if (
       !Array.isArray(cfg.eval_command_template) ||
       cfg.eval_command_template.length === 0 ||
-      cfg.eval_command_template.some(x => typeof x !== 'string' || !x || x.includes('\0'))
+      cfg.eval_command_template.some(x => typeof x !== 'string' || !x || x.includes('\0')) ||
+      !(cfg.eval_command_template[0] as string).trim()
     ) {
       throw new Error('eval_command_template must be a nonempty array of strings');
     }
@@ -461,7 +680,7 @@ export function validateAutonomousStudyConfig(raw: unknown): ValidatedAutonomous
 
   let metric: string | undefined;
   if (cfg.metric !== undefined) {
-    if (typeof cfg.metric !== 'string' || !cfg.metric.trim()) {
+    if (typeof cfg.metric !== 'string' || !cfg.metric.trim() || cfg.metric.includes('\0')) {
       throw new Error('metric must be a nonempty string when specified');
     }
     metric = cfg.metric.trim();
@@ -477,20 +696,7 @@ export function validateAutonomousStudyConfig(raw: unknown): ValidatedAutonomous
 
   let protocol: Protocol | undefined;
   if (cfg.protocol !== undefined) {
-    const p = cfg.protocol as Record<string, unknown> | null;
-    if (
-      !p ||
-      typeof p !== 'object' ||
-      Array.isArray(p) ||
-      ['dataset', 'split', 'evaluation'].some(k => p[k] !== null && typeof p[k] !== 'string')
-    ) {
-      throw new Error('protocol requires dataset, split, evaluation (strings or explicit null)');
-    }
-    protocol = {
-      dataset: p.dataset as string | null,
-      split: p.split as string | null,
-      evaluation: p.evaluation as string | null,
-    };
+    protocol = validateProtocol(cfg.protocol);
   }
 
   if (typeof cfg.max_runs !== 'number' || !Number.isInteger(cfg.max_runs) || cfg.max_runs < 1 || cfg.max_runs > 10000) {
@@ -511,24 +717,27 @@ export function validateAutonomousStudyConfig(raw: unknown): ValidatedAutonomous
   ) {
     throw new Error('max_total_wall_time_sec must be an integer >= max_wall_time_sec');
   }
-  if (cfg.keep_top_k !== undefined && (typeof cfg.keep_top_k !== 'number' || !Number.isInteger(cfg.keep_top_k) || cfg.keep_top_k < 1)) {
+  if (
+    cfg.keep_top_k !== undefined &&
+    (typeof cfg.keep_top_k !== 'number' || !Number.isSafeInteger(cfg.keep_top_k) || cfg.keep_top_k < 1)
+  ) {
     throw new Error(`keep_top_k must be a positive integer (got ${String(cfg.keep_top_k)})`);
   }
   if (
     cfg.promote_after_seeds !== undefined &&
-    (typeof cfg.promote_after_seeds !== 'number' || !Number.isInteger(cfg.promote_after_seeds) || cfg.promote_after_seeds < 1)
+    (typeof cfg.promote_after_seeds !== 'number' || !Number.isSafeInteger(cfg.promote_after_seeds) || cfg.promote_after_seeds < 1)
   ) {
     throw new Error(`promote_after_seeds must be a positive integer (got ${String(cfg.promote_after_seeds)})`);
   }
   if (
     cfg.max_concurrent_runs !== undefined &&
-    (typeof cfg.max_concurrent_runs !== 'number' || !Number.isInteger(cfg.max_concurrent_runs) || cfg.max_concurrent_runs < 1)
+    (typeof cfg.max_concurrent_runs !== 'number' || !Number.isSafeInteger(cfg.max_concurrent_runs) || cfg.max_concurrent_runs < 1)
   ) {
     throw new Error(`max_concurrent_runs must be an integer >= 1 (got ${String(cfg.max_concurrent_runs)})`);
   }
   if (
     cfg.warn_eval_peeks !== undefined &&
-    (typeof cfg.warn_eval_peeks !== 'number' || !Number.isInteger(cfg.warn_eval_peeks) || cfg.warn_eval_peeks < 1)
+    (typeof cfg.warn_eval_peeks !== 'number' || !Number.isSafeInteger(cfg.warn_eval_peeks) || cfg.warn_eval_peeks < 1)
   ) {
     throw new Error(`warn_eval_peeks must be a positive integer (got ${String(cfg.warn_eval_peeks)})`);
   }
@@ -541,48 +750,23 @@ export function validateAutonomousStudyConfig(raw: unknown): ValidatedAutonomous
   if (cfg.auto_promote !== undefined && typeof cfg.auto_promote !== 'boolean') {
     throw new Error('auto_promote must be a boolean when specified');
   }
-  if (cfg.immutable_digest !== undefined && (typeof cfg.immutable_digest !== 'string' || !cfg.immutable_digest.trim())) {
-    throw new Error('immutable_digest must be a nonempty string when specified');
-  }
 
   let sandbox: SandboxConfig | undefined;
   if (cfg.sandbox !== undefined) {
-    if (!cfg.sandbox || typeof cfg.sandbox !== 'object' || Array.isArray(cfg.sandbox)) {
-      throw new Error('sandbox must be a non-null object when specified');
-    }
-    const sb = cfg.sandbox as Record<string, unknown>;
-    if (sb.mode !== undefined && sb.mode !== 'auto' && sb.mode !== 'required' && sb.mode !== 'off') {
-      throw new Error('sandbox.mode must be auto, required, or off');
-    }
-    if (sb.allow_network !== undefined && typeof sb.allow_network !== 'boolean') {
-      throw new Error('sandbox.allow_network must be a boolean');
-    }
-    if (sb.memory_max !== undefined && (typeof sb.memory_max !== 'string' || !sb.memory_max.trim())) {
-      throw new Error('sandbox.memory_max must be a nonempty string');
-    }
-    if (sb.cpu_quota !== undefined && (typeof sb.cpu_quota !== 'string' || !sb.cpu_quota.trim())) {
-      throw new Error('sandbox.cpu_quota must be a nonempty string');
-    }
-    if (sb.tasks_max !== undefined && (typeof sb.tasks_max !== 'number' || !Number.isInteger(sb.tasks_max) || sb.tasks_max < 1)) {
-      throw new Error('sandbox.tasks_max must be a positive integer');
-    }
-    sandbox = cfg.sandbox as SandboxConfig;
+    sandbox = validateSandboxConfig(cfg.sandbox);
   }
 
   let sinks: string[] | undefined;
   if (cfg.sinks !== undefined) {
-    if (!Array.isArray(cfg.sinks) || cfg.sinks.some(s => typeof s !== 'string' || s.includes('\0'))) {
-      throw new Error('sinks must be an array of strings when specified');
+    if (!Array.isArray(cfg.sinks) || cfg.sinks.some(s => typeof s !== 'string' || !s.trim() || s.includes('\0'))) {
+      throw new Error('sinks must be an array of nonempty strings when specified');
     }
-    sinks = [...new Set((cfg.sinks as string[]).map(s => s.trim()).filter(Boolean))];
+    sinks = [...new Set((cfg.sinks as string[]).map(s => s.trim()))];
   }
 
   let watchdogs: WatchdogConfig | undefined;
   if (cfg.watchdogs !== undefined) {
-    if (!cfg.watchdogs || typeof cfg.watchdogs !== 'object' || Array.isArray(cfg.watchdogs)) {
-      throw new Error('watchdogs must be a non-null object when specified');
-    }
-    watchdogs = cfg.watchdogs as WatchdogConfig;
+    watchdogs = validateWatchdogConfig(cfg.watchdogs);
   }
 
   return {
@@ -608,6 +792,69 @@ export function validateAutonomousStudyConfig(raw: unknown): ValidatedAutonomous
     ...(sandbox ? { sandbox } : {}),
     ...(sinks ? { sinks } : {}),
     ...(watchdogs ? { watchdogs } : {}),
+  };
+}
+
+/**
+ * Pure validator for autonomous study creation inputs (`createAutonomousStudy`).
+ * Rejects Engine-managed persisted digest/approval fields so creation inputs are never confused with persisted configs.
+ */
+export function validateAutonomousStudyConfig(raw: unknown): ValidatedAutonomousStudyConfig {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('Autonomous study configuration must be a non-null object');
+  }
+  const cfg = raw as Record<string, unknown>;
+  for (const field of PERSISTED_ONLY_STUDY_CONFIG_KEYS) {
+    if (cfg[field] !== undefined) {
+      throw new Error(
+        `Creation input must not specify persisted field "${field}" (use validatePersistedAutonomousStudyConfig for persisted study configs)`,
+      );
+    }
+  }
+  return validateCommonAutonomousStudyConfig(raw);
+}
+
+/**
+ * Pure validator for persisted `AutonomousStudyConfig` records loaded from SQLite.
+ * Reuses common execution config validation and strictly validates persisted `immutable_digest`,
+ * `approved_at`, and `approval_digest` fields.
+ */
+export function validatePersistedAutonomousStudyConfig(raw: unknown): AutonomousStudyConfig {
+  const common = validateCommonAutonomousStudyConfig(raw);
+  const cfg = raw as Record<string, unknown>;
+
+  if (!Object.prototype.hasOwnProperty.call(cfg, 'immutable_digest') || cfg.immutable_digest === undefined) {
+    throw new Error('Persisted autonomous study configuration requires immutable_digest (64-character lowercase hex SHA-256)');
+  }
+  if (!isValidSha256Hex(cfg.immutable_digest)) {
+    throw new Error('Persisted autonomous study configuration immutable_digest must be a 64-character lowercase hex SHA-256 digest');
+  }
+
+  if (!Object.prototype.hasOwnProperty.call(cfg, 'approved_at') || cfg.approved_at === undefined) {
+    throw new Error('Persisted autonomous study configuration requires approved_at (ISO-8601 timestamp string or null)');
+  }
+  if (cfg.approved_at !== null && !isValidIsoTimestamp(cfg.approved_at)) {
+    throw new Error('Persisted autonomous study configuration approved_at must be a valid ISO-8601 timestamp string or null');
+  }
+
+  if (!Object.prototype.hasOwnProperty.call(cfg, 'approval_digest') || cfg.approval_digest === undefined) {
+    throw new Error('Persisted autonomous study configuration requires approval_digest (64-character lowercase hex SHA-256 digest or null)');
+  }
+  if (cfg.approval_digest !== null && !isValidSha256Hex(cfg.approval_digest)) {
+    throw new Error('Persisted autonomous study configuration approval_digest must be a 64-character lowercase hex SHA-256 digest or null');
+  }
+
+  if ((cfg.approved_at === null) !== (cfg.approval_digest === null)) {
+    throw new Error(
+      'Persisted autonomous study configuration approved_at and approval_digest must both be null (draft) or both be non-null (approved)',
+    );
+  }
+
+  return {
+    ...common,
+    immutable_digest: cfg.immutable_digest,
+    approved_at: cfg.approved_at,
+    approval_digest: cfg.approval_digest,
   };
 }
 

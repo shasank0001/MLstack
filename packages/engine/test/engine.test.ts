@@ -43,6 +43,9 @@ import {
   setAsyncSinkRunnerScript,
   studyBaseRefName,
   validateAutonomousStudyConfig,
+  validatePersistedAutonomousStudyConfig,
+  validateSandboxConfig,
+  validateWatchdogConfig,
   verifyCapture,
   verifyCheckpointRef,
 } from '@mlstack/engine';
@@ -1077,6 +1080,240 @@ test('@mlstack/engine unlock rollback CAS preserves concurrent third commit, han
   } finally {
     rmSync(linkedWtDir, { recursive: true, force: true });
     rmSync(nonGitDir, { recursive: true, force: true });
+    cleanup();
+  }
+});
+
+test('@mlstack/engine separates creation vs persisted autonomous study config validation and validates WatchdogConfig and approval/digest fields', () => {
+  const validShaA = 'a'.repeat(64);
+  const validShaB = 'b'.repeat(64);
+  const validIso = '2026-12-15T12:34:56.789Z';
+
+  const baseCreation = {
+    command_template: ['python3', 'train.py'],
+    eval_command_template: ['python3', 'eval.py'],
+    metric: 'val_loss',
+    direction: 'minimize' as const,
+    protocol: { dataset: 'tinyshakespeare-v1', split: 'val', evaluation: 'loss' },
+    immutable_paths: ['eval.py'],
+    mutable_paths: ['train.py'],
+    max_runs: 8,
+    max_wall_time_sec: 120,
+    max_total_wall_time_sec: 600,
+    sandbox: { mode: 'auto' as const, allow_network: false, memory_max: '16G', cpu_quota: '400%', tasks_max: 256 },
+    sinks: ['mlflow'],
+    watchdogs: {
+      heartbeat_interval_ms: 2500,
+      startup_grace_sec: 45,
+      idle_window_sec: 120,
+      nan_inf_enabled: true,
+      oom_enabled: true,
+      divergence_enabled: true,
+      flatline_steps: 12,
+      enable_baseline_pruning: true,
+      prune_after_fraction: 0.25,
+      prune_margin_fraction: 0.25,
+      baseline_prune_align: 'wall_time' as const,
+      asha_rungs: [0.25, 0.5],
+    },
+  };
+
+  // 1. Creation validator accepts valid creation input (including all WatchdogConfig members and defaults)
+  const validatedCreation = validateAutonomousStudyConfig(baseCreation);
+  assert.deepEqual(validatedCreation.watchdogs, baseCreation.watchdogs);
+  assert.deepEqual(validatedCreation.sandbox, baseCreation.sandbox);
+
+  // Legitimate edge WatchdogConfig values & historical Sprint 0 shapes
+  assert.deepEqual(validateWatchdogConfig({}), {});
+  assert.deepEqual(validateWatchdogConfig({ heartbeat_interval_ms: 2000 }), { heartbeat_interval_ms: 2000 });
+  assert.deepEqual(
+    validateWatchdogConfig({ heartbeat_interval_ms: 2500, startup_grace_sec: 45, idle_window_sec: 120 }),
+    { heartbeat_interval_ms: 2500, startup_grace_sec: 45, idle_window_sec: 120 },
+  );
+  assert.deepEqual(
+    validateWatchdogConfig({
+      heartbeat_interval_ms: 5000,
+      startup_grace_sec: 0,
+      idle_window_sec: 1,
+      nan_inf_enabled: false,
+      oom_enabled: false,
+      divergence_enabled: false,
+      flatline_steps: 0,
+      enable_baseline_pruning: false,
+      prune_after_fraction: 1,
+      prune_margin_fraction: 0,
+      baseline_prune_align: 'step',
+      asha_rungs: [],
+    }),
+    {
+      heartbeat_interval_ms: 5000,
+      startup_grace_sec: 0,
+      idle_window_sec: 1,
+      nan_inf_enabled: false,
+      oom_enabled: false,
+      divergence_enabled: false,
+      flatline_steps: 0,
+      enable_baseline_pruning: false,
+      prune_after_fraction: 1,
+      prune_margin_fraction: 0,
+      baseline_prune_align: 'step',
+      asha_rungs: [],
+    },
+  );
+  assert.deepEqual(validateWatchdogConfig({ flatline_steps: 4, prune_margin_fraction: 1.5 }), {
+    flatline_steps: 4,
+    prune_margin_fraction: 1.5,
+  });
+
+  // 2. WatchdogConfig rejects bad types, ranges, non-finite numbers, invalid enums, and unknown keys
+  const badWatchdogs: Array<[unknown, RegExp]> = [
+    [null, /watchdogs must be a non-null object/i],
+    [[], /watchdogs must be a non-null object/i],
+    [{ unknown_field: true }, /Unknown watchdogs field/i],
+    [{ heartbeat_interval_ms: 1999 }, /heartbeat_interval_ms/i],
+    [{ heartbeat_interval_ms: 5001 }, /heartbeat_interval_ms/i],
+    [{ heartbeat_interval_ms: 2500.5 }, /heartbeat_interval_ms/i],
+    [{ heartbeat_interval_ms: Number.NaN }, /heartbeat_interval_ms/i],
+    [{ heartbeat_interval_ms: Number.POSITIVE_INFINITY }, /heartbeat_interval_ms/i],
+    [{ heartbeat_interval_ms: '2500' }, /heartbeat_interval_ms/i],
+    [{ startup_grace_sec: -1 }, /startup_grace_sec/i],
+    [{ startup_grace_sec: 604801 }, /startup_grace_sec/i],
+    [{ startup_grace_sec: Number.NaN }, /startup_grace_sec/i],
+    [{ startup_grace_sec: Number.POSITIVE_INFINITY }, /startup_grace_sec/i],
+    [{ startup_grace_sec: '60' }, /startup_grace_sec/i],
+    [{ idle_window_sec: 0 }, /idle_window_sec/i],
+    [{ idle_window_sec: -10 }, /idle_window_sec/i],
+    [{ idle_window_sec: 604801 }, /idle_window_sec/i],
+    [{ idle_window_sec: Number.NaN }, /idle_window_sec/i],
+    [{ idle_window_sec: Number.POSITIVE_INFINITY }, /idle_window_sec/i],
+    [{ idle_window_sec: '180' }, /idle_window_sec/i],
+    [{ nan_inf_enabled: 'yes' }, /nan_inf_enabled/i],
+    [{ oom_enabled: 'no' }, /oom_enabled/i],
+    [{ divergence_enabled: 1 }, /divergence_enabled/i],
+    [{ enable_baseline_pruning: 0 }, /enable_baseline_pruning/i],
+    [{ flatline_steps: -1 }, /flatline_steps/i],
+    [{ flatline_steps: 1 }, /flatline_steps/i],
+    [{ flatline_steps: 3 }, /flatline_steps/i],
+    [{ flatline_steps: 4.5 }, /flatline_steps/i],
+    [{ flatline_steps: Number.NaN }, /flatline_steps/i],
+    [{ flatline_steps: '12' }, /flatline_steps/i],
+    [{ prune_after_fraction: 0 }, /prune_after_fraction/i],
+    [{ prune_after_fraction: -0.25 }, /prune_after_fraction/i],
+    [{ prune_after_fraction: 1.01 }, /prune_after_fraction/i],
+    [{ prune_after_fraction: Number.NaN }, /prune_after_fraction/i],
+    [{ prune_after_fraction: Number.POSITIVE_INFINITY }, /prune_after_fraction/i],
+    [{ prune_margin_fraction: -0.01 }, /prune_margin_fraction/i],
+    [{ prune_margin_fraction: Number.NaN }, /prune_margin_fraction/i],
+    [{ prune_margin_fraction: Number.POSITIVE_INFINITY }, /prune_margin_fraction/i],
+    [{ baseline_prune_align: 'epoch' }, /baseline_prune_align/i],
+    [{ baseline_prune_align: null }, /baseline_prune_align/i],
+    [{ asha_rungs: 'oops' }, /asha_rungs/i],
+    [{ asha_rungs: [0] }, /asha_rungs/i],
+    [{ asha_rungs: [1] }, /asha_rungs/i],
+    [{ asha_rungs: [-0.25] }, /asha_rungs/i],
+    [{ asha_rungs: [0.25, 1.2] }, /asha_rungs/i],
+    [{ asha_rungs: [Number.NaN] }, /asha_rungs/i],
+    [{ asha_rungs: [Number.POSITIVE_INFINITY] }, /asha_rungs/i],
+    [{ asha_rungs: ['0.25'] }, /asha_rungs/i],
+  ];
+  for (const [bad, pattern] of badWatchdogs) {
+    assert.throws(() => validateWatchdogConfig(bad), pattern);
+    assert.throws(() => validateAutonomousStudyConfig({ ...baseCreation, watchdogs: bad }), pattern);
+  }
+
+  // 3. SandboxConfig and sinks reject unknown fields, control chars, and empty entries
+  assert.throws(() => validateSandboxConfig({ unknown_opt: true }), /Unknown sandbox field/i);
+  assert.throws(() => validateSandboxConfig({ memory_max: '16G\nBad=1' }), /memory_max/i);
+  assert.throws(() => validateSandboxConfig({ cpu_quota: '200%\0' }), /cpu_quota/i);
+  assert.throws(() => validateAutonomousStudyConfig({ ...baseCreation, sinks: [''] }), /sinks/i);
+
+  // 4. Creation validator rejects persisted-only digest/approval fields
+  assert.throws(() => validateAutonomousStudyConfig({ ...baseCreation, immutable_digest: validShaA }), /persisted field "immutable_digest"/i);
+  assert.throws(() => validateAutonomousStudyConfig({ ...baseCreation, approved_at: null }), /persisted field "approved_at"/i);
+  assert.throws(() => validateAutonomousStudyConfig({ ...baseCreation, approval_digest: null }), /persisted field "approval_digest"/i);
+
+  // 5. Persisted validator accepts valid draft and valid approved configs, and rejects missing/bad digests or approvals
+  const validDraft = {
+    ...baseCreation,
+    immutable_digest: validShaA,
+    approved_at: null,
+    approval_digest: null,
+  };
+  const validApproved = {
+    ...baseCreation,
+    immutable_digest: validShaA,
+    approved_at: validIso,
+    approval_digest: validShaB,
+  };
+  assert.equal(validatePersistedAutonomousStudyConfig(validDraft).approved_at, null);
+  assert.equal(validatePersistedAutonomousStudyConfig(validDraft).approval_digest, null);
+  assert.equal(validatePersistedAutonomousStudyConfig(validApproved).approved_at, validIso);
+  assert.equal(validatePersistedAutonomousStudyConfig(validApproved).approval_digest, validShaB);
+
+  const badPersisted: Array<[Record<string, unknown>, RegExp]> = [
+    [(() => { const c = { ...validDraft } as Record<string, unknown>; delete c.immutable_digest; return c; })(), /requires immutable_digest/i],
+    [{ ...validDraft, immutable_digest: 'oops' }, /immutable_digest must be a 64-character/i],
+    [{ ...validDraft, immutable_digest: null }, /immutable_digest must be a 64-character/i],
+    [{ ...validDraft, immutable_digest: 'a'.repeat(63) }, /immutable_digest must be a 64-character/i],
+    [{ ...validDraft, immutable_digest: 'A'.repeat(64) }, /immutable_digest must be a 64-character/i],
+    [(() => { const c = { ...validDraft } as Record<string, unknown>; delete c.approved_at; return c; })(), /requires approved_at/i],
+    [{ ...validDraft, approved_at: 123 }, /approved_at must be a valid ISO-8601/i],
+    [{ ...validDraft, approved_at: 'not-a-date' }, /approved_at must be a valid ISO-8601/i],
+    [{ ...validDraft, approved_at: '2026-12-15' }, /approved_at must be a valid ISO-8601/i],
+    [{ ...validDraft, approved_at: '2026-02-31T00:00:00.000Z' }, /approved_at must be a valid ISO-8601/i],
+    [(() => { const c = { ...validDraft } as Record<string, unknown>; delete c.approval_digest; return c; })(), /requires approval_digest/i],
+    [{ ...validDraft, approval_digest: 'oops' }, /approval_digest must be a 64-character/i],
+    [{ ...validDraft, approval_digest: 123 }, /approval_digest must be a 64-character/i],
+    [{ ...validDraft, approved_at: validIso, approval_digest: null }, /must both be null.*or both be non-null/i],
+    [{ ...validDraft, approved_at: null, approval_digest: validShaB }, /must both be null.*or both be non-null/i],
+    [{ ...validDraft, watchdogs: { asha_rungs: 'oops' } }, /asha_rungs/i],
+    [{ ...validDraft, watchdogs: { oom_enabled: 'no' } }, /oom_enabled/i],
+  ];
+  for (const [bad, pattern] of badPersisted) {
+    assert.throws(() => validatePersistedAutonomousStudyConfig(bad), pattern);
+  }
+
+  // 6. End-to-end createAutonomousStudy + approveAutonomousStudy produce valid persisted configs and reject bad watchdogs at creation
+  const { root, cleanup } = makeTempProject();
+  try {
+    writeFileSync(join(root, 'eval.py'), 'SCORE = 1.0\n', 'utf8');
+    writeFileSync(join(root, 'train.py'), 'LR = 0.01\n', 'utf8');
+    execFileSync('git', ['init', '-b', 'main'], { cwd: root, stdio: ['ignore', 'pipe', 'pipe'] });
+    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: root, stdio: ['ignore', 'pipe', 'pipe'] });
+    execFileSync('git', ['config', 'user.email', 'test@local'], { cwd: root, stdio: ['ignore', 'pipe', 'pipe'] });
+    execFileSync('git', ['add', '-A'], { cwd: root, stdio: ['ignore', 'pipe', 'pipe'] });
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: root, stdio: ['ignore', 'pipe', 'pipe'] });
+
+    const store = new Store(root);
+    try {
+      assert.throws(
+        () =>
+          createAutonomousStudy(store, {
+            title: 'Bad Watchdog Study',
+            hypothesis: 'Should reject bad watchdogs at creation',
+            ...baseCreation,
+            watchdogs: { oom_enabled: 'no' as unknown as boolean },
+          }),
+        /oom_enabled/i,
+      );
+      const created = createAutonomousStudy(store, {
+        title: 'Valid Persisted Study',
+        hypothesis: 'Draft and approved configs pass persisted validator',
+        ...baseCreation,
+      });
+      const validatedDraft = validatePersistedAutonomousStudyConfig(created.config);
+      assert.equal(validatedDraft.approved_at, null);
+      assert.equal(validatedDraft.approval_digest, null);
+      assert.match(validatedDraft.immutable_digest, /^[a-f0-9]{64}$/);
+
+      const approved = approveAutonomousStudy(store, created.id);
+      const validatedApproved = validatePersistedAutonomousStudyConfig(approved.config);
+      assert.ok(validatedApproved.approved_at);
+      assert.match(validatedApproved.approval_digest!, /^[a-f0-9]{64}$/);
+    } finally {
+      store.close();
+    }
+  } finally {
     cleanup();
   }
 });
