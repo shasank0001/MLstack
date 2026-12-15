@@ -8,7 +8,9 @@ import {
   Store,
   approve,
   approveAutonomousStudy,
+  approveStudyUnlock,
   assertApproval,
+  assertBranchNotCheckedOutInAnyWorktree,
   captureRunArtifacts,
   createAutonomousStudy,
   createStudy,
@@ -27,7 +29,9 @@ import {
   listRunCheckpoints,
   metricPoints,
   prepareAutonomousRun,
+  prepareStudyUnlockApproval,
   propose,
+  proposeStudyUnlock,
   provenance,
   readCaptureManifest,
   readEventWakeups,
@@ -37,6 +41,8 @@ import {
   runDirectory,
   saveCheckpoint,
   setAsyncSinkRunnerScript,
+  studyBaseRefName,
+  validateAutonomousStudyConfig,
   verifyCapture,
   verifyCheckpointRef,
 } from '@mlstack/engine';
@@ -805,6 +811,272 @@ writeFileSync(process.env.MLSTACK_METRICS_PATH, JSON.stringify({
   } finally {
     if (prevGpuIds === undefined) delete process.env.MLSTACK_GPU_IDS;
     else process.env.MLSTACK_GPU_IDS = prevGpuIds;
+    cleanup();
+  }
+});
+
+test('@mlstack/engine unlock rollback CAS preserves concurrent third commit, handles normal rollback, and enforces canonical non-checked-out study branch', () => {
+  const { root, cleanup } = makeTempProject();
+  const linkedWtDir = mkdtempSync(join(tmpdir(), 'mlstack-engine-linked-wt-'));
+  rmSync(linkedWtDir, { recursive: true, force: true });
+  const nonGitDir = mkdtempSync(join(tmpdir(), 'mlstack-engine-nongit-'));
+
+  const git = (cwd: string, args: string[]) =>
+    execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+
+  try {
+    writeFileSync(join(root, 'eval.py'), 'SCORE_OFFSET = 0.0\n', 'utf8');
+    writeFileSync(join(root, 'train.py'), 'LR = 0.01\n', 'utf8');
+    git(root, ['init', '-b', 'main']);
+    git(root, ['config', 'user.name', 'Engine Unlock Test']);
+    git(root, ['config', 'user.email', 'engine-unlock@local']);
+    git(root, ['add', '-A']);
+    git(root, ['commit', '-m', 'initial']);
+    const mainHead = git(root, ['rev-parse', 'HEAD']);
+
+    // Shared pure autonomous config validator matches createAutonomousStudy rules
+    assert.throws(
+      () => validateAutonomousStudyConfig({ command_template: null, immutable_paths: ['eval.py'], mutable_paths: ['train.py'], max_runs: 3, max_wall_time_sec: 60, max_total_wall_time_sec: 180 }),
+      /command_template/i,
+    );
+    assert.throws(
+      () => validateAutonomousStudyConfig({ command_template: ['python3', 'train.py'], eval_command_template: 'oops', immutable_paths: ['eval.py'], mutable_paths: ['train.py'], max_runs: 3, max_wall_time_sec: 60, max_total_wall_time_sec: 180 }),
+      /eval_command_template/i,
+    );
+    assert.throws(
+      () => validateAutonomousStudyConfig({ command_template: ['python3', 'train.py'], immutable_paths: ['eval.py'], mutable_paths: ['train.py'], max_runs: -2, max_wall_time_sec: 60, max_total_wall_time_sec: 180 }),
+      /max_runs/i,
+    );
+
+    const store = new Store(root);
+    try {
+      const study = createAutonomousStudy(store, {
+        title: 'Unlock CAS & Worktree Guard',
+        hypothesis: 'Verify safe CAS rollback and canonical branch worktree guards',
+        command_template: ['python3', 'train.py'],
+        immutable_paths: ['eval.py'],
+        mutable_paths: ['train.py'],
+        max_runs: 4,
+        max_wall_time_sec: 60,
+        max_total_wall_time_sec: 240,
+      });
+      approveAutonomousStudy(store, study.id);
+
+      const canonicalBranch = studyBaseRefName(study.id);
+      const canonicalFullRef = `refs/heads/${canonicalBranch}`;
+      assert.equal(study.base_ref, canonicalBranch);
+      const oldBaseSha = git(root, ['rev-parse', canonicalFullRef]);
+
+      const patchFile = join(root, 'fix-eval.patch');
+      writeFileSync(
+        patchFile,
+        '--- a/eval.py\n+++ b/eval.py\n@@ -1 +1 @@\n-SCORE_OFFSET = 0.0\n+SCORE_OFFSET = 0.25\n',
+        'utf8',
+      );
+      proposeStudyUnlock(store, study.id, 'fix-eval.patch', 'Fix eval offset', 'tester');
+      rmSync(patchFile, { force: true });
+
+      // 1. Non-canonical study.base_ref is rejected at preparation and commit; main untouched
+      const originalStudyRow = JSON.parse(JSON.stringify(store.study(study.id)));
+      const tampered = store.study(study.id);
+      tampered.base_ref = 'main';
+      store.put('studies', tampered);
+      assert.throws(() => prepareStudyUnlockApproval(store, study.id), /canonical study branch/i);
+      assert.throws(() => approveStudyUnlock(store, study.id), /canonical study branch/i);
+      assert.equal(git(root, ['rev-parse', 'refs/heads/main']), mainHead);
+      store.put('studies', originalStudyRow);
+
+      // 2. Symbolic ref masquerading as canonical branch is rejected; main untouched
+      git(root, ['symbolic-ref', canonicalFullRef, 'refs/heads/main']);
+      try {
+        assert.throws(() => prepareStudyUnlockApproval(store, study.id), /symbolic ref/i);
+        assert.throws(() => approveStudyUnlock(store, study.id), /symbolic ref/i);
+        assert.equal(git(root, ['rev-parse', 'refs/heads/main']), mainHead);
+      } finally {
+        git(root, ['update-ref', '--no-deref', canonicalFullRef, oldBaseSha]);
+      }
+
+      // 3. Worktree inspection fails closed on unreadable / non-git directory
+      assert.throws(
+        () => assertBranchNotCheckedOutInAnyWorktree(nonGitDir, canonicalFullRef),
+        /failed to inspect Git worktrees/i,
+      );
+      assert.throws(
+        () => assertBranchNotCheckedOutInAnyWorktree(root, 'refs/tags/not-a-branch'),
+        /not a canonical local branch/i,
+      );
+
+      // 4. Canonical branch checked out in MAIN worktree BEFORE preparation -> rejected; HEAD/index/files untouched
+      git(root, ['checkout', canonicalBranch]);
+      try {
+        writeFileSync(join(root, 'train.py'), 'LR = 0.09 # local edit\n', 'utf8');
+        git(root, ['add', 'train.py']);
+        const headBefore = git(root, ['rev-parse', 'HEAD']);
+        const indexBefore = git(root, ['diff', '--cached']);
+        const evalBefore = readFileSync(join(root, 'eval.py'), 'utf8');
+
+        assert.throws(() => prepareStudyUnlockApproval(store, study.id), /currently checked out/i);
+        assert.throws(() => approveStudyUnlock(store, study.id), /currently checked out/i);
+        assert.equal(git(root, ['rev-parse', 'HEAD']), headBefore);
+        assert.equal(git(root, ['rev-parse', canonicalFullRef]), oldBaseSha);
+        assert.equal(git(root, ['diff', '--cached']), indexBefore);
+        assert.equal(readFileSync(join(root, 'eval.py'), 'utf8'), evalBefore);
+      } finally {
+        git(root, ['reset', '--hard', 'HEAD']);
+        git(root, ['checkout', 'main']);
+      }
+
+      // 5. Canonical branch checked out in LINKED worktree BEFORE preparation -> rejected; HEAD/index/files untouched
+      git(root, ['worktree', 'add', linkedWtDir, canonicalBranch]);
+      try {
+        const wtHeadBefore = git(linkedWtDir, ['rev-parse', 'HEAD']);
+        const wtStatusBefore = git(linkedWtDir, ['status', '--porcelain=v1']);
+        const wtEvalBefore = readFileSync(join(linkedWtDir, 'eval.py'), 'utf8');
+
+        assert.throws(() => prepareStudyUnlockApproval(store, study.id), /currently checked out/i);
+        assert.equal(git(linkedWtDir, ['rev-parse', 'HEAD']), wtHeadBefore);
+        assert.equal(git(linkedWtDir, ['status', '--porcelain=v1']), wtStatusBefore);
+        assert.equal(readFileSync(join(linkedWtDir, 'eval.py'), 'utf8'), wtEvalBefore);
+        assert.equal(git(root, ['rev-parse', canonicalFullRef]), oldBaseSha);
+      } finally {
+        git(root, ['worktree', 'remove', '--force', linkedWtDir]);
+      }
+
+      // 6. Canonical branch checked out in MAIN worktree AFTER preparation -> rejected before ref change
+      const prepBeforeMainCheckout = prepareStudyUnlockApproval(store, study.id);
+      assert.equal(prepBeforeMainCheckout.baseRefSha, oldBaseSha);
+      git(root, ['checkout', canonicalBranch]);
+      try {
+        assert.throws(
+          () => approveStudyUnlock(store, study.id, { expectedBaseRefSha: prepBeforeMainCheckout.baseRefSha }),
+          /currently checked out/i,
+        );
+        assert.equal(git(root, ['rev-parse', canonicalFullRef]), oldBaseSha);
+        assert.equal(git(root, ['rev-parse', 'HEAD']), oldBaseSha);
+        assert.equal(readFileSync(join(root, 'eval.py'), 'utf8'), 'SCORE_OFFSET = 0.0\n');
+        assert.equal(store.study(study.id).protocol_epoch, 1);
+      } finally {
+        git(root, ['checkout', 'main']);
+      }
+
+      // 7. Canonical branch checked out in LINKED worktree AFTER preparation (immediately before ref change inside txn!)
+      const origStudyRead = store.study.bind(store);
+      let readCount = 0;
+      let checkedOutInHook = false;
+      (store as unknown as { study: typeof store.study }).study = (sid: string) => {
+        readCount += 1;
+        // First read is prepareStudyUnlockApproval; second read is inside store.transaction right before ref update.
+        if (readCount === 2 && !checkedOutInHook) {
+          checkedOutInHook = true;
+          git(root, ['worktree', 'add', linkedWtDir, canonicalBranch]);
+        }
+        return origStudyRead(sid);
+      };
+      try {
+        assert.throws(() => approveStudyUnlock(store, study.id), /currently checked out/i);
+        assert.equal(checkedOutInHook, true);
+        assert.equal(git(root, ['rev-parse', canonicalFullRef]), oldBaseSha);
+        assert.equal(git(linkedWtDir, ['rev-parse', 'HEAD']), oldBaseSha);
+        assert.equal(git(linkedWtDir, ['status', '--porcelain=v1']), '');
+        assert.equal(readFileSync(join(linkedWtDir, 'eval.py'), 'utf8'), 'SCORE_OFFSET = 0.0\n');
+        assert.equal(store.study(study.id).protocol_epoch, 1);
+      } finally {
+        (store as unknown as { study: typeof store.study }).study = origStudyRead;
+        if (existsSync(linkedWtDir)) {
+          git(root, ['worktree', 'remove', '--force', linkedWtDir]);
+        }
+      }
+
+      // 8. Normal rollback: store.put throws after ref CAS -> CAS rolls canonical branch cleanly back to oldBaseSha
+      const origPut = store.put.bind(store);
+      const normalRollbackCause = new Error('Simulated SQLite store.put failure (normal rollback)');
+      let sawUpdatedRefBeforeNormalThrow = false;
+      (store as unknown as { put: typeof store.put }).put = (table, record) => {
+        if (table === 'studies') {
+          const currentRefDuringPut = git(root, ['rev-parse', canonicalFullRef]);
+          sawUpdatedRefBeforeNormalThrow = currentRefDuringPut !== oldBaseSha;
+          throw normalRollbackCause;
+        }
+        return origPut(table, record);
+      };
+      try {
+        assert.throws(
+          () => approveStudyUnlock(store, study.id),
+          (err: unknown) => err === normalRollbackCause,
+        );
+        assert.equal(sawUpdatedRefBeforeNormalThrow, true, 'ref must have been updated before store.put threw');
+        assert.equal(git(root, ['rev-parse', canonicalFullRef]), oldBaseSha, 'normal CAS rollback must restore oldBaseSha');
+        assert.equal(git(root, ['cat-file', '-t', oldBaseSha]), 'commit');
+        assert.equal(git(root, ['show', `${canonicalFullRef}:eval.py`]), 'SCORE_OFFSET = 0.0');
+        assert.equal(store.study(study.id).protocol_epoch, 1);
+        assert.equal(store.study(study.id).status, 'paused_awaiting_approval');
+        assert.ok(store.study(study.id).pending_unlock);
+      } finally {
+        (store as unknown as { put: typeof store.put }).put = origPut;
+      }
+
+      // 9. P0 Concurrent update during store.put -> rollback CAS failure must NEVER force-overwrite thirdSha
+      const thirdCommitTree = git(root, ['rev-parse', `${oldBaseSha}^{tree}`]);
+      const thirdSha = git(root, ['commit-tree', thirdCommitTree, '-p', oldBaseSha, '-m', 'concurrent third commit']);
+      assert.notEqual(thirdSha, oldBaseSha);
+
+      const concurrentCause = new Error('Simulated store.put failure after concurrent ref advance');
+      let advancedToThird = false;
+      (store as unknown as { put: typeof store.put }).put = (table, record) => {
+        if (table === 'studies') {
+          // Advance canonical ref to thirdSha while unlock transaction is in flight, then fail store.put.
+          git(root, ['update-ref', '--no-deref', canonicalFullRef, thirdSha]);
+          advancedToThird = true;
+          throw concurrentCause;
+        }
+        return origPut(table, record);
+      };
+      try {
+        let caught: unknown = null;
+        try {
+          approveStudyUnlock(store, study.id);
+        } catch (err) {
+          caught = err;
+        }
+        assert.equal(advancedToThird, true);
+        assert.ok(caught instanceof Error, 'must throw explicit reconciliation error');
+        assert.match(caught.message, /rollback CAS.*failed/i);
+        assert.match(caught.message, /reconciliation/i);
+        assert.match(caught.message, /Simulated store\.put failure after concurrent ref advance/);
+        assert.equal((caught as Error & { cause?: unknown }).cause, concurrentCause);
+        assert.equal(
+          git(root, ['rev-parse', canonicalFullRef]),
+          thirdSha,
+          'concurrent thirdSha MUST be retained and never force-overwritten by git branch -f',
+        );
+        assert.equal(git(root, ['cat-file', '-t', thirdSha]), 'commit');
+        assert.equal(store.study(study.id).protocol_epoch, 1);
+        assert.equal(store.study(study.id).status, 'paused_awaiting_approval');
+      } finally {
+        (store as unknown as { put: typeof store.put }).put = origPut;
+        // Restore canonical branch to oldBaseSha for the clean unlock check below.
+        git(root, ['update-ref', '--no-deref', canonicalFullRef, oldBaseSha]);
+      }
+
+      // 10. Clean unlock succeeds when canonical branch is not checked out anywhere, leaving main untouched
+      const unlocked = approveStudyUnlock(store, study.id);
+      assert.equal(unlocked.old_epoch, 1);
+      assert.equal(unlocked.new_epoch, 2);
+      assert.equal(store.study(study.id).protocol_epoch, 2);
+      assert.equal(store.study(study.id).status, 'active');
+      assert.equal(store.study(study.id).pending_unlock, null);
+      assert.notEqual(git(root, ['rev-parse', canonicalFullRef]), oldBaseSha);
+      assert.equal(git(root, ['show', `${canonicalFullRef}:eval.py`]), 'SCORE_OFFSET = 0.25');
+      assert.equal(git(root, ['rev-parse', 'refs/heads/main']), mainHead);
+      assert.equal(git(root, ['rev-parse', 'HEAD']), mainHead);
+      assert.equal(git(root, ['status', '--porcelain=v1', '--', ':(exclude).mlstack']), '');
+      assert.equal(readFileSync(join(root, 'eval.py'), 'utf8'), 'SCORE_OFFSET = 0.0\n');
+    } finally {
+      store.close();
+    }
+  } finally {
+    rmSync(linkedWtDir, { recursive: true, force: true });
+    rmSync(nonGitDir, { recursive: true, force: true });
     cleanup();
   }
 });

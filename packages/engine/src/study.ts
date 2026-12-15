@@ -16,6 +16,7 @@ import {
   gitStatusEntries,
   parseNumstat,
   removeRunWorktree,
+  studyBaseRefName,
   validateRelativeWorktreePath,
 } from './worktree.js';
 import type { AutonomousStudyConfig, Job, Run, SandboxConfig, Study, UnlockProposal, WatchdogConfig } from './types.js';
@@ -171,18 +172,128 @@ function resolveGitCommitSha(repoRoot: string, ref: string): string {
   }
 }
 
-function resolveFullGitRef(repoRoot: string, ref: string): string {
+function resolveCanonicalStudyBranch(repoRoot: string, study: Study): {
+  branchName: string;
+  fullRef: string;
+  commitSha: string;
+} {
+  const canonicalBranch = studyBaseRefName(study.id);
+  const canonicalFullRef = `refs/heads/${canonicalBranch}`;
+  if (!study.base_ref || study.base_ref !== canonicalBranch) {
+    throw new Error(
+      `Refusing unlock: study.base_ref (${String(study.base_ref ?? 'null')}) must be the canonical study branch "${canonicalBranch}"`,
+    );
+  }
+  // Reject symbolic refs masquerading as the canonical study branch (e.g. pointing to refs/heads/main).
+  let isSymref = false;
+  let symTarget = '';
   try {
-    const full = execFileSync('git', ['rev-parse', '--symbolic-full-name', ref], {
+    symTarget = execFileSync('git', ['symbolic-ref', '--quiet', canonicalFullRef], {
       cwd: repoRoot,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
     }).trim();
-    if (full) return full;
-  } catch {
-    /* Fall back to branch ref path. */
+    isSymref = true;
+  } catch (err) {
+    const status = (err as { status?: number } | null)?.status;
+    if (status !== 1) {
+      const msg = err instanceof Error ? err.message : String(err);
+      throw new Error(`Refusing unlock: failed to inspect canonical study branch "${canonicalFullRef}" (${msg})`);
+    }
   }
-  return ref.startsWith('refs/') ? ref : `refs/heads/${ref}`;
+  if (isSymref) {
+    throw new Error(
+      `Refusing unlock: canonical study branch "${canonicalFullRef}" must be a direct branch ref, not a symbolic ref (${symTarget || 'unknown target'})`,
+    );
+  }
+  let exactRefHash: string;
+  try {
+    exactRefHash = execFileSync('git', ['show-ref', '--verify', '--hash', canonicalFullRef], {
+      cwd: repoRoot,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    }).trim();
+  } catch {
+    throw new Error(`Refusing unlock: canonical study branch "${canonicalFullRef}" does not exist`);
+  }
+  const commitSha = resolveGitCommitSha(repoRoot, canonicalFullRef);
+  if (!exactRefHash || exactRefHash !== commitSha) {
+    throw new Error(
+      `Refusing unlock: canonical study branch "${canonicalFullRef}" must point directly to a commit object`,
+    );
+  }
+  return { branchName: canonicalBranch, fullRef: canonicalFullRef, commitSha };
+}
+
+/**
+ * Inspect all Git worktrees (main and linked) and fail closed if `fullBranchRef` is checked out anywhere
+ * or if Git worktree/HEAD inspection fails.
+ */
+export function assertBranchNotCheckedOutInAnyWorktree(repoRoot: string, fullBranchRef: string): void {
+  if (!fullBranchRef.startsWith('refs/heads/')) {
+    throw new Error(`Refusing unlock: target ref "${fullBranchRef}" is not a canonical local branch under refs/heads/`);
+  }
+  let raw: string;
+  try {
+    raw = execFileSync('git', ['worktree', 'list', '--porcelain', '-z'], {
+      cwd: repoRoot,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error);
+    throw new Error(`Refusing unlock: failed to inspect Git worktrees before modifying ${fullBranchRef} (${msg})`);
+  }
+  const tokens = raw.split('\0');
+  let sawWorktree = false;
+  let currentWorktree: string | null = null;
+  for (const token of tokens) {
+    if (token === '') {
+      currentWorktree = null;
+      continue;
+    }
+    if (token.startsWith('worktree ')) {
+      sawWorktree = true;
+      currentWorktree = token.slice('worktree '.length);
+      continue;
+    }
+    if (token.startsWith('branch ')) {
+      const checkedOutRef = token.slice('branch '.length);
+      if (checkedOutRef === fullBranchRef) {
+        const where = currentWorktree ?? repoRoot;
+        throw new Error(
+          `Refusing unlock: canonical study branch "${fullBranchRef}" is currently checked out in Git worktree "${where}". Check out another branch before approving unlock.`,
+        );
+      }
+    }
+  }
+  if (!sawWorktree) {
+    throw new Error(`Refusing unlock: Git worktree inspection returned no worktrees for ${repoRoot}`);
+  }
+  // Defense-in-depth: also inspect repoRoot HEAD directly so a checked-out main worktree or broken repo fails closed.
+  try {
+    const headRef = execFileSync('git', ['symbolic-ref', '--quiet', 'HEAD'], {
+      cwd: repoRoot,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    }).trim();
+    if (headRef === fullBranchRef) {
+      throw new Error(
+        `Refusing unlock: canonical study branch "${fullBranchRef}" is currently checked out in Git worktree "${repoRoot}". Check out another branch before approving unlock.`,
+      );
+    }
+  } catch (error) {
+    if (error instanceof Error && error.message.startsWith('Refusing unlock:')) throw error;
+    try {
+      execFileSync('git', ['rev-parse', '--verify', 'HEAD^{commit}'], {
+        cwd: repoRoot,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+    } catch (revErr) {
+      const msg = revErr instanceof Error ? revErr.message : String(revErr);
+      throw new Error(`Refusing unlock: failed to inspect repository HEAD (${msg})`);
+    }
+  }
 }
 
 function resolveRootRunSourceDigest(store: Store, rootRunId: string | null | undefined): string | null {
@@ -222,15 +333,282 @@ export interface CreateAutonomousStudyInput {
   root_run_id?: string;
 }
 
-function validatePathList(paths: string[], label: string): string[] {
+function validatePathList(paths: unknown, label: string): string[] {
   if (!Array.isArray(paths) || paths.length === 0) {
     throw new Error(`${label} must be a nonempty array of relative paths`);
   }
-  const normalized = paths.map(p => validateRelativeWorktreePath(p));
+  const normalized: string[] = [];
+  for (const item of paths) {
+    if (typeof item !== 'string' || !item.trim() || item !== item.trim()) {
+      throw new Error(`${label} contains an invalid path entry`);
+    }
+    normalized.push(validateRelativeWorktreePath(item));
+  }
   if (new Set(normalized).size !== normalized.length) {
     throw new Error(`${label} must not contain duplicate paths`);
   }
   return normalized.sort();
+}
+
+export interface ValidatedAutonomousStudyConfig {
+  command_template: string[];
+  eval_command_template?: string[];
+  metric?: string;
+  direction?: 'maximize' | 'minimize';
+  protocol?: Protocol;
+  immutable_paths: string[];
+  mutable_paths: string[];
+  allowed_output_paths?: string[];
+  symlink_caches?: Record<string, string>;
+  max_runs: number;
+  max_wall_time_sec: number;
+  max_total_wall_time_sec: number;
+  promote_after_seeds?: number;
+  promote_require_ci?: boolean;
+  keep_top_k?: number;
+  auto_prune?: boolean;
+  auto_promote?: boolean;
+  warn_eval_peeks?: number;
+  max_concurrent_runs?: number;
+  sandbox?: SandboxConfig;
+  sinks?: string[];
+  watchdogs?: WatchdogConfig;
+}
+
+/**
+ * Shared pure validator for autonomous study execution configuration.
+ * Used both at Engine study creation (`createAutonomousStudy`) and before Workbench packet construction / ACP invocation.
+ */
+export function validateAutonomousStudyConfig(raw: unknown): ValidatedAutonomousStudyConfig {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('Autonomous study configuration must be a non-null object');
+  }
+  const cfg = raw as Record<string, unknown>;
+
+  if (
+    !Array.isArray(cfg.command_template) ||
+    cfg.command_template.length === 0 ||
+    cfg.command_template.some(x => typeof x !== 'string' || !x || x.includes('\0'))
+  ) {
+    throw new Error('command_template must be a nonempty array of strings');
+  }
+  const command_template = [...(cfg.command_template as string[])];
+
+  let eval_command_template: string[] | undefined;
+  if (cfg.eval_command_template !== undefined) {
+    if (
+      !Array.isArray(cfg.eval_command_template) ||
+      cfg.eval_command_template.length === 0 ||
+      cfg.eval_command_template.some(x => typeof x !== 'string' || !x || x.includes('\0'))
+    ) {
+      throw new Error('eval_command_template must be a nonempty array of strings');
+    }
+    eval_command_template = [...(cfg.eval_command_template as string[])];
+  }
+
+  const immutable_paths = validatePathList(cfg.immutable_paths, 'immutable_paths');
+  const mutable_paths = validatePathList(cfg.mutable_paths, 'mutable_paths');
+  for (const imm of immutable_paths) {
+    if (pathMatchesTier(imm, mutable_paths)) {
+      throw new Error(`Path cannot be in both immutable_paths and mutable_paths: ${imm}`);
+    }
+  }
+  for (const mut of mutable_paths) {
+    if (pathMatchesTier(mut, immutable_paths)) {
+      throw new Error(`Path cannot be in both immutable_paths and mutable_paths: ${mut}`);
+    }
+  }
+
+  let allowed_output_paths: string[] | undefined;
+  if (cfg.allowed_output_paths !== undefined) {
+    if (!Array.isArray(cfg.allowed_output_paths)) {
+      throw new Error('allowed_output_paths must be an array of relative paths');
+    }
+    allowed_output_paths = [];
+    for (const item of cfg.allowed_output_paths) {
+      if (typeof item !== 'string' || !item.trim() || item !== item.trim()) {
+        throw new Error('allowed_output_paths contains an invalid path entry');
+      }
+      allowed_output_paths.push(validateRelativeWorktreePath(item));
+    }
+  }
+
+  let symlink_caches: Record<string, string> | undefined;
+  if (cfg.symlink_caches !== undefined) {
+    if (!cfg.symlink_caches || typeof cfg.symlink_caches !== 'object' || Array.isArray(cfg.symlink_caches)) {
+      throw new Error('symlink_caches must be a plain object mapping relative targets to host paths');
+    }
+    symlink_caches = {};
+    for (const [relTarget, hostSource] of Object.entries(cfg.symlink_caches as Record<string, unknown>)) {
+      if (!relTarget.trim() || relTarget !== relTarget.trim()) {
+        throw new Error(`symlink_caches contains an invalid relative target: ${relTarget}`);
+      }
+      const clean = validateRelativeWorktreePath(relTarget);
+      if (
+        pathMatchesTier(clean, immutable_paths) ||
+        pathMatchesTier(clean, mutable_paths) ||
+        immutable_paths.some(p => pathMatchesTier(p, [clean])) ||
+        mutable_paths.some(p => pathMatchesTier(p, [clean]))
+      ) {
+        throw new Error(`symlink_caches target cannot overlap immutable_paths or mutable_paths: ${clean}`);
+      }
+      if (typeof hostSource !== 'string' || !hostSource.trim() || hostSource.includes('\0')) {
+        throw new Error(`symlink_caches host source for "${clean}" must be a nonempty string`);
+      }
+      symlink_caches[clean] = hostSource;
+    }
+  }
+
+  let metric: string | undefined;
+  if (cfg.metric !== undefined) {
+    if (typeof cfg.metric !== 'string' || !cfg.metric.trim()) {
+      throw new Error('metric must be a nonempty string when specified');
+    }
+    metric = cfg.metric.trim();
+  }
+
+  let direction: 'maximize' | 'minimize' | undefined;
+  if (cfg.direction !== undefined) {
+    if (cfg.direction !== 'maximize' && cfg.direction !== 'minimize') {
+      throw new Error('direction must be maximize or minimize when specified');
+    }
+    direction = cfg.direction;
+  }
+
+  let protocol: Protocol | undefined;
+  if (cfg.protocol !== undefined) {
+    const p = cfg.protocol as Record<string, unknown> | null;
+    if (
+      !p ||
+      typeof p !== 'object' ||
+      Array.isArray(p) ||
+      ['dataset', 'split', 'evaluation'].some(k => p[k] !== null && typeof p[k] !== 'string')
+    ) {
+      throw new Error('protocol requires dataset, split, evaluation (strings or explicit null)');
+    }
+    protocol = {
+      dataset: p.dataset as string | null,
+      split: p.split as string | null,
+      evaluation: p.evaluation as string | null,
+    };
+  }
+
+  if (typeof cfg.max_runs !== 'number' || !Number.isInteger(cfg.max_runs) || cfg.max_runs < 1 || cfg.max_runs > 10000) {
+    throw new Error('max_runs must be an integer between 1 and 10000');
+  }
+  if (
+    typeof cfg.max_wall_time_sec !== 'number' ||
+    !Number.isInteger(cfg.max_wall_time_sec) ||
+    cfg.max_wall_time_sec < 1 ||
+    cfg.max_wall_time_sec > 604800
+  ) {
+    throw new Error('max_wall_time_sec must be an integer between 1 and 604800');
+  }
+  if (
+    typeof cfg.max_total_wall_time_sec !== 'number' ||
+    !Number.isSafeInteger(cfg.max_total_wall_time_sec) ||
+    cfg.max_total_wall_time_sec < cfg.max_wall_time_sec
+  ) {
+    throw new Error('max_total_wall_time_sec must be an integer >= max_wall_time_sec');
+  }
+  if (cfg.keep_top_k !== undefined && (typeof cfg.keep_top_k !== 'number' || !Number.isInteger(cfg.keep_top_k) || cfg.keep_top_k < 1)) {
+    throw new Error(`keep_top_k must be a positive integer (got ${String(cfg.keep_top_k)})`);
+  }
+  if (
+    cfg.promote_after_seeds !== undefined &&
+    (typeof cfg.promote_after_seeds !== 'number' || !Number.isInteger(cfg.promote_after_seeds) || cfg.promote_after_seeds < 1)
+  ) {
+    throw new Error(`promote_after_seeds must be a positive integer (got ${String(cfg.promote_after_seeds)})`);
+  }
+  if (
+    cfg.max_concurrent_runs !== undefined &&
+    (typeof cfg.max_concurrent_runs !== 'number' || !Number.isInteger(cfg.max_concurrent_runs) || cfg.max_concurrent_runs < 1)
+  ) {
+    throw new Error(`max_concurrent_runs must be an integer >= 1 (got ${String(cfg.max_concurrent_runs)})`);
+  }
+  if (
+    cfg.warn_eval_peeks !== undefined &&
+    (typeof cfg.warn_eval_peeks !== 'number' || !Number.isInteger(cfg.warn_eval_peeks) || cfg.warn_eval_peeks < 1)
+  ) {
+    throw new Error(`warn_eval_peeks must be a positive integer (got ${String(cfg.warn_eval_peeks)})`);
+  }
+  if (cfg.promote_require_ci !== undefined && typeof cfg.promote_require_ci !== 'boolean') {
+    throw new Error('promote_require_ci must be a boolean when specified');
+  }
+  if (cfg.auto_prune !== undefined && typeof cfg.auto_prune !== 'boolean') {
+    throw new Error('auto_prune must be a boolean when specified');
+  }
+  if (cfg.auto_promote !== undefined && typeof cfg.auto_promote !== 'boolean') {
+    throw new Error('auto_promote must be a boolean when specified');
+  }
+  if (cfg.immutable_digest !== undefined && (typeof cfg.immutable_digest !== 'string' || !cfg.immutable_digest.trim())) {
+    throw new Error('immutable_digest must be a nonempty string when specified');
+  }
+
+  let sandbox: SandboxConfig | undefined;
+  if (cfg.sandbox !== undefined) {
+    if (!cfg.sandbox || typeof cfg.sandbox !== 'object' || Array.isArray(cfg.sandbox)) {
+      throw new Error('sandbox must be a non-null object when specified');
+    }
+    const sb = cfg.sandbox as Record<string, unknown>;
+    if (sb.mode !== undefined && sb.mode !== 'auto' && sb.mode !== 'required' && sb.mode !== 'off') {
+      throw new Error('sandbox.mode must be auto, required, or off');
+    }
+    if (sb.allow_network !== undefined && typeof sb.allow_network !== 'boolean') {
+      throw new Error('sandbox.allow_network must be a boolean');
+    }
+    if (sb.memory_max !== undefined && (typeof sb.memory_max !== 'string' || !sb.memory_max.trim())) {
+      throw new Error('sandbox.memory_max must be a nonempty string');
+    }
+    if (sb.cpu_quota !== undefined && (typeof sb.cpu_quota !== 'string' || !sb.cpu_quota.trim())) {
+      throw new Error('sandbox.cpu_quota must be a nonempty string');
+    }
+    if (sb.tasks_max !== undefined && (typeof sb.tasks_max !== 'number' || !Number.isInteger(sb.tasks_max) || sb.tasks_max < 1)) {
+      throw new Error('sandbox.tasks_max must be a positive integer');
+    }
+    sandbox = cfg.sandbox as SandboxConfig;
+  }
+
+  let sinks: string[] | undefined;
+  if (cfg.sinks !== undefined) {
+    if (!Array.isArray(cfg.sinks) || cfg.sinks.some(s => typeof s !== 'string' || s.includes('\0'))) {
+      throw new Error('sinks must be an array of strings when specified');
+    }
+    sinks = [...new Set((cfg.sinks as string[]).map(s => s.trim()).filter(Boolean))];
+  }
+
+  let watchdogs: WatchdogConfig | undefined;
+  if (cfg.watchdogs !== undefined) {
+    if (!cfg.watchdogs || typeof cfg.watchdogs !== 'object' || Array.isArray(cfg.watchdogs)) {
+      throw new Error('watchdogs must be a non-null object when specified');
+    }
+    watchdogs = cfg.watchdogs as WatchdogConfig;
+  }
+
+  return {
+    command_template,
+    ...(eval_command_template ? { eval_command_template } : {}),
+    ...(metric ? { metric } : {}),
+    ...(direction ? { direction } : {}),
+    ...(protocol ? { protocol } : {}),
+    immutable_paths,
+    mutable_paths,
+    ...(allowed_output_paths ? { allowed_output_paths } : {}),
+    ...(symlink_caches ? { symlink_caches } : {}),
+    max_runs: cfg.max_runs,
+    max_wall_time_sec: cfg.max_wall_time_sec,
+    max_total_wall_time_sec: cfg.max_total_wall_time_sec,
+    ...(cfg.promote_after_seeds !== undefined ? { promote_after_seeds: cfg.promote_after_seeds as number } : {}),
+    ...(cfg.promote_require_ci !== undefined ? { promote_require_ci: cfg.promote_require_ci as boolean } : {}),
+    ...(cfg.keep_top_k !== undefined ? { keep_top_k: cfg.keep_top_k as number } : {}),
+    ...(cfg.auto_prune !== undefined ? { auto_prune: cfg.auto_prune as boolean } : {}),
+    ...(cfg.auto_promote !== undefined ? { auto_promote: cfg.auto_promote as boolean } : {}),
+    ...(cfg.warn_eval_peeks !== undefined ? { warn_eval_peeks: cfg.warn_eval_peeks as number } : {}),
+    ...(cfg.max_concurrent_runs !== undefined ? { max_concurrent_runs: cfg.max_concurrent_runs as number } : {}),
+    ...(sandbox ? { sandbox } : {}),
+    ...(sinks ? { sinks } : {}),
+    ...(watchdogs ? { watchdogs } : {}),
+  };
 }
 
 function pathMatchesTier(filePath: string, patterns: string[]): boolean {
@@ -336,67 +714,8 @@ export function createAutonomousStudy(store: Store, input: CreateAutonomousStudy
   if (!input.title?.trim() || !input.hypothesis?.trim()) {
     throw new Error('Study title and hypothesis are required');
   }
-  if (!Array.isArray(input.command_template) || input.command_template.length === 0 ||
-      input.command_template.some(x => typeof x !== 'string' || !x || x.includes('\0'))) {
-    throw new Error('command_template must be a nonempty array of strings');
-  }
-  if (input.eval_command_template !== undefined && (
-    !Array.isArray(input.eval_command_template) || input.eval_command_template.length === 0 ||
-    input.eval_command_template.some(x => typeof x !== 'string' || !x || x.includes('\0'))
-  )) {
-    throw new Error('eval_command_template must be a nonempty array of strings');
-  }
-  const immutable_paths = validatePathList(input.immutable_paths, 'immutable_paths');
-  const mutable_paths = validatePathList(input.mutable_paths, 'mutable_paths');
-  for (const imm of immutable_paths) {
-    if (pathMatchesTier(imm, mutable_paths)) {
-      throw new Error(`Path cannot be in both immutable_paths and mutable_paths: ${imm}`);
-    }
-  }
-  for (const mut of mutable_paths) {
-    if (pathMatchesTier(mut, immutable_paths)) {
-      throw new Error(`Path cannot be in both immutable_paths and mutable_paths: ${mut}`);
-    }
-  }
-  if (input.symlink_caches) {
-    for (const relTarget of Object.keys(input.symlink_caches)) {
-      const clean = validateRelativeWorktreePath(relTarget);
-      if (pathMatchesTier(clean, immutable_paths) || pathMatchesTier(clean, mutable_paths) ||
-          immutable_paths.some(p => pathMatchesTier(p, [clean])) || mutable_paths.some(p => pathMatchesTier(p, [clean]))) {
-        throw new Error(`symlink_caches target cannot overlap immutable_paths or mutable_paths: ${clean}`);
-      }
-    }
-  }
-  if (input.metric !== undefined && (typeof input.metric !== 'string' || !input.metric.trim())) {
-    throw new Error('metric must be a nonempty string when specified');
-  }
-  if (input.direction !== undefined && input.direction !== 'maximize' && input.direction !== 'minimize') {
-    throw new Error('direction must be maximize or minimize when specified');
-  }
-  if (input.protocol !== undefined) {
-    const p = input.protocol as unknown as Record<string, unknown>;
-    if (!p || typeof p !== 'object' || ['dataset', 'split', 'evaluation'].some(k => p[k] !== null && typeof p[k] !== 'string')) {
-      throw new Error('protocol requires dataset, split, evaluation (strings or explicit null)');
-    }
-  }
-  if (!Number.isInteger(input.max_runs) || input.max_runs < 1 || input.max_runs > 10000) {
-    throw new Error('max_runs must be an integer between 1 and 10000');
-  }
-  if (!Number.isInteger(input.max_wall_time_sec) || input.max_wall_time_sec < 1 || input.max_wall_time_sec > 604800) {
-    throw new Error('max_wall_time_sec must be an integer between 1 and 604800');
-  }
-  if (!Number.isInteger(input.max_total_wall_time_sec) || input.max_total_wall_time_sec < input.max_wall_time_sec) {
-    throw new Error('max_total_wall_time_sec must be an integer >= max_wall_time_sec');
-  }
-  if (input.keep_top_k !== undefined && (!Number.isInteger(input.keep_top_k) || input.keep_top_k < 1)) {
-    throw new Error(`keep_top_k must be a positive integer (got ${input.keep_top_k})`);
-  }
-  if (input.promote_after_seeds !== undefined && (!Number.isInteger(input.promote_after_seeds) || input.promote_after_seeds < 1)) {
-    throw new Error(`promote_after_seeds must be a positive integer (got ${input.promote_after_seeds})`);
-  }
-  if (input.max_concurrent_runs !== undefined && (!Number.isInteger(input.max_concurrent_runs) || input.max_concurrent_runs < 1)) {
-    throw new Error(`max_concurrent_runs must be an integer >= 1 (got ${input.max_concurrent_runs})`);
-  }
+  const validated = validateAutonomousStudyConfig(input);
+  const { immutable_paths, mutable_paths } = validated;
 
   let adoptedCommit: string | null = null;
   if (input.root_run_id) {
@@ -416,29 +735,10 @@ export function createAutonomousStudy(store: Store, input: CreateAutonomousStudy
     const immutable_digest = computeImmutableDigestFromRef(store.root, baseRef, immutable_paths);
 
     const config: AutonomousStudyConfig = {
-      command_template: input.command_template,
-      ...(input.eval_command_template ? { eval_command_template: input.eval_command_template } : {}),
-      ...(input.metric ? { metric: input.metric.trim() } : {}),
-      ...(input.direction ? { direction: input.direction } : {}),
-      ...(input.protocol ? { protocol: { dataset: input.protocol.dataset, split: input.protocol.split, evaluation: input.protocol.evaluation } } : {}),
+      ...validated,
       immutable_paths,
       mutable_paths,
       immutable_digest,
-      ...(input.allowed_output_paths ? { allowed_output_paths: input.allowed_output_paths.map(validateRelativeWorktreePath) } : {}),
-      ...(input.symlink_caches ? { symlink_caches: input.symlink_caches } : {}),
-      max_runs: input.max_runs,
-      max_wall_time_sec: input.max_wall_time_sec,
-      max_total_wall_time_sec: input.max_total_wall_time_sec,
-      ...(input.promote_after_seeds !== undefined ? { promote_after_seeds: input.promote_after_seeds } : {}),
-      ...(input.promote_require_ci !== undefined ? { promote_require_ci: !!input.promote_require_ci } : {}),
-      ...(input.keep_top_k !== undefined ? { keep_top_k: input.keep_top_k } : {}),
-      ...(input.auto_prune !== undefined ? { auto_prune: !!input.auto_prune } : {}),
-      ...(input.auto_promote !== undefined ? { auto_promote: !!input.auto_promote } : {}),
-      ...(input.warn_eval_peeks !== undefined ? { warn_eval_peeks: input.warn_eval_peeks } : {}),
-      ...(input.max_concurrent_runs !== undefined ? { max_concurrent_runs: input.max_concurrent_runs } : {}),
-      ...(input.sandbox ? { sandbox: input.sandbox } : {}),
-      ...(input.sinks ? { sinks: [...new Set(input.sinks.map(s => s.trim()).filter(Boolean))] } : {}),
-      ...(input.watchdogs ? { watchdogs: input.watchdogs } : {}),
       approved_at: null,
       approval_digest: null,
     };
@@ -1096,7 +1396,9 @@ export function prepareStudyUnlockApproval(store: Store, studyId: string): Prepa
   if (sha256(patchBytes) !== proposal.patch_sha256) {
     throw new Error('Unlock patch integrity check failed');
   }
-  const baseRefSha = resolveGitCommitSha(store.root, study.base_ref);
+  const canonical = resolveCanonicalStudyBranch(store.root, study);
+  assertBranchNotCheckedOutInAnyWorktree(store.root, canonical.fullRef);
+  const baseRefSha = canonical.commitSha;
   const actualBaseImmutableDigest = computeImmutableDigestFromRef(store.root, baseRefSha, study.config.immutable_paths);
   if (actualBaseImmutableDigest !== study.config.immutable_digest) {
     throw new Error('Study base_ref immutable_paths changed outside unlock flow. Review and re-approve.');
@@ -1188,7 +1490,8 @@ export function approveStudyUnlock(store: Store, studyId: string, expected?: Unl
   const newEpoch = oldEpoch + 1;
   const oldBaseRef = study.base_ref!;
   const oldDigest = prepared.immutableDigest;
-  const fullBaseRef = resolveFullGitRef(store.root, oldBaseRef);
+  const canonical = resolveCanonicalStudyBranch(store.root, study);
+  const fullBaseRef = canonical.fullRef;
 
   // Apply verified patch bytes cleanly onto pinned oldBaseSha using a detached temporary worktree
   // so user's main checkout is untouched and neither mutable patch files nor moving refs can race.
@@ -1247,7 +1550,8 @@ export function approveStudyUnlock(store: Store, studyId: string, expected?: Unl
       if (!current.base_ref) {
         throw new Error('Study base_ref is missing before unlock approval commit');
       }
-      const liveBaseSha = resolveGitCommitSha(store.root, current.base_ref);
+      const liveCanonical = resolveCanonicalStudyBranch(store.root, current);
+      const liveBaseSha = liveCanonical.commitSha;
       const liveRootSourceDigest = resolveRootRunSourceDigest(store, current.root_run_id);
       assertUnlockApprovalBinding(current, liveBaseSha, liveRootSourceDigest, {
         expectedUnlockId: expected?.expectedUnlockId ?? proposal.id,
@@ -1262,13 +1566,21 @@ export function approveStudyUnlock(store: Store, studyId: string, expected?: Unl
         expectedRootRunId: expected?.expectedRootRunId !== undefined ? expected.expectedRootRunId : prepared.rootRunId,
         expectedRootRunSourceDigest: expected?.expectedRootRunSourceDigest !== undefined ? expected.expectedRootRunSourceDigest : prepared.rootRunSourceDigest,
       });
-      if (liveBaseSha !== oldBaseSha || current.pending_unlock?.id !== proposal.id || current.pending_unlock?.patch_sha256 !== proposal.patch_sha256) {
+      if (
+        liveCanonical.fullRef !== fullBaseRef ||
+        liveBaseSha !== oldBaseSha ||
+        current.pending_unlock?.id !== proposal.id ||
+        current.pending_unlock?.patch_sha256 !== proposal.patch_sha256
+      ) {
         throw new Error('Pending unlock state changed concurrently before approval commit');
       }
 
-      // Atomically compare-and-swap study.base_ref from pinned oldBaseSha to newBaseSha.
+      // Re-verify immediately before ref change that the canonical study branch is not checked out in any worktree.
+      assertBranchNotCheckedOutInAnyWorktree(store.root, liveCanonical.fullRef);
+
+      // Atomically compare-and-swap canonical study branch from pinned oldBaseSha to newBaseSha.
       try {
-        execFileSync('git', ['update-ref', fullBaseRef, newBaseSha, oldBaseSha], {
+        execFileSync('git', ['update-ref', '--no-deref', liveCanonical.fullRef, newBaseSha, oldBaseSha], {
           cwd: store.root,
           stdio: ['ignore', 'pipe', 'pipe'],
         });
@@ -1310,12 +1622,26 @@ export function approveStudyUnlock(store: Store, studyId: string, expected?: Unl
       new_immutable_digest: newDigest,
     };
   } catch (error) {
-    // Rollback study.base_ref so git and ledger.db never diverge on failure.
+    // Rollback study.base_ref via CAS only; never force-overwrite a concurrent update.
     if (refUpdated) {
       try {
-        execFileSync('git', ['update-ref', fullBaseRef, oldBaseSha, newBaseSha], { cwd: store.root, stdio: ['ignore', 'pipe', 'pipe'] });
-      } catch {
-        try { execFileSync('git', ['branch', '-f', oldBaseRef, oldBaseSha], { cwd: store.root, stdio: ['ignore', 'pipe', 'pipe'] }); } catch { /* Best-effort rollback. */ }
+        execFileSync('git', ['update-ref', '--no-deref', fullBaseRef, oldBaseSha, newBaseSha], {
+          cwd: store.root,
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+      } catch (rollbackError) {
+        let observedSha = 'unreadable';
+        try {
+          observedSha = resolveGitCommitSha(store.root, fullBaseRef);
+        } catch {
+          /* Keep 'unreadable'. */
+        }
+        const originalMsg = error instanceof Error ? error.message : String(error);
+        const rollbackMsg = rollbackError instanceof Error ? rollbackError.message : String(rollbackError);
+        throw new Error(
+          `Unlock commit failed (${originalMsg}) and rollback CAS of ${fullBaseRef} from ${newBaseSha.slice(0, 12)} back to ${oldBaseSha.slice(0, 12)} failed (current ref: ${observedSha}; rollback error: ${rollbackMsg}). Preserved current ref without force-overwriting; manual reconciliation of Git ref and ledger.db is required.`,
+          { cause: error },
+        );
       }
     }
     throw error;
