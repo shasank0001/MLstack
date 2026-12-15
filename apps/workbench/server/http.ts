@@ -26,9 +26,6 @@ import {
 } from '@mlstack/autonomy';
 import {
   opAdoptBaseline,
-  opApplyStudyRun,
-  opApproveStudy,
-  opApproveStudyUnlock,
   opCancelRun,
   opCompareRuns,
   opCreateStudy,
@@ -54,6 +51,7 @@ import {
   AntigravityAcpAdapter,
   discoverAntigravityAcpBinary,
 } from '../../../integrations/agents/antigravity/index.js';
+import { ApprovalBindingStore } from './approvals.js';
 import { AutoModeController } from './auto-mode-controller.js';
 import { MockAntigravityAcpAdapter } from './mock-acp.js';
 import { sanitizeInteractiveTurnResult, sanitizeUiTurnEvent } from './sanitize.js';
@@ -70,6 +68,8 @@ export interface WorkbenchServerOptions {
   staticDir?: string;
   /** SSE SQLite WAL polling interval in ms (default 250ms). */
   ssePollIntervalMs?: number;
+  /** Optional TTL in ms for server-prepared human approval bindings (default 10 minutes). */
+  approvalTtlMs?: number;
 }
 
 export interface WorkbenchServerHandle {
@@ -302,6 +302,7 @@ export async function createWorkbenchServer(
   const token = randomBytes(32).toString('hex');
   const { adapter, acpMode, acpDetail } = resolveAdapter(options);
   const autoMode = new AutoModeController();
+  const approvals = new ApprovalBindingStore({ ttlMs: options.approvalTtlMs });
 
   // Active SSE clients for pushing live chat / auto-mode events alongside SQLite WAL events.
   const sseClients = new Set<ServerResponse>();
@@ -536,6 +537,33 @@ export async function createWorkbenchServer(
       return;
     }
 
+    // Read-only server-prepared approval review routes: /api/studies/:id/(approve|approve-unlock|apply)/prepare
+    const prepareMatch = /^\/api\/studies\/([^/]+)\/(approve|approve-unlock|apply)\/prepare$/.exec(pathname);
+    if (prepareMatch && method === 'POST') {
+      const studyId = decodeSegment(prepareMatch[1]!);
+      const kind = prepareMatch[2]!;
+      if (kind === 'approve') {
+        const prepared = withReadStore(store => approvals.prepareStudy(store, projectRoot, studyId));
+        sendJson(res, 200, prepared);
+        return;
+      }
+      if (kind === 'approve-unlock') {
+        const prepared = withReadStore(store => approvals.prepareUnlock(store, projectRoot, studyId));
+        sendJson(res, 200, prepared);
+        return;
+      }
+      const body = await readJsonBody(req);
+      const runId = typeof body.run_id === 'string' ? body.run_id.trim() : '';
+      if (!runId) {
+        sendJson(res, 400, { error: 'run_id is required' });
+        return;
+      }
+      const branchName = typeof body.branch === 'string' && body.branch.trim() ? body.branch.trim() : undefined;
+      const prepared = withReadStore(store => approvals.prepareApply(store, projectRoot, studyId, runId, branchName));
+      sendJson(res, 200, prepared);
+      return;
+    }
+
     // Study-scoped routes: /api/studies/:id[/:action]
     const studyMatch = /^\/api\/studies\/([^/]+)(?:\/([a-z-]+))?$/.exec(pathname);
     if (studyMatch) {
@@ -573,14 +601,14 @@ export async function createWorkbenchServer(
       if (method === 'POST' && action === 'approve') {
         const body = await readJsonBody(req);
         requireConfirmed(body, 'approve study');
-        const result = await withWriteStoreAsync(store => opApproveStudy(store, studyId, async () => true));
+        const result = withWriteStore(store => approvals.commitStudyApproval(store, projectRoot, studyId, body));
         sendJson(res, 200, result);
         return;
       }
       if (method === 'POST' && action === 'approve-unlock') {
         const body = await readJsonBody(req);
         requireConfirmed(body, 'approve study unlock');
-        const result = await withWriteStoreAsync(store => opApproveStudyUnlock(store, studyId, async () => true));
+        const result = withWriteStore(store => approvals.commitUnlockApproval(store, projectRoot, studyId, body));
         sendJson(res, 200, result);
         return;
       }
@@ -633,15 +661,7 @@ export async function createWorkbenchServer(
       if (method === 'POST' && action === 'apply') {
         const body = await readJsonBody(req);
         requireConfirmed(body, 'apply study run');
-        const runId = typeof body.run_id === 'string' ? body.run_id.trim() : '';
-        if (!runId) {
-          sendJson(res, 400, { error: 'run_id is required' });
-          return;
-        }
-        const branchName = typeof body.branch === 'string' && body.branch.trim() ? body.branch.trim() : undefined;
-        const result = await withWriteStoreAsync(store =>
-          opApplyStudyRun(store, studyId, runId, async () => true, { branchName }),
-        );
+        const result = withWriteStore(store => approvals.commitApplyApproval(store, projectRoot, studyId, body));
         sendJson(res, 200, result);
         return;
       }

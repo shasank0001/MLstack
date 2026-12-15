@@ -1,3 +1,11 @@
+export {
+  ApprovalBindingStore,
+  type ApplyApprovalReviewBinding,
+  type ApprovalKind,
+  type ApprovalReviewBinding,
+  type StudyApprovalReviewBinding,
+  type UnlockApprovalReviewBinding,
+} from './approvals.js';
 export { AutoModeController, type LiveAutoModeStatus } from './auto-mode-controller.js';
 export {
   createWorkbenchServer,
