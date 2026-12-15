@@ -528,6 +528,10 @@ export function steerStudy(
 export function consumeSteeringNotes(store: Store, studyId: string, noteIds?: string[]): SteeringNote[] {
   return store.transaction(() => {
     const study = store.study(studyId);
+    // Never consume steering notes on a paused, awaiting-unlock, stopped, or completed study.
+    if ((study.status ?? 'active') !== 'active') {
+      return [];
+    }
     const notes = study.steering_notes ?? [];
     const targetIds = noteIds ? new Set(noteIds) : null;
     const consumed: SteeringNote[] = [];

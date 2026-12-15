@@ -244,6 +244,23 @@ export async function runAutoModeStudy(
     options.onEvent?.(ev);
   };
 
+  const makeAbortedResult = (pushFinalPacket = false): AutoModeRunResult => {
+    const finalPacket = buildStudyStatePacket(store, studyId, packetOpts);
+    if (pushFinalPacket) packets.push(finalPacket);
+    emit({ type: 'stopped', reason: 'aborted', timestamp: new Date().toISOString() });
+    return {
+      study_id: studyId,
+      adapter_name: adapter.name,
+      turns_executed: turnsExecuted,
+      dispatched_runs: dispatchedRuns,
+      checkpoint_evals_dispatched: checkpointEvals,
+      stopped_reason: 'aborted',
+      packets,
+      turns,
+      final_packet: finalPacket,
+    };
+  };
+
   const processCheckpointEvents = async (): Promise<boolean> => {
     const studyRunIds = new Set(store.runsForStudy(studyId).map(r => r.id));
     const newEvents = store.events({ since_seq: lastEventSeq, limit: 100 });
@@ -280,11 +297,11 @@ export async function runAutoModeStudy(
         const ckpt = pendingCheckpoints.shift()!;
         try {
           const evalSpec = await options.onCheckpointSaved(ckpt, store, studyId);
-          if (!evalSpec) continue;
           if (options.signal?.aborted || store.study(studyId).status !== 'active') {
-            pendingCheckpoints.unshift(ckpt);
+            if (evalSpec) pendingCheckpoints.unshift(ckpt);
             break;
           }
+          if (!evalSpec) continue;
           const evalRun: Run = prepareAutonomousRun(store, studyId, {
             ...evalSpec,
             name: evalSpec.name ?? `eval-${ckpt.run_id}-step-${ckpt.step}`,
@@ -342,6 +359,7 @@ export async function runAutoModeStudy(
       if (options.signal?.aborted) return 'aborted';
       reconcile(store);
       const sawEvent = await processCheckpointEvents();
+      if (options.signal?.aborted) return 'aborted';
 
       const freshStudy = store.study(studyId);
       if (freshStudy.status === 'paused' || freshStudy.status === 'paused_awaiting_approval' || freshStudy.status !== 'active') {
@@ -367,6 +385,7 @@ export async function runAutoModeStudy(
         }
       }
       await sleep(pollMs, options.signal);
+      if (options.signal?.aborted) return 'aborted';
     }
     return options.signal?.aborted ? 'aborted' : 'timeout';
   };
@@ -377,6 +396,7 @@ export async function runAutoModeStudy(
       if (options.signal?.aborted) return;
       reconcile(store);
       await processCheckpointEvents();
+      if (options.signal?.aborted) return;
       const active = store.runsForStudy(studyId).filter(r => r.status === 'active');
       if (active.length === 0) return;
       await sleep(pollMs, options.signal);
@@ -385,23 +405,14 @@ export async function runAutoModeStudy(
 
   while (turnsExecuted < maxTurns) {
     if (options.signal?.aborted) {
-      const finalPacket = buildStudyStatePacket(store, studyId, packetOpts);
-      emit({ type: 'stopped', reason: 'aborted', timestamp: new Date().toISOString() });
-      return {
-        study_id: studyId,
-        adapter_name: adapter.name,
-        turns_executed: turnsExecuted,
-        dispatched_runs: dispatchedRuns,
-        checkpoint_evals_dispatched: checkpointEvals,
-        stopped_reason: 'aborted',
-        packets,
-        turns,
-        final_packet: finalPacket,
-      };
+      return makeAbortedResult();
     }
 
     reconcile(store);
     await processCheckpointEvents();
+    if (options.signal?.aborted) {
+      return makeAbortedResult();
+    }
 
     let packet = buildStudyStatePacket(store, studyId, packetOpts);
 
@@ -425,6 +436,7 @@ export async function runAutoModeStudy(
       const pauseDeadline = Date.now() + maxWaitMs;
       while (Date.now() < pauseDeadline) {
         if (options.signal?.aborted) break;
+        reconcile(store);
         const s = store.study(studyId);
         if (s.status !== 'paused') {
           if (s.status === 'active') {
@@ -436,20 +448,7 @@ export async function runAutoModeStudy(
         await sleep(pollMs, options.signal);
       }
       if (options.signal?.aborted) {
-        const finalPacket = buildStudyStatePacket(store, studyId, packetOpts);
-        packets.push(finalPacket);
-        emit({ type: 'stopped', reason: 'aborted', timestamp: new Date().toISOString() });
-        return {
-          study_id: studyId,
-          adapter_name: adapter.name,
-          turns_executed: turnsExecuted,
-          dispatched_runs: dispatchedRuns,
-          checkpoint_evals_dispatched: checkpointEvals,
-          stopped_reason: 'aborted',
-          packets,
-          turns,
-          final_packet: finalPacket,
-        };
+        return makeAbortedResult(true);
       }
       packet = buildStudyStatePacket(store, studyId, packetOpts);
       if (packet.next_action === 'paused') {
@@ -472,28 +471,39 @@ export async function runAutoModeStudy(
     // Wait on busy slot pool until a slot frees, a run finishes, or a checkpoint triggers
     if (packet.next_action === 'awaiting_active_run') {
       const waitRes = await waitForNextEventOrSlot(false);
-      if (waitRes === 'aborted' || waitRes === 'timeout') {
+      if (waitRes === 'aborted' || options.signal?.aborted) {
+        return makeAbortedResult();
+      }
+      if (waitRes === 'timeout') {
         const finalPacket = buildStudyStatePacket(store, studyId, packetOpts);
-        emit({ type: 'stopped', reason: waitRes === 'aborted' ? 'aborted' : 'wait_timeout', timestamp: new Date().toISOString() });
+        emit({ type: 'stopped', reason: 'wait_timeout', timestamp: new Date().toISOString() });
         return {
           study_id: studyId,
           adapter_name: adapter.name,
           turns_executed: turnsExecuted,
           dispatched_runs: dispatchedRuns,
           checkpoint_evals_dispatched: checkpointEvals,
-          stopped_reason: waitRes === 'aborted' ? 'aborted' : 'wait_timeout',
+          stopped_reason: 'wait_timeout',
           packets,
           turns,
           final_packet: finalPacket,
         };
       }
       packet = buildStudyStatePacket(store, studyId, packetOpts);
+      // If study paused while slots were busy (or slots remain occupied), route through loop top
+      // so waitOnPause / pause logic handles it cleanly instead of falling through !packet.can_continue.
+      if (packet.next_action === 'paused' || packet.next_action === 'awaiting_active_run') {
+        continue;
+      }
     }
 
     packets.push(packet);
     if (!packet.can_continue) {
       if (waitForDrain && packet.active_run_ids.length > 0 && packet.next_action === 'budget_exhausted') {
         await drainActiveRuns();
+        if (options.signal?.aborted) {
+          return makeAbortedResult();
+        }
       }
       const finalPacket = buildStudyStatePacket(store, studyId, packetOpts);
       emit({ type: 'stopped', reason: finalPacket.next_action, timestamp: new Date().toISOString() });
@@ -508,6 +518,13 @@ export async function runAutoModeStudy(
         turns,
         final_packet: finalPacket,
       };
+    }
+
+    if (options.signal?.aborted) {
+      return makeAbortedResult();
+    }
+    if ((store.study(studyId).status ?? 'active') !== 'active') {
+      continue;
     }
 
     const pool = packet.slot_pool ?? getSlotPoolStatus(store, studyId);
@@ -528,6 +545,13 @@ export async function runAutoModeStudy(
       throw new Error(`Invalid adapter permissions: allow_execution=true is forbidden in ${mode} mode`);
     }
 
+    if (options.signal?.aborted) {
+      return makeAbortedResult();
+    }
+    if ((store.study(studyId).status ?? 'active') !== 'active') {
+      continue;
+    }
+
     const runsBeforeTurn = store.runsForStudy(studyId).length;
     const deliveredSteeringIds = (packet.steering_notes ?? []).map(n => n.id);
 
@@ -545,6 +569,13 @@ export async function runAutoModeStudy(
     let turnResult: AgentTurnResult;
     const turnDispatchedIds: string[] = [];
     try {
+      if (options.signal?.aborted) {
+        return makeAbortedResult();
+      }
+      if ((store.study(studyId).status ?? 'active') !== 'active') {
+        continue;
+      }
+
       const request: AgentTurnRequest = {
         worktreeDir: turnWorktreeDir,
         statePacket: packet,
