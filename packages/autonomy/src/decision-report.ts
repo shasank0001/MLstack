@@ -134,7 +134,7 @@ export function buildDecisionReport(
   if (baselineRun && chosenRun && baselineRun.id !== chosenRun.run.id) {
     try {
       comparison = compareRunsStatistical(store, [baselineRun.id], [chosenRun.run.id]);
-      deltaVsBaseline = comparison.delta;
+      deltaVsBaseline = comparison.delta !== null ? Math.round(comparison.delta * 1e6) / 1e6 : null;
     } catch {
       deltaVsBaseline = Math.round((chosenRun.summary.value - baselineRun.value) * 1e6) / 1e6;
     }

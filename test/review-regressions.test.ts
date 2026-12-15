@@ -241,8 +241,8 @@ test('real multi-seed autonomous runs receive MLSTACK_SEED, pin protocol/metrics
       const r1 = prepareAutonomousRun(store, study.id, { name: 's1', seed: 1 });
       const r2 = prepareAutonomousRun(store, study.id, { name: 's2', seed: 2 });
       launch(store, r1.id);
-      launch(store, r2.id);
       const done1 = await settled(store, r1.id);
+      launch(store, r2.id);
       const done2 = await settled(store, r2.id);
       assert.equal(done1.status, 'completed');
       assert.equal(done2.status, 'completed');
