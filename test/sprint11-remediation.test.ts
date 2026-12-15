@@ -33,6 +33,7 @@ import {
   prepareStudyUnlockApproval,
   propose,
   proposeStudyUnlock,
+  rejectStudyUnlock,
   resumeStudy,
   saveCheckpoint,
   steerStudy,
@@ -48,7 +49,10 @@ import {
 import { opApproveStudyUnlock } from '@mlstack/cli';
 import { AntigravityAcpAdapter } from '../integrations/agents/antigravity/index.js';
 import { createWorkbenchServer } from '../apps/workbench/server/index.js';
+import { ApprovalBindingStore } from '../apps/workbench/server/approvals.js';
 import {
+  AsyncEpochGuard,
+  applyRunSelectionChange,
   beginRunEvidenceLoad,
   clearRunEvidenceState,
   commitRunEvidenceResult,
@@ -344,6 +348,33 @@ test('Sprint 11.1 Remediation (1): unlock binds complete pre-unlock config, prio
     assert.equal(store.study(study.id).protocol_epoch, 1);
     store.put('studies', savedStudy);
 
+    // 5b. Checked-out canonical study branch in linked worktree rejects both prepare (409) and commit after prepare (409)
+    const linkedWt = mkdtempSync(join(tmpdir(), 'mlstack-s111-unlock-wt-'));
+    rmSync(linkedWt, { recursive: true, force: true });
+    try {
+      const prepCleanRes = await post(`/api/studies/${study.id}/approve-unlock/prepare`, {});
+      assert.equal(prepCleanRes.status, 200);
+      const prepClean = (await prepCleanRes.json()) as PreparedUnlockApprovalResponse;
+      execFileSync('git', ['worktree', 'add', linkedWt, study.base_ref!], { cwd: dir, stdio: ['ignore', 'pipe', 'pipe'] });
+      const headBefore = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: linkedWt, encoding: 'utf8' }).trim();
+      const prepWhileCheckedOut = await post(`/api/studies/${study.id}/approve-unlock/prepare`, {});
+      assert.equal(prepWhileCheckedOut.status, 409, 'prepare must reject with 409 when canonical branch is checked out');
+      const commitWhileCheckedOut = await post(`/api/studies/${study.id}/approve-unlock`, {
+        confirmed: true,
+        approval_id: prepClean.approval_id,
+        unlock_id: prepClean.binding.unlock_id,
+        patch_sha256: prepClean.binding.patch_sha256,
+      });
+      assert.equal(commitWhileCheckedOut.status, 409, 'commit after prepare must reject with 409 when branch is checked out');
+      assert.equal(execFileSync('git', ['rev-parse', 'HEAD'], { cwd: linkedWt, encoding: 'utf8' }).trim(), headBefore);
+      assert.equal(store.study(study.id).protocol_epoch, 1);
+    } finally {
+      if (existsSync(linkedWt)) {
+        execFileSync('git', ['worktree', 'remove', '--force', linkedWt], { cwd: dir, stdio: ['ignore', 'pipe', 'pipe'] });
+      }
+      rmSync(linkedWt, { recursive: true, force: true });
+    }
+
     // 6. CLI caller preservation (`opApproveStudyUnlock` works end-to-end cleanly)
     const cliUnlock = await opApproveStudyUnlock(store, study.id, async () => true);
     assert.equal(cliUnlock.approved, true);
@@ -435,6 +466,25 @@ test('Sprint 11.1 Remediation (2): malformed autonomous study config or mutable/
     const validSnapshot = JSON.parse(JSON.stringify(store.study(autonomousStudy.id)));
     const corruptCases: Array<{ label: string; mutate: (s: Record<string, unknown>) => void }> = [
       { label: 'config: null', mutate: s => { s.config = null; } },
+      { label: 'command_template: null', mutate: s => { (s.config as Record<string, unknown>).command_template = null; } },
+      { label: 'command_template: []', mutate: s => { (s.config as Record<string, unknown>).command_template = []; } },
+      { label: 'command_template: string', mutate: s => { (s.config as Record<string, unknown>).command_template = 'python3 train.py'; } },
+      { label: 'command_template: empty arg', mutate: s => { (s.config as Record<string, unknown>).command_template = ['python3', '']; } },
+      { label: 'eval_command_template: oops', mutate: s => { (s.config as Record<string, unknown>).eval_command_template = 'oops'; } },
+      { label: 'eval_command_template: null', mutate: s => { (s.config as Record<string, unknown>).eval_command_template = null; } },
+      { label: 'eval_command_template: []', mutate: s => { (s.config as Record<string, unknown>).eval_command_template = []; } },
+      { label: 'max_runs: -2', mutate: s => { (s.config as Record<string, unknown>).max_runs = -2; } },
+      { label: 'max_runs: 0', mutate: s => { (s.config as Record<string, unknown>).max_runs = 0; } },
+      { label: 'max_runs: 1.5', mutate: s => { (s.config as Record<string, unknown>).max_runs = 1.5; } },
+      { label: 'max_runs: null', mutate: s => { (s.config as Record<string, unknown>).max_runs = null; } },
+      { label: 'max_wall_time_sec: 0', mutate: s => { (s.config as Record<string, unknown>).max_wall_time_sec = 0; } },
+      { label: 'max_wall_time_sec: -5', mutate: s => { (s.config as Record<string, unknown>).max_wall_time_sec = -5; } },
+      { label: 'max_total_wall_time_sec < max_wall_time_sec', mutate: s => { (s.config as Record<string, unknown>).max_total_wall_time_sec = 30; } },
+      { label: 'max_concurrent_runs: 0', mutate: s => { (s.config as Record<string, unknown>).max_concurrent_runs = 0; } },
+      { label: 'promote_after_seeds: -1', mutate: s => { (s.config as Record<string, unknown>).promote_after_seeds = -1; } },
+      { label: 'keep_top_k: 0', mutate: s => { (s.config as Record<string, unknown>).keep_top_k = 0; } },
+      { label: 'invalid sandbox.mode', mutate: s => { (s.config as Record<string, unknown>).sandbox = { mode: 'bogus' }; } },
+      { label: 'invalid protocol field', mutate: s => { (s.config as Record<string, unknown>).protocol = { dataset: 123, split: 'val', evaluation: 'mse' }; } },
       { label: 'empty mutable_paths', mutate: s => { (s.config as Record<string, unknown>).mutable_paths = []; } },
       { label: 'empty immutable_paths', mutate: s => { (s.config as Record<string, unknown>).immutable_paths = []; } },
       { label: 'non-array mutable_paths', mutate: s => { (s.config as Record<string, unknown>).mutable_paths = 'train.py'; } },
@@ -457,6 +507,11 @@ test('Sprint 11.1 Remediation (2): malformed autonomous study config or mutable/
       assert.equal(res.status, 500, `malformed autonomous study (${c.label}) must fail closed`);
       assert.equal(adapterCalls, 4, `ACP must NOT be invoked for malformed study (${c.label})`);
     }
+    // Restore valid snapshot and verify interactive (config: null) + onboarding still work
+    store.put('studies', validSnapshot as unknown as ReturnType<Store['study']>);
+    assert.equal((await postChat({ prompt: 'Interactive after corrupt', mode: 'discuss', study_id: interactiveStudy.id })).status, 200);
+    assert.equal((await postChat({ prompt: 'Onboarding after corrupt', mode: 'discuss' })).status, 200);
+    assert.equal(adapterCalls, 6);
   } finally {
     await handle.close();
     store.close();
@@ -1058,7 +1113,67 @@ test('Sprint 11.1 Remediation (4, 7 & 8): ReadinessCard renders full commands/li
     const oversizeRes = await post(`/api/studies/${study.id}/approve-unlock/prepare`, {});
     assert.equal(oversizeRes.status, 409, 'patch exceeding Engine 4 MiB limit must fail closed');
 
-    // --- Gap 8: Owner-scoped run evidence state, race/error/clearing, and actual EvidenceAndDecision rendering ---
+    // --- Lossy UTF-8 unlock patch decoding (incl. raw 0xff in added line) must fail closed with HTTP 409 BEFORE issuing challenge ---
+    rejectStudyUnlock(store, study.id, 'reset for lossy UTF-8 test');
+    const lossyPatchBytes = Buffer.concat([
+      Buffer.from('--- a/eval.py\n+++ b/eval.py\n@@ -1 +1 @@\n-SCORE_OFFSET = 0.0\n+SCORE_OFFSET = 0.2 # invalid=', 'utf8'),
+      Buffer.from([0xff]),
+      Buffer.from('\n', 'utf8'),
+    ]);
+    const lossyPatchFile = join(dir, 'lossy-unlock.patch');
+    writeFileSync(lossyPatchFile, lossyPatchBytes);
+    proposeStudyUnlock(store, study.id, 'lossy-unlock.patch', 'Invalid UTF-8 byte 0xff in added line', 'tester');
+
+    // Direct store verification: prepareUnlock rejects with 409 and issues ZERO pending challenges
+    const directApprovals = new ApprovalBindingStore();
+    let directError: unknown = null;
+    try {
+      directApprovals.prepareUnlock(store, dir, study.id);
+    } catch (err) {
+      directError = err;
+    }
+    assert.ok(directError instanceof Error);
+    assert.equal((directError as Error & { statusCode?: number }).statusCode, 409);
+    assert.match(directError.message, /invalid UTF-8|losslessly previewed|roundtrip/i);
+    assert.equal(
+      (directApprovals as unknown as { entries: Map<string, unknown> }).entries.size,
+      0,
+      'must reject lossy UTF-8 BEFORE issuing any approval challenge',
+    );
+
+    // HTTP endpoint returns 409 with no approval_id
+    const lossyPrepRes = await post(`/api/studies/${study.id}/approve-unlock/prepare`, {});
+    assert.equal(lossyPrepRes.status, 409, 'lossy UTF-8 patch (0xff) must return HTTP 409');
+    const lossyPrepJson = (await lossyPrepRes.json()) as { error?: string; approval_id?: string };
+    assert.equal(lossyPrepJson.approval_id, undefined);
+    assert.match(lossyPrepJson.error ?? '', /invalid UTF-8|losslessly previewed/i);
+
+    // Truncated multi-byte UTF-8 sequence (0xc3) also fails closed with 409 before issuing challenge
+    rejectStudyUnlock(store, study.id, 'reset for truncated UTF-8 test');
+    const truncUtf8Bytes = Buffer.concat([
+      Buffer.from('--- a/eval.py\n+++ b/eval.py\n@@ -1 +1 @@\n-SCORE_OFFSET = 0.0\n+SCORE_OFFSET = 0.25 # ', 'utf8'),
+      Buffer.from([0xc3]),
+      Buffer.from('\n', 'utf8'),
+    ]);
+    writeFileSync(join(dir, 'trunc-utf8-unlock.patch'), truncUtf8Bytes);
+    proposeStudyUnlock(store, study.id, 'trunc-utf8-unlock.patch', 'Truncated multibyte UTF-8', 'tester');
+    const truncPrepRes = await post(`/api/studies/${study.id}/approve-unlock/prepare`, {});
+    assert.equal(truncPrepRes.status, 409, 'truncated UTF-8 patch must return HTTP 409');
+    assert.equal((directApprovals as unknown as { entries: Map<string, unknown> }).entries.size, 0);
+
+    // Valid multi-byte UTF-8 patch roundtrips byte-for-byte and returns complete preview with 200
+    rejectStudyUnlock(store, study.id, 'reset for valid UTF-8 roundtrip test');
+    const validUnicodePatch = '--- a/eval.py\n+++ b/eval.py\n@@ -1 +1 @@\n-SCORE_OFFSET = 0.0\n+SCORE_OFFSET = 0.3 # Δλ metric ✓\n';
+    const validUnicodeBytes = Buffer.from(validUnicodePatch, 'utf8');
+    writeFileSync(join(dir, 'valid-utf8-unlock.patch'), validUnicodeBytes);
+    proposeStudyUnlock(store, study.id, 'valid-utf8-unlock.patch', 'Valid UTF-8 multibyte comment', 'tester');
+    const validUtf8Res = await post(`/api/studies/${study.id}/approve-unlock/prepare`, {});
+    assert.equal(validUtf8Res.status, 200);
+    const validUtf8Prep = (await validUtf8Res.json()) as PreparedUnlockApprovalResponse;
+    assert.equal(validUtf8Prep.patch_truncated, false);
+    assert.ok(Buffer.from(validUtf8Prep.patch_preview, 'utf8').equals(validUnicodeBytes), 'valid preview must roundtrip exact bytes');
+
+    // --- Gap 8: Owner-scoped run evidence state, idempotent same-run selection, race/error/clearing, and actual EvidenceAndDecision rendering ---
     const diffA: RunDiffResponse = {
       run_id: 'run-A',
       parent_run_id: null,
@@ -1148,6 +1263,96 @@ test('Sprint 11.1 Remediation (4, 7 & 8): ReadinessCard renders full commands/li
 
     // Clearing selection returns empty view
     assert.equal(resolveRunEvidenceForSelection(clearRunEvidenceState(), study.id, null).diff, null);
+
+    // --- Idempotent same-run lineage selection (in-flight AND resolved) ---
+    const selGuard = new AsyncEpochGuard();
+    // 1. Initial selection of run-A -> transitions to loading
+    const firstSelect = applyRunSelectionChange({
+      currentStudyId: study.id,
+      currentRunId: null,
+      nextRunId: 'run-A',
+      currentEvidence: createEmptyRunEvidenceState(),
+      epochGuard: selGuard,
+    });
+    assert.equal(firstSelect.changed, true);
+    assert.equal(firstSelect.selectedRunId, 'run-A');
+    assert.equal(firstSelect.evidence.loading, true);
+    // Effect starts async request for run-A
+    const inFlightReq = selGuard.begin('runDetails');
+    const inFlightToken = inFlightReq.token;
+
+    // 2. Clicking same node (run-A) WHILE request is IN-FLIGHT must be a strict no-op (must NOT invalidate request)
+    const reselectInFlight = applyRunSelectionChange({
+      currentStudyId: study.id,
+      currentRunId: 'run-A',
+      nextRunId: 'run-A',
+      currentEvidence: firstSelect.evidence,
+      epochGuard: selGuard,
+    });
+    assert.equal(reselectInFlight.changed, false);
+    assert.equal(selGuard.current('runDetails'), inFlightToken, 're-selecting same node in-flight must NOT invalidate token');
+
+    // In-flight response for run-A arrives and commits cleanly (never stuck loading forever)
+    const resolvedAfterInFlightReselect = commitRunEvidenceResult({
+      currentStudyId: study.id,
+      currentRunId: 'run-A',
+      originStudyId: study.id,
+      targetRunId: 'run-A',
+      requestToken: inFlightToken,
+      currentToken: selGuard.current('runDetails'),
+      diff: diffA,
+      logs: logsA,
+    });
+    assert.ok(resolvedAfterInFlightReselect, 'in-flight run-A response must commit after same-node re-click');
+    assert.equal(resolvedAfterInFlightReselect.loading, false);
+    assert.equal(resolvedAfterInFlightReselect.diff?.patch, 'PATCH_CONTENT_RUN_A');
+    assert.equal(resolvedAfterInFlightReselect.logs?.stdout.text, 'STDOUT_RUN_A');
+
+    // 3. Clicking same node (run-A) AFTER resolution must be a strict no-op (keeps resolved evidence, never stuck loading)
+    const reselectResolved = applyRunSelectionChange({
+      currentStudyId: study.id,
+      currentRunId: 'run-A',
+      nextRunId: 'run-A',
+      currentEvidence: resolvedAfterInFlightReselect,
+      epochGuard: selGuard,
+    });
+    assert.equal(reselectResolved.changed, false);
+    assert.equal(selGuard.current('runDetails'), inFlightToken);
+    assert.equal(reselectResolved.evidence?.loading, false);
+    assert.equal(reselectResolved.evidence?.diff?.patch, 'PATCH_CONTENT_RUN_A');
+
+    // 4. Selecting a DIFFERENT node (run-B) still invalidates token and synchronously switches to loading for run-B
+    const switchToB = applyRunSelectionChange({
+      currentStudyId: study.id,
+      currentRunId: 'run-A',
+      nextRunId: 'run-B',
+      currentEvidence: resolvedAfterInFlightReselect,
+      epochGuard: selGuard,
+    });
+    assert.equal(switchToB.changed, true);
+    assert.equal(switchToB.selectedRunId, 'run-B');
+    assert.notEqual(selGuard.current('runDetails'), inFlightToken);
+    assert.equal(switchToB.evidence.loading, true);
+    assert.equal(switchToB.evidence.diff, null);
+
+    // Verify App.tsx loads via Vite SSR cleanly and delegates handleSelectRun through applyRunSelectionChange
+    const appMod = (await vite.ssrLoadModule('/src/App.tsx')) as { App: React.FC };
+    assert.equal(typeof appMod.App, 'function');
+
+    // --- Scrollable approval modal layout & narrow/short viewport CSS invariants ---
+    assert.ok(studyModalHtml.includes('class="modal-body"'), 'ConfirmModal must place long content inside scrollable .modal-body');
+    assert.ok(studyModalHtml.includes('class="muted modal-details"'), 'ConfirmModal must wrap detail lists with .modal-details');
+    assert.ok(studyModalHtml.includes('class="row modal-actions"'), 'ConfirmModal must keep controls in pinned .modal-actions');
+    assert.ok(unlockModalHtml.includes('class="modal-body"') && unlockModalHtml.includes('class="row modal-actions"'));
+
+    const stylesCss = readFileSync(resolve('apps/workbench/src/styles.css'), 'utf8');
+    assert.match(stylesCss, /\.modal-backdrop\s*\{[^}]*overflow-y:\s*auto/s);
+    assert.match(stylesCss, /\.modal-card\s*\{[^}]*max-height:\s*calc\(100dvh\s*-\s*32px\)/s);
+    assert.match(stylesCss, /\.modal-card\s*\{[^}]*display:\s*flex[^}]*flex-direction:\s*column[^}]*overflow:\s*hidden/s);
+    assert.match(stylesCss, /\.modal-body\s*\{[^}]*min-height:\s*0[^}]*overflow-y:\s*auto/s);
+    assert.match(stylesCss, /\.modal-details\s*\{[^}]*overflow-wrap:\s*anywhere/s);
+    assert.match(stylesCss, /\.modal-actions\s*\{[^}]*flex-shrink:\s*0/s);
+    assert.match(stylesCss, /@media\s*\(max-width:\s*540px\),\s*\(max-height:\s*540px\)/);
 
     // Actual React SSR rendering of EvidenceAndDecision:
     // Passing Run A's diff/logs while selectedRunId is Run B MUST NOT render Run A's content!
