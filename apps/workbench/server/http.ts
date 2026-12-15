@@ -8,6 +8,7 @@ import {
   metricPoints,
   readLiveMetrics,
   Store,
+  validateAutonomousStudyConfig,
   validateRelativeWorktreePath,
   type Run,
   type Study,
@@ -329,24 +330,11 @@ function validateStudyPathArray(raw: unknown, label: string, requireNonEmpty: bo
 function resolveValidatedChatStudyPaths(study: Study): { mutablePaths: string[]; immutablePaths: string[] } {
   const mode = study.mode ?? 'interactive';
   if (mode === 'autonomous') {
-    const cfg = study.config as unknown;
-    if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) {
-      throw new Error('Malformed autonomous study: missing or invalid study.config');
-    }
-    const cfgObj = cfg as Record<string, unknown>;
-    const mutablePaths = validateStudyPathArray(cfgObj.mutable_paths, 'mutable_paths', true);
-    const immutablePaths = validateStudyPathArray(cfgObj.immutable_paths, 'immutable_paths', true);
-    for (const imm of immutablePaths) {
-      if (pathMatchesTier(imm, mutablePaths)) {
-        throw new Error(`Malformed autonomous study: path "${imm}" overlaps mutable_paths and immutable_paths`);
-      }
-    }
-    for (const mut of mutablePaths) {
-      if (pathMatchesTier(mut, immutablePaths)) {
-        throw new Error(`Malformed autonomous study: path "${mut}" overlaps mutable_paths and immutable_paths`);
-      }
-    }
-    return { mutablePaths, immutablePaths };
+    const validated = validateAutonomousStudyConfig(study.config);
+    return {
+      mutablePaths: validated.mutable_paths,
+      immutablePaths: validated.immutable_paths,
+    };
   }
   if (mode === 'interactive') {
     if (study.config === undefined || study.config === null) {

@@ -370,7 +370,21 @@ export class ApprovalBindingStore {
         `Unlock patch exceeds Engine review limit (${MAX_IMMUTABLE_FILE_BYTES} bytes); refusing to issue approval`,
       );
     }
-    const patchText = patchBytes.toString('utf8');
+    let patchText: string;
+    try {
+      patchText = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(patchBytes);
+    } catch {
+      throw httpError(
+        409,
+        'Unlock patch contains invalid UTF-8 or binary byte sequences that cannot be losslessly previewed; refusing to issue approval',
+      );
+    }
+    if (!Buffer.from(patchText, 'utf8').equals(patchBytes)) {
+      throw httpError(
+        409,
+        'Unlock patch failed exact UTF-8 byte roundtrip verification; refusing to issue approval',
+      );
+    }
     const epoch = study.protocol_epoch ?? 1;
 
     const binding: UnlockApprovalReviewBinding = {
