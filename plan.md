@@ -1,6 +1,6 @@
 # MLStack — project plan and progress
 
-**Phase 2 · Sprint 11 complete (Thin ML Workbench UI) · 15 December 2026.** Shipped `apps/workbench/` (React + Vite + TypeScript frontend + thin `node:http`/SSE backend server launched via `mlctl ui [--port <n>] [--host <addr>] [--project <dir>] [--mock-acp]`), strict localhost (`127.0.0.1`) binding with DNS-rebinding protection and per-launch random CSRF session token (`X-MLStack-Token`) + explicit UI confirmation modals for human-gated actions (`Approve Study`, `Approve Unlock`, `Apply Change`), live SQLite WAL SSE event streaming (`events.seq`, `auto_mode.*`, `job.*`, `checkpoint_saved`, `watchdog.triggered`), interactive Antigravity ACP chat with offline mock fallback and host mode enforcement (`discuss`/`plan`/`act`), Study Contract readiness card, Auto Mode + `Pause → Steer → Resume` + live slot pool bar, epoch-separated metric trajectory & Pareto frontier charts, experiment lineage tree, evidence/diff/log inspector, and morning-after decision report with branch-only `Apply Change` (`mlstack/apply-<run_id>`, leaving `main` untouched) — verified offline (**188/188 passing, 0 failures, 0 skips, 0 live model calls, 0 import cycles**). Phase 2 is complete; Phase 3 (Multi-machine `SSHBackend` & Codex harness) is next.
+**Phase 2 · Sprint 11 complete (Thin ML Workbench UI) · 15 December 2026.** Shipped `apps/workbench/` (React + Vite + TypeScript frontend + thin `node:http`/SSE backend server launched via `mlctl ui [--port <n>] [--host <addr>] [--project <dir>] [--mock-acp]`), strict localhost (`127.0.0.1`) binding with DNS-rebinding protection and per-launch random CSRF session token (`X-MLStack-Token`) + explicit UI confirmation modals for human-gated actions (`Approve Study`, `Approve Unlock`, `Apply Change`), live SQLite WAL SSE event streaming (`events.seq`, `auto_mode.*`, `job.*`, `checkpoint_saved`, `watchdog.triggered`), interactive Antigravity ACP chat with offline mock fallback and host mode enforcement (`discuss`/`plan`/`act`), Study Contract readiness card, Auto Mode + `Pause → Steer → Resume` + live slot pool bar, epoch-separated metric trajectory & Pareto frontier charts, experiment lineage tree, evidence/diff/log inspector, and morning-after decision report with branch-only `Apply Change` (`mlstack/apply-<run_id>`, leaving `main` untouched) — verified offline (**188/188 passing, 0 failures, 0 skips, 0 live model calls, 0 import cycles**). Phase 2 is complete. The next planned work is the [conversation-first workbench](#conversation-first-workbench). Phase 3 remains on the roadmap.
 
 This is the persistent project tracker for MLStack. Update it as the project develops: keep the roadmap, locked decisions, completed work, current focus, verification results, and remaining work in one place. A written implementation is not considered validated until its behavior has been checked.
 
@@ -32,7 +32,7 @@ MLStack is **ML experiment infrastructure, evaluation rigor, and research method
 | `@mlstack/cli` | Canonical `mlctl --json` operational CLI and formatting | Public APIs of the packages above |
 | `skills/`, `workflows/` | Portable Markdown ML methodology and reusable research workflows (usable without installing Engine) | None (optional `mlctl` integration) |
 | `integrations/` | Optional external hosts & adapters (`agents/antigravity`, `agents/codex`, legacy `pi`, `mlflow`, `trackio`, `dataset-inspect`, `memory`) | `@mlstack/contracts` + target module public API |
-| `apps/workbench/` | Future thin ML Workbench UI (Phase 2) consuming Engine/Evaluate/Autonomy APIs and event stream | Public module APIs |
+| `apps/workbench/` | Local React workbench and HTTP/SSE server consuming Engine/Evaluate/Autonomy APIs and events | Public module APIs |
 
 ---
 
@@ -170,7 +170,26 @@ Goal: Prove every package works independently and together before unfreezing fea
 
 ---
 
-## Phase 3 · Scale-out & extended harnesses (deferred until Phase 2 validation)
+## Conversation-first workbench
+
+**Planning · 15 December 2026.** Keep the existing Linux web app and `mlctl ui` entry point. Use the selected T3 Code-style Version A design with a project → study → thread sidebar, central conversation, bottom composer and expandable experiment inspector. Antigravity handles interactive reasoning. MLStack owns permissions, jobs, evidence and scientific decisions. This is a proposed sequence, with no runtime changes shipped.
+
+### Migration outline
+
+- [ ] **1. Prove the chat integration.** Render one offline mock turn with text, tool progress, cancellation and an error using assistant-ui in the React 19 client. Check dependency compatibility and keep the existing UI available. Verify Antigravity discovery and initialization separately from provider availability.
+- [ ] **2. Isolate conversations.** Scope requests, replies, events and drafts by project, study, thread and turn. Test switching studies mid-response and reconnecting without duplicate messages. Decide project switching and transcript storage before implementing persistence. Keep interactive context separate from Auto Mode’s fresh turns.
+- [ ] **3. Build the workspace.** Add the Version A shell, thread search and creation, keyboard navigation, theme controls, onboarding and clear offline or disconnected states. Wire study creation and baseline adoption to existing operations. Keep chat usable with no study selected.
+- [ ] **4. Connect experiments.** Reuse run detail for live steps, compare for selected runs and report data for completed trajectories and Pareto analysis. Add lineage, logs, artifacts, resource usage and watchdog events to the resizable inspector. Label missing live samples and separate training steps from protocol epochs.
+- [ ] **5. Complete supervision and review.** Preserve readiness, unlock review, explicit approval and separate start. Distinguish Pause, Steer, Resume, Stop Auto Mode and Cancel Run. Link the morning summary to evidence, caveats and the exact candidate diff. Bind confirmation to that candidate and show the returned branch and commit.
+- [ ] **6. Validate and switch defaults.** Exercise cold start, two simultaneous threads, stale events, failure recovery, approvals, branch-only apply and narrow screens offline. Run type checks, boundary tests and the deterministic suite. Verify the previous UI can still use the same studies and evidence before retiring it.
+
+Keep ledger schemas 2 and 3 readable, existing jobs and evidence intact, and the CLI and Pi integration independent of frontend dependencies. Preserve localhost and session-token enforcement, host workflow modes and source-bound approvals. No automatic session imports, provider substitutions or live evaluations.
+
+**Planning baseline.** `npm run check` passed. The compiled workbench, Antigravity ACP, Auto Mode and package-boundary suites passed 13/13 offline. This checks the existing implementation only.
+
+---
+
+## Phase 3 · Scale-out & extended harnesses
 
 - [ ] **Multi-machine compute (`SSHBackend`):** Plug remote Linux GPU boxes into Engine's `ExecutionBackend` (`git diff`/`bundle` code sync, read-only cached datasets with hash verification, live metrics/heartbeat streaming, on-demand checkpoint transfer for cross-machine mid-training evals).
 - [ ] **Codex harness (extended goal):** Implement `integrations/agents/codex/` behind the exact same `AgentAdapter` interface.
