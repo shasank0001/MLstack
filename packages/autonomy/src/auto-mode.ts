@@ -489,6 +489,12 @@ export async function runAutoModeStudy(
           final_packet: finalPacket,
         };
       }
+      if (pendingCheckpoints.length > 0) {
+        await processCheckpointEvents();
+        if (options.signal?.aborted) {
+          return makeAbortedResult();
+        }
+      }
       packet = buildStudyStatePacket(store, studyId, packetOpts);
       // If study paused while slots were busy (or slots remain occupied), route through loop top
       // so waitOnPause / pause logic handles it cleanly instead of falling through !packet.can_continue.
