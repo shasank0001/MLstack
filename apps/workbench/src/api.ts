@@ -8,6 +8,7 @@ import type {
   PreparedUnlockApprovalResponse,
   ReportDataResponse,
   RunDiffResponse,
+  RunLogsResponse,
   RunTreeNode,
   StatusResponse,
   StudyReadinessReport,
@@ -71,12 +72,7 @@ export const fetchRunDiff = (runId: string) =>
   apiFetch<RunDiffResponse>(`/api/runs/${encodeURIComponent(runId)}/diff`);
 
 export const fetchRunLogs = (runId: string) =>
-  apiFetch<{
-    run_id: string;
-    status: string;
-    stdout: { text: string };
-    stderr: { text: string };
-  }>(`/api/runs/${encodeURIComponent(runId)}/logs?tail=8192`);
+  apiFetch<RunLogsResponse>(`/api/runs/${encodeURIComponent(runId)}/logs?tail=8192`);
 
 export const prepareApproveStudy = (studyId: string) =>
   apiFetch<PreparedStudyApprovalResponse>(`/api/studies/${encodeURIComponent(studyId)}/approve/prepare`, {
@@ -120,6 +116,16 @@ export const approveUnlock = (studyId: string, prepared: PreparedUnlockApprovalR
       base_ref_sha: prepared.binding.base_ref_sha,
       protocol_epoch: prepared.binding.protocol_epoch,
       immutable_digest: prepared.binding.immutable_digest,
+      ...(prepared.binding.pre_unlock_approval_digest !== undefined
+        ? { pre_unlock_approval_digest: prepared.binding.pre_unlock_approval_digest }
+        : {}),
+      ...(prepared.binding.prior_approved_at !== undefined
+        ? { prior_approved_at: prepared.binding.prior_approved_at }
+        : {}),
+      ...(prepared.binding.prior_approval_digest !== undefined
+        ? { prior_approval_digest: prepared.binding.prior_approval_digest }
+        : {}),
+      ...(prepared.binding.root_run_id !== undefined ? { root_run_id: prepared.binding.root_run_id } : {}),
     }),
   });
 

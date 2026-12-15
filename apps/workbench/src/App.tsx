@@ -31,14 +31,20 @@ import { ReadinessCard } from './components/ReadinessCard';
 import {
   acceptScopedChatSseEvent,
   AsyncEpochGuard,
+  beginRunEvidenceLoad,
   beginScopedChatTurn,
+  clearRunEvidenceState,
+  commitRunEvidenceResult,
   commitScopedSteeringResult,
+  createEmptyRunEvidenceState,
   createScopedChatState,
   createScopedSteeringState,
   finishScopedChatTurn,
+  resolveRunEvidenceForSelection,
   setScopedChatDraft,
   setScopedSteeringDraft,
   studyScopeKey,
+  type ScopedRunEvidenceState,
 } from './state';
 import type {
   AgentMode,
@@ -50,7 +56,6 @@ import type {
   PreparedStudyApprovalResponse,
   PreparedUnlockApprovalResponse,
   ReportDataResponse,
-  RunDiffResponse,
   RunTreeNode,
   StatusResponse,
   StudyReadinessReport,
@@ -79,8 +84,7 @@ export const App: React.FC = () => {
   const [reportData, setReportData] = useState<ReportDataResponse | null>(null);
   const [decision, setDecision] = useState<DecisionReportResponse | null>(null);
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
-  const [runDiff, setRunDiff] = useState<RunDiffResponse | null>(null);
-  const [runLogs, setRunLogs] = useState<{ stdout: { text: string }; stderr: { text: string } } | null>(null);
+  const [runEvidence, setRunEvidence] = useState<ScopedRunEvidenceState>(createEmptyRunEvidenceState);
 
   const [sseConnected, setSseConnected] = useState(false);
   const [recentEvents, setRecentEvents] = useState<LedgerEvent[]>([]);
@@ -128,8 +132,12 @@ export const App: React.FC = () => {
           ? currentSelected
           : (st.studies.at(-1)?.id ?? null);
       if (activeId !== currentSelected) {
+        epochGuardRef.current.invalidate('runDetails');
         selectedStudyIdRef.current = activeId;
+        selectedRunIdRef.current = null;
         setSelectedStudyId(activeId);
+        setSelectedRunId(null);
+        setRunEvidence(clearRunEvidenceState());
       }
       if (activeId) {
         await refreshStudyDetails(activeId);
@@ -160,8 +168,7 @@ export const App: React.FC = () => {
       setTree([]);
       setReportData(null);
       setDecision(null);
-      setRunDiff(null);
-      setRunLogs(null);
+      setRunEvidence(clearRunEvidenceState());
       setRecentEvents([]);
       if (nextStudyId) {
         void refreshStudyDetails(nextStudyId);
@@ -169,6 +176,13 @@ export const App: React.FC = () => {
     },
     [refreshStudyDetails],
   );
+
+  const handleSelectRun = useCallback((nextRunId: string | null) => {
+    epochGuardRef.current.invalidate('runDetails');
+    selectedRunIdRef.current = nextRunId;
+    setSelectedRunId(nextRunId);
+    setRunEvidence(nextRunId ? beginRunEvidenceLoad(selectedStudyIdRef.current, nextRunId) : clearRunEvidenceState());
+  }, []);
 
   const scheduleRefresh = useCallback(() => {
     if (refreshTimerRef.current !== null) return;
@@ -185,28 +199,41 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (!selectedRunId) {
       epochGuardRef.current.invalidate('runDetails');
-      setRunDiff(null);
-      setRunLogs(null);
+      setRunEvidence(clearRunEvidenceState());
       return;
     }
     const targetRunId = selectedRunId;
-    const originStudyId = selectedStudyIdRef.current;
+    const originStudyId = selectedStudyId;
     const req = epochGuardRef.current.begin('runDetails');
-    void Promise.all([
-      fetchRunDiff(targetRunId).catch(() => null),
-      fetchRunLogs(targetRunId).catch(() => null),
-    ]).then(([diff, logs]) => {
-      if (
-        !req.isCurrent() ||
-        selectedRunIdRef.current !== targetRunId ||
-        selectedStudyIdRef.current !== originStudyId
-      ) {
-        return;
+    setRunEvidence(beginRunEvidenceLoad(originStudyId, targetRunId));
+
+    const diffPromise = fetchRunDiff(targetRunId).then(
+      diff => ({ diff, error: null as string | null }),
+      err => ({ diff: null, error: err instanceof Error ? err.message : String(err) }),
+    );
+    const logsPromise = fetchRunLogs(targetRunId).then(
+      logs => ({ logs, error: null as string | null }),
+      err => ({ logs: null, error: err instanceof Error ? err.message : String(err) }),
+    );
+
+    void Promise.all([diffPromise, logsPromise]).then(([diffRes, logsRes]) => {
+      const committed = commitRunEvidenceResult({
+        currentStudyId: selectedStudyIdRef.current,
+        currentRunId: selectedRunIdRef.current,
+        originStudyId,
+        targetRunId,
+        requestToken: req.token,
+        currentToken: epochGuardRef.current.current('runDetails'),
+        diff: diffRes.diff,
+        logs: logsRes.logs,
+        diffError: diffRes.error,
+        logsError: logsRes.error,
+      });
+      if (committed) {
+        setRunEvidence(committed);
       }
-      setRunDiff(diff);
-      setRunLogs(logs);
     });
-  }, [selectedRunId]);
+  }, [selectedRunId, selectedStudyId]);
 
   // Live SSE subscription scoped by this tab's client_id and active study.
   useEffect(() => {
@@ -355,6 +382,7 @@ export const App: React.FC = () => {
 
   const selectedStudy = status?.studies.find(s => s.id === selectedStudyId) ?? null;
   const activeAutoMode = selectedStudyId ? (status?.auto_mode[selectedStudyId] ?? null) : null;
+  const visibleRunEvidence = resolveRunEvidenceForSelection(runEvidence, selectedStudyId, selectedRunId);
 
   return (
     <div className="app-shell">
@@ -529,14 +557,17 @@ export const App: React.FC = () => {
             reportData={reportData}
             tree={tree}
             selectedRunId={selectedRunId}
-            onSelectRun={setSelectedRunId}
+            onSelectRun={handleSelectRun}
           />
 
           <EvidenceAndDecision
             studyId={selectedStudyId}
             selectedRunId={selectedRunId}
-            runDiff={runDiff}
-            runLogs={runLogs}
+            runDiff={visibleRunEvidence.diff}
+            runLogs={visibleRunEvidence.logs}
+            runEvidenceLoading={visibleRunEvidence.loading}
+            runDiffError={visibleRunEvidence.diffError}
+            runLogsError={visibleRunEvidence.logsError}
             decision={decision}
             busy={busy}
             onPrepareApplyRun={(studyId, runId) => handlePrepare(() => prepareApplyStudyRun(studyId, runId))}

@@ -4,6 +4,8 @@ import type {
   ChatSsePayload,
   LedgerEvent,
   LiveAutoModeStatus,
+  RunDiffResponse,
+  RunLogsResponse,
   StudyReadinessReport,
   StudySummary,
 } from './types.js';
@@ -197,6 +199,128 @@ export function filterStudyLedgerEvent(
     studyRunIds.has(ev.aggregate_id) ||
     studyJobIds.has(ev.aggregate_id)
   );
+}
+
+export interface RunEvidenceOwner {
+  studyId: string | null;
+  runId: string;
+}
+
+export interface ScopedRunEvidenceState {
+  owner: RunEvidenceOwner | null;
+  loading: boolean;
+  diff: RunDiffResponse | null;
+  logs: RunLogsResponse | null;
+  diffError: string | null;
+  logsError: string | null;
+}
+
+export interface ResolvedRunEvidenceView {
+  loading: boolean;
+  diff: RunDiffResponse | null;
+  logs: RunLogsResponse | null;
+  diffError: string | null;
+  logsError: string | null;
+}
+
+export function createEmptyRunEvidenceState(): ScopedRunEvidenceState {
+  return {
+    owner: null,
+    loading: false,
+    diff: null,
+    logs: null,
+    diffError: null,
+    logsError: null,
+  };
+}
+
+export function clearRunEvidenceState(): ScopedRunEvidenceState {
+  return createEmptyRunEvidenceState();
+}
+
+export function beginRunEvidenceLoad(
+  studyId: string | null,
+  runId: string,
+): ScopedRunEvidenceState {
+  return {
+    owner: { studyId, runId },
+    loading: true,
+    diff: null,
+    logs: null,
+    diffError: null,
+    logsError: null,
+  };
+}
+
+export function commitRunEvidenceResult(params: {
+  currentStudyId: string | null;
+  currentRunId: string | null;
+  originStudyId: string | null;
+  targetRunId: string;
+  requestToken: number;
+  currentToken: number;
+  diff: RunDiffResponse | null;
+  logs: RunLogsResponse | null;
+  diffError?: string | null;
+  logsError?: string | null;
+}): ScopedRunEvidenceState | null {
+  if (
+    params.requestToken !== params.currentToken ||
+    params.currentStudyId !== params.originStudyId ||
+    params.currentRunId !== params.targetRunId
+  ) {
+    return null;
+  }
+  const diffMatches = params.diff && params.diff.run_id === params.targetRunId ? params.diff : null;
+  const logsMatches = params.logs && params.logs.run_id === params.targetRunId ? params.logs : null;
+  const diffError =
+    params.diffError ??
+    (params.diff && params.diff.run_id !== params.targetRunId
+      ? `Run diff owner mismatch (expected ${params.targetRunId})`
+      : null);
+  const logsError =
+    params.logsError ??
+    (params.logs && params.logs.run_id !== params.targetRunId
+      ? `Run logs owner mismatch (expected ${params.targetRunId})`
+      : null);
+  return {
+    owner: { studyId: params.originStudyId, runId: params.targetRunId },
+    loading: false,
+    diff: diffMatches,
+    logs: logsMatches,
+    diffError,
+    logsError,
+  };
+}
+
+/**
+ * Resolve run diff & logs strictly for the current (selectedStudyId, selectedRunId) selection.
+ * Never exposes a previously selected run's evidence under a newly selected run while loading or on race/error.
+ */
+export function resolveRunEvidenceForSelection(
+  state: ScopedRunEvidenceState,
+  selectedStudyId: string | null,
+  selectedRunId: string | null,
+): ResolvedRunEvidenceView {
+  if (!selectedRunId) {
+    return { loading: false, diff: null, logs: null, diffError: null, logsError: null };
+  }
+  if (
+    !state.owner ||
+    state.owner.studyId !== selectedStudyId ||
+    state.owner.runId !== selectedRunId
+  ) {
+    return { loading: true, diff: null, logs: null, diffError: null, logsError: null };
+  }
+  const diff = state.diff && state.diff.run_id === selectedRunId ? state.diff : null;
+  const logs = state.logs && state.logs.run_id === selectedRunId ? state.logs : null;
+  return {
+    loading: state.loading,
+    diff,
+    logs,
+    diffError: state.diffError,
+    logsError: state.logsError,
+  };
 }
 
 export interface AutoModeDisplayState {

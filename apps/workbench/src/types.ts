@@ -234,6 +234,27 @@ export interface DecisionReportResponse {
   patch: string | null;
 }
 
+export interface RunLogsResponse {
+  run_id: string;
+  status?: string;
+  stdout: { text: string };
+  stderr: { text: string };
+}
+
+export interface StudySandboxSummary {
+  mode?: 'auto' | 'required' | 'off';
+  allow_network?: boolean;
+  memory_max?: string;
+  cpu_quota?: string;
+  tasks_max?: number;
+}
+
+export interface StudyProtocolSummary {
+  dataset: string | null;
+  split: string | null;
+  evaluation: string | null;
+}
+
 export interface PreparedStudyApprovalResponse {
   approval_id: string;
   created_at: string;
@@ -252,13 +273,30 @@ export interface PreparedStudyApprovalResponse {
     root_run_source_digest: string | null;
     command_template: string[];
     eval_command_template: string[] | null;
+    metric?: string | null;
+    direction?: 'maximize' | 'minimize' | null;
+    protocol?: StudyProtocolSummary | null;
     immutable_paths: string[];
     mutable_paths: string[];
+    allowed_output_paths?: string[];
+    symlink_caches?: Record<string, string>;
     max_runs: number;
     max_wall_time_sec: number;
     max_total_wall_time_sec: number;
+    max_concurrent_runs?: number;
+    promote_after_seeds?: number;
+    promote_require_ci?: boolean;
+    keep_top_k?: number | null;
+    auto_prune?: boolean;
+    auto_promote?: boolean;
+    warn_eval_peeks?: number | null;
+    sandbox?: StudySandboxSummary | null;
+    sinks?: string[];
+    watchdogs?: Record<string, unknown> | null;
     immutable_digest: string;
     approval_digest: string;
+    prior_approved_at?: string | null;
+    prior_approval_digest?: string | null;
   };
   prompt: string;
 }
@@ -277,15 +315,45 @@ export interface PreparedUnlockApprovalResponse {
     next_protocol_epoch: number;
     base_ref: string;
     base_ref_sha: string;
+    root_run_id?: string | null;
+    root_run_source_digest?: string | null;
+    command_template?: string[];
+    eval_command_template?: string[] | null;
+    metric?: string | null;
+    direction?: 'maximize' | 'minimize' | null;
+    protocol?: StudyProtocolSummary | null;
+    immutable_paths?: string[];
+    mutable_paths?: string[];
+    allowed_output_paths?: string[];
+    symlink_caches?: Record<string, string>;
+    max_runs?: number;
+    max_wall_time_sec?: number;
+    max_total_wall_time_sec?: number;
+    max_concurrent_runs?: number;
+    promote_after_seeds?: number;
+    promote_require_ci?: boolean;
+    keep_top_k?: number | null;
+    auto_prune?: boolean;
+    auto_promote?: boolean;
+    warn_eval_peeks?: number | null;
+    sandbox?: StudySandboxSummary | null;
+    sinks?: string[];
+    watchdogs?: Record<string, unknown> | null;
     immutable_digest: string;
+    pre_unlock_approval_digest?: string;
+    prior_approved_at?: string | null;
+    prior_approval_digest?: string | null;
     unlock_id: string;
     patch_path: string;
     patch_sha256: string;
+    patch_bytes?: number;
     reason: string;
     proposed_at: string;
     proposed_by: string;
   };
   patch_preview: string;
+  patch_bytes?: number;
+  patch_truncated?: boolean;
   prompt: string;
 }
 

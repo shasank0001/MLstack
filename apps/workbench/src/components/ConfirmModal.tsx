@@ -7,6 +7,7 @@ export interface ConfirmModalProps {
   details?: string[];
   codePreview?: string | null;
   confirmLabel: string;
+  confirmDisabled?: boolean;
   variant?: 'ok' | 'warn' | 'danger' | 'primary';
   busy?: boolean;
   onCancel: () => void;
@@ -20,6 +21,7 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
   details,
   codePreview,
   confirmLabel,
+  confirmDisabled = false,
   variant = 'primary',
   busy = false,
   onCancel,
@@ -52,7 +54,12 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
           <button type="button" onClick={onCancel} disabled={busy}>
             Cancel
           </button>
-          <button type="button" className={`btn-${variant}`} onClick={onConfirm} disabled={busy}>
+          <button
+            type="button"
+            className={`btn-${variant}`}
+            onClick={onConfirm}
+            disabled={busy || confirmDisabled}
+          >
             {busy ? 'Working...' : confirmLabel}
           </button>
         </div>

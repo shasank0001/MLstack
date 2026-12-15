@@ -4,6 +4,7 @@ import type {
   DecisionReportResponse,
   PreparedApplyApprovalResponse,
   RunDiffResponse,
+  RunLogsResponse,
 } from '../types';
 import { ConfirmModal } from './ConfirmModal';
 
@@ -11,11 +12,16 @@ export interface EvidenceAndDecisionProps {
   studyId: string | null;
   selectedRunId: string | null;
   runDiff: RunDiffResponse | null;
-  runLogs: { stdout: { text: string }; stderr: { text: string } } | null;
+  runLogs: RunLogsResponse | null;
+  runEvidenceLoading?: boolean;
+  runDiffError?: string | null;
+  runLogsError?: string | null;
   decision: DecisionReportResponse | null;
   busy: boolean;
   onPrepareApplyRun: (studyId: string, runId: string) => Promise<PreparedApplyApprovalResponse | null>;
   onApplyRun: (studyId: string, prepared: PreparedApplyApprovalResponse) => Promise<void>;
+  /** Optional initial active tab (used for deterministic rendering checks). */
+  initialTab?: 'decision' | 'diff' | 'logs';
 }
 
 export const EvidenceAndDecision: React.FC<EvidenceAndDecisionProps> = ({
@@ -23,12 +29,16 @@ export const EvidenceAndDecision: React.FC<EvidenceAndDecisionProps> = ({
   selectedRunId,
   runDiff,
   runLogs,
+  runEvidenceLoading = false,
+  runDiffError = null,
+  runLogsError = null,
   decision,
   busy,
   onPrepareApplyRun,
   onApplyRun,
+  initialTab = 'decision',
 }) => {
-  const [tab, setTab] = useState<'decision' | 'diff' | 'logs'>('decision');
+  const [tab, setTab] = useState<'decision' | 'diff' | 'logs'>(initialTab);
   const [preparedApply, setPreparedApply] = useState<PreparedApplyApprovalResponse | null>(null);
   const [preparing, setPreparing] = useState(false);
 
@@ -44,6 +54,9 @@ export const EvidenceAndDecision: React.FC<EvidenceAndDecisionProps> = ({
   }, [studyId]);
 
   const recommended = decision?.report.recommended_run ?? null;
+  // Defense-in-depth owner guard: never render diff or logs belonging to a different run than selectedRunId.
+  const matchedRunDiff = selectedRunId && runDiff && runDiff.run_id === selectedRunId ? runDiff : null;
+  const matchedRunLogs = selectedRunId && runLogs && runLogs.run_id === selectedRunId ? runLogs : null;
 
   const handleOpenApply = async (targetRunId: string) => {
     if (!studyId) return;
@@ -165,19 +178,31 @@ export const EvidenceAndDecision: React.FC<EvidenceAndDecisionProps> = ({
 
       {tab === 'diff' && (
         <div>
-          {!runDiff ? (
+          {!selectedRunId ? (
             <p className="muted" style={{ margin: 0 }}>
               Select a run in the lineage tree to inspect its immutable evidence diff.
+            </p>
+          ) : runEvidenceLoading ? (
+            <p className="muted" style={{ margin: 0 }}>
+              Loading evidence diff for {selectedRunId}...
+            </p>
+          ) : runDiffError ? (
+            <p className="muted" style={{ margin: 0, color: '#fca5a5' }}>
+              Failed to load diff for {selectedRunId}: {runDiffError}
+            </p>
+          ) : !matchedRunDiff ? (
+            <p className="muted" style={{ margin: 0 }}>
+              No diff evidence available for {selectedRunId}.
             </p>
           ) : (
             <>
               <div className="row" style={{ marginBottom: 8 }}>
-                <span className="mono muted">run: {runDiff.run_id}</span>
-                {runDiff.parent_run_id && <span className="mono muted">parent: {runDiff.parent_run_id}</span>}
-                {runDiff.worktree_branch && <span className="badge">{runDiff.worktree_branch}</span>}
+                <span className="mono muted">run: {matchedRunDiff.run_id}</span>
+                {matchedRunDiff.parent_run_id && <span className="mono muted">parent: {matchedRunDiff.parent_run_id}</span>}
+                {matchedRunDiff.worktree_branch && <span className="badge">{matchedRunDiff.worktree_branch}</span>}
               </div>
               <pre className="diff-box">
-                {runDiff.patch || runDiff.mutable_diff || '(No code changes recorded for this run)'}
+                {matchedRunDiff.patch || matchedRunDiff.mutable_diff || '(No code changes recorded for this run)'}
               </pre>
             </>
           )}
@@ -186,23 +211,35 @@ export const EvidenceAndDecision: React.FC<EvidenceAndDecisionProps> = ({
 
       {tab === 'logs' && (
         <div>
-          {!runLogs ? (
+          {!selectedRunId ? (
             <p className="muted" style={{ margin: 0 }}>
               Select a run to inspect stdout/stderr logs.
+            </p>
+          ) : runEvidenceLoading ? (
+            <p className="muted" style={{ margin: 0 }}>
+              Loading logs for {selectedRunId}...
+            </p>
+          ) : runLogsError ? (
+            <p className="muted" style={{ margin: 0, color: '#fca5a5' }}>
+              Failed to load logs for {selectedRunId}: {runLogsError}
+            </p>
+          ) : !matchedRunLogs ? (
+            <p className="muted" style={{ margin: 0 }}>
+              No logs available for {selectedRunId}.
             </p>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
               <div>
                 <div className="muted" style={{ marginBottom: 4 }}>
-                  stdout (tail)
+                  stdout (tail) · {matchedRunLogs.run_id}
                 </div>
-                <pre className="diff-box">{runLogs.stdout.text || '(empty)'}</pre>
+                <pre className="diff-box">{matchedRunLogs.stdout.text || '(empty)'}</pre>
               </div>
               <div>
                 <div className="muted" style={{ marginBottom: 4 }}>
-                  stderr (tail)
+                  stderr (tail) · {matchedRunLogs.run_id}
                 </div>
-                <pre className="diff-box">{runLogs.stderr.text || '(empty)'}</pre>
+                <pre className="diff-box">{matchedRunLogs.stderr.text || '(empty)'}</pre>
               </div>
             </div>
           )}

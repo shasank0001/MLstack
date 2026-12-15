@@ -17,6 +17,95 @@ export interface ReadinessCardProps {
   onPrepareApproveUnlock: (studyId: string) => Promise<PreparedUnlockApprovalResponse | null>;
   onApproveUnlock: (studyId: string, prepared: PreparedUnlockApprovalResponse) => Promise<void>;
   onRejectUnlock: (studyId: string) => Promise<void>;
+  /** Optional initial server-prepared approval reviews (used for deterministic rendering checks). */
+  initialPreparedStudyApproval?: PreparedStudyApprovalResponse | null;
+  initialPreparedUnlockApproval?: PreparedUnlockApprovalResponse | null;
+}
+
+function formatSandboxLine(sandbox: PreparedStudyApprovalResponse['binding']['sandbox']): string {
+  const mode = sandbox?.mode ?? 'auto';
+  const allowNetwork = sandbox?.allow_network ?? false;
+  const parts = [`mode=${mode}`, `allow_network=${String(allowNetwork)}`];
+  if (sandbox?.memory_max) parts.push(`memory_max=${sandbox.memory_max}`);
+  if (sandbox?.cpu_quota) parts.push(`cpu_quota=${sandbox.cpu_quota}`);
+  if (sandbox?.tasks_max !== undefined) parts.push(`tasks_max=${sandbox.tasks_max}`);
+  return `Sandbox: ${parts.join(', ')}`;
+}
+
+export function formatStudyApprovalDetails(binding: PreparedStudyApprovalResponse['binding']): string[] {
+  const lines: string[] = [
+    `Project: ${binding.project_root}`,
+    `Study ID: ${binding.study_id} (epoch ${binding.protocol_epoch})`,
+    `Base ref: ${binding.base_ref} (${binding.base_ref_sha.slice(0, 12)})`,
+    `command_template: ${JSON.stringify(binding.command_template)}`,
+    `eval_command_template: ${binding.eval_command_template ? JSON.stringify(binding.eval_command_template) : 'null'}`,
+    `Immutable paths: ${JSON.stringify(binding.immutable_paths)}`,
+    `Immutable SHA-256: ${binding.immutable_digest.slice(0, 16)}`,
+    `Mutable paths: ${JSON.stringify(binding.mutable_paths)}`,
+    `Limits: max_runs=${binding.max_runs}, max_wall_time_sec=${binding.max_wall_time_sec}s, max_total_wall_time_sec=${binding.max_total_wall_time_sec}s, max_concurrent_runs=${binding.max_concurrent_runs ?? 1}`,
+    `Promotion & retention: promote_after_seeds=${binding.promote_after_seeds ?? 1}, promote_require_ci=${String(Boolean(binding.promote_require_ci))}, auto_promote=${String(Boolean(binding.auto_promote))}, auto_prune=${String(Boolean(binding.auto_prune))}${binding.keep_top_k != null ? `, keep_top_k=${binding.keep_top_k}` : ''}${binding.warn_eval_peeks != null ? `, warn_eval_peeks=${binding.warn_eval_peeks}` : ''}`,
+    formatSandboxLine(binding.sandbox),
+  ];
+  if (binding.metric || binding.direction || binding.protocol) {
+    lines.push(
+      `Metric & protocol: metric=${binding.metric ?? '(unpinned)'}, direction=${binding.direction ?? '(unpinned)'}${binding.protocol ? `, protocol=${JSON.stringify(binding.protocol)}` : ''}`,
+    );
+  }
+  if (binding.allowed_output_paths && binding.allowed_output_paths.length > 0) {
+    lines.push(`Allowed output paths: ${JSON.stringify(binding.allowed_output_paths)}`);
+  }
+  if (binding.symlink_caches && Object.keys(binding.symlink_caches).length > 0) {
+    lines.push(`Symlink caches: ${JSON.stringify(binding.symlink_caches)}`);
+  }
+  if (binding.watchdogs && Object.keys(binding.watchdogs).length > 0) {
+    lines.push(`Watchdogs: ${JSON.stringify(binding.watchdogs)}`);
+  }
+  if (binding.sinks && binding.sinks.length > 0) {
+    lines.push(`Sinks: ${JSON.stringify(binding.sinks)}`);
+  }
+  lines.push(`Approval digest: ${binding.approval_digest.slice(0, 16)}`);
+  return lines;
+}
+
+export function isUnlockPreviewComplete(prepared: PreparedUnlockApprovalResponse | null): boolean {
+  if (!prepared) return false;
+  if (prepared.patch_truncated === true) return false;
+  if (typeof prepared.patch_preview !== 'string' || prepared.patch_preview.length === 0) return false;
+  return true;
+}
+
+export function formatUnlockApprovalDetails(prepared: PreparedUnlockApprovalResponse): string[] {
+  const b = prepared.binding;
+  const lines: string[] = [
+    `Project: ${b.project_root}`,
+    `Study ID: ${b.study_id}`,
+    `Unlock ID: ${b.unlock_id}`,
+    `Reason: ${b.reason}`,
+    `Base ref: ${b.base_ref} (${b.base_ref_sha.slice(0, 12)})`,
+    `Patch: ${b.patch_path}${prepared.patch_bytes !== undefined ? ` (${prepared.patch_bytes} bytes)` : ''}`,
+    `Patch SHA-256: ${b.patch_sha256}`,
+  ];
+  if (b.command_template) {
+    lines.push(`command_template: ${JSON.stringify(b.command_template)}`);
+  }
+  if (b.eval_command_template !== undefined) {
+    lines.push(`eval_command_template: ${b.eval_command_template ? JSON.stringify(b.eval_command_template) : 'null'}`);
+  }
+  if (b.max_runs !== undefined && b.max_wall_time_sec !== undefined && b.max_total_wall_time_sec !== undefined) {
+    lines.push(
+      `Limits: max_runs=${b.max_runs}, max_wall_time_sec=${b.max_wall_time_sec}s, max_total_wall_time_sec=${b.max_total_wall_time_sec}s, max_concurrent_runs=${b.max_concurrent_runs ?? 1}`,
+    );
+  }
+  if (b.pre_unlock_approval_digest) {
+    lines.push(`Pre-unlock config digest: ${b.pre_unlock_approval_digest.slice(0, 16)}`);
+  }
+  if (b.prior_approved_at !== undefined) {
+    lines.push(`Prior approval: ${b.prior_approved_at ?? '(unapproved)'}`);
+  }
+  if (!isUnlockPreviewComplete(prepared)) {
+    lines.push('BLOCKED: Complete frozen unlock patch preview is unavailable or truncated; confirmation is disabled.');
+  }
+  return lines;
 }
 
 export const ReadinessCard: React.FC<ReadinessCardProps> = ({
@@ -28,9 +117,15 @@ export const ReadinessCard: React.FC<ReadinessCardProps> = ({
   onPrepareApproveUnlock,
   onApproveUnlock,
   onRejectUnlock,
+  initialPreparedStudyApproval = null,
+  initialPreparedUnlockApproval = null,
 }) => {
-  const [preparedStudyApproval, setPreparedStudyApproval] = useState<PreparedStudyApprovalResponse | null>(null);
-  const [preparedUnlockApproval, setPreparedUnlockApproval] = useState<PreparedUnlockApprovalResponse | null>(null);
+  const [preparedStudyApproval, setPreparedStudyApproval] = useState<PreparedStudyApprovalResponse | null>(
+    initialPreparedStudyApproval,
+  );
+  const [preparedUnlockApproval, setPreparedUnlockApproval] = useState<PreparedUnlockApprovalResponse | null>(
+    initialPreparedUnlockApproval,
+  );
   const [preparing, setPreparing] = useState(false);
 
   const studyIdRef = useRef<string | null>(study?.id ?? null);
@@ -221,21 +316,7 @@ export const ReadinessCard: React.FC<ReadinessCardProps> = ({
             ? `Confirm human approval for "${preparedStudyApproval.binding.study_title}" (${preparedStudyApproval.binding.study_id}). This binds the exact reviewed configuration and immutable path digests.`
             : ''
         }
-        details={
-          preparedStudyApproval
-            ? [
-                `Project: ${preparedStudyApproval.binding.project_root}`,
-                `Study ID: ${preparedStudyApproval.binding.study_id} (epoch ${preparedStudyApproval.binding.protocol_epoch})`,
-                `Base ref: ${preparedStudyApproval.binding.base_ref} (${preparedStudyApproval.binding.base_ref_sha.slice(0, 12)})`,
-                `Command: ${JSON.stringify(preparedStudyApproval.binding.command_template)}`,
-                `Immutable paths: ${preparedStudyApproval.binding.immutable_paths.join(', ') || '(none)'}`,
-                `Immutable SHA-256: ${preparedStudyApproval.binding.immutable_digest.slice(0, 16)}`,
-                `Mutable paths: ${preparedStudyApproval.binding.mutable_paths.join(', ') || '(none)'}`,
-                `Approval digest: ${preparedStudyApproval.binding.approval_digest.slice(0, 16)}`,
-                `Budget: max_runs=${preparedStudyApproval.binding.max_runs}, max_wall_time_sec=${preparedStudyApproval.binding.max_wall_time_sec}s, max_total=${preparedStudyApproval.binding.max_total_wall_time_sec}s`,
-              ]
-            : []
-        }
+        details={preparedStudyApproval ? formatStudyApprovalDetails(preparedStudyApproval.binding) : []}
         confirmLabel="Confirm & Approve Study"
         variant="ok"
         busy={busy}
@@ -252,30 +333,21 @@ export const ReadinessCard: React.FC<ReadinessCardProps> = ({
         title="Approve Immutable-Path Unlock"
         description={
           preparedUnlockApproval
-            ? `Approve unlock proposal for "${preparedUnlockApproval.binding.study_title}". This bumps protocol_epoch from ${preparedUnlockApproval.binding.protocol_epoch} to ${preparedUnlockApproval.binding.next_protocol_epoch}.`
+            ? isUnlockPreviewComplete(preparedUnlockApproval)
+              ? `Approve unlock proposal for "${preparedUnlockApproval.binding.study_title}". This bumps protocol_epoch from ${preparedUnlockApproval.binding.protocol_epoch} to ${preparedUnlockApproval.binding.next_protocol_epoch}.`
+              : `Cannot confirm unlock proposal for "${preparedUnlockApproval.binding.study_title}": complete frozen patch preview is unavailable or truncated.`
             : ''
         }
-        details={
-          preparedUnlockApproval
-            ? [
-                `Project: ${preparedUnlockApproval.binding.project_root}`,
-                `Study ID: ${preparedUnlockApproval.binding.study_id}`,
-                `Unlock ID: ${preparedUnlockApproval.binding.unlock_id}`,
-                `Reason: ${preparedUnlockApproval.binding.reason}`,
-                `Base ref: ${preparedUnlockApproval.binding.base_ref} (${preparedUnlockApproval.binding.base_ref_sha.slice(0, 12)})`,
-                `Patch: ${preparedUnlockApproval.binding.patch_path}`,
-                `Patch SHA-256: ${preparedUnlockApproval.binding.patch_sha256}`,
-              ]
-            : []
-        }
-        codePreview={preparedUnlockApproval?.patch_preview ?? null}
+        details={preparedUnlockApproval ? formatUnlockApprovalDetails(preparedUnlockApproval) : []}
+        codePreview={isUnlockPreviewComplete(preparedUnlockApproval) ? preparedUnlockApproval!.patch_preview : null}
         confirmLabel="Confirm & Approve Unlock"
+        confirmDisabled={!isUnlockPreviewComplete(preparedUnlockApproval)}
         variant="warn"
         busy={busy}
         onCancel={() => setPreparedUnlockApproval(null)}
         onConfirm={() => {
           const frozen = preparedUnlockApproval;
-          if (!frozen) return;
+          if (!frozen || !isUnlockPreviewComplete(frozen)) return;
           void onApproveUnlock(frozen.binding.study_id, frozen).finally(() => setPreparedUnlockApproval(null));
         }}
       />
