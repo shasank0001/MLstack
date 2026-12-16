@@ -77,6 +77,8 @@ if structured and os.environ.get('MLSTACK_METRICS_JSONL_PATH'):
     );
     initGitRepo(root);
     await runMlctl(['init', '--project', root]);
+    // These fixtures exercise local evidence only. Avoid a detached publisher racing teardown.
+    writeFileSync(join(root, '.mlstack', 'sinks.json'), JSON.stringify({ sinks: ['fixture-local-only'] }));
 
     const interRes = await runMlctl([
       'study', 'create', '--project', root,
@@ -270,6 +272,8 @@ if structured and os.environ.get('MLSTACK_METRICS_JSONL_PATH'):
     );
     initGitRepo(root);
     await runMlctl(['init', '--project', root]);
+    // These fixtures exercise local evidence only. Avoid a detached publisher racing teardown.
+    writeFileSync(join(root, '.mlstack', 'sinks.json'), JSON.stringify({ sinks: ['fixture-local-only'] }));
 
     const studyRes = await runMlctl([
       'study', 'create', '--project', root,
@@ -460,6 +464,8 @@ if os.environ.get('MLSTACK_METRICS_JSONL_PATH'):
     );
     initGitRepo(root);
     await runMlctl(['init', '--project', root]);
+    // These fixtures exercise local evidence only. Avoid a detached publisher racing teardown.
+    writeFileSync(join(root, '.mlstack', 'sinks.json'), JSON.stringify({ sinks: ['fixture-local-only'] }));
 
     const studyRes = await runMlctl([
       'study', 'create', '--project', root,
