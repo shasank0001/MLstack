@@ -166,25 +166,29 @@ function parseSessionUpdate(
   return null;
 }
 
+function isProposal(value: unknown): value is ProposedRunSpecInput {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const { name, seed } = value as Record<string, unknown>;
+  if (name !== undefined && (typeof name !== 'string' || !name.trim())) return false;
+  if (seed !== undefined && !Number.isSafeInteger(seed)) return false;
+  return name !== undefined || seed !== undefined;
+}
+
 function extractProposedRunsFromText(text: string): ProposedRunSpecInput[] {
+  if (!/```mlstack-proposal\b/i.test(text)) return [];
   const match = /```mlstack-proposal\s*\n([\s\S]*?)```/i.exec(text);
-  if (!match || !match[1]) return [];
+  const invalid = new AcpProtocolError('invalid_response', 'Invalid ACP proposal block');
+  if (!match?.[1]) throw invalid;
+  let parsed: unknown;
   try {
-    const parsed = JSON.parse(match[1].trim()) as unknown;
-    if (Array.isArray(parsed)) {
-      return parsed.filter((x): x is ProposedRunSpecInput => Boolean(x && typeof x === 'object'));
-    }
-    if (parsed && typeof parsed === 'object') {
-      const obj = parsed as Record<string, unknown>;
-      if (Array.isArray(obj.runs)) {
-        return obj.runs.filter((x): x is ProposedRunSpecInput => Boolean(x && typeof x === 'object'));
-      }
-      return [parsed as ProposedRunSpecInput];
-    }
+    parsed = JSON.parse(match[1]);
   } catch {
-    /* Ignore malformed proposal block. */
+    throw invalid;
   }
-  return [];
+  const runs = Array.isArray(parsed) ? parsed
+    : parsed && typeof parsed === 'object' && 'runs' in parsed ? parsed.runs : [parsed];
+  if (!Array.isArray(runs) || !runs.every(isProposal)) throw invalid;
+  return runs;
 }
 
 function saveTranscript(
@@ -494,7 +498,6 @@ export class AntigravityAcpAdapter implements AgentAdapter {
       if (reason !== 'end_turn') {
         throw new AcpProtocolError('invalid_response', 'ACP prompt did not complete successfully');
       }
-      const isProposal = (value: unknown) => value !== null && typeof value === 'object' && !Array.isArray(value);
       if (
         (promptRes.summary !== undefined && typeof promptRes.summary !== 'string') ||
         (promptRes.proposedRuns !== undefined &&

@@ -74,7 +74,7 @@ rl.on('line', (line) => {
       method: 'session/update',
       params: { sid, update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Dispatching train run on GPU 0.' } } },
     });
-    const payload = '\`\`\`mlstack-proposal\\n' + JSON.stringify([{ name: 'acp-train-gpu0', seed: 101 }]) + '\\n\`\`\`';
+    const payload = '\`\`\`mlstack-proposal\\n' + (process.env.TEST_FENCED ?? JSON.stringify([{ name: 'acp-train-gpu0', seed: 101 }])) + '\\n\`\`\`';
     send({
       jsonrpc: '2.0',
       method: 'session/update',
@@ -169,10 +169,16 @@ writeFileSync(process.env.MLSTACK_METRICS_PATH, JSON.stringify({
           { ...proposal, stopReason: 'refusal' }, { ...proposal, stopReason: 'max_tokens' },
           { ...proposal, stopReason: 'max_turn_requests' }, { ...proposal, stopReason: 'unknown' },
           { ...proposal, stopReason: 'cancelled' }, proposal, null, { stopReason: 'end_turn', proposedRuns: 'invalid' },
+          { stopReason: 'end_turn', proposedRuns: [{}] },
+          { stopReason: 'end_turn', proposedRunSpec: { name: 'bad', seed: 'invalid' } },
+          'invalid-json', '[{"name":"valid"},null]', '{"runs":[[]]}',
         ]) {
+          const fixture = typeof terminal === 'string'
+            ? { TEST_FENCED: terminal }
+            : { TEST_TERMINAL: JSON.stringify(terminal) };
           const refused = await runAutoModeStudy(store, study.id, new AntigravityAcpAdapter({
             executablePath: process.execPath, args: [mockAcp],
-            env: { ...process.env, TEST_TERMINAL: JSON.stringify(terminal) },
+            env: { ...process.env, ...fixture },
           }), { maxTurns: 1 });
           assert.equal(refused.turns.length, 1);
           assert.ok(['failed', 'paused', 'cancelled'].includes(refused.turns[0]!.status));
