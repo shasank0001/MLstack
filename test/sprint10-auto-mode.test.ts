@@ -13,6 +13,7 @@ import {
   reconcile,
   runDirectory,
   saveCheckpoint,
+  steerStudy,
 } from '@mlstack/engine';
 import {
   runAutoModeStudy,
@@ -79,7 +80,8 @@ rl.on('line', (line) => {
       method: 'session/update',
       params: { sid, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: payload } } },
     });
-    send({ jsonrpc: '2.0', id: prompt.id, result: { stopReason: 'end_turn' } });
+    const result = process.env.TEST_TERMINAL ? JSON.parse(process.env.TEST_TERMINAL) : { stopReason: 'end_turn' };
+    send({ jsonrpc: '2.0', id: prompt.id, result });
   }
 });
 `,
@@ -159,6 +161,28 @@ writeFileSync(process.env.MLSTACK_METRICS_PATH, JSON.stringify({
           maxTurns: 1, permissions: { mode: 'act', allow_execution: true },
         }), /allow_execution=true is forbidden in act mode/);
 
+        // The fixture streams a valid proposal before the terminal response.
+        // Even a simultaneous structured proposal cannot authorize a refused turn.
+        const proposal = { proposedRuns: [{ name: 'acp-train-gpu0', seed: 101 }] };
+        steerStudy(store, study.id, 'Keep this until successful completion');
+        for (const terminal of [
+          { ...proposal, stopReason: 'refusal' }, { ...proposal, stopReason: 'max_tokens' },
+          { ...proposal, stopReason: 'max_turn_requests' }, { ...proposal, stopReason: 'unknown' },
+          { ...proposal, stopReason: 'cancelled' }, proposal, null, { stopReason: 'end_turn', proposedRuns: 'invalid' },
+        ]) {
+          const refused = await runAutoModeStudy(store, study.id, new AntigravityAcpAdapter({
+            executablePath: process.execPath, args: [mockAcp],
+            env: { ...process.env, TEST_TERMINAL: JSON.stringify(terminal) },
+          }), { maxTurns: 1 });
+          assert.equal(refused.turns.length, 1);
+          assert.ok(['failed', 'paused', 'cancelled'].includes(refused.turns[0]!.status));
+          assert.equal(refused.turns[0]?.proposedRuns, undefined);
+          assert.equal(refused.turns[0]?.proposedRunSpec, undefined);
+          assert.deepEqual(refused.dispatched_runs, []);
+          assert.equal(store.runsForStudy(study.id).length, 0);
+          assert.equal(store.study(study.id).steering_notes?.[0]?.consumed_at, null);
+        }
+
         const events: AutoModeEvent[] = [];
         let savedMidCkpt = false;
 
@@ -200,6 +224,7 @@ writeFileSync(process.env.MLSTACK_METRICS_PATH, JSON.stringify({
 
           assert.equal(result.adapter_name, 'antigravity-acp');
           assert.equal(result.turns_executed, 1);
+          assert.ok(store.study(study.id).steering_notes?.[0]?.consumed_at);
           assert.ok(result.turns[0]?.events?.some(ev => ev.type === 'permission' && !ev.allowed));
           assert.equal(result.checkpoint_evals_dispatched.length, 1);
           assert.ok(result.dispatched_runs.length >= 2);

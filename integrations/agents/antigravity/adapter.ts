@@ -481,23 +481,42 @@ export class AntigravityAcpAdapter implements AgentAdapter {
         };
       }
 
-      const combinedText = messageChunks.join('').trim() || promptRes?.summary || '';
+      // A streamed proposal is provisional until ACP explicitly ends the turn.
+      const reason = promptRes?.stopReason;
+      if (reason === 'max_tokens' || reason === 'max_turn_requests' || reason === 'paused') {
+        return {
+          summary: messageChunks.join('').trim() || 'Antigravity ACP paused before completing the turn.',
+          status: 'paused',
+          transcriptRef: maybeSaveTranscript(),
+          events,
+        };
+      }
+      if (reason !== 'end_turn') {
+        throw new AcpProtocolError('invalid_response', 'ACP prompt did not complete successfully');
+      }
+      const isProposal = (value: unknown) => value !== null && typeof value === 'object' && !Array.isArray(value);
+      if (
+        (promptRes.summary !== undefined && typeof promptRes.summary !== 'string') ||
+        (promptRes.proposedRuns !== undefined &&
+          (!Array.isArray(promptRes.proposedRuns) || !promptRes.proposedRuns.every(isProposal))) ||
+        (promptRes.proposedRunSpec !== undefined && !isProposal(promptRes.proposedRunSpec))
+      ) {
+        throw new AcpProtocolError('invalid_response', 'Invalid ACP prompt result');
+      }
+      const combinedText = messageChunks.join('').trim() || promptRes.summary || '';
       const extractedRuns =
-        promptRes?.proposedRuns ??
-        (promptRes?.proposedRunSpec ? [promptRes.proposedRunSpec] : extractProposedRunsFromText(combinedText));
+        promptRes.proposedRuns ??
+        (promptRes.proposedRunSpec ? [promptRes.proposedRunSpec] : extractProposedRunsFromText(combinedText));
       const limitedRuns =
         request.maxProposedRuns && request.maxProposedRuns > 0
           ? extractedRuns.slice(0, request.maxProposedRuns)
           : extractedRuns;
 
-      let status: AgentTurnResult['status'] = limitedRuns.length > 0 ? 'proposed' : 'completed';
-      if (promptRes?.stopReason === 'max_tokens' || promptRes?.stopReason === 'paused') status = 'paused';
-
       return {
         summary: combinedText || 'Antigravity ACP turn finished without a text response.',
         ...(limitedRuns[0] ? { proposedRunSpec: limitedRuns[0] } : {}),
         ...(limitedRuns.length > 0 ? { proposedRuns: limitedRuns } : {}),
-        status,
+        status: limitedRuns.length > 0 ? 'proposed' : 'completed',
         transcriptRef: maybeSaveTranscript(),
         events,
       };
