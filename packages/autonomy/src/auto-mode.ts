@@ -49,6 +49,7 @@ export type AutoModeEvent =
   | { type: 'stopped'; reason: string; timestamp: string };
 
 export interface AutoModeOptions {
+  verifyProject?: () => void;
   /** Maximum number of agent turns to execute in this Auto Mode invocation. */
   maxTurns?: number;
   /** Event/slot polling interval in milliseconds (default 150ms). */
@@ -312,6 +313,7 @@ export async function runAutoModeStudy(
           if (options.signal?.aborted || store.study(studyId).status !== 'active') {
             break;
           }
+          options.verifyProject?.();
           const evalJob: Job = launch(store, evalRun.id);
           const deviceIds = evalJob.device_ids ?? [];
           const rec = {
@@ -567,6 +569,7 @@ export async function runAutoModeStudy(
     if (isolateTurnWorktree) {
       const turnBaseRef = resolveTurnBaseRef(store, studyId);
       if (turnBaseRef) {
+        options.verifyProject?.();
         scratchWorktree = createTurnScratchWorktree(store, turnBaseRef);
       }
     }
@@ -610,6 +613,7 @@ export async function runAutoModeStudy(
       });
 
       turnResult = await adapter.runTurn(request);
+      options.verifyProject?.();
       turns.push(turnResult);
       turnsExecuted += 1;
 
@@ -672,6 +676,7 @@ export async function runAutoModeStudy(
               applyTurnPatchToRunWorktree(store, run, verifiedTurnPatch);
             }
             if (options.signal?.aborted || store.study(studyId).status !== 'active') break;
+            options.verifyProject?.();
             const job = launch(store, run.id);
             const deviceIds = job.device_ids ?? [];
             const rec = {

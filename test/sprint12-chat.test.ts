@@ -1,3 +1,4 @@
+import './workbench-state.js';
 import { pickPermissionOptionId } from '../integrations/agents/antigravity/permissions.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

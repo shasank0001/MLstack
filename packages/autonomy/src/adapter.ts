@@ -24,6 +24,7 @@ export type AgentTurnEvent =
   | { type: 'status'; state: string; detail?: string; timestamp: string };
 
 export interface AgentTurnRequest {
+  priorMessages?: ReadonlyArray<{ role: "user" | "assistant"; text: string }>;
   worktreeDir: string;
   statePacket: StudyStatePacket;
   prompt: string;

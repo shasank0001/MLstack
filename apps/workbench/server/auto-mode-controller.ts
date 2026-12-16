@@ -14,6 +14,7 @@ import { sanitizeAutoModeError, streamAutoModeTurn, type SafeUiTurnEvent } from 
 export type AutoModeState = 'idle' | 'running' | 'paused' | 'stopping' | 'stopped';
 
 export interface LiveAutoModeStatus {
+  queue_reason?: string;
   study_id: string;
   state: AutoModeState;
   /** True only while actively running/scheduling turns (false when paused, stopping, or stopped). */
@@ -64,6 +65,10 @@ function makeIdleStatus(studyId: string): LiveAutoModeStatus {
 export class AutoModeController {
   private readonly sessions = new Map<string, ActiveSession>();
   private readonly history = new Map<string, LiveAutoModeStatus>();
+
+  ownsGpu() {
+    return [...this.sessions.values()].some(s => !s.status.queue_reason);
+  }
 
   getStatus(studyId: string): LiveAutoModeStatus {
     const active = this.sessions.get(studyId);
@@ -116,6 +121,8 @@ export class AutoModeController {
     studyId: string,
     adapter: AgentAdapter,
     options: {
+      verify?: () => void;
+      canSchedule?: () => boolean;
       maxTurns?: number;
       pollIntervalMs?: number;
       turnTimeoutSec?: number;
@@ -164,6 +171,10 @@ export class AutoModeController {
     };
 
     const runOptions: AutoModeOptions = {
+      verifyProject: () => {
+        options.verify?.();
+        if (options.canSchedule && !options.canSchedule()) throw new Error('Shared GPU unavailable');
+      },
       maxTurns: options.maxTurns,
       pollIntervalMs: options.pollIntervalMs ?? 200,
       turnTimeoutSec: options.turnTimeoutSec ?? 120,
@@ -197,6 +208,12 @@ export class AutoModeController {
     const promise = (async () => {
       const loopStore = new Store(projectRoot);
       try {
+        while (options.canSchedule && !options.canSchedule() && !controller.signal.aborted) {
+          status.queue_reason = 'Queued for shared GPU. Another project owns the pool or its jobs cannot be verified.';
+          await new Promise(resolve => setTimeout(resolve, 250));
+        }
+        delete status.queue_reason;
+        options.verify?.();
         const result = await runAutoModeStudy(loopStore, studyId, uiAdapter, runOptions);
         status.state = 'stopped';
         status.running = false;

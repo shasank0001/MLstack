@@ -101,7 +101,6 @@ export class History {
       this.db = open(path);
       this.file = path;
     } catch (error) {
-      if (String(error).includes('database is locked')) throw error;
       this.warning = 'Temporary session. Private history unavailable. ' + String(error);
       this.db = open(':memory:');
     }

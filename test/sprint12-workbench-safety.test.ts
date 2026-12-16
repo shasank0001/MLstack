@@ -1,3 +1,4 @@
+import './workbench-state.js';
 import { streamAutoModeTurn, type SafeUiTurnEvent } from '../apps/workbench/server/sanitize.js';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
