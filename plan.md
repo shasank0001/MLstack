@@ -2,6 +2,8 @@
 
 **Sprint 14 implemented · 16 December 2026.** See [Version A results and limitations](#sprint-14-implementation-and-verification). The independent review of Sprints 11–12 at `185a848` withheld sign-off. The fixes passed 222 offline tests. Independent re-review is pending. See [remediation results](#sprint-121-remediation).
 
+**Provider cleanup · 16 December 2026.** Retired the Pi agent, workflow and skill evaluation commands and their argument-only regression test. The workbench uses Antigravity ACP. The optional Pi terminal remains supported. Historical evaluation results apply to their original versions. `npm run check` and `npm test` passed with 230 tests, zero failures and zero skips. No live calls were made during cleanup.
+
 This is the persistent project tracker for MLStack. Update it as the project develops: keep the roadmap, locked decisions, completed work, current focus, verification results, and remaining work in one place. A written implementation is not considered validated until its behavior has been checked.
 
 ## Target product direction — locked 13 December 2026

@@ -141,15 +141,9 @@ Manual review found unsupported assumptions in both answers. The skill-assisted 
 
 The evaluation reference was then tightened to separate a known leakage path from its unmeasured effect, repair invalid preprocessing first, and keep proposed controls consistent. The revised wording was structurally checked but not rerun through a matched live probe. The original results remain unchanged. See the [manual assessment](skill-probe-v03.json); the detailed report is `work/skill-checks/probe-hC738l/report.json`.
 
-### Reproduce or inspect
+### Current checks
 
-```bash
-npm run check
-npm test
-npm run test:workflows -- --model openrouter/minimax/minimax-m3.1-flash:free
-```
-
-The opt-in workflow evaluator uses a fresh synthetic CPU fixture, tightly scoped test approvals, original-source verification, and 60-second training limits. It makes real provider requests and can be blocked by availability or free quota; ordinary tests make no generation requests. `test:agent` retains the seven-phase execution-focused flow. The experimental `test:skills` probe compares matched read-only tasks with and without available playbooks and requires manual semantic review.
+Run `npm run check` and `npm test` for offline verification. The Pi evaluation scripts used for these historical results have been retired.
 
 Manual terminal smoke checks passed for `/ml` help, mode-only act/plan/discuss switches, and exit without contacting a provider. Core managed-execution reliability remains covered by the existing integration tests.
 
@@ -202,17 +196,9 @@ On 21 October 2026, the live public catalog contained MiniMax metadata before th
 
 Passing assertions do not make every generated statement correct. MiniMax was still verbose, described eight total evidence items as eight metrics/log citations, and said no new run was created when a proposed record existed without a job. It also misinterpreted a changed source digest caused by the evaluator's generated root-level report. Future evaluator reports are stored under `.mlstack/agent-eval-report.json` so that generated reports are excluded from the default source scan; the already-passed report remains at the original path above. Evidence types, proposal/job distinctions, and scientific explanations still need careful review.
 
-### Reproduce the opt-in live evaluation
+### Historical evaluation scope
 
-From the application directory, configure Pi credentials and select an available free model explicitly:
-
-```bash
-npm run test:agent -- --model openrouter/minimax/minimax-m3.1-flash:free
-```
-
-The evaluator is separate from `npm test` and makes real provider requests. It requires an OpenRouter `:free` model with zero pricing in both Pi's catalog and the current public OpenRouter catalog, plus tool support. It refuses unavailable or nonzero-price models and never substitutes a paid model. Free model availability and quotas can prevent completion.
-
-It copies the included CPU training script into a new disposable project under `work/agent-evals/`, uses synthetic data without downloads, and writes `.mlstack/agent-eval-report.json` with prompts, answers, tool calls, scoped approvals, runs, and memories. The earlier successful MiniMax report retains its original root-level location. The test host approves only specified synthetic training commands with the original source hash, a 60-second maximum run timeout, and limited arguments; the out-of-scope candidate is intentionally refused. Short environment checks and managed stops have separate allowlists. These fixture approvals are not the normal interactive approval policy. An approved detached job retains its wall-time limit if evaluation is interrupted.
+The retired Pi evaluator used a disposable synthetic CPU project with a 60-second training limit. Fixture approvals covered only allowlisted arguments with the original source hash, limited environment checks and managed stops. These results describe the Pi integration only.
 
 This is evidence that the scoped workflow works with actual model calls, not a full V1 acceptance sign-off. GPU monitoring, hard resource quotas, repeated-seed statistics, profiler integration, checkpoint recovery, and general diagnosis quality remain outside this validation.
 

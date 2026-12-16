@@ -105,14 +105,7 @@ Use `npm run check` and `npm test` for the current deterministic suite; see [the
 - Live agent checks establish what a specified model actually read, called and reported on the tested tasks.
 - Matched baseline/adapted comparisons can assess whether guidance changes behavior or quality. A few tasks or one sample per condition cannot establish a general causal improvement.
 
-The opt-in workflow evaluator exercises the workflow through a selected free provider model. The matched read-only probe is experimental and requires manual semantic review:
-
-```bash
-npm run test:workflows -- --model openrouter/minimax/minimax-m3.1-flash:free
-npm run test:skills -- --model openrouter/minimax/minimax-m3.1-flash:free
-```
-
-These require provider credentials and available free quota. They do not substitute a paid model. A probe report records completion or failure; running the command is not itself a quality result.
+The historical Pi evaluations below used separate provider models. Workbench tests use mock ACP and make no live quality claims.
 
 Historically, the v0.3 nine-phase workflow passed its assertions; this is not a v0.4 result. A separate single matched evaluation pair detected preprocessing leakage and a simultaneous hyperparameter change in both conditions, with no execution or file edits. The skill condition produced more words/tool calls and unsupported directional/causal reasoning. It demonstrated no added benefit in that pair; it does not establish a general effect. Detailed results and prose limitations belong in [the validation record](validation.md).
 

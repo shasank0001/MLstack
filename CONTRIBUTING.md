@@ -43,23 +43,17 @@ skills/ml-research/       Bundled entry skill and 6 on-demand workflow reference
 profiles/                 Declarative agent profiles (researcher, perf-optimizer, data-curator)
 examples/pytorch-project/ Synthetic CPU training example and run specifications
 test/                     Unit, regression and integration tests
-scripts/                  Optional live agent and skill evaluators
 docs/                     Guides, contracts, design notes and validation summaries
 plan.md                   Persistent project progress and roadmap
 ```
 
 Use the [documentation index](docs/README.md) to distinguish current guidance from historical records. Keep fixes focused. For execution or persistence changes, check the relevant refusal, retry, source-change and process-lifecycle behavior. A software test passing does not validate an ML result or scientific claim.
 
-## Optional live evaluations
+## Workbench testing
 
-Live evaluations consume provider quota and require an available configured model. Set `MLSTACK_LIVE_MODEL` explicitly to a model you are authorized to use before running:
+Use `npm test` for offline coverage or launch `node dist/mlctl.js ui --project /absolute/path --mock-acp` against a disposable project. Live workbench chat uses [Antigravity ACP](docs/configuration.md). The Pi terminal has separate provider settings.
 
-```bash
-npm run test:workflows
-npm run test:skills
-```
-
-Both scripts also accept `--model PROVIDER/MODEL`. Inspect their current behavior before using them against a new provider. Reports and scratch projects go under the ignored `work/` directory. Never commit credentials, generated provider configuration, local databases or full raw conversations.
+Never commit credentials, generated provider configuration, local databases or full raw conversations.
 
 ## Documentation
 

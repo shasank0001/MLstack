@@ -1,10 +1,18 @@
-# Configure a provider and model
+# Agent configuration
 
-MLStack reuses Pi's provider configuration. It does not bundle a key or pick a replacement model when your selection is unavailable. Deterministic project commands work without a provider.
+## Workbench
+
+Live chat uses Antigravity over ACP. MLStack can launch `agy acp` from your PATH. For a standalone ACP stdio executable, set `MLSTACK_ANTIGRAVITY_ACP_BIN` to its path. The desktop IDE launcher cannot serve as the ACP executable. Use **Check connection** to verify session creation without sending a prompt.
+
+The workbench needs no OpenRouter key or Pi model selection. For offline testing, pass `--mock-acp` to `mlctl ui`.
+
+## Optional Pi terminal
+
+`mlstack chat` reuses Pi's provider configuration. It does not bundle a key or pick a replacement model when your selection is unavailable. Deterministic project commands work without a provider.
 
 Run the following from the MLStack checkout after `npm ci --ignore-scripts` and `npm run build`.
 
-## Existing Pi setup
+### Existing Pi setup
 
 If Pi already has a working provider and default model:
 
@@ -14,7 +22,7 @@ npm start -- --project ./examples/pytorch-project chat
 
 Configuration normally lives under `~/.pi/agent/`. Set `PI_CODING_AGENT_DIR` to use a different directory. Project settings are read from the selected project's `.pi/settings.json`.
 
-## New OpenRouter setup
+### New OpenRouter setup
 
 In Bash, enter your own key without writing it in shell history:
 
@@ -51,7 +59,7 @@ To save a default, merge these fields into Pi's existing `~/.pi/agent/settings.j
 
 For a full selection `openrouter/vendor/model:free`, `defaultModel` is `vendor/model:free`. Preserve other settings already in the file. Once the interface opens, Pi's `/model` and `/login` menus remain available; `/models` is MLStack's catalog listing.
 
-## A model is absent from Pi's catalog
+### A model is absent from Pi's catalog
 
 An explicitly requested missing model triggers one provider-scoped refresh with a 15-second limit, unless `PI_OFFLINE` is set. No replacement is selected. A saved default that cannot be resolved is reported at startup.
 
@@ -59,7 +67,7 @@ If the provider lists the exact model but the installed Pi catalog does not, add
 
 The bundled guide is available after dependency installation and is not part of the source checkout. Current upstream documentation may describe a later Pi release; MLStack pins Pi 1.3.0.
 
-## Troubleshooting
+### Troubleshooting
 
 | Symptom | Action |
 | --- | --- |

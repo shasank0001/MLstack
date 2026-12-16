@@ -23,7 +23,7 @@ npm run demo           # Synthetic CPU PyTorch demo (output in work/demos/)
 ```
 
 - **MLflow integration tests** run automatically when `.venv/bin/python` exists (or `MLSTACK_TEST_MLFLOW_PYTHON` is set); otherwise they report explicit skips.
-- **Opt-in live evaluations** (`npm run test:workflows`, `npm run test:skills`) consume provider quota and require an explicit `MLSTACK_LIVE_MODEL`. Never run them unless explicitly requested.
+- **Provider access** requires an explicit request for live evaluations. Use mock ACP for offline Workbench tests. Never substitute another provider or a paid model.
 
 ## Repository Layout
 

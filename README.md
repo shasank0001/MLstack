@@ -4,7 +4,7 @@
 
 MLStack gives AI coding agents (Pi, Claude Code, Codex) and ML engineers a disciplined execution layer on Linux: isolated git worktrees, immutable evaluation locks, two-phase `train → eval`, kernel-enforced Linux sandboxing (`bwrap` + `systemd-run`), zero-token GPU/training watchdogs, statistical comparisons, and an offline HTML study report — all backed by SQLite WAL (`ledger.db`) and a zero-LLM CLI (`mlctl --json`).
 
-**v1.2 · Linux · Node.js 22.19+ · SQLite WAL · Pi SDK 1.3.0**
+**v1.2 · Linux · Node.js 22.19+ · SQLite WAL · Antigravity ACP**
 
 [Quick start](#quick-start) · [Control plane (`mlctl`)](#control-plane-mlctl) · [Autonomous studies](#autonomous-studies) · [Interactive Pi UI](#interactive-pi-ui) · [Documentation](#documentation) · [Development](#development)
 
@@ -35,6 +35,10 @@ Initialize and inspect a project immediately — no provider key or Python adapt
 node dist/mlctl.js --project ./examples/pytorch-project init --json
 node dist/mlctl.js --project ./examples/pytorch-project status --json
 ```
+
+### Open the Workbench
+
+Run `node dist/mlctl.js ui --project ./examples/pytorch-project` and open the printed loopback URL. Live chat uses [Antigravity ACP](docs/configuration.md). Add `--mock-acp` for offline testing. See [projects and private conversations](docs/workbench-history.md).
 
 ### Enable Local MLflow (and Optional Trackio)
 
@@ -91,7 +95,7 @@ See [mlctl & Autonomous Studies](docs/mlctl.md) for the full command reference, 
 
 ## Interactive Pi UI
 
-Open the Pi interactive workbench for human-in-the-loop sessions:
+Open the optional Pi terminal for human-in-the-loop sessions:
 
 ```bash
 npm start -- --project ./examples/pytorch-project chat
@@ -124,4 +128,4 @@ npm test               # Build + full deterministic test suite across all worksp
 npm run build          # Compile all workspaces and root TypeScript to dist/
 ```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for repository layout, MLflow test setup, and optional live evaluations. This repository currently has no project license, as chosen by the maintainer.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for repository layout, MLflow test setup, and offline ACP checks. This repository currently has no project license, as chosen by the maintainer.
