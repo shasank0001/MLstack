@@ -3,13 +3,13 @@ import { request } from './api.js';
 import { conversationKey } from './state.js';
 import type { AgentMode, ChatMessage, StudySummary } from './types.js';
 
-interface Registry {
+export interface Registry {
   launch: string;
   access: string;
   warning?: string;
   projects: { id: string; root: string; online: boolean }[];
 }
-interface Thread {
+export interface Thread {
   id: string;
   study_id: string | null;
   project_id: string;

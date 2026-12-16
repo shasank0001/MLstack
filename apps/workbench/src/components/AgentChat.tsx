@@ -90,11 +90,11 @@ export default function AgentChat(props: ChatPanelProps) {
   const connected = liveEvents.some(event => event.type === 'status' && event.state === 'session_started');
   return <AssistantRuntimeProvider runtime={runtime}>
     <ThreadPrimitive.Root className="card conversation">
-      <div className="byline"><strong>Conversation</strong>
+      <div className="byline"><strong>{props.workspace ? props.onboarding ? 'Onboarding' : 'Study conversation' : 'Conversation'}</strong>
         <span role="status">{acpMode === 'mock' ? 'Offline mock' : !available ? 'ACP offline'
           : connected ? 'ACP session active' : busy ? 'Connecting…' : 'Antigravity · idle'}</span>
       </div>
-      <small>{props.acpDetail} {available && acpMode === 'antigravity' &&
+      {(!props.workspace || acpMode !== 'mock') && <small>{props.acpDetail} {available && acpMode === 'antigravity' &&
         <button disabled={busy || checking} onClick={async () => {
           setChecking(true);
           try {
@@ -105,13 +105,18 @@ export default function AgentChat(props: ChatPanelProps) {
             setChecking(false);
           }
         }}>{checking ? 'Checking…' : 'Check connection'}</button>}
-      </small>
+      </small>}
       {diagnostic && <small role="status">{diagnostic}</small>}
       <ThreadPrimitive.Viewport className="conversation-feed">
         {!messages.length && <div className="intro">
+          {props.workspace && props.onboarding ? <>
+            <strong>Explore this repository</strong>
+            <button disabled={!!draft} onClick={() => onDraftChange('Inspect this repository and explain its entry points, datasets and evaluation protocol. Keep everything read-only.')}>Map the project</button>
+            <button disabled={!!draft} onClick={() => onDraftChange('Identify existing experiment results and explain what evidence is missing for a reproducible baseline.')}>Find a baseline</button>
+          </> : <>
           <strong>Where should we start?</strong>
           <button disabled={!!draft} onClick={() => onDraftChange('Review the study contract and explain what is missing before Auto Mode.')}>Check readiness</button>
-          <button disabled={!!draft} onClick={() => onDraftChange('Review the baseline and propose the next hypothesis.')}>Explore the baseline</button>
+          <button disabled={!!draft} onClick={() => onDraftChange('Review the baseline and propose the next hypothesis.')}>Explore the baseline</button></>}
         </div>}
         <ThreadPrimitive.Messages components={components} />
       </ThreadPrimitive.Viewport>
@@ -125,7 +130,7 @@ export default function AgentChat(props: ChatPanelProps) {
             <button disabled={!available} onClick={() => runtime.thread.append(previous.text)}>Retry</button>}
         </div>}
       <div className="compose">
-        <textarea rows={3} aria-label="Message" placeholder="Ask about this study…" value={draft}
+        <textarea rows={3} aria-label="Message" placeholder={props.onboarding ? "Ask about this repository…" : "Ask about this study…"} value={draft}
           onChange={event => onDraftChange(event.target.value)}
           onKeyDown={event => {
             if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
@@ -140,7 +145,8 @@ export default function AgentChat(props: ChatPanelProps) {
             <option value="plan">Plan · planning files</option>
             <option value="act">Act · runs need approval</option>
           </select>
-          {busy ? <button onClick={() => runtime.thread.cancelRun()}>Stop</button>
+
+          {busy ? props.onCancel ? <button onClick={() => runtime.thread.cancelRun()}>Stop</button> : <span>Responding…</span>
             : <button disabled={!available || !draft.trim()} onClick={send}>Send ↑</button>}
         </div>
       </div>

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { VersionA, Icon } from './VersionA';
 import { projectApi, request } from './api';
 import { ProjectPicker, type Conversation } from './ProjectPicker';
 import { AutoModeBar } from './components/AutoModeBar';
@@ -50,9 +51,11 @@ function createTurnId(): string {
 
 const AgentChat = React.lazy(() => import('./components/AgentChat'));
 const useAgentChat = typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('chat') === 'assistant';
-const Chat = useAgentChat ? AgentChat : ChatPanel;
+const modern = typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('ui') === 'a';
+const Picker = modern ? VersionA : ProjectPicker;
+const Chat = modern || useAgentChat ? AgentChat : ChatPanel;
 
-export const App = () => <ProjectPicker render={props => <Workspace key={conversationKey(props.thread)} {...props} />} />;
+export const App = () => <Picker render={props => <Workspace key={conversationKey(props.thread)} {...props} />} />;
 
 function Workspace({ thread, tab, access, drafts, pending, temporary }: Conversation) {
   const selectedStudyId = thread.study_id;
@@ -394,9 +397,34 @@ function Workspace({ thread, tab, access, drafts, pending, temporary }: Conversa
   const activeAutoMode = selectedStudyId ? (status?.auto_mode[selectedStudyId] ?? null) : null;
   const visibleRunEvidence = resolveRunEvidenceForSelection(runEvidence, selectedStudyId, selectedRunId);
 
+  const [panel, setPanel] = useState(false);
+  const [full, setFull] = useState(false);
+  const [width, setWidth] = useState(460);
+  const shell = useRef<HTMLDivElement>(null);
+  function closePanel() {
+    setPanel(false);
+    setFull(false);
+    shell.current?.querySelector('textarea')?.focus();
+  }
+  const save = <button disabled={temporary || currentChatBusy || remoteBusy || busy}
+            onClick={() => void runAction('Conversation saved.', async () => {
+              await request(api.prefix + '/threads/' + thread.id + '/save', {
+                method: 'POST', body: JSON.stringify({ draft: currentChatDraft, mode: chatMode }),
+              });
+              const latest = drafts.get(key);
+              if (!latest || (latest.draft === currentChatDraft && latest.mode === chatMode)) drafts.delete(key);
+              await sync();
+            })}>Save conversation</button>;
+  const links = [...new Set(currentChatMessages.flatMap(m => m.evidence ?? []))];
   return (
-    <div className="app-shell">
-      <header className="topbar">
+    <div className="app-shell" ref={shell}>
+      {modern ? <header className="bar thread-bar">
+        <span title={health?.project}>{health?.project.split('/').at(-1)} /</span>
+        <b title={selectedStudy?.title ?? 'Onboarding'}>{thread.title}</b>
+        <small className="push">{!sseConnected ? 'Reconnecting…' : thread.archived ? 'Archived' : temporary ? 'Temporary' : unsaved ? 'Unsaved' : 'Saved'}</small>
+        {save}
+        <button aria-expanded={panel} onClick={() => panel ? closePanel() : setPanel(true)}><Icon kind="chart"/>Experiments</button>
+      </header> : <header className="topbar">
         <div className="brand">
           <span className="brand-dot" />
           <span>MLStack Workbench</span>
@@ -410,15 +438,8 @@ function Workspace({ thread, tab, access, drafts, pending, temporary }: Conversa
         <div className="row">
           <span>{selectedStudy?.title ?? selectedStudyId ?? 'Onboarding'}</span>
           <span>{temporary ? 'Temporary' : unsaved ? 'Unsaved' : 'Saved'}</span>
-          <button disabled={temporary || currentChatBusy || remoteBusy || busy}
-            onClick={() => void runAction('Conversation saved.', async () => {
-              await request(api.prefix + '/threads/' + thread.id + '/save', {
-                method: 'POST', body: JSON.stringify({ draft: currentChatDraft, mode: chatMode }),
-              });
-              const latest = drafts.get(key);
-              if (!latest || (latest.draft === currentChatDraft && latest.mode === chatMode)) drafts.delete(key);
-              await sync();
-            })}>Save conversation</button>
+          {save}
+          <a href="?ui=a">Version A</a>
 
           <span className={`badge ${sseConnected ? 'badge-ok' : 'badge-warn'}`}>
             {sseConnected ? 'Live SSE' : 'Connecting...'}
@@ -427,9 +448,9 @@ function Workspace({ thread, tab, access, drafts, pending, temporary }: Conversa
             Refresh
           </button>
         </div>
-      </header>
+      </header>}
 
-      {health?.acp_mode === 'mock' && (
+      {!modern && health?.acp_mode === 'mock' && (
         <div className="banner banner-warn">
           <strong>Offline Mock ACP Mode:</strong> {health.acp_detail}. Zero live provider calls will be made.
         </div>
@@ -446,6 +467,8 @@ function Workspace({ thread, tab, access, drafts, pending, temporary }: Conversa
           <React.Suspense fallback={<div role="status">Loading conversation…</div>}>
             <Chat
               key={currentScope}
+              onboarding={!selectedStudyId}
+              workspace={modern}
               checkConnection={api.checkAgent}
               available={!thread.archived && (health?.acp_available ?? false)}
               turnId={chatState.activeTurnByScope[currentScope]}
@@ -471,7 +494,9 @@ function Workspace({ thread, tab, access, drafts, pending, temporary }: Conversa
             />
           </React.Suspense>
 
-          <div className="card">
+          {modern && selectedStudyId && links.length > 0 && <div className="run-links">{links.map(id =>
+            <button key={id} onClick={() => { handleSelectRun(id); setPanel(true); }}>Inspect {id}</button>)}</div>}
+          {!modern && <div className="card">
             <div className="card-header">
               <h2 className="card-title">Live Event Stream (WAL)</h2>
               <span className="badge">{recentEvents.length}</span>
@@ -493,10 +518,31 @@ function Workspace({ thread, tab, access, drafts, pending, temporary }: Conversa
                 ))}
               </div>
             )}
-          </div>
+          </div>}
         </section>
 
-        <section className="column">
+        {(!modern || panel) && <section aria-label="Experiments" className={'column experiments' + (full ? ' full' : '')}
+          style={modern ? { width } : undefined} onKeyDown={e => {
+            if (modern && e.key === 'Escape' && !shell.current?.querySelector('[role="dialog"]')) closePanel();
+          }}>
+          {modern && <>
+            <div className="grip" role="separator" aria-label="Resize experiments" aria-orientation="vertical"
+              tabIndex={0} aria-valuenow={width} aria-valuemin={340} aria-valuemax={1000}
+              onPointerDown={e => e.currentTarget.setPointerCapture(e.pointerId)}
+              onPointerMove={e => {
+                if (e.currentTarget.hasPointerCapture(e.pointerId)) setWidth(Math.min(1000, Math.max(340, window.innerWidth - e.clientX)));
+              }}
+              onKeyDown={e => {
+                if (e.key === 'ArrowLeft' || e.key === 'ArrowRight')
+                  setWidth(w => Math.min(1000, Math.max(340, w + (e.key === 'ArrowLeft' ? 32 : -32))));
+              }}/>
+            <div className="bar panel-bar"><b>Experiments</b>
+              <button className="push" onClick={() => void refreshAll()}>Refresh</button>
+              <button onClick={() => setFull(!full)}>{full ? 'Restore' : 'Expand'}</button>
+              <button autoFocus aria-label="Close experiments" onClick={closePanel}>✕</button></div>
+            {!selectedStudyId && <p>Open a study thread to inspect runs and evidence.</p>}
+          </>}
+          {(!modern || selectedStudyId) && <>
           <AutoModeBar
             agentAvailable={health?.acp_available ?? false}
             study={selectedStudy}
@@ -598,7 +644,8 @@ function Workspace({ thread, tab, access, drafts, pending, temporary }: Conversa
               );
             }}
           />
-        </section>
+          </>}
+        </section>}
       </main>
     </div>
   );

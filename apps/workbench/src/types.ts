@@ -405,6 +405,7 @@ export interface AgentTurnEvent {
 export type ChatStatus = 'interrupted' | 'completed' | 'proposed' | 'idle' | 'paused' | 'failed' | 'timeout' | 'cancelled';
 
 export interface ChatMessage {
+  evidence?: string[];
   status?: ChatStatus | 'running';
   id: string;
   role: 'user' | 'assistant';
