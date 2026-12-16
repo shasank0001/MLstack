@@ -2,6 +2,7 @@
 
 ## Operating guides
 
+- [Local projects and private conversations](workbench-history.md)
 - [Getting started](../README.md) and [provider and interpreter configuration](configuration.md)
 - [Operational CLI and autonomous studies](mlctl.md), [interactive terminal](terminal-ui.md) and [workflows](workflows.md)
 - [Metrics and comparison](metrics.md), [metrics schema](metrics.schema.json), [artifact capture](artifacts.md) and [context memory](memory.md)

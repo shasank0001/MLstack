@@ -20,6 +20,8 @@ Human-approval boundaries (`study approve`, `study approve-unlock`, `run approve
 
 ## Local workbench boundaries
 
+See [Local projects and private conversations](workbench-history.md) for registration, thread controls, scoped routes and recovery.
+
 The server listens on `127.0.0.1` by default. It maps `localhost` to that address and also accepts `::1` or `[::1]` for IPv6. Wildcard and external addresses are rejected before launch. Every request needs one valid loopback Host header. Mutations also require the current session token.
 
 Use `--mock-acp` for offline testing. For a real agent, configure the Antigravity CLI and sign in before starting the workbench. The optional chat panel at `?chat=assistant` provides a connection check. It opens and closes a session without submitting a prompt.

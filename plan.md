@@ -1,6 +1,6 @@
 # MLStack — project plan and progress
 
-**Sprint 12.1 remediation verified offline · 16 December 2026.** The independent review of Sprints 11–12 at `185a848` withheld sign-off. The fixes passed 222 offline tests. Independent re-review is pending. See [remediation results](#sprint-121-remediation).
+**Sprint 13 implemented · 16 December 2026.** See [Sprint 13 results and limitations](#sprint-13-implementation-and-verification). The independent review of Sprints 11–12 at `185a848` withheld sign-off. The fixes passed 222 offline tests. Independent re-review is pending. See [remediation results](#sprint-121-remediation).
 
 This is the persistent project tracker for MLStack. Update it as the project develops: keep the roadmap, locked decisions, completed work, current focus, verification results, and remaining work in one place. A written implementation is not considered validated until its behavior has been checked.
 
@@ -239,11 +239,32 @@ The proposed Linux location is `$XDG_STATE_HOME/mlstack/workbench.sqlite`, falli
 Each sprint ends with a testable increment. Keep the existing UI selectable until the release checks pass.
 
 - [x] **Sprint 12 — Chat integration.** Implemented and verified offline on 16 December 2026. The current panel remains the default. See Sprint 12.1 for follow-up fixes.
-- [ ] **Sprint 13 — Multi-project server and private history.** Implement registration, scoped HTTP and SSE, private storage, thread lifecycle, request deduplication and interactive context. Test two repositories with identical study and run IDs, two tabs, delayed replies, overlapping GPU requests, restart, missing paths and read-only mode. Exit when each conversation reopens in its original project and no action crosses roots.
+- [x] **Sprint 13 — Multi-project server and private history.** Implemented the scoped server and minimal project and thread controls. See [validation and limits](#sprint-13-implementation-and-verification). Independent sign-off remains pending.
 - [ ] **Sprint 14 — Version A workspace.** Build the sidebar, onboarding, thread search and creation, composer, independent drafts, project switching and background indicators. Connect existing study creation and baseline adoption operations. Exit when a user can switch repositories mid-response, return to the original draft and inspect the right evidence without restarting the app.
 - [ ] **Sprint 15 — Experiment inspector.** Connect run list, run detail, selected-run comparison, Pareto frontier, lineage, resources, logs, checkpoint and artifact references, and watchdog events. Reuse `opShowRun` for live metric points. Refresh visible active runs at a bounded rate and stop on completion. Label training steps accurately, separate protocol epochs and show unavailable samples explicitly. Exit when a streaming run and a final-only run both render honestly.
 - [ ] **Sprint 16 — Supervision and review.** Connect readiness, approval, immutable-path unlock or rejection, Auto Mode controls and individual cancellation. Scope steering notes and retain unsent notes after errors. Build the morning summary from the decision report. Exit when stale or mismatched confirmations fail safely and a reviewed candidate applies only to its review branch.
 - [ ] **Sprint 17 — Cutover.** Exercise the complete workflow on disposable repositories. Check narrow screens, keyboard focus, reconnects, storage migration failure, offline mock labeling, provider failure, active jobs and rollback. Run `npm run check`, `npm test` and the new UI interaction suite. Keep live provider evaluation opt-in. Switch the default only after these checks pass.
+
+### Sprint 13 implementation and verification
+
+**16 December 2026 · Linux, Node 22.23.5.** At `13f6ff0`, `npm run check` and `npm test` passed. All 229 offline tests passed with zero failures, skips or import cycles (9 Contracts, 10 Engine, 7 Evaluate, 6 Autonomy, 6 CLI, 3 Workbench and 188 root). This includes the production frontend build and the local MLflow integration suite. `git diff --check` passed. This verifies software behavior only.
+
+- **Delivery.** The original chat panel remains the default. Both panels use the same project and conversation controls. Each checkout has an opaque registration, identity checks, scoped HTTP and SSE, separate approval challenges and its own Auto Mode controller. Legacy routes stay on the launch registration. Navigation discards stale reads and reviews. See the [operating and recovery guide](docs/workbench-history.md).
+- **Privacy.** Private SQLite schema 2 supports scoped threads, ordered turns, visible messages, bounded tool labels, run references, saved drafts and mode. Schema 1 is backed up before migration. Newer schemas and unsafe paths fall back to a labeled temporary session with Auto Mode unavailable. Discuss stays in memory until explicit Save. Plan and Act save their own turns. Pending durable turns become interrupted on restart. Repository transcripts and ledger schemas are unchanged.
+- **Offline evidence.** The baseline at `3cd8fa6` passed 222 tests. The new [server tests](test/sprint13.test.ts) use isolated XDG state, copied ledgers with matching IDs, two client identities, a barrier adapter, a managed baseline and simulated GPU 0. They cover cancellation, scoped events, evidence, conflicting and concurrent retries, stale approvals, queue release, active removal, restart with a different launch project, sidecars, replacement, relinking, unknown versions, migration and Discuss filesystem stability. The [component test](apps/workbench/test/projects.test.tsx) delays a history read across project navigation. The fake ACP process verifies bounded prior messages and unchanged autonomous prompts. A disposable initialized project served the opt-in assistant URL via `mlctl ui --mock-acp` and completed a Discuss request and explicit save over HTTP.
+- **Test isolation.** One full rerun observed 21 ledger events against 19 expected in the Sprint 11 decision preview test. Its fixture could still have post-ingestion workers and detached telemetry writers at the baseline. The test now waits for both workers to exit and isolates fixture telemetry. The exact source of the two events was not traced. Another run hit an `ENOTEMPTY` cleanup race in the Sprint 10 checkpoint test with captures and diagnostics left in the run directory. That fixture now waits for both detached workers, and the server treats finalizing workers as active for removal and GPU handoff. The event-count assertion and dedicated MLflow tests remain enabled.
+- **Limits.** GPU serialization is conservative across projects registered with one server. It does not arbitrate independent CLI processes or other registries. Offline projects can hold the queue until relinked. Local storage uses Unix permissions without encryption. Redaction cannot identify every arbitrary secret. No live provider, real GPU contention or interactive browser layout verification ran. Independent re-review of Sprint 12.1 and sign-off for Sprint 13 remain outstanding. Sprint 14 has not started.
+
+#### Sprint 13 change map
+
+| Area | Changed files | Implementation commits |
+| --- | --- | --- |
+| Workbench server | `apps/workbench/server/{history,http,index,auto-mode-controller,sanitize}.ts` | `f5b2b42`, `6a200bd`, `70eab80`, `2301602`, `7042006`, `13f6ff0` |
+| Browser | `apps/workbench/src/{App,ProjectPicker}.tsx`, `{api,state,types}.ts`, `components/{AgentChat,AutoModeBar,ChatPanel}.tsx` | `9452c01`, `70eab80`, `2301602` |
+| Agent and dispatch | `integrations/agents/antigravity/context.ts`, `packages/autonomy/src/{adapter,auto-mode}.ts` | `6a200bd` |
+| Execution and evidence | `packages/engine/src/{core,evidence,store,study}.ts`, `packages/cli/src/{mlctl,operations}.ts` | `e4d58af`, `70eab80`, `7042006` |
+| Tests | `apps/workbench/test/projects.test.tsx`, `test/workbench-state.ts`, `test/sprint13.test.ts` and the Sprint 10 Auto Mode, Sprint 11 hardening, remediation and workbench, Sprint 12 ACP, chat and workbench safety suites | New coverage in `f5b2b42`, `9452c01`, `02b1357`, `70eab80`, `2301602`, `7042006`. Fixture isolation in `6a200bd`, `68037cd`, `13f6ff0`. |
+| Guides | `docs/README.md`, `docs/mlctl.md`, `docs/workbench-history.md`, `plan.md` | Sprint 13 operating guide and validation record |
 
 ### Sprint 12.1 remediation
 
