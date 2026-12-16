@@ -216,7 +216,7 @@ export async function runAutoModeStudy(
   adapter: AgentAdapter,
   options: AutoModeOptions = {},
 ): Promise<AutoModeRunResult> {
-  const packetOpts = options.searchStrategy ? { searchStrategy: options.searchStrategy } : {};
+  const packetOpts = { searchStrategy: options.searchStrategy, promptAudience: 'agent' as const };
   const pollMs = Math.max(25, options.pollIntervalMs ?? 150);
   const maxWaitMs = Math.max(1000, options.maxWaitMs ?? 120_000);
   const autoDispatch = options.autoDispatchProposals ?? true;

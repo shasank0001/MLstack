@@ -105,6 +105,8 @@ export interface StudyStatePacket {
 }
 
 export interface BuildStudyStatePacketOptions {
+  /** Keep operator CLI instructions out of managed agent requests. */
+  promptAudience?: 'operator' | 'agent';
   maxDiffBytes?: number;
   maxSummaryBytes?: number;
   searchStrategy?: SearchStrategy;
@@ -192,7 +194,10 @@ function truncatePromptBlock(text: string, maxChars: number): string {
   return text.length > maxChars ? `${text.slice(0, maxChars)}\n... [truncated]` : text;
 }
 
-export function renderFreshTurnPrompt(packet: Omit<StudyStatePacket, 'prompt'>): string {
+export function renderFreshTurnPrompt(
+  packet: Omit<StudyStatePacket, 'prompt'>,
+  audience: 'operator' | 'agent' = 'operator',
+): string {
   const lines: string[] = [
     `# Autonomous Study Iteration #${packet.iteration} (${packet.study.id})`,
     `Goal: ${packet.study.title} — ${packet.study.hypothesis}`,
@@ -228,7 +233,7 @@ export function renderFreshTurnPrompt(packet: Omit<StudyStatePacket, 'prompt'>):
     const bs = packet.budget_summary;
     lines.push(
       `BUDGET SUMMARY: ${bs.reconciliation_note}`,
-      `Recommended next command: \`${bs.recommended_next_command}\``,
+      ...(audience === 'operator' ? [`Recommended next command: \`${bs.recommended_next_command}\``] : []),
     );
   }
   if (packet.best_run) {
@@ -238,7 +243,8 @@ export function renderFreshTurnPrompt(packet: Omit<StudyStatePacket, 'prompt'>):
     const top = packet.promotable_candidates[0]!;
     const deltaStr = top.delta === null ? '' : ` delta=${top.delta >= 0 ? '+' : ''}${top.delta}`;
     lines.push(
-      `READY TO PROMOTE: ${top.representative_name} (${top.run_ids.join(', ')}) has ${top.observed_distinct_seeds}/${top.required_seeds} confirmed seeds (mean ${top.metric}=${top.mean_value}${deltaStr}). Run \`mlctl study promote ${packet.study.id} --runs ${top.run_ids.join(',')} --json\`.`,
+      `READY TO PROMOTE: ${top.representative_name} (${top.run_ids.join(', ')}) has ${top.observed_distinct_seeds}/${top.required_seeds} confirmed seeds (mean ${top.metric}=${top.mean_value}${deltaStr}).` +
+        (audience === 'agent' ? ' Flag this group for review.' : ` Run \`mlctl study promote ${packet.study.id} --runs ${top.run_ids.join(',')} --json\`.`),
     );
   } else if (
     packet.best_run &&
@@ -248,7 +254,8 @@ export function renderFreshTurnPrompt(packet: Omit<StudyStatePacket, 'prompt'>):
     packet.locks_and_budget.runs_remaining <= packet.locks_and_budget.promote_after_seeds - 1
   ) {
     lines.push(
-      `PROMOTION PRIORITY: Best run ${packet.best_run.id} is not yet promoted and only ${packet.locks_and_budget.runs_remaining} run(s) remain (promote_after_seeds=${packet.locks_and_budget.promote_after_seeds}). Reserve remaining slot(s) to run distinct seed(s) with identical code and call \`mlctl study promote\`.`,
+      `PROMOTION PRIORITY: Best run ${packet.best_run.id} is not yet promoted and only ${packet.locks_and_budget.runs_remaining} run(s) remain (promote_after_seeds=${packet.locks_and_budget.promote_after_seeds}). Reserve remaining slot(s) to run distinct seed(s) with identical code` +
+        (audience === 'agent' ? '.' : ' and call `mlctl study promote`.'),
     );
   }
   if (packet.latest_run) {
@@ -317,9 +324,19 @@ export function renderFreshTurnPrompt(packet: Omit<StudyStatePacket, 'prompt'>):
     'Instructions (fresh context turn — do not rely on prior chat history):',
     '1. Inspect `runs_tree`, `latest_run.diagnostics`, `latest_run.diff_excerpt`, and `research_summary` in this packet.',
     '2. Form ONE focused, falsifiable hypothesis modifying only `mutable_paths`.',
-    '3. Propose via `mlctl run propose --study <id> --name <n> --parent <id> --seed <int> --json` (or `--spec <file>` / `--spec-json <json>`), edit only `mutable_paths` inside the returned worktree, and launch via `mlctl run launch <run_id> --json`.',
-    '4. Update `research/summary.md` concisely with the hypothesis and run ID. Never touch `immutable_paths` directly; use `mlctl study propose-unlock` if the evaluator/protocol itself is broken.',
   );
+  if (audience === 'agent') {
+    lines.push(
+      '3. Respect host permissions. Never run commands, start jobs, promote candidates or change locks.',
+      '4. Return proposed runs as a JSON array in a fenced mlstack-proposal block. Include a name and integer seed for each candidate. The Engine validates proposals against the approved study before dispatch.',
+      'If blocked, explain why and omit the proposal block.',
+    );
+  } else {
+    lines.push(
+      '3. Propose via `mlctl run propose --study <id> --name <n> --parent <id> --seed <int> --json` (or `--spec <file>` / `--spec-json <json>`), edit only `mutable_paths` inside the returned worktree, and launch via `mlctl run launch <run_id> --json`.',
+      '4. Update `research/summary.md` concisely with the hypothesis and run ID. Never touch `immutable_paths` directly; use `mlctl study propose-unlock` if the evaluator/protocol itself is broken.',
+    );
+  }
   return lines.join('\n');
 }
 
@@ -545,7 +562,7 @@ export function buildStudyStatePacket(
 
   return {
     ...basePacket,
-    prompt: renderFreshTurnPrompt(basePacket),
+    prompt: renderFreshTurnPrompt(basePacket, options.promptAudience),
   };
 }
 

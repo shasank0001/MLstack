@@ -153,6 +153,11 @@ test('runAutonomousStudyWithAdapter runs full context-resetting loop with determ
         immutable_paths: ['eval.mjs'],
         allow_execution: false,
       });
+      for (const request of seenRequests) {
+        assert.equal(request.prompt, request.statePacket.prompt);
+        assert.match(request.prompt, /mlstack-proposal/);
+        assert.doesNotMatch(request.prompt, /mlctl run (launch|propose)/);
+      }
       assert.equal(seenRequests[0]!.timeout, 30);
       assert.equal(seenRequests[0]!.statePacket.iteration, 1);
       assert.equal(seenRequests[1]!.statePacket.iteration, 2);

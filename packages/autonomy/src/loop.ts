@@ -111,7 +111,7 @@ export async function runAutonomousStudyWithAdapter(
   adapter: AgentAdapter,
   options: AutonomousAdapterLoopOptions = {},
 ): Promise<AutonomousAdapterLoopResult> {
-  const packetOpts = options.searchStrategy ? { searchStrategy: options.searchStrategy } : {};
+  const packetOpts = { searchStrategy: options.searchStrategy, promptAudience: 'agent' as const };
   const initial = buildStudyStatePacket(store, studyId, packetOpts);
   const maxIter = Math.max(1, Math.min(100, options.maxIterations ?? initial.locks_and_budget?.runs_remaining ?? 10));
   const packets: StudyStatePacket[] = [];
