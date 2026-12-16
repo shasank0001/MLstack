@@ -151,7 +151,7 @@ test('runAutonomousStudyWithAdapter runs full context-resetting loop with determ
         mode: 'act',
         mutable_paths: ['train.mjs'],
         immutable_paths: ['eval.mjs'],
-        allow_execution: true,
+        allow_execution: false,
       });
       assert.equal(seenRequests[0]!.timeout, 30);
       assert.equal(seenRequests[0]!.statePacket.iteration, 1);
@@ -356,6 +356,13 @@ test('runAutonomousStudyWithAdapter derives safe permissions from mode and rejec
       await runAutonomousStudyWithAdapter(store, study.id, inspectAdapter, { permissions: { mode: 'plan' } });
       assert.equal(captured.at(-1)!.permissions.mode, 'plan');
       assert.equal(captured.at(-1)!.permissions.allow_execution, false);
+
+      await assert.rejects(
+        runAutonomousStudyWithAdapter(store, study.id, inspectAdapter, {
+          permissions: { mode: 'act', allow_execution: true },
+        }),
+        /allow_execution=true is forbidden in act mode/,
+      );
 
       // Contradictory combinations fail closed
       await assert.rejects(

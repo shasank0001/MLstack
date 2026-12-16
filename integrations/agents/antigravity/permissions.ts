@@ -296,13 +296,7 @@ export function evaluateAcpPermission(
   }
 
   if (actionKind === 'execute') {
-    if (permissions.mode !== 'act' || !permissions.allow_execution) {
-      return decide(
-        false,
-        `Execution is forbidden (mode=${permissions.mode}, allow_execution=${permissions.allow_execution})`,
-      );
-    }
-    return decide(true, 'Execution permitted in act mode with allow_execution=true');
+    return decide(false, 'Direct ACP execution is forbidden. Submit a managed proposal through the Engine.');
   }
 
   // Write / edit action

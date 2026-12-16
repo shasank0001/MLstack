@@ -41,6 +41,7 @@ import { createInterface } from 'node:readline';
 const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
 const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');
 
+let prompt;
 rl.on('line', (line) => {
   if (!line.trim()) return;
   const msg = JSON.parse(line);
@@ -53,7 +54,20 @@ rl.on('line', (line) => {
     return;
   }
   if (msg.method === 'session/prompt') {
-    const sid = msg.params.sessionId;
+    prompt = msg;
+    send({
+      jsonrpc: '2.0', id: 'exec', method: 'session/request_permission',
+      params: {
+        sessionId: msg.params.sessionId,
+        toolCall: { kind: 'execute', title: 'Run command', rawInput: { command: ['unrelated'] } },
+        options: [{ optionId: 'yes', kind: 'allow_once' }, { optionId: 'no', kind: 'reject_once' }],
+      },
+    });
+    return;
+  }
+  if (msg.id === 'exec') {
+    if (msg.result?.outcome?.optionId !== 'no') process.exit(1);
+    const sid = prompt.params.sessionId;
     send({
       jsonrpc: '2.0',
       method: 'session/update',
@@ -65,7 +79,7 @@ rl.on('line', (line) => {
       method: 'session/update',
       params: { sid, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: payload } } },
     });
-    send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+    send({ jsonrpc: '2.0', id: prompt.id, result: { stopReason: 'end_turn' } });
   }
 });
 `,
@@ -141,6 +155,10 @@ writeFileSync(process.env.MLSTACK_METRICS_PATH, JSON.stringify({
         });
         approveAutonomousStudy(store, study.id);
 
+        await assert.rejects(runAutoModeStudy(store, study.id, adapter, {
+          maxTurns: 1, permissions: { mode: 'act', allow_execution: true },
+        }), /allow_execution=true is forbidden in act mode/);
+
         const events: AutoModeEvent[] = [];
         let savedMidCkpt = false;
 
@@ -182,6 +200,7 @@ writeFileSync(process.env.MLSTACK_METRICS_PATH, JSON.stringify({
 
           assert.equal(result.adapter_name, 'antigravity-acp');
           assert.equal(result.turns_executed, 1);
+          assert.ok(result.turns[0]?.events?.some(ev => ev.type === 'permission' && !ev.allowed));
           assert.equal(result.checkpoint_evals_dispatched.length, 1);
           assert.ok(result.dispatched_runs.length >= 2);
 

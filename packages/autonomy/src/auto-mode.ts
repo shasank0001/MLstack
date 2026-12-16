@@ -546,8 +546,8 @@ export async function runAutoModeStudy(
     });
 
     const mode = options.permissions?.mode ?? 'act';
-    const allowExecution = options.permissions?.allow_execution ?? (mode === 'act');
-    if (mode !== 'act' && allowExecution) {
+    // Agent turns propose work. Only the Engine can authorize and launch a job.
+    if (options.permissions?.allow_execution) {
       throw new Error(`Invalid adapter permissions: allow_execution=true is forbidden in ${mode} mode`);
     }
 
@@ -593,7 +593,7 @@ export async function runAutoModeStudy(
               ? []
               : (options.permissions?.mutable_paths ?? packet.locks_and_budget?.mutable_paths ?? []),
           immutable_paths: options.permissions?.immutable_paths ?? packet.locks_and_budget?.immutable_paths ?? [],
-          allow_execution: allowExecution,
+          allow_execution: false,
         },
         timeout: options.turnTimeoutSec ?? packet.locks_and_budget?.max_wall_time_sec ?? 300,
         maxProposedRuns,
