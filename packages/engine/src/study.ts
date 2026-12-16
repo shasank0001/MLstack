@@ -1719,6 +1719,7 @@ function assertUnlockApprovalBinding(
 // the same proposal must never remove each other's checkout, even on failure.
 function withReviewWorktree(store: Store, kind: 'unlock' | 'apply', base: string, prepare: (cwd: string) => string): string {
   const root = join(store.state, 'worktrees');
+  assertNoSymlinkInRelativePath(store.root, relative(store.root, root));
   mkdirSync(root, { recursive: true, mode: 0o700 });
   const owner = mkdtempSync(join(root, kind + '-'));
   const cwd = join(owner, 'checkout');
@@ -2404,9 +2405,6 @@ export function applyStudyRunToBranch(
   }
 
   const patchBytes = Buffer.from(prepared.patch, 'utf8');
-  const studyDir = join(store.state, 'studies', studyId);
-  mkdirSync(studyDir, { recursive: true, mode: 0o700 });
-  const patchAbs = join(studyDir, `apply-${runId}-${prepared.patch_sha256}.patch`);
   const commitSha = withReviewWorktree(store, 'apply', prepared.base_ref_sha, tempWt => {
     execFileSync('git', ['apply', '--index', '-'], {
       cwd: tempWt,
@@ -2436,7 +2434,14 @@ export function applyStudyRunToBranch(
 
   // Create only if absent. A concurrent writer owns any existing target, even
   // when they appeared after the initial review. No branch deletion on failure.
-  writeFileSync(patchAbs, patchBytes, { mode: 0o600 });
+  if (studyId.includes('/') || runId.includes('/')) throw new Error('Invalid Apply identifier');
+  validateRelativeWorktreePath(studyId);
+  validateRelativeWorktreePath(runId);
+  const studyDir = join(store.state, 'studies', studyId);
+  assertNoSymlinkInRelativePath(store.root, relative(store.root, studyDir));
+  mkdirSync(studyDir, { recursive: true, mode: 0o700 });
+  const patchAbs = join(studyDir, `${id('apply')}-${runId}.patch`);
+  writeFileSync(patchAbs, patchBytes, { mode: 0o600, flag: 'wx' });
   const target = `refs/heads/${prepared.branch}`;
   execFileSync('git', ['update-ref', '--no-deref', target, commitSha, ''], {
     cwd: store.root, stdio: ['ignore', 'pipe', 'pipe'],
