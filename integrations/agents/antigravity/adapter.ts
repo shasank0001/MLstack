@@ -82,7 +82,8 @@ function parseSessionUpdate(
 ): AgentTurnEvent | null {
   if (!params || typeof params !== 'object') return null;
   const obj = params as Record<string, unknown>;
-  if (!activeSessionId || obj.sessionId !== activeSessionId) {
+  // Older autonomous clients use sid. Require an exact match for either spelling.
+  if (!activeSessionId || (obj.sessionId ?? obj.sid) !== activeSessionId) {
     return null;
   }
   const update = (obj.update && typeof obj.update === 'object' ? obj.update : obj) as Record<string, unknown>;
