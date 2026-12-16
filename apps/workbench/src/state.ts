@@ -1,9 +1,12 @@
 import type {
   AgentTurnEvent,
+  AggregationPoint,
   ChatMessage,
   ChatSsePayload,
+  ComparisonResponse,
   LedgerEvent,
   LiveAutoModeStatus,
+  RunDetailResponse,
   RunDiffResponse,
   RunLogsResponse,
   StudyReadinessReport,
@@ -448,4 +451,265 @@ export function resolveAutoModeDisplay(
 
 export function conversationKey(t: { project_id: string; study_id: string | null; id: string }) {
   return JSON.stringify([t.project_id, t.study_id, t.id]);
+}
+
+/** Documented bounded live-refresh constants for active runs in the Experiment Inspector. */
+export const LIVE_RUN_POLL_INTERVAL_MS = 2000;
+export const LIVE_RUN_MAX_CONSECUTIVE_ERRORS = 3;
+
+export interface RunDetailOwner {
+  projectId: string;
+  studyId: string | null;
+  runId: string;
+}
+
+export interface ScopedRunDetailState {
+  owner: RunDetailOwner | null;
+  loading: boolean;
+  refreshing: boolean;
+  detail: RunDetailResponse | null;
+  error: string | null;
+  consecutiveErrors: number;
+  pollingPaused: boolean;
+}
+
+export function createEmptyRunDetailState(): ScopedRunDetailState {
+  return {
+    owner: null,
+    loading: false,
+    refreshing: false,
+    detail: null,
+    error: null,
+    consecutiveErrors: 0,
+    pollingPaused: false,
+  };
+}
+
+export function beginRunDetailLoad(
+  prev: ScopedRunDetailState,
+  owner: RunDetailOwner,
+  isBackgroundRefresh = false,
+): ScopedRunDetailState {
+  const sameOwner =
+    prev.owner !== null &&
+    prev.owner.projectId === owner.projectId &&
+    prev.owner.studyId === owner.studyId &&
+    prev.owner.runId === owner.runId;
+  if (isBackgroundRefresh && sameOwner && prev.detail) {
+    return {
+      ...prev,
+      refreshing: true,
+    };
+  }
+  return {
+    owner,
+    loading: true,
+    refreshing: false,
+    detail: null,
+    error: null,
+    consecutiveErrors: 0,
+    pollingPaused: false,
+  };
+}
+
+export function commitRunDetailResult(params: {
+  currentProjectId: string;
+  currentStudyId: string | null;
+  currentRunId: string | null;
+  originProjectId: string;
+  originStudyId: string | null;
+  targetRunId: string;
+  requestToken: number;
+  currentToken: number;
+  detail: RunDetailResponse;
+}): ScopedRunDetailState | null {
+  if (
+    params.requestToken !== params.currentToken ||
+    params.currentProjectId !== params.originProjectId ||
+    params.currentStudyId !== params.originStudyId ||
+    params.currentRunId !== params.targetRunId
+  ) {
+    return null;
+  }
+  if (params.detail.run.id !== params.targetRunId) {
+    return {
+      owner: { projectId: params.originProjectId, studyId: params.originStudyId, runId: params.targetRunId },
+      loading: false,
+      refreshing: false,
+      detail: null,
+      error: `Run detail owner mismatch (expected ${params.targetRunId})`,
+      consecutiveErrors: LIVE_RUN_MAX_CONSECUTIVE_ERRORS,
+      pollingPaused: true,
+    };
+  }
+  if (params.originStudyId !== null && params.detail.run.study_id !== params.originStudyId) {
+    return {
+      owner: { projectId: params.originProjectId, studyId: params.originStudyId, runId: params.targetRunId },
+      loading: false,
+      refreshing: false,
+      detail: null,
+      error: `Run ${params.targetRunId} does not belong to study ${params.originStudyId}`,
+      consecutiveErrors: LIVE_RUN_MAX_CONSECUTIVE_ERRORS,
+      pollingPaused: true,
+    };
+  }
+  return {
+    owner: { projectId: params.originProjectId, studyId: params.originStudyId, runId: params.targetRunId },
+    loading: false,
+    refreshing: false,
+    detail: params.detail,
+    error: null,
+    consecutiveErrors: 0,
+    pollingPaused: false,
+  };
+}
+
+export function commitRunDetailError(params: {
+  prev: ScopedRunDetailState;
+  currentProjectId: string;
+  currentStudyId: string | null;
+  currentRunId: string | null;
+  originProjectId: string;
+  originStudyId: string | null;
+  targetRunId: string;
+  requestToken: number;
+  currentToken: number;
+  error: string;
+  maxErrors?: number;
+}): ScopedRunDetailState | null {
+  if (
+    params.requestToken !== params.currentToken ||
+    params.currentProjectId !== params.originProjectId ||
+    params.currentStudyId !== params.originStudyId ||
+    params.currentRunId !== params.targetRunId
+  ) {
+    return null;
+  }
+  const sameOwner =
+    params.prev.owner !== null &&
+    params.prev.owner.projectId === params.originProjectId &&
+    params.prev.owner.studyId === params.originStudyId &&
+    params.prev.owner.runId === params.targetRunId;
+  const maxErrors = params.maxErrors ?? LIVE_RUN_MAX_CONSECUTIVE_ERRORS;
+  const consecutiveErrors = (sameOwner ? params.prev.consecutiveErrors : 0) + 1;
+  return {
+    owner: { projectId: params.originProjectId, studyId: params.originStudyId, runId: params.targetRunId },
+    loading: false,
+    refreshing: false,
+    detail: sameOwner ? params.prev.detail : null,
+    error: params.error,
+    consecutiveErrors,
+    pollingPaused: consecutiveErrors >= maxErrors,
+  };
+}
+
+export function resolveRunDetailForSelection(
+  state: ScopedRunDetailState,
+  projectId: string,
+  studyId: string | null,
+  runId: string | null,
+): ScopedRunDetailState {
+  if (!runId) return createEmptyRunDetailState();
+  if (
+    !state.owner ||
+    state.owner.projectId !== projectId ||
+    state.owner.studyId !== studyId ||
+    state.owner.runId !== runId
+  ) {
+    return {
+      owner: { projectId, studyId, runId },
+      loading: true,
+      refreshing: false,
+      detail: null,
+      error: null,
+      consecutiveErrors: 0,
+      pollingPaused: false,
+    };
+  }
+  if (state.detail && (state.detail.run.id !== runId || (studyId !== null && state.detail.run.study_id !== studyId))) {
+    return {
+      ...state,
+      detail: null,
+      error: `Run detail owner mismatch (expected ${runId})`,
+    };
+  }
+  return state;
+}
+
+export function shouldPollRunDetail(params: {
+  panelVisible: boolean;
+  pageVisible: boolean;
+  detail: RunDetailResponse | null;
+  consecutiveErrors: number;
+  maxErrors?: number;
+}): boolean {
+  if (!params.panelVisible || !params.pageVisible) return false;
+  if (!params.detail || !params.detail.live) return false;
+  return params.consecutiveErrors < (params.maxErrors ?? LIVE_RUN_MAX_CONSECUTIVE_ERRORS);
+}
+
+export interface ComparisonOwner {
+  projectId: string;
+  studyId: string | null;
+  baselineIds: string[];
+  candidateIds: string[];
+  aggregation: AggregationPoint;
+}
+
+export interface ScopedComparisonState {
+  owner: ComparisonOwner | null;
+  loading: boolean;
+  result: ComparisonResponse | null;
+  error: string | null;
+}
+
+export function createEmptyComparisonState(): ScopedComparisonState {
+  return { owner: null, loading: false, result: null, error: null };
+}
+
+function sameComparisonKey(a: ComparisonOwner | null, b: ComparisonOwner | null): boolean {
+  if (!a || !b) return false;
+  return (
+    a.projectId === b.projectId &&
+    a.studyId === b.studyId &&
+    a.aggregation === b.aggregation &&
+    a.baselineIds.length === b.baselineIds.length &&
+    a.candidateIds.length === b.candidateIds.length &&
+    a.baselineIds.every((id, idx) => id === b.baselineIds[idx]) &&
+    a.candidateIds.every((id, idx) => id === b.candidateIds[idx])
+  );
+}
+
+export function beginComparisonLoad(owner: ComparisonOwner): ScopedComparisonState {
+  return { owner, loading: true, result: null, error: null };
+}
+
+export function commitComparisonResult(params: {
+  currentOwner: ComparisonOwner | null;
+  originOwner: ComparisonOwner;
+  requestToken: number;
+  currentToken: number;
+  result: ComparisonResponse | null;
+  error: string | null;
+}): ScopedComparisonState | null {
+  if (params.requestToken !== params.currentToken || !sameComparisonKey(params.currentOwner, params.originOwner)) {
+    return null;
+  }
+  return {
+    owner: params.originOwner,
+    loading: false,
+    result: params.result,
+    error: params.error,
+  };
+}
+
+export function resolveComparisonForSelection(
+  state: ScopedComparisonState,
+  currentOwner: ComparisonOwner | null,
+): ScopedComparisonState {
+  if (!currentOwner) return createEmptyComparisonState();
+  if (!sameComparisonKey(state.owner, currentOwner)) {
+    return { owner: currentOwner, loading: false, result: null, error: null };
+  }
+  return state;
 }

@@ -83,15 +83,25 @@ export interface JobSummary {
   device_ids?: string[];
   lease?: { owner: string; expires_at: string } | null;
   telemetry?: {
+    samples?: number;
     gpu_util_pct?: number | null;
+    mean_gpu_util_pct?: number | null;
+    last_gpu_util_pct?: number | null;
     gpu_mem_mb?: number | null;
     gpu_mem_total_mb?: number | null;
+    peak_vram_mib?: number | null;
+    total_vram_mib?: number | null;
     cpu_pct?: number | null;
     rss_mb?: number | null;
     elapsed_sec?: number | null;
+    wall_time_sec?: number | null;
+    steps_per_sec?: number | null;
+    captured_at?: string;
   } | null;
   watchdog_trigger?: {
-    rule: string;
+    tier?: 1 | 2;
+    code?: string;
+    rule?: string;
     reason: string;
     triggered_at: string;
   } | null;
@@ -236,11 +246,222 @@ export interface DecisionReportResponse {
   patch: string | null;
 }
 
+export interface MetricPointSummary {
+  name: string;
+  step: number;
+  value: number;
+  timestamp?: string;
+}
+
+export interface RunListItem {
+  id: string;
+  study_id: string;
+  parent_run_id: string | null;
+  name: string;
+  status: string;
+  protocol_epoch: number;
+  metric: string;
+  direction?: 'maximize' | 'minimize';
+  kind?: 'managed' | 'imported';
+  evidence_provenance?: 'reported' | 'imported' | 'managed' | 'reproduced';
+  job_kind?: 'train' | 'eval' | 'train_eval';
+  seed?: number | null;
+  created_at?: string;
+  final_metric: MetricPointSummary | null;
+  final_value?: number | null;
+  final_step?: number | null;
+  worktree_branch: string | null;
+  diff_stats: { files_changed: number; lines_added: number; lines_removed: number; patch_path?: string } | null;
+  ingestion: 'pending' | 'complete' | 'error' | 'not_available';
+  ingestion_error?: string | null;
+  wall_time_sec?: number | null;
+}
+
+export interface RunListResponse {
+  total: number;
+  runs: RunListItem[];
+}
+
+export interface RunWatchdogEvent {
+  seq: number;
+  type: string;
+  aggregate_id: string;
+  created_at: string;
+  code?: string;
+  tier?: number;
+  reason?: string;
+  triggered_at?: string;
+  step?: number;
+  sha256?: string;
+}
+
+export interface CapturedFileRef {
+  path: string;
+  role: string;
+  size_bytes: number;
+  sha256: string;
+}
+
+export interface CheckpointRefSummary {
+  run_id: string;
+  step: number;
+  path: string;
+  sha256: string;
+}
+
+export interface RunDetailRecord {
+  id: string;
+  study_id: string;
+  kind: 'managed' | 'imported';
+  evidence_provenance?: 'reported' | 'imported' | 'managed' | 'reproduced';
+  spec: {
+    name: string;
+    command: string[];
+    eval_command?: string[];
+    job_kind?: 'train' | 'eval' | 'train_eval';
+    metric: string;
+    direction: 'maximize' | 'minimize';
+    protocol: { dataset: string; split: string; evaluation: string };
+    seed?: number;
+    split_digest?: string;
+    split_role?: 'validation' | 'holdout' | 'test';
+    parent_run_id?: string;
+  };
+  provenance: {
+    source_digest: string;
+    files: string[];
+    git_commit: string | null;
+    git_dirty: boolean | null;
+    platform: string;
+    captured_at: string;
+  } | null;
+  status: string;
+  ingestion: 'pending' | 'complete' | 'error' | 'not_available';
+  ingestion_error: string | null;
+  created_at: string;
+  parent_run_id?: string | null;
+  protocol_epoch?: number;
+  worktree_branch?: string | null;
+  diff_stats?: { files_changed: number; lines_added: number; lines_removed: number; patch_path?: string } | null;
+  summary_metrics?: { primary_final: number | null; primary_best: number | null; wall_time_sec: number | null } | null;
+  diagnostics?: {
+    total_steps: number;
+    steps_per_sec: number | null;
+    wall_time_sec: number | null;
+    peak_vram_mib: number | null;
+    mean_gpu_util_pct: number | null;
+    train_val_gap: number | null;
+    loss_slope_overall: number | null;
+    watchdog_trigger: { tier: 1 | 2; code: string; reason: string; triggered_at: string } | null;
+    flags: string[];
+  } | null;
+  metrics_evidence?: { run_id: string; kind: string; artifact: string; sha256: string; captured_at: string };
+  checkpoints?: CheckpointRefSummary[];
+  capture?: { manifest: string; sha256: string; captured_at: string; status: 'complete' | 'error'; errors: string[] };
+  capture_error?: string | null;
+  import_source?: { uri: string; run_id: string; captured_at: string; previous_snapshot_id?: string; artifact_uri?: string };
+  mlflow?: { uri: string; run_id: string } | null;
+  mlflow_error?: string | null;
+  sink_status?: Record<string, { status: 'pending' | 'synced' | 'error'; updated_at: string; error?: string | null }>;
+}
+
+export interface RunDetailJob {
+  id: string;
+  run_id: string;
+  job_kind?: 'train' | 'eval' | 'train_eval';
+  checkpoint_ref?: CheckpointRefSummary | null;
+  status: string;
+  created_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+  heartbeat_at: string | null;
+  exit_code: number | null;
+  signal: string | null;
+  reason: string | null;
+  cancel_requested: boolean;
+  device_ids?: string[] | null;
+  backend?: string;
+  node_id?: string | null;
+  lease?: { owner: string; expires_at: string } | null;
+  sandbox?: {
+    requested_mode: string;
+    effective_mode: string;
+    network_isolated: boolean;
+    cgroups_applied: boolean;
+    fallback_reason?: string | null;
+  } | null;
+  telemetry?: {
+    samples: number;
+    peak_vram_mib: number | null;
+    total_vram_mib: number | null;
+    mean_gpu_util_pct: number | null;
+    last_gpu_util_pct: number | null;
+    steps_per_sec: number | null;
+    wall_time_sec: number | null;
+    captured_at: string;
+  } | null;
+  watchdog_trigger?: { tier: 1 | 2; code: string; reason: string; triggered_at: string } | null;
+}
+
+export interface RunDetailResponse {
+  run: RunDetailRecord;
+  job: RunDetailJob | null;
+  metrics: MetricPointSummary[];
+  metric_error?: string;
+  live: boolean;
+  captured_files?: CapturedFileRef[];
+  capture_manifest_error?: string;
+  watchdog_events?: RunWatchdogEvent[];
+}
+
+export type AggregationPoint = 'final' | 'best' | 'mean';
+
+export interface ComparisonResponse {
+  compatibility: 'comparable' | 'not_directly_comparable' | 'insufficient_information';
+  comparability_tier: 'strict_matched' | 'label_matched_budget_differs' | 'unmatched';
+  warnings: string[];
+  reasons: string[];
+  metric: string;
+  direction: 'maximize' | 'minimize';
+  protocol_epoch: number;
+  aggregation_point: AggregationPoint;
+  paired: boolean;
+  n_baseline: number;
+  n_candidate: number;
+  n: number;
+  rng_seed: number;
+  baseline_values: Array<{ run_id: string; seed: number | null; value: number }>;
+  candidate_values: Array<{ run_id: string; seed: number | null; value: number }>;
+  baseline_mean: number | null;
+  candidate_mean: number | null;
+  delta: number | null;
+  probability_of_improvement: number | null;
+  paired_permutation_p_value: number | null;
+  bootstrap_ci: { lower: number; upper: number; level: number; resamples: number } | null;
+  ci_omitted_reason: string | null;
+  tie_breaker_diff: {
+    run_id: string;
+    parent_run_id: string | null;
+    lines_added: number;
+    lines_removed: number;
+    files_changed: number;
+    mutable_paths_only: boolean;
+  } | null;
+}
+
+export interface RunLogStream {
+  text: string;
+  truncated?: boolean;
+  size_bytes?: number;
+  error?: string;
+}
+
 export interface RunLogsResponse {
   run_id: string;
   status?: string;
-  stdout: { text: string };
-  stderr: { text: string };
+  stdout: RunLogStream;
+  stderr: RunLogStream;
+  supervisor?: RunLogStream;
 }
 
 export interface StudySandboxSummary {

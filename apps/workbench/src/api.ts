@@ -1,13 +1,17 @@
 import type {
   AgentMode,
+  AggregationPoint,
   ChatTurnResponse,
+  ComparisonResponse,
   DecisionReportResponse,
   HealthResponse,
   PreparedApplyApprovalResponse,
   PreparedStudyApprovalResponse,
   PreparedUnlockApprovalResponse,
   ReportDataResponse,
+  RunDetailResponse,
   RunDiffResponse,
+  RunListResponse,
   RunLogsResponse,
   RunTreeNode,
   StatusResponse,
@@ -52,8 +56,19 @@ export function projectApi(project: string, tab: string, thread: string, study: 
   const prefix = '/api/projects/' + encodeURIComponent(project);
   function apiFetch<T>(path: string, init: RequestInit = {}) {
     const url = new URL(prefix + path.slice(4), location.origin);
-    if (study && path.startsWith('/api/runs/')) url.searchParams.set('study', study);
-    return request<T>(url.pathname + url.search, { ...init, headers: { 'X-MLStack-Client': tab } });
+    const needsStudy =
+      path.startsWith('/api/runs/') ||
+      path === '/api/runs' ||
+      path.startsWith('/api/runs?') ||
+      path === '/api/compare' ||
+      path.startsWith('/api/compare?');
+    if (study && needsStudy && !url.searchParams.has('study')) {
+      url.searchParams.set('study', study);
+    }
+    return request<T>(url.pathname + url.search, {
+      ...init,
+      headers: { ...(init.headers ? Object.fromEntries(new Headers(init.headers).entries()) : {}), 'X-MLStack-Client': tab },
+    });
   }
   const invalidate = () => apiFetch('/api/navigation', { method: 'POST' });
 
@@ -78,11 +93,38 @@ export function projectApi(project: string, tab: string, thread: string, study: 
         : `/api/studies/${encodeURIComponent(studyId)}/decision`,
     );
 
-  const fetchRunDiff = (runId: string) =>
-    apiFetch<RunDiffResponse>(`/api/runs/${encodeURIComponent(runId)}/diff`);
+  const fetchRuns = (studyId?: string, options: { status?: string; limit?: number; signal?: AbortSignal } = {}) => {
+    const params = new URLSearchParams();
+    const targetStudy = studyId ?? study;
+    if (targetStudy) params.set('study', targetStudy);
+    if (options.status) params.set('status', options.status);
+    if (options.limit !== undefined) params.set('limit', String(options.limit));
+    const qs = params.toString();
+    return apiFetch<RunListResponse>(qs ? `/api/runs?${qs}` : '/api/runs', { signal: options.signal });
+  };
 
-  const fetchRunLogs = (runId: string) =>
-    apiFetch<RunLogsResponse>(`/api/runs/${encodeURIComponent(runId)}/logs?tail=8192`);
+  const fetchRunDetail = (runId: string, signal?: AbortSignal) =>
+    apiFetch<RunDetailResponse>(`/api/runs/${encodeURIComponent(runId)}`, { signal });
+
+  const fetchCompare = (
+    baselineIds: string[],
+    candidateIds: string[],
+    options: { aggregation?: AggregationPoint; studyId?: string; signal?: AbortSignal } = {},
+  ) => {
+    const params = new URLSearchParams();
+    params.set('baseline', baselineIds.join(','));
+    params.set('candidate', candidateIds.join(','));
+    if (options.aggregation) params.set('aggregation', options.aggregation);
+    const targetStudy = options.studyId ?? study;
+    if (targetStudy) params.set('study', targetStudy);
+    return apiFetch<ComparisonResponse>(`/api/compare?${params.toString()}`, { signal: options.signal });
+  };
+
+  const fetchRunDiff = (runId: string, signal?: AbortSignal) =>
+    apiFetch<RunDiffResponse>(`/api/runs/${encodeURIComponent(runId)}/diff`, { signal });
+
+  const fetchRunLogs = (runId: string, signal?: AbortSignal) =>
+    apiFetch<RunLogsResponse>(`/api/runs/${encodeURIComponent(runId)}/logs?tail=8192`, { signal });
 
   const prepareApproveStudy = (studyId: string) =>
     apiFetch<PreparedStudyApprovalResponse>(`/api/studies/${encodeURIComponent(studyId)}/approve/prepare`, {
@@ -247,7 +289,7 @@ export function projectApi(project: string, tab: string, thread: string, study: 
 
   const checkAgent = () =>
     apiFetch<{ state: string; detail: string }>('/api/chat/check', { method: 'POST', body: '{}' });
-  return { prefix, invalidate, fetchHealth, fetchStatus, fetchReadiness, fetchRunTree, fetchReportData, fetchDecisionReport, fetchRunDiff, fetchRunLogs, prepareApproveStudy, approveStudy, prepareApproveUnlock, approveUnlock, rejectUnlock, pauseStudy, steerStudy, resumeStudy, stopStudy, startAutoMode, stopAutoMode, prepareApplyStudyRun, applyStudyRun, cancelRun, sendChatTurn, cancelChatTurn, checkAgent };
+  return { prefix, invalidate, fetchHealth, fetchStatus, fetchReadiness, fetchRunTree, fetchReportData, fetchDecisionReport, fetchRuns, fetchRunDetail, fetchCompare, fetchRunDiff, fetchRunLogs, prepareApproveStudy, approveStudy, prepareApproveUnlock, approveUnlock, rejectUnlock, pauseStudy, steerStudy, resumeStudy, stopStudy, startAutoMode, stopAutoMode, prepareApplyStudyRun, applyStudyRun, cancelRun, sendChatTurn, cancelChatTurn, checkAgent };
 }
 
 export const checkAgent = () => request<{ detail: string }>('/api/chat/check', { method: 'POST' });
