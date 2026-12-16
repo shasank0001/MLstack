@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join, relative, resolve, sep, isAbsolute } from 'node:path';
 import { resolveEvidenceProvenance, resolveJobKind, validateProtocol, type Protocol, type RunSpec, type SteeringNote, type StudyStatus } from '@mlstack/contracts';
 import { Store, id, now } from './store.js';
@@ -1715,6 +1715,26 @@ function assertUnlockApprovalBinding(
   }
 }
 
+// Reserve a private parent before Git creates the worktree. Two approvals of
+// the same proposal must never remove each other's checkout, even on failure.
+function withReviewWorktree(store: Store, kind: 'unlock' | 'apply', base: string, prepare: (cwd: string) => string): string {
+  const root = join(store.state, 'worktrees');
+  mkdirSync(root, { recursive: true, mode: 0o700 });
+  const owner = mkdtempSync(join(root, kind + '-'));
+  const cwd = join(owner, 'checkout');
+  const git = (args: string[]) => execFileSync('git', args, { cwd: store.root, stdio: ['ignore', 'pipe', 'pipe'] });
+  try {
+    git(['worktree', 'add', '--detach', cwd, base]);
+    return prepare(cwd);
+  } finally {
+    if (existsSync(cwd)) {
+      try { git(['worktree', 'remove', '--force', cwd]); }
+      catch { /* Remove only this attempt's private directory below. */ }
+    }
+    rmSync(owner, { recursive: true, force: true });
+  }
+}
+
 /**
  * Escape hatch step 2: human approves the pending unlock patch.
  * Applies verified patch bytes onto pinned study.base_ref commit (with CAS ref update & rollback on error),
@@ -1742,11 +1762,7 @@ export function approveStudyUnlock(store: Store, studyId: string, expected?: Unl
 
   // Apply verified patch bytes cleanly onto pinned oldBaseSha using a detached temporary worktree
   // so user's main checkout is untouched and neither mutable patch files nor moving refs can race.
-  const tempWt = join(store.state, 'worktrees', `unlock-${proposal.id}`);
-  mkdirSync(join(store.state, 'worktrees'), { recursive: true, mode: 0o700 });
-  let newBaseSha: string;
-  try {
-    execFileSync('git', ['worktree', 'add', '--detach', tempWt, oldBaseSha], { cwd: store.root, stdio: ['ignore', 'pipe', 'pipe'] });
+  const newBaseSha = withReviewWorktree(store, 'unlock', oldBaseSha, tempWt => {
     execFileSync('git', ['apply', '--index', '-'], { cwd: tempWt, input: patchBytes, stdio: ['pipe', 'pipe', 'pipe'] });
     // Validate staged diff: unlock patches may ONLY modify regular file blobs inside immutable_paths.
     const rawDiff = execFileSync('git', ['diff', '--cached', '--raw', '-z'], {
@@ -1778,15 +1794,10 @@ export function approveStudyUnlock(store: Store, studyId: string, expected?: Unl
       '-c', 'user.email=mlstack@local',
       'commit', '--no-verify', '-m', `mlstack: unlock protocol_epoch ${newEpoch} (${proposal.reason})`,
     ], { cwd: tempWt, stdio: ['ignore', 'pipe', 'pipe'] });
-    newBaseSha = execFileSync('git', ['rev-parse', 'HEAD'], {
+    return execFileSync('git', ['rev-parse', 'HEAD'], {
       cwd: tempWt, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
     }).trim();
-  } finally {
-    if (existsSync(tempWt)) {
-      try { execFileSync('git', ['worktree', 'remove', '--force', tempWt], { cwd: store.root, stdio: ['ignore', 'pipe', 'pipe'] }); }
-      catch { rmSync(tempWt, { recursive: true, force: true }); }
-    }
-  }
+  });
 
   let refUpdated = false;
   try {
@@ -2275,11 +2286,11 @@ export function prepareStudyRunApply(
   const runBranchSha = resolveGitCommitSha(store.root, run.worktree_branch);
 
   // Verify diff between pinned baseRefSha and runBranchSha touches ONLY regular files in mutable_paths.
-  const rawDiff = execFileSync('git', ['diff', '--raw', '-z', baseRefSha, runBranchSha], {
-    cwd: store.root,
-    encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
+  const rawDiff = new TextDecoder('utf-8', { fatal: true }).decode(
+    execFileSync('git', ['diff', '--raw', '-z', '--no-ext-diff', '--no-textconv', baseRefSha, runBranchSha], {
+      cwd: store.root, stdio: ['ignore', 'pipe', 'pipe'],
+    }),
+  );
   const tokens = rawDiff.split('\0').filter(Boolean);
   if (tokens.length === 0) {
     throw new Error(`Run ${runId} has no code changes relative to ${study.base_ref}`);
@@ -2306,22 +2317,25 @@ export function prepareStudyRunApply(
     }
   }
 
-  const patch = execFileSync('git', ['diff', '--binary', '--no-ext-diff', baseRefSha, runBranchSha], {
+  const patchBytes = execFileSync('git', ['diff', '--binary', '--no-ext-diff', '--no-textconv', baseRefSha, runBranchSha], {
     cwd: store.root,
-    encoding: 'utf8',
     maxBuffer: 16 * 1024 * 1024,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
+  const patch = patchBytes.toString('utf8');
+  if (!Buffer.from(patch, 'utf8').equals(patchBytes)) {
+    throw new Error('Apply patch contains invalid UTF-8 and cannot be reviewed losslessly');
+  }
   if (!patch.trim()) {
     throw new Error(`Run ${runId} produced an empty patch relative to ${study.base_ref}`);
   }
-  const numstat = execFileSync('git', ['diff', '--numstat', '--no-ext-diff', baseRefSha, runBranchSha], {
+  const numstat = execFileSync('git', ['diff', '--numstat', '--no-ext-diff', '--no-textconv', baseRefSha, runBranchSha], {
     cwd: store.root,
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   const stats = parseNumstat(numstat);
-  const patchSha = sha256(patch);
+  const patchSha = sha256(patchBytes);
   const fileList = [...modifiedFiles].sort();
   const prompt =
     `Apply verified mutable diff from run ${run.id} (${run.spec.name}) onto NEW Git branch "${branch}" (from ${study.base_ref})?\n` +
@@ -2392,26 +2406,8 @@ export function applyStudyRunToBranch(
   const patchBytes = Buffer.from(prepared.patch, 'utf8');
   const studyDir = join(store.state, 'studies', studyId);
   mkdirSync(studyDir, { recursive: true, mode: 0o700 });
-  const patchAbs = join(studyDir, `apply-${runId}.patch`);
-  writeFileSync(patchAbs, patchBytes, { mode: 0o600 });
-
-  const tempWt = join(store.state, 'worktrees', `apply-${id('wt')}`);
-  mkdirSync(join(store.state, 'worktrees'), { recursive: true, mode: 0o700 });
-  const removeTempWorktree = () => {
-    if (existsSync(tempWt)) {
-      try {
-        execFileSync('git', ['worktree', 'remove', '--force', tempWt], { cwd: store.root, stdio: ['ignore', 'pipe', 'pipe'] });
-      } catch {
-        rmSync(tempWt, { recursive: true, force: true });
-      }
-    }
-  };
-  let commitSha: string;
-  try {
-    execFileSync('git', ['worktree', 'add', '-b', prepared.branch, tempWt, prepared.base_ref_sha], {
-      cwd: store.root,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
+  const patchAbs = join(studyDir, `apply-${runId}-${prepared.patch_sha256}.patch`);
+  const commitSha = withReviewWorktree(store, 'apply', prepared.base_ref_sha, tempWt => {
     execFileSync('git', ['apply', '--index', '-'], {
       cwd: tempWt,
       input: patchBytes,
@@ -2426,23 +2422,25 @@ export function applyStudyRunToBranch(
       ],
       { cwd: tempWt, stdio: ['ignore', 'pipe', 'pipe'] },
     );
-    commitSha = execFileSync('git', ['rev-parse', 'HEAD'], {
-      cwd: tempWt,
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'pipe'],
+    const [commit, tree, parent, extraParent] = execFileSync('git', ['show', '-s', '--format=%H %T %P', 'HEAD'], {
+      cwd: tempWt, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+    }).trim().split(' ');
+    const expectedTree = execFileSync('git', ['rev-parse', prepared.run_branch_sha + '^{tree}'], {
+      cwd: store.root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
     }).trim();
-  } catch (error) {
-    // Remove temporary worktree FIRST so git allows deleting the checked-out branch on rollback.
-    removeTempWorktree();
-    try {
-      if (gitRefExists(store.root, prepared.branch)) {
-        execFileSync('git', ['branch', '-D', prepared.branch], { cwd: store.root, stdio: ['ignore', 'pipe', 'pipe'] });
-      }
-    } catch { /* Best-effort rollback. */ }
-    throw error;
-  } finally {
-    removeTempWorktree();
-  }
+    if (!commit || extraParent || tree !== expectedTree || parent !== prepared.base_ref_sha) {
+      throw new Error('Applied commit does not reproduce the reviewed Git tree and base');
+    }
+    return commit;
+  });
+
+  // Create only if absent. A concurrent writer owns any existing target, even
+  // when they appeared after the initial review. No branch deletion on failure.
+  writeFileSync(patchAbs, patchBytes, { mode: 0o600 });
+  const target = `refs/heads/${prepared.branch}`;
+  execFileSync('git', ['update-ref', '--no-deref', target, commitSha, ''], {
+    cwd: store.root, stdio: ['ignore', 'pipe', 'pipe'],
+  });
 
   const result: ApplyStudyRunResult = {
     study_id: studyId,
