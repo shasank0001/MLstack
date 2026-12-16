@@ -389,3 +389,65 @@ select, input[type='text'], textarea {
     padding: 14px;
   }
 }
+
+.conversation {
+  --surface: #101010;
+  --surface-alt: #1e1e1e;
+  --border: #383838;
+  --text: #ededed;
+  --muted: #aaa;
+  display: flex;
+  flex-direction: column;
+  height: clamp(480px, 74vh, 880px);
+  color: var(--text);
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+.conversation .byline, .snippet > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.conversation strong { color: var(--text); }
+.conversation small, .conversation details { color: var(--muted); }
+.conversation summary { cursor: pointer; }
+.conversation-feed { flex: 1; overflow: auto; overscroll-behavior: contain; padding: 8px; }
+.conversation article { margin: 16px 0; line-height: 1.6; }
+.conversation .question, .conversation .compose, .conversation .snippet {
+  background: var(--surface-alt);
+  padding: 10px 12px;
+  border-radius: 12px;
+}
+.conversation .question { max-width: 88%; margin-left: auto; width: fit-content; }
+.conversation .compose { border: 1px solid var(--border); }
+.conversation .compose:focus-within { border-color: var(--muted); }
+.conversation textarea {
+  font: inherit;
+  resize: none;
+  width: 100%;
+  color: inherit;
+  background: transparent;
+  border: none;
+  outline: none;
+}
+.conversation button, .conversation select {
+  font-size: 12px;
+  background: var(--surface-alt);
+  color: inherit;
+  border-color: var(--border);
+  padding: 4px 8px;
+  max-width: 100%;
+}
+.conversation button:hover { border-color: var(--muted); }
+.compose button { background: var(--text); color: var(--surface); }
+.conversation .intro { display: grid; justify-items: start; gap: 10px; margin: 12% auto; }
+.conversation table { display: block; overflow: auto; }
+.conversation :is(th, td) { padding: 5px; border-bottom: 1px solid var(--border); }
+.conversation pre { overflow: auto; white-space: pre; overflow-wrap: normal; font-size: 12px; }
+.conversation .hljs-keyword, .conversation .hljs-attr { color: #bfa4f9; }
+.conversation .hljs-string, .conversation .hljs-number { color: #98d9be; }
+.conversation .hljs-comment { color: var(--muted); }

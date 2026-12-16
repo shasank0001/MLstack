@@ -1,11 +1,13 @@
 import React from 'react';
-import type { AgentMode, AgentTurnEvent, ChatMessage } from '../types';
+import type { AgentMode, AgentTurnEvent, ChatMessage } from '../types.js';
 
 export type { ChatMessage };
 
 export interface ChatPanelProps {
   acpMode: 'antigravity' | 'mock';
   acpDetail: string;
+  available?: boolean;
+  turnId?: string | null;
   mode: AgentMode;
   onModeChange: (mode: AgentMode) => void;
   messages: ChatMessage[];
@@ -26,6 +28,7 @@ const ONBOARDING_PROMPTS = [
 export const ChatPanel: React.FC<ChatPanelProps> = ({
   acpMode,
   acpDetail,
+  available = true,
   mode,
   onModeChange,
   messages,
@@ -65,7 +68,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
             type="button"
             className={mode === m ? 'btn-primary' : ''}
             onClick={() => onModeChange(m)}
-            disabled={busy}
+            disabled={busy || !available}
           >
             {m}
           </button>
@@ -84,7 +87,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
           <button
             key={item.label}
             type="button"
-            disabled={busy}
+            disabled={busy || !available}
             onClick={() => void onSend(item.prompt)}
             style={{ fontSize: 12, padding: '4px 8px' }}
           >
@@ -153,14 +156,14 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
           onChange={e => onDraftChange(e.target.value)}
           placeholder={`Ask Antigravity in ${mode} mode...`}
           style={{ flex: 1 }}
-          disabled={busy}
+          disabled={busy || !available}
         />
         {busy && onCancel ? (
           <button type="button" className="btn-danger" onClick={() => void onCancel()}>
             Cancel
           </button>
         ) : (
-          <button type="submit" className="btn-primary" disabled={busy || !draft.trim()}>
+          <button type="submit" className="btn-primary" disabled={busy || !available || !draft.trim()}>
             {busy ? 'Sending...' : 'Send'}
           </button>
         )}

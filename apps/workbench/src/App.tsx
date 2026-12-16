@@ -76,6 +76,10 @@ function createTurnId(): string {
   return `turn-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`;
 }
 
+const AgentChat = React.lazy(() => import('./components/AgentChat'));
+const useAgentChat = new URLSearchParams(window.location.search).get('chat') === 'assistant';
+const Chat = useAgentChat ? AgentChat : ChatPanel;
+
 export const App: React.FC = () => {
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [status, setStatus] = useState<StatusResponse | null>(null);
@@ -317,13 +321,14 @@ export const App: React.FC = () => {
 
   const handleSendChat = async (prompt: string) => {
     const originStudyId = selectedStudyIdRef.current;
+    if (originStudyId !== selectedStudyId || chatAbortByScopeRef.current.has(studyScopeKey(originStudyId))) return;
     const originScope = studyScopeKey(originStudyId);
     const turnId = createTurnId();
     const controller = new AbortController();
     chatAbortByScopeRef.current.set(originScope, { turnId, controller });
 
     const userMsg: ChatMessage = {
-      id: `u-${Date.now()}-${turnId.slice(-6)}`,
+      id: `u-${turnId}`,
       role: 'user',
       mode: chatMode,
       text: prompt,
@@ -337,7 +342,8 @@ export const App: React.FC = () => {
         signal: controller.signal,
       });
       const assistantMsg: ChatMessage = {
-        id: `a-${Date.now()}-${turnId.slice(-6)}`,
+        id: `a-${turnId}`,
+        status: res.result.status,
         role: 'assistant',
         mode: res.mode,
         text: res.result.summary,
@@ -345,17 +351,15 @@ export const App: React.FC = () => {
         timestamp: new Date().toISOString(),
       };
       setChatState(prev => finishScopedChatTurn(prev, originScope, turnId, assistantMsg));
-    } catch (error) {
+    } catch {
       const aborted = controller.signal.aborted;
-      setChatState(prev => finishScopedChatTurn(prev, originScope, turnId));
-      setNotice({
-        kind: aborted ? 'ok' : 'error',
-        text: aborted
-          ? 'Interactive chat turn cancelled.'
-          : error instanceof Error
-            ? error.message
-            : String(error),
-      });
+      const failure: ChatMessage = {
+        id: `a-${turnId}`, role: 'assistant', mode: chatMode,
+        status: aborted ? 'cancelled' : 'failed',
+        text: aborted ? 'Generation stopped.' : 'Turn interrupted. Check the workbench and ACP setup before resending.',
+        timestamp: new Date().toISOString(),
+      };
+      setChatState(prev => finishScopedChatTurn(prev, originScope, turnId, failure));
     } finally {
       const current = chatAbortByScopeRef.current.get(originScope);
       if (current?.turnId === turnId) {
@@ -447,8 +451,12 @@ export const App: React.FC = () => {
 
       <main className="main-grid">
         <section className="column">
-          <ChatPanel
-            acpMode={health?.acp_mode ?? 'mock'}
+          <React.Suspense fallback={<div role="status">Loading conversation…</div>}>
+          <Chat
+            key={currentScope}
+            available={health?.acp_available ?? false}
+            turnId={chatState.activeTurnByScope[currentScope]}
+            acpMode={health?.acp_mode ?? 'antigravity'}
             acpDetail={health?.acp_detail ?? 'Connecting...'}
             mode={chatMode}
             onModeChange={setChatMode}
@@ -460,6 +468,7 @@ export const App: React.FC = () => {
             onSend={handleSendChat}
             onCancel={handleCancelChat}
           />
+          </React.Suspense>
 
           <div className="card">
             <div className="card-header">
