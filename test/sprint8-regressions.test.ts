@@ -1,6 +1,5 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -11,22 +10,6 @@ import { buildStudyStatePacket } from '../src/study-driver.js';
 import { compareRunsStatistical } from '../src/compare.js';
 
 const ROOT = resolve(import.meta.dirname, '..', '..');
-
-test('I1: live-eval scripts fail fast with exit 2 when MLSTACK_LIVE_MODEL and --model are omitted', () => {
-  const cleanEnv = { ...process.env };
-  delete cleanEnv.MLSTACK_LIVE_MODEL;
-
-  for (const script of ['dist/scripts/agent-eval.js', 'dist/scripts/skill-eval.js']) {
-    const res = spawnSync(process.execPath, [resolve(ROOT, script)], {
-      cwd: ROOT,
-      env: cleanEnv,
-      encoding: 'utf8',
-      timeout: 5000,
-    });
-    assert.equal(res.status, 2, `${script} should exit 2 without explicit model`);
-    assert.match(res.stderr, /Explicit model selection is required/i);
-  }
-});
 
 test('Sprint 8 behavioral regressions (E1, E2, A1, A2) on disposable Sprint 0 replay fixtures when present', () => {
   const sprint0Dir = resolve(ROOT, 'work/sprint-0/v1.2.0');

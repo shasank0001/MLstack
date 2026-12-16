@@ -2,7 +2,7 @@
   "name": "mlstack",
   "version": "1.2.0",
   "private": true,
-  "description": "A local Linux ML experiment workbench built with Pi",
+  "description": "A local Linux ML experiment workbench with Antigravity ACP",
   "type": "module",
   "engines": {
     "node": ">=22.19.0"
@@ -20,10 +20,7 @@
     "check": "npm -w @mlstack/contracts run build && npm -w @mlstack/engine run build && npm -w @mlstack/evaluate run build && npm -w @mlstack/autonomy run build && npm -w @mlstack/cli run build && tsc -p packages/contracts/tsconfig.test.json --noEmit && tsc -p packages/engine/tsconfig.test.json --noEmit && tsc -p packages/evaluate/tsconfig.test.json --noEmit && tsc -p packages/autonomy/tsconfig.test.json --noEmit && tsc -p packages/cli/tsconfig.test.json --noEmit && npm -w @mlstack/workbench run check && tsc --noEmit",
     "test": "npm -w @mlstack/contracts test && npm -w @mlstack/engine test && npm -w @mlstack/evaluate test && npm -w @mlstack/autonomy test && npm -w @mlstack/cli test && npm -w @mlstack/workbench test && npm -w @mlstack/workbench run build && tsc && node --test dist/test/*.test.js",
     "start": "node dist/cli.js",
-    "demo": "npm run build && node dist/demo.js",
-    "test:agent": "npm run build && node dist/scripts/agent-eval.js",
-    "test:workflows": "npm run build && node dist/scripts/agent-eval.js --workflows",
-    "test:skills": "npm run build && node dist/scripts/skill-eval.js"
+    "demo": "npm run build && node dist/demo.js"
   },
   "dependencies": {
     "@earendil-works/pi-coding-agent": "1.3.0",
