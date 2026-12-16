@@ -7,6 +7,14 @@ export default defineConfig({
     outDir: 'dist/web',
     emptyOutDir: true,
     sourcemap: false,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (/\/(?:remark-|micromark|mdast-|hast-|react-markdown|unified)/u.test(id)) return 'markdown';
+        },
+        onlyExplicitManualChunks: true,
+      },
+    },
   },
   server: {
     host: '127.0.0.1',

@@ -77,7 +77,7 @@ function createTurnId(): string {
 }
 
 const AgentChat = React.lazy(() => import('./components/AgentChat'));
-const useAgentChat = new URLSearchParams(window.location.search).get('chat') === 'assistant';
+const useAgentChat = typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('chat') === 'assistant';
 const Chat = useAgentChat ? AgentChat : ChatPanel;
 
 export const App: React.FC = () => {
@@ -93,7 +93,8 @@ export const App: React.FC = () => {
 
   const [sseConnected, setSseConnected] = useState(false);
   const [recentEvents, setRecentEvents] = useState<LedgerEvent[]>([]);
-  const [chatMode, setChatMode] = useState<AgentMode>('discuss');
+  const [modes, setModes] = useState<Record<string, AgentMode>>({});
+  const chatMode = modes[studyScopeKey(selectedStudyId)] ?? 'discuss';
   const [chatState, setChatState] = useState(createScopedChatState);
   const [steeringState, setSteeringState] = useState(createScopedSteeringState);
   const [busy, setBusy] = useState(false);
@@ -369,7 +370,8 @@ export const App: React.FC = () => {
   };
 
   const handleCancelChat = async () => {
-    const scope = studyScopeKey(selectedStudyIdRef.current);
+    if (selectedStudyIdRef.current !== selectedStudyId) return;
+    const scope = studyScopeKey(selectedStudyId);
     const active = chatAbortByScopeRef.current.get(scope);
     if (!active) return;
     try {
@@ -452,22 +454,22 @@ export const App: React.FC = () => {
       <main className="main-grid">
         <section className="column">
           <React.Suspense fallback={<div role="status">Loading conversation…</div>}>
-          <Chat
-            key={currentScope}
-            available={health?.acp_available ?? false}
-            turnId={chatState.activeTurnByScope[currentScope]}
-            acpMode={health?.acp_mode ?? 'antigravity'}
-            acpDetail={health?.acp_detail ?? 'Connecting...'}
-            mode={chatMode}
-            onModeChange={setChatMode}
-            messages={currentChatMessages}
-            liveEvents={currentLiveChatEvents}
-            draft={currentChatDraft}
-            onDraftChange={text => setChatState(prev => setScopedChatDraft(prev, currentScope, text))}
-            busy={currentChatBusy}
-            onSend={handleSendChat}
-            onCancel={handleCancelChat}
-          />
+            <Chat
+              key={currentScope}
+              available={health?.acp_available ?? false}
+              turnId={chatState.activeTurnByScope[currentScope]}
+              acpMode={health?.acp_mode ?? 'antigravity'}
+              acpDetail={health?.acp_detail ?? 'Connecting...'}
+              mode={chatMode}
+              onModeChange={mode => setModes(prev => ({ ...prev, [currentScope]: mode }))}
+              messages={currentChatMessages}
+              liveEvents={currentLiveChatEvents}
+              draft={currentChatDraft}
+              onDraftChange={text => setChatState(prev => setScopedChatDraft(prev, currentScope, text))}
+              busy={currentChatBusy}
+              onSend={handleSendChat}
+              onCancel={handleCancelChat}
+            />
           </React.Suspense>
 
           <div className="card">

@@ -68,6 +68,13 @@ test('assistant-ui renders scoped turns and routes composer, cancellation and re
     await click('Retry');
     assert.deepEqual(sent, ['hello', 'hello']);
     props.messages = [props.messages[0]!, {
+      id: 'a-1', role: 'assistant', mode: 'act', status: 'failed', text: 'Interrupted', timestamp,
+    }];
+    await render();
+    assert.doesNotMatch(host.textContent!, /Retry/);
+    await click('Restore prompt');
+    assert.equal(props.draft, 'hello');
+    props.messages = [props.messages[0]!, {
       id: 'a-1', role: 'assistant', mode: 'discuss', status: 'completed', timestamp,
       text: ['**Final**','<script>alert(1)</script>', '', '[bad](javascript:alert) ![x](https://example.org/x)',
         '', '|a|b|','|-|-|','|1|2|', '', '```python','if x: print("<img src=x>")','```'].join('\n'),
