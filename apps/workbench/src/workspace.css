@@ -161,3 +161,7 @@
   .version-a .thread-bar .push { margin: 0 auto 0 0; }
   .version-a .conversation .intro { margin-top: 3vh; padding: 10px; }
 }
+.version-a .evidence-anchor { scroll-margin-top: 58px; }
+.version-a .experiments:not(.full) .chart-grid { grid-template-columns: 1fr; }
+.version-a .experiments :is(.card-header, .tree-row) { flex-wrap: wrap; overflow-wrap: anywhere; }
+.version-a .experiments .card { min-width: 0; }

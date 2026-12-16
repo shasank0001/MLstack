@@ -88,7 +88,7 @@ function Workspace({ thread, tab, access, drafts, pending, temporary }: Conversa
   } = api;
   const local = drafts.get(key);
   const [unsaved, setUnsaved] = useState(thread.unsaved || !!local);
-  const [remoteBusy, setRemoteBusy] = useState(thread.messages.some(m => m.status === 'running'));
+  const [remoteBusy, setRemoteBusy] = useState(pending.has(key) || thread.messages.some(m => m.status === 'running'));
   const scope = studyScopeKey(selectedStudyId);
   useEffect(() => () => { void api.invalidate().catch(() => {}); }, [api]);
   const [health, setHealth] = useState<HealthResponse | null>(null);
@@ -232,7 +232,8 @@ function Workspace({ thread, tab, access, drafts, pending, temporary }: Conversa
     const guard = epochGuardRef.current.begin('history');
     const view = await request<typeof thread>(api.prefix + '/threads/' + thread.id);
     if (!guard.isCurrent() || (pending.has(key) && !remoteBusy)) return;
-    setRemoteBusy(view.messages.some(m => m.status === 'running'));
+    if (conversationKey(view) !== key) return;
+    setRemoteBusy(pending.has(key) || view.messages.some(m => m.status === 'running'));
     setUnsaved(view.unsaved || drafts.has(key));
     setChatState(prev => ({ ...prev, messagesByScope: { [scope]: view.messages } }));
   }, [api, thread.id, scope, drafts, key, pending, remoteBusy]);
@@ -397,11 +398,18 @@ function Workspace({ thread, tab, access, drafts, pending, temporary }: Conversa
   const activeAutoMode = selectedStudyId ? (status?.auto_mode[selectedStudyId] ?? null) : null;
   const visibleRunEvidence = resolveRunEvidenceForSelection(runEvidence, selectedStudyId, selectedRunId);
 
+  const evidenceAnchor = useRef<HTMLDivElement>(null);
+  const inspect = (id: string) => {
+    handleSelectRun(id);
+    setPanel(true);
+    requestAnimationFrame(() => evidenceAnchor.current?.scrollIntoView({ block: 'start' }));
+  };
   const [panel, setPanel] = useState(false);
   const [full, setFull] = useState(false);
   const [width, setWidth] = useState(460);
   const shell = useRef<HTMLDivElement>(null);
   function closePanel() {
+    void api.invalidate().catch(() => {});
     setPanel(false);
     setFull(false);
     shell.current?.querySelector('textarea')?.focus();
@@ -495,7 +503,7 @@ function Workspace({ thread, tab, access, drafts, pending, temporary }: Conversa
           </React.Suspense>
 
           {modern && selectedStudyId && links.length > 0 && <div className="run-links">{links.map(id =>
-            <button key={id} onClick={() => { handleSelectRun(id); setPanel(true); }}>Inspect {id}</button>)}</div>}
+            <button key={id} onClick={() => inspect(id)}>Inspect {id}</button>)}</div>}
           {!modern && <div className="card">
             <div className="card-header">
               <h2 className="card-title">Live Event Stream (WAL)</h2>
@@ -621,10 +629,13 @@ function Workspace({ thread, tab, access, drafts, pending, temporary }: Conversa
             reportData={reportData}
             tree={tree}
             selectedRunId={selectedRunId}
-            onSelectRun={handleSelectRun}
+            onSelectRun={modern ? inspect : handleSelectRun}
           />
 
+          {modern && <div ref={evidenceAnchor} className="evidence-anchor"/>}
           <EvidenceAndDecision
+            key={modern ? selectedRunId : undefined}
+            initialTab={modern && selectedRunId ? 'diff' : 'decision'}
             studyId={selectedStudyId}
             selectedRunId={selectedRunId}
             runDiff={visibleRunEvidence.diff}

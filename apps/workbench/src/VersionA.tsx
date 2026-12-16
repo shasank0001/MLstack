@@ -209,6 +209,7 @@ export function VersionA({ render }: { render: (props: Conversation) => React.Re
     setDialog(undefined);
   }
 
+  const available = thread && view?.threads.find(t => t.id === thread.id && t.study_id === thread.study_id);
   const query = search.trim().toLowerCase();
   const projects = registry?.projects ?? [];
   const matches = (t: Item) => t.title.toLowerCase().includes(query);
@@ -221,11 +222,20 @@ export function VersionA({ render }: { render: (props: Conversation) => React.Re
       <div className="bar search"><Icon kind="search"/><input ref={input} placeholder="Search threads" aria-label="Search threads"
         value={search} onChange={e => setSearch(e.target.value)} onKeyDown={e => {
           if (e.key === 'Escape') setSearch('');
-          if (e.key === 'Enter') document.querySelector<HTMLButtonElement>('.version-a .entry')?.click();
+          if (e.key === 'Enter' || e.key === 'ArrowDown') {
+            const first = document.querySelector<HTMLButtonElement>('.version-a .entry');
+            if (e.key === 'Enter') first?.click();
+            else first?.focus();
+          }
         }}/>
         <button aria-label="New thread" disabled={!current?.online || !view} onClick={() => current && create(current, study)}><Icon kind="edit"/></button>
       </div>
-      <div className="projects">
+      <div className="projects" onKeyDown={e => {
+        if (!(e.target instanceof HTMLButtonElement) || !['ArrowUp', 'ArrowDown'].includes(e.key)) return;
+        e.preventDefault();
+        const items = [...e.currentTarget.querySelectorAll('button')].filter(b => b.offsetWidth);
+        items[items.indexOf(e.target) + (e.key === 'ArrowDown' ? 1 : -1)]?.focus();
+      }}>
         {projects.map(p => {
           const v = views.get(p.id);
           const items = v?.threads.filter(matches) ?? [];
@@ -248,7 +258,7 @@ export function VersionA({ render }: { render: (props: Conversation) => React.Re
                 {group.map(t => <button key={t.id} className="entry" aria-current={thread?.id === t.id}
                   onClick={() => void select(p.id, v, t.id)}><span>{t.title}</span>
                   <small>{t.responding ? 'Responding' : t.archived ? 'Archived' :
-                    drafts.has(conversationKey({ ...t, project_id: p.id })) ? 'Draft' : ''}</small></button>)}
+                    drafts.get(conversationKey({ ...t, project_id: p.id }))?.draft ? 'Draft' : ''}</small></button>)}
                 <button className="entry-new" onClick={() => create(p, s)}>＋ New thread</button>
               </details>;
             })}
@@ -273,7 +283,7 @@ export function VersionA({ render }: { render: (props: Conversation) => React.Re
       {hidden && <button className="reveal" aria-label="Show sidebar" onClick={() => setHidden(false)}><Icon kind="panel"/></button>}
       {registry?.warning && <div role="alert">{registry.warning}</div>}
       {error && <div role="alert">{error} <button onClick={() => void load(project)}>Retry</button></div>}
-      {thread && registry && current?.online && view ? render({ thread, tab, drafts, pending, access: registry.access, temporary: !!registry.warning }) :
+      {thread && registry && current?.online && available ? render({ thread: { ...thread, archived: available.archived }, tab, drafts, pending, access: registry.access, temporary: !!registry.warning }) :
         <div className="welcome">
           <Icon kind="study"/><h1>{current ? name(current) : 'MLStack'}</h1><small>{current?.root}</small>
           {!registry ? <p>Opening workspace…</p> : !current ? <button onClick={() => setDialog({ action: 'Add project' })}>Add project</button> :
