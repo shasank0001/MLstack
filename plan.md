@@ -1,6 +1,6 @@
 # MLStack — project plan and progress
 
-**Phase 2 complete · Sprint 11.1 signed off · 15 December 2026.** The local workbench now isolates study activity, binds approvals to reviewed changes and validates stored autonomous studies before contacting the agent. The full offline suite passed 201/201 on rerun. Astra independently verified 25 focused tests at `66cb311`. [Sprint 12 — Chat integration](#delivery-checklist) is next. The [conversation-first workbench](#conversation-first-workbench) and Phase 3 remain planned.
+**Sprint 12.1 remediation verified offline · 16 December 2026.** The independent review of Sprints 11–12 at `185a848` withheld sign-off. The fixes passed 222 offline tests. Independent re-review is pending. See [remediation results](#sprint-121-remediation).
 
 This is the persistent project tracker for MLStack. Update it as the project develops: keep the roadmap, locked decisions, completed work, current focus, verification results, and remaining work in one place. A written implementation is not considered validated until its behavior has been checked.
 
@@ -238,12 +238,22 @@ The proposed Linux location is `$XDG_STATE_HOME/mlstack/workbench.sqlite`, falli
 
 Each sprint ends with a testable increment. Keep the existing UI selectable until the release checks pass.
 
-- [x] **Sprint 12 — Chat integration.** Implemented and verified offline on 16 December 2026. Ready for independent Astra review. The current panel remains the default.
+- [x] **Sprint 12 — Chat integration.** Implemented and verified offline on 16 December 2026. The current panel remains the default. See Sprint 12.1 for follow-up fixes.
 - [ ] **Sprint 13 — Multi-project server and private history.** Implement registration, scoped HTTP and SSE, private storage, thread lifecycle, request deduplication and interactive context. Test two repositories with identical study and run IDs, two tabs, delayed replies, overlapping GPU requests, restart, missing paths and read-only mode. Exit when each conversation reopens in its original project and no action crosses roots.
 - [ ] **Sprint 14 — Version A workspace.** Build the sidebar, onboarding, thread search and creation, composer, independent drafts, project switching and background indicators. Connect existing study creation and baseline adoption operations. Exit when a user can switch repositories mid-response, return to the original draft and inspect the right evidence without restarting the app.
 - [ ] **Sprint 15 — Experiment inspector.** Connect run list, run detail, selected-run comparison, Pareto frontier, lineage, resources, logs, checkpoint and artifact references, and watchdog events. Reuse `opShowRun` for live metric points. Refresh visible active runs at a bounded rate and stop on completion. Label training steps accurately, separate protocol epochs and show unavailable samples explicitly. Exit when a streaming run and a final-only run both render honestly.
 - [ ] **Sprint 16 — Supervision and review.** Connect readiness, approval, immutable-path unlock or rejection, Auto Mode controls and individual cancellation. Scope steering notes and retain unsent notes after errors. Build the morning summary from the decision report. Exit when stale or mismatched confirmations fail safely and a reviewed candidate applies only to its review branch.
 - [ ] **Sprint 17 — Cutover.** Exercise the complete workflow on disposable repositories. Check narrow screens, keyboard focus, reconnects, storage migration failure, offline mock labeling, provider failure, active jobs and rollback. Run `npm run check`, `npm test` and the new UI interaction suite. Keep live provider evaluation opt-in. Switch the default only after these checks pass.
+
+### Sprint 12.1 remediation
+
+Astra's review identified six defects and three additional risks. The fixes through `7daa083` cover all nine.
+
+- Both autonomous loops deny direct execution. ACP cannot authorize commands, even in Act mode. The agent receives proposal instructions and the Engine retains managed dispatch. Refused, malformed and incomplete replies cannot dispatch proposals or consume steering notes.
+- CLI and HTTP enforce loopback binding and reject invalid Host headers. The shared Start control requires an available agent. Stop remains independent. Each autonomous turn owns its streaming redaction state and discards late events.
+- Apply uses a private detached checkout, verifies the exact Git tree and base, and publishes only to an absent ref. It refuses lossy UTF-8 reviews and retains patches with exclusive writes. Concurrent unlock attempts own separate checkouts.
+- Cancellation and timeout escalate against the ACP process group even after its leader exits. A process that independently leaves that group is outside this cleanup mechanism.
+- `npm run check` and `npm test` passed with 222 tests, zero failures, zero skips and zero import cycles. Coverage includes fake ACP, a termination-resistant helper, split credential patterns, concurrent Git writers, overlapping unlocks and shared controls in jsdom. No live provider or browser validation was performed. Pattern-based redaction has the limitations recorded below.
 
 ### Sprint 12 implementation notes
 
