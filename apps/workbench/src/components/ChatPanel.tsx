@@ -4,6 +4,7 @@ import type { AgentMode, AgentTurnEvent, ChatMessage } from '../types.js';
 export type { ChatMessage };
 
 export interface ChatPanelProps {
+  checkConnection?: () => Promise<{ detail: string }>;
   acpMode: 'antigravity' | 'mock';
   acpDetail: string;
   available?: boolean;

@@ -441,3 +441,7 @@ export function resolveAutoModeDisplay(
     canStart,
   };
 }
+
+export function conversationKey(t: { project_id: string; study_id: string | null; id: string }) {
+  return JSON.stringify([t.project_id, t.study_id, t.id]);
+}

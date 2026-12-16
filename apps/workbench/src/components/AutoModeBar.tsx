@@ -48,6 +48,7 @@ export const AutoModeBar: React.FC<AutoModeBarProps> = ({
         <div className="row">
           <h2 className="card-title">Auto Mode &amp; Slot Pool</h2>
           <span className={`badge ${display.badgeClass}`}>{display.label}</span>
+          {autoMode?.queue_reason && <span role="status">{autoMode.queue_reason}</span>}
           {autoMode?.turns_executed ? (
             <span className="badge">turns: {autoMode.turns_executed}</span>
           ) : null}

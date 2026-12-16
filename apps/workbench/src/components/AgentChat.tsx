@@ -98,7 +98,7 @@ export default function AgentChat(props: ChatPanelProps) {
         <button disabled={busy || checking} onClick={async () => {
           setChecking(true);
           try {
-            setDiagnostic((await checkAgent()).detail);
+            setDiagnostic((await (props.checkConnection ?? checkAgent)()).detail);
           } catch {
             setDiagnostic('Could not check ACP. Verify the workbench connection.');
           } finally {

@@ -24,6 +24,7 @@ export interface SlotPoolStatus {
 }
 
 export interface LiveAutoModeStatus {
+  queue_reason?: string;
   study_id: string;
   state: AutoModeState;
   running: boolean;
@@ -401,7 +402,7 @@ export interface AgentTurnEvent {
   timestamp: string;
 }
 
-export type ChatStatus = 'completed' | 'proposed' | 'idle' | 'paused' | 'failed' | 'timeout' | 'cancelled';
+export type ChatStatus = 'interrupted' | 'completed' | 'proposed' | 'idle' | 'paused' | 'failed' | 'timeout' | 'cancelled';
 
 export interface ChatMessage {
   status?: ChatStatus | 'running';
@@ -414,6 +415,8 @@ export interface ChatMessage {
 }
 
 export interface ChatSsePayload {
+  project_id?: string;
+  thread_id?: string;
   sequence?: number;
   study_id?: string | null;
   source?: string;

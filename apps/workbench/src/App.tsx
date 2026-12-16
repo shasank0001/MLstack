@@ -1,28 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import {
-  applyStudyRun,
-  approveStudy,
-  approveUnlock,
-  cancelChatTurn,
-  fetchDecisionReport,
-  fetchHealth,
-  fetchReadiness,
-  fetchReportData,
-  fetchRunDiff,
-  fetchRunLogs,
-  fetchRunTree,
-  fetchStatus,
-  pauseStudy,
-  prepareApplyStudyRun,
-  prepareApproveStudy,
-  prepareApproveUnlock,
-  rejectUnlock,
-  resumeStudy,
-  sendChatTurn,
-  startAutoMode,
-  steerStudy,
-  stopAutoMode,
-} from './api';
+import { projectApi, request } from './api';
+import { ProjectPicker, type Conversation } from './ProjectPicker';
 import { AutoModeBar } from './components/AutoModeBar';
 import { ChartsAndTree } from './components/ChartsAndTree';
 import { ChatPanel, type ChatMessage } from './components/ChatPanel';
@@ -46,6 +24,7 @@ import {
   setScopedSteeringDraft,
   studyScopeKey,
   type ScopedRunEvidenceState,
+  conversationKey,
 } from './state';
 import type {
   AgentMode,
@@ -62,13 +41,6 @@ import type {
   StudyReadinessReport,
 } from './types';
 
-function createTabId(): string {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return `tab-${crypto.randomUUID()}`;
-  }
-  return `tab-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`;
-}
-
 function createTurnId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return `turn-${crypto.randomUUID()}`;
@@ -80,10 +52,44 @@ const AgentChat = React.lazy(() => import('./components/AgentChat'));
 const useAgentChat = typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('chat') === 'assistant';
 const Chat = useAgentChat ? AgentChat : ChatPanel;
 
-export const App: React.FC = () => {
+export const App = () => <ProjectPicker render={props => <Workspace key={conversationKey(props.thread)} {...props} />} />;
+
+function Workspace({ thread, tab, access, drafts, temporary }: Conversation) {
+  const selectedStudyId = thread.study_id;
+  const key = conversationKey(thread);
+  const api = React.useMemo(() => projectApi(thread.project_id, tab, thread.id, selectedStudyId),
+    [thread.project_id, thread.id, selectedStudyId, tab]);
+  const {
+    applyStudyRun,
+    approveStudy,
+    approveUnlock,
+    cancelChatTurn,
+    fetchDecisionReport,
+    fetchHealth,
+    fetchReadiness,
+    fetchReportData,
+    fetchRunDiff,
+    fetchRunLogs,
+    fetchRunTree,
+    fetchStatus,
+    pauseStudy,
+    prepareApplyStudyRun,
+    prepareApproveStudy,
+    prepareApproveUnlock,
+    rejectUnlock,
+    resumeStudy,
+    sendChatTurn,
+    startAutoMode,
+    steerStudy,
+    stopAutoMode,
+  } = api;
+  const local = drafts.get(key);
+  const [unsaved, setUnsaved] = useState(thread.unsaved || !!local);
+  const [remoteBusy, setRemoteBusy] = useState(thread.messages.some(m => m.status === 'running'));
+  const scope = studyScopeKey(selectedStudyId);
+  useEffect(() => () => { void api.invalidate().catch(() => {}); }, [api]);
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [status, setStatus] = useState<StatusResponse | null>(null);
-  const [selectedStudyId, setSelectedStudyId] = useState<string | null>(null);
   const [readiness, setReadiness] = useState<StudyReadinessReport | null>(null);
   const [tree, setTree] = useState<RunTreeNode[]>([]);
   const [reportData, setReportData] = useState<ReportDataResponse | null>(null);
@@ -93,14 +99,17 @@ export const App: React.FC = () => {
 
   const [sseConnected, setSseConnected] = useState(false);
   const [recentEvents, setRecentEvents] = useState<LedgerEvent[]>([]);
-  const [modes, setModes] = useState<Record<string, AgentMode>>({});
+  const [modes, setModes] = useState<Record<string, AgentMode>>({ [scope]: local?.mode ?? thread.mode });
   const chatMode = modes[studyScopeKey(selectedStudyId)] ?? 'discuss';
-  const [chatState, setChatState] = useState(createScopedChatState);
+  const [chatState, setChatState] = useState(() => ({
+    ...createScopedChatState(), messagesByScope: { [scope]: thread.messages },
+    draftByScope: { [scope]: local?.draft ?? thread.draft },
+  }));
   const [steeringState, setSteeringState] = useState(createScopedSteeringState);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
 
-  const tabClientIdRef = useRef<string>(createTabId());
+  const tabClientIdRef = useRef<string>(tab);
   const selectedStudyIdRef = useRef<string | null>(null);
   const selectedRunIdRef = useRef<string | null>(null);
   const epochGuardRef = useRef(new AsyncEpochGuard());
@@ -132,19 +141,7 @@ export const App: React.FC = () => {
       if (!req.isCurrent()) return;
       setHealth(h);
       setStatus(st);
-      const currentSelected = selectedStudyIdRef.current;
-      const activeId =
-        currentSelected && st.studies.some(s => s.id === currentSelected)
-          ? currentSelected
-          : (st.studies.at(-1)?.id ?? null);
-      if (activeId !== currentSelected) {
-        epochGuardRef.current.invalidate('runDetails');
-        selectedStudyIdRef.current = activeId;
-        selectedRunIdRef.current = null;
-        setSelectedStudyId(activeId);
-        setSelectedRunId(null);
-        setRunEvidence(clearRunEvidenceState());
-      }
+      const activeId = selectedStudyId;
       if (activeId) {
         await refreshStudyDetails(activeId);
       } else {
@@ -159,29 +156,6 @@ export const App: React.FC = () => {
       setNotice({ kind: 'error', text: error instanceof Error ? error.message : String(error) });
     }
   }, [refreshStudyDetails]);
-
-  const handleSelectStudy = useCallback(
-    (nextStudyId: string | null) => {
-      if (nextStudyId === selectedStudyIdRef.current) return;
-      // Invalidate any in-flight study/run fetches so stale responses never overwrite the new study.
-      epochGuardRef.current.invalidate('studyDetails');
-      epochGuardRef.current.invalidate('runDetails');
-      selectedStudyIdRef.current = nextStudyId;
-      selectedRunIdRef.current = null;
-      setSelectedStudyId(nextStudyId);
-      setSelectedRunId(null);
-      setReadiness(null);
-      setTree([]);
-      setReportData(null);
-      setDecision(null);
-      setRunEvidence(clearRunEvidenceState());
-      setRecentEvents([]);
-      if (nextStudyId) {
-        void refreshStudyDetails(nextStudyId);
-      }
-    },
-    [refreshStudyDetails],
-  );
 
   const handleSelectRun = useCallback((nextRunId: string | null) => {
     const transition = applyRunSelectionChange({
@@ -247,14 +221,28 @@ export const App: React.FC = () => {
     });
   }, [selectedRunId, selectedStudyId]);
 
+  const sync = useCallback(async () => {
+    if (chatAbortByScopeRef.current.size) return;
+    const guard = epochGuardRef.current.begin('history');
+    const view = await request<typeof thread>(api.prefix + '/threads/' + thread.id);
+    if (!guard.isCurrent() || chatAbortByScopeRef.current.size) return;
+    setRemoteBusy(view.messages.some(m => m.status === 'running'));
+    setUnsaved(view.unsaved || drafts.has(key));
+    setChatState(prev => ({ ...prev, messagesByScope: { [scope]: view.messages } }));
+  }, [api, thread.id, scope, drafts, key]);
+  useEffect(() => {
+    const timer = window.setInterval(() => void sync().catch(() => {}), remoteBusy ? 750 : 5000);
+    return () => clearInterval(timer);
+  }, [sync, remoteBusy]);
+
   // Live SSE subscription scoped by this tab's client_id and active study.
   useEffect(() => {
     const tabClientId = tabClientIdRef.current;
     const studyQuery = selectedStudyId ?? '__none__';
-    const url = `/api/events/stream?client_id=${encodeURIComponent(tabClientId)}&study=${encodeURIComponent(studyQuery)}`;
+    const url = `${api.prefix}/events/stream?access=${access}&thread_id=${thread.id}&client_id=${encodeURIComponent(tabClientId)}&study=${encodeURIComponent(studyQuery)}`;
     setSseConnected(false);
     const es = new EventSource(url);
-    es.addEventListener('connected', () => setSseConnected(true));
+    es.addEventListener('connected', () => { setSseConnected(true); scheduleRefresh(); void sync().catch(() => {}); });
     es.addEventListener('mlstack', (ev: MessageEvent) => {
       try {
         const parsed = JSON.parse(ev.data) as LedgerEvent;
@@ -279,6 +267,7 @@ export const App: React.FC = () => {
     es.addEventListener('chat_event', (ev: MessageEvent) => {
       try {
         const parsed = JSON.parse(ev.data) as ChatSsePayload;
+        if (parsed.project_id !== thread.project_id || parsed.thread_id !== thread.id) return;
         setChatState(prev => acceptScopedChatSseEvent(prev, parsed, tabClientId));
       } catch {
         /* ignore */
@@ -324,6 +313,8 @@ export const App: React.FC = () => {
     const originStudyId = selectedStudyIdRef.current;
     if (originStudyId !== selectedStudyId || chatAbortByScopeRef.current.has(studyScopeKey(originStudyId))) return;
     const originScope = studyScopeKey(originStudyId);
+    epochGuardRef.current.invalidate('history');
+    setUnsaved(true);
     const turnId = createTurnId();
     const controller = new AbortController();
     chatAbortByScopeRef.current.set(originScope, { turnId, controller });
@@ -365,6 +356,7 @@ export const App: React.FC = () => {
       const current = chatAbortByScopeRef.current.get(originScope);
       if (current?.turnId === turnId) {
         chatAbortByScopeRef.current.delete(originScope);
+        void sync().catch(() => {});
       }
     }
   };
@@ -411,24 +403,17 @@ export const App: React.FC = () => {
         </div>
 
         <div className="row">
-          <label className="muted" htmlFor="study-select">
-            Study:
-          </label>
-          <select
-            id="study-select"
-            value={selectedStudyId ?? ''}
-            onChange={e => handleSelectStudy(e.target.value || null)}
-          >
-            {status?.studies.length ? (
-              status.studies.map(st => (
-                <option key={st.id} value={st.id}>
-                  {st.title} ({st.id}) [{st.status}]
-                </option>
-              ))
-            ) : (
-              <option value="">(No studies yet)</option>
-            )}
-          </select>
+          <span>{selectedStudy?.title ?? selectedStudyId ?? 'Onboarding'}</span>
+          <span>{temporary ? 'Temporary' : unsaved ? 'Unsaved' : 'Saved'}</span>
+          <button disabled={temporary || currentChatBusy || remoteBusy || busy}
+            onClick={() => void runAction('Conversation saved.', async () => {
+              await request(api.prefix + '/threads/' + thread.id + '/save', {
+                method: 'POST', body: JSON.stringify({ draft: currentChatDraft, mode: chatMode }),
+              });
+              const latest = drafts.get(key);
+              if (!latest || (latest.draft === currentChatDraft && latest.mode === chatMode)) drafts.delete(key);
+              await sync();
+            })}>Save conversation</button>
 
           <span className={`badge ${sseConnected ? 'badge-ok' : 'badge-warn'}`}>
             {sseConnected ? 'Live SSE' : 'Connecting...'}
@@ -456,19 +441,28 @@ export const App: React.FC = () => {
           <React.Suspense fallback={<div role="status">Loading conversation…</div>}>
             <Chat
               key={currentScope}
-              available={health?.acp_available ?? false}
+              checkConnection={api.checkAgent}
+              available={!thread.archived && (health?.acp_available ?? false)}
               turnId={chatState.activeTurnByScope[currentScope]}
               acpMode={health?.acp_mode ?? 'antigravity'}
               acpDetail={health?.acp_detail ?? 'Connecting...'}
               mode={chatMode}
-              onModeChange={mode => setModes(prev => ({ ...prev, [currentScope]: mode }))}
+              onModeChange={mode => {
+                drafts.set(key, { draft: currentChatDraft, mode });
+                setUnsaved(true);
+                setModes(prev => ({ ...prev, [currentScope]: mode }));
+              }}
               messages={currentChatMessages}
               liveEvents={currentLiveChatEvents}
               draft={currentChatDraft}
-              onDraftChange={text => setChatState(prev => setScopedChatDraft(prev, currentScope, text))}
-              busy={currentChatBusy}
+              onDraftChange={text => {
+                drafts.set(key, { draft: text, mode: chatMode });
+                setUnsaved(true);
+                setChatState(prev => setScopedChatDraft(prev, currentScope, text));
+              }}
+              busy={currentChatBusy || remoteBusy}
               onSend={handleSendChat}
-              onCancel={handleCancelChat}
+              onCancel={remoteBusy ? undefined : handleCancelChat}
             />
           </React.Suspense>
 
