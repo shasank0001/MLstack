@@ -1,3 +1,4 @@
+import { streamAutoModeTurn, type SafeUiTurnEvent } from '../apps/workbench/server/sanitize.js';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { connect } from 'node:net';
@@ -46,4 +47,47 @@ test('workbench checks exact loopback authorities and publishes valid IPv6 URLs'
   t.after(() => v6.close());
   assert.equal(v6.url, `http://[::1]:${v6.port}`);
   assert.equal((await fetch(v6.url + '/api/health')).status, 200);
+});
+
+test('autonomous streams redact credentials at every chunk boundary and isolate concurrent turns', async () => {
+  const message = (text: string) => ({ type: 'message' as const, timestamp: '', text });
+  const complete = { summary: '', status: 'completed' as const, transcriptRef: null };
+  const chunks = ['token=fakevalue', 'Bearer fakevalue', 'api_key: fakevalue', 'ghp_123456789012345'];
+  for (const credential of chunks) {
+    await Promise.all(Array.from({ length: credential.length + 1 }, async (_, i) => {
+      const events: SafeUiTurnEvent[] = [];
+      await streamAutoModeTurn(async emit => {
+        emit(message(`study-${i} ` + credential.slice(0, i)));
+        await Promise.resolve();
+        emit(message(credential.slice(i)));
+        return complete;
+      }, event => events.push(event));
+      assert.equal(events.map(e => e.type === 'message' ? e.text : '').join(''), `study-${i} [redacted]`);
+    }));
+  }
+
+  const emitted: string[] = [];
+  const publish = (event: SafeUiTurnEvent) => { if (event.type === 'message') emitted.push(event.text); };
+  for (const status of ['failed', 'timeout', 'cancelled', 'throw'] as const) {
+    const abort = new AbortController();
+    let late!: () => void;
+    const turn = streamAutoModeTurn(async emit => {
+      emit(message('pending'));
+      late = () => emit(message('late '));
+      if (status === 'throw') throw new Error('adapter error');
+      if (status === 'cancelled') {
+        abort.abort();
+        late();
+      }
+      return { ...complete, status };
+    }, publish, abort.signal);
+    if (status === 'throw') await assert.rejects(turn, /adapter error/);
+    else await turn;
+    late();
+  }
+  await streamAutoModeTurn(async emit => {
+    emit(message('next'));
+    return complete;
+  }, publish);
+  assert.deepEqual(emitted, ['next']);
 });

@@ -5,12 +5,11 @@ import {
 import {
   runAutoModeStudy,
   type AgentAdapter,
-  type AgentTurnEvent,
   type AutoModeEvent,
   type AutoModeOptions,
   type AutoModeRunResult,
 } from '@mlstack/autonomy';
-import { sanitizeAutoModeError } from './sanitize.js';
+import { sanitizeAutoModeError, streamAutoModeTurn, type SafeUiTurnEvent } from './sanitize.js';
 
 export type AutoModeState = 'idle' | 'running' | 'paused' | 'stopping' | 'stopped';
 
@@ -122,7 +121,7 @@ export class AutoModeController {
       turnTimeoutSec?: number;
       waitOnPause?: boolean;
       onAutoModeEvent?: (studyId: string, event: AutoModeEvent) => void;
-      onTurnEvent?: (studyId: string, event: AgentTurnEvent) => void;
+      onTurnEvent?: (studyId: string, event: SafeUiTurnEvent) => void;
     } = {},
   ): LiveAutoModeStatus {
     const existing = this.sessions.get(studyId);
@@ -185,15 +184,20 @@ export class AutoModeController {
         }
         options.onAutoModeEvent?.(studyId, ev);
       },
-      onTurnEvent: (ev) => {
-        options.onTurnEvent?.(studyId, ev);
-      },
+    };
+    const uiAdapter: AgentAdapter = {
+      name: adapter.name,
+      runTurn: request => streamAutoModeTurn(
+        onEvent => adapter.runTurn({ ...request, onEvent }),
+        event => options.onTurnEvent?.(studyId, event),
+        request.signal,
+      ),
     };
 
     const promise = (async () => {
       const loopStore = new Store(projectRoot);
       try {
-        const result = await runAutoModeStudy(loopStore, studyId, adapter, runOptions);
+        const result = await runAutoModeStudy(loopStore, studyId, uiAdapter, runOptions);
         status.state = 'stopped';
         status.running = false;
         status.paused = false;

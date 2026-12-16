@@ -127,17 +127,41 @@ export function sanitizeUiTurnEvent(event: AgentTurnEvent): SafeUiTurnEvent | nu
 // The HTTP summary is authoritative for the last (possibly unterminated) token.
 export function createUiEventStream() {
   let pending = '';
-  return (event: AgentTurnEvent): SafeUiTurnEvent | null => {
+  return (event: AgentTurnEvent, final = false): SafeUiTurnEvent | null => {
     if (event.type !== 'message') return sanitizeUiTurnEvent(event);
     pending += event.text;
     let boundary = pending.length;
-    while (boundary && !/\s/.test(pending[boundary - 1]!)) boundary--;
+    while (!final && boundary && !/\s/.test(pending[boundary - 1]!)) boundary--;
     if (!boundary) return null;
     const prefix = pending.slice(0, boundary);
     if (/(?:bearer|api[_-]?key|password|secret|token)\s*[:=]?\s*$/i.test(prefix)) return null;
     pending = pending.slice(boundary);
     return sanitizeUiTurnEvent({ ...event, text: prefix });
   };
+}
+
+// One closure per adapter invocation. After an error, abort or normal return,
+// even a provider that retained its callback cannot publish into a later turn.
+export async function streamAutoModeTurn(
+  run: (emit: (event: AgentTurnEvent) => void) => Promise<AgentTurnResult>,
+  publish: (event: SafeUiTurnEvent) => void,
+  signal?: AbortSignal,
+): Promise<AgentTurnResult> {
+  let project: ReturnType<typeof createUiEventStream> | undefined = createUiEventStream();
+  try {
+    const result = await run(event => {
+      if (!project || signal?.aborted) return;
+      const safe = project(event);
+      if (safe) publish(safe);
+    });
+    if (!signal?.aborted && (result.status === 'completed' || result.status === 'proposed')) {
+      const tail = project({ type: 'message', text: '', timestamp: new Date().toISOString() }, true);
+      if (tail) publish(tail);
+    }
+    return result;
+  } finally {
+    project = undefined;
+  }
 }
 
 export function sanitizeUiTurnEvents(events: AgentTurnEvent[] | undefined): SafeUiTurnEvent[] {

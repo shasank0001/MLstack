@@ -63,7 +63,6 @@ import {
   createUiEventStream,
   sanitizeInteractiveTurnResult,
   sanitizePublicFailureMessage,
-  sanitizeUiTurnEvent,
 } from './sanitize.js';
 
 export interface WorkbenchServerOptions {
@@ -828,9 +827,7 @@ export async function createWorkbenchServer(
           onAutoModeEvent: (sid: string, ev: AutoModeEvent) => {
             broadcastSse('auto_mode_event', { study_id: sid, event: sanitizeAutoModeEvent(ev) }, { studyId: sid });
           },
-          onTurnEvent: (sid: string, ev: AgentTurnEvent) => {
-            const safeEv = sanitizeUiTurnEvent(ev);
-            if (!safeEv) return;
+          onTurnEvent: (sid, safeEv) => {
             broadcastSse('auto_mode_turn_event', { study_id: sid, source: 'auto_mode', event: safeEv }, { studyId: sid });
           },
         });

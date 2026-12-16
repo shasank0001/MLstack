@@ -962,6 +962,9 @@ test('Sprint 11.1 (5): paused vs running status, zero dispatch after stop, and d
         input: { secret: 'AUTO_SECRET_INPUT_DO_NOT_LEAK' },
         timestamp: new Date().toISOString(),
       });
+      for (const text of ['token=', 'AUTO_SPLIT_SECRET visible ']) {
+        req.onEvent?.({ type: 'message', text, timestamp: new Date().toISOString() });
+      }
       if (modeBehavior === 'propose_after_barrier') {
         barrier.entered?.();
         await new Promise<void>(resolve => {
@@ -1051,6 +1054,8 @@ test('Sprint 11.1 (5): paused vs running status, zero dispatch after stop, and d
     assert.ok(autoSseOut.includes('event: auto_mode_turn_event'), 'Auto Mode turn events must use dedicated auto_mode_turn_event');
     assert.ok(!autoSseOut.includes('event: chat_event'), 'Auto Mode turn events must never bleed into interactive chat_event');
     assert.ok(!autoSseOut.includes('AUTO_SECRET_THOUGHT_DO_NOT_LEAK'), 'Auto Mode SSE must strip hidden thoughts');
+    assert.match(autoSseOut, /\[redacted\] visible/);
+    assert.doesNotMatch(autoSseOut, /AUTO_SPLIT_SECRET/);
     assert.ok(!autoSseOut.includes('AUTO_SECRET_INPUT_DO_NOT_LEAK'), 'Auto Mode SSE must strip raw tool input');
     const stopJson = (await stopRes.json()) as {
       stopped: boolean;
