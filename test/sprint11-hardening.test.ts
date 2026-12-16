@@ -1,4 +1,5 @@
 import './workbench-state.js';
+import { settled } from './fixtures.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -494,6 +495,8 @@ test('Sprint 11.1 (2): POST /api/chat/turn fails closed on invalid, missing, or 
 test('Sprint 11.1 (3): decision GET and repeated refreshes are strictly read-only while CLI export persists files', async () => {
   const { dir } = setupSampleRepo();
   const store = new Store(dir);
+  // Take the read-only baseline after diagnostics and without detached telemetry writers.
+  writeFileSync(join(dir, '.mlstack', 'sinks.json'), JSON.stringify({ sinks: ['fixture-local-only'] }));
 
   const initStudy = createStudy(store, 'Init', 'Baseline');
   const baseRun = propose(store, initStudy.id, {
@@ -507,7 +510,7 @@ test('Sprint 11.1 (3): decision GET and repeated refreshes are strictly read-onl
   });
   approve(store, baseRun.id);
   launch(store, baseRun.id);
-  await waitRunSettled(store, baseRun.id);
+  await settled(store, baseRun.id);
 
   const study = createAutonomousStudy(store, {
     title: 'ReadOnly Decision Study',
@@ -540,7 +543,7 @@ test('Sprint 11.1 (3): decision GET and repeated refreshes are strictly read-onl
     'utf8',
   );
   launch(store, cand.id);
-  await waitRunSettled(store, cand.id);
+  await settled(store, cand.id);
   const eventsBefore = store.events({ limit: 500 }).length;
   store.close();
 
