@@ -404,3 +404,66 @@ test('AntigravityAcpAdapter streams thoughts/tools, enforces permissions, resets
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('ACP cancellation and timeout clear a SIGTERM-resistant helper after the leader exits', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'mlstack-acp-group-'));
+  const script = join(root, 'group.mjs');
+  writeFileSync(script, `
+import { createInterface } from 'node:readline';
+import { spawn } from 'node:child_process';
+createInterface({ input: process.stdin }).on('line', line => {
+  const { id, method } = JSON.parse(line);
+  const reply = result => console.log(JSON.stringify({ id, jsonrpc: '2.0', result }));
+  if (method === 'initialize') reply({ protocolVersion: 1 });
+  if (method === 'session/new') reply({ sessionId: 'group' });
+  if (method === 'session/prompt') {
+    const child = spawn(process.execPath, ['-e',
+      "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000); console.log('ready');"
+    ], { stdio: ['ignore', 'pipe', 'ignore'] });
+    child.stdout.once('data', () => console.log(JSON.stringify({
+      jsonrpc: '2.0', method: 'session/update',
+      params: { sessionId: 'group', update: { sessionUpdate: 'agent_message_chunk', text: String(child.pid) } }
+    })));
+  }
+  if (method === 'session/cancel') process.exit(0);
+});
+`);
+  const adapter = new AntigravityAcpAdapter({ executablePath: process.execPath, args: [script] });
+  try {
+    for (const expected of ['cancelled', 'timeout']) {
+      const abort = new AbortController();
+      let pid = 0;
+      const running = () => {
+        if (!pid) return false;
+        try {
+          // A reparented zombie may remain visible briefly after SIGKILL.
+          return !/\) [ZX] /.test(readFileSync(`/proc/${pid}/stat`, 'utf8'));
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+          throw error;
+        }
+      };
+      try {
+        const result = await adapter.runTurn({
+          worktreeDir: root, statePacket: makeDummyPacket(), prompt: 'test cleanup',
+          permissions: { mode: 'discuss', allow_execution: false, mutable_paths: [], immutable_paths: [] },
+          signal: abort.signal, timeout: expected === 'timeout' ? 1 : 10,
+          onEvent(event) {
+            if (event.type === 'message') {
+              pid = Number(event.text);
+              if (expected === 'cancelled') abort.abort();
+            }
+          },
+        });
+        assert.equal(result.status, expected);
+        assert.ok(pid > 1);
+        for (let i = 0; i < 50 && running(); i++) await new Promise(resolve => setTimeout(resolve, 10));
+        assert.equal(running(), false, expected);
+      } finally {
+        if (running()) process.kill(pid, 'SIGKILL');
+      }
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

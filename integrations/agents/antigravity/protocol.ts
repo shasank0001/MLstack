@@ -450,38 +450,30 @@ export class AcpStdioClient {
     } catch {
       /* Ignore. */
     }
-    const signalGroupOrChild = (sig: NodeJS.Signals) => {
-      if (this.child.pid) {
-        try {
-          process.kill(-this.child.pid, sig);
-          return;
-        } catch {
-          /* Fallback to direct child signal. */
-        }
-      }
+    // The detached ACP leader can exit while helpers still hold its pipes or
+    // ignore SIGTERM. Keep the deadline until the entire owned group exits.
+    const pgid = this.child.pid;
+    const signalGroup = (signal: NodeJS.Signals | 0): boolean => {
+      if (!pgid) return false;
       try {
-        this.child.kill(sig);
-      } catch {
-        /* Already exited. */
+        process.kill(-pgid, signal);
+        return true;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ESRCH') return false;
+        throw error;
       }
     };
     const graceMs = Math.max(50, this.options.closeGraceMs ?? 1200);
     this.closePromise = (async () => {
-      if (this.child.exitCode === null && this.child.signalCode === null) {
-        signalGroupOrChild('SIGTERM');
-        await new Promise<void>(resolveDone => {
-          const killTimer = setTimeout(() => {
-            if (this.child.exitCode === null && this.child.signalCode === null) {
-              signalGroupOrChild('SIGKILL');
-            }
-            resolveDone();
-          }, graceMs);
-          killTimer.unref?.();
-          this.child.once('exit', () => {
-            clearTimeout(killTimer);
-            resolveDone();
-          });
-        });
+      if (!signalGroup('SIGTERM')) return;
+      const deadline = performance.now() + graceMs;
+      while (signalGroup(0)) {
+        const remaining = deadline - performance.now();
+        if (remaining <= 0) {
+          signalGroup('SIGKILL');
+          break;
+        }
+        await new Promise(resolve => setTimeout(resolve, Math.min(20, remaining)));
       }
     })();
     return this.closePromise;
