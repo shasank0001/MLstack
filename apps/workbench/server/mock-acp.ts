@@ -30,7 +30,7 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
 
 /**
  * Deterministic offline mock adapter matching `AntigravityAcpAdapter`'s streaming event contract.
- * Used when `--mock-acp` is passed or when no local Antigravity ACP binary is installed,
+ * Used when `--mock-acp` is passed,
  * guaranteeing zero live provider calls in demos and automated tests.
  */
 export class MockAntigravityAcpAdapter implements AgentAdapter {
@@ -198,11 +198,11 @@ export class MockAntigravityAcpAdapter implements AgentAdapter {
       reply = `[Offline Mock ACP · ${mode} mode] Received: "${request.prompt.slice(0, 140)}". Connect a local Antigravity ACP binary (or set MLSTACK_ANTIGRAVITY_ACP_BIN) for live reasoning turns.`;
     }
 
-    await emit({
-      type: 'message',
-      text: reply,
-      timestamp: new Date().toISOString(),
-    });
+    for (const text of reply.match(/.{1,36}/gsu) ?? []) {
+      if (!await emit({ type: 'message', text, timestamp: new Date().toISOString() })) {
+        return cancelledResult();
+      }
+    }
 
     return {
       summary: reply,

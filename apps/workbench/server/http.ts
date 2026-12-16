@@ -180,7 +180,7 @@ async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknow
 }
 
 function resolveAdapter(options: WorkbenchServerOptions): {
-  adapter: AgentAdapter;
+  adapter: AgentAdapter | null;
   acpMode: 'antigravity' | 'mock';
   acpDetail: string;
 } {
@@ -193,7 +193,7 @@ function resolveAdapter(options: WorkbenchServerOptions): {
   }
   if (options.mockAcp) {
     return {
-      adapter: new MockAntigravityAcpAdapter(),
+      adapter: new MockAntigravityAcpAdapter({ delayMs: 75 }),
       acpMode: 'mock',
       acpDetail: 'Offline mock ACP mode (--mock-acp)',
     };
@@ -203,14 +203,13 @@ function resolveAdapter(options: WorkbenchServerOptions): {
     return {
       adapter: new AntigravityAcpAdapter({ executablePath: found.executable, args: found.args }),
       acpMode: 'antigravity',
-      acpDetail: `Antigravity ACP (${found.source}: ${found.executable})`,
+      acpDetail: `CLI found via ${found.source}. Each turn opens a fresh ACP session. Sign in with agy before use.`,
     };
-  } catch (error) {
-    const reason = error instanceof Error ? error.message : String(error);
+  } catch {
     return {
-      adapter: new MockAntigravityAcpAdapter(),
-      acpMode: 'mock',
-      acpDetail: `Automatic offline fallback (${reason})`,
+      adapter: null,
+      acpMode: 'antigravity',
+      acpDetail: 'ACP unavailable. Install agy on PATH, sign in and restart, or explicitly launch with --mock-acp.',
     };
   }
 }
@@ -622,6 +621,7 @@ export async function createWorkbenchServer(
         project: projectRoot,
         acp_mode: acpMode,
         acp_detail: acpDetail,
+        acp_available: adapter !== null,
         version: '1.2.0',
       });
       return;
@@ -828,6 +828,7 @@ export async function createWorkbenchServer(
       const studyId = decodeSegment(autoModeMatch[1]!);
       const sub = autoModeMatch[2]!;
       if (sub === 'start') {
+        if (!adapter) return sendJson(res, 503, { error: acpDetail });
         const body = await readJsonBody(req);
         const maxTurns = typeof body.max_turns === 'number' && Number.isInteger(body.max_turns) ? body.max_turns : undefined;
         const waitOnPause = typeof body.wait_on_pause === 'boolean' ? body.wait_on_pause : true;
@@ -937,6 +938,7 @@ export async function createWorkbenchServer(
 
     // Interactive Antigravity / Mock ACP chat turn: POST /api/chat/turn
     if (method === 'POST' && pathname === '/api/chat/turn') {
+      if (!adapter) return sendJson(res, 503, { error: acpDetail });
       const body = await readJsonBody(req);
       const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
       if (!prompt) {
@@ -999,6 +1001,7 @@ export async function createWorkbenchServer(
       };
       res.once('close', onDisconnect);
 
+      let sequence = 0;
       const turnEvents: AgentTurnEvent[] = [];
       let result: Awaited<ReturnType<AgentAdapter['runTurn']>>;
       try {
@@ -1023,7 +1026,7 @@ export async function createWorkbenchServer(
             if (!safeEv) return;
             broadcastSse(
               'chat_event',
-              { study_id: studyId, source: 'chat', client_id: clientId, turn_id: turnId, mode, event: safeEv },
+              { study_id: studyId, source: 'chat', client_id: clientId, turn_id: turnId, mode, sequence: ++sequence, event: safeEv },
               { studyId, clientId, interactive: true },
             );
           },

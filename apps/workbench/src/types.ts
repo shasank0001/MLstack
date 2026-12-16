@@ -7,6 +7,7 @@ export interface HealthResponse {
   project: string;
   acp_mode: 'antigravity' | 'mock';
   acp_detail: string;
+  acp_available: boolean;
   version: string;
 }
 
@@ -400,7 +401,10 @@ export interface AgentTurnEvent {
   timestamp: string;
 }
 
+export type ChatStatus = 'completed' | 'proposed' | 'idle' | 'paused' | 'failed' | 'timeout' | 'cancelled';
+
 export interface ChatMessage {
+  status?: ChatStatus | 'running';
   id: string;
   role: 'user' | 'assistant';
   mode: AgentMode;
@@ -410,6 +414,7 @@ export interface ChatMessage {
 }
 
 export interface ChatSsePayload {
+  sequence?: number;
   study_id?: string | null;
   source?: string;
   client_id?: string | null;
@@ -427,7 +432,7 @@ export interface ChatTurnResponse {
   turn_id?: string;
   result: {
     summary: string;
-    status: string;
+    status: ChatStatus;
     events?: AgentTurnEvent[];
   };
   events: AgentTurnEvent[];

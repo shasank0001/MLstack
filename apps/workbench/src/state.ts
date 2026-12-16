@@ -100,20 +100,17 @@ export function finishScopedChatTurn(
   assistantMessage?: ChatMessage,
 ): ScopedChatState {
   const existing = state.messagesByScope[scope] ?? [];
+  if (state.activeTurnByScope[scope] !== turnId) return state;
   const nextMessages = assistantMessage ? [...existing, assistantMessage] : existing;
-  const isActiveTurn = state.activeTurnByScope[scope] === turnId;
+
   return {
     ...state,
     messagesByScope: {
       ...state.messagesByScope,
       [scope]: nextMessages,
     },
-    liveEventsByScope: isActiveTurn
-      ? { ...state.liveEventsByScope, [scope]: [] }
-      : state.liveEventsByScope,
-    activeTurnByScope: isActiveTurn
-      ? { ...state.activeTurnByScope, [scope]: null }
-      : state.activeTurnByScope,
+    liveEventsByScope: { ...state.liveEventsByScope, [scope]: [] },
+    activeTurnByScope: { ...state.activeTurnByScope, [scope]: null },
   };
 }
 
@@ -133,11 +130,14 @@ export function acceptScopedChatSseEvent(
   const activeTurn = state.activeTurnByScope[scope];
   if (!activeTurn || !payload.turn_id || payload.turn_id !== activeTurn) return state;
   const prev = state.liveEventsByScope[scope] ?? [];
+  // EventSource preserves order. After a gap keep the contiguous prefix until
+  // the canonical HTTP result arrives, never splice unrelated text together.
+  if (payload.sequence !== undefined && payload.sequence !== prev.length + 1) return state;
   return {
     ...state,
     liveEventsByScope: {
       ...state.liveEventsByScope,
-      [scope]: [...prev.slice(-15), payload.event],
+      [scope]: [...prev, payload.event],
     },
   };
 }
