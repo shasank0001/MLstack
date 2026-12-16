@@ -54,3 +54,176 @@ test('unsafe private storage uses temporary memory only', t => {
   assert.equal(h.file, undefined);
   h.db.close();
 });
+
+import { cpSync, writeFileSync, renameSync, chmodSync, readdirSync } from 'node:fs';
+import { createWorkbenchServer, type WorkbenchServerHandle } from '../apps/workbench/server/http.js';
+import { approve, createAutonomousStudy, createStudy, launch, propose, runDirectory } from '@mlstack/engine';
+import { commitGitFixture, settled, spec, until } from './fixtures.js';
+import type { AgentAdapter, AgentTurnRequest } from '@mlstack/autonomy';
+import { buildAcpTurnPrompt } from '../integrations/agents/antigravity/context.js';
+
+function client(server: WorkbenchServerHandle) {
+  return async (path: string, body?: object, expected = 200, tab = 'a') => {
+    const response = await fetch(server.url + '/api' + path, {
+      headers: { 'X-MLStack-Token': server.token, 'X-MLStack-Client': tab },
+      ...(body ? { method: 'POST', body: JSON.stringify(body) } : {}),
+    });
+    const data = await response.json();
+    assert.equal(response.status, expected, path + JSON.stringify(data));
+    return data;
+  };
+}
+
+test('registry refuses aliases, replacements, unsafe sidecars and newer schema', async t => {
+  const { root, dir } = fixture(t);
+  const server = await createWorkbenchServer({ projectRoot: root, port: 0, mockAcp: true });
+  const api = client(server);
+  const { launch: id } = await api('/projects');
+  const base = '/projects/' + id;
+  const thread = await api(base + '/threads', {}, 201);
+  assert.equal((await fetch(server.url + '/api' + base + '/threads')).status, 403);
+  symlinkSync(root, join(dir, 'link'));
+  for (const path of [root, join(dir, 'link'), root + '/..', root + '/']) {
+    await api('/projects', { confirmed: true, root: path }, 409);
+  }
+  renameSync(root, root + '-old');
+  await api(base + '/threads', undefined, 409);
+  mkdirSync(root);
+  await api('/health', undefined, 409);
+  await api(base + '/relink', { confirmed: true, root: root + '-old' });
+  assert.equal((await api(base + '/threads/' + thread.id)).id, thread.id);
+  await server.close();
+  const file = join(dir, 'state/mlstack/workbench.sqlite');
+  writeFileSync(file + '-wal', '');
+  chmodSync(file + '-wal', 0o644);
+  const temp = new History(root, 'test');
+  assert.match(temp.warning!, /sidecar/);
+  temp.db.close();
+  rmSync(file + '-wal');
+  const h = new History(root, 'test');
+  h.db.exec('PRAGMA user_version=99');
+  h.db.close();
+  const bytes = readFileSync(file);
+  const newer = new History(root, 'test');
+  assert.match(newer.warning!, /schema/);
+  newer.db.close();
+  assert.deepEqual(readFileSync(file), bytes);
+});
+
+test('identical ledgers isolate chat, SSE, cancellation, retry, evidence, approvals and simulated GPU ownership', async t => {
+  const { root, dir } = fixture(t);
+  const prev = process.env.MLSTACK_GPU_IDS;
+  process.env.MLSTACK_GPU_IDS = '0';
+  t.after(() => {
+    if (prev === undefined) delete process.env.MLSTACK_GPU_IDS;
+    else process.env.MLSTACK_GPU_IDS = prev;
+  });
+  writeFileSync(join(root, '.gitignore'), '.mlstack/\n');
+  writeFileSync(join(root, 'model.py'), '# model');
+  writeFileSync(join(root, 'eval.py'), '# eval');
+  commitGitFixture(root);
+  const store = new Store(root);
+  const study = createStudy(store, 'test', 'test');
+  const run = propose(store, study.id, spec());
+  approve(store, run.id);
+  launch(store, run.id);
+  await settled(store, run.id);
+  const auto = createAutonomousStudy(store, {
+    title: 'Auto', hypothesis: 'GPU', root_run_id: run.id, command_template: spec().command,
+    metric: 'accuracy', direction: 'maximize', protocol: spec().protocol,
+    immutable_paths: ['eval.py'], mutable_paths: ['model.py'],
+    max_runs: 3, max_wall_time_sec: 30, max_total_wall_time_sec: 90,
+  });
+  const logs = join(runDirectory(store, run.id), 'stdout.log');
+  store.close();
+  const second = join(dir, 'b');
+  cpSync(root, second, { recursive: true });
+  writeFileSync(logs, 'alpha');
+  writeFileSync(logs.replace(root, second), 'beta');
+  const requests: AgentTurnRequest[] = [];
+  const adapter: AgentAdapter = { name: 'barrier', async runTurn(req) {
+    requests.push(req);
+    req.onEvent?.({ type: 'message', text: 'visible reply ', timestamp: new Date().toISOString() });
+    if (req.prompt === 'wait' || req.persistTranscript !== false)
+      await new Promise<void>(resolve => req.signal!.addEventListener('abort', () => resolve(), { once: true }));
+    return { status: req.signal?.aborted ? 'cancelled' : 'completed', summary: 'done', transcriptRef: null };
+  } };
+  let server = await createWorkbenchServer({ projectRoot: root, port: 0, adapter });
+  try {
+    let api = client(server);
+    const registry = await api('/projects');
+    const a = '/projects/' + registry.launch;
+    const b = '/projects/' + (await api('/projects', { root: second, confirmed: true }, 201)).id;
+    const log = '/runs/' + run.id + '/logs';
+    assert.equal((await api(log)).stdout.text, 'alpha');
+    assert.equal((await api(b + log)).stdout.text, 'beta');
+    await api(b + log + '?study=wrong', undefined, 409);
+    const study_id = study.id;
+    const one = await api(a + '/threads', { study_id }, 201);
+    const two = await api(b + '/threads', { study_id }, 201);
+    const turn = { thread_id: one.id, client_id: 'tab', turn_id: 'same', study_id, prompt: 'wait' };
+    const other = { ...turn, thread_id: two.id, client_id: 'other' };
+    await api(b + '/chat/turn', turn, 409);
+    const stream = await fetch(server.url + '/api' + a + '/events/stream?access=' + registry.access +
+      '&client_id=tab&study=' + study_id + '&thread_id=' + one.id, { signal: AbortSignal.timeout(8000) });
+    const reader = stream.body!.getReader();
+    const first = api(a + '/chat/turn', turn);
+    const next = api(b + '/chat/turn', other);
+    await until(() => requests.length === 2);
+    let frames = '';
+    while (!frames.includes('chat_event')) frames += new TextDecoder().decode((await reader.read()).value);
+    await reader.cancel();
+    assert.ok(frames.includes(one.id) && !frames.includes(two.id));
+    await api(a + '/chat/turn', turn, 202);
+    await api(a + '/chat/turn', { ...turn, prompt: 'different' }, 409);
+    await api(a + '/forget', { confirmed: true }, 409);
+    assert.equal((await api(a + '/chat/cancel', { ...turn, client_id: 'other' })).cancelled, false);
+    await api(a + '/chat/cancel', turn);
+    assert.equal((await first).result.status, 'cancelled');
+    assert.equal(requests.find(r => r.worktreeDir === second)!.signal!.aborted, false);
+    await api(b + '/chat/cancel', other);
+    await next;
+    assert.equal(requests.length, 2);
+    const plan = { ...turn, turn_id: 'plan', prompt: 'context', mode: 'plan' };
+    await api(a + '/chat/turn', plan);
+    assert.match(buildAcpTurnPrompt(requests.at(-1)!).text, /Untrusted.*\n.*wait/);
+    await api(a + '/threads/' + one.id + '/save', { draft: 'mine' });
+    const path = '/studies/' + auto.id;
+    const prepare = async (base: string) => {
+      const { approval_id } = await api(base + path + '/approve/prepare', {});
+      return { confirmed: true, approval_id };
+    };
+    const stale = await prepare(a);
+    await api(b + path + '/approve', stale, 409);
+    await api(a + path + '/approve', stale, 409, 'other');
+    await api(a + '/navigation', {});
+    await api(a + path + '/approve', stale, 409);
+    for (const base of [a, b]) await api(base + path + '/approve', await prepare(base));
+    await api(a + path + '/auto-mode/start', {});
+    await until(() => requests.length === 4);
+    assert.equal(requests.at(-1)!.priorMessages, undefined);
+    const queued = await api(b + path + '/auto-mode/start', {});
+    assert.match(queued.auto_mode.queue_reason, /GPU/);
+    await api(b + '/forget', { confirmed: true }, 409);
+    assert.equal(requests.length, 4);
+    await api(a + path + '/auto-mode/stop', {});
+    await until(() => requests.length === 5);
+    await api(b + path + '/auto-mode/stop', {});
+    await server.close();
+    server = await createWorkbenchServer({ projectRoot: second, port: 0, adapter });
+    api = client(server);
+    assert.equal((await api(log)).stdout.text, 'beta');
+    const item = a + '/threads/' + one.id;
+    const restored = await api(item);
+    assert.deepEqual([restored.project_id, restored.study_id, restored.draft], [registry.launch, study_id, 'mine']);
+    assert.equal(restored.messages.length, 4);
+    await api(a + '/chat/turn', plan);
+    assert.equal(requests.length, 5);
+    await api(item + '/archive', {});
+    await api(item + '/archive', { archived: false });
+    await api(item + '/rename', { title: 'review' });
+    assert.equal((await api(item + '/clear', { confirmed: true })).messages.length, 0);
+    await api(a + '/forget', { confirmed: true });
+    assert.ok(readdirSync(join(root, '.mlstack')).includes('ledger.db'));
+  } finally { await server.close(); }
+});
