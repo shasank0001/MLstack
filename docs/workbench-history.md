@@ -2,11 +2,21 @@
 
 Start the built workbench with `node dist/mlctl.js ui --project /absolute/path --mock-acp` for offline use. Open the printed loopback URL. The original chat panel is the default. Append `?chat=assistant` to use assistant-ui.
 
+## Version A workspace
+
+Choose **Version A** in the classic toolbar or open the printed URL with `?ui=a`. The opt-in workspace uses assistant-ui and the same local API, private history and permission modes. Use **Manage workspace → Classic workbench** to switch back. Switching layouts reloads the page. Save drafts first.
+
+- **Add project** accepts an absolute path. For a fresh directory, **Start onboarding** creates a conversation without touching the repository. **Set up project** is a separate confirmation that creates the local ledger. Existing `.mlstack` state is never overwritten by this setup action.
+- **New study** takes a title and hypothesis. For an autonomous draft, enter [study contract JSON](mlctl.md#autonomous-study-config---config-studyjson). Creating a study and opening its first thread are separate operations. Cancelling the thread dialog leaves the study available. From a study thread, **Adopt baseline** lists completed runs in that project. Check the run ID, metric and epoch before confirming. Adoption does not establish readiness, approve a contract or start work.
+- Expand the study groups or search thread titles across online projects. Use Ctrl/Cmd+K for search and Ctrl/Cmd+B to toggle the sidebar. Enter opens the first match. Arrow keys move between visible entries. The moon button switches the theme for this page.
+- Enter sends a message and Shift+Enter inserts a line break. You can type the next draft during a reply. Switching threads retains drafts and mode in this tab. The sidebar refreshes project activity about every four seconds, including replies, active runs, coordinator state and contract or unlock reviews.
+- **Experiments** opens the existing controls for the current thread's study. Select a lineage entry to inspect its evidence. Drag the divider or focus it and press Left or Right. Use **Expand** for full width. Narrow screens use the full width automatically. Closing the panel returns focus to the composer.
+
 ## Working with several repositories
 
 Use **Add project** to register a second absolute directory. The project menu shows full paths. Choose **Onboarding** or a study for **New thread**, then enter a title. To revisit an existing conversation, choose its project and conversation. The conversation owns its study, even if another project has a study with the same ID. Changing the study selector configures the next thread. The open thread retains its original study.
 
-The server checks the directory and the identities of Git metadata, MLStack state and the ledger. A missing or replaced checkout stays **Offline**. Restore the original directory or use **Relink** after checking the new checkout yourself. Relinking deliberately associates saved conversations with the replacement. Initializing an uninitialized repository externally can also change its identity. Overlapping roots, aliases and linked metadata are refused.
+The server checks the directory and the identities of Git metadata, MLStack state and the ledger. A missing or replaced checkout stays **Offline**. Restore the original directory or use **Relink** after checking the new checkout yourself. Relinking deliberately associates saved conversations with the replacement. Initializing an uninitialized repository externally can also change its identity. Version A setup preserves the registration and existing onboarding threads. Overlapping roots, aliases and linked metadata are refused.
 
 Navigation dismisses approval reviews. A new review is required on return. Switching views leaves ongoing turns and jobs with their owners. Closing the tab can cancel the interactive HTTP request. Managed jobs remain independent. Auto Mode grants one project at a time access to the shared GPU pool, including when different devices might be available. A queued coordinator waits for other projects' loops and GPU jobs to settle. An offline project can block the queue until relinked. Stop cancels the coordinator separately from detached jobs. This coordination covers the registered projects of one workbench. Independent CLI processes and other state directories are outside this queue.
 
@@ -32,6 +42,8 @@ Use the current page's `X-MLStack-Token` for registry and scoped requests. The E
 | --- | --- |
 | `/api/projects` | GET lists roots and online state. POST takes an absolute `root` and `confirmed: true`. |
 | `/api/projects/:projectId/relink` or `/forget` | POST requires confirmation. Relink also requires the new root. |
+| `/api/projects/:projectId/overview` | Authenticated GET returns initialization, study and thread activity without messages or drafts. |
+| `/api/projects/:projectId/setup` | POST with `confirmed: true` initializes an unchanged, idle directory without existing MLStack state. |
 | `/api/projects/:projectId/threads` | GET lists threads. POST takes a title and optional `study_id`. |
 | `/api/projects/:projectId/threads/:threadId` | GET returns the ordered conversation. Append `/save`, `/rename`, `/archive` or `/clear` for POST actions. Clear requires confirmation. |
 | `/api/projects/:projectId/chat/turn` or `/chat/cancel` | POST binds thread, study, client and turn. Cancellation needs explicit null study for onboarding. Identical in-flight retries return 202. Completed retries return the saved outcome. Conflicting reuse returns 409. |
