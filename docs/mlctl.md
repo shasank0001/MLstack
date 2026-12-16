@@ -6,6 +6,7 @@
 
 | Group | Commands |
 | --- | --- |
+| **Workbench** | `mlctl ui [--project <dir>] [--host <loopback>] [--port <n>] [--mock-acp]` |
 | **Project** | `mlctl init`, `mlctl status [--study <id>]`, `mlctl reconcile`, `mlctl events [--since <seq>] [--limit <n>] [--aggregate <id>] [--type <type>]` |
 | **Studies** | `mlctl study create --title <t> --hypothesis <h> [--mode interactive\|autonomous] [--config <json>] [--root-run <id>]`, `study list`, `study show <id>`, `study approve <id>`, `study adopt-baseline <id> --run <run_id>`, `study stop\|complete\|resume <id> [--reason <text>]` |
 | **Autonomous Loop** | `mlctl study step <id> [--prompt]`, `study candidates <id>`, `study promote <id> --runs <ids> [--baseline <ids>] [--dry-run]`, `study prune <id> [--keep-top-k <k>] [--dry-run]`, `study report <id> [--out <file.html>]` |
@@ -16,6 +17,16 @@
 | **Telemetry Sinks** | `mlctl sink list`, `mlctl sink status [<run_id>]`, `mlctl sink retry <run_id> [--sink <name>]` |
 
 Human-approval boundaries (`study approve`, `study approve-unlock`, `run approve`, `cancel --orphan`) require an interactive TTY and fail closed in non-TTY agent shells unless explicitly authorized by host confirmation callbacks or `MLSTACK_ALLOW_NON_INTERACTIVE_APPROVAL=1` + `--yes`.
+
+## Local workbench boundaries
+
+The server listens on `127.0.0.1` by default. It maps `localhost` to that address and also accepts `::1` or `[::1]` for IPv6. Wildcard and external addresses are rejected before launch. Every request needs one valid loopback Host header. Mutations also require the current session token.
+
+Use `--mock-acp` for offline testing. For a real agent, configure the Antigravity CLI and sign in before starting the workbench. The optional chat panel at `?chat=assistant` provides a connection check. It opens and closes a session without submitting a prompt.
+
+Study approval binds the Engine to the study contract. ACP command requests are denied even in Act mode. A managed agent can propose runs, and the Engine validates and dispatches eligible proposals. A refused or incomplete ACP turn retains its steering notes and cannot launch its proposed runs.
+
+Apply prepares the candidate in a private checkout and publishes a new review branch only if the target ref is absent. If another writer claimed the name, choose a new name and repeat the review. If Git produces a patch that cannot be displayed losslessly as UTF-8, Apply stops before issuing approval. Git binary patches can still be applied when the resulting tree matches the reviewed candidate exactly.
 
 ## Autonomous Study Config (`--config study.json`)
 
