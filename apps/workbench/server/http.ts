@@ -293,6 +293,7 @@ function sanitizeLedgerEventPayload(payload: unknown): Record<string, unknown> {
   if (typeof obj.sha256 === 'string') safe.sha256 = obj.sha256;
   if (typeof obj.triggered_at === 'string') safe.triggered_at = obj.triggered_at;
   if (typeof obj.reason === 'string') safe.reason = sanitizeBrowserText(obj.reason).slice(0, 240);
+  if (typeof obj.note === 'string') safe.note = sanitizeBrowserText(obj.note).slice(0, 240);
   if (typeof obj.error === 'string') safe.error = sanitizeBrowserText(obj.error).slice(0, 240);
   return safe;
 }
