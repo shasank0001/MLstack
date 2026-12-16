@@ -137,6 +137,16 @@ export class History {
     return { id, root, identity: key };
   }
 
+  acceptSetup(p: Project) {
+    const next = identity(p.root);
+    // Only the new state directory and ledger may change during explicit setup.
+    if (!p.identity.endsWith('//') || !next.startsWith(p.identity.slice(0, -1)))
+      conflict('Checkout changed during setup. Verify it before relinking.');
+    const changed = this.db.prepare('UPDATE projects SET identity=? WHERE id=? AND identity=?')
+      .run(next, p.id, p.identity);
+    if (!changed.changes) conflict('Registration changed during setup');
+  }
+
   threads(p: Project) {
     return this.db.prepare('SELECT * FROM threads WHERE project_id=? ORDER BY id IS (SELECT last_thread FROM projects WHERE id=threads.project_id) DESC,updated DESC,rowid DESC')
       .all(p.id) as unknown as Thread[];

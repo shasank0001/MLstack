@@ -274,3 +274,27 @@ test('private upgrade snapshots v1 before migration and preserves scoped history
   assert.equal(statSync(join(folder, backup)).mode & 0o777, 0o600);
   upgraded.db.close();
 });
+
+test('workspace overview and explicit setup retain onboarding identity and scope studies', async t => {
+  const { root, dir } = fixture(t);
+  const other = join(dir, 'new');
+  mkdirSync(other);
+  const server = await createWorkbenchServer({ projectRoot: root, port: 0, mockAcp: true });
+  try {
+    const api = client(server);
+    const base = '/projects/' + (await api('/projects', { root: other, confirmed: true }, 201)).id;
+    const thread = await api(base + '/threads', { title: 'Discovery' }, 201);
+    assert.equal((await api(base + '/overview')).initialized, false);
+    await api(base + '/setup', {}, 400);
+    assert.deepEqual(readdirSync(other), []);
+    await api(base + '/setup', { confirmed: true });
+    await api(base + '/setup', { confirmed: true }, 409);
+    const { study } = await api(base + '/studies', { title: 'Test', hypothesis: 'Improve accuracy' }, 201);
+    const view = await api(base + '/overview');
+    assert.equal(view.initialized, true);
+    assert.equal(view.studies[0].id, study.id);
+    assert.equal(view.threads[0].id, thread.id);
+    assert.equal(view.threads[0].study_id, null);
+    assert.equal((await api('/studies')).studies.length, 0);
+  } finally { await server.close(); }
+});

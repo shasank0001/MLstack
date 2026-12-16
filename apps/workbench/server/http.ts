@@ -34,6 +34,7 @@ import {
 import {
   workbenchBindAddress,
   opAdoptBaseline,
+  opInit,
   opCancelRun,
   opCompareRuns,
   opCreateStudy,
@@ -678,6 +679,28 @@ export async function createWorkbenchServer(
         reviews.delete(tab);
         return sendJson(res, 200, {});
       }
+      if (scoped && pathname === '/api/overview' && method === 'GET') {
+        const initialized = existsSync(join(projectRoot, '.mlstack/ledger.db'));
+        const studies: object[] = [];
+        if (initialized) chatSnapshot(store => {
+          const runs = store.list<Run>('runs');
+          for (const study of store.list<Study>('studies')) {
+            const auto = autoMode.getStatusForStudy(study.id, study.status);
+            studies.push({
+              id: study.id, title: study.title, mode: study.mode, baseline: study.root_run_id,
+              active: runs.some(run => run.study_id === study.id && run.status === 'active'),
+              coordinator: auto.loop_active ? auto.queue_reason ? 'Queued' : auto.state : null,
+              review: study.status === 'paused_awaiting_approval' ? 'Unlock review' :
+                study.mode === 'autonomous' && !study.config?.approved_at ? 'Draft contract' : null,
+            });
+          }
+        });
+        const threads = history.threads(project).map(({ id, title, study_id, archived }) => ({
+          id, title, study_id, archived,
+          responding: [...activeChatTurns.values()].some(turn => turn.thread === id),
+        }));
+        return sendJson(res, 200, { project_id: project.id, initialized, studies, threads });
+      }
       const threadRoute = /^\/api\/threads(?:\/([^/]+)(?:\/([a-z]+))?)?$/.exec(pathname);
       if (threadRoute) {
         if (!scoped) return sendJson(res, 404, {});
@@ -1237,7 +1260,7 @@ export async function createWorkbenchServer(
     const p = history.projects().find(p => p.id === (match?.[1] ?? launch.id));
     if (!p) return sendJson(res, 404, { error: 'Unknown project' });
     const suffix = match?.[2];
-    if (suffix === '/forget' || suffix === '/relink') {
+    if (suffix === '/forget' || suffix === '/relink' || suffix === '/setup') {
       if (req.method !== 'POST') conflict('POST required');
       const body = await readJsonBody(req);
       requireConfirmed(body, suffix);
@@ -1245,7 +1268,13 @@ export async function createWorkbenchServer(
         conflict('Project changed during request');
       const current = contexts.get(p.id);
       if (current?.busy() || (history.online(p) && jobs(p))) conflict('Project has active work');
-      if (suffix === '/forget') {
+      if (suffix === '/setup') {
+        if (!history.online(p) || existsSync(join(p.root, '.mlstack')))
+          conflict('Setup requires an unchanged directory without existing .mlstack state. Inspect existing state with mlctl.');
+        const store = new Store(p.root);
+        try { opInit(store); } finally { store.close(); }
+        history.acceptSetup(p);
+      } else if (suffix === '/forget') {
         if (!history.online(p)) conflict('Relink to verify outstanding jobs before forgetting');
         history.forget(p);
       } else {
