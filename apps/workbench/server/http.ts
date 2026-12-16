@@ -367,6 +367,7 @@ function resolveValidatedChatStudyPaths(study: Study): { mutablePaths: string[];
 export async function createWorkbenchServer(
   options: WorkbenchServerOptions,
 ): Promise<WorkbenchServerHandle> {
+  if (options.projectRoot.split('/').includes('..')) conflict('Use a canonical launch directory');
   const launchRoot = resolve(options.projectRoot);
   const host = workbenchBindAddress(options.host);
   const requestedPort = options.port ?? 4173;
@@ -668,7 +669,7 @@ export async function createWorkbenchServer(
       }
 
       verify();
-      const tab = String(req.headers['x-mlstack-client'] ?? '');
+      const tab = JSON.stringify([scoped, req.headers['x-mlstack-client'] ?? '']);
       const approvals = reviews.get(tab) ?? new ApprovalBindingStore({ ttlMs: options.approvalTtlMs });
       reviews.set(tab, approvals);
       if (pathname === '/api/navigation' && method === 'POST') {
@@ -1046,8 +1047,9 @@ export async function createWorkbenchServer(
           sendJson(res, 400, { error: 'turn_id or client_id is required to cancel an interactive chat turn' });
           return;
         }
+        verify();
         const thread = scoped ? history.thread(project, body.thread_id).id : null;
-        if (scoped && (!turnId || !clientId || !hasStudyFilter)) conflict('Missing cancellation scope');
+        if (scoped && (!turnId || !clientId || !hasStudyFilter || body.study_id !== studyFilter)) conflict('Missing cancellation scope');
         const cancelledIds: string[] = [];
         for (const active of activeChatTurns.values()) {
           if (active.thread !== thread) continue;
@@ -1113,7 +1115,7 @@ export async function createWorkbenchServer(
 
         verify();
         const t = scoped ? history.thread(project, body.thread_id) : null;
-        if (t && (t.study_id !== studyId || !clientId || !body.turn_id || !/^[a-zA-Z0-9_-]{1,128}$/.test(turnId)))
+        if (t && (t.study_id !== studyId || !clientId || body.turn_id !== turnId || !/^[a-zA-Z0-9_-]{1,128}$/.test(turnId)))
           conflict('Missing or mismatched turn scope');
         const thread = t?.id ?? null;
         const key = JSON.stringify([thread, studyId, clientId, turnId]);
@@ -1187,7 +1189,7 @@ export async function createWorkbenchServer(
           turnEvents.length = 0;
         }
         const sanitized = sanitizeInteractiveTurnResult(result, turnEvents);
-        if (record?.turn) history.finish(record.turn, sanitized.result.status, sanitized.result.summary);
+        if (record?.turn) history.finish(record.turn, sanitized.result.status, sanitized.result.summary, sanitized.events);
         if (!res.writableEnded) sendJson(res, 200, { ...envelope, ...sanitized });
         return;
       }

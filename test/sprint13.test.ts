@@ -143,6 +143,8 @@ test('identical ledgers isolate chat, SSE, cancellation, retry, evidence, approv
   const requests: AgentTurnRequest[] = [];
   const adapter: AgentAdapter = { name: 'barrier', async runTurn(req) {
     requests.push(req);
+    req.onEvent?.({ type: 'tool_call', callId: 'secret', name: 'read_file',
+      input: { private: 'raw-payload' }, timestamp: new Date().toISOString() });
     req.onEvent?.({ type: 'message', text: 'visible reply ', timestamp: new Date().toISOString() });
     if (req.prompt === 'wait' || req.persistTranscript !== false)
       await new Promise<void>(resolve => req.signal!.addEventListener('abort', () => resolve(), { once: true }));
@@ -218,6 +220,8 @@ test('identical ledgers isolate chat, SSE, cancellation, retry, evidence, approv
     const restored = await api(item);
     assert.deepEqual([restored.project_id, restored.study_id, restored.draft], [registry.launch, study_id, 'mine']);
     assert.equal(restored.messages.length, 4);
+    assert.equal(restored.messages.at(-1).events[0].name, 'read_file');
+    assert.doesNotMatch(JSON.stringify(restored), /raw-payload/);
     await api(a + '/chat/turn', plan);
     assert.equal(requests.length, 5);
     await api(item + '/archive', {});

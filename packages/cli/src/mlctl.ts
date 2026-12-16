@@ -243,7 +243,9 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
     if (!ext.launchWorkbenchUi) {
       throw new Error('Workbench UI extension is not registered in this CLI runtime');
     }
-    const root = resolve(values.project ?? process.env.MLSTACK_PROJECT ?? process.cwd());
+    const requestedRoot = values.project ?? process.env.MLSTACK_PROJECT ?? process.cwd();
+    if (requestedRoot.split('/').includes('..')) throw new Error('Use a canonical workbench project directory');
+    const root = resolve(requestedRoot);
     const port = parseIntFlag(values.port, '--port', 0);
     const result = await ext.launchWorkbenchUi({
       projectRoot: root,

@@ -206,7 +206,7 @@ export class AutoModeController {
     };
 
     const promise = (async () => {
-      const loopStore = new Store(projectRoot);
+      let loopStore: Store | undefined;
       try {
         while (options.canSchedule && !options.canSchedule() && !controller.signal.aborted) {
           status.queue_reason = 'Queued for shared GPU. Another project owns the pool or its jobs cannot be verified.';
@@ -214,6 +214,7 @@ export class AutoModeController {
         }
         delete status.queue_reason;
         options.verify?.();
+        loopStore = new Store(projectRoot);
         const result = await runAutoModeStudy(loopStore, studyId, uiAdapter, runOptions);
         status.state = 'stopped';
         status.running = false;
@@ -237,13 +238,13 @@ export class AutoModeController {
         this.history.set(studyId, { ...status });
         throw error;
       } finally {
-        loopStore.close();
-        this.sessions.delete(studyId);
+        loopStore?.close();
       }
     })();
 
     // Prevent unhandled rejection when loop fails asynchronously.
-    promise.catch(() => {});
+    const release = () => this.sessions.delete(studyId);
+    void promise.then(release, release);
 
     this.sessions.set(studyId, { studyId, controller, promise, status });
     return { ...status };

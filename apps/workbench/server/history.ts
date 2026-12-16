@@ -3,7 +3,7 @@ import { closeSync, lstatSync, mkdirSync, openSync, realpathSync } from 'node:fs
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { publicText } from './sanitize.js';
+import { publicText, type SafeUiTurnEvent } from './sanitize.js';
 
 export interface Project { id: string; root: string; identity: string }
 interface Thread {
@@ -171,9 +171,11 @@ export class History {
     const turns = this.turns(t.id);
     return { ...t, unsaved: turns.some(r => !r.saved), messages: turns.flatMap(r => {
       const common = { mode: r.mode, timestamp: r.timestamp };
+      const refs = JSON.parse(r.evidence);
+      const evidence = Array.isArray(refs) ? refs : refs.runs;
       return [{ ...common, id: 'u-' + r.id, role: 'user', text: r.prompt },
         { ...common, id: 'a-' + r.id, role: 'assistant', text: r.answer, status: r.status,
-          evidence: JSON.parse(r.evidence) }];
+          evidence, events: refs.tools ?? [] }];
     }) };
   }
 
@@ -201,12 +203,16 @@ export class History {
 
   private persist(r: Turn) {
     this.db.prepare(`INSERT INTO turns VALUES(?,?,?,?,?,?,?,?,?,?)
-      ON CONFLICT(thread,id) DO UPDATE SET answer=excluded.answer,status=excluded.status`)
+      ON CONFLICT(thread,id) DO UPDATE SET answer=excluded.answer,status=excluded.status,evidence=excluded.evidence`)
       .run(r.thread, r.id, r.digest, r.mode, r.prompt, r.answer, r.status, r.timestamp, r.evidence, r.position);
     r.saved = 1;
   }
 
-  finish(turn: Turn, status: string, answer: string) {
+  finish(turn: Turn, status: string, answer: string, events: SafeUiTurnEvent[] = []) {
+    const tools = events.filter(e => e.type === 'tool_call' || e.type === 'tool_result')
+      .slice(0, 32).map(e => ({ type: e.type, name: this.clean(e.name ?? 'Tool'), callId: e.callId,
+        status: e.type === 'tool_call' ? e.status : undefined, timestamp: turn.timestamp }));
+    turn.evidence = JSON.stringify({ runs: JSON.parse(turn.evidence), tools });
     turn.answer = this.clean(answer);
     turn.status = status;
     if (turn.saved) this.persist(turn);
