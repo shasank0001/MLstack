@@ -61,6 +61,7 @@ export async function startWorkbenchUi(options: StartWorkbenchUiOptions): Promis
   console.error(`MLStack Workbench listening at ${handle.url}`);
   console.error(`Project: ${options.projectRoot}`);
   console.error(`Agent backend: ${handle.acpMode} (${handle.acpDetail})`);
+  if (handle.storageWarning) console.error(handle.storageWarning);
   console.error('Press Ctrl+C to stop.');
 
   await new Promise<void>(resolveWait => {

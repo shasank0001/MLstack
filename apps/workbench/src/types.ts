@@ -442,6 +442,9 @@ export interface ChatTurnResponse {
 }
 
 export interface LedgerEvent {
+  project_id?: string;
+  study_id?: string | null;
+  run_id?: string | null;
   seq: number;
   type: string;
   aggregate_id: string;

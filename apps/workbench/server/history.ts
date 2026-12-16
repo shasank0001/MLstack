@@ -13,7 +13,7 @@ interface Thread {
 interface Turn {
   id: string; thread: string; digest: string; mode: string; prompt: string;
   answer: string; status: string; timestamp: string; saved: number;
-  evidence: string;
+  evidence: string; position: number;
 }
 
 export function conflict(message: string): never {
@@ -30,6 +30,10 @@ function validatePath(path: string) {
 function identity(root: string) {
   validatePath(root);
   if (realpathSync.native(root) !== root || !stat(root)?.isDirectory()) conflict('Invalid or linked project directory');
+  for (const suffix of ['-wal', '-shm', '-journal']) {
+    const info = stat(join(root, '.mlstack/ledger.db' + suffix));
+    if (info && (!info.isFile() || info.nlink !== 1n)) conflict('Linked ledger sidecar');
+  }
   return [root, join(root, '.git'), join(root, '.mlstack'), join(root, '.mlstack/ledger.db')].map(path => {
     const info = stat(path);
     if (!info) return null;
@@ -103,7 +107,7 @@ export class History {
   readonly file?: string;
   private cache = new Map<string, Turn[]>();
 
-  constructor(root: string, private token: string) {
+  constructor(root: string, private token: string, private streamKey = token) {
     try {
       const path = privateFile(root);
       this.db = open(path);
@@ -114,7 +118,7 @@ export class History {
     }
   }
 
-  clean(text: string) { return publicText(text.replaceAll(this.token, '[redacted]')); }
+  clean(text: string) { return publicText(text.replaceAll(this.token, '[redacted]').replaceAll(this.streamKey, '[redacted]')); }
 
   projects() { return this.db.prepare('SELECT * FROM projects').all() as unknown as Project[]; }
 
@@ -124,7 +128,7 @@ export class History {
 
   register(root: string, relink?: string) {
     const key = identity(root);
-    if (this.file?.startsWith(root + '/') || this.projects().some(p => p.id !== relink &&
+    if ((this.file && (this.file.startsWith(root + '/') || root.startsWith(dirname(this.file) + '/'))) || this.projects().some(p => p.id !== relink &&
       (root === p.root || root.startsWith(p.root + '/') || p.root.startsWith(root + '/') || p.identity === key)))
       conflict('Duplicate or overlapping project or private directory');
     const id = relink ?? randomUUID();
@@ -174,6 +178,7 @@ export class History {
   }
 
   begin(t: Thread, id: string, client: string | null, prompt: string, mode: string, runs: string[]) {
+    if (this.clean(id) !== id) conflict('Invalid request ID');
     const rows = this.turns(t.id);
     if (this.db.prepare('SELECT 1 FROM cleared WHERE thread=? AND id=?').get(t.id, id))
       conflict('This request was cleared');
@@ -185,19 +190,19 @@ export class History {
     }
     if (t.archived || rows.some(r => r.status === 'running')) conflict('Thread archived or busy');
     const turn = { thread: t.id, id, digest, mode, prompt: this.clean(prompt), answer: '', status: 'running',
-      timestamp: new Date().toISOString(), saved: 0, evidence: JSON.stringify(runs.slice(0, 8)) };
+      timestamp: new Date().toISOString(), position: (rows.at(-1)?.position ?? -1) + 1, saved: 0, evidence: JSON.stringify(runs.slice(0, 8)) };
     if (mode !== 'discuss') {
       this.remember(t.id);
-      this.persist(turn, rows.length);
+      this.persist(turn);
     }
     rows.push(turn);
     return { turn };
   }
 
-  private persist(r: Turn, position = this.turns(r.thread).indexOf(r)) {
+  private persist(r: Turn) {
     this.db.prepare(`INSERT INTO turns VALUES(?,?,?,?,?,?,?,?,?,?)
       ON CONFLICT(thread,id) DO UPDATE SET answer=excluded.answer,status=excluded.status`)
-      .run(r.thread, r.id, r.digest, r.mode, r.prompt, r.answer, r.status, r.timestamp, r.evidence, position);
+      .run(r.thread, r.id, r.digest, r.mode, r.prompt, r.answer, r.status, r.timestamp, r.evidence, r.position);
     r.saved = 1;
   }
 

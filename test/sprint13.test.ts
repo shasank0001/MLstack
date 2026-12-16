@@ -164,6 +164,7 @@ test('identical ledgers isolate chat, SSE, cancellation, retry, evidence, approv
     const turn = { thread_id: one.id, client_id: 'tab', turn_id: 'same', study_id, prompt: 'wait' };
     const other = { ...turn, thread_id: two.id, client_id: 'other' };
     await api(b + '/chat/turn', turn, 409);
+    assert.equal((await fetch(server.url + '/api/events/stream?thread_id=' + one.id)).status, 403);
     const stream = await fetch(server.url + '/api' + a + '/events/stream?access=' + registry.access +
       '&client_id=tab&study=' + study_id + '&thread_id=' + one.id, { signal: AbortSignal.timeout(8000) });
     const reader = stream.body!.getReader();

@@ -968,7 +968,10 @@ test('Sprint 12 interactive study forwarding vs autonomous context isolation pre
       args: [fakeServer],
       env: { ...process.env, FAKE_ACP_SCENARIO: 'ok' },
     });
-    const autoTurn = await adapter.runTurn(autoReq);
+    const priorMessages = Array.from({ length: 10 }, (_, i) => ({
+      role: 'user' as const, text: 'previous-' + i + ' ' + 'x'.repeat(1000),
+    }));
+    const autoTurn = await adapter.runTurn({ ...autoReq, priorMessages });
     assert.equal(autoTurn.status, 'completed');
     const autoEcho = JSON.parse(autoTurn.summary) as { promptText: string };
     assert.equal(autoEcho.promptText, packet.prompt);
@@ -986,7 +989,7 @@ test('Sprint 12 interactive study forwarding vs autonomous context isolation pre
     };
     assert.equal(isAutonomousTurnRequest(interactiveReq), false);
 
-    const interactiveTurn = await adapter.runTurn(interactiveReq);
+    const interactiveTurn = await adapter.runTurn({ ...interactiveReq, priorMessages });
     assert.equal(interactiveTurn.status, 'completed');
     assert.equal(interactiveTurn.transcriptRef, null);
     assert.deepEqual(readdirSync(join(dir, '.mlstack', 'transcripts')), transcriptsBefore);
@@ -995,6 +998,8 @@ test('Sprint 12 interactive study forwarding vs autonomous context isolation pre
     assert.match(interactiveEcho.promptText, /\[MLStack Interactive Context\]/);
     assert.match(interactiveEcho.promptText, /Host mode: discuss \(read-only\)/);
     assert.match(interactiveEcho.promptText, /study_lr_sweep/);
+    assert.match(interactiveEcho.promptText, /previous-9/);
+    assert.doesNotMatch(interactiveEcho.promptText, /previous-0|x{181}/);
     assert.match(interactiveEcho.promptText, /val_accuracy=0\.71875/);
     assert.match(interactiveEcho.promptText, /\[User Message\]\nHow is candidate 2 doing compared to baseline\?/);
     assert.equal(interactiveEcho.promptText.includes('READY TO PROMOTE'), false);

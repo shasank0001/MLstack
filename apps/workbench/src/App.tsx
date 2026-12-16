@@ -54,7 +54,7 @@ const Chat = useAgentChat ? AgentChat : ChatPanel;
 
 export const App = () => <ProjectPicker render={props => <Workspace key={conversationKey(props.thread)} {...props} />} />;
 
-function Workspace({ thread, tab, access, drafts, temporary }: Conversation) {
+function Workspace({ thread, tab, access, drafts, pending, temporary }: Conversation) {
   const selectedStudyId = thread.study_id;
   const key = conversationKey(thread);
   const api = React.useMemo(() => projectApi(thread.project_id, tab, thread.id, selectedStudyId),
@@ -114,7 +114,7 @@ function Workspace({ thread, tab, access, drafts, temporary }: Conversation) {
   const selectedRunIdRef = useRef<string | null>(null);
   const epochGuardRef = useRef(new AsyncEpochGuard());
   const refreshTimerRef = useRef<number | null>(null);
-  const chatAbortByScopeRef = useRef(new Map<string, { turnId: string; controller: AbortController }>());
+
 
   selectedStudyIdRef.current = selectedStudyId;
   selectedRunIdRef.current = selectedRunId;
@@ -225,14 +225,14 @@ function Workspace({ thread, tab, access, drafts, temporary }: Conversation) {
   }, [selectedRunId, selectedStudyId]);
 
   const sync = useCallback(async () => {
-    if (chatAbortByScopeRef.current.size) return;
+    if (pending.has(key) && !remoteBusy) return;
     const guard = epochGuardRef.current.begin('history');
     const view = await request<typeof thread>(api.prefix + '/threads/' + thread.id);
-    if (!guard.isCurrent() || chatAbortByScopeRef.current.size) return;
+    if (!guard.isCurrent() || (pending.has(key) && !remoteBusy)) return;
     setRemoteBusy(view.messages.some(m => m.status === 'running'));
     setUnsaved(view.unsaved || drafts.has(key));
     setChatState(prev => ({ ...prev, messagesByScope: { [scope]: view.messages } }));
-  }, [api, thread.id, scope, drafts, key]);
+  }, [api, thread.id, scope, drafts, key, pending, remoteBusy]);
   useEffect(() => {
     const timer = window.setInterval(() => void sync().catch(() => {}), remoteBusy ? 750 : 5000);
     return () => clearInterval(timer);
@@ -246,9 +246,12 @@ function Workspace({ thread, tab, access, drafts, temporary }: Conversation) {
     setSseConnected(false);
     const es = new EventSource(url);
     es.addEventListener('connected', () => { setSseConnected(true); scheduleRefresh(); void sync().catch(() => {}); });
+    let lastSequence = 0;
     es.addEventListener('mlstack', (ev: MessageEvent) => {
       try {
         const parsed = JSON.parse(ev.data) as LedgerEvent;
+        if (parsed.project_id !== thread.project_id || parsed.study_id !== selectedStudyId || parsed.seq <= lastSequence) return;
+        lastSequence = parsed.seq;
         setRecentEvents(prev => {
           if (prev.some(item => item.seq === parsed.seq)) return prev;
           return [...prev.slice(-24), parsed];
@@ -314,13 +317,13 @@ function Workspace({ thread, tab, access, drafts, temporary }: Conversation) {
 
   const handleSendChat = async (prompt: string) => {
     const originStudyId = selectedStudyIdRef.current;
-    if (originStudyId !== selectedStudyId || chatAbortByScopeRef.current.has(studyScopeKey(originStudyId))) return;
+    if (originStudyId !== selectedStudyId || pending.has(key)) return;
     const originScope = studyScopeKey(originStudyId);
     epochGuardRef.current.invalidate('history');
     setUnsaved(true);
     const turnId = createTurnId();
     const controller = new AbortController();
-    chatAbortByScopeRef.current.set(originScope, { turnId, controller });
+    pending.set(key, { turnId, controller });
 
     const userMsg: ChatMessage = {
       id: `u-${turnId}`,
@@ -356,9 +359,9 @@ function Workspace({ thread, tab, access, drafts, temporary }: Conversation) {
       };
       setChatState(prev => finishScopedChatTurn(prev, originScope, turnId, failure));
     } finally {
-      const current = chatAbortByScopeRef.current.get(originScope);
+      const current = pending.get(key);
       if (current?.turnId === turnId) {
-        chatAbortByScopeRef.current.delete(originScope);
+        pending.delete(key);
         void sync().catch(() => {});
       }
     }
@@ -366,8 +369,7 @@ function Workspace({ thread, tab, access, drafts, temporary }: Conversation) {
 
   const handleCancelChat = async () => {
     if (selectedStudyIdRef.current !== selectedStudyId) return;
-    const scope = studyScopeKey(selectedStudyId);
-    const active = chatAbortByScopeRef.current.get(scope);
+    const active = pending.get(key);
     if (!active) return;
     try {
       await cancelChatTurn({
@@ -465,7 +467,7 @@ function Workspace({ thread, tab, access, drafts, temporary }: Conversation) {
               }}
               busy={currentChatBusy || remoteBusy}
               onSend={handleSendChat}
-              onCancel={remoteBusy ? undefined : handleCancelChat}
+              onCancel={remoteBusy && !pending.has(key) ? undefined : handleCancelChat}
             />
           </React.Suspense>
 
@@ -510,7 +512,7 @@ function Workspace({ thread, tab, access, drafts, temporary }: Conversation) {
             onStartAutoMode={async () => {
               const targetId = selectedStudyIdRef.current;
               if (!targetId) return;
-              await runAction('Auto Mode started.', async () => {
+              await runAction('Auto Mode request accepted.', async () => {
                 await startAutoMode(targetId);
               });
             }}

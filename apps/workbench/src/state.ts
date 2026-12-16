@@ -398,6 +398,10 @@ export function resolveAutoModeDisplay(
       canStart: false,
     };
   }
+  if (autoMode?.queue_reason && !isPaused) {
+    return { label: 'Auto Mode Queued', badgeClass: 'badge-warn', isRunning: false,
+      isPaused: false, isStopping: false, isLoopActive: true, canStart: false };
+  }
   if (isAwaitingUnlock) {
     return {
       label: isLoopActive ? 'Auto Mode Paused (Unlock)' : 'Awaiting Unlock Approval',

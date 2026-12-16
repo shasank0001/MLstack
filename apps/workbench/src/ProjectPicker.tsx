@@ -25,6 +25,7 @@ export interface Conversation {
   access: string;
   thread: Thread;
   temporary: boolean;
+  pending: Map<string, { turnId: string; controller: AbortController }>;
   drafts: Map<string, { draft: string; mode: AgentMode }>;
 }
 
@@ -37,6 +38,7 @@ export function ProjectPicker({ render }: { render: (view: Conversation) => Reac
   const [study, setStudy] = useState('');
   const [error, setError] = useState('');
   const [tab] = useState(() => crypto.randomUUID());
+  const pending = useRef<Conversation['pending']>(new Map()).current;
   const drafts = useRef<Conversation['drafts']>(new Map()).current;
   const last = useRef(new Map<string, string>()).current;
   const epoch = useRef(0);
@@ -146,6 +148,6 @@ export function ProjectPicker({ render }: { render: (view: Conversation) => Reac
     {error && <div role="alert" className="banner banner-error">{error}</div>}
     {current && !current.online && <p>Project offline. Verify the checkout before relinking.</p>}
     {current?.online && !threads.length && <p>Choose a study or onboarding and start a new thread.</p>}
-    {thread && registry && render({ thread, tab, drafts, access: registry.access, temporary: !!registry.warning })}
+    {thread && registry && render({ thread, tab, drafts, pending, access: registry.access, temporary: !!registry.warning })}
   </>;
 }

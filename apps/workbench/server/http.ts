@@ -93,6 +93,7 @@ export interface WorkbenchServerHandle {
   token: string;
   acpMode: 'antigravity' | 'mock';
   acpDetail: string;
+  storageWarning?: string;
   close: () => Promise<void>;
 }
 
@@ -427,10 +428,16 @@ export async function createWorkbenchServer(
   };
 
 
-  const history = new History(launchRoot, token);
-  const launch = history.projects().find(p => p.root === launchRoot) ?? history.register(launchRoot);
-  const contexts = new Map<string, ReturnType<typeof context>>();
   const streamKey = randomBytes(32).toString('hex');
+  const history = new History(launchRoot, token, streamKey);
+  let launch: Project;
+  try {
+    launch = history.projects().find(p => p.root === launchRoot) ?? history.register(launchRoot);
+  } catch (error) {
+    history.db.close();
+    throw error;
+  }
+  const contexts = new Map<string, ReturnType<typeof context>>();
 
   function jobs(p: Project, gpuOnly = false) {
     if (!history.online(p)) return true;
@@ -567,7 +574,7 @@ export async function createWorkbenchServer(
       const studyFilter = rawStudy && !onboardingOnly ? rawStudy : null;
 
       const thread = urlObj.searchParams.get('thread_id');
-      if (thread && history.thread(project, thread).study_id !== studyFilter) conflict('Wrong thread study');
+      if (thread && (!clientId || !rawStudy || history.thread(project, thread).study_id !== studyFilter)) conflict('Wrong thread study');
       const client: SseClient = { thread, res, clientId, studyId: studyFilter, onboardingOnly };
 
       res.writeHead(200, {
@@ -594,25 +601,25 @@ export async function createWorkbenchServer(
             if (onboardingOnly) {
               return { events: [], maxSeq: listed.events.at(-1)?.seq ?? lastSeq };
             }
-            if (!studyFilter) {
-              return { events: listed.events, maxSeq: listed.events.at(-1)?.seq ?? lastSeq };
+            if (!listed.events.length) return { events: [], maxSeq: lastSeq };
+            const runs = studyFilter ? store.runsForStudy(studyFilter) : store.list<Run>('runs');
+            const owners = new Map<string, Run>();
+            for (const run of runs) {
+              owners.set(run.id, run);
+              const job = store.jobFor(run.id);
+              if (job) owners.set(job.id, run);
             }
-            const studyRuns = store.runsForStudy(studyFilter);
-            const runIds = new Set(studyRuns.map(r => r.id));
-            const jobIds = new Set<string>();
-            for (const r of studyRuns) {
-              const job = store.jobFor(r.id);
-              if (job) jobIds.add(job.id);
-            }
-            const filtered = listed.events.filter(
-              ev => ev.aggregate_id === studyFilter || runIds.has(ev.aggregate_id) || jobIds.has(ev.aggregate_id),
-            );
-            return { events: filtered.map(ev => ({ ...ev, run_id: runIds.has(ev.aggregate_id) ? ev.aggregate_id :
-              studyRuns.find(r => store.jobFor(r.id)?.id === ev.aggregate_id)?.id ?? null })), maxSeq: listed.events.at(-1)?.seq ?? lastSeq };
+            const events = listed.events.flatMap(ev => {
+              const run = owners.get(ev.aggregate_id);
+              if (studyFilter && !run && ev.aggregate_id !== studyFilter) return [];
+              return [{ ...ev, study_id: run?.study_id ?? studyFilter ??
+                (ev.type.startsWith('study.') ? ev.aggregate_id : null), run_id: run?.id ?? null }];
+            });
+            return { events, maxSeq: listed.events.at(-1)!.seq };
           });
           if (result.maxSeq > lastSeq) lastSeq = result.maxSeq;
           for (const ev of result.events) {
-            res.write(`id: ${ev.seq}\nevent: mlstack\ndata: ${JSON.stringify({ ...ev, project_id: project.id, study_id: studyFilter, source: "ledger" })}\n\n`);
+            res.write(`id: ${ev.seq}\nevent: mlstack\ndata: ${JSON.stringify({ ...ev, project_id: project.id, source: 'ledger' })}\n\n`);
           }
         } catch {
           // Ledger may not be initialized yet; keep stream alive until created.
@@ -703,6 +710,8 @@ export async function createWorkbenchServer(
       }
 
       if (method === 'GET' && pathname === '/api/events/stream') {
+        if (!scoped && urlObj.searchParams.has('thread_id'))
+          return sendJson(res, 403, { error: 'Private streams require a scoped session' });
         handleSseStream(req, res, urlObj);
         return;
       }
@@ -913,15 +922,23 @@ export async function createWorkbenchServer(
           const waitOnPause = typeof body.wait_on_pause === 'boolean' ? body.wait_on_pause : true;
           verify();
           if (history.warning) conflict('Auto Mode requires a private project registry');
+          let autoTurn: string | null = null;
+          let sequence = 0;
           const status = autoMode.start(projectRoot, studyId, adapter, {
             verify, canSchedule: detectAvailableGpuIds().length ? canSchedule : undefined,
             maxTurns,
             waitOnPause,
             onAutoModeEvent: (sid: string, ev: AutoModeEvent) => {
-              broadcastSse('auto_mode_event', { study_id: sid, event: sanitizeAutoModeEvent(ev) }, { studyId: sid });
+              if (ev.type === 'turn_started') {
+                autoTurn = randomBytes(16).toString('hex');
+                sequence = 0;
+              }
+              broadcastSse('auto_mode_event', { study_id: sid, turn_id: autoTurn,
+                run_id: 'run_id' in ev ? ev.run_id : null, event: sanitizeAutoModeEvent(ev) }, { studyId: sid });
+              if (ev.type === 'turn_completed') autoTurn = null;
             },
             onTurnEvent: (sid, safeEv) => {
-              broadcastSse('auto_mode_turn_event', { study_id: sid, source: 'auto_mode', event: safeEv }, { studyId: sid });
+              broadcastSse('auto_mode_turn_event', { study_id: sid, turn_id: autoTurn, sequence: ++sequence, source: 'auto_mode', event: safeEv }, { studyId: sid });
             },
           });
           sendJson(res, 200, { auto_mode: status });
@@ -1165,6 +1182,10 @@ export async function createWorkbenchServer(
           activeChatTurns.delete(key);
         }
 
+        if (!history.online(project) || turnController.signal.aborted) {
+          result = { status: 'cancelled', summary: '', transcriptRef: null };
+          turnEvents.length = 0;
+        }
         const sanitized = sanitizeInteractiveTurnResult(result, turnEvents);
         if (record?.turn) history.finish(record.turn, sanitized.result.status, sanitized.result.summary);
         if (!res.writableEnded) sendJson(res, 200, { ...envelope, ...sanitized });
@@ -1216,6 +1237,8 @@ export async function createWorkbenchServer(
       if (req.method !== 'POST') conflict('POST required');
       const body = await readJsonBody(req);
       requireConfirmed(body, suffix);
+      if (!history.projects().some(row => row.id === p.id && row.identity === p.identity && row.root === p.root))
+        conflict('Project changed during request');
       const current = contexts.get(p.id);
       if (current?.busy() || (history.online(p) && jobs(p))) conflict('Project has active work');
       if (suffix === '/forget') {
@@ -1269,7 +1292,7 @@ export async function createWorkbenchServer(
       server.removeListener('error', rejectListen);
       resolveListen();
     });
-  });
+  }).catch(error => { history.db.close(); throw error; });
 
   const addr = server.address();
   const actualPort = typeof addr === 'object' && addr ? addr.port : requestedPort;
@@ -1291,6 +1314,7 @@ export async function createWorkbenchServer(
     token,
     acpMode,
     acpDetail,
+    storageWarning: history.warning,
     close,
   };
 }
