@@ -1,0 +1,825 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { LIVE_RUN_POLL_INTERVAL_MS, type ScopedComparisonState, type ScopedRunDetailState } from '../state.js';
+import type {
+  AggregationPoint,
+  MetricPointSummary,
+  RunDetailResponse,
+  RunListItem,
+} from '../types.js';
+
+export interface ExperimentInspectorProps {
+  studyId: string | null;
+  runs: RunListItem[];
+  selectedRunId: string | null;
+  baselineRunId: string | null;
+  recommendedRunId: string | null;
+  runDetailState: ScopedRunDetailState;
+  comparisonState: ScopedComparisonState;
+  compareBaselineId: string;
+  compareCandidateId: string;
+  compareAggregation: AggregationPoint;
+  onSelectRun: (runId: string) => void;
+  onRefreshRun: () => void;
+  onCompareBaselineChange: (runId: string) => void;
+  onCompareCandidateChange: (runId: string) => void;
+  onCompareAggregationChange: (agg: AggregationPoint) => void;
+  onRunCompare: (baselineIds: string[], candidateIds: string[], aggregation: AggregationPoint) => void;
+}
+
+function fmtNum(v: number | null | undefined, digits = 6): string {
+  if (v === null || v === undefined || !Number.isFinite(v)) return '—';
+  return Number(v.toFixed(digits)).toString();
+}
+
+function fmtBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return '—';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MiB`;
+}
+
+function shortHash(sha: string | null | undefined): string {
+  if (!sha) return '—';
+  return sha.length > 12 ? sha.slice(0, 12) : sha;
+}
+
+function statusBadgeClass(status: string | undefined): string {
+  switch (status) {
+    case 'completed':
+    case 'complete':
+    case 'synced':
+    case 'comparable':
+    case 'exited':
+      return 'badge-ok';
+    case 'active':
+    case 'running':
+    case 'starting':
+    case 'queued':
+      return 'badge-accent';
+    case 'failed':
+    case 'error':
+    case 'not_directly_comparable':
+      return 'badge-danger';
+    default:
+      return 'badge-warn';
+  }
+}
+
+export const RunMeasurementsChart: React.FC<{
+  points: MetricPointSummary[];
+  metricName: string;
+  direction?: 'maximize' | 'minimize';
+  live: boolean;
+}> = ({ points, metricName, direction, live }) => {
+  const sorted = useMemo(
+    () => [...points].filter(p => Number.isFinite(p.step) && Number.isFinite(p.value)).sort((a, b) => a.step - b.step),
+    [points],
+  );
+
+  if (sorted.length === 0) {
+    return null;
+  }
+
+  // Single final observation: render a labeled value/point without fabricating intermediate samples.
+  if (sorted.length === 1) {
+    const pt = sorted[0]!;
+    return (
+      <div className="single-observation" data-testid="single-observation">
+        <div className="row">
+          <span className="badge badge-accent">Single observation</span>
+          <strong className="mono">
+            {metricName} = {fmtNum(pt.value, 6)}
+          </strong>
+          <span className="mono muted">step {pt.step}</span>
+          {direction && <span className="muted">({direction})</span>}
+        </div>
+        <div className="muted" style={{ marginTop: 4 }}>
+          1 recorded measurement at step {pt.step}. No intermediate training steps were fabricated.
+        </div>
+      </div>
+    );
+  }
+
+  const W = 520;
+  const H = 200;
+  const pad = { l: 58, r: 20, t: 16, b: 36 };
+  const steps = sorted.map(p => p.step);
+  const vals = sorted.map(p => p.value);
+  let minX = Math.min(...steps);
+  let maxX = Math.max(...steps);
+  let minY = Math.min(...vals);
+  let maxY = Math.max(...vals);
+  if (maxX === minX) {
+    minX = minX - 1;
+    maxX = maxX + 1;
+  }
+  if (Math.abs(maxY - minY) < 1e-12) {
+    minY -= 0.5;
+    maxY += 0.5;
+  } else {
+    const span = maxY - minY;
+    minY -= span * 0.1;
+    maxY += span * 0.1;
+  }
+
+  const xOf = (step: number) => pad.l + ((step - minX) / (maxX - minX)) * (W - pad.l - pad.r);
+  const yOf = (val: number) => pad.t + ((maxY - val) / (maxY - minY)) * (H - pad.t - pad.b);
+  const line = sorted.map(p => `${xOf(p.step).toFixed(1)},${yOf(p.value).toFixed(1)}`).join(' ');
+
+  // Pick up to 5 actual step tick labels from the observed domain without inventing points.
+  const xTicks =
+    sorted.length <= 5
+      ? sorted.map(p => p.step)
+      : [0, 0.25, 0.5, 0.75, 1].map(f => {
+          const idx = Math.min(sorted.length - 1, Math.round(f * (sorted.length - 1)));
+          return sorted[idx]!.step;
+        });
+  const uniqueXTicks = [...new Set(xTicks)];
+
+  return (
+    <svg
+      viewBox={`0 0 ${W} ${H}`}
+      className="chart-svg"
+      role="img"
+      aria-label={`${metricName} by training step`}
+      data-testid="run-measurements-chart"
+    >
+      {[0, 0.5, 1].map(f => {
+        const v = minY + f * (maxY - minY);
+        const y = yOf(v);
+        return (
+          <g key={f}>
+            <line x1={pad.l} y1={y} x2={W - pad.r} y2={y} stroke="var(--border)" strokeDasharray="3,3" />
+            <text x={pad.l - 6} y={y + 4} textAnchor="end" fill="var(--muted)" fontSize="10">
+              {fmtNum(v, 4)}
+            </text>
+          </g>
+        );
+      })}
+      {uniqueXTicks.map(step => {
+        const x = xOf(step);
+        return (
+          <g key={step}>
+            <line x1={x} y1={H - pad.b} x2={x} y2={H - pad.b + 4} stroke="var(--muted)" />
+            <text x={x} y={H - pad.b + 15} textAnchor="middle" fill="var(--muted)" fontSize="10">
+              {step}
+            </text>
+          </g>
+        );
+      })}
+      <polyline fill="none" stroke="var(--accent)" strokeWidth={2} points={line} />
+      {sorted.map(p => (
+        <circle key={`${p.step}-${p.value}`} cx={xOf(p.step)} cy={yOf(p.value)} r={3.5} fill="var(--accent)">
+          <title>
+            step {p.step}: {metricName}={fmtNum(p.value, 6)}
+          </title>
+        </circle>
+      ))}
+      <text x={W / 2} y={H - 5} textAnchor="middle" fill="var(--muted)" fontSize="10.5">
+        Training step ({sorted.length} samples · {metricName}
+        {live ? ' · live' : ''})
+      </text>
+    </svg>
+  );
+};
+
+const RunDetailView: React.FC<{
+  detail: RunDetailResponse;
+  isBaseline: boolean;
+  isRecommended: boolean;
+  refreshing: boolean;
+  pollingPaused: boolean;
+  error: string | null;
+  onRefreshRun: () => void;
+}> = ({ detail, isBaseline, isRecommended, refreshing, pollingPaused, error, onRefreshRun }) => {
+  const { run, job, metrics, metric_error: metricError, live } = detail;
+  const metricNames = useMemo(() => {
+    const names = new Set<string>();
+    if (run.spec.metric) names.add(run.spec.metric);
+    for (const pt of metrics) names.add(pt.name);
+    return [...names];
+  }, [metrics, run.spec.metric]);
+
+  const [activeMetric, setActiveMetric] = useState<string>(run.spec.metric);
+  useEffect(() => {
+    setActiveMetric(run.spec.metric);
+  }, [run.id, run.spec.metric]);
+
+  const selectedMetricName = metricNames.includes(activeMetric) ? activeMetric : (metricNames[0] ?? run.spec.metric);
+  const selectedPoints = useMemo(
+    () => metrics.filter(p => p.name === selectedMetricName).sort((a, b) => a.step - b.step),
+    [metrics, selectedMetricName],
+  );
+
+  const provenanceLabel = run.evidence_provenance ?? (run.kind === 'imported' ? 'imported' : 'managed');
+  const telemetry = job?.telemetry ?? null;
+  const diag = run.diagnostics ?? null;
+  const watchdogTrigger = job?.watchdog_trigger ?? diag?.watchdog_trigger ?? null;
+  const watchdogEvents = detail.watchdog_events ?? [];
+  const checkpoints = run.checkpoints ?? [];
+  const capturedFiles = detail.captured_files ?? [];
+  const sinkEntries = Object.entries(run.sink_status ?? {});
+
+  const peakVram = telemetry?.peak_vram_mib ?? diag?.peak_vram_mib ?? null;
+  const totalVram = telemetry?.total_vram_mib ?? null;
+  const gpuUtil = telemetry?.last_gpu_util_pct ?? telemetry?.mean_gpu_util_pct ?? diag?.mean_gpu_util_pct ?? null;
+  const stepsPerSec = telemetry?.steps_per_sec ?? diag?.steps_per_sec ?? null;
+  const wallSec = telemetry?.wall_time_sec ?? diag?.wall_time_sec ?? run.summary_metrics?.wall_time_sec ?? null;
+  const hasTelemetrySamples =
+    (telemetry !== null && telemetry.samples > 0) ||
+    peakVram !== null ||
+    gpuUtil !== null ||
+    stepsPerSec !== null ||
+    wallSec !== null;
+
+  const latestSelectedPoint = selectedPoints.at(-1) ?? null;
+
+  return (
+    <div className="inspector-detail" data-testid="run-detail-view">
+      <div className="row" style={{ marginBottom: 8 }}>
+        <strong>{run.spec.name}</strong>
+        <span className="mono muted">{run.id}</span>
+        <span className="badge badge-accent">Inspected</span>
+        {isBaseline && <span className="badge">Study baseline</span>}
+        {isRecommended && <span className="badge badge-ok">Recommended</span>}
+        <span className={`badge ${statusBadgeClass(run.status)}`}>{run.status}</span>
+        <span className="badge">ep {run.protocol_epoch ?? 1}</span>
+        <span className="badge badge-purple">{provenanceLabel}</span>
+        {run.spec.job_kind && <span className="badge">{run.spec.job_kind}</span>}
+        {run.spec.seed !== undefined && <span className="badge">seed {run.spec.seed}</span>}
+        {live && (
+          <span className="badge badge-accent">
+            {refreshing ? 'Refreshing…' : `Live (${LIVE_RUN_POLL_INTERVAL_MS / 1000}s)`}
+          </span>
+        )}
+        <button type="button" className="push" onClick={onRefreshRun} disabled={refreshing}>
+          Refresh run
+        </button>
+      </div>
+
+      {pollingPaused && error && (
+        <div className="banner banner-warn" role="status" style={{ marginBottom: 8, borderRadius: 6 }}>
+          Live refresh paused after repeated errors: {error}
+        </div>
+      )}
+
+      {/* Separated outcomes: Process, Ingestion, Capture, Publication */}
+      <div className="outcome-grid" data-testid="run-outcomes">
+        <div className="outcome-box">
+          <div className="muted">Process</div>
+          <div className="row" style={{ marginTop: 2 }}>
+            <span className={`badge ${statusBadgeClass(job?.status ?? run.status)}`}>{job?.status ?? run.status}</span>
+            {job?.exit_code !== null && job?.exit_code !== undefined && (
+              <span className="mono muted">exit {job.exit_code}</span>
+            )}
+            {job?.signal && <span className="mono muted">sig {job.signal}</span>}
+          </div>
+          {job?.reason && <div className="muted" style={{ marginTop: 3 }}>{job.reason}</div>}
+          {!job && run.kind === 'imported' && <div className="muted" style={{ marginTop: 3 }}>External / imported run</div>}
+        </div>
+
+        <div className="outcome-box">
+          <div className="muted">Metric ingestion</div>
+          <div className="row" style={{ marginTop: 2 }}>
+            <span className={`badge ${statusBadgeClass(run.ingestion)}`}>{run.ingestion}</span>
+            <span className="mono muted">{metrics.length} pts</span>
+          </div>
+          {(run.ingestion_error || metricError) && (
+            <div className="muted" style={{ marginTop: 3, color: 'var(--danger)' }}>
+              {run.ingestion_error ?? metricError}
+            </div>
+          )}
+        </div>
+
+        <div className="outcome-box">
+          <div className="muted">Artifact capture</div>
+          <div className="row" style={{ marginTop: 2 }}>
+            <span className={`badge ${run.capture ? statusBadgeClass(run.capture.status) : ''}`}>
+              {run.capture ? run.capture.status : 'not captured'}
+            </span>
+            {run.capture && (
+              <span className="mono muted" title={run.capture.sha256}>
+                {shortHash(run.capture.sha256)}
+              </span>
+            )}
+          </div>
+          {(run.capture_error || detail.capture_manifest_error) && (
+            <div className="muted" style={{ marginTop: 3, color: 'var(--danger)' }}>
+              {run.capture_error ?? detail.capture_manifest_error}
+            </div>
+          )}
+        </div>
+
+        <div className="outcome-box">
+          <div className="muted">Publication</div>
+          <div className="row" style={{ marginTop: 2 }}>
+            {run.mlflow ? (
+              <span className="badge badge-ok" title={run.mlflow.uri}>
+                mlflow: {shortHash(run.mlflow.run_id)}
+              </span>
+            ) : sinkEntries.length > 0 ? (
+              sinkEntries.map(([name, info]) => (
+                <span key={name} className={`badge ${statusBadgeClass(info.status)}`}>
+                  {name}: {info.status}
+                </span>
+              ))
+            ) : (
+              <span className="badge">not published</span>
+            )}
+          </div>
+          {run.mlflow_error && (
+            <div className="muted" style={{ marginTop: 3, color: 'var(--danger)' }}>
+              {run.mlflow_error}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Measurements section */}
+      <div className="inspector-section">
+        <div className="row" style={{ marginBottom: 6 }}>
+          <strong>Measurements</strong>
+          <span className="muted">
+            Protocol: {run.spec.protocol.dataset} · {run.spec.protocol.split} · {run.spec.protocol.evaluation}
+          </span>
+          {metricNames.length > 1 && (
+            <label className="push row" style={{ fontSize: 12 }}>
+              <span className="muted">Metric</span>
+              <select
+                aria-label="Inspect metric"
+                value={selectedMetricName}
+                onChange={e => setActiveMetric(e.target.value)}
+              >
+                {metricNames.map(m => (
+                  <option key={m} value={m}>
+                    {m}
+                    {m === run.spec.metric ? ' (primary)' : ''}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+        </div>
+
+        {run.ingestion === 'error' || metricError ? (
+          <div className="check-item" data-testid="metrics-error-state">
+            <span className="badge badge-danger">Ingestion error</span>
+            <span>{run.ingestion_error ?? metricError}</span>
+          </div>
+        ) : selectedPoints.length === 0 ? (
+          live ? (
+            <div className="check-item" data-testid="metrics-waiting-state">
+              <span className="badge badge-accent">Waiting</span>
+              <span>Run is active; waiting for structured metric samples for {selectedMetricName}.</span>
+            </div>
+          ) : (
+            <div className="check-item" data-testid="metrics-unavailable-state">
+              <span className="badge badge-warn">Unavailable</span>
+              <span>
+                {run.ingestion === 'not_available'
+                  ? 'No structured metrics were recorded (log-only capture).'
+                  : run.status === 'failed'
+                    ? 'Process failed before recording structured metrics.'
+                    : `No measurements recorded for ${selectedMetricName}.`}
+              </span>
+            </div>
+          )
+        ) : (
+          <>
+            <RunMeasurementsChart
+              points={selectedPoints}
+              metricName={selectedMetricName}
+              direction={selectedMetricName === run.spec.metric ? run.spec.direction : undefined}
+              live={live}
+            />
+            {latestSelectedPoint && (
+              <div className="row muted" style={{ marginTop: 6 }}>
+                <span>
+                  Latest ({selectedMetricName}): <strong className="mono">{fmtNum(latestSelectedPoint.value, 6)}</strong>{' '}
+                  at step <span className="mono">{latestSelectedPoint.step}</span>
+                </span>
+                <span>· {selectedPoints.length} point{selectedPoints.length === 1 ? '' : 's'}</span>
+              </div>
+            )}
+          </>
+        )}
+      </div>
+
+      {/* Resources & Provenance */}
+      <div className="inspector-section">
+        <div className="row" style={{ marginBottom: 6 }}>
+          <strong>Resources &amp; Provenance</strong>
+          <span className="badge">
+            {job?.device_ids && job.device_ids.length > 0 ? `GPU [${job.device_ids.join(',')}]` : 'CPU / unspecified'}
+          </span>
+          {job?.sandbox && <span className="badge">sandbox: {job.sandbox.effective_mode}</span>}
+          {run.provenance?.git_commit && (
+            <span className="mono muted" title={run.provenance.git_commit}>
+              git {shortHash(run.provenance.git_commit)}
+              {run.provenance.git_dirty ? ' (dirty)' : ''}
+            </span>
+          )}
+          {run.provenance?.source_digest && (
+            <span className="mono muted" title={run.provenance.source_digest}>
+              src {shortHash(run.provenance.source_digest)}
+            </span>
+          )}
+        </div>
+
+        {hasTelemetrySamples ? (
+          <div className="row mono" style={{ fontSize: 12 }}>
+            <span>wall: {wallSec !== null ? `${fmtNum(wallSec, 2)}s` : 'n/a'}</span>
+            <span>· vram: {peakVram !== null ? `${Math.round(peakVram)} MiB${totalVram ? ` / ${Math.round(totalVram)} MiB` : ''}` : 'n/a'}</span>
+            <span>· gpu util: {gpuUtil !== null ? `${fmtNum(gpuUtil, 1)}%` : 'n/a'}</span>
+            <span>· steps/s: {stepsPerSec !== null ? fmtNum(stepsPerSec, 2) : 'n/a'}</span>
+            {telemetry && <span>· samples: {telemetry.samples}</span>}
+          </div>
+        ) : (
+          <p className="muted" style={{ margin: 0 }}>
+            No CPU/GPU telemetry samples recorded for this run.
+          </p>
+        )}
+
+        {run.import_source && (
+          <div className="muted mono" style={{ marginTop: 6, fontSize: 11.5 }}>
+            source: {run.import_source.uri} · external_id: {run.import_source.run_id}
+          </div>
+        )}
+      </div>
+
+      {/* Watchdog Events */}
+      <div className="inspector-section">
+        <strong style={{ display: 'block', marginBottom: 4 }}>Watchdog Events</strong>
+        {!watchdogTrigger && watchdogEvents.length === 0 ? (
+          <p className="muted" style={{ margin: 0 }}>
+            No watchdog events recorded for this run.
+          </p>
+        ) : (
+          <div className="check-list">
+            {watchdogTrigger && (
+              <div className="check-item">
+                <span className="badge badge-danger">
+                  tier {watchdogTrigger.tier} · {watchdogTrigger.code}
+                </span>
+                <span>{watchdogTrigger.reason}</span>
+              </div>
+            )}
+            {watchdogEvents.map(ev => (
+              <div key={ev.seq} className="check-item">
+                <span className="mono muted">#{ev.seq}</span>
+                <span className="badge badge-warn">{ev.code ?? ev.type}</span>
+                <span>{ev.reason ?? (ev.step !== undefined ? `step ${ev.step}` : ev.type)}</span>
+                {ev.sha256 && (
+                  <span className="mono muted" title={ev.sha256}>
+                    {shortHash(ev.sha256)}
+                  </span>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Checkpoints & Captured Artifacts */}
+      <div className="inspector-section">
+        <strong style={{ display: 'block', marginBottom: 4 }}>Checkpoints &amp; Artifacts</strong>
+        {job?.checkpoint_ref && (
+          <div className="check-item" style={{ marginBottom: 6 }}>
+            <span className="badge badge-accent">Eval input checkpoint</span>
+            <span className="mono">
+              source {job.checkpoint_ref.run_id} · step {job.checkpoint_ref.step} · {job.checkpoint_ref.path} ·{' '}
+              <span title={job.checkpoint_ref.sha256}>{shortHash(job.checkpoint_ref.sha256)}</span>
+            </span>
+          </div>
+        )}
+        {checkpoints.length > 0 ? (
+          <div className="check-list" style={{ marginBottom: 6 }}>
+            {checkpoints.map(ckpt => (
+              <div key={`${ckpt.step}-${ckpt.sha256}`} className="check-item">
+                <span className="badge badge-purple">checkpoint</span>
+                <span className="mono">
+                  step {ckpt.step} · {ckpt.path} · src {ckpt.run_id} ·{' '}
+                  <span title={ckpt.sha256}>{shortHash(ckpt.sha256)}</span>
+                </span>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <p className="muted" style={{ margin: '0 0 6px' }}>
+            No checkpoints recorded.
+          </p>
+        )}
+
+        {run.metrics_evidence && (
+          <div className="check-item" style={{ marginBottom: 6 }}>
+            <span className="badge">metrics evidence</span>
+            <span className="mono">
+              {run.metrics_evidence.artifact} ·{' '}
+              <span title={run.metrics_evidence.sha256}>{shortHash(run.metrics_evidence.sha256)}</span>
+            </span>
+          </div>
+        )}
+
+        {capturedFiles.length > 0 ? (
+          <div className="check-list">
+            {capturedFiles.map(file => (
+              <div key={`${file.role}-${file.path}`} className="check-item">
+                <span className="badge">{file.role}</span>
+                <span className="mono">{file.path}</span>
+                <span className="muted">{fmtBytes(file.size_bytes)}</span>
+                <span className="mono muted" title={file.sha256}>
+                  {shortHash(file.sha256)}
+                </span>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <p className="muted" style={{ margin: 0 }}>
+            {detail.capture_manifest_error ?? 'No captured artifact files recorded.'}
+          </p>
+        )}
+      </div>
+    </div>
+  );
+};
+
+export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
+  studyId,
+  runs,
+  selectedRunId,
+  baselineRunId,
+  recommendedRunId,
+  runDetailState,
+  comparisonState,
+  compareBaselineId,
+  compareCandidateId,
+  compareAggregation,
+  onSelectRun,
+  onRefreshRun,
+  onCompareBaselineChange,
+  onCompareCandidateChange,
+  onCompareAggregationChange,
+  onRunCompare,
+}) => {
+  const canCompare =
+    Boolean(studyId) &&
+    Boolean(compareBaselineId) &&
+    Boolean(compareCandidateId) &&
+    compareBaselineId !== compareCandidateId;
+
+  const cmp = comparisonState.result;
+
+  return (
+    <div className="card" data-testid="experiment-inspector">
+      <div className="card-header">
+        <h2 className="card-title">Experiment Inspector</h2>
+        <span className="badge">{runs.length} run{runs.length === 1 ? '' : 's'}</span>
+      </div>
+
+      {/* Run summary list */}
+      <div className="inspector-section" style={{ marginTop: 0 }}>
+        <div className="muted" style={{ marginBottom: 6 }}>
+          Runs in study (select a run to inspect measurements, resources, and artifacts)
+        </div>
+        {runs.length === 0 ? (
+          <p className="muted" style={{ margin: 0 }}>
+            No runs recorded in this study yet.
+          </p>
+        ) : (
+          <div className="run-list" role="list" aria-label="Study runs">
+            {runs.map(run => {
+              const isSelected = selectedRunId === run.id;
+              const isBaseline = baselineRunId === run.id;
+              const isRecommended = recommendedRunId === run.id;
+              const isCmpBase = compareBaselineId === run.id;
+              const isCmpCand = compareCandidateId === run.id;
+              const value = run.final_metric?.value ?? run.final_value ?? null;
+              const step = run.final_metric?.step ?? run.final_step ?? null;
+              return (
+                <button
+                  key={run.id}
+                  type="button"
+                  role="listitem"
+                  aria-current={isSelected ? 'true' : undefined}
+                  className={`run-list-row ${isSelected ? 'selected' : ''}`}
+                  onClick={() => onSelectRun(run.id)}
+                >
+                  <div className="row">
+                    <span className={`badge ${statusBadgeClass(run.status)}`}>{run.status}</span>
+                    <strong>{run.name}</strong>
+                    <span className="mono muted" style={{ fontSize: 11 }}>
+                      {run.id}
+                    </span>
+                    <span className="badge">ep {run.protocol_epoch}</span>
+                    {run.evidence_provenance && <span className="badge badge-purple">{run.evidence_provenance}</span>}
+                    {isSelected && <span className="badge badge-accent">Inspected</span>}
+                    {isBaseline && <span className="badge">Baseline</span>}
+                    {isRecommended && <span className="badge badge-ok">Recommended</span>}
+                    {isCmpBase && <span className="badge">Cmp: Base</span>}
+                    {isCmpCand && <span className="badge">Cmp: Cand</span>}
+                  </div>
+                  <span className="mono" style={{ fontSize: 12 }}>
+                    {value !== null
+                      ? `${run.metric}=${fmtNum(value, 5)}${step !== null ? ` @${step}` : ''}`
+                      : run.ingestion === 'error'
+                        ? 'metrics error'
+                        : run.status === 'active'
+                          ? 'waiting…'
+                          : 'no metrics'}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Selected Run Detail */}
+      <div className="inspector-section">
+        {!selectedRunId ? (
+          <p className="muted" style={{ margin: 0 }}>
+            Select a run from the list, lineage tree, or Pareto chart to inspect its live measurements and evidence.
+          </p>
+        ) : runDetailState.loading && !runDetailState.detail ? (
+          <p className="muted" style={{ margin: 0 }}>
+            Loading run detail for {selectedRunId}…
+          </p>
+        ) : runDetailState.error && !runDetailState.detail ? (
+          <div className="check-item">
+            <span className="badge badge-danger">Error</span>
+            <span>Failed to load {selectedRunId}: {runDetailState.error}</span>
+            <button type="button" onClick={onRefreshRun}>Retry</button>
+          </div>
+        ) : runDetailState.detail ? (
+          <RunDetailView
+            detail={runDetailState.detail}
+            isBaseline={baselineRunId === selectedRunId}
+            isRecommended={recommendedRunId === selectedRunId}
+            refreshing={runDetailState.refreshing}
+            pollingPaused={runDetailState.pollingPaused}
+            error={runDetailState.error}
+            onRefreshRun={onRefreshRun}
+          />
+        ) : null}
+      </div>
+
+      {/* Explicit Run Comparison */}
+      <div className="inspector-section" data-testid="run-comparison-panel">
+        <div className="row" style={{ marginBottom: 8 }}>
+          <strong>Compare Runs</strong>
+          {baselineRunId && selectedRunId && baselineRunId !== selectedRunId && (
+            <button
+              type="button"
+              className="push"
+              onClick={() => {
+                onCompareBaselineChange(baselineRunId);
+                onCompareCandidateChange(selectedRunId);
+                onRunCompare([baselineRunId], [selectedRunId], compareAggregation);
+              }}
+            >
+              Compare inspected vs baseline
+            </button>
+          )}
+        </div>
+
+        <div className="compare-controls">
+          <label>
+            <span className="muted">Baseline run</span>
+            <select
+              aria-label="Comparison baseline run"
+              value={compareBaselineId}
+              onChange={e => onCompareBaselineChange(e.target.value)}
+            >
+              <option value="">Select baseline…</option>
+              {runs.map(r => (
+                <option key={r.id} value={r.id}>
+                  {r.name} ({r.id}) · ep {r.protocol_epoch}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            <span className="muted">Candidate run</span>
+            <select
+              aria-label="Comparison candidate run"
+              value={compareCandidateId}
+              onChange={e => onCompareCandidateChange(e.target.value)}
+            >
+              <option value="">Select candidate…</option>
+              {runs.map(r => (
+                <option key={r.id} value={r.id}>
+                  {r.name} ({r.id}) · ep {r.protocol_epoch}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            <span className="muted">Aggregation</span>
+            <select
+              aria-label="Comparison aggregation"
+              value={compareAggregation}
+              onChange={e => onCompareAggregationChange(e.target.value as AggregationPoint)}
+            >
+              <option value="final">final</option>
+              <option value="best">best</option>
+              <option value="mean">mean</option>
+            </select>
+          </label>
+          <button
+            type="button"
+            className="btn-primary"
+            disabled={!canCompare || comparisonState.loading}
+            onClick={() => onRunCompare([compareBaselineId], [compareCandidateId], compareAggregation)}
+          >
+            {comparisonState.loading ? 'Comparing…' : 'Compare'}
+          </button>
+        </div>
+
+        {compareBaselineId && compareCandidateId && compareBaselineId === compareCandidateId && (
+          <p className="muted" style={{ margin: '6px 0 0' }}>
+            Choose two distinct runs to compare.
+          </p>
+        )}
+
+        {comparisonState.error && (
+          <div className="check-item" style={{ marginTop: 8 }} role="alert">
+            <span className="badge badge-danger">Comparison error</span>
+            <span>{comparisonState.error}</span>
+          </div>
+        )}
+
+        {cmp && (
+          <div className="compare-result" style={{ marginTop: 10 }} data-testid="comparison-result">
+            <div className="row" style={{ marginBottom: 6 }}>
+              <span className={`badge ${statusBadgeClass(cmp.compatibility)}`}>{cmp.compatibility}</span>
+              <span className="badge">{cmp.comparability_tier}</span>
+              <span className="badge">
+                {cmp.metric} ({cmp.direction})
+              </span>
+              <span className="badge">ep {cmp.protocol_epoch}</span>
+              <span className="badge">agg: {cmp.aggregation_point}</span>
+              <span className="badge">
+                n={cmp.n_baseline} vs {cmp.n_candidate} ({cmp.paired ? 'paired' : 'unpaired'})
+              </span>
+            </div>
+
+            <div className="row mono" style={{ fontSize: 12.5, marginBottom: 6 }}>
+              <span>baseline={fmtNum(cmp.baseline_mean, 6)}</span>
+              <span>candidate={fmtNum(cmp.candidate_mean, 6)}</span>
+              <span>
+                delta={cmp.delta !== null ? `${cmp.delta >= 0 ? '+' : ''}${fmtNum(cmp.delta, 6)}` : '—'}
+              </span>
+              {cmp.probability_of_improvement !== null && (
+                <span>P(improve)={fmtNum(cmp.probability_of_improvement, 3)}</span>
+              )}
+              {cmp.paired_permutation_p_value !== null && (
+                <span>p={fmtNum(cmp.paired_permutation_p_value, 4)}</span>
+              )}
+            </div>
+
+            {cmp.bootstrap_ci ? (
+              <div className="muted mono" style={{ fontSize: 12, marginBottom: 6 }}>
+                {(cmp.bootstrap_ci.level * 100).toFixed(0)}% bootstrap CI: [{fmtNum(cmp.bootstrap_ci.lower, 6)},{' '}
+                {fmtNum(cmp.bootstrap_ci.upper, 6)}] ({cmp.bootstrap_ci.resamples} resamples)
+              </div>
+            ) : cmp.ci_omitted_reason ? (
+              <div className="check-item" style={{ marginBottom: 6 }}>
+                <span className="badge badge-warn">Uncertainty omitted</span>
+                <span>{cmp.ci_omitted_reason}</span>
+              </div>
+            ) : null}
+
+            {cmp.tie_breaker_diff && (
+              <div className="muted mono" style={{ fontSize: 12, marginBottom: 6 }}>
+                mutable diff: {cmp.tie_breaker_diff.files_changed} files (+{cmp.tie_breaker_diff.lines_added}/-
+                {cmp.tie_breaker_diff.lines_removed})
+              </div>
+            )}
+
+            {cmp.reasons.length > 0 && (
+              <div className="check-list" style={{ marginBottom: 6 }}>
+                {cmp.reasons.map((reason, idx) => (
+                  <div key={idx} className="check-item">
+                    <span className="badge badge-danger">reason</span>
+                    <span>{reason}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {cmp.warnings.length > 0 && (
+              <div className="check-list">
+                {cmp.warnings.map((warning, idx) => (
+                  <div key={idx} className="check-item">
+                    <span className="badge badge-warn">warning</span>
+                    <span>{warning}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};

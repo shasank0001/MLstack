@@ -6,29 +6,45 @@ import { AutoModeBar } from './components/AutoModeBar';
 import { ChartsAndTree } from './components/ChartsAndTree';
 import { ChatPanel, type ChatMessage } from './components/ChatPanel';
 import { EvidenceAndDecision } from './components/EvidenceAndDecision';
+import { ExperimentInspector } from './components/ExperimentInspector';
 import { ReadinessCard } from './components/ReadinessCard';
 import {
   acceptScopedChatSseEvent,
   applyRunSelectionChange,
   AsyncEpochGuard,
+  beginComparisonLoad,
+  beginRunDetailLoad,
   beginRunEvidenceLoad,
   beginScopedChatTurn,
   clearRunEvidenceState,
+  commitComparisonResult,
+  commitRunDetailError,
+  commitRunDetailResult,
   commitRunEvidenceResult,
   commitScopedSteeringResult,
+  createEmptyComparisonState,
+  createEmptyRunDetailState,
   createEmptyRunEvidenceState,
   createScopedChatState,
   createScopedSteeringState,
   finishScopedChatTurn,
+  LIVE_RUN_POLL_INTERVAL_MS,
+  resolveComparisonForSelection,
+  resolveRunDetailForSelection,
   resolveRunEvidenceForSelection,
   setScopedChatDraft,
   setScopedSteeringDraft,
+  shouldPollRunDetail,
   studyScopeKey,
+  type ComparisonOwner,
+  type ScopedComparisonState,
+  type ScopedRunDetailState,
   type ScopedRunEvidenceState,
   conversationKey,
 } from './state';
 import type {
   AgentMode,
+  AggregationPoint,
   ChatSsePayload,
   DecisionReportResponse,
   HealthResponse,
@@ -37,6 +53,7 @@ import type {
   PreparedStudyApprovalResponse,
   PreparedUnlockApprovalResponse,
   ReportDataResponse,
+  RunListItem,
   RunTreeNode,
   StatusResponse,
   StudyReadinessReport,
@@ -67,12 +84,15 @@ function Workspace({ thread, tab, access, drafts, pending, temporary }: Conversa
     approveStudy,
     approveUnlock,
     cancelChatTurn,
+    fetchCompare,
     fetchDecisionReport,
     fetchHealth,
     fetchReadiness,
     fetchReportData,
+    fetchRunDetail,
     fetchRunDiff,
     fetchRunLogs,
+    fetchRuns,
     fetchRunTree,
     fetchStatus,
     pauseStudy,
@@ -95,10 +115,20 @@ function Workspace({ thread, tab, access, drafts, pending, temporary }: Conversa
   const [status, setStatus] = useState<StatusResponse | null>(null);
   const [readiness, setReadiness] = useState<StudyReadinessReport | null>(null);
   const [tree, setTree] = useState<RunTreeNode[]>([]);
+  const [runs, setRuns] = useState<RunListItem[]>([]);
   const [reportData, setReportData] = useState<ReportDataResponse | null>(null);
   const [decision, setDecision] = useState<DecisionReportResponse | null>(null);
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
   const [runEvidence, setRunEvidence] = useState<ScopedRunEvidenceState>(createEmptyRunEvidenceState);
+  const [runDetailState, setRunDetailState] = useState<ScopedRunDetailState>(createEmptyRunDetailState);
+  const [compareBaselineId, setCompareBaselineId] = useState('');
+  const [compareCandidateId, setCompareCandidateId] = useState('');
+  const [compareAggregation, setCompareAggregation] = useState<AggregationPoint>('final');
+  const [comparisonState, setComparisonState] = useState<ScopedComparisonState>(createEmptyComparisonState);
+  const [panel, setPanel] = useState(false);
+  const [full, setFull] = useState(false);
+  const [width, setWidth] = useState(460);
+  const inspectorVisible = !modern || panel;
 
   const [sseConnected, setSseConnected] = useState(false);
   const [recentEvents, setRecentEvents] = useState<LedgerEvent[]>([]);
@@ -115,26 +145,48 @@ function Workspace({ thread, tab, access, drafts, pending, temporary }: Conversa
   const tabClientIdRef = useRef<string>(tab);
   const selectedStudyIdRef = useRef<string | null>(null);
   const selectedRunIdRef = useRef<string | null>(null);
+  const inspectorVisibleRef = useRef(inspectorVisible);
+  const pageVisibleRef = useRef(typeof document === 'undefined' ? true : document.visibilityState !== 'hidden');
+  const runDetailStateRef = useRef(runDetailState);
+  const compareOwnerRef = useRef<ComparisonOwner | null>(null);
+  const detailAbortRef = useRef<AbortController | null>(null);
+  const detailInFlightRef = useRef(false);
+  const detailPollTimerRef = useRef<number | null>(null);
+  const compareAbortRef = useRef<AbortController | null>(null);
   const epochGuardRef = useRef(new AsyncEpochGuard());
   const refreshTimerRef = useRef<number | null>(null);
 
-
   selectedStudyIdRef.current = selectedStudyId;
   selectedRunIdRef.current = selectedRunId;
+  inspectorVisibleRef.current = inspectorVisible;
+  runDetailStateRef.current = runDetailState;
+
+  const cancelPendingRunDetail = useCallback(() => {
+    if (detailPollTimerRef.current !== null) {
+      clearTimeout(detailPollTimerRef.current);
+      detailPollTimerRef.current = null;
+    }
+    detailAbortRef.current?.abort();
+    detailAbortRef.current = null;
+    detailInFlightRef.current = false;
+    epochGuardRef.current.invalidate('runDetail');
+  }, []);
 
   const refreshStudyDetails = useCallback(async (studyId: string) => {
     const req = epochGuardRef.current.begin('studyDetails');
-    const [r, t, rep, dec] = await Promise.all([
+    const [r, t, rep, dec, runList] = await Promise.all([
       fetchReadiness(studyId).catch(() => null),
       fetchRunTree(studyId).catch(() => ({ study_id: studyId, tree: [] })),
       fetchReportData(studyId).catch(() => null),
       fetchDecisionReport(studyId).catch(() => null),
+      fetchRuns(studyId).catch(() => ({ total: 0, runs: [] })),
     ]);
     if (!req.isCurrent() || selectedStudyIdRef.current !== studyId) return;
     setReadiness(r);
     setTree(t.tree);
     setReportData(rep);
     setDecision(dec);
+    setRuns(runList.runs);
   }, []);
 
   const refreshAll = useCallback(async () => {
@@ -154,6 +206,7 @@ function Workspace({ thread, tab, access, drafts, pending, temporary }: Conversa
         epochGuardRef.current.invalidate('studyDetails');
         setReadiness(null);
         setTree([]);
+        setRuns([]);
         setReportData(null);
         setDecision(null);
       }
@@ -188,27 +241,22 @@ function Workspace({ thread, tab, access, drafts, pending, temporary }: Conversa
     void refreshAll();
   }, [refreshAll]);
 
-  useEffect(() => {
-    if (!selectedRunId) {
-      epochGuardRef.current.invalidate('runDetails');
-      setRunEvidence(clearRunEvidenceState());
-      return;
-    }
-    const targetRunId = selectedRunId;
-    const originStudyId = selectedStudyId;
+  const loadRunEvidence = useCallback((targetRunId: string, signal?: AbortSignal) => {
+    const originStudyId = selectedStudyIdRef.current;
     const req = epochGuardRef.current.begin('runDetails');
     setRunEvidence(beginRunEvidenceLoad(originStudyId, targetRunId));
 
-    const diffPromise = fetchRunDiff(targetRunId).then(
+    const diffPromise = fetchRunDiff(targetRunId, signal).then(
       diff => ({ diff, error: null as string | null }),
-      err => ({ diff: null, error: err instanceof Error ? err.message : String(err) }),
+      err => ({ diff: null, error: signal?.aborted ? null : err instanceof Error ? err.message : String(err) }),
     );
-    const logsPromise = fetchRunLogs(targetRunId).then(
+    const logsPromise = fetchRunLogs(targetRunId, signal).then(
       logs => ({ logs, error: null as string | null }),
-      err => ({ logs: null, error: err instanceof Error ? err.message : String(err) }),
+      err => ({ logs: null, error: signal?.aborted ? null : err instanceof Error ? err.message : String(err) }),
     );
 
     void Promise.all([diffPromise, logsPromise]).then(([diffRes, logsRes]) => {
+      if (signal?.aborted) return;
       const committed = commitRunEvidenceResult({
         currentStudyId: selectedStudyIdRef.current,
         currentRunId: selectedRunIdRef.current,
@@ -225,7 +273,234 @@ function Workspace({ thread, tab, access, drafts, pending, temporary }: Conversa
         setRunEvidence(committed);
       }
     });
-  }, [selectedRunId, selectedStudyId]);
+  }, []);
+
+  const loadRunDetail = useCallback(
+    (targetRunId: string, options: { isBackgroundRefresh?: boolean; force?: boolean } = {}) => {
+      const isBackgroundRefresh = options.isBackgroundRefresh ?? false;
+      const force = options.force ?? false;
+      if (!inspectorVisibleRef.current || !targetRunId) return;
+      if (isBackgroundRefresh && detailInFlightRef.current) return;
+
+      if (detailPollTimerRef.current !== null) {
+        clearTimeout(detailPollTimerRef.current);
+        detailPollTimerRef.current = null;
+      }
+      if (force || !isBackgroundRefresh) {
+        detailAbortRef.current?.abort();
+        detailAbortRef.current = null;
+        detailInFlightRef.current = false;
+      }
+
+      const controller = new AbortController();
+      detailAbortRef.current = controller;
+      detailInFlightRef.current = true;
+      const originProjectId = thread.project_id;
+      const originStudyId = selectedStudyIdRef.current;
+      const req = epochGuardRef.current.begin('runDetail');
+
+      setRunDetailState(prev =>
+        beginRunDetailLoad(
+          prev,
+          { projectId: originProjectId, studyId: originStudyId, runId: targetRunId },
+          isBackgroundRefresh,
+        ),
+      );
+
+      void fetchRunDetail(targetRunId, controller.signal).then(
+        detail => {
+          if (detailAbortRef.current === controller) {
+            detailAbortRef.current = null;
+            detailInFlightRef.current = false;
+          }
+          const committed = commitRunDetailResult({
+            currentProjectId: thread.project_id,
+            currentStudyId: selectedStudyIdRef.current,
+            currentRunId: selectedRunIdRef.current,
+            originProjectId,
+            originStudyId,
+            targetRunId,
+            requestToken: req.token,
+            currentToken: epochGuardRef.current.current('runDetail'),
+            detail,
+          });
+          if (!committed) return;
+          setRunDetailState(committed);
+
+          if (!detail.live) {
+            // Terminal response rendered: cease polling and refresh logs/diff/study once if we were polling live.
+            if (isBackgroundRefresh) {
+              loadRunEvidence(targetRunId);
+              scheduleRefresh();
+            }
+            return;
+          }
+          if (
+            shouldPollRunDetail({
+              panelVisible: inspectorVisibleRef.current,
+              pageVisible: pageVisibleRef.current,
+              detail,
+              consecutiveErrors: 0,
+            })
+          ) {
+            detailPollTimerRef.current = window.setTimeout(() => {
+              detailPollTimerRef.current = null;
+              loadRunDetail(targetRunId, { isBackgroundRefresh: true });
+            }, LIVE_RUN_POLL_INTERVAL_MS);
+          }
+        },
+        err => {
+          if (detailAbortRef.current === controller) {
+            detailAbortRef.current = null;
+            detailInFlightRef.current = false;
+          }
+          if (controller.signal.aborted) return;
+          const errMsg = err instanceof Error ? err.message : String(err);
+          let nextCommitted: ScopedRunDetailState | null = null;
+          setRunDetailState(prev => {
+            nextCommitted = commitRunDetailError({
+              prev,
+              currentProjectId: thread.project_id,
+              currentStudyId: selectedStudyIdRef.current,
+              currentRunId: selectedRunIdRef.current,
+              originProjectId,
+              originStudyId,
+              targetRunId,
+              requestToken: req.token,
+              currentToken: epochGuardRef.current.current('runDetail'),
+              error: errMsg,
+            });
+            return nextCommitted ?? prev;
+          });
+          if (
+            nextCommitted &&
+            shouldPollRunDetail({
+              panelVisible: inspectorVisibleRef.current,
+              pageVisible: pageVisibleRef.current,
+              detail: (nextCommitted as ScopedRunDetailState).detail,
+              consecutiveErrors: (nextCommitted as ScopedRunDetailState).consecutiveErrors,
+            })
+          ) {
+            detailPollTimerRef.current = window.setTimeout(() => {
+              detailPollTimerRef.current = null;
+              loadRunDetail(targetRunId, { isBackgroundRefresh: true });
+            }, LIVE_RUN_POLL_INTERVAL_MS);
+          }
+        },
+      );
+    },
+    [loadRunEvidence, scheduleRefresh, thread.project_id],
+  );
+
+  useEffect(() => {
+    if (!selectedRunId || !inspectorVisible) {
+      epochGuardRef.current.invalidate('runDetails');
+      if (!selectedRunId) setRunEvidence(clearRunEvidenceState());
+      return;
+    }
+    const controller = new AbortController();
+    loadRunEvidence(selectedRunId, controller.signal);
+    return () => {
+      controller.abort();
+      epochGuardRef.current.invalidate('runDetails');
+    };
+  }, [selectedRunId, selectedStudyId, inspectorVisible, loadRunEvidence]);
+
+  useEffect(() => {
+    if (!selectedRunId || !inspectorVisible) {
+      cancelPendingRunDetail();
+      if (!selectedRunId) setRunDetailState(createEmptyRunDetailState());
+      return;
+    }
+    loadRunDetail(selectedRunId, { isBackgroundRefresh: false, force: true });
+    return () => {
+      cancelPendingRunDetail();
+    };
+  }, [selectedRunId, selectedStudyId, inspectorVisible, loadRunDetail, cancelPendingRunDetail]);
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const onVisibilityChange = () => {
+      const visible = document.visibilityState !== 'hidden';
+      pageVisibleRef.current = visible;
+      if (!visible) {
+        if (detailPollTimerRef.current !== null) {
+          clearTimeout(detailPollTimerRef.current);
+          detailPollTimerRef.current = null;
+        }
+        return;
+      }
+      const activeRunId = selectedRunIdRef.current;
+      if (inspectorVisibleRef.current && activeRunId && !detailInFlightRef.current) {
+        const currentDetail = runDetailStateRef.current.detail;
+        if (!currentDetail || currentDetail.live) {
+          loadRunDetail(activeRunId, { isBackgroundRefresh: true });
+        }
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', onVisibilityChange);
+  }, [loadRunDetail]);
+
+  useEffect(
+    () => () => {
+      compareAbortRef.current?.abort();
+      compareAbortRef.current = null;
+      epochGuardRef.current.invalidate('compare');
+    },
+    [],
+  );
+
+  const handleRunCompare = useCallback(
+    (baselineIds: string[], candidateIds: string[], aggregation: AggregationPoint) => {
+      compareAbortRef.current?.abort();
+      const controller = new AbortController();
+      compareAbortRef.current = controller;
+      const originOwner: ComparisonOwner = {
+        projectId: thread.project_id,
+        studyId: selectedStudyIdRef.current,
+        baselineIds,
+        candidateIds,
+        aggregation,
+      };
+      compareOwnerRef.current = originOwner;
+      const req = epochGuardRef.current.begin('compare');
+      setComparisonState(beginComparisonLoad(originOwner));
+
+      void fetchCompare(baselineIds, candidateIds, {
+        aggregation,
+        studyId: originOwner.studyId ?? undefined,
+        signal: controller.signal,
+      }).then(
+        result => {
+          if (compareAbortRef.current === controller) compareAbortRef.current = null;
+          const committed = commitComparisonResult({
+            currentOwner: compareOwnerRef.current,
+            originOwner,
+            requestToken: req.token,
+            currentToken: epochGuardRef.current.current('compare'),
+            result,
+            error: null,
+          });
+          if (committed) setComparisonState(committed);
+        },
+        err => {
+          if (compareAbortRef.current === controller) compareAbortRef.current = null;
+          if (controller.signal.aborted) return;
+          const committed = commitComparisonResult({
+            currentOwner: compareOwnerRef.current,
+            originOwner,
+            requestToken: req.token,
+            currentToken: epochGuardRef.current.current('compare'),
+            result: null,
+            error: err instanceof Error ? err.message : String(err),
+          });
+          if (committed) setComparisonState(committed);
+        },
+      );
+    },
+    [thread.project_id],
+  );
 
   const sync = useCallback(async () => {
     if (pending.has(key) && !remoteBusy) return;
@@ -249,7 +524,15 @@ function Workspace({ thread, tab, access, drafts, pending, temporary }: Conversa
     const url = `${api.prefix}/events/stream?access=${access}&thread_id=${thread.id}&client_id=${encodeURIComponent(tabClientId)}&study=${encodeURIComponent(studyQuery)}`;
     setSseConnected(false);
     const es = new EventSource(url);
-    es.addEventListener('connected', () => { setSseConnected(true); scheduleRefresh(); void sync().catch(() => {}); });
+    es.addEventListener('connected', () => {
+      setSseConnected(true);
+      scheduleRefresh();
+      void sync().catch(() => {});
+      const activeRunId = selectedRunIdRef.current;
+      if (inspectorVisibleRef.current && activeRunId && !detailInFlightRef.current) {
+        loadRunDetail(activeRunId, { isBackgroundRefresh: true });
+      }
+    });
     let lastSequence = 0;
     es.addEventListener('mlstack', (ev: MessageEvent) => {
       try {
@@ -260,6 +543,15 @@ function Workspace({ thread, tab, access, drafts, pending, temporary }: Conversa
           if (prev.some(item => item.seq === parsed.seq)) return prev;
           return [...prev.slice(-24), parsed];
         });
+        const activeRunId = selectedRunIdRef.current;
+        if (
+          inspectorVisibleRef.current &&
+          activeRunId &&
+          (parsed.run_id === activeRunId || parsed.aggregate_id === activeRunId) &&
+          !detailInFlightRef.current
+        ) {
+          loadRunDetail(activeRunId, { isBackgroundRefresh: true });
+        }
       } catch {
         /* ignore */
       }
@@ -397,6 +689,20 @@ function Workspace({ thread, tab, access, drafts, pending, temporary }: Conversa
   const selectedStudy = status?.studies.find(s => s.id === selectedStudyId) ?? null;
   const activeAutoMode = selectedStudyId ? (status?.auto_mode[selectedStudyId] ?? null) : null;
   const visibleRunEvidence = resolveRunEvidenceForSelection(runEvidence, selectedStudyId, selectedRunId);
+  const visibleRunDetail = resolveRunDetailForSelection(runDetailState, thread.project_id, selectedStudyId, selectedRunId);
+  const currentCompareOwner: ComparisonOwner | null =
+    compareBaselineId && compareCandidateId
+      ? {
+          projectId: thread.project_id,
+          studyId: selectedStudyId,
+          baselineIds: [compareBaselineId],
+          candidateIds: [compareCandidateId],
+          aggregation: compareAggregation,
+        }
+      : null;
+  const visibleComparison = resolveComparisonForSelection(comparisonState, currentCompareOwner);
+  const baselineRunId = decision?.report.baseline_run?.id ?? selectedStudy?.root_run_id ?? null;
+  const recommendedRunId = decision?.report.recommended_run?.id ?? null;
 
   const evidenceAnchor = useRef<HTMLDivElement>(null);
   const inspect = (id: string) => {
@@ -404,11 +710,12 @@ function Workspace({ thread, tab, access, drafts, pending, temporary }: Conversa
     setPanel(true);
     requestAnimationFrame(() => evidenceAnchor.current?.scrollIntoView({ block: 'start' }));
   };
-  const [panel, setPanel] = useState(false);
-  const [full, setFull] = useState(false);
-  const [width, setWidth] = useState(460);
   const shell = useRef<HTMLDivElement>(null);
   function closePanel() {
+    cancelPendingRunDetail();
+    compareAbortRef.current?.abort();
+    compareAbortRef.current = null;
+    epochGuardRef.current.invalidate('compare');
     void api.invalidate().catch(() => {});
     setPanel(false);
     setFull(false);
@@ -633,6 +940,30 @@ function Workspace({ thread, tab, access, drafts, pending, temporary }: Conversa
           />
 
           {modern && <div ref={evidenceAnchor} className="evidence-anchor"/>}
+          <ExperimentInspector
+            studyId={selectedStudyId}
+            runs={runs}
+            selectedRunId={selectedRunId}
+            baselineRunId={baselineRunId}
+            recommendedRunId={recommendedRunId}
+            runDetailState={visibleRunDetail}
+            comparisonState={visibleComparison}
+            compareBaselineId={compareBaselineId}
+            compareCandidateId={compareCandidateId}
+            compareAggregation={compareAggregation}
+            onSelectRun={modern ? inspect : handleSelectRun}
+            onRefreshRun={() => {
+              if (selectedRunId) {
+                loadRunDetail(selectedRunId, { isBackgroundRefresh: false, force: true });
+                loadRunEvidence(selectedRunId);
+              }
+            }}
+            onCompareBaselineChange={setCompareBaselineId}
+            onCompareCandidateChange={setCompareCandidateId}
+            onCompareAggregationChange={setCompareAggregation}
+            onRunCompare={handleRunCompare}
+          />
+
           <EvidenceAndDecision
             key={modern ? selectedRunId : undefined}
             initialTab={modern && selectedRunId ? 'diff' : 'decision'}

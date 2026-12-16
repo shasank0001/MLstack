@@ -232,15 +232,40 @@ export const EvidenceAndDecision: React.FC<EvidenceAndDecisionProps> = ({
               <div>
                 <div className="muted" style={{ marginBottom: 4 }}>
                   stdout (tail) · {matchedRunLogs.run_id}
+                  {matchedRunLogs.stdout.truncated ? ' · truncated' : ''}
+                  {matchedRunLogs.stdout.size_bytes !== undefined ? ` · ${matchedRunLogs.stdout.size_bytes} B` : ''}
                 </div>
-                <pre className="diff-box">{matchedRunLogs.stdout.text || '(empty)'}</pre>
+                <pre className="diff-box">
+                  {matchedRunLogs.stdout.error
+                    ? `Log unavailable: ${matchedRunLogs.stdout.error}`
+                    : matchedRunLogs.stdout.text || '(empty)'}
+                </pre>
               </div>
               <div>
                 <div className="muted" style={{ marginBottom: 4 }}>
                   stderr (tail) · {matchedRunLogs.run_id}
+                  {matchedRunLogs.stderr.truncated ? ' · truncated' : ''}
+                  {matchedRunLogs.stderr.size_bytes !== undefined ? ` · ${matchedRunLogs.stderr.size_bytes} B` : ''}
                 </div>
-                <pre className="diff-box">{matchedRunLogs.stderr.text || '(empty)'}</pre>
+                <pre className="diff-box">
+                  {matchedRunLogs.stderr.error
+                    ? `Log unavailable: ${matchedRunLogs.stderr.error}`
+                    : matchedRunLogs.stderr.text || '(empty)'}
+                </pre>
               </div>
+              {matchedRunLogs.supervisor && (matchedRunLogs.supervisor.text || matchedRunLogs.supervisor.error) && (
+                <div>
+                  <div className="muted" style={{ marginBottom: 4 }}>
+                    supervisor (tail) · {matchedRunLogs.run_id}
+                    {matchedRunLogs.supervisor.truncated ? ' · truncated' : ''}
+                  </div>
+                  <pre className="diff-box">
+                    {matchedRunLogs.supervisor.error
+                      ? `Log unavailable: ${matchedRunLogs.supervisor.error}`
+                      : matchedRunLogs.supervisor.text}
+                  </pre>
+                </div>
+              )}
             </div>
           )}
         </div>
