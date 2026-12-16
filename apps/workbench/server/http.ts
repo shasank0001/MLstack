@@ -10,6 +10,7 @@ import {
   type Job,
   detectAvailableGpuIds,
   metricPoints,
+  readCaptureManifest,
   readLiveMetrics,
   Store,
   validatePersistedAutonomousStudyConfig,
@@ -64,6 +65,7 @@ import { ApprovalBindingStore } from './approvals.js';
 import { AutoModeController } from './auto-mode-controller.js';
 import { MockAntigravityAcpAdapter } from './mock-acp.js';
 import {
+  publicText,
   sanitizeAutoModeEvent,
   createUiEventStream,
   sanitizeInteractiveTurnResult,
@@ -207,6 +209,88 @@ function resolveAdapter(options: WorkbenchServerOptions): {
       acpDetail: 'ACP unavailable. Install agy on PATH, sign in and restart, or explicitly launch with --mock-acp.',
     };
   }
+}
+
+function buildRunsListPayload(
+  store: Store,
+  options: { studyId?: string; status?: string; limit?: number },
+) {
+  const listed = opListRuns(store, options);
+  const runs = listed.runs.map(item => {
+    const full = store.run(item.id);
+    return {
+      ...item,
+      direction: full.spec.direction,
+      kind: full.kind,
+      evidence_provenance: full.evidence_provenance ?? (full.kind === 'imported' ? 'imported' : 'managed'),
+      job_kind: full.spec.job_kind ?? 'train_eval',
+      seed: full.spec.seed ?? null,
+      created_at: full.created_at,
+      ingestion_error: full.ingestion_error,
+      wall_time_sec: full.summary_metrics?.wall_time_sec ?? full.diagnostics?.wall_time_sec ?? null,
+      final_value: item.final_metric?.value ?? full.summary_metrics?.primary_final ?? null,
+      final_step: item.final_metric?.step ?? null,
+    };
+  });
+  return { total: listed.total, runs };
+}
+
+function buildRunDetailPayload(store: Store, runId: string) {
+  const detail = opShowRun(store, runId);
+  let capturedFiles: Array<{ path: string; role: string; size_bytes: number; sha256: string }> = [];
+  let captureManifestError: string | null = null;
+  if (detail.run.capture) {
+    try {
+      const manifest = readCaptureManifest(store, detail.run);
+      if (manifest) {
+        capturedFiles = manifest.files.map(file => ({
+          path: file.path,
+          role: file.role,
+          size_bytes: file.size_bytes,
+          sha256: file.sha256,
+        }));
+      }
+    } catch {
+      captureManifestError = 'Artifact manifest unavailable or failed integrity verification';
+    }
+  }
+  const eventMap = new Map<number, ReturnType<typeof store.events>[number]>();
+  for (const ev of store.events({ aggregate_id: runId, limit: 50 })) {
+    eventMap.set(ev.seq, ev);
+  }
+  if (detail.job?.id) {
+    for (const ev of store.events({ aggregate_id: detail.job.id, limit: 50 })) {
+      eventMap.set(ev.seq, ev);
+    }
+  }
+  const watchdogEvents = [...eventMap.values()]
+    .filter(ev => ev.type.includes('watchdog') || ev.type === 'checkpoint_saved')
+    .sort((a, b) => a.seq - b.seq)
+    .slice(-20)
+    .map(ev => {
+      const payload =
+        ev.payload && typeof ev.payload === 'object' && !Array.isArray(ev.payload)
+          ? (ev.payload as Record<string, unknown>)
+          : {};
+      return {
+        seq: ev.seq,
+        type: ev.type,
+        aggregate_id: ev.aggregate_id,
+        created_at: ev.created_at,
+        ...(typeof payload.code === 'string' ? { code: payload.code } : {}),
+        ...(typeof payload.tier === 'number' ? { tier: payload.tier } : {}),
+        ...(typeof payload.reason === 'string' ? { reason: publicText(payload.reason).slice(0, 240) } : {}),
+        ...(typeof payload.triggered_at === 'string' ? { triggered_at: payload.triggered_at } : {}),
+        ...(typeof payload.step === 'number' ? { step: payload.step } : {}),
+        ...(typeof payload.sha256 === 'string' ? { sha256: payload.sha256 } : {}),
+      };
+    });
+  return {
+    ...detail,
+    captured_files: capturedFiles,
+    ...(captureManifestError ? { capture_manifest_error: captureManifestError } : {}),
+    watchdog_events: watchdogEvents,
+  };
 }
 
 function buildStudyReportPayload(store: Store, studyId: string) {
@@ -758,7 +842,12 @@ export async function createWorkbenchServer(
       }
 
       if (method === 'GET' && pathname === '/api/runs') {
-        const studyId = urlObj.searchParams.get('study') ?? undefined;
+        const hasStudyParam = urlObj.searchParams.has('study');
+        const studyId = urlObj.searchParams.get('study')?.trim() || undefined;
+        if (hasStudyParam && !studyId) {
+          sendJson(res, 400, { error: 'study query parameter must be non-empty when provided' });
+          return;
+        }
         const status = urlObj.searchParams.get('status') ?? undefined;
         const limitParam = urlObj.searchParams.get('limit');
         const limit = limitParam ? Number(limitParam) : undefined;
@@ -766,11 +855,17 @@ export async function createWorkbenchServer(
           sendJson(res, 400, { error: 'limit must be a positive integer' });
           return;
         }
-        sendJson(res, 200, withReadStore(store => opListRuns(store, { studyId, status, limit })));
+        sendJson(res, 200, withReadStore(store => buildRunsListPayload(store, { studyId, status, limit })));
         return;
       }
 
       if (method === 'GET' && pathname === '/api/compare') {
+        const hasStudyParam = urlObj.searchParams.has('study');
+        const requestedStudy = urlObj.searchParams.get('study')?.trim() ?? '';
+        if (hasStudyParam && !requestedStudy) {
+          sendJson(res, 400, { error: 'study query parameter must be non-empty when provided' });
+          return;
+        }
         const baseRaw = urlObj.searchParams.get('baseline') ?? '';
         const candRaw = urlObj.searchParams.get('candidate') ?? '';
         const baselineIds = baseRaw.split(',').map(s => s.trim()).filter(Boolean);
@@ -784,7 +879,22 @@ export async function createWorkbenchServer(
           sendJson(res, 400, { error: 'aggregation must be final, best, or mean' });
           return;
         }
-        sendJson(res, 200, withReadStore(store => opCompareRuns(store, baselineIds, candidateIds, { aggregation: agg })));
+        sendJson(res, 200, withReadStore(store => {
+          if (requestedStudy) {
+            for (const id of [...baselineIds, ...candidateIds]) {
+              let run: Run;
+              try {
+                run = store.run(id);
+              } catch {
+                conflict(`Unknown run for study ${requestedStudy}: ${id}`);
+              }
+              if (run.study_id !== requestedStudy) {
+                conflict(`Run ${id} does not belong to study ${requestedStudy}`);
+              }
+            }
+          }
+          return opCompareRuns(store, baselineIds, candidateIds, { aggregation: agg });
+        }));
         return;
       }
 
@@ -1013,7 +1123,7 @@ export async function createWorkbenchServer(
         const action = runMatch[2];
 
         if (method === 'GET' && !action) {
-          sendJson(res, 200, withReadStore(store => opShowRun(store, runId)));
+          sendJson(res, 200, withReadStore(store => buildRunDetailPayload(store, runId)));
           return;
         }
         if (method === 'GET' && action === 'diff') {
