@@ -28,6 +28,7 @@ import {
   type StudyStatePacket,
 } from '@mlstack/autonomy';
 import {
+  workbenchBindAddress,
   opAdoptBaseline,
   opCancelRun,
   opCompareRuns,
@@ -117,24 +118,12 @@ function defaultStaticDir(): string {
   return resolve(here, '../dist/web');
 }
 
-function isLoopbackHost(host: string): boolean {
-  const clean = host.trim().toLowerCase();
-  return clean === '127.0.0.1' || clean === 'localhost' || clean === '::1';
-}
-
-function isAllowedHostHeader(hostHeader: string | undefined, boundHost: string): boolean {
-  if (!isLoopbackHost(boundHost)) return true;
-  if (!hostHeader) return true;
-  // Strip optional :port (handling IPv6 [::1]:port)
-  let hostname = hostHeader.trim().toLowerCase();
-  if (hostname.startsWith('[')) {
-    const end = hostname.indexOf(']');
-    hostname = end > 0 ? hostname.slice(1, end) : hostname;
-  } else {
-    const colon = hostname.lastIndexOf(':');
-    if (colon >= 0) hostname = hostname.slice(0, colon);
-  }
-  return isLoopbackHost(hostname);
+function isAllowedHostHeader(req: IncomingMessage): boolean {
+  // Node's normalized headers silently discard duplicate Host fields.
+  const hosts = req.headersDistinct.host;
+  if (hosts?.length !== 1) return false;
+  const match = /^(?:127\.0\.0\.1|localhost|\[::1\])(?::([0-9]{1,5}))?$/i.exec(hosts[0]!);
+  return !!match && (match[1] === undefined || (Number(match[1]) > 0 && Number(match[1]) <= 65535));
 }
 
 function tokensMatch(expected: string, actual: string | undefined): boolean {
@@ -377,7 +366,7 @@ export async function createWorkbenchServer(
   options: WorkbenchServerOptions,
 ): Promise<WorkbenchServerHandle> {
   const projectRoot = resolve(options.projectRoot);
-  const host = options.host ?? '127.0.0.1';
+  const host = workbenchBindAddress(options.host);
   const requestedPort = options.port ?? 4173;
   const staticDir = resolve(options.staticDir ?? defaultStaticDir());
   const ssePollMs = Math.max(50, options.ssePollIntervalMs ?? 250);
@@ -1088,11 +1077,11 @@ export async function createWorkbenchServer(
   const server = createServer((req, res) => {
     void (async () => {
       try {
-        if (!isAllowedHostHeader(req.headers.host, host)) {
+        if (!isAllowedHostHeader(req)) {
           sendJson(res, 403, { error: 'Forbidden Host header (localhost only)' });
           return;
         }
-        const urlObj = new URL(req.url ?? '/', `http://${req.headers.host ?? `${host}:${requestedPort}`}`);
+        const urlObj = new URL(req.url ?? '/', 'http://localhost');
         if (urlObj.pathname.startsWith('/api/')) {
           await handleApi(req, res, urlObj);
         } else {
@@ -1123,7 +1112,7 @@ export async function createWorkbenchServer(
 
   const addr = server.address();
   const actualPort = typeof addr === 'object' && addr ? addr.port : requestedPort;
-  const url = `http://${host}:${actualPort}`;
+  const url = `http://${host === '::1' ? '[::1]' : host}:${actualPort}`;
 
   const close = async () => {
     for (const active of activeChatTurns.values()) {

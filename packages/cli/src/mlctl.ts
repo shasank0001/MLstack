@@ -5,7 +5,7 @@ import { stdin, stdout } from 'node:process';
 import { parseArgs } from 'node:util';
 import { Store } from '@mlstack/engine';
 import type { AggregationPoint } from '@mlstack/evaluate';
-import { resolveMlctlExtensions, type MlctlExtensions } from './extensions.js';
+import { resolveMlctlExtensions, workbenchBindAddress, type MlctlExtensions } from './extensions.js';
 import {
   opAdoptBaseline,
   opApplyStudyRun,
@@ -247,7 +247,7 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
     const port = parseIntFlag(values.port, '--port', 0);
     const result = await ext.launchWorkbenchUi({
       projectRoot: root,
-      host: values.host ?? '127.0.0.1',
+      host: workbenchBindAddress(values.host),
       port: port ?? 4173,
       mockAcp: values['mock-acp'],
     });

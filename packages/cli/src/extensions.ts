@@ -5,6 +5,13 @@ export interface DatasetInspectOptions {
   maxColumns?: number;
 }
 
+// Resolve localhost without DNS so name service configuration cannot widen the bind.
+export function workbenchBindAddress(host = '127.0.0.1'): string {
+  if (host === '127.0.0.1' || host.toLowerCase() === 'localhost') return '127.0.0.1';
+  if (host === '::1' || host === '[::1]') return '::1';
+  throw new Error('Workbench requires a loopback host (127.0.0.1, localhost or ::1)');
+}
+
 export interface WorkbenchUiLaunchOptions {
   projectRoot: string;
   host?: string;
