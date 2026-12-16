@@ -1,0 +1,230 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { closeSync, lstatSync, mkdirSync, openSync, realpathSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { publicText } from './sanitize.js';
+
+export interface Project { id: string; root: string; identity: string }
+interface Thread {
+  id: string; project_id: string; study_id: string | null; title: string;
+  archived: number; draft: string; mode: string;
+}
+interface Turn {
+  id: string; thread: string; digest: string; mode: string; prompt: string;
+  answer: string; status: string; timestamp: string; saved: number;
+  evidence: string;
+}
+
+export function conflict(message: string): never {
+  throw Object.assign(new Error(message), { statusCode: 409 });
+}
+
+const stat = (path: string) => lstatSync(path, { bigint: true, throwIfNoEntry: false });
+function validatePath(path: string) {
+  if (!path || path === '/' || resolve(path) !== path || path.trim() !== path ||
+      /[\\\p{Cc}\p{Cf}\p{Cs}\uFFFD]/u.test(path) || path.normalize('NFKC') !== path)
+    conflict('Use an unambiguous absolute path');
+}
+
+function identity(root: string) {
+  validatePath(root);
+  if (realpathSync.native(root) !== root || !stat(root)?.isDirectory()) conflict('Invalid or linked project directory');
+  return [root, join(root, '.git'), join(root, '.mlstack'), join(root, '.mlstack/ledger.db')].map(path => {
+    const info = stat(path);
+    if (!info) return null;
+    if (info.isSymbolicLink() || (info.isFile() && info.nlink !== 1n)) conflict('Linked project metadata');
+    return [info.dev, info.ino, info.birthtimeNs].join(':');
+  }).join('/');
+}
+
+function privateFile(root: string) {
+  const base = process.env.XDG_STATE_HOME || join(homedir(), '.local/state');
+  validatePath(base);
+  const dir = join(base, 'mlstack');
+  for (let path = dir; path !== '/'; path = dirname(path)) {
+    const info = stat(path);
+    if (path === root || stat(join(path, '.git')) || stat(join(path, '.mlstack')) ||
+        (info && (!info.isDirectory() || (info.uid !== 0n && Number(info.uid) !== process.getuid!()) ||
+          ((info.mode & 0o022n) && !(info.mode & 0o1000n))))) conflict('Unsafe state location or inside a repository');
+  }
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const directory = stat(dir)!;
+  if (Number(directory.uid) !== process.getuid!() || (directory.mode & 0o777n) !== 0o700n)
+    conflict('State directory must be owner-only (0700)');
+  const file = join(dir, 'workbench.sqlite');
+  for (const suffix of ['', '-journal', '-shm', '-wal']) {
+    const info = stat(file + suffix);
+    if (info && (!info.isFile() || info.nlink !== 1n || Number(info.uid) !== process.getuid!() ||
+        (info.mode & 0o777n) !== 0o600n)) conflict('Unsafe SQLite file or sidecar (0600 required)');
+  }
+  if (!stat(file)) closeSync(openSync(file, 'wx', 0o600));
+  return file;
+}
+
+function open(file: string) {
+  const db = new DatabaseSync(file);
+  try {
+    // Only one server may recover pending turns or own scheduling for this registry.
+    db.exec('PRAGMA foreign_keys=ON; PRAGMA locking_mode=EXCLUSIVE; PRAGMA secure_delete=ON');
+    const version = db.prepare('PRAGMA user_version').get()!.user_version;
+    if (version !== 1 && version !== 0) conflict('Unsupported workbench schema');
+    if (!version && db.prepare('SELECT 1 FROM sqlite_master').get()) conflict('Unrecognized private database');
+    // v0 is empty only. Future nonempty migrations require a snapshot first.
+    db.exec('BEGIN EXCLUSIVE');
+    if (!version) db.exec(`
+      CREATE TABLE projects(id TEXT PRIMARY KEY, root TEXT UNIQUE, identity TEXT UNIQUE);
+      CREATE TABLE threads(id TEXT PRIMARY KEY, project_id TEXT REFERENCES projects ON DELETE CASCADE,
+        study_id TEXT, title TEXT, archived INTEGER DEFAULT 0, draft TEXT DEFAULT '', mode TEXT DEFAULT 'discuss',
+        created TEXT DEFAULT CURRENT_TIMESTAMP, updated TEXT DEFAULT CURRENT_TIMESTAMP);
+      CREATE TABLE turns(thread TEXT REFERENCES threads ON DELETE CASCADE, id TEXT, digest TEXT,
+        mode TEXT, prompt TEXT, answer TEXT, status TEXT, timestamp TEXT, evidence TEXT, position INTEGER,
+        PRIMARY KEY(thread,id));
+      PRAGMA user_version=1;`);
+    db.exec("UPDATE turns SET status='interrupted',answer='Interrupted by restart.' WHERE status='running'; COMMIT");
+    return db;
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+}
+
+export class History {
+  readonly db: DatabaseSync;
+  readonly warning?: string;
+  readonly file?: string;
+  private cache = new Map<string, Turn[]>();
+
+  constructor(root: string, private token: string) {
+    try {
+      const path = privateFile(root);
+      this.db = open(path);
+      this.file = path;
+    } catch (error) {
+      if (String(error).includes('database is locked')) throw error;
+      this.warning = 'Temporary session. Private history unavailable. ' + String(error);
+      this.db = open(':memory:');
+    }
+  }
+
+  clean(text: string) { return publicText(text.replaceAll(this.token, '[redacted]')); }
+
+  projects() { return this.db.prepare('SELECT * FROM projects').all() as unknown as Project[]; }
+
+  online(p: Project) {
+    try { return identity(p.root) === p.identity; } catch { return false; }
+  }
+
+  register(root: string, relink?: string) {
+    const key = identity(root);
+    if (this.file?.startsWith(root + '/') || this.projects().some(p => p.id !== relink &&
+      (root === p.root || root.startsWith(p.root + '/') || p.root.startsWith(root + '/') || p.identity === key)))
+      conflict('Duplicate or overlapping project or private directory');
+    const id = relink ?? randomUUID();
+    if (relink) this.db.prepare('UPDATE projects SET root=?,identity=? WHERE id=?').run(root, key, id);
+    else this.db.prepare('INSERT INTO projects VALUES(?,?,?)').run(id, root, key);
+    return { id, root, identity: key };
+  }
+
+  threads(p: Project) {
+    return this.db.prepare('SELECT * FROM threads WHERE project_id=? ORDER BY updated DESC,rowid DESC')
+      .all(p.id) as unknown as Thread[];
+  }
+
+  thread(p: Project, id: unknown) {
+    return this.threads(p).find(t => t.id === id) ?? conflict('Unknown thread in this project');
+  }
+
+  create(p: Project, study: string | null, title: string) {
+    const id = randomUUID();
+    this.db.prepare('INSERT INTO threads(id,project_id,study_id,title) VALUES(?,?,?,?)')
+      .run(id, p.id, study, this.clean(title).slice(0, 160));
+    return this.thread(p, id);
+  }
+
+  turns(id: string) {
+    let rows = this.cache.get(id);
+    if (!rows) {
+      rows = this.db.prepare('SELECT *,1 AS saved FROM turns WHERE thread=? ORDER BY position').all(id) as unknown as Turn[];
+      this.cache.set(id, rows);
+    }
+    return rows;
+  }
+
+  view(t: Thread) {
+    const turns = this.turns(t.id);
+    return { ...t, unsaved: turns.some(r => !r.saved), messages: turns.flatMap(r => {
+      const common = { mode: r.mode, timestamp: r.timestamp };
+      return [{ ...common, id: 'u-' + r.id, role: 'user', text: r.prompt },
+        { ...common, id: 'a-' + r.id, role: 'assistant', text: r.answer, status: r.status,
+          evidence: JSON.parse(r.evidence) }];
+    }) };
+  }
+
+  begin(t: Thread, id: string, client: string | null, prompt: string, mode: string, runs: string[]) {
+    const rows = this.turns(t.id);
+    const digest = createHash('sha256').update(JSON.stringify([client, mode, prompt])).digest('hex');
+    const existing = rows.find(r => r.id === id);
+    if (existing) {
+      if (digest !== existing.digest) conflict('Conflicting request ID');
+      return { existing };
+    }
+    if (t.archived || rows.some(r => r.status === 'running')) conflict('Thread archived or busy');
+    const turn = { thread: t.id, id, digest, mode, prompt: this.clean(prompt), answer: '', status: 'running',
+      timestamp: new Date().toISOString(), saved: 0, evidence: JSON.stringify(runs.slice(0, 8)) };
+    if (mode !== 'discuss') this.persist(turn);
+    rows.push(turn);
+    return { turn };
+  }
+
+  private persist(r: Turn) {
+    this.db.prepare(`INSERT INTO turns VALUES(?,?,?,?,?,?,?,?,?,?)
+      ON CONFLICT(thread,id) DO UPDATE SET answer=excluded.answer,status=excluded.status`)
+      .run(r.thread, r.id, r.digest, r.mode, r.prompt, r.answer, r.status, r.timestamp, r.evidence, this.turns(r.thread).indexOf(r) < 0 ? this.turns(r.thread).length : this.turns(r.thread).indexOf(r));
+    r.saved = 1;
+  }
+
+  finish(turn: Turn, status: string, answer: string) {
+    turn.answer = this.clean(answer);
+    turn.status = status;
+    if (turn.saved) this.persist(turn);
+  }
+
+  edit(t: Thread, action: string, body: Record<string, unknown>) {
+    const rows = this.turns(t.id);
+    if (rows.some(r => r.status === 'running')) conflict('Thread busy');
+    if (action === 'save') {
+      const draft = typeof body.draft === 'string' ? this.clean(body.draft) : t.draft;
+      const mode = body.mode ?? t.mode;
+      if (mode !== 'plan' && mode !== 'act' && mode !== 'discuss') conflict('Invalid mode');
+      const pending = rows.filter(r => !r.saved);
+      this.db.exec('BEGIN');
+      try {
+        for (const row of pending) this.persist(row);
+        this.db.prepare('UPDATE threads SET draft=?,mode=?,updated=CURRENT_TIMESTAMP WHERE id=?').run(draft, mode, t.id);
+        this.db.exec('COMMIT');
+      } catch (error) {
+        this.db.exec('ROLLBACK');
+        for (const row of pending) row.saved = 0;
+        throw error;
+      }
+    } else if (action === 'clear' && body.confirmed === true) {
+      this.db.exec('BEGIN');
+      try {
+        this.db.prepare('DELETE FROM turns WHERE thread=?').run(t.id);
+        this.db.prepare("UPDATE threads SET draft='',mode='discuss' WHERE id=?").run(t.id);
+        this.db.exec('COMMIT');
+        this.cache.delete(t.id);
+      } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+    } else if (action === 'rename' && typeof body.title === 'string' && body.title.trim()) {
+      this.db.prepare('UPDATE threads SET title=? WHERE id=?').run(this.clean(body.title.trim()).slice(0, 160), t.id);
+    } else if (action === 'archive') {
+      this.db.prepare('UPDATE threads SET archived=? WHERE id=?').run(body.archived === false ? 0 : 1, t.id);
+    } else conflict('Invalid action or missing confirmation');
+  }
+
+  forget(p: Project) {
+    for (const t of this.threads(p)) this.cache.delete(t.id);
+    this.db.prepare('DELETE FROM projects WHERE id=?').run(p.id);
+  }
+}

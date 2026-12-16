@@ -68,7 +68,7 @@ function toolLabel(name: string): string {
     ? name : 'Tool';
 }
 
-function publicText(text: string): string {
+export function publicText(text: string): string {
   if (containsRawAcpFailure(text)) return '[Agent diagnostic withheld]';
   return text.replace(/(?:bearer\s+|(?:api[_-]?key|password|secret|token)\s*[:=]\s*["']?)[^\s"']+|(?:sk-|ghp_|github_pat_)[\w-]{12,}/gi, '[redacted]');
 }
