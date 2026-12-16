@@ -1,0 +1,86 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { JSDOM } from 'jsdom';
+import { act } from 'react';
+import type { ChatPanelProps } from '../src/components/ChatPanel.js';
+
+test('assistant-ui renders scoped turns and routes composer, cancellation and retry through the host', async () => {
+  const { window } = new JSDOM('<main></main>', { pretendToBeVisual: true });
+  Object.assign(globalThis, {
+    window, MutationObserver: window.MutationObserver, getComputedStyle: window.getComputedStyle, document: window.document, HTMLElement: window.HTMLElement, Node: window.Node,
+    ResizeObserver: class { observe() {} disconnect() {} unobserve() {} },
+    requestAnimationFrame: window.requestAnimationFrame, cancelAnimationFrame: window.cancelAnimationFrame,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  });
+  window.HTMLElement.prototype.scrollTo = () => {};
+  const { createRoot } = await import('react-dom/client');
+  const { default: AgentChat } = await import('../src/components/AgentChat.js');
+  const host = document.querySelector('main')!;
+  const root = createRoot(host);
+  const sent: string[] = [];
+  let stopped = false;
+  const props: ChatPanelProps = {
+    available: true, acpMode: 'mock', acpDetail: 'Test', mode: 'discuss', onModeChange() {},
+    messages: [], liveEvents: [], draft: 'hello', onDraftChange: text => { props.draft = text; },
+    busy: false, onSend: async text => { sent.push(text); }, onCancel: async () => { stopped = true; },
+  };
+  const render = async () => act(async () => root.render(<AgentChat {...props} />));
+  const click = async (label: string) => act(async () => {
+    const button = [...host.querySelectorAll('button')].find(b => b.textContent === label);
+    assert.ok(button, label);
+    button.click();
+  });
+  try {
+    await render();
+    assert.match(host.textContent!, /Offline mock/);
+    const input = host.querySelector('textarea')!;
+    const enter = (shiftKey: boolean) => input.dispatchEvent(new window.KeyboardEvent('keydown', {
+      key: 'Enter', shiftKey, bubbles: true, cancelable: true,
+    }));
+    assert.equal(enter(true), true);
+    await act(async () => { assert.equal(enter(false), false); });
+    assert.deepEqual(sent, ['hello']);
+    assert.equal(props.draft, '');
+    const timestamp = new Date().toISOString();
+    props.messages = [{ id: 'u-1', mode: 'discuss', role: 'user', text: 'hello', timestamp }];
+    props.turnId = '1';
+    props.busy = true;
+    props.liveEvents = [
+      { type: 'tool_call', callId: 'inspect', name: 'read', timestamp },
+      { type: 'tool_result', callId: 'inspect', timestamp },
+      { type: 'permission', allowed: false, action: 'edit', timestamp },
+      { type: 'message', text: 'Part', timestamp },
+      { type: 'message', text: 'ial', timestamp },
+    ];
+    await render();
+    assert.match(host.textContent!, /Partial/);
+    assert.match(host.textContent!, /read · Result received/);
+    assert.match(host.textContent!, /Denied · edit/);
+    await click('Stop');
+    assert.ok(stopped);
+    props.busy = false;
+    props.turnId = null;
+    props.messages = [...props.messages, {
+      id: 'a-1', role: 'assistant', mode: 'discuss', text: 'Timed out', status: 'timeout', timestamp,
+    }];
+    await render();
+    assert.doesNotMatch(host.textContent!, /Partial/);
+    await click('Retry');
+    assert.deepEqual(sent, ['hello', 'hello']);
+    props.messages = [props.messages[0]!, {
+      id: 'a-1', role: 'assistant', mode: 'discuss', status: 'completed', timestamp,
+      text: ['**Final**','<script>alert(1)</script>', '', '[bad](javascript:alert) ![x](https://example.org/x)',
+        '', '|a|b|','|-|-|','|1|2|', '', '```python','if x: print("<img src=x>")','```'].join('\n'),
+    }];
+    props.acpMode = 'antigravity';
+    await render();
+    assert.match(host.textContent!, /Antigravity · idle/);
+    assert.equal(host.textContent!.match(/Final/g)?.length, 1);
+    assert.equal(host.querySelector('script, img, a'), null);
+    assert.ok(host.querySelector('table'));
+    assert.ok(host.querySelector('pre .hljs-keyword'));
+  } finally {
+    await act(async () => root.unmount());
+    window.close();
+  }
+});
