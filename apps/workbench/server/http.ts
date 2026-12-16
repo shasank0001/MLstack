@@ -6,6 +6,8 @@ import { dirname, extname, join, normalize, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { MetricPoint } from '@mlstack/contracts';
 import {
+  alive,
+  type Job,
   detectAvailableGpuIds,
   metricPoints,
   readLiveMetrics,
@@ -445,8 +447,8 @@ export async function createWorkbenchServer(
     if (!existsSync(join(p.root, '.mlstack/ledger.db'))) return false;
     const store = new Store(p.root, { readOnly: true });
     try {
-      return store.list<{status: string; device_ids?: string[]}>('jobs').some(j =>
-        !['exited', 'failed', 'terminated'].includes(j.status) && (!gpuOnly || j.device_ids?.length !== 0));
+      return store.list<Job>('jobs').some(j =>
+        (!['exited', 'failed', 'terminated'].includes(j.status) || alive(j.worker)) && (!gpuOnly || j.device_ids?.length !== 0));
     } finally { store.close(); }
   }
 

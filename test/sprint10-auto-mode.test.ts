@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { settled } from './fixtures.js';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -241,6 +242,8 @@ writeFileSync(process.env.MLSTACK_METRICS_PATH, JSON.stringify({
           assert.deepEqual(trainDispatch.device_ids, ['0']);
           assert.deepEqual(evalDispatch.device_ids, ['1']);
 
+          // Job exit precedes final artifact capture and diagnostics. Keep the fixture until both workers exit.
+          await Promise.all([settled(store, trainDispatch.run_id), settled(store, evalDispatch.run_id)]);
           // Verify both runs completed with distinct CUDA_VISIBLE_DEVICES and eval_peeks tracked
           assert.equal(store.run(trainDispatch.run_id).status, 'completed');
           assert.equal(store.run(evalDispatch.run_id).status, 'completed');
