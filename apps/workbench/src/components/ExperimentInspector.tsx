@@ -10,6 +10,7 @@ import type {
 export interface ExperimentInspectorProps {
   studyId: string | null;
   runs: RunListItem[];
+  runsError?: string | null;
   selectedRunId: string | null;
   baselineRunId: string | null;
   recommendedRunId: string | null;
@@ -20,6 +21,7 @@ export interface ExperimentInspectorProps {
   compareAggregation: AggregationPoint;
   onSelectRun: (runId: string) => void;
   onRefreshRun: () => void;
+  onRetryRuns?: () => void;
   onCompareBaselineChange: (runId: string) => void;
   onCompareCandidateChange: (runId: string) => void;
   onCompareAggregationChange: (agg: AggregationPoint) => void;
@@ -70,7 +72,10 @@ export const RunMeasurementsChart: React.FC<{
   metricName: string;
   direction?: 'maximize' | 'minimize';
   live: boolean;
-}> = ({ points, metricName, direction, live }) => {
+  stepProvenance?: 'training_step' | 'observation_order';
+}> = ({ points, metricName, direction, live, stepProvenance = 'training_step' }) => {
+  const stepUnit = stepProvenance === 'observation_order' ? 'observation' : 'step';
+  const axisLabel = stepProvenance === 'observation_order' ? 'Observation index' : 'Training step';
   const sorted = useMemo(
     () => [...points].filter(p => Number.isFinite(p.step) && Number.isFinite(p.value)).sort((a, b) => a.step - b.step),
     [points],
@@ -90,11 +95,11 @@ export const RunMeasurementsChart: React.FC<{
           <strong className="mono">
             {metricName} = {fmtNum(pt.value, 6)}
           </strong>
-          <span className="mono muted">step {pt.step}</span>
+          <span className="mono muted">{stepUnit} {pt.step}</span>
           {direction && <span className="muted">({direction})</span>}
         </div>
         <div className="muted" style={{ marginTop: 4 }}>
-          1 recorded measurement at step {pt.step}. No intermediate training steps were fabricated.
+          1 recorded measurement at {stepUnit} {pt.step}. No intermediate samples were fabricated.
         </div>
       </div>
     );
@@ -171,12 +176,12 @@ export const RunMeasurementsChart: React.FC<{
       {sorted.map(p => (
         <circle key={`${p.step}-${p.value}`} cx={xOf(p.step)} cy={yOf(p.value)} r={3.5} fill="var(--accent)">
           <title>
-            step {p.step}: {metricName}={fmtNum(p.value, 6)}
+            {stepUnit} {p.step}: {metricName}={fmtNum(p.value, 6)}
           </title>
         </circle>
       ))}
       <text x={W / 2} y={H - 5} textAnchor="middle" fill="var(--muted)" fontSize="10.5">
-        Training step ({sorted.length} samples · {metricName}
+        {axisLabel} ({sorted.length} samples · {metricName}
         {live ? ' · live' : ''})
       </text>
     </svg>
@@ -257,9 +262,11 @@ const RunDetailView: React.FC<{
         </button>
       </div>
 
-      {pollingPaused && error && (
+      {error && (
         <div className="banner banner-warn" role="status" style={{ marginBottom: 8, borderRadius: 6 }}>
-          Live refresh paused after repeated errors: {error}
+          {pollingPaused
+            ? `Live refresh paused after repeated errors: ${error}`
+            : `Transient refresh error (retrying): ${error}`}
         </div>
       )}
 
@@ -313,25 +320,30 @@ const RunDetailView: React.FC<{
         <div className="outcome-box">
           <div className="muted">Publication</div>
           <div className="row" style={{ marginTop: 2 }}>
-            {run.mlflow ? (
+            {run.mlflow && (
               <span className="badge badge-ok" title={run.mlflow.uri}>
                 mlflow: {shortHash(run.mlflow.run_id)}
               </span>
-            ) : sinkEntries.length > 0 ? (
-              sinkEntries.map(([name, info]) => (
-                <span key={name} className={`badge ${statusBadgeClass(info.status)}`}>
-                  {name}: {info.status}
-                </span>
-              ))
-            ) : (
-              <span className="badge">not published</span>
             )}
+            {sinkEntries.map(([name, info]) => (
+              <span key={name} className={`badge ${statusBadgeClass(info.status)}`}>
+                {name}: {info.status}
+              </span>
+            ))}
+            {!run.mlflow && sinkEntries.length === 0 && <span className="badge">not published</span>}
           </div>
           {run.mlflow_error && (
             <div className="muted" style={{ marginTop: 3, color: 'var(--danger)' }}>
-              {run.mlflow_error}
+              mlflow: {run.mlflow_error}
             </div>
           )}
+          {sinkEntries
+            .filter(([, info]) => Boolean(info.error))
+            .map(([name, info]) => (
+              <div key={`${name}-err`} className="muted" style={{ marginTop: 3, color: 'var(--danger)' }}>
+                {name}: {info.error}
+              </div>
+            ))}
         </div>
       </div>
 
@@ -391,12 +403,14 @@ const RunDetailView: React.FC<{
               metricName={selectedMetricName}
               direction={selectedMetricName === run.spec.metric ? run.spec.direction : undefined}
               live={live}
+              stepProvenance={detail.step_provenance}
             />
             {latestSelectedPoint && (
               <div className="row muted" style={{ marginTop: 6 }}>
                 <span>
                   Latest ({selectedMetricName}): <strong className="mono">{fmtNum(latestSelectedPoint.value, 6)}</strong>{' '}
-                  at step <span className="mono">{latestSelectedPoint.step}</span>
+                  at {detail.step_provenance === 'observation_order' ? 'observation' : 'step'}{' '}
+                  <span className="mono">{latestSelectedPoint.step}</span>
                 </span>
                 <span>· {selectedPoints.length} point{selectedPoints.length === 1 ? '' : 's'}</span>
               </div>
@@ -546,6 +560,7 @@ const RunDetailView: React.FC<{
 export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
   studyId,
   runs,
+  runsError = null,
   selectedRunId,
   baselineRunId,
   recommendedRunId,
@@ -556,11 +571,13 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
   compareAggregation,
   onSelectRun,
   onRefreshRun,
+  onRetryRuns,
   onCompareBaselineChange,
   onCompareCandidateChange,
   onCompareAggregationChange,
   onRunCompare,
 }) => {
+  const baselineInStudy = Boolean(baselineRunId && runs.some(r => r.id === baselineRunId));
   const canCompare =
     Boolean(studyId) &&
     Boolean(compareBaselineId) &&
@@ -581,11 +598,22 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
         <div className="muted" style={{ marginBottom: 6 }}>
           Runs in study (select a run to inspect measurements, resources, and artifacts)
         </div>
-        {runs.length === 0 ? (
+        {runsError && (
+          <div className="check-item" role="alert" style={{ marginBottom: 8 }}>
+            <span className="badge badge-danger">Runs error</span>
+            <span>Failed to refresh run list: {runsError}</span>
+            {onRetryRuns && (
+              <button type="button" onClick={onRetryRuns}>
+                Retry
+              </button>
+            )}
+          </div>
+        )}
+        {runs.length === 0 && !runsError ? (
           <p className="muted" style={{ margin: 0 }}>
             No runs recorded in this study yet.
           </p>
-        ) : (
+        ) : runs.length > 0 ? (
           <div className="run-list" role="list" aria-label="Study runs">
             {runs.map(run => {
               const isSelected = selectedRunId === run.id;
@@ -596,42 +624,42 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
               const value = run.final_metric?.value ?? run.final_value ?? null;
               const step = run.final_metric?.step ?? run.final_step ?? null;
               return (
-                <button
-                  key={run.id}
-                  type="button"
-                  role="listitem"
-                  aria-current={isSelected ? 'true' : undefined}
-                  className={`run-list-row ${isSelected ? 'selected' : ''}`}
-                  onClick={() => onSelectRun(run.id)}
-                >
-                  <div className="row">
-                    <span className={`badge ${statusBadgeClass(run.status)}`}>{run.status}</span>
-                    <strong>{run.name}</strong>
-                    <span className="mono muted" style={{ fontSize: 11 }}>
-                      {run.id}
+                <div key={run.id} role="listitem">
+                  <button
+                    type="button"
+                    aria-current={isSelected ? 'true' : undefined}
+                    className={`run-list-row ${isSelected ? 'selected' : ''}`}
+                    onClick={() => onSelectRun(run.id)}
+                  >
+                    <div className="row">
+                      <span className={`badge ${statusBadgeClass(run.status)}`}>{run.status}</span>
+                      <strong>{run.name}</strong>
+                      <span className="mono muted" style={{ fontSize: 11 }}>
+                        {run.id}
+                      </span>
+                      <span className="badge">ep {run.protocol_epoch}</span>
+                      {run.evidence_provenance && <span className="badge badge-purple">{run.evidence_provenance}</span>}
+                      {isSelected && <span className="badge badge-accent">Inspected</span>}
+                      {isBaseline && <span className="badge">Baseline</span>}
+                      {isRecommended && <span className="badge badge-ok">Recommended</span>}
+                      {isCmpBase && <span className="badge">Cmp: Base</span>}
+                      {isCmpCand && <span className="badge">Cmp: Cand</span>}
+                    </div>
+                    <span className="mono" style={{ fontSize: 12 }}>
+                      {value !== null
+                        ? `${run.metric}=${fmtNum(value, 5)}${step !== null ? ` @${step}` : ''}`
+                        : run.ingestion === 'error'
+                          ? 'metrics error'
+                          : run.status === 'active'
+                            ? 'waiting…'
+                            : 'no metrics'}
                     </span>
-                    <span className="badge">ep {run.protocol_epoch}</span>
-                    {run.evidence_provenance && <span className="badge badge-purple">{run.evidence_provenance}</span>}
-                    {isSelected && <span className="badge badge-accent">Inspected</span>}
-                    {isBaseline && <span className="badge">Baseline</span>}
-                    {isRecommended && <span className="badge badge-ok">Recommended</span>}
-                    {isCmpBase && <span className="badge">Cmp: Base</span>}
-                    {isCmpCand && <span className="badge">Cmp: Cand</span>}
-                  </div>
-                  <span className="mono" style={{ fontSize: 12 }}>
-                    {value !== null
-                      ? `${run.metric}=${fmtNum(value, 5)}${step !== null ? ` @${step}` : ''}`
-                      : run.ingestion === 'error'
-                        ? 'metrics error'
-                        : run.status === 'active'
-                          ? 'waiting…'
-                          : 'no metrics'}
-                  </span>
-                </button>
+                  </button>
+                </div>
               );
             })}
           </div>
-        )}
+        ) : null}
       </div>
 
       {/* Selected Run Detail */}
@@ -671,7 +699,14 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
             <button
               type="button"
               className="push"
+              disabled={!baselineInStudy}
+              title={
+                baselineInStudy
+                  ? undefined
+                  : 'Adopted baseline belongs to another study; scoped comparison requires runs in the same study.'
+              }
               onClick={() => {
+                if (!baselineInStudy) return;
                 onCompareBaselineChange(baselineRunId);
                 onCompareCandidateChange(selectedRunId);
                 onRunCompare([baselineRunId], [selectedRunId], compareAggregation);
@@ -681,6 +716,11 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
             </button>
           )}
         </div>
+        {baselineRunId && !baselineInStudy && (
+          <p className="muted" style={{ margin: '0 0 8px' }}>
+            Adopted baseline ({baselineRunId}) belongs to another study; scoped comparison is restricted to runs within this study.
+          </p>
+        )}
 
         <div className="compare-controls">
           <label>

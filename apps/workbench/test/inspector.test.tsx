@@ -626,3 +626,312 @@ test('Version A Experiment Inspector streams sparse steps without overlapping po
     window.close();
   }
 });
+
+test('transient polling failure retries and recovers, 3 consecutive failures pause polling, SSE respects hidden/terminal, and empty patch with mutable_diff renders safely', async () => {
+  const { window } = new JSDOM('<main></main>', { url: 'http://127.0.0.1:4173/?ui=a' });
+  class MockEventSource {
+    static instances: MockEventSource[] = [];
+    listeners = new Map<string, Array<(ev: MessageEvent) => void>>();
+    constructor(public url: string) {
+      MockEventSource.instances.push(this);
+    }
+    addEventListener(type: string, fn: (ev: MessageEvent) => void) {
+      const list = this.listeners.get(type) ?? [];
+      list.push(fn);
+      this.listeners.set(type, list);
+    }
+    emit(type: string, data: unknown) {
+      for (const fn of this.listeners.get(type) ?? []) {
+        fn({ data: JSON.stringify(data) } as MessageEvent);
+      }
+    }
+    close() {}
+  }
+
+  let visibility: DocumentVisibilityState = 'visible';
+  Object.defineProperty(window.document, 'visibilityState', {
+    configurable: true,
+    get: () => visibility,
+  });
+
+  const originalSetTimeout = window.setTimeout;
+  const originalClearTimeout = window.clearTimeout;
+  const scheduledPolls: Array<{ id: number; fn: () => void; cleared: boolean }> = [];
+  let nextTimerId = 2000;
+  window.setTimeout = ((fn: () => void, ms?: number) => {
+    if (ms === 2000) {
+      const entry = { id: ++nextTimerId, fn, cleared: false };
+      scheduledPolls.push(entry);
+      return entry.id;
+    }
+    return originalSetTimeout(fn, ms);
+  }) as unknown as typeof window.setTimeout;
+  window.clearTimeout = ((id?: number) => {
+    const found = scheduledPolls.find(p => p.id === id);
+    if (found) found.cleared = true;
+    else originalClearTimeout(id);
+  }) as typeof window.clearTimeout;
+
+  class MockResizeObserver { observe() {} unobserve() {} disconnect() {} }
+  Object.assign(globalThis, {
+    window,
+    document: window.document,
+    location: window.location,
+    EventSource: MockEventSource,
+    ResizeObserver: MockResizeObserver,
+    MutationObserver: window.MutationObserver,
+    HTMLElement: window.HTMLElement,
+    HTMLButtonElement: window.HTMLButtonElement,
+    requestAnimationFrame: (cb: FrameRequestCallback) => { cb(0); return 0; },
+    IS_REACT_ACT_ENVIRONMENT: true,
+  });
+
+  const { createRoot } = await import('react-dom/client');
+  const { App } = await import('../src/App.js');
+  const { EvidenceAndDecision } = await import('../src/components/EvidenceAndDecision.js');
+  const host = document.querySelector('main')!;
+  const root = createRoot(host);
+
+  // First verify EvidenceAndDecision handles TieBreakerDiff object when patch is null, plus `bytes` log size.
+  await act(async () => {
+    root.render(
+      <EvidenceAndDecision
+        studyId="study-1"
+        selectedRunId="run-1"
+        initialTab="diff"
+        runDiff={{
+          run_id: 'run-1',
+          parent_run_id: null,
+          worktree_branch: 'mlstack/run-1',
+          diff_stats: { files_changed: 2, lines_added: 10, lines_removed: 3 },
+          mutable_diff: {
+            run_id: 'run-1',
+            parent_run_id: null,
+            files_changed: 2,
+            lines_added: 10,
+            lines_removed: 3,
+            mutable_paths_only: true,
+          },
+          patch: null,
+        }}
+        runLogs={{
+          run_id: 'run-1',
+          stdout: { text: 'hello', bytes: 512, truncated: false },
+          stderr: { text: '', bytes: 0 },
+        }}
+        decision={null}
+        busy={false}
+        onPrepareApplyRun={async () => null}
+        onApplyRun={async () => {}}
+      />,
+    );
+  });
+  assert.match(host.textContent!, /2 files \(\+10\/-3\)/);
+  assert.match(host.textContent!, /No code changes recorded/);
+
+  // Also verify observation_order label, independent sink errors, runsError preservation, and cross-study adopted baseline guard.
+  await act(async () => {
+    root.render(
+      <ExperimentInspector
+        studyId="study-1"
+        runs={[makeRunItem()]}
+        runsError="temporary list outage"
+        selectedRunId="run-1"
+        baselineRunId="external-study-baseline"
+        recommendedRunId={null}
+        runDetailState={{
+          owner: { projectId: 'proj-a', studyId: 'study-1', runId: 'run-1' },
+          loading: false,
+          refreshing: false,
+          detail: makeDetail({
+            step_provenance: 'observation_order',
+            run: {
+              ...makeDetail().run,
+              mlflow: { uri: 'local://mlruns', run_id: 'mlf-1' },
+              sink_status: { trackio: { status: 'error', updated_at: '2026-12-16T00:00:00Z', error: 'sink failed' } },
+            },
+            metrics: [
+              { name: 'val_loss', step: 0, value: 2.0 },
+              { name: 'val_loss', step: 1, value: 1.5 },
+            ],
+          }),
+          error: null,
+          consecutiveErrors: 0,
+          pollingPaused: false,
+        }}
+        comparisonState={createEmptyComparisonState()}
+        compareBaselineId=""
+        compareCandidateId=""
+        compareAggregation="final"
+        onSelectRun={() => {}}
+        onRefreshRun={() => {}}
+        onRetryRuns={() => {}}
+        onCompareBaselineChange={() => {}}
+        onCompareCandidateChange={() => {}}
+        onCompareAggregationChange={() => {}}
+        onRunCompare={() => {}}
+      />,
+    );
+  });
+  assert.match(host.textContent!, /Observation index/);
+  assert.match(host.textContent!, /trackio: error/);
+  assert.match(host.textContent!, /sink failed/);
+  assert.match(host.textContent!, /temporary list outage/);
+  assert.match(host.textContent!, /belongs to another study/);
+  assert.equal(host.querySelectorAll('[role="listitem"] > button.run-list-row').length, 1);
+
+  // Now mount full App to test transient 503 -> recovery -> 3 consecutive failures -> SSE hidden/terminal guards -> close during compare.
+  let detailAttempt = 0;
+  let releaseCompare = () => {};
+  const originalFetch = globalThis.fetch;
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url === '/api/projects') {
+      return Response.json({ launch: 'proj-a', access: 'tok', projects: [{ id: 'proj-a', root: '/tmp/proj-a', online: true }] });
+    }
+    if (url.endsWith('/overview')) {
+      return Response.json({
+        project_id: 'proj-a',
+        initialized: true,
+        studies: [{ id: 'study-1', title: 'Study 1', active: true, coordinator: null, review: null, baseline: 'run-1' }],
+        threads: [{ id: 't-1', study_id: 'study-1', title: 'Main', archived: false, responding: false }],
+      });
+    }
+    if (url.endsWith('/threads/t-1')) {
+      return Response.json({ id: 't-1', project_id: 'proj-a', study_id: 'study-1', title: 'Main', archived: false, draft: '', mode: 'discuss', unsaved: false, messages: [] });
+    }
+    if (url.endsWith('/health')) {
+      return Response.json({ ok: true, project: '/tmp/proj-a', acp_mode: 'mock', acp_detail: 'mock', acp_available: true, version: '1.2.0' });
+    }
+    if (url.endsWith('/status')) {
+      return Response.json({
+        project: '/tmp/proj-a',
+        read_only_wal: true,
+        studies: [{ id: 'study-1', title: 'Study 1', hypothesis: 'H', mode: 'interactive', status: 'active', protocol_epoch: 1, root_run_id: 'run-1' }],
+        runs_count: 2,
+        active_runs: ['run-1'],
+        slot_pool: { mode: 'cpu', configured_max_concurrent_runs: 1, effective_max_concurrent_runs: 1, available_device_ids: [], leased_device_ids: [], free_device_ids: [], active_job_ids: [], active_run_ids: ['run-1'], free_slots: 0 },
+        jobs: [],
+        auto_mode: {},
+      });
+    }
+    if (url.includes('/runs?') || url.endsWith('/runs')) {
+      return Response.json({
+        total: 2,
+        runs: [
+          makeRunItem({ id: 'run-1', status: 'active' }),
+          makeRunItem({ id: 'run-2', name: 'cand', status: 'completed' }),
+        ],
+      });
+    }
+    if (url.includes('/compare')) {
+      await new Promise<void>((resolve, reject) => {
+        releaseCompare = resolve;
+        init?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
+      });
+      return Response.json({ error: 'unexpected' }, { status: 500 });
+    }
+    if (url.includes('/runs/run-1/diff')) {
+      return Response.json({ run_id: 'run-1', parent_run_id: null, worktree_branch: null, diff_stats: null, mutable_diff: null, patch: null });
+    }
+    if (url.includes('/runs/run-1/logs')) {
+      return Response.json({ run_id: 'run-1', status: 'active', stdout: { text: 'ok', bytes: 2 }, stderr: { text: '', bytes: 0 } });
+    }
+    if (url.includes('/runs/run-1')) {
+      detailAttempt += 1;
+      if (detailAttempt === 1) {
+        return Response.json(makeDetail({ run: { ...makeDetail().run, status: 'active' }, metrics: [{ name: 'val_loss', step: 0, value: 2.0 }], live: true }));
+      }
+      if (detailAttempt === 2) {
+        return Response.json({ error: 'HTTP 503 temporary' }, { status: 503 });
+      }
+      if (detailAttempt === 3) {
+        return Response.json(makeDetail({ run: { ...makeDetail().run, status: 'active' }, metrics: [{ name: 'val_loss', step: 0, value: 2.0 }, { name: 'val_loss', step: 5, value: 1.5 }], live: true }));
+      }
+      // Attempts 4, 5, 6 fail -> 3 consecutive failures must pause polling.
+      return Response.json({ error: 'HTTP 503 persistent' }, { status: 503 });
+    }
+    if (url.includes('/tree')) return Response.json({ study_id: 'study-1', tree: [] });
+    if (url.includes('/report-data')) return Response.json({ report: { study_id: 'study-1', metric: 'val_loss', direction: 'minimize', current_epoch: 1, epochs: [], runs: [] }, jobs: [] });
+    if (url.includes('/decision') || url.includes('/readiness')) return new Response(JSON.stringify({ error: 'none' }), { status: 404 });
+    return Response.json({});
+  }) as typeof globalThis.fetch;
+
+  const clickButton = async (matcher: (btn: HTMLButtonElement) => boolean, label: string) => {
+    await act(async () => {
+      const btn = [...host.querySelectorAll('button')].find(matcher);
+      assert.ok(btn, `Expected button: ${label}`);
+      btn.click();
+    });
+  };
+
+  try {
+    await act(async () => { root.render(<App />); });
+    await act(async () => { await Promise.resolve(); });
+    await clickButton(b => Boolean(b.textContent?.includes('Experiments')), 'Experiments');
+    await clickButton(b => Boolean(b.classList.contains('run-list-row') && b.textContent?.includes('run-1')), 'run-1');
+
+    // Attempt 1 succeeded -> 1 poll scheduled.
+    assert.equal(detailAttempt, 1);
+    assert.equal(scheduledPolls.filter(p => !p.cleared).length, 1);
+
+    // Attempt 2 returns HTTP 503 -> transient error shown AND retry IS scheduled!
+    const p1 = scheduledPolls.find(p => !p.cleared)!;
+    await act(async () => { p1.cleared = true; p1.fn(); });
+    assert.equal(detailAttempt, 2);
+    assert.match(host.textContent!, /Transient refresh error/);
+    assert.equal(scheduledPolls.filter(p => !p.cleared).length, 1, 'Transient 503 must schedule retry');
+
+    // Attempt 3 recovers -> transient error clears and next poll scheduled.
+    const p2 = scheduledPolls.find(p => !p.cleared)!;
+    await act(async () => { p2.cleared = true; p2.fn(); });
+    assert.equal(detailAttempt, 3);
+    assert.match(host.textContent!, /2 samples/);
+
+    // Hide page and emit 3 matching SSE events -> must NOT fire detail requests while hidden!
+    visibility = 'hidden';
+    await act(async () => { window.document.dispatchEvent(new window.Event('visibilitychange')); });
+    assert.equal(scheduledPolls.filter(p => !p.cleared).length, 0);
+    await act(async () => {
+      const es = MockEventSource.instances.at(-1);
+      es?.emit('mlstack', { project_id: 'proj-a', study_id: 'study-1', run_id: 'run-1', seq: 1, type: 'job.heartbeat', aggregate_id: 'run-1', payload: {} });
+      es?.emit('mlstack', { project_id: 'proj-a', study_id: 'study-1', run_id: 'run-1', seq: 2, type: 'job.heartbeat', aggregate_id: 'run-1', payload: {} });
+      es?.emit('mlstack', { project_id: 'proj-a', study_id: 'study-1', run_id: 'run-1', seq: 3, type: 'job.heartbeat', aggregate_id: 'run-1', payload: {} });
+    });
+    assert.equal(detailAttempt, 3, 'SSE events while hidden must not trigger detail fetches');
+
+    // Return visibility -> triggers attempt 4 (fails 1/3), then 5 (fails 2/3), then 6 (fails 3/3 -> paused, 0 polls scheduled).
+    visibility = 'visible';
+    await act(async () => { window.document.dispatchEvent(new window.Event('visibilitychange')); });
+    assert.equal(detailAttempt, 4);
+    for (const expected of [5, 6]) {
+      const next = scheduledPolls.find(p => !p.cleared)!;
+      assert.ok(next, `Expected retry timer before attempt ${expected}`);
+      await act(async () => { next.cleared = true; next.fn(); });
+      assert.equal(detailAttempt, expected);
+    }
+    assert.match(host.textContent!, /Live refresh paused/);
+    assert.equal(scheduledPolls.filter(p => !p.cleared).length, 0, '3 consecutive failures must stop polling');
+
+    // Start comparison, close panel while in-flight, reopen -> Compare button must NOT be stuck on Comparing…
+    const selects = host.querySelectorAll<HTMLSelectElement>('select[aria-label^="Comparison "]');
+    await act(async () => {
+      selects[0]!.value = 'run-1';
+      selects[0]!.dispatchEvent(new window.Event('change', { bubbles: true }));
+      selects[1]!.value = 'run-2';
+      selects[1]!.dispatchEvent(new window.Event('change', { bubbles: true }));
+    });
+    await clickButton(b => b.textContent === 'Compare', 'Compare');
+    assert.ok([...host.querySelectorAll('button')].some(b => b.textContent === 'Comparing…' && b.disabled));
+    await clickButton(b => b.getAttribute('aria-label') === 'Close experiments', 'Close experiments');
+    releaseCompare?.();
+    await clickButton(b => Boolean(b.textContent?.includes('Experiments')), 'Reopen Experiments');
+    const compareBtn = [...host.querySelectorAll('button')].find(b => b.textContent === 'Compare');
+    assert.ok(compareBtn && !compareBtn.disabled, 'Compare button must not remain stuck after close/reopen');
+  } finally {
+    globalThis.fetch = originalFetch;
+    await act(async () => root.unmount());
+    window.close();
+  }
+});

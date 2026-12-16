@@ -202,12 +202,21 @@ export interface ReportDataResponse {
   jobs: JobSummary[];
 }
 
+export interface TieBreakerDiffSummary {
+  run_id: string;
+  parent_run_id: string | null;
+  files_changed: number;
+  lines_added: number;
+  lines_removed: number;
+  mutable_paths_only: boolean;
+}
+
 export interface RunDiffResponse {
   run_id: string;
   parent_run_id: string | null;
   worktree_branch: string | null;
   diff_stats: { files_changed: number; lines_added: number; lines_removed: number } | null;
-  mutable_diff: string | null;
+  mutable_diff: TieBreakerDiffSummary | null;
   patch: string | null;
 }
 
@@ -316,7 +325,7 @@ export interface RunDetailRecord {
   evidence_provenance?: 'reported' | 'imported' | 'managed' | 'reproduced';
   spec: {
     name: string;
-    command: string[];
+    command?: string[];
     eval_command?: string[];
     job_kind?: 'train' | 'eval' | 'train_eval';
     metric: string;
@@ -357,7 +366,7 @@ export interface RunDetailRecord {
   } | null;
   metrics_evidence?: { run_id: string; kind: string; artifact: string; sha256: string; captured_at: string };
   checkpoints?: CheckpointRefSummary[];
-  capture?: { manifest: string; sha256: string; captured_at: string; status: 'complete' | 'error'; errors: string[] };
+  capture?: { manifest?: string; sha256: string; captured_at: string; status: 'complete' | 'error'; errors: string[] };
   capture_error?: string | null;
   import_source?: { uri: string; run_id: string; captured_at: string; previous_snapshot_id?: string; artifact_uri?: string };
   mlflow?: { uri: string; run_id: string } | null;
@@ -409,6 +418,7 @@ export interface RunDetailResponse {
   metrics: MetricPointSummary[];
   metric_error?: string;
   live: boolean;
+  step_provenance?: 'training_step' | 'observation_order';
   captured_files?: CapturedFileRef[];
   capture_manifest_error?: string;
   watchdog_events?: RunWatchdogEvent[];
@@ -452,6 +462,7 @@ export interface ComparisonResponse {
 export interface RunLogStream {
   text: string;
   truncated?: boolean;
+  bytes?: number;
   size_bytes?: number;
   error?: string;
 }

@@ -1345,7 +1345,7 @@ test('Sprint 11.1 Remediation (4, 7 & 8): ReadinessCard renders full commands/li
       parent_run_id: null,
       worktree_branch: 'mlstack/run-A',
       diff_stats: { files_changed: 1, lines_added: 1, lines_removed: 1 },
-      mutable_diff: 'DIFF_CONTENT_RUN_A',
+      mutable_diff: { run_id: 'run-A', parent_run_id: null, files_changed: 1, lines_added: 1, lines_removed: 1, mutable_paths_only: true },
       patch: 'PATCH_CONTENT_RUN_A',
     };
     const logsA: RunLogsResponse = {
@@ -1359,7 +1359,7 @@ test('Sprint 11.1 Remediation (4, 7 & 8): ReadinessCard renders full commands/li
       parent_run_id: 'run-A',
       worktree_branch: 'mlstack/run-B',
       diff_stats: { files_changed: 1, lines_added: 2, lines_removed: 1 },
-      mutable_diff: 'DIFF_CONTENT_RUN_B',
+      mutable_diff: { run_id: 'run-B', parent_run_id: 'run-A', files_changed: 1, lines_added: 2, lines_removed: 1, mutable_paths_only: true },
       patch: 'PATCH_CONTENT_RUN_B',
     };
     const logsB: RunLogsResponse = {

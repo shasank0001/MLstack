@@ -200,9 +200,16 @@ export const EvidenceAndDecision: React.FC<EvidenceAndDecisionProps> = ({
                 <span className="mono muted">run: {matchedRunDiff.run_id}</span>
                 {matchedRunDiff.parent_run_id && <span className="mono muted">parent: {matchedRunDiff.parent_run_id}</span>}
                 {matchedRunDiff.worktree_branch && <span className="badge">{matchedRunDiff.worktree_branch}</span>}
+                {matchedRunDiff.mutable_diff && (
+                  <span className="badge badge-accent">
+                    {matchedRunDiff.mutable_diff.files_changed} files (+{matchedRunDiff.mutable_diff.lines_added}/-
+                    {matchedRunDiff.mutable_diff.lines_removed})
+                    {matchedRunDiff.mutable_diff.mutable_paths_only ? ' · mutable paths' : ''}
+                  </span>
+                )}
               </div>
               <pre className="diff-box">
-                {matchedRunDiff.patch || matchedRunDiff.mutable_diff || '(No code changes recorded for this run)'}
+                {matchedRunDiff.patch || '(No code changes recorded for this run)'}
               </pre>
             </>
           )}
@@ -233,7 +240,9 @@ export const EvidenceAndDecision: React.FC<EvidenceAndDecisionProps> = ({
                 <div className="muted" style={{ marginBottom: 4 }}>
                   stdout (tail) · {matchedRunLogs.run_id}
                   {matchedRunLogs.stdout.truncated ? ' · truncated' : ''}
-                  {matchedRunLogs.stdout.size_bytes !== undefined ? ` · ${matchedRunLogs.stdout.size_bytes} B` : ''}
+                  {(matchedRunLogs.stdout.bytes ?? matchedRunLogs.stdout.size_bytes) !== undefined
+                    ? ` · ${matchedRunLogs.stdout.bytes ?? matchedRunLogs.stdout.size_bytes} B`
+                    : ''}
                 </div>
                 <pre className="diff-box">
                   {matchedRunLogs.stdout.error
@@ -245,7 +254,9 @@ export const EvidenceAndDecision: React.FC<EvidenceAndDecisionProps> = ({
                 <div className="muted" style={{ marginBottom: 4 }}>
                   stderr (tail) · {matchedRunLogs.run_id}
                   {matchedRunLogs.stderr.truncated ? ' · truncated' : ''}
-                  {matchedRunLogs.stderr.size_bytes !== undefined ? ` · ${matchedRunLogs.stderr.size_bytes} B` : ''}
+                  {(matchedRunLogs.stderr.bytes ?? matchedRunLogs.stderr.size_bytes) !== undefined
+                    ? ` · ${matchedRunLogs.stderr.bytes ?? matchedRunLogs.stderr.size_bytes} B`
+                    : ''}
                 </div>
                 <pre className="diff-box">
                   {matchedRunLogs.stderr.error
@@ -258,6 +269,9 @@ export const EvidenceAndDecision: React.FC<EvidenceAndDecisionProps> = ({
                   <div className="muted" style={{ marginBottom: 4 }}>
                     supervisor (tail) · {matchedRunLogs.run_id}
                     {matchedRunLogs.supervisor.truncated ? ' · truncated' : ''}
+                    {(matchedRunLogs.supervisor.bytes ?? matchedRunLogs.supervisor.size_bytes) !== undefined
+                      ? ` · ${matchedRunLogs.supervisor.bytes ?? matchedRunLogs.supervisor.size_bytes} B`
+                      : ''}
                   </div>
                   <pre className="diff-box">
                     {matchedRunLogs.supervisor.error

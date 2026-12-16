@@ -2,9 +2,9 @@ import { History, conflict, type Project } from './history.js';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
-import { dirname, extname, join, normalize, resolve, sep } from 'node:path';
+import { basename, dirname, extname, join, normalize, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { MetricPoint } from '@mlstack/contracts';
+import { resolveJobKind, type MetricPoint } from '@mlstack/contracts';
 import {
   alive,
   type Job,
@@ -211,6 +211,26 @@ function resolveAdapter(options: WorkbenchServerOptions): {
   }
 }
 
+function sanitizeUri(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (/^file:/i.test(trimmed) || trimmed.startsWith('/') || /^[a-zA-Z]:[\\/]/.test(trimmed)) {
+    const clean = trimmed.replace(/^file:\/\//i, '');
+    const name = basename(clean);
+    return name ? `local://${name}` : '[local path withheld]';
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.username || parsed.password) {
+      parsed.username = '';
+      parsed.password = '';
+    }
+    return publicText(parsed.toString());
+  } catch {
+    return publicText(trimmed);
+  }
+}
+
 function buildRunsListPayload(
   store: Store,
   options: { studyId?: string; status?: string; limit?: number },
@@ -218,15 +238,23 @@ function buildRunsListPayload(
   const listed = opListRuns(store, options);
   const runs = listed.runs.map(item => {
     const full = store.run(item.id);
+    const diffStats = item.diff_stats
+      ? {
+          files_changed: item.diff_stats.files_changed,
+          lines_added: item.diff_stats.lines_added,
+          lines_removed: item.diff_stats.lines_removed,
+        }
+      : null;
     return {
       ...item,
+      diff_stats: diffStats,
       direction: full.spec.direction,
       kind: full.kind,
       evidence_provenance: full.evidence_provenance ?? (full.kind === 'imported' ? 'imported' : 'managed'),
-      job_kind: full.spec.job_kind ?? 'train_eval',
+      job_kind: resolveJobKind(full.spec),
       seed: full.spec.seed ?? null,
       created_at: full.created_at,
-      ingestion_error: full.ingestion_error,
+      ingestion_error: full.ingestion_error ? publicText(full.ingestion_error) : null,
       wall_time_sec: full.summary_metrics?.wall_time_sec ?? full.diagnostics?.wall_time_sec ?? null,
       final_value: item.final_metric?.value ?? full.summary_metrics?.primary_final ?? null,
       final_step: item.final_metric?.step ?? null,
@@ -237,11 +265,12 @@ function buildRunsListPayload(
 
 function buildRunDetailPayload(store: Store, runId: string) {
   const detail = opShowRun(store, runId);
+  const { run, job } = detail;
   let capturedFiles: Array<{ path: string; role: string; size_bytes: number; sha256: string }> = [];
   let captureManifestError: string | null = null;
-  if (detail.run.capture) {
+  if (run.capture) {
     try {
-      const manifest = readCaptureManifest(store, detail.run);
+      const manifest = readCaptureManifest(store, run);
       if (manifest) {
         capturedFiles = manifest.files.map(file => ({
           path: file.path,
@@ -258,8 +287,8 @@ function buildRunDetailPayload(store: Store, runId: string) {
   for (const ev of store.events({ aggregate_id: runId, limit: 50 })) {
     eventMap.set(ev.seq, ev);
   }
-  if (detail.job?.id) {
-    for (const ev of store.events({ aggregate_id: detail.job.id, limit: 50 })) {
+  if (job?.id) {
+    for (const ev of store.events({ aggregate_id: job.id, limit: 50 })) {
       eventMap.set(ev.seq, ev);
     }
   }
@@ -285,11 +314,186 @@ function buildRunDetailPayload(store: Store, runId: string) {
         ...(typeof payload.sha256 === 'string' ? { sha256: payload.sha256 } : {}),
       };
     });
+
+  const safeRun = {
+    id: run.id,
+    study_id: run.study_id,
+    kind: run.kind,
+    evidence_provenance: run.evidence_provenance ?? (run.kind === 'imported' ? 'imported' : 'managed'),
+    spec: {
+      name: run.spec.name,
+      job_kind: resolveJobKind(run.spec),
+      metric: run.spec.metric,
+      direction: run.spec.direction,
+      protocol: run.spec.protocol,
+      ...(run.spec.seed !== undefined ? { seed: run.spec.seed } : {}),
+      ...(run.spec.split_digest ? { split_digest: run.spec.split_digest } : {}),
+      ...(run.spec.split_role ? { split_role: run.spec.split_role } : {}),
+      ...(run.spec.parent_run_id ? { parent_run_id: run.spec.parent_run_id } : {}),
+    },
+    provenance: run.provenance
+      ? {
+          source_digest: run.provenance.source_digest,
+          files: run.provenance.files,
+          git_commit: run.provenance.git_commit,
+          git_dirty: run.provenance.git_dirty,
+          platform: run.provenance.platform,
+          captured_at: run.provenance.captured_at,
+        }
+      : null,
+    status: run.status,
+    ingestion: run.ingestion,
+    ingestion_error: run.ingestion_error ? publicText(run.ingestion_error) : null,
+    created_at: run.created_at,
+    parent_run_id: run.parent_run_id ?? null,
+    protocol_epoch: run.protocol_epoch ?? 1,
+    worktree_branch: run.worktree_branch ?? null,
+    diff_stats: run.diff_stats
+      ? {
+          files_changed: run.diff_stats.files_changed,
+          lines_added: run.diff_stats.lines_added,
+          lines_removed: run.diff_stats.lines_removed,
+        }
+      : null,
+    summary_metrics: run.summary_metrics ?? null,
+    diagnostics: run.diagnostics
+      ? {
+          total_steps: run.diagnostics.total_steps,
+          steps_per_sec: run.diagnostics.steps_per_sec,
+          wall_time_sec: run.diagnostics.wall_time_sec,
+          peak_vram_mib: run.diagnostics.peak_vram_mib,
+          mean_gpu_util_pct: run.diagnostics.mean_gpu_util_pct,
+          train_val_gap: run.diagnostics.train_val_gap,
+          loss_slope_overall: run.diagnostics.loss_slope_overall,
+          watchdog_trigger: run.diagnostics.watchdog_trigger
+            ? {
+                tier: run.diagnostics.watchdog_trigger.tier,
+                code: run.diagnostics.watchdog_trigger.code,
+                reason: publicText(run.diagnostics.watchdog_trigger.reason).slice(0, 240),
+                triggered_at: run.diagnostics.watchdog_trigger.triggered_at,
+              }
+            : null,
+          flags: run.diagnostics.flags,
+        }
+      : null,
+    ...(run.metrics_evidence
+      ? {
+          metrics_evidence: {
+            run_id: run.metrics_evidence.run_id,
+            kind: run.metrics_evidence.kind,
+            artifact: basename(run.metrics_evidence.artifact),
+            sha256: run.metrics_evidence.sha256,
+            captured_at: run.metrics_evidence.captured_at,
+          },
+        }
+      : {}),
+    checkpoints: (run.checkpoints ?? []).map(ckpt => ({
+      run_id: ckpt.run_id,
+      step: ckpt.step,
+      path: basename(ckpt.path),
+      sha256: ckpt.sha256,
+    })),
+    ...(run.capture
+      ? {
+          capture: {
+            sha256: run.capture.sha256,
+            captured_at: run.capture.captured_at,
+            status: run.capture.status,
+            errors: run.capture.errors.map(e => publicText(e).slice(0, 240)),
+          },
+        }
+      : {}),
+    capture_error: run.capture_error ? publicText(run.capture_error) : null,
+    ...(run.import_source
+      ? {
+          import_source: {
+            uri: sanitizeUri(run.import_source.uri),
+            run_id: run.import_source.run_id,
+            captured_at: run.import_source.captured_at,
+          },
+        }
+      : {}),
+    mlflow: run.mlflow
+      ? { uri: sanitizeUri(run.mlflow.uri), run_id: run.mlflow.run_id }
+      : null,
+    mlflow_error: run.mlflow_error ? publicText(run.mlflow_error) : null,
+    sink_status: Object.fromEntries(
+      Object.entries(run.sink_status ?? {}).map(([name, info]) => [
+        name,
+        {
+          status: info.status,
+          updated_at: info.updated_at,
+          ...(info.error ? { error: publicText(info.error).slice(0, 240) } : {}),
+        },
+      ]),
+    ),
+  };
+
+  const safeJob = job
+    ? {
+        id: job.id,
+        run_id: job.run_id,
+        job_kind: job.job_kind ?? resolveJobKind(run.spec),
+        checkpoint_ref: job.checkpoint_ref
+          ? {
+              run_id: job.checkpoint_ref.run_id,
+              step: job.checkpoint_ref.step,
+              path: basename(job.checkpoint_ref.path),
+              sha256: job.checkpoint_ref.sha256,
+            }
+          : null,
+        status: job.status,
+        created_at: job.created_at,
+        started_at: job.started_at,
+        finished_at: job.finished_at,
+        heartbeat_at: job.heartbeat_at,
+        exit_code: job.exit_code,
+        signal: job.signal,
+        reason: job.reason ? publicText(job.reason).slice(0, 240) : null,
+        cancel_requested: job.cancel_requested,
+        device_ids: job.device_ids ?? null,
+        backend: job.backend,
+        lease: job.lease ?? null,
+        sandbox: job.sandbox
+          ? {
+              requested_mode: job.sandbox.requested_mode,
+              effective_mode: job.sandbox.effective_mode,
+              network_isolated: job.sandbox.network_isolated,
+              cgroups_applied: job.sandbox.cgroups_applied,
+              fallback_reason: job.sandbox.fallback_reason ? publicText(job.sandbox.fallback_reason).slice(0, 240) : null,
+            }
+          : null,
+        telemetry: job.telemetry ?? null,
+        watchdog_trigger: job.watchdog_trigger
+          ? {
+              tier: job.watchdog_trigger.tier,
+              code: job.watchdog_trigger.code,
+              reason: publicText(job.watchdog_trigger.reason).slice(0, 240),
+              triggered_at: job.watchdog_trigger.triggered_at,
+            }
+          : null,
+      }
+    : null;
+
   return {
-    ...detail,
+    run: safeRun,
+    job: safeJob,
+    metrics: detail.metrics,
+    ...(detail.metric_error ? { metric_error: publicText(detail.metric_error) } : {}),
+    live: detail.live,
+    step_provenance: run.spec.metrics_regex ? ('observation_order' as const) : ('training_step' as const),
     captured_files: capturedFiles,
     ...(captureManifestError ? { capture_manifest_error: captureManifestError } : {}),
     watchdog_events: watchdogEvents,
+  };
+}
+
+function sanitizeLogStream(stream: { text: string; truncated?: boolean; bytes?: number; error?: string }) {
+  return {
+    text: publicText(stream.text),
+    ...(stream.truncated !== undefined ? { truncated: stream.truncated } : {}),
+    ...(stream.bytes !== undefined ? { bytes: stream.bytes } : {}),
+    ...(stream.error ? { error: publicText(stream.error) } : {}),
   };
 }
 
@@ -1127,13 +1331,39 @@ export async function createWorkbenchServer(
           return;
         }
         if (method === 'GET' && action === 'diff') {
-          sendJson(res, 200, withReadStore(store => opRunDiff(store, runId)));
+          sendJson(res, 200, withReadStore(store => {
+            const raw = opRunDiff(store, runId);
+            return {
+              run_id: raw.run_id,
+              parent_run_id: raw.parent_run_id,
+              worktree_branch: raw.worktree_branch,
+              diff_stats: raw.diff_stats
+                ? {
+                    files_changed: raw.diff_stats.files_changed,
+                    lines_added: raw.diff_stats.lines_added,
+                    lines_removed: raw.diff_stats.lines_removed,
+                  }
+                : null,
+              mutable_diff: raw.mutable_diff,
+              patch: raw.patch !== null ? publicText(raw.patch) : null,
+            };
+          }));
           return;
         }
         if (method === 'GET' && action === 'logs') {
           const tailParam = urlObj.searchParams.get('tail');
           const tailBytes = tailParam ? Math.min(65536, Math.max(256, Number(tailParam))) : 6000;
-          sendJson(res, 200, withReadStore(store => opRunLogs(store, runId, tailBytes)));
+          sendJson(res, 200, withReadStore(store => {
+            const raw = opRunLogs(store, runId, tailBytes);
+            return {
+              run_id: raw.run_id,
+              status: raw.status,
+              stdout: sanitizeLogStream(raw.stdout),
+              stderr: sanitizeLogStream(raw.stderr),
+              supervisor: sanitizeLogStream(raw.supervisor),
+              ...(raw.live_metrics ? { live_metrics: raw.live_metrics } : {}),
+            };
+          }));
           return;
         }
         if (method === 'POST' && action === 'cancel') {

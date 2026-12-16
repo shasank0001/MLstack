@@ -54,7 +54,7 @@ const TrajectoryChart: React.FC<{
   const yOf = (v: number) => pad.t + ((maxY - v) / (maxY - minY)) * (H - pad.t - pad.b);
 
   return (
-    <svg viewBox={`0 0 ${W} ${H}`} className="chart-svg" role="img" aria-label="Epoch-separated metric trajectory">
+    <svg viewBox={`0 0 ${W} ${H}`} className="chart-svg" role="group" aria-label="Epoch-separated metric trajectory">
       {[0, 0.25, 0.5, 0.75, 1].map(f => {
         const v = minY + f * (maxY - minY);
         const y = yOf(v);
@@ -160,7 +160,7 @@ const ParetoChart: React.FC<{
   const yOf = (y: number) => pad.t + ((maxY - y) / (maxY - minY)) * (H - pad.t - pad.b);
 
   return (
-    <svg viewBox={`0 0 ${W} ${H}`} className="chart-svg" role="img" aria-label="Pareto frontier">
+    <svg viewBox={`0 0 ${W} ${H}`} className="chart-svg" role="group" aria-label="Pareto frontier">
       {epochs.map((ep, ei) => {
         const color = EPOCH_COLORS[ei % EPOCH_COLORS.length]!;
         return (

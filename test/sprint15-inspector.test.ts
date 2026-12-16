@@ -153,4 +153,52 @@ test('Sprint 15 server isolation: scoped runs, detail projections, mixed-study c
 
   // 8. Read-only GET endpoints never mutated ledger.db.
   assert.deepEqual(readFileSync(join(rootA, '.mlstack/ledger.db')), ledgerABefore);
+
+  // 9. Browser-safe projections redact secrets, omit command/host paths, use canonical resolveJobKind, and expose step_provenance.
+  const secretStore = new Store(rootA);
+  const fullRun = secretStore.run(run1.id);
+  fullRun.spec.command = [process.execPath, 'model.py', '--key', 'sk-cmd-secret-123456789012'];
+  fullRun.spec.metrics_regex = { accuracy: 'acc=([0-9.]+)' };
+  fullRun.ingestion_error = 'failed with token=ing-secret-tok-999';
+  fullRun.mlflow = { uri: 'file:///home/private-user/secret-mlruns', run_id: 'mlf-run-1' };
+  fullRun.mlflow_error = 'push failed api_key=sk-mlflow-secret-123456789012';
+  fullRun.import_source = {
+    uri: 'https://alice:url-pass-secret@tracker.example.com/exp?token=url-tok-secret',
+    run_id: 'ext-1',
+    captured_at: '2026-12-16T00:00:00Z',
+  };
+  fullRun.sink_status = {
+    trackio: { status: 'error', updated_at: '2026-12-16T00:00:00Z', error: 'password=sink-secret-pass' },
+  };
+  secretStore.put('runs', fullRun);
+  const runDirA = runDirectory(secretStore, run1.id);
+  writeFileSync(join(runDirA, 'stdout.log'), 'Authorization: Bearer log-secret-token-xyz\n');
+  writeFileSync(join(runDirA, 'diff.patch'), '+SECRET = "sk-diff-secret-123456789012"\n');
+  secretStore.close();
+
+  const safeListJson = JSON.stringify(await api(`/projects/${projA}/runs?study=${encodeURIComponent(study1.id)}`));
+  const safeDetailObj = await api(`/projects/${projA}/runs/${encodeURIComponent(run1.id)}?study=${encodeURIComponent(study1.id)}`);
+  const safeDetailJson = JSON.stringify(safeDetailObj);
+  const safeLogsJson = JSON.stringify(await api(`/projects/${projA}/runs/${encodeURIComponent(run1.id)}/logs?study=${encodeURIComponent(study1.id)}`));
+  const safeDiffJson = JSON.stringify(await api(`/projects/${projA}/runs/${encodeURIComponent(run1.id)}/diff?study=${encodeURIComponent(study1.id)}`));
+
+  assert.equal(safeDetailObj.run.spec.job_kind, 'train');
+  assert.equal(safeDetailObj.step_provenance, 'observation_order');
+  assert.equal('command' in safeDetailObj.run.spec, false);
+  assert.equal('worktree_path' in safeDetailObj.run, false);
+
+  const combined = safeListJson + safeDetailJson + safeLogsJson + safeDiffJson;
+  for (const forbidden of [
+    'sk-cmd-secret-123456789012',
+    'ing-secret-tok-999',
+    '/home/private-user/secret-mlruns',
+    'sk-mlflow-secret-123456789012',
+    'url-pass-secret',
+    'url-tok-secret',
+    'sink-secret-pass',
+    'log-secret-token-xyz',
+    'sk-diff-secret-123456789012',
+  ]) {
+    assert.equal(combined.includes(forbidden), false, `Serialized response leaked secret/path: ${forbidden}`);
+  }
 });
