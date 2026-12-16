@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { AgentTurnEvent, AgentTurnResult, AutoModeEvent } from '@mlstack/autonomy';
 
 /**
@@ -12,8 +13,8 @@ export type SafeUiTurnEvent =
   | { type: 'status'; state: string; timestamp: string };
 
 const SAFE_TURN_FAILURE_SUMMARIES: Record<'failed' | 'timeout' | 'cancelled', string> = {
-  failed: 'Agent turn failed due to an agent process or protocol error.',
-  timeout: 'Agent turn timed out before completing.',
+  failed: 'Agent turn failed. Check that agy acp is supported and sign in with agy before retrying.',
+  timeout: 'Agent turn timed out. Check the connection or try a shorter prompt.',
   cancelled: 'Agent turn was cancelled.',
 };
 
@@ -61,6 +62,21 @@ export function sanitizeAutoModeEvent(event: AutoModeEvent): AutoModeEvent {
   return event;
 }
 
+// ACP titles can contain command lines. Preserve only simple operation labels.
+function toolLabel(name: string): string {
+  return /^(?:inspect [\w.-]{1,48}|inspect_workspace|read_file|write_file|read|edit|search|execute|fetch|tool)$/i.test(name)
+    ? name : 'Tool';
+}
+
+function publicText(text: string): string {
+  if (containsRawAcpFailure(text)) return '[Agent diagnostic withheld]';
+  return text.replace(/(?:bearer\s+|(?:api[_-]?key|password|secret|token)\s*[:=]\s*["']?)[^\s"']+|(?:sk-|ghp_|github_pat_)[\w-]{12,}/gi, '[redacted]');
+}
+
+function publicId(id: string): string {
+  return createHash('sha256').update(String(id)).digest('hex').slice(0, 16);
+}
+
 export function sanitizeUiTurnEvent(event: AgentTurnEvent): SafeUiTurnEvent | null {
   if (!event || typeof event !== 'object') return null;
   switch (event.type) {
@@ -70,42 +86,58 @@ export function sanitizeUiTurnEvent(event: AgentTurnEvent): SafeUiTurnEvent | nu
     case 'message':
       return {
         type: 'message',
-        text: event.text,
+        text: publicText(event.text),
         timestamp: event.timestamp,
       };
     case 'tool_call':
       return {
         type: 'tool_call',
-        ...(event.callId !== undefined ? { callId: event.callId } : {}),
-        name: event.name,
-        ...(event.status !== undefined ? { status: event.status } : {}),
+        ...(event.callId !== undefined ? { callId: publicId(event.callId) } : {}),
+        name: toolLabel(event.name),
+        ...(event.status && ['pending', 'in_progress', 'completed', 'failed'].includes(event.status) ? { status: event.status } : {}),
         timestamp: event.timestamp,
       };
     case 'tool_result':
       return {
         type: 'tool_result',
-        ...(event.callId !== undefined ? { callId: event.callId } : {}),
-        ...(event.name !== undefined ? { name: event.name } : {}),
+        ...(event.callId !== undefined ? { callId: publicId(event.callId) } : {}),
+        ...(event.name !== undefined ? { name: toolLabel(event.name) } : {}),
         timestamp: event.timestamp,
       };
     case 'permission':
       return {
         type: 'permission',
-        ...(event.requestId !== undefined ? { requestId: event.requestId } : {}),
-        action: event.action,
+        action: /^(read|write|edit|execute|unknown|read workspace state|edit repository files)(?:$|:)/i.exec(event.action)?.[1] ?? 'tool request',
         allowed: Boolean(event.allowed),
-        reason: event.reason,
+        reason: event.allowed ? 'Permitted by host policy' : 'Blocked by host policy',
         timestamp: event.timestamp,
       };
     case 'status':
       return {
         type: 'status',
-        state: event.state,
+        state: ['session_started', 'authentication_required', 'initialization_failed'].includes(event.state) ? event.state : 'update',
         timestamp: event.timestamp,
       };
     default:
       return null;
   }
+}
+
+// Keep unfinished tokens and credential prefixes across ACP chunk boundaries.
+// The HTTP summary is authoritative for the last (possibly unterminated) token.
+export function createUiEventStream() {
+  let pending = '';
+  return (event: AgentTurnEvent): SafeUiTurnEvent | null => {
+    if (event.type !== 'message') return sanitizeUiTurnEvent(event);
+    pending += event.text;
+    let boundary = pending.length;
+    while (boundary && !/\s/.test(pending[boundary - 1]!)) boundary--;
+    if (!boundary) return null;
+    const prefix = pending.slice(0, boundary);
+    if (/(?:bearer|api[_-]?key|password|secret|token)\s*[:=]?\s*$/i.test(prefix)) return null;
+    pending = pending.slice(boundary);
+    return sanitizeUiTurnEvent({ ...event, text: prefix });
+  };
 }
 
 export function sanitizeUiTurnEvents(events: AgentTurnEvent[] | undefined): SafeUiTurnEvent[] {
@@ -125,11 +157,13 @@ export function sanitizeInteractiveTurnResult(
   result: { summary: string; status: AgentTurnResult['status']; events: SafeUiTurnEvent[] };
   events: SafeUiTurnEvent[];
 } {
-  const safeEvents = sanitizeUiTurnEvents(result.events ?? fallbackEvents);
+  const events = result.events ?? fallbackEvents;
+  // Never return a second, chunk-split copy of the visible text.
+  const safeEvents = sanitizeUiTurnEvents(events.filter(event => event.type !== 'message'));
   const safeSummary =
     result.status === 'failed' || result.status === 'timeout' || result.status === 'cancelled'
       ? SAFE_TURN_FAILURE_SUMMARIES[result.status]
-      : result.summary;
+      : publicText(result.summary);
   return {
     result: {
       summary: safeSummary,

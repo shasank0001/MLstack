@@ -1,0 +1,108 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { createWorkbenchServer } from '../apps/workbench/server/http.js';
+import { createUiEventStream, sanitizeInteractiveTurnResult } from '../apps/workbench/server/sanitize.js';
+import {
+  acceptScopedChatSseEvent, beginScopedChatTurn, createScopedChatState, finishScopedChatTurn,
+  setScopedChatDraft, studyScopeKey,
+} from '../apps/workbench/src/state.js';
+
+const timestamp = '2026-12-16T00:00:00Z';
+const user = { role: 'user', mode: 'discuss', id: 'u', timestamp, text: 'hello' } as const;
+
+test('reconnect ignores replay and gaps, preserves repeated chunks and reconciles the origin once', () => {
+  const a = studyScopeKey('A');
+  const b = studyScopeKey('B');
+  assert.notEqual(studyScopeKey('__onboarding__'), studyScopeKey(null));
+  let state = beginScopedChatTurn(createScopedChatState(), a, 'turn', user);
+  state = setScopedChatDraft(state, b, 'keep this');
+  const push = (sequence: number, study_id = 'A', client_id = 'tab') => {
+    state = acceptScopedChatSseEvent(state, {
+      sequence, source: 'chat', study_id, client_id, turn_id: 'turn',
+      event: { type: 'message', text: 'ha', timestamp },
+    }, 'tab');
+  };
+  push(1, 'B');
+  push(1, 'A', 'other');
+  assert.equal(state.liveEventsByScope[a]?.length, 0);
+  for (let i = 1; i <= 21; i++) push(i);
+  push(21);
+  push(23);
+  assert.equal(state.liveEventsByScope[a]?.length, 21);
+  const final = { ...user, id: 'a-turn', role: 'assistant' as const, text: 'ha'.repeat(23) };
+  state = finishScopedChatTurn(state, a, 'turn', final);
+  push(22);
+  assert.equal(finishScopedChatTurn(state, a, 'turn', final), state);
+  assert.deepEqual(state.messagesByScope[a], [user, final]);
+  assert.deepEqual(state.liveEventsByScope[a], []);
+  assert.equal(state.messagesByScope[b], undefined);
+  assert.equal(state.draftByScope[b], 'keep this');
+});
+
+test('UI projection excludes split credentials, diagnostic text, tool payloads and reasoning', () => {
+  const stream = createUiEventStream();
+  const frames = ['hello Be', 'arer ', 'private', 'Value end '].map(text => stream({ type: 'message', text, timestamp }));
+  assert.match(JSON.stringify(frames), /hello/);
+  assert.doesNotMatch(JSON.stringify(frames), /private|Value/);
+  const result = sanitizeInteractiveTurnResult({
+    status: 'failed', summary: 'ACP RPC error private', transcriptRef: 'private',
+    events: [
+      { type: 'thought', text: 'private', timestamp },
+      { type: 'tool_call', name: 'shell private', input: 'private', callId: 'private', timestamp },
+      { type: 'permission', requestId: 'private', action: 'write:private', reason: 'private', allowed: false, timestamp },
+      { type: 'tool_result', callId: 'private', output: 'private', timestamp },
+    ],
+  }, []);
+  assert.doesNotMatch(JSON.stringify(result), /private/);
+  assert.equal(result.events.length, 3);
+});
+
+test('missing executable fails closed, explicit mock streams and can stop mid-answer', async () => {
+  const projectRoot = mkdtempSync(join(tmpdir(), 'mlstack-chat-'));
+  const original = process.env.MLSTACK_ANTIGRAVITY_ACP_BIN;
+  process.env.MLSTACK_ANTIGRAVITY_ACP_BIN = join(projectRoot, 'missing');
+  try {
+    for (const mockAcp of [false, true]) {
+      const server = await createWorkbenchServer({ projectRoot, mockAcp, port: 0 });
+      const abort = new AbortController();
+      try {
+        const health = await (await fetch(server.url + '/api/health')).json() as { acp_mode: string; acp_available: boolean };
+        assert.equal(health.acp_available, mockAcp);
+        assert.equal(health.acp_mode, mockAcp ? 'mock' : 'antigravity');
+        const post = (action: string) => fetch(server.url + '/api/chat/' + action, {
+          method: 'POST', headers: { 'X-MLStack-Token': server.token, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ prompt: 'edit baseline', client_id: 'tab', turn_id: 't', mode: 'discuss' }),
+        });
+        if (!mockAcp) {
+          assert.equal((await post('turn')).status, 503);
+          continue;
+        }
+        const response = await fetch(server.url + '/api/events/stream?client_id=tab&study=__none__',
+          { signal: AbortSignal.any([abort.signal, AbortSignal.timeout(5000)]) });
+        const reader = response.body!.getReader();
+        const pending = post('turn');
+        let output = '';
+        while (!output.includes('"type":"message"')) {
+          const part = await reader.read();
+          assert.ok(!part.done);
+          output += new TextDecoder().decode(part.value);
+        }
+        assert.match(output, /"sequence":1,/);
+        assert.match(output, /"allowed":false/);
+        await post('cancel');
+        const result = await (await pending).json() as { result: { status: string } };
+        assert.equal(result.result.status, 'cancelled');
+      } finally {
+        abort.abort();
+        await server.close();
+      }
+    }
+  } finally {
+    if (original === undefined) delete process.env.MLSTACK_ANTIGRAVITY_ACP_BIN;
+    else process.env.MLSTACK_ANTIGRAVITY_ACP_BIN = original;
+    rmSync(projectRoot, { recursive: true, force: true });
+  }
+});

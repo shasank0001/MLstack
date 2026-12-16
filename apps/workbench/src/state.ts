@@ -13,7 +13,7 @@ import type {
 export const ONBOARDING_SCOPE = '__onboarding__';
 
 export function studyScopeKey(studyId: string | null | undefined): string {
-  return studyId && studyId.trim() ? studyId.trim() : ONBOARDING_SCOPE;
+  return studyId && studyId.trim() ? `study:${studyId.trim()}` : ONBOARDING_SCOPE;
 }
 
 /**

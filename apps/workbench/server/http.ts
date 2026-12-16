@@ -59,6 +59,7 @@ import { AutoModeController } from './auto-mode-controller.js';
 import { MockAntigravityAcpAdapter } from './mock-acp.js';
 import {
   sanitizeAutoModeEvent,
+  createUiEventStream,
   sanitizeInteractiveTurnResult,
   sanitizePublicFailureMessage,
   sanitizeUiTurnEvent,
@@ -1001,6 +1002,7 @@ export async function createWorkbenchServer(
       };
       res.once('close', onDisconnect);
 
+      const projectEvent = createUiEventStream();
       let sequence = 0;
       const turnEvents: AgentTurnEvent[] = [];
       let result: Awaited<ReturnType<AgentAdapter['runTurn']>>;
@@ -1022,7 +1024,7 @@ export async function createWorkbenchServer(
           signal: turnController.signal,
           onEvent: (ev) => {
             turnEvents.push(ev);
-            const safeEv = sanitizeUiTurnEvent(ev);
+            const safeEv = projectEvent(ev);
             if (!safeEv) return;
             broadcastSse(
               'chat_event',
