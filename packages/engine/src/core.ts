@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync, copyFileSync, statSync } from 'node:fs';
+import { realpathSync, existsSync, mkdirSync, readFileSync, writeFileSync, copyFileSync, statSync } from 'node:fs';
 import { join, dirname, relative } from 'node:path';
 import {
   externalImportToRunRecord,
@@ -189,6 +189,7 @@ export function readLiveMetrics(store: Store, run: Run, overridePath?: string): 
     return [];
   }
   try {
+    if (realpathSync(jsonl) !== jsonl || statSync(jsonl).nlink !== 1) return [];
     if (statSync(jsonl).size > 32 * 1024 * 1024) return [];
     const raw = readFileSync(jsonl, 'utf8');
     if (!raw.trim()) return [];

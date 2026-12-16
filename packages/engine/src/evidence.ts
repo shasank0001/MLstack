@@ -26,9 +26,10 @@ const STREAM_CHUNK_BYTES = 1024 * 1024; // 1 MiB chunks for streaming checkpoint
 export function readTail(path: string, maxBytes = 6000): { text: string; truncated: boolean; bytes: number; error?: string } {
   let fd: number | undefined;
   try {
-    fd = openSync(path, 'r');
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    if (realpathSync('/proc/self/fd/' + fd) !== resolve(path)) throw new Error('Linked evidence path');
     const info = fstatSync(fd);
-    if (!info.isFile()) throw new Error('Log is not a regular file');
+    if (!info.isFile() || info.nlink !== 1) throw new Error('Log is not a regular file');
     const bytes = info.size;
     maxBytes = Math.max(0, Math.min(262144, Math.floor(maxBytes) || 0));
     const buffer = Buffer.alloc(Math.min(maxBytes, bytes));

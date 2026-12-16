@@ -1630,7 +1630,7 @@ export function prepareStudyUnlockApproval(store: Store, studyId: string): Prepa
     throw new Error('Stored unlock patch file escapes repository root');
   }
   const st = lstatSafe(storedPatch);
-  if (!st || st.isSymbolicLink() || !st.isFile()) {
+  if (!st || st.isSymbolicLink() || !st.isFile() || st.nlink !== 1 || realpathSync(storedPatch) !== storedPatch) {
     throw new Error('Stored unlock patch file is missing or is not a regular file');
   }
   if (st.size === 0 || st.size > MAX_IMMUTABLE_FILE_BYTES) {

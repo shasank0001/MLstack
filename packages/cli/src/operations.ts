@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
 import {
   adoptBaselineRun,
@@ -424,8 +424,9 @@ export function opRunDiff(store: Store, runId: string) {
   }
   let patch: string | null = null;
   if (existsSync(patchFile)) {
-    const size = statSync(patchFile).size;
-    patch = size <= 256 * 1024 ? readFileSync(patchFile, 'utf8') : readTail(patchFile, 256 * 1024).text;
+    const result = readTail(patchFile, 256 * 1024);
+    if (result.error) throw new Error('Cannot read run patch safely');
+    patch = result.text;
   }
   const mutableDiff = runMutableDiffVsParent(store, run);
   return {
