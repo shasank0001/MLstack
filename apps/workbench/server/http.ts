@@ -10,6 +10,8 @@ import {
   type Job,
   detectAvailableGpuIds,
   metricPoints,
+  metricsJsonlPath,
+  metricsPath,
   readCaptureManifest,
   readLiveMetrics,
   Store,
@@ -65,8 +67,8 @@ import { ApprovalBindingStore } from './approvals.js';
 import { AutoModeController } from './auto-mode-controller.js';
 import { MockAntigravityAcpAdapter } from './mock-acp.js';
 import {
-  publicText,
   sanitizeAutoModeEvent,
+  sanitizeBrowserText,
   createUiEventStream,
   sanitizeInteractiveTurnResult,
   sanitizePublicFailureMessage,
@@ -215,20 +217,98 @@ function sanitizeUri(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return '';
   if (/^file:/i.test(trimmed) || trimmed.startsWith('/') || /^[a-zA-Z]:[\\/]/.test(trimmed)) {
-    const clean = trimmed.replace(/^file:\/\//i, '');
+    const withoutQuery = trimmed.split(/[?#]/, 1)[0] ?? '';
+    const clean = withoutQuery.replace(/^file:\/\//i, '');
     const name = basename(clean);
     return name ? `local://${name}` : '[local path withheld]';
   }
   try {
     const parsed = new URL(trimmed);
-    if (parsed.username || parsed.password) {
-      parsed.username = '';
-      parsed.password = '';
-    }
-    return publicText(parsed.toString());
+    parsed.username = '';
+    parsed.password = '';
+    parsed.search = '';
+    parsed.hash = '';
+    return sanitizeBrowserText(parsed.toString());
   } catch {
-    return publicText(trimmed);
+    const withoutQuery = trimmed.split(/[?#]/, 1)[0] ?? '';
+    return sanitizeBrowserText(withoutQuery);
   }
+}
+
+function projectBrowserJob(job: Job, fallbackJobKind?: ReturnType<typeof resolveJobKind>) {
+  return {
+    id: job.id,
+    run_id: job.run_id,
+    job_kind: job.job_kind ?? fallbackJobKind,
+    checkpoint_ref: job.checkpoint_ref
+      ? {
+          run_id: job.checkpoint_ref.run_id,
+          step: job.checkpoint_ref.step,
+          path: basename(job.checkpoint_ref.path),
+          sha256: job.checkpoint_ref.sha256,
+        }
+      : null,
+    status: job.status,
+    created_at: job.created_at,
+    started_at: job.started_at,
+    finished_at: job.finished_at,
+    heartbeat_at: job.heartbeat_at,
+    exit_code: job.exit_code,
+    signal: job.signal,
+    reason: job.reason ? sanitizeBrowserText(job.reason).slice(0, 240) : null,
+    cancel_requested: job.cancel_requested,
+    device_ids: job.device_ids ?? null,
+    backend: job.backend,
+    lease: job.lease ?? null,
+    sandbox: job.sandbox
+      ? {
+          requested_mode: job.sandbox.requested_mode,
+          effective_mode: job.sandbox.effective_mode,
+          network_isolated: job.sandbox.network_isolated,
+          cgroups_applied: job.sandbox.cgroups_applied,
+          fallback_reason: job.sandbox.fallback_reason ? sanitizeBrowserText(job.sandbox.fallback_reason).slice(0, 240) : null,
+        }
+      : null,
+    telemetry: job.telemetry ?? null,
+    watchdog_trigger: job.watchdog_trigger
+      ? {
+          tier: job.watchdog_trigger.tier,
+          code: job.watchdog_trigger.code,
+          reason: sanitizeBrowserText(job.watchdog_trigger.reason).slice(0, 240),
+          triggered_at: job.watchdog_trigger.triggered_at,
+        }
+      : null,
+  };
+}
+
+function sanitizeLedgerEventPayload(payload: unknown): Record<string, unknown> {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return {};
+  const obj = payload as Record<string, unknown>;
+  const safe: Record<string, unknown> = {};
+  if (typeof obj.code === 'string') safe.code = obj.code;
+  if (typeof obj.tier === 'number') safe.tier = obj.tier;
+  if (typeof obj.status === 'string') safe.status = obj.status;
+  if (typeof obj.sink === 'string') safe.sink = obj.sink;
+  if (typeof obj.step === 'number') safe.step = obj.step;
+  if (typeof obj.sha256 === 'string') safe.sha256 = obj.sha256;
+  if (typeof obj.triggered_at === 'string') safe.triggered_at = obj.triggered_at;
+  if (typeof obj.reason === 'string') safe.reason = sanitizeBrowserText(obj.reason).slice(0, 240);
+  if (typeof obj.error === 'string') safe.error = sanitizeBrowserText(obj.error).slice(0, 240);
+  return safe;
+}
+
+function resolveStepProvenance(store: Store, run: Run): 'training_step' | 'observation_order' {
+  const regexMap = run.spec.metrics_regex;
+  if (!regexMap || Object.keys(regexMap).length === 0) return 'training_step';
+  let hasStructured = false;
+  try {
+    hasStructured = existsSync(metricsJsonlPath(store, run)) || existsSync(metricsPath(store, run));
+  } catch {
+    hasStructured = false;
+  }
+  if (hasStructured) return 'training_step';
+  const primaryPattern = regexMap[run.spec.metric] ?? Object.values(regexMap)[0] ?? '';
+  return /\(\?<step>/.test(primaryPattern) ? 'training_step' : 'observation_order';
 }
 
 function buildRunsListPayload(
@@ -254,7 +334,7 @@ function buildRunsListPayload(
       job_kind: resolveJobKind(full.spec),
       seed: full.spec.seed ?? null,
       created_at: full.created_at,
-      ingestion_error: full.ingestion_error ? publicText(full.ingestion_error) : null,
+      ingestion_error: full.ingestion_error ? sanitizeBrowserText(full.ingestion_error) : null,
       wall_time_sec: full.summary_metrics?.wall_time_sec ?? full.diagnostics?.wall_time_sec ?? null,
       final_value: item.final_metric?.value ?? full.summary_metrics?.primary_final ?? null,
       final_step: item.final_metric?.step ?? null,
@@ -308,7 +388,7 @@ function buildRunDetailPayload(store: Store, runId: string) {
         created_at: ev.created_at,
         ...(typeof payload.code === 'string' ? { code: payload.code } : {}),
         ...(typeof payload.tier === 'number' ? { tier: payload.tier } : {}),
-        ...(typeof payload.reason === 'string' ? { reason: publicText(payload.reason).slice(0, 240) } : {}),
+        ...(typeof payload.reason === 'string' ? { reason: sanitizeBrowserText(payload.reason).slice(0, 240) } : {}),
         ...(typeof payload.triggered_at === 'string' ? { triggered_at: payload.triggered_at } : {}),
         ...(typeof payload.step === 'number' ? { step: payload.step } : {}),
         ...(typeof payload.sha256 === 'string' ? { sha256: payload.sha256 } : {}),
@@ -343,7 +423,7 @@ function buildRunDetailPayload(store: Store, runId: string) {
       : null,
     status: run.status,
     ingestion: run.ingestion,
-    ingestion_error: run.ingestion_error ? publicText(run.ingestion_error) : null,
+    ingestion_error: run.ingestion_error ? sanitizeBrowserText(run.ingestion_error) : null,
     created_at: run.created_at,
     parent_run_id: run.parent_run_id ?? null,
     protocol_epoch: run.protocol_epoch ?? 1,
@@ -369,7 +449,7 @@ function buildRunDetailPayload(store: Store, runId: string) {
             ? {
                 tier: run.diagnostics.watchdog_trigger.tier,
                 code: run.diagnostics.watchdog_trigger.code,
-                reason: publicText(run.diagnostics.watchdog_trigger.reason).slice(0, 240),
+                reason: sanitizeBrowserText(run.diagnostics.watchdog_trigger.reason).slice(0, 240),
                 triggered_at: run.diagnostics.watchdog_trigger.triggered_at,
               }
             : null,
@@ -399,11 +479,11 @@ function buildRunDetailPayload(store: Store, runId: string) {
             sha256: run.capture.sha256,
             captured_at: run.capture.captured_at,
             status: run.capture.status,
-            errors: run.capture.errors.map(e => publicText(e).slice(0, 240)),
+            errors: run.capture.errors.map(e => sanitizeBrowserText(e).slice(0, 240)),
           },
         }
       : {}),
-    capture_error: run.capture_error ? publicText(run.capture_error) : null,
+    capture_error: run.capture_error ? sanitizeBrowserText(run.capture_error) : null,
     ...(run.import_source
       ? {
           import_source: {
@@ -416,72 +496,28 @@ function buildRunDetailPayload(store: Store, runId: string) {
     mlflow: run.mlflow
       ? { uri: sanitizeUri(run.mlflow.uri), run_id: run.mlflow.run_id }
       : null,
-    mlflow_error: run.mlflow_error ? publicText(run.mlflow_error) : null,
+    mlflow_error: run.mlflow_error ? sanitizeBrowserText(run.mlflow_error) : null,
     sink_status: Object.fromEntries(
       Object.entries(run.sink_status ?? {}).map(([name, info]) => [
         name,
         {
           status: info.status,
           updated_at: info.updated_at,
-          ...(info.error ? { error: publicText(info.error).slice(0, 240) } : {}),
+          ...(info.error ? { error: sanitizeBrowserText(info.error).slice(0, 240) } : {}),
         },
       ]),
     ),
   };
 
-  const safeJob = job
-    ? {
-        id: job.id,
-        run_id: job.run_id,
-        job_kind: job.job_kind ?? resolveJobKind(run.spec),
-        checkpoint_ref: job.checkpoint_ref
-          ? {
-              run_id: job.checkpoint_ref.run_id,
-              step: job.checkpoint_ref.step,
-              path: basename(job.checkpoint_ref.path),
-              sha256: job.checkpoint_ref.sha256,
-            }
-          : null,
-        status: job.status,
-        created_at: job.created_at,
-        started_at: job.started_at,
-        finished_at: job.finished_at,
-        heartbeat_at: job.heartbeat_at,
-        exit_code: job.exit_code,
-        signal: job.signal,
-        reason: job.reason ? publicText(job.reason).slice(0, 240) : null,
-        cancel_requested: job.cancel_requested,
-        device_ids: job.device_ids ?? null,
-        backend: job.backend,
-        lease: job.lease ?? null,
-        sandbox: job.sandbox
-          ? {
-              requested_mode: job.sandbox.requested_mode,
-              effective_mode: job.sandbox.effective_mode,
-              network_isolated: job.sandbox.network_isolated,
-              cgroups_applied: job.sandbox.cgroups_applied,
-              fallback_reason: job.sandbox.fallback_reason ? publicText(job.sandbox.fallback_reason).slice(0, 240) : null,
-            }
-          : null,
-        telemetry: job.telemetry ?? null,
-        watchdog_trigger: job.watchdog_trigger
-          ? {
-              tier: job.watchdog_trigger.tier,
-              code: job.watchdog_trigger.code,
-              reason: publicText(job.watchdog_trigger.reason).slice(0, 240),
-              triggered_at: job.watchdog_trigger.triggered_at,
-            }
-          : null,
-      }
-    : null;
+  const safeJob = job ? projectBrowserJob(job, resolveJobKind(run.spec)) : null;
 
   return {
     run: safeRun,
     job: safeJob,
     metrics: detail.metrics,
-    ...(detail.metric_error ? { metric_error: publicText(detail.metric_error) } : {}),
+    ...(detail.metric_error ? { metric_error: sanitizeBrowserText(detail.metric_error) } : {}),
     live: detail.live,
-    step_provenance: run.spec.metrics_regex ? ('observation_order' as const) : ('training_step' as const),
+    step_provenance: resolveStepProvenance(store, run),
     captured_files: capturedFiles,
     ...(captureManifestError ? { capture_manifest_error: captureManifestError } : {}),
     watchdog_events: watchdogEvents,
@@ -490,10 +526,10 @@ function buildRunDetailPayload(store: Store, runId: string) {
 
 function sanitizeLogStream(stream: { text: string; truncated?: boolean; bytes?: number; error?: string }) {
   return {
-    text: publicText(stream.text),
+    text: sanitizeBrowserText(stream.text),
     ...(stream.truncated !== undefined ? { truncated: stream.truncated } : {}),
     ...(stream.bytes !== undefined ? { bytes: stream.bytes } : {}),
-    ...(stream.error ? { error: publicText(stream.error) } : {}),
+    ...(stream.error ? { error: sanitizeBrowserText(stream.error) } : {}),
   };
 }
 
@@ -522,9 +558,10 @@ function buildStudyReportPayload(store: Store, studyId: string) {
       ? { metric: packet.best_run.metric, value: packet.best_run.value }
       : null,
   });
-  const jobs = store.list('jobs').filter((j): j is { run_id: string } & Record<string, unknown> => {
-    return Boolean(j && typeof j === 'object' && runs.some(r => r.id === (j as { run_id?: string }).run_id));
-  });
+  const jobs = store
+    .list<Job>('jobs')
+    .filter(j => runs.some(r => r.id === j.run_id))
+    .map(j => projectBrowserJob(j));
   return { report: reportData, jobs };
 }
 
@@ -911,7 +948,14 @@ export async function createWorkbenchServer(
           });
           if (result.maxSeq > lastSeq) lastSeq = result.maxSeq;
           for (const ev of result.events) {
-            res.write(`id: ${ev.seq}\nevent: mlstack\ndata: ${JSON.stringify({ ...ev, project_id: project.id, source: 'ledger' })}\n\n`);
+            res.write(
+              `id: ${ev.seq}\nevent: mlstack\ndata: ${JSON.stringify({
+                ...ev,
+                payload: sanitizeLedgerEventPayload(ev.payload),
+                project_id: project.id,
+                source: 'ledger',
+              })}\n\n`,
+            );
           }
         } catch {
           // Ledger may not be initialized yet; keep stream alive until created.
@@ -1345,7 +1389,7 @@ export async function createWorkbenchServer(
                   }
                 : null,
               mutable_diff: raw.mutable_diff,
-              patch: raw.patch !== null ? publicText(raw.patch) : null,
+              patch: raw.patch !== null ? sanitizeBrowserText(raw.patch) : null,
             };
           }));
           return;

@@ -727,7 +727,7 @@ test('transient polling failure retries and recovers, 3 consecutive failures pau
     );
   });
   assert.match(host.textContent!, /2 files \(\+10\/-3\)/);
-  assert.match(host.textContent!, /No code changes recorded/);
+  assert.match(host.textContent!, /Patch text unavailable for this run/);
 
   // Also verify observation_order label, independent sink errors, runsError preservation, and cross-study adopted baseline guard.
   await act(async () => {
@@ -912,6 +912,8 @@ test('transient polling failure retries and recovers, 3 consecutive failures pau
       assert.equal(detailAttempt, expected);
     }
     assert.match(host.textContent!, /Live refresh paused/);
+    assert.match(host.textContent!, /Live paused/);
+    assert.doesNotMatch(host.textContent!, /Live \(2s\)/);
     assert.equal(scheduledPolls.filter(p => !p.cleared).length, 0, '3 consecutive failures must stop polling');
 
     // Start comparison, close panel while in-flight, reopen -> Compare button must NOT be stuck on Comparing…

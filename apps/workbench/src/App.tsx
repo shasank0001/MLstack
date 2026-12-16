@@ -397,10 +397,28 @@ function Workspace({ thread, tab, access, drafts, pending, temporary }: Conversa
   );
 
   // Single rate-limited scheduler for all automatic live-refresh triggers (SSE reconnect, ledger events, visibility return).
-  const triggerAutoRunDetailRefresh = useCallback(() => {
+  // For terminal runs, periodic polling remains stopped; only relevant post-terminal evidence events
+  // (ingestion, diagnostics, capture, sink publication, checkpoints) trigger a coalesced one-shot reconciliation.
+  const triggerAutoRunDetailRefresh = useCallback((eventType?: string) => {
     const activeRunId = selectedRunIdRef.current;
     const state = runDetailStateRef.current;
     if (!activeRunId || detailInFlightRef.current) return;
+    if (!inspectorVisibleRef.current || !pageVisibleRef.current || state.pollingPaused) return;
+
+    const isPostTerminalEvidenceEvent =
+      typeof eventType === 'string' &&
+      /^(?:metrics\.|artifacts\.|diagnostics\.|sink\.|mlflow\.|checkpoint_saved)/.test(eventType);
+
+    if (state.detail && !state.detail.live) {
+      if (!isPostTerminalEvidenceEvent) return;
+      if (detailPollTimerRef.current !== null) return;
+      detailPollTimerRef.current = window.setTimeout(() => {
+        detailPollTimerRef.current = null;
+        loadRunDetail(activeRunId, { isBackgroundRefresh: true });
+      }, 250);
+      return;
+    }
+
     if (
       !shouldPollRunDetail({
         panelVisible: inspectorVisibleRef.current,
@@ -633,7 +651,7 @@ function Workspace({ thread, tab, access, drafts, pending, temporary }: Conversa
         });
         const activeRunId = selectedRunIdRef.current;
         if (activeRunId && (parsed.run_id === activeRunId || parsed.aggregate_id === activeRunId)) {
-          triggerAutoRunDetailRefresh();
+          triggerAutoRunDetailRefresh(parsed.type);
         }
       } catch {
         /* ignore */

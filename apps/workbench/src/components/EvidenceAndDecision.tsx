@@ -209,7 +209,10 @@ export const EvidenceAndDecision: React.FC<EvidenceAndDecisionProps> = ({
                 )}
               </div>
               <pre className="diff-box">
-                {matchedRunDiff.patch || '(No code changes recorded for this run)'}
+                {matchedRunDiff.patch ||
+                  ((matchedRunDiff.mutable_diff?.files_changed ?? matchedRunDiff.diff_stats?.files_changed ?? 0) > 0
+                    ? '(Patch text unavailable for this run)'
+                    : '(No code changes recorded for this run)')}
               </pre>
             </>
           )}

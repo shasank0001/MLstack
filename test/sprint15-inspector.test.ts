@@ -39,7 +39,7 @@ test('Sprint 15 server isolation: scoped runs, detail projections, mixed-study c
   const study1 = createStudy(storeA, 'Study One', 'Test hypothesis 1');
   const study2 = createStudy(storeA, 'Study Two', 'Test hypothesis 2');
 
-  const run1 = propose(storeA, study1.id, spec('baseline-run'));
+  const run1 = propose(storeA, study1.id, { ...spec(), name: 'baseline-run' });
   approve(storeA, run1.id);
   launch(storeA, run1.id);
   await settled(storeA, run1.id);
@@ -154,16 +154,17 @@ test('Sprint 15 server isolation: scoped runs, detail projections, mixed-study c
   // 8. Read-only GET endpoints never mutated ledger.db.
   assert.deepEqual(readFileSync(join(rootA, '.mlstack/ledger.db')), ledgerABefore);
 
-  // 9. Browser-safe projections redact secrets, omit command/host paths, use canonical resolveJobKind, and expose step_provenance.
+  // 9. Browser-safe projections redact secrets, host paths, query signatures, JSON passwords, and URL userinfo;
+  //    report-data projects jobs safely; step_provenance reflects actual ingestion source and named step capture.
   const secretStore = new Store(rootA);
   const fullRun = secretStore.run(run1.id);
   fullRun.spec.command = [process.execPath, 'model.py', '--key', 'sk-cmd-secret-123456789012'];
   fullRun.spec.metrics_regex = { accuracy: 'acc=([0-9.]+)' };
-  fullRun.ingestion_error = 'failed with token=ing-secret-tok-999';
-  fullRun.mlflow = { uri: 'file:///home/private-user/secret-mlruns', run_id: 'mlf-run-1' };
+  fullRun.ingestion_error = 'failed reading /home/example/internal/train/metrics.json with token=ing-secret-tok-999';
+  fullRun.mlflow = { uri: 'file:///tmp/work/mlruns?token=TEST_QUERY', run_id: 'mlf-run-1' };
   fullRun.mlflow_error = 'push failed api_key=sk-mlflow-secret-123456789012';
   fullRun.import_source = {
-    uri: 'https://alice:url-pass-secret@tracker.example.com/exp?token=url-tok-secret',
+    uri: 'https://alice:url-pass-secret@tracker.example.com/exp?X-Amz-Signature=TEST_SIG&token=url-tok-secret',
     run_id: 'ext-1',
     captured_at: '2026-12-16T00:00:00Z',
   };
@@ -172,8 +173,23 @@ test('Sprint 15 server isolation: scoped runs, detail projections, mixed-study c
   };
   secretStore.put('runs', fullRun);
   const runDirA = runDirectory(secretStore, run1.id);
-  writeFileSync(join(runDirA, 'stdout.log'), 'Authorization: Bearer log-secret-token-xyz\n');
+  writeFileSync(
+    join(runDirA, 'stdout.log'),
+    'Authorization: Bearer log-secret-token-xyz\n{"password":"TEST_VALUE"}\nhttps://sample:TEST_PASS@host.example/path\n',
+  );
   writeFileSync(join(runDirA, 'diff.patch'), '+SECRET = "sk-diff-secret-123456789012"\n');
+
+  // Create two regex-only runs (no structured metrics files): one with (?<step>...) and one without.
+  const regexNamedStep = propose(secretStore, study1.id, {
+    ...spec(),
+    name: 'regex-named-step',
+    metrics_regex: { accuracy: 'step=(?<step>\\d+)\\s+acc=(?<value>[0-9.]+)' },
+  });
+  const regexAutoIndex = propose(secretStore, study1.id, {
+    ...spec(),
+    name: 'regex-auto-index',
+    metrics_regex: { accuracy: 'acc=([0-9.]+)' },
+  });
   secretStore.close();
 
   const safeListJson = JSON.stringify(await api(`/projects/${projA}/runs?study=${encodeURIComponent(study1.id)}`));
@@ -181,17 +197,28 @@ test('Sprint 15 server isolation: scoped runs, detail projections, mixed-study c
   const safeDetailJson = JSON.stringify(safeDetailObj);
   const safeLogsJson = JSON.stringify(await api(`/projects/${projA}/runs/${encodeURIComponent(run1.id)}/logs?study=${encodeURIComponent(study1.id)}`));
   const safeDiffJson = JSON.stringify(await api(`/projects/${projA}/runs/${encodeURIComponent(run1.id)}/diff?study=${encodeURIComponent(study1.id)}`));
+  const safeReportObj = await api(`/projects/${projA}/studies/${encodeURIComponent(study1.id)}/report-data`);
+  const namedStepDetail = await api(`/projects/${projA}/runs/${encodeURIComponent(regexNamedStep.id)}?study=${encodeURIComponent(study1.id)}`);
+  const autoIndexDetail = await api(`/projects/${projA}/runs/${encodeURIComponent(regexAutoIndex.id)}?study=${encodeURIComponent(study1.id)}`);
 
   assert.equal(safeDetailObj.run.spec.job_kind, 'train');
-  assert.equal(safeDetailObj.step_provenance, 'observation_order');
+  // run1 has structured metrics.json on disk, so step_provenance remains training_step even with regex configured.
+  assert.equal(safeDetailObj.step_provenance, 'training_step');
+  assert.equal(namedStepDetail.step_provenance, 'training_step');
+  assert.equal(autoIndexDetail.step_provenance, 'observation_order');
   assert.equal('command' in safeDetailObj.run.spec, false);
   assert.equal('worktree_path' in safeDetailObj.run, false);
+  assert.ok(safeReportObj.jobs.every((j: Record<string, unknown>) => !('worker' in j) && !('child' in j)));
 
-  const combined = safeListJson + safeDetailJson + safeLogsJson + safeDiffJson;
+  const combined = safeListJson + safeDetailJson + safeLogsJson + safeDiffJson + JSON.stringify(safeReportObj);
   for (const forbidden of [
     'sk-cmd-secret-123456789012',
     'ing-secret-tok-999',
-    '/home/private-user/secret-mlruns',
+    '/home/example/internal/train/metrics.json',
+    'TEST_QUERY',
+    'TEST_SIG',
+    'TEST_VALUE',
+    'TEST_PASS',
     'sk-mlflow-secret-123456789012',
     'url-pass-secret',
     'url-tok-secret',

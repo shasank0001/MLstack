@@ -73,6 +73,18 @@ export function publicText(text: string): string {
   return text.replace(/(?:bearer\s+|(?:api[_-]?key|password|secret|token)\s*[:=]\s*["']?)[^\s"']+|(?:sk-|ghp_|github_pat_)[\w-]{12,}/gi, '[redacted]');
 }
 
+/**
+ * Browser-safe text redaction for run diagnostics, errors, diffs, logs, and event payloads.
+ * Strips structured JSON credentials, URL userinfo, signed query params, and absolute host paths.
+ */
+export function sanitizeBrowserText(text: string): string {
+  return publicText(text)
+    .replace(/"(?:api[_-]?key|password|secret|token|authorization|access[_-]?token|refresh[_-]?token|x-amz-signature|x-amz-credential)"\s*:\s*"[^"]*"/gi, '"[redacted]":"[redacted]"')
+    .replace(/\b(https?:\/\/)[^/\s@]+:[^/\s@]+@/gi, '$1[redacted]@')
+    .replace(/([?&](?:x-amz-signature|x-amz-credential|x-amz-security-token|sig|signature|token|api[_-]?key|access_token)=)[^&\s"'#]+/gi, '$1[redacted]')
+    .replace(/(?:file:\/\/)?\/(?:home|root|Users|tmp|var|etc|opt|mnt)\/[^\s"'`<>)}\],;]+/g, '[path]');
+}
+
 function publicId(id: string): string {
   return createHash('sha256').update(String(id)).digest('hex').slice(0, 16);
 }

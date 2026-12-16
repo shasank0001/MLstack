@@ -253,8 +253,8 @@ const RunDetailView: React.FC<{
         {run.spec.job_kind && <span className="badge">{run.spec.job_kind}</span>}
         {run.spec.seed !== undefined && <span className="badge">seed {run.spec.seed}</span>}
         {live && (
-          <span className="badge badge-accent">
-            {refreshing ? 'Refreshing…' : `Live (${LIVE_RUN_POLL_INTERVAL_MS / 1000}s)`}
+          <span className={`badge ${pollingPaused ? 'badge-warn' : 'badge-accent'}`}>
+            {pollingPaused ? 'Live paused' : refreshing ? 'Refreshing…' : `Live (${LIVE_RUN_POLL_INTERVAL_MS / 1000}s)`}
           </span>
         )}
         <button type="button" className="push" onClick={onRefreshRun} disabled={refreshing}>
