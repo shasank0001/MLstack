@@ -13,8 +13,8 @@ export type SafeUiTurnEvent =
   | { type: 'status'; state: string; timestamp: string };
 
 const SAFE_TURN_FAILURE_SUMMARIES: Record<'failed' | 'timeout' | 'cancelled', string> = {
-  failed: 'Agent turn failed. Check that agy acp is supported and sign in with agy before retrying.',
-  timeout: 'Agent turn timed out. Check the connection or try a shorter prompt.',
+  failed: 'Agent turn failed due to an agent process or protocol error.',
+  timeout: 'Agent turn timed out before completing.',
   cancelled: 'Agent turn was cancelled.',
 };
 
@@ -115,7 +115,7 @@ export function sanitizeUiTurnEvent(event: AgentTurnEvent): SafeUiTurnEvent | nu
     case 'status':
       return {
         type: 'status',
-        state: ['session_started', 'authentication_required', 'initialization_failed'].includes(event.state) ? event.state : 'update',
+        state: ['session_started', 'auth_required', 'initialization_failed'].includes(event.state) ? event.state : 'update',
         timestamp: event.timestamp,
       };
     default:

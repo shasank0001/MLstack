@@ -909,6 +909,29 @@ export async function createWorkbenchServer(
       }
     }
 
+    // Explicit setup check only. Never send a prompt, return provider text or
+    // rediscover a different executable from the environment.
+    if (method === 'POST' && pathname === '/api/chat/check') {
+      if (!(adapter instanceof AntigravityAcpAdapter) || acpMode === 'mock') return sendJson(res, 409, { error: 'No local ACP launch configuration to check.' });
+      try {
+        const check = await adapter.checkConnection({
+          cwd: projectRoot, verifySession: true,
+        });
+        const detail = {
+          ready: 'ACP v1 session opened successfully. The test session has closed.',
+          auth_required: 'Sign in with agy in a terminal, then check again.',
+          not_configured: 'Verify the configured executable and restart the workbench.',
+          protocol_error: 'Expected ACP v1. Verify that the CLI supports agy acp.',
+          timeout: 'ACP timed out. Check the local CLI and authentication.',
+          failed: 'Session failed. Check agy acp and sign in with agy.',
+        }[check.state];
+        sendJson(res, 200, { state: check.state, detail });
+      } catch {
+        sendJson(res, 502, { error: 'Could not check ACP setup.' });
+      }
+      return;
+    }
+
     // Cancel an in-flight interactive chat turn (does not stop Auto Mode or detached jobs): POST /api/chat/cancel
     if (method === 'POST' && pathname === '/api/chat/cancel') {
       const body = await readJsonBody(req);

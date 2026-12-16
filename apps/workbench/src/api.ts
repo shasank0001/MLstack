@@ -12,7 +12,7 @@ import type {
   RunTreeNode,
   StatusResponse,
   StudyReadinessReport,
-} from './types';
+} from './types.js';
 
 function readSessionToken(): string {
   const meta = document.querySelector('meta[name="mlstack-session-token"]');
@@ -232,3 +232,6 @@ export const cancelChatTurn = (options: { turnId?: string; clientId?: string; st
       ...(options.studyId !== undefined ? { study_id: options.studyId } : {}),
     }),
   });
+
+export const checkAgent = () =>
+  apiFetch<{ state: string; detail: string }>('/api/chat/check', { method: 'POST', body: '{}' });

@@ -1,4 +1,5 @@
-import { useMemo } from 'react';
+import { checkAgent } from '../api.js';
+import { useMemo, useState } from 'react';
 import {
   AssistantRuntimeProvider, ThreadPrimitive, useAuiState, useExternalStoreRuntime,
   type ThreadMessageLike,
@@ -61,6 +62,8 @@ function Message() {
 const components = { Message };
 export default function AgentChat(props: ChatPanelProps) {
   const { messages, busy, turnId, liveEvents, mode, onSend, draft, onDraftChange, available, acpMode } = props;
+  const [checking, setChecking] = useState(false);
+  const [diagnostic, setDiagnostic] = useState('');
   const last = messages.at(-1);
   const thread = useMemo<ChatMessage[]>(() => {
     if (!turnId || !last) return messages;
@@ -91,18 +94,32 @@ export default function AgentChat(props: ChatPanelProps) {
         <span role="status">{acpMode === 'mock' ? 'Offline mock' : !available ? 'ACP offline'
           : connected ? 'ACP session active' : busy ? 'Connecting…' : 'Antigravity · idle'}</span>
       </div>
-      <small>{props.acpDetail}</small>
+      <small>{props.acpDetail} {available && acpMode === 'antigravity' &&
+        <button disabled={busy || checking} onClick={async () => {
+          setChecking(true);
+          try {
+            setDiagnostic((await checkAgent()).detail);
+          } catch {
+            setDiagnostic('Could not check ACP. Verify the workbench connection.');
+          } finally {
+            setChecking(false);
+          }
+        }}>{checking ? 'Checking…' : 'Check connection'}</button>}
+      </small>
+      {diagnostic && <small role="status">{diagnostic}</small>}
       <ThreadPrimitive.Viewport className="conversation-feed">
         {!messages.length && <div className="intro">
           <strong>Where should we start?</strong>
-          <button onClick={() => onDraftChange('Review the study contract and explain what is missing before Auto Mode.')}>Check readiness</button>
-          <button onClick={() => onDraftChange('Review the baseline and propose the next hypothesis.')}>Explore the baseline</button>
+          <button disabled={!!draft} onClick={() => onDraftChange('Review the study contract and explain what is missing before Auto Mode.')}>Check readiness</button>
+          <button disabled={!!draft} onClick={() => onDraftChange('Review the baseline and propose the next hypothesis.')}>Explore the baseline</button>
         </div>}
         <ThreadPrimitive.Messages components={components} />
       </ThreadPrimitive.Viewport>
       {previous?.role === 'user' && last?.role === 'assistant' &&
         (last.status === 'failed' || last.status === 'timeout' || last.status === 'cancelled') &&
-        <div role="alert">Review the previous turn before resending. {last.mode !== 'discuss' && 'Check for partial changes.'}
+        <div role="alert">{last.events?.some(event => event.state === 'auth_required') ? 'Sign in with agy and check the connection. '
+            : last.status === 'timeout' ? 'Check the connection or try a shorter prompt. '
+            : last.status === 'failed' ? 'Check the agent connection before resending. ' : 'Generation stopped. '}{last.mode !== 'discuss' && 'Check for partial changes.'}
           <button disabled={!!draft} onClick={() => onDraftChange(previous.text)}>Restore prompt</button>
           {last.mode === 'discuss' && mode === 'discuss' && last.status !== 'cancelled' &&
             <button disabled={!available} onClick={() => runtime.thread.append(previous.text)}>Retry</button>}

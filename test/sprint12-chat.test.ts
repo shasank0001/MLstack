@@ -1,6 +1,7 @@
+import { pickPermissionOptionId } from '../integrations/agents/antigravity/permissions.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createWorkbenchServer } from '../apps/workbench/server/http.js';
@@ -105,4 +106,47 @@ test('missing executable fails closed, explicit mock streams and can stop mid-an
     else process.env.MLSTACK_ANTIGRAVITY_ACP_BIN = original;
     rmSync(projectRoot, { recursive: true, force: true });
   }
+});
+
+test('explicit connection check requires CSRF, checks session auth and suppresses raw RPC output', async () => {
+  const projectRoot = mkdtempSync(join(tmpdir(), 'mlstack-check-'));
+  const original = process.env.MLSTACK_ANTIGRAVITY_ACP_BIN;
+  const cli = join(projectRoot, 'agy');
+  writeFileSync(cli, `#!/usr/bin/env node
+const rl = require('node:readline').createInterface({ input: process.stdin });
+rl.on('line', line => {
+  const { id, method } = JSON.parse(line);
+  if (process.argv[2] !== 'acp') process.exit(1);
+  const body = method === 'initialize' ? { result: { protocolVersion: 1 } }
+    : method === 'session/new' ? { error: { code: -32000, message: 'Authentication required private' } }
+    : { result: {} };
+  console.log(JSON.stringify({ jsonrpc: '2.0', id, ...body }));
+});
+`, { mode: 0o700 });
+  process.env.MLSTACK_ANTIGRAVITY_ACP_BIN = cli;
+  try {
+    const handle = await createWorkbenchServer({ projectRoot, port: 0 });
+    try {
+      const url = handle.url + '/api/chat/check';
+      assert.equal((await fetch(url, { method: 'POST' })).status, 403);
+      const response = await fetch(url, { method: 'POST', headers: { 'X-MLStack-Token': handle.token } });
+      const data = await response.text();
+      assert.doesNotMatch(data, /private/);
+      assert.equal(JSON.parse(data).state, 'auth_required');
+    } finally {
+      await handle.close();
+    }
+  } finally {
+    if (original === undefined) delete process.env.MLSTACK_ANTIGRAVITY_ACP_BIN;
+    else process.env.MLSTACK_ANTIGRAVITY_ACP_BIN = original;
+    rmSync(projectRoot, { recursive: true, force: true });
+  }
+});
+
+test('ambiguous permission option IDs and labels never grant a persistent or refused action', () => {
+  const persistent = { optionId: 'allow_once', kind: 'allow_always', name: 'Allow now' };
+  assert.equal(pickPermissionOptionId([persistent], true), null);
+  assert.equal(pickPermissionOptionId([persistent], false), null);
+  assert.equal(pickPermissionOptionId([persistent, { optionId: 'allow_once', kind: 'allow_once' }], true), null);
+  assert.equal(pickPermissionOptionId([{ optionId: 'yes', kind: 'allow_once' }], true), 'yes');
 });
