@@ -1,5 +1,6 @@
 import { existsSync, lstatSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { AgentAdapterPermissions } from '@mlstack/autonomy';
 
 export interface AcpPermissionOption {
@@ -15,7 +16,7 @@ export interface AcpPermissionRequestParams {
     title?: string;
     kind?: string;
     rawInput?: Record<string, unknown>;
-    locations?: Array<{ path?: string }>;
+    locations?: Array<{ path?: string; uri?: string }>;
   };
   options?: AcpPermissionOption[];
 }
@@ -44,6 +45,16 @@ const PATH_INPUT_KEYS = [
   'file_path',
   'target_file',
   'TargetFile',
+  'targetPath',
+  'target_path',
+  'AbsolutePath',
+  'DirectoryPath',
+  'TargetDir',
+  'SearchPath',
+  'SrcPath',
+  'DestPath',
+  'outputPath',
+  'output_path',
   'source',
   'Source',
   'destination',
@@ -54,26 +65,77 @@ const PATH_INPUT_KEYS = [
   'newPath',
   'from',
   'to',
+  'uri',
+  'fileUri',
+  'file_uri',
+  'dir',
+  'directory',
+  'cwd',
+  'workingDirectory',
+  'working_directory',
   'paths',
   'files',
+  'edits',
 ] as const;
+
+// Reject ASCII control chars, ambiguous Unicode spaces, zero-width chars, and BiDi overrides/isolates.
+const AMBIGUOUS_UNICODE_PATH_RE = /[\x00-\x1F\x7F\u00A0\u061C\u2000-\u200F\u202A-\u202F\u205F\u2066-\u2069\u3000\uFEFF]/;
+
+function normalizeCandidatePathString(raw: string): string {
+  if (raw !== raw.trim()) return '\0';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('file://')) {
+    try {
+      return fileURLToPath(trimmed);
+    } catch {
+      return trimmed;
+    }
+  }
+  return trimmed;
+}
+
+function collectPathsFromValue(val: unknown, paths: Set<string>, depth = 0): void {
+  if (depth > 3 || val === null || val === undefined) return;
+  if (typeof val === 'string') {
+    const norm = normalizeCandidatePathString(val);
+    if (norm) paths.add(norm);
+    return;
+  }
+  if (Array.isArray(val)) {
+    for (const item of val) {
+      collectPathsFromValue(item, paths, depth + 1);
+    }
+    return;
+  }
+  if (typeof val === 'object') {
+    const obj = val as Record<string, unknown>;
+    for (const key of PATH_INPUT_KEYS) {
+      if (obj[key] !== undefined) {
+        collectPathsFromValue(obj[key], paths, depth + 1);
+      }
+    }
+  }
+}
 
 function extractTargetPaths(params: AcpPermissionRequestParams): string[] {
   const paths = new Set<string>();
   const tc = params.toolCall;
   if (!tc) return [];
   for (const loc of tc.locations ?? []) {
-    if (typeof loc.path === 'string' && loc.path.trim()) paths.add(loc.path.trim());
+    if (typeof loc.path === 'string') {
+      const norm = normalizeCandidatePathString(loc.path);
+      if (norm) paths.add(norm);
+    }
+    if (typeof loc.uri === 'string') {
+      const norm = normalizeCandidatePathString(loc.uri);
+      if (norm) paths.add(norm);
+    }
   }
   const raw = tc.rawInput ?? {};
   for (const key of PATH_INPUT_KEYS) {
-    const val = raw[key];
-    if (typeof val === 'string' && val.trim()) {
-      paths.add(val.trim());
-    } else if (Array.isArray(val)) {
-      for (const item of val) {
-        if (typeof item === 'string' && item.trim()) paths.add(item.trim());
-      }
+    if (raw[key] !== undefined) {
+      collectPathsFromValue(raw[key], paths, 0);
     }
   }
   return [...paths];
@@ -108,32 +170,36 @@ function classifyToolAction(params: AcpPermissionRequestParams): 'read' | 'write
   return 'execute';
 }
 
-function pickOptionId(options: AcpPermissionOption[] | undefined, allow: boolean): string | null {
+export function pickPermissionOptionId(
+  options: AcpPermissionOption[] | undefined,
+  allow: boolean,
+): string | null {
   if (!Array.isArray(options) || options.length === 0) return null;
-  if (allow) {
-    // Never grant persistent `allow_always` which could bypass per-path checks on later tool calls.
-    const match =
-      options.find(o => o.kind === 'allow_once') ??
-      options.find(o => /^allow(_once)?$|^approve$|^accept$|^yes$/i.test(`${o.kind ?? ''}`) || /^allow(_once)?$/i.test(o.optionId));
-    return match?.optionId ?? null;
-  }
-  const match =
-    options.find(o => o.kind === 'reject_once') ??
-    options.find(o => o.kind === 'reject_always') ??
-    options.find(o => /reject|deny|cancel|no/i.test(`${o.kind ?? ''} ${o.optionId} ${o.name ?? ''}`));
-  return match?.optionId ?? null;
+  // Labels are provider prose. Never match "Allow now" as a denial or
+  // downgrade a persistent option to a one-shot grant based on its ID.
+  const match = allow
+    ? options.find(o => o.kind === 'allow_once')
+    : options.find(o => o.kind === 'reject_once') ??
+      options.find(o => !o.kind && /^(reject|deny|cancel)(?:_once|_now)?$/i.test(o.optionId));
+  if (!match?.optionId || options.filter(o => o.optionId === match.optionId).length !== 1) return null;
+  return match.optionId;
 }
 
 /**
- * Resolve a target path against `realRoot` while rejecting any symlink along its segments
- * and verifying the nearest existing ancestor's `realpathSync` remains strictly inside `realRoot`.
+ * Resolve a target path against `realRoot` while rejecting ambiguous Unicode/control chars,
+ * any symlink along its segments, and verifying the nearest existing ancestor's `realpathSync`
+ * remains strictly inside `realRoot`.
  */
 function resolveSafeCanonicalRelativePath(
   realRoot: string,
   targetPath: string,
 ): { ok: true; rel: string } | { ok: false; reason: string } {
-  if (!targetPath || targetPath.includes('\0')) {
+  if (!targetPath || targetPath.includes('\0') || targetPath.includes('\\') ||
+      targetPath.split('/').includes('..') || /^[a-z][a-z0-9+.-]*:/i.test(targetPath)) {
     return { ok: false, reason: `Invalid path: ${targetPath}` };
+  }
+  if (AMBIGUOUS_UNICODE_PATH_RE.test(targetPath) || targetPath !== targetPath.normalize('NFC')) {
+    return { ok: false, reason: 'Path contains ambiguous Unicode or control characters' };
   }
   const lexicalAbs = isAbsolute(targetPath) ? resolve(targetPath) : resolve(realRoot, targetPath);
   const lexicalRel = relative(realRoot, lexicalAbs);
@@ -183,9 +249,9 @@ function resolveSafeCanonicalRelativePath(
 
 /**
  * Evaluate an ACP `session/request_permission` call strictly against MLStack host permissions.
- * Fail-closed: canonicalizes `worktreeDir` via `realpathSync`, rejects symlinks/escapes,
- * checks destructive tool kinds before title heuristics, enforces `immutable_paths` before `plan` rules,
- * and never grants `allow_always`.
+ * Fail-closed: canonicalizes `worktreeDir` via `realpathSync`, rejects ambiguous Unicode paths
+ * and symlinks/escapes, checks destructive tool kinds before title heuristics, enforces
+ * `immutable_paths` before `plan` rules, and never grants `allow_always`.
  */
 export function evaluateAcpPermission(
   params: AcpPermissionRequestParams,
@@ -204,14 +270,14 @@ export function evaluateAcpPermission(
   const targetPaths = extractTargetPaths(params);
 
   const decide = (allowed: boolean, reason: string): AcpPermissionDecision => {
-    const optionId = pickOptionId(params.options, allowed);
+    const optionId = pickPermissionOptionId(params.options, allowed);
     // If allowed was requested but no safe non-persistent allow_once option exists (when options were provided), fail closed.
     if (allowed && Array.isArray(params.options) && params.options.length > 0 && !optionId) {
       return {
         allowed: false,
         action,
         reason: 'Refusing persistent allow_always option; no safe allow_once option available',
-        optionId: pickOptionId(params.options, false),
+        optionId: pickPermissionOptionId(params.options, false),
       };
     }
     return { allowed, action, reason, optionId };
@@ -231,7 +297,10 @@ export function evaluateAcpPermission(
 
   if (actionKind === 'execute') {
     if (permissions.mode !== 'act' || !permissions.allow_execution) {
-      return decide(false, `Execution is forbidden (mode=${permissions.mode}, allow_execution=${permissions.allow_execution})`);
+      return decide(
+        false,
+        `Execution is forbidden (mode=${permissions.mode}, allow_execution=${permissions.allow_execution})`,
+      );
     }
     return decide(true, 'Execution permitted in act mode with allow_execution=true');
   }

@@ -8,22 +8,46 @@ import type {
   AgentTurnResult,
   ProposedRunSpecInput,
 } from '@mlstack/autonomy';
+import { buildAcpTurnPrompt } from './context.js';
+import {
+  classifyAcpFailure,
+  probeAntigravityAcp,
+  type AntigravityAcpDiagnostics,
+  type AntigravityProbeOptions,
+} from './diagnostics.js';
 import {
   discoverAntigravityAcpBinary,
   type AntigravityBinaryDiscoveryOptions,
 } from './discovery.js';
 import {
   evaluateAcpPermission,
+  pickPermissionOptionId,
   type AcpPermissionDecision,
   type AcpPermissionRequestParams,
 } from './permissions.js';
-import { AcpStdioClient } from './protocol.js';
+import {
+  AcpProtocolError,
+  AcpStdioClient,
+  AcpTimeoutError,
+  DEFAULT_ACP_CLIENT_CAPABILITIES,
+  SUPPORTED_ACP_PROTOCOL_VERSION,
+  validateAcpInitializeResult,
+} from './protocol.js';
 
 export interface AntigravityAcpAdapterOptions extends AntigravityBinaryDiscoveryOptions {
   /** Client metadata sent during ACP `initialize`. */
   clientInfo?: { name: string; version: string };
   /** Optional directory for JSONL turn transcripts (defaults to `<worktreeDir>/.mlstack/transcripts` when `.mlstack` exists). */
   transcriptDir?: string | null;
+  /** Grace window in ms after sending `session/cancel` before force-closing the subprocess (default 75ms). */
+  cancelGraceMs?: number;
+  /**
+   * Forward bounded interactive study/mode context when running interactive turns
+   * (where `request.prompt` is distinct from `statePacket.prompt`). Default: true.
+   */
+  forwardInteractiveContext?: boolean;
+  /** Maximum characters for the interactive context preamble (default 3200). */
+  maxInteractiveContextChars?: number;
   /** Optional hook to further restrict (never widen) permission decisions. */
   onPermissionRequest?: (
     params: AcpPermissionRequestParams,
@@ -31,39 +55,102 @@ export interface AntigravityAcpAdapterOptions extends AntigravityBinaryDiscovery
   ) => Promise<boolean> | boolean;
 }
 
-function parseSessionUpdate(params: unknown): AgentTurnEvent | null {
+function extractTextFromContent(content: unknown, fallbackText: unknown): string {
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    const parts: string[] = [];
+    for (const block of content) {
+      if (typeof block === 'string') {
+        parts.push(block);
+      } else if (block && typeof block === 'object') {
+        const rec = block as Record<string, unknown>;
+        if ((rec.type === undefined || rec.type === 'text') && typeof rec.text === 'string') parts.push(rec.text);
+      }
+    }
+    if (parts.length > 0) return parts.join('');
+  } else if (content && typeof content === 'object') {
+    const rec = content as Record<string, unknown>;
+    if ((rec.type === undefined || rec.type === 'text') && typeof rec.text === 'string') return rec.text;
+  }
+  return typeof fallbackText === 'string' ? fallbackText : '';
+}
+
+function parseSessionUpdate(
+  params: unknown,
+  activeSessionId: string | null,
+  toolCallNames: Map<string, string>,
+): AgentTurnEvent | null {
   if (!params || typeof params !== 'object') return null;
   const obj = params as Record<string, unknown>;
+  if (!activeSessionId || obj.sessionId !== activeSessionId) {
+    return null;
+  }
   const update = (obj.update && typeof obj.update === 'object' ? obj.update : obj) as Record<string, unknown>;
   const ts = new Date().toISOString();
   const kind = String(update.sessionUpdate ?? update.type ?? '');
 
   if (kind === 'agent_thought_chunk' || kind === 'thought') {
-    const content = update.content as Record<string, unknown> | undefined;
-    const text = typeof content?.text === 'string' ? content.text : typeof update.text === 'string' ? update.text : '';
+    const text = extractTextFromContent(update.content, update.text);
     if (text) return { type: 'thought', text, timestamp: ts };
   }
   if (kind === 'agent_message_chunk' || kind === 'message') {
-    const content = update.content as Record<string, unknown> | undefined;
-    const text = typeof content?.text === 'string' ? content.text : typeof update.text === 'string' ? update.text : '';
+    const text = extractTextFromContent(update.content, update.text);
     if (text) return { type: 'message', text, timestamp: ts };
   }
   if (kind === 'tool_call') {
+    const callId = typeof update.toolCallId === 'string' ? update.toolCallId : undefined;
+    const name = String(update.title ?? update.name ?? update.kind ?? 'tool');
+    if (callId) toolCallNames.set(callId, name);
     return {
       type: 'tool_call',
-      callId: typeof update.toolCallId === 'string' ? update.toolCallId : undefined,
-      name: String(update.title ?? update.name ?? update.kind ?? 'tool'),
+      callId,
+      name,
       status: typeof update.status === 'string' ? update.status : 'in_progress',
       input: update.rawInput,
       timestamp: ts,
     };
   }
   if (kind === 'tool_call_update' || kind === 'tool_result') {
+    const callId = typeof update.toolCallId === 'string' ? update.toolCallId : undefined;
+    const explicitTitle = typeof update.title === 'string' ? update.title : undefined;
+    const resolvedName = explicitTitle ?? (callId ? toolCallNames.get(callId) : undefined);
+    if (callId && explicitTitle) toolCallNames.set(callId, explicitTitle);
+    const status = typeof update.status === 'string' ? update.status : undefined;
+    const hasOutput = update.rawOutput !== undefined || update.content !== undefined;
+
+    if (kind === 'tool_call_update' && (status === 'pending' || status === 'in_progress') && !hasOutput) {
+      return {
+        type: 'tool_call',
+        callId,
+        name: resolvedName ?? 'tool',
+        status,
+        input: update.rawInput,
+        timestamp: ts,
+      };
+    }
+
     return {
       type: 'tool_result',
-      callId: typeof update.toolCallId === 'string' ? update.toolCallId : undefined,
-      name: typeof update.title === 'string' ? update.title : undefined,
-      output: update.rawOutput ?? update.content ?? update.status,
+      callId,
+      name: resolvedName,
+      output: update.rawOutput ?? update.content ?? status,
+      timestamp: ts,
+    };
+  }
+  if (kind === 'plan') {
+    const count = Array.isArray(update.entries) ? update.entries.length : 0;
+    return {
+      type: 'status',
+      state: 'plan_updated',
+      detail: count > 0 ? `${count} plan item(s)` : undefined,
+      timestamp: ts,
+    };
+  }
+  if (kind === 'current_mode_update') {
+    // Agent-reported mode updates are informational only and can never widen host permissions.
+    return {
+      type: 'status',
+      state: 'agent_mode_notice',
       timestamp: ts,
     };
   }
@@ -124,13 +211,30 @@ function saveTranscript(
 
 /**
  * Antigravity ACP (`Agent Client Protocol`) adapter implementing `@mlstack/autonomy`'s `AgentAdapter`.
- * Spawns a fresh ACP subprocess & `session/new` per turn (strict context reset), streams thoughts/tool calls,
- * enforces MLStack host permissions on `session/request_permission`, and supports cancellation & timeouts.
+ * Spawns a fresh ACP subprocess & `session/new` per turn (strict context reset for autonomous turns,
+ * bounded study/mode forwarding for interactive turns), validates protocol version and capabilities,
+ * streams thoughts/tool calls, enforces MLStack host permissions on `session/request_permission`,
+ * and supports graceful cancellation, timeouts, and sanitized auth diagnostics.
  */
 export class AntigravityAcpAdapter implements AgentAdapter {
   readonly name = 'antigravity-acp';
 
   constructor(private readonly options: AntigravityAcpAdapterOptions = {}) {}
+
+  /**
+   * Check binary discovery and ACP `initialize` handshake (version, capabilities, and sanitized
+   * auth diagnostics) without issuing a generation prompt.
+   */
+  checkConnection(overrides: Partial<AntigravityProbeOptions> = {}): Promise<AntigravityAcpDiagnostics> {
+    return probeAntigravityAcp({
+      executablePath: this.options.executablePath,
+      args: this.options.args,
+      env: this.options.env,
+      homeDir: this.options.homeDir,
+      clientInfo: this.options.clientInfo,
+      ...overrides,
+    });
+  }
 
   async runTurn(request: AgentTurnRequest): Promise<AgentTurnResult> {
     if (request.permissions.mode !== 'act' && request.permissions.allow_execution) {
@@ -150,6 +254,7 @@ export class AntigravityAcpAdapter implements AgentAdapter {
         : null;
     const events: AgentTurnEvent[] = [];
     const messageChunks: string[] = [];
+    const toolCallNames = new Map<string, string>();
     const emit = (event: AgentTurnEvent) => {
       events.push(event);
       request.onEvent?.(event);
@@ -164,6 +269,12 @@ export class AntigravityAcpAdapter implements AgentAdapter {
       };
     }
 
+    let sessionId: string | null = null;
+    let cancelled = false;
+    let timedOut = false;
+    let forceCloseTimer: ReturnType<typeof setTimeout> | null = null;
+    let initAuthMethods: Array<{ id: string; name: string | null }> = [];
+
     const client = new AcpStdioClient({
       executable: bin.executable,
       args: bin.args,
@@ -171,7 +282,7 @@ export class AntigravityAcpAdapter implements AgentAdapter {
       env: this.options.env ?? process.env,
       onNotification: (method, params) => {
         if (method !== 'session/update') return;
-        const ev = parseSessionUpdate(params);
+        const ev = parseSessionUpdate(params, sessionId, toolCallNames);
         if (!ev) return;
         if (ev.type === 'message') messageChunks.push(ev.text);
         emit(ev);
@@ -181,6 +292,20 @@ export class AntigravityAcpAdapter implements AgentAdapter {
           throw new Error(`Unsupported ACP client request: ${method}`);
         }
         const permParams = (params ?? {}) as AcpPermissionRequestParams;
+        if (!sessionId || permParams.sessionId !== sessionId) return { outcome: { outcome: 'cancelled' } };
+        if (cancelled || timedOut || request.signal?.aborted) {
+          const action = `${permParams.toolCall?.kind ?? 'tool'}:${permParams.toolCall?.title ?? 'unknown'}`;
+          emit({
+            type: 'permission',
+            requestId: reqId,
+            action,
+            allowed: false,
+            reason: 'Turn was cancelled or timed out before permission decision',
+            timestamp: new Date().toISOString(),
+          });
+          return { outcome: { outcome: 'cancelled' } };
+        }
+
         const hostDecision = evaluateAcpPermission(permParams, request.permissions, request.worktreeDir);
         let allowed = hostDecision.allowed;
         let reason = hostDecision.reason;
@@ -191,6 +316,23 @@ export class AntigravityAcpAdapter implements AgentAdapter {
             reason = 'Denied by custom onPermissionRequest hook';
           }
         }
+        // Re-check cancellation and host invariant after any async permission hook wait.
+        if (allowed && (cancelled || timedOut || request.signal?.aborted)) {
+          allowed = false;
+          reason = 'Turn was cancelled or timed out while awaiting permission decision';
+        }
+        if (allowed && this.options.onPermissionRequest) {
+          const current = evaluateAcpPermission(permParams, request.permissions, request.worktreeDir);
+          if (!current.allowed || current.optionId !== hostDecision.optionId) {
+            allowed = false;
+            reason = 'Permission context changed during review';
+          }
+        }
+        if (allowed && request.permissions.mode !== 'act' && request.permissions.allow_execution) {
+          allowed = false;
+          reason = 'Host permission invariant violated';
+        }
+
         emit({
           type: 'permission',
           requestId: reqId,
@@ -202,7 +344,7 @@ export class AntigravityAcpAdapter implements AgentAdapter {
 
         const selectedId = allowed
           ? hostDecision.optionId
-          : (permParams.options?.find(o => o.kind === 'reject_once' || o.kind === 'reject_always')?.optionId ?? null);
+          : (hostDecision.allowed ? pickPermissionOptionId(permParams.options, false) : hostDecision.optionId);
 
         if (selectedId) {
           return { outcome: { outcome: 'selected', optionId: selectedId } };
@@ -211,15 +353,18 @@ export class AntigravityAcpAdapter implements AgentAdapter {
       },
     });
 
-    let sessionId: string | null = null;
-    let cancelled = false;
-    let timedOut = false;
+    const cancelGraceMs = Math.max(25, Math.min(2000, this.options.cancelGraceMs ?? 75));
 
     const triggerCancel = () => {
       if (cancelled) return;
       cancelled = true;
-      if (sessionId) {
+      if (sessionId && !client.isClosed()) {
         client.notify('session/cancel', { sessionId });
+        forceCloseTimer = setTimeout(() => {
+          void client.close();
+        }, cancelGraceMs);
+        forceCloseTimer.unref?.();
+        return;
       }
       void client.close();
     };
@@ -238,43 +383,70 @@ export class AntigravityAcpAdapter implements AgentAdapter {
     request.signal?.addEventListener('abort', onAbort, { once: true });
 
     const timeoutMs = Math.max(1000, Math.floor(request.timeout * 1000));
+    const deadline = Date.now() + timeoutMs;
+    const remainingMs = (capMs?: number) => {
+      const rem = Math.max(100, deadline - Date.now());
+      return capMs ? Math.min(capMs, rem) : rem;
+    };
+
     const timeoutTimer = setTimeout(() => {
       timedOut = true;
       triggerCancel();
     }, timeoutMs);
+    timeoutTimer.unref?.();
 
     try {
-      await client.request(
+      const rawInit = await client.request(
         'initialize',
         {
-          protocolVersion: 1,
+          protocolVersion: SUPPORTED_ACP_PROTOCOL_VERSION,
           // Advertise only client capabilities actually implemented by onServerRequest.
-          clientCapabilities: {
-            fs: {
-              readTextFile: false,
-              writeTextFile: false,
-            },
-            terminal: false,
-          },
+          clientCapabilities: DEFAULT_ACP_CLIENT_CAPABILITIES,
           clientInfo: this.options.clientInfo ?? { name: 'mlstack', version: '1.2.0' },
         },
-        Math.min(15_000, timeoutMs),
+        remainingMs(15_000),
       );
 
-      const sessionRes = await client.request<{ sessionId: string }>(
+      const initResult = validateAcpInitializeResult(rawInit);
+      initAuthMethods = initResult.authMethods;
+      if (initResult.authRequired) {
+        emit({
+          type: 'status',
+          state: 'auth_required',
+          timestamp: new Date().toISOString(),
+        });
+        const methodIds = initResult.authMethods.map(m => m.id).slice(0, 4);
+        const suffix = methodIds.length > 0 ? ` (methods: ${methodIds.join(', ')})` : '';
+        return {
+          summary: `Antigravity ACP turn failed: authentication is required before starting a session${suffix}. Run \`agy\` in your terminal to sign in and retry.`,
+          status: 'failed',
+          transcriptRef: maybeSaveTranscript(),
+          events,
+        };
+      }
+
+      const sessionRes = await client.request<{ sessionId?: unknown }>(
         'session/new',
         {
           cwd: request.worktreeDir,
           mcpServers: [],
         },
-        Math.min(15_000, timeoutMs),
+        remainingMs(15_000),
       );
+      if (!sessionRes || typeof sessionRes.sessionId !== 'string' || !sessionRes.sessionId.trim()) {
+        throw new AcpProtocolError('invalid_response', 'ACP session/new returned missing sessionId');
+      }
       sessionId = sessionRes.sessionId;
       emit({
         type: 'status',
         state: 'session_started',
         detail: sessionId,
         timestamp: new Date().toISOString(),
+      });
+
+      const builtPrompt = buildAcpTurnPrompt(request, {
+        forwardInteractiveContext: this.options.forwardInteractiveContext,
+        maxContextChars: this.options.maxInteractiveContextChars,
       });
 
       const promptRes = await client.request<{
@@ -286,10 +458,27 @@ export class AntigravityAcpAdapter implements AgentAdapter {
         'session/prompt',
         {
           sessionId,
-          prompt: [{ type: 'text', text: request.prompt }],
+          prompt: [{ type: 'text', text: builtPrompt.text }],
         },
-        timeoutMs,
+        remainingMs(),
       );
+
+      if (timedOut) {
+        return {
+          summary: `Antigravity ACP turn timed out after ${request.timeout}s`,
+          status: 'timeout',
+          transcriptRef: maybeSaveTranscript(),
+          events,
+        };
+      }
+      if (cancelled || request.signal?.aborted || promptRes?.stopReason === 'cancelled') {
+        return {
+          summary: 'Antigravity ACP turn cancelled',
+          status: 'cancelled',
+          transcriptRef: maybeSaveTranscript(),
+          events,
+        };
+      }
 
       const combinedText = messageChunks.join('').trim() || promptRes?.summary || '';
       const extractedRuns =
@@ -301,11 +490,10 @@ export class AntigravityAcpAdapter implements AgentAdapter {
           : extractedRuns;
 
       let status: AgentTurnResult['status'] = limitedRuns.length > 0 ? 'proposed' : 'completed';
-      if (promptRes?.stopReason === 'cancelled') status = 'cancelled';
-      else if (promptRes?.stopReason === 'max_tokens' || promptRes?.stopReason === 'paused') status = 'paused';
+      if (promptRes?.stopReason === 'max_tokens' || promptRes?.stopReason === 'paused') status = 'paused';
 
       return {
-        summary: combinedText || `Antigravity ACP turn finished (${promptRes?.stopReason ?? 'end_turn'})`,
+        summary: combinedText || 'Antigravity ACP turn finished without a text response.',
         ...(limitedRuns[0] ? { proposedRunSpec: limitedRuns[0] } : {}),
         ...(limitedRuns.length > 0 ? { proposedRuns: limitedRuns } : {}),
         status,
@@ -313,8 +501,7 @@ export class AntigravityAcpAdapter implements AgentAdapter {
         events,
       };
     } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
-      if (timedOut) {
+      if (timedOut || error instanceof AcpTimeoutError) {
         return {
           summary: `Antigravity ACP turn timed out after ${request.timeout}s`,
           status: 'timeout',
@@ -330,14 +517,26 @@ export class AntigravityAcpAdapter implements AgentAdapter {
           events,
         };
       }
+      const failure = classifyAcpFailure(error, {
+        stderrTail: client.getStderrTail(),
+        authMethods: initAuthMethods,
+      });
+      if (failure.authRequired) {
+        emit({
+          type: 'status',
+          state: 'auth_required',
+          timestamp: new Date().toISOString(),
+        });
+      }
       return {
-        summary: `Antigravity ACP turn failed: ${msg}`,
+        summary: `Antigravity ACP turn failed: ${failure.summary}`,
         status: 'failed',
         transcriptRef: maybeSaveTranscript(),
         events,
       };
     } finally {
       clearTimeout(timeoutTimer);
+      if (forceCloseTimer) clearTimeout(forceCloseTimer);
       request.signal?.removeEventListener('abort', onAbort);
       await client.close();
     }
