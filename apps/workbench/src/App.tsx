@@ -499,6 +499,7 @@ export const App: React.FC = () => {
 
         <section className="column">
           <AutoModeBar
+            agentAvailable={health?.acp_available ?? false}
             study={selectedStudy}
             readiness={readiness}
             slotPool={status?.slot_pool ?? null}

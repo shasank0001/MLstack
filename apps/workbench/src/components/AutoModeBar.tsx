@@ -1,6 +1,6 @@
 import React from 'react';
-import { resolveAutoModeDisplay } from '../state';
-import type { LiveAutoModeStatus, SlotPoolStatus, StudyReadinessReport, StudySummary } from '../types';
+import { resolveAutoModeDisplay } from '../state.js';
+import type { LiveAutoModeStatus, SlotPoolStatus, StudyReadinessReport, StudySummary } from '../types.js';
 
 export interface AutoModeBarProps {
   study: StudySummary | null;
@@ -10,6 +10,7 @@ export interface AutoModeBarProps {
   steeringDraft: string;
   onSteeringDraftChange: (note: string) => void;
   busy: boolean;
+  agentAvailable: boolean;
   onStartAutoMode: () => Promise<void>;
   onStopAutoMode: () => Promise<void>;
   onPause: () => Promise<void>;
@@ -25,6 +26,7 @@ export const AutoModeBar: React.FC<AutoModeBarProps> = ({
   steeringDraft,
   onSteeringDraftChange,
   busy,
+  agentAvailable,
   onStartAutoMode,
   onStopAutoMode,
   onPause,
@@ -59,8 +61,8 @@ export const AutoModeBar: React.FC<AutoModeBarProps> = ({
             <button
               type="button"
               className="btn-ok"
-              disabled={busy || !display.canStart}
-              title={display.canStart ? 'Start single-agent multi-GPU Auto Mode' : 'Study must be approved, active, and ready'}
+              disabled={busy || !agentAvailable || !display.canStart}
+              title={!agentAvailable ? 'Agent unavailable. Check ACP setup or launch with --mock-acp.' : display.canStart ? 'Start single-agent multi-GPU Auto Mode' : 'Study must be approved, active, and ready'}
               onClick={() => void onStartAutoMode()}
             >
               Start Auto Mode
