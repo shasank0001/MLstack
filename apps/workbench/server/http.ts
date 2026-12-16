@@ -516,6 +516,23 @@ export async function createWorkbenchServer(
       }
     };
 
+    // A normal read-only SQLite connection can create WAL files on an idle ledger.
+    // Only use immutable reads for a stable, checkpointed synchronous snapshot.
+    const chatSnapshot = (fn: (store: Store) => void) => {
+      verify();
+      const file = join(projectRoot, '.mlstack/ledger.db');
+      if (!existsSync(file)) return withReadStore(fn);
+      const before = statSync(file, { bigint: true });
+      const live = existsSync(file + '-wal');
+      if (live && !existsSync(file + '-shm')) conflict('Ledger needs WAL recovery before chat');
+      const store = new Store(projectRoot, { snapshot: !live, readOnly: true });
+      try {
+        fn(store);
+        if (!live && (existsSync(file + '-wal') || statSync(file, { bigint: true }).ctimeNs !== before.ctimeNs))
+          conflict('Ledger changed during chat snapshot');
+      } finally { store.close(); }
+    };
+
     const withWriteStore = <T>(fn: (store: Store) => T): T => {
       verify();
       const store = new Store(projectRoot);
@@ -809,6 +826,7 @@ export async function createWorkbenchServer(
 
         if (method === 'POST' && action === 'approve') {
           const body = await readJsonBody(req);
+          if (reviews.get(tab) !== approvals) conflict('Review invalidated by navigation');
           requireConfirmed(body, 'approve study');
           const result = withWriteStore(store => approvals.commitStudyApproval(store, projectRoot, studyId, body));
           sendJson(res, 200, result);
@@ -816,6 +834,7 @@ export async function createWorkbenchServer(
         }
         if (method === 'POST' && action === 'approve-unlock') {
           const body = await readJsonBody(req);
+          if (reviews.get(tab) !== approvals) conflict('Review invalidated by navigation');
           requireConfirmed(body, 'approve study unlock');
           const result = withWriteStore(store => approvals.commitUnlockApproval(store, projectRoot, studyId, body));
           sendJson(res, 200, result);
@@ -874,6 +893,7 @@ export async function createWorkbenchServer(
         }
         if (method === 'POST' && action === 'apply') {
           const body = await readJsonBody(req);
+          if (reviews.get(tab) !== approvals) conflict('Review invalidated by navigation');
           requireConfirmed(body, 'apply study run');
           const result = withWriteStore(store => approvals.commitApplyApproval(store, projectRoot, studyId, body));
           sendJson(res, 200, result);
@@ -1057,7 +1077,7 @@ export async function createWorkbenchServer(
         let immutablePaths: string[] = [];
         if (studyId !== null) {
           try {
-            withReadStore(store => {
+            chatSnapshot(store => {
               const study = store.study(studyId);
               const validated = resolveValidatedChatStudyPaths(study);
               mutablePaths = validated.mutablePaths;
@@ -1123,7 +1143,7 @@ export async function createWorkbenchServer(
             persistTranscript: false,
             signal: turnController.signal,
             onEvent: (ev) => {
-              if (!activeChatTurns.has(key) || turnController.signal.aborted) return;
+              if (activeChatTurns.get(key) !== activeTurn || turnController.signal.aborted) return;
               turnEvents.push(ev);
               const safeEv = projectEvent(ev);
               if (!safeEv) return;

@@ -1,3 +1,4 @@
+import { pathToFileURL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join, basename } from 'node:path';
@@ -13,6 +14,8 @@ type Table = 'studies' | 'runs' | 'jobs' | 'comparisons';
 
 export interface StoreOptions {
   readOnly?: boolean;
+  /** For synchronous, non-authorizing snapshots only. Avoid creating idle WAL sidecars. */
+  snapshot?: boolean;
 }
 
 export interface EventRecord {
@@ -282,7 +285,7 @@ export class Store {
   constructor(root: string, options: StoreOptions = {}) {
     this.root = realpathSync(root);
     this.state = join(this.root, '.mlstack');
-    this.readOnly = !!options.readOnly;
+    this.readOnly = !!(options.readOnly || options.snapshot);
     this.dbPath = join(this.state, 'ledger.db');
 
     if (this.readOnly) {
@@ -293,7 +296,11 @@ export class Store {
         throw new Error('MLStack ledger not found (.mlstack/ledger.db). Initialize the project first.');
       }
       assertNotSymlink(this.dbPath, '.mlstack/ledger.db');
-      this.db = new DatabaseSync(this.dbPath, { readOnly: true });
+      let source = this.dbPath;
+      if (options.snapshot && !existsSync(source + '-wal')) {
+        source = pathToFileURL(source).href + '?immutable=1';
+      }
+      this.db = new DatabaseSync(source, { readOnly: true });
       this.db.exec('PRAGMA busy_timeout=10000;');
       const version = this.db.prepare("SELECT value FROM meta WHERE key='schema_version'").get() as { value: string } | undefined;
       if (!version || !READABLE_SCHEMA_VERSIONS.has(version.value)) {

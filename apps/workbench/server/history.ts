@@ -68,9 +68,13 @@ function open(file: string) {
     // Only one server may recover pending turns or own scheduling for this registry.
     db.exec('PRAGMA foreign_keys=ON; PRAGMA locking_mode=EXCLUSIVE; PRAGMA secure_delete=ON');
     const version = db.prepare('PRAGMA user_version').get()!.user_version;
-    if (version !== 1 && version !== 0) conflict('Unsupported workbench schema');
+    if (version !== 2 && version !== 1 && version !== 0) conflict('Unsupported workbench schema');
     if (!version && db.prepare('SELECT 1 FROM sqlite_master').get()) conflict('Unrecognized private database');
-    // v0 is empty only. Future nonempty migrations require a snapshot first.
+    if (version === 1) {
+      const backup = file + '.v1-' + randomUUID() + '.bak';
+      closeSync(openSync(backup, 'wx', 0o600));
+      db.prepare('VACUUM INTO ?').run(backup);
+    }
     db.exec('BEGIN EXCLUSIVE');
     if (!version) db.exec(`
       CREATE TABLE projects(id TEXT PRIMARY KEY, root TEXT UNIQUE, identity TEXT UNIQUE);
@@ -81,6 +85,10 @@ function open(file: string) {
         mode TEXT, prompt TEXT, answer TEXT, status TEXT, timestamp TEXT, evidence TEXT, position INTEGER,
         PRIMARY KEY(thread,id));
       PRAGMA user_version=1;`);
+    if (version !== 2) db.exec(`
+      ALTER TABLE projects ADD COLUMN last_thread TEXT;
+      CREATE TABLE cleared(thread TEXT REFERENCES threads ON DELETE CASCADE, id TEXT, PRIMARY KEY(thread,id));
+      PRAGMA user_version=2;`);
     db.exec("UPDATE turns SET status='interrupted',answer='Interrupted by restart.' WHERE status='running'; COMMIT");
     return db;
   } catch (error) {
@@ -121,12 +129,12 @@ export class History {
       conflict('Duplicate or overlapping project or private directory');
     const id = relink ?? randomUUID();
     if (relink) this.db.prepare('UPDATE projects SET root=?,identity=? WHERE id=?').run(root, key, id);
-    else this.db.prepare('INSERT INTO projects VALUES(?,?,?)').run(id, root, key);
+    else this.db.prepare('INSERT INTO projects(id,root,identity) VALUES(?,?,?)').run(id, root, key);
     return { id, root, identity: key };
   }
 
   threads(p: Project) {
-    return this.db.prepare('SELECT * FROM threads WHERE project_id=? ORDER BY updated DESC,rowid DESC')
+    return this.db.prepare('SELECT * FROM threads WHERE project_id=? ORDER BY id IS (SELECT last_thread FROM projects WHERE id=threads.project_id) DESC,updated DESC,rowid DESC')
       .all(p.id) as unknown as Thread[];
   }
 
@@ -138,7 +146,12 @@ export class History {
     const id = randomUUID();
     this.db.prepare('INSERT INTO threads(id,project_id,study_id,title) VALUES(?,?,?,?)')
       .run(id, p.id, study, this.clean(title).slice(0, 160));
+    this.remember(id);
     return this.thread(p, id);
+  }
+
+  private remember(id: string) {
+    this.db.prepare('UPDATE projects SET last_thread=? WHERE id=(SELECT project_id FROM threads WHERE id=?)').run(id, id);
   }
 
   turns(id: string) {
@@ -162,6 +175,8 @@ export class History {
 
   begin(t: Thread, id: string, client: string | null, prompt: string, mode: string, runs: string[]) {
     const rows = this.turns(t.id);
+    if (this.db.prepare('SELECT 1 FROM cleared WHERE thread=? AND id=?').get(t.id, id))
+      conflict('This request was cleared');
     const digest = createHash('sha256').update(JSON.stringify([client, mode, prompt])).digest('hex');
     const existing = rows.find(r => r.id === id);
     if (existing) {
@@ -171,15 +186,18 @@ export class History {
     if (t.archived || rows.some(r => r.status === 'running')) conflict('Thread archived or busy');
     const turn = { thread: t.id, id, digest, mode, prompt: this.clean(prompt), answer: '', status: 'running',
       timestamp: new Date().toISOString(), saved: 0, evidence: JSON.stringify(runs.slice(0, 8)) };
-    if (mode !== 'discuss') this.persist(turn);
+    if (mode !== 'discuss') {
+      this.remember(t.id);
+      this.persist(turn, rows.length);
+    }
     rows.push(turn);
     return { turn };
   }
 
-  private persist(r: Turn) {
+  private persist(r: Turn, position = this.turns(r.thread).indexOf(r)) {
     this.db.prepare(`INSERT INTO turns VALUES(?,?,?,?,?,?,?,?,?,?)
       ON CONFLICT(thread,id) DO UPDATE SET answer=excluded.answer,status=excluded.status`)
-      .run(r.thread, r.id, r.digest, r.mode, r.prompt, r.answer, r.status, r.timestamp, r.evidence, this.turns(r.thread).indexOf(r) < 0 ? this.turns(r.thread).length : this.turns(r.thread).indexOf(r));
+      .run(r.thread, r.id, r.digest, r.mode, r.prompt, r.answer, r.status, r.timestamp, r.evidence, position);
     r.saved = 1;
   }
 
@@ -199,6 +217,7 @@ export class History {
       const pending = rows.filter(r => !r.saved);
       this.db.exec('BEGIN');
       try {
+        this.remember(t.id);
         for (const row of pending) this.persist(row);
         this.db.prepare('UPDATE threads SET draft=?,mode=?,updated=CURRENT_TIMESTAMP WHERE id=?').run(draft, mode, t.id);
         this.db.exec('COMMIT');
@@ -210,6 +229,8 @@ export class History {
     } else if (action === 'clear' && body.confirmed === true) {
       this.db.exec('BEGIN');
       try {
+        const retire = this.db.prepare('INSERT INTO cleared VALUES(?,?)');
+        for (const row of rows) retire.run(t.id, row.id);
         this.db.prepare('DELETE FROM turns WHERE thread=?').run(t.id);
         this.db.prepare("UPDATE threads SET draft='',mode='discuss' WHERE id=?").run(t.id);
         this.db.exec('COMMIT');

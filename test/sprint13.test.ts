@@ -223,7 +223,49 @@ test('identical ledgers isolate chat, SSE, cancellation, retry, evidence, approv
     await api(item + '/archive', { archived: false });
     await api(item + '/rename', { title: 'review' });
     assert.equal((await api(item + '/clear', { confirmed: true })).messages.length, 0);
+    await api(a + '/chat/turn', plan, 409);
+    rmSync(logs);
+    symlinkSync(logs.replace(root, second), logs);
+    assert.equal((await api(a + log)).stdout.text, '');
     await api(a + '/forget', { confirmed: true });
     assert.ok(readdirSync(join(root, '.mlstack')).includes('ledger.db'));
   } finally { await server.close(); }
+});
+
+test('HTTP Discuss on an idle ledger creates no sidecars and no persistent conversation', async t => {
+  const { root, dir } = fixture(t);
+  const store = new Store(root);
+  const study_id = createStudy(store, 'Idle', 'Snapshot').id;
+  store.close();
+  const server = await createWorkbenchServer({ projectRoot: root, port: 0, mockAcp: true });
+  try {
+    const api = client(server);
+    const base = '/projects/' + (await api('/projects')).launch;
+    const thread = await api(base + '/threads', { study_id }, 201);
+    // Simulate the last writer checkpointing and closing after thread creation.
+    new Store(root).close();
+    const snapshot = () => [join(root, '.mlstack'), join(dir, 'state/mlstack')].map(folder =>
+      readdirSync(folder).map(name => [name, statSync(join(folder, name), { bigint: true }).mtimeNs]));
+    const before = snapshot();
+    const body = { study_id, client_id: 'tab', thread_id: thread.id, turn_id: 'request', mode: 'discuss', prompt: 'hello' };
+    await api(base + '/chat/turn', body);
+    await api(base + '/chat/turn', body);
+    assert.equal((await api(base + '/threads/' + thread.id)).unsaved, true);
+    assert.deepEqual(snapshot(), before);
+  } finally { await server.close(); }
+});
+
+test('private upgrade snapshots v1 before migration and preserves scoped history', t => {
+  const { root } = fixture(t);
+  const h = new History(root, 'token');
+  const p = h.register(root);
+  const thread = h.create(p, null, 'Recovery');
+  h.db.exec('DROP TABLE cleared; ALTER TABLE projects DROP COLUMN last_thread; PRAGMA user_version=1');
+  h.db.close();
+  const upgraded = new History(root, 'token');
+  assert.equal(upgraded.thread(p, thread.id).title, 'Recovery');
+  const folder = join(process.env.XDG_STATE_HOME!, 'mlstack');
+  const backup = readdirSync(folder).find(name => name.endsWith('.bak'))!;
+  assert.equal(statSync(join(folder, backup)).mode & 0o777, 0o600);
+  upgraded.db.close();
 });

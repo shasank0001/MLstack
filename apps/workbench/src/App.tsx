@@ -137,7 +137,10 @@ function Workspace({ thread, tab, access, drafts, temporary }: Conversation) {
   const refreshAll = useCallback(async () => {
     const req = epochGuardRef.current.begin('status');
     try {
-      const [h, st] = await Promise.all([fetchHealth(), fetchStatus()]);
+      const [h, st] = await Promise.all([fetchHealth(), fetchStatus().catch(error => {
+        if (selectedStudyId) throw error;
+        return null;
+      })]);
       if (!req.isCurrent()) return;
       setHealth(h);
       setStatus(st);
