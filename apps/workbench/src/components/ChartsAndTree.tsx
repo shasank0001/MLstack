@@ -1,5 +1,5 @@
 import React from 'react';
-import type { JobSummary, ReportDataResponse, ReportEpochSeries, RunTreeNode } from '../types';
+import type { JobSummary, ReportDataResponse, ReportEpochSeries, RunTreeNode } from '../types.js';
 
 export interface ChartsAndTreeProps {
   reportData: ReportDataResponse | null;

@@ -1,13 +1,13 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { VersionA, Icon } from './VersionA';
-import { projectApi, request } from './api';
-import { ProjectPicker, type Conversation } from './ProjectPicker';
-import { AutoModeBar } from './components/AutoModeBar';
-import { ChartsAndTree } from './components/ChartsAndTree';
-import { ChatPanel, type ChatMessage } from './components/ChatPanel';
-import { EvidenceAndDecision } from './components/EvidenceAndDecision';
-import { ExperimentInspector } from './components/ExperimentInspector';
-import { ReadinessCard } from './components/ReadinessCard';
+import { VersionA, Icon } from './VersionA.js';
+import { projectApi, request } from './api.js';
+import { ProjectPicker, type Conversation } from './ProjectPicker.js';
+import { AutoModeBar } from './components/AutoModeBar.js';
+import { ChartsAndTree } from './components/ChartsAndTree.js';
+import { ChatPanel, type ChatMessage } from './components/ChatPanel.js';
+import { EvidenceAndDecision } from './components/EvidenceAndDecision.js';
+import { ExperimentInspector } from './components/ExperimentInspector.js';
+import { ReadinessCard } from './components/ReadinessCard.js';
 import {
   acceptScopedChatSseEvent,
   applyRunSelectionChange,
@@ -41,7 +41,7 @@ import {
   type ScopedRunDetailState,
   type ScopedRunEvidenceState,
   conversationKey,
-} from './state';
+} from './state.js';
 import type {
   AgentMode,
   AggregationPoint,
@@ -57,7 +57,7 @@ import type {
   RunTreeNode,
   StatusResponse,
   StudyReadinessReport,
-} from './types';
+} from './types.js';
 
 function createTurnId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -66,7 +66,7 @@ function createTurnId(): string {
   return `turn-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`;
 }
 
-const AgentChat = React.lazy(() => import('./components/AgentChat'));
+const AgentChat = React.lazy(() => import('./components/AgentChat.js'));
 const useAgentChat = typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('chat') === 'assistant';
 const modern = typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('ui') === 'a';
 const Picker = modern ? VersionA : ProjectPicker;
@@ -701,14 +701,14 @@ function Workspace({ thread, tab, access, drafts, pending, temporary }: Conversa
         }
       : null;
   const visibleComparison = resolveComparisonForSelection(comparisonState, currentCompareOwner);
-  const baselineRunId = decision?.report.baseline_run?.id ?? selectedStudy?.root_run_id ?? null;
-  const recommendedRunId = decision?.report.recommended_run?.id ?? null;
+  const baselineRunId = decision?.report?.baseline_run?.id ?? selectedStudy?.root_run_id ?? null;
+  const recommendedRunId = decision?.report?.recommended_run?.id ?? null;
 
   const evidenceAnchor = useRef<HTMLDivElement>(null);
   const inspect = (id: string) => {
     handleSelectRun(id);
     setPanel(true);
-    requestAnimationFrame(() => evidenceAnchor.current?.scrollIntoView({ block: 'start' }));
+    requestAnimationFrame(() => evidenceAnchor.current?.scrollIntoView?.({ block: 'start' }));
   };
   const shell = useRef<HTMLDivElement>(null);
   function closePanel() {

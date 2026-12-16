@@ -1,12 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AsyncEpochGuard, shouldAcceptPreparedApproval } from '../state';
+import { AsyncEpochGuard, shouldAcceptPreparedApproval } from '../state.js';
 import type {
   DecisionReportResponse,
   PreparedApplyApprovalResponse,
   RunDiffResponse,
   RunLogsResponse,
-} from '../types';
-import { ConfirmModal } from './ConfirmModal';
+} from '../types.js';
+import { ConfirmModal } from './ConfirmModal.js';
 
 export interface EvidenceAndDecisionProps {
   studyId: string | null;
