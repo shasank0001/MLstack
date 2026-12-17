@@ -1,0 +1,426 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import React, { act } from 'react';
+import { JSDOM } from 'jsdom';
+import { AutoModeBar } from '../src/components/AutoModeBar.js';
+import AgentChat from '../src/components/AgentChat.js';
+import type { StudyReadinessReport, StudySummary } from '../src/types.js';
+
+function installDom(url: string) {
+  const dom = new JSDOM('<main></main>', { url });
+  const prev: Record<string, PropertyDescriptor | undefined> = {};
+  const keys = [
+    'window',
+    'document',
+    'location',
+    'navigator',
+    'ResizeObserver',
+    'MutationObserver',
+    'Node',
+    'Element',
+    'HTMLElement',
+    'HTMLButtonElement',
+    'HTMLInputElement',
+    'HTMLTextAreaElement',
+    'HTMLDialogElement',
+    'Event',
+    'MouseEvent',
+    'KeyboardEvent',
+    'CustomEvent',
+    'requestAnimationFrame',
+    'cancelAnimationFrame',
+    'EventSource',
+    'fetch',
+    'IS_REACT_ACT_ENVIRONMENT',
+  ];
+  for (const key of keys) prev[key] = Object.getOwnPropertyDescriptor(globalThis, key);
+
+  Object.assign(globalThis, {
+    window: dom.window,
+    document: dom.window.document,
+    location: dom.window.location,
+    ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
+    MutationObserver: dom.window.MutationObserver,
+    Node: dom.window.Node,
+    Element: dom.window.Element,
+    HTMLElement: dom.window.HTMLElement,
+    HTMLButtonElement: dom.window.HTMLButtonElement,
+    HTMLInputElement: dom.window.HTMLInputElement,
+    HTMLTextAreaElement: dom.window.HTMLTextAreaElement,
+    HTMLDialogElement: dom.window.HTMLDialogElement,
+    Event: dom.window.Event,
+    MouseEvent: dom.window.MouseEvent,
+    KeyboardEvent: dom.window.KeyboardEvent,
+    CustomEvent: dom.window.CustomEvent,
+    requestAnimationFrame: (cb: FrameRequestCallback) => setTimeout(() => cb(Date.now()), 0),
+    cancelAnimationFrame: (id: number) => clearTimeout(id),
+    IS_REACT_ACT_ENVIRONMENT: true,
+  });
+  Object.defineProperty(globalThis, 'navigator', { value: dom.window.navigator, configurable: true });
+  (dom.window as unknown as { __MLSTACK_TOKEN__?: string }).__MLSTACK_TOKEN__ = 'test-token-s17';
+  dom.window.HTMLElement.prototype.scrollIntoView = () => {};
+  dom.window.HTMLDialogElement.prototype.showModal = function () {
+    this.setAttribute('open', '');
+  };
+  dom.window.HTMLDialogElement.prototype.close = function () {
+    this.removeAttribute('open');
+  };
+
+  return {
+    dom,
+    host: dom.window.document.querySelector('main')!,
+    restore() {
+      dom.window.close();
+      for (const key of keys) {
+        if (prev[key]) Object.defineProperty(globalThis, key, prev[key]!);
+        else delete (globalThis as Record<string, unknown>)[key];
+      }
+    },
+  };
+}
+
+function makeStudy(): StudySummary {
+  return {
+    id: 'study-s17',
+    title: 'Cutover Study',
+    hypothesis: 'Verify resilience and cutover',
+    mode: 'autonomous',
+    status: 'active',
+    protocol_epoch: 1,
+    root_run_id: 'run-base',
+    config: {
+      immutable_paths: ['eval.py'],
+      mutable_paths: ['train.py'],
+      command_template: ['python3', 'train.py'],
+      metric: 'accuracy',
+      direction: 'maximize',
+      max_runs: 6,
+      max_wall_time_sec: 60,
+      max_total_wall_time_sec: 300,
+      max_concurrent_runs: 1,
+      approved_at: '2026-12-17T00:00:00Z',
+    },
+    budget_usage: {
+      runs_used: 1,
+      max_runs: 6,
+      total_wall_time_sec: 12,
+      max_total_wall_time_sec: 300,
+    },
+  };
+}
+
+function makeReadiness(): StudyReadinessReport {
+  return {
+    study_id: 'study-s17',
+    title: 'Cutover Study',
+    mode: 'autonomous',
+    study_status: 'active',
+    readiness: 'ready',
+    ready_for_auto_mode: true,
+    approved: true,
+    can_start_auto_mode: true,
+    summary: { pass: 1, warn: 0, fail: 0 },
+    configured_max_concurrent_runs: 1,
+    effective_max_concurrent_runs: 1,
+    checks: [{ id: 'baseline', label: 'Baseline', status: 'pass', message: 'Verified managed baseline' }],
+    next_steps: [],
+  };
+}
+
+test('Sprint 17 UI (1): temporary session disables Start Auto Mode and shows storage warning; offline mock and ACP failure UI are labeled honestly', async () => {
+  const env = installDom('http://127.0.0.1:4173/?ui=a');
+  const { createRoot } = await import('react-dom/client');
+  const root = createRoot(env.host);
+  try {
+    let startCalls = 0;
+    let stopCalls = 0;
+    await act(async () => {
+      root.render(
+        React.createElement(
+          'div',
+          null,
+          React.createElement(AutoModeBar, {
+            projectId: 'proj-1',
+            projectRoot: '/tmp/repo-a',
+            temporary: true,
+            agentAvailable: true,
+            study: makeStudy(),
+            readiness: makeReadiness(),
+            slotPool: null,
+            jobs: [],
+            autoMode: null,
+            steeringDraft: '',
+            onSteeringDraftChange: () => {},
+            busy: false,
+            onStartAutoMode: async () => { startCalls += 1; },
+            onStopAutoMode: async () => { stopCalls += 1; },
+            onPause: async () => {},
+            onSteer: async () => true,
+            onResume: async () => {},
+          }),
+          React.createElement(AgentChat, {
+            workspace: true,
+            onboarding: false,
+            available: true,
+            acpMode: 'mock',
+            acpDetail: 'Offline mock ACP mode (--mock-acp)',
+            mode: 'discuss',
+            onModeChange: () => {},
+            messages: [
+              { id: 'u-1', role: 'user', mode: 'discuss', text: 'Check readiness', timestamp: '2026-12-17T00:00:00Z' },
+              {
+                id: 'a-1',
+                role: 'assistant',
+                mode: 'discuss',
+                status: 'failed',
+                text: 'Turn failed safely without raw RPC output.',
+                timestamp: '2026-12-17T00:00:01Z',
+              },
+            ],
+            liveEvents: [],
+            draft: '',
+            onDraftChange: () => {},
+            busy: false,
+            onSend: async () => {},
+          }),
+        ),
+      );
+    });
+
+    const startBtn = [...env.host.querySelectorAll('button')].find(b => b.textContent?.includes('Start Auto Mode'))!;
+    assert.ok(startBtn);
+    assert.equal(startBtn.disabled, true, 'Start Auto Mode must be disabled in temporary session');
+    assert.match(startBtn.title, /temporary session/i);
+    assert.match(env.host.textContent!, /Temporary session:.*Auto Mode and durable conversation saving are disabled/i);
+    assert.equal(startCalls, 0);
+
+    // Offline mock badge + detail tooltip + failure recovery controls
+    const mockStatus = [...env.host.querySelectorAll('[role="status"]')].find(el => el.textContent === 'Offline mock')!;
+    assert.ok(mockStatus, 'Version A must display Offline mock status badge');
+    assert.match(mockStatus.getAttribute('title') ?? '', /--mock-acp/);
+    assert.match(env.host.textContent!, /Check the agent connection before resending/);
+    assert.ok([...env.host.querySelectorAll('button')].some(b => b.textContent === 'Restore prompt'));
+    assert.ok([...env.host.querySelectorAll('button')].some(b => b.textContent === 'Retry'));
+
+    // When ACP is unavailable during an active loop, Stop Auto Mode remains enabled
+    await act(async () => {
+      root.render(
+        React.createElement(AutoModeBar, {
+          projectId: 'proj-1',
+          projectRoot: '/tmp/repo-a',
+          temporary: false,
+          agentAvailable: false,
+          study: makeStudy(),
+          readiness: makeReadiness(),
+          slotPool: null,
+          jobs: [],
+          autoMode: {
+            study_id: 'study-s17',
+            state: 'running',
+            running: true,
+            paused: false,
+            stopping: false,
+            loop_active: true,
+            adapter_name: 'antigravity',
+            started_at: '2026-12-17T00:00:00Z',
+            finished_at: null,
+            last_stopped_reason: null,
+            last_error: 'ACP turn failed safely.',
+            turns_executed: 1,
+          },
+          steeringDraft: '',
+          onSteeringDraftChange: () => {},
+          busy: false,
+          onStartAutoMode: async () => {},
+          onStopAutoMode: async () => { stopCalls += 1; },
+          onPause: async () => {},
+          onSteer: async () => true,
+          onResume: async () => {},
+        }),
+      );
+    });
+    const stopBtn = [...env.host.querySelectorAll('button')].find(b => b.textContent?.includes('Stop Auto Mode'))!;
+    assert.equal(stopBtn.disabled, false, 'Stop Auto Mode must stay enabled when agent is unavailable');
+    await act(async () => {
+      stopBtn.click();
+    });
+    assert.equal(stopCalls, 1);
+  } finally {
+    await act(async () => root.unmount());
+    env.restore();
+  }
+});
+
+test('Sprint 17 UI (2): SSE disconnect/reconnect shows Reconnecting and reconciles canonical thread; keyboard navigation and Escape focus restoration work', async () => {
+  const env = installDom('http://127.0.0.1:4173/?ui=a');
+
+  class MockEventSource {
+    static instances: MockEventSource[] = [];
+    listeners = new Map<string, Array<(ev: MessageEvent) => void>>();
+    onerror: (() => void) | null = null;
+    closed = false;
+    constructor(public url: string) {
+      MockEventSource.instances.push(this);
+    }
+    addEventListener(type: string, cb: (ev: MessageEvent) => void) {
+      const list = this.listeners.get(type) ?? [];
+      list.push(cb);
+      this.listeners.set(type, list);
+    }
+    emit(type: string, data: unknown) {
+      for (const cb of this.listeners.get(type) ?? []) {
+        cb({ data: JSON.stringify(data) } as MessageEvent);
+      }
+    }
+    close() {
+      this.closed = true;
+    }
+  }
+
+  let threadFetches = 0;
+  let threadMessages = [
+    { id: 'u-1', role: 'user', mode: 'discuss', text: 'Initial message', timestamp: '2026-12-17T00:00:00Z' },
+    { id: 'a-1', role: 'assistant', mode: 'discuss', status: 'completed', text: 'Initial reply', timestamp: '2026-12-17T00:00:01Z' },
+  ];
+
+  Object.assign(globalThis, {
+    EventSource: MockEventSource,
+    fetch: async (input: string | URL) => {
+      const url = String(input);
+      if (url.endsWith('/api/projects')) {
+        return Response.json({
+          launch: 'proj-a',
+          access: 'stream-key',
+          projects: [
+            { id: 'proj-a', root: '/tmp/repo-alpha', online: true },
+            { id: 'proj-b', root: '/tmp/repo-beta', online: true },
+          ],
+        });
+      }
+      if (url.includes('/proj-a/overview')) {
+        return Response.json({
+          project_id: 'proj-a',
+          initialized: true,
+          studies: [{ id: 'study-1', title: 'Alpha Study', active: false, coordinator: null, review: null, baseline: 'run-1' }],
+          threads: [{ id: 'th-1', study_id: 'study-1', title: 'Alpha Thread', archived: 0, responding: false }],
+        });
+      }
+      if (url.includes('/proj-b/overview')) {
+        return Response.json({
+          project_id: 'proj-b',
+          initialized: true,
+          studies: [],
+          threads: [{ id: 'th-b', study_id: null, title: 'Beta Thread', archived: 0, responding: false }],
+        });
+      }
+      if (url.includes('/proj-a/threads/th-1')) {
+        threadFetches += 1;
+        return Response.json({
+          id: 'th-1',
+          study_id: 'study-1',
+          project_id: 'proj-a',
+          title: 'Alpha Thread',
+          archived: 0,
+          draft: '',
+          mode: 'discuss',
+          unsaved: false,
+          messages: threadMessages,
+        });
+      }
+      if (url.includes('/health')) {
+        return Response.json({
+          ok: true,
+          project: '/tmp/repo-alpha',
+          acp_mode: 'mock',
+          acp_detail: 'Offline mock ACP mode (--mock-acp)',
+          acp_available: true,
+          version: '1.2.0',
+        });
+      }
+      if (url.includes('/status')) {
+        return Response.json({
+          studies: [makeStudy()],
+          jobs: [],
+          auto_mode: {},
+          slot_pool: null,
+        });
+      }
+      if (url.includes('/readiness')) return Response.json(makeReadiness());
+      if (url.includes('/tree')) return Response.json({ study_id: 'study-1', tree: [] });
+      if (url.includes('/report-data')) return Response.json({ report: { study_id: 'study-1', metric: 'accuracy', direction: 'maximize', epochs: [] }, jobs: [] });
+      if (url.includes('/decision')) return Response.json({ study_id: 'study-1', report: null });
+      if (url.includes('/runs')) return Response.json({ runs: [] });
+      return Response.json({});
+    },
+  });
+
+  const { createRoot } = await import('react-dom/client');
+  const { VersionA } = await import('../src/VersionA.js');
+  const { App } = await import('../src/App.js');
+  assert.ok(VersionA);
+  const root = createRoot(env.host);
+  try {
+    await act(async () => {
+      root.render(React.createElement(App));
+      await new Promise(r => setTimeout(r, 80));
+    });
+
+    const es = MockEventSource.instances.at(-1);
+    assert.ok(es, 'EventSource must connect for active study thread');
+
+    // Initial connected state
+    await act(async () => {
+      es.emit('connected', { project_id: 'proj-a' });
+      await new Promise(r => setTimeout(r, 40));
+    });
+    assert.match(env.host.querySelector('.thread-bar')?.textContent ?? '', /Saved/);
+
+    // Simulate SSE disconnect -> Reconnecting…
+    await act(async () => {
+      es.onerror?.();
+    });
+    assert.match(env.host.querySelector('.thread-bar')?.textContent ?? '', /Reconnecting…/);
+
+    // Server produces a new message while disconnected; reconnect reconciles canonical thread
+    const fetchesBeforeReconnect = threadFetches;
+    threadMessages = [
+      ...threadMessages,
+      { id: 'u-2', role: 'user', mode: 'plan', text: 'Reconciled question', timestamp: '2026-12-17T00:01:00Z' },
+      { id: 'a-2', role: 'assistant', mode: 'plan', status: 'completed', text: 'Reconciled answer after SSE drop', timestamp: '2026-12-17T00:01:02Z' },
+    ];
+    await act(async () => {
+      es.emit('connected', { project_id: 'proj-a' });
+      await new Promise(r => setTimeout(r, 60));
+    });
+    assert.ok(threadFetches > fetchesBeforeReconnect, 'SSE reconnect must trigger canonical thread reconciliation');
+    assert.match(env.host.textContent!, /Reconciled answer after SSE drop/);
+    assert.match(env.host.querySelector('.thread-bar')?.textContent ?? '', /Saved/);
+
+    // Keyboard shortcut Ctrl+K focuses search input
+    await act(async () => {
+      env.dom.window.dispatchEvent(new env.dom.window.KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true }));
+      await new Promise(r => setTimeout(r, 20));
+    });
+    const searchInput = env.host.querySelector<HTMLInputElement>('input[aria-label="Search threads"]')!;
+    assert.equal(env.dom.window.document.activeElement, searchInput, 'Ctrl+K must focus thread search input');
+
+    // Open Experiments panel, then press Escape -> panel closes and focus returns to composer textarea
+    const expBtn = [...env.host.querySelectorAll('button')].find(b => b.textContent?.includes('Experiments'))!;
+    await act(async () => {
+      expBtn.click();
+      await new Promise(r => setTimeout(r, 40));
+    });
+    const expSection = env.host.querySelector('section[aria-label="Experiments"]')!;
+    assert.ok(expSection, 'Experiments panel must open');
+    await act(async () => {
+      expSection.dispatchEvent(new env.dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      await new Promise(r => setTimeout(r, 20));
+    });
+    assert.equal(env.host.querySelector('section[aria-label="Experiments"]'), null, 'Escape must close Experiments panel');
+    const composer = env.host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]')!;
+    assert.equal(env.dom.window.document.activeElement, composer, 'Closing Experiments must restore focus to composer');
+  } finally {
+    await act(async () => root.unmount());
+    env.restore();
+  }
+});
