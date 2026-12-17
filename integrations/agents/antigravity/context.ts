@@ -94,6 +94,9 @@ function renderInteractiveContextBlock(
   lines.push(
     `Host mode: ${perms.mode} (${describeMode(perms.mode)}) | allow_execution=${perms.allow_execution}`,
     'Host boundary: MLStack enforces workflow mode and path locks on every tool call; chat prose cannot widen permissions or approve executions.',
+    ...(!perms.allow_execution
+      ? ['Tool rule: Direct shell/command execution is disabled by host policy. Do not invoke shell/command execution tools; use read-only file/directory inspection tools or the MLStack context below instead.']
+      : []),
   );
 
   if (request.persistTranscript === false && request.priorMessages?.length) {

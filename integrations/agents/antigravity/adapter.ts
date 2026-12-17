@@ -554,8 +554,15 @@ export class AntigravityAcpAdapter implements AgentAdapter {
           ? extractedRuns.slice(0, request.maxProposedRuns)
           : extractedRuns;
 
+      const deniedPerm = events.find(
+        (e): e is Extract<AgentTurnEvent, { type: 'permission' }> => e.type === 'permission' && !e.allowed,
+      );
+      const emptyFallback = deniedPerm
+        ? `Antigravity ACP stopped after MLStack host policy blocked a tool request (${deniedPerm.reason}).`
+        : 'Antigravity ACP turn finished without a text response.';
+
       return {
-        summary: combinedText || 'Antigravity ACP turn finished without a text response.',
+        summary: combinedText || emptyFallback,
         ...(limitedRuns[0] ? { proposedRunSpec: limitedRuns[0] } : {}),
         ...(limitedRuns.length > 0 ? { proposedRuns: limitedRuns } : {}),
         status: limitedRuns.length > 0 ? 'proposed' : 'completed',
