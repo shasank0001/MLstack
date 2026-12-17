@@ -38,7 +38,7 @@ node dist/mlctl.js --project ./examples/pytorch-project status --json
 
 ### Open the Workbench
 
-Run `node dist/mlctl.js ui --project ./examples/pytorch-project` and open the printed loopback URL. Live chat uses [Antigravity ACP](docs/configuration.md). Add `--mock-acp` for offline testing. See [projects and private conversations](docs/workbench-history.md).
+Run `node dist/mlctl.js ui --project ./examples/pytorch-project` and open the printed loopback URL to launch the default conversation-first **Version A** workbench (multi-project sidebar, private local history, Study Contract readiness, Experiment Inspector, Auto Mode supervision, Morning Summary, and branch-only Apply). Live chat uses [Antigravity ACP](docs/configuration.md). Add `--mock-acp` for offline testing. The previous Classic UI remains selectable at `?ui=classic` for one transition release. See [projects and private conversations](docs/workbench-history.md).
 
 ### Enable Local MLflow (and Optional Trackio)
 

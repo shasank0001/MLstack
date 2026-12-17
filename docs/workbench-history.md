@@ -1,10 +1,10 @@
 # Local projects and private conversations
 
-Start the built workbench with `node dist/mlctl.js ui --project /absolute/path --mock-acp` for offline use. Open the printed loopback URL. The original chat panel is the default. Append `?chat=assistant` to use assistant-ui.
+Start the built workbench with `node dist/mlctl.js ui --project /absolute/path --mock-acp` for offline use. Open the printed loopback URL. **Version A** is now the default workbench UI. For one transition release, the previous **Classic workbench** remains available at `?ui=classic` (and `?ui=classic&chat=assistant` selects the classic layout with assistant-ui).
 
 ## Version A workspace
 
-Choose **Version A** in the classic toolbar or open the printed URL with `?ui=a`. The opt-in workspace uses assistant-ui and the same local API, private history and permission modes. Use **Manage workspace → Classic workbench** to switch back. Switching layouts reloads the page. Save drafts first.
+Open the printed loopback URL (or choose **Version A** from the classic toolbar). The workspace uses assistant-ui and the same local API, private history and permission modes. Use **Manage workspace → Classic workbench** (or append `?ui=classic`) to roll back for the transition release. Rolling back keeps private history, background projects, ledger schemas 2 and 3, evidence hashes and active detached jobs intact, and stays bound to the launch project rather than redirecting a background project into the legacy view. Switching layouts reloads the page. Save drafts first.
 
 - **Add project** accepts an absolute path. For a fresh directory, **Start onboarding** creates a conversation without touching the repository. **Set up project** is a separate confirmation that creates the local ledger. Existing `.mlstack` state is never overwritten by this setup action.
 - **New study** takes a title and hypothesis. For an autonomous draft, enter [study contract JSON](mlctl.md#autonomous-study-config---config-studyjson). Creating a study and opening its first thread are separate operations. Cancelling the thread dialog leaves the study available. From a study thread, **Adopt baseline** lists completed runs in that project. Check the run ID, metric and epoch before confirming. Adoption does not establish readiness, approve a contract or start work.
