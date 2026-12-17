@@ -1252,7 +1252,10 @@ export async function createWorkbenchServer(
           const runId = urlObj.searchParams.get('run') ?? undefined;
           if (runId && withReadStore(store => store.run(runId).study_id) !== studyId) conflict("Wrong candidate");
           const preview = withReadStore(store => buildDecisionReportPreview(store, studyId, { candidateRunId: runId }));
-          sendJson(res, 200, preview);
+          sendJson(res, 200, {
+            ...preview,
+            patch: preview.patch !== null ? sanitizeBrowserText(preview.patch) : null,
+          });
           return;
         }
 
