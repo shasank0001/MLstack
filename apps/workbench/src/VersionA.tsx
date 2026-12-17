@@ -283,7 +283,7 @@ export function VersionA({ render }: { render: (props: Conversation) => React.Re
           {thread && (['Rename', thread.archived ? 'Reopen' : 'Archive', 'Clear history'] as const).map(action =>
             <button key={action} onClick={() => setDialog({ action, project: current, thread })}>{action}</button>)}
           <button onClick={() => setDialog({ action: 'Forget project', project: current })}>Forget project</button>
-          <a href="?">Classic workbench</a>
+          <a href="?ui=classic">Classic workbench</a>
         </details>
       </>}
     </aside>}

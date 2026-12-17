@@ -424,3 +424,131 @@ test('Sprint 17 UI (2): SSE disconnect/reconnect shows Reconnecting and reconcil
     env.restore();
   }
 });
+
+test('Sprint 17 UI (3): Version A is default at /, Classic UI remains selectable at ?ui=classic on launch project with bidirectional switch links', async () => {
+  const { resolveWorkbenchUi, App } = await import('../src/App.js');
+  assert.deepEqual(resolveWorkbenchUi(''), { modern: true, useAgentChat: true });
+  assert.deepEqual(resolveWorkbenchUi('?ui=a'), { modern: true, useAgentChat: true });
+  assert.deepEqual(resolveWorkbenchUi('?ui=classic'), { modern: false, useAgentChat: false });
+  assert.deepEqual(resolveWorkbenchUi('?ui=classic&chat=assistant'), { modern: false, useAgentChat: true });
+
+  const makeMockFetch = () => async (input: string | URL) => {
+    const url = String(input);
+    if (url.endsWith('/api/projects')) {
+      return Response.json({
+        launch: 'proj-launch',
+        access: 'stream-key',
+        projects: [
+          { id: 'proj-launch', root: '/tmp/repo-launch', online: true },
+          { id: 'proj-bg', root: '/tmp/repo-background', online: true },
+        ],
+      });
+    }
+    if (url.includes('/proj-launch/overview')) {
+      return Response.json({
+        project_id: 'proj-launch',
+        initialized: true,
+        studies: [],
+        threads: [{ id: 'th-launch', study_id: null, title: 'Launch Thread', archived: 0, responding: false }],
+      });
+    }
+    if (url.includes('/proj-bg/overview')) {
+      return Response.json({
+        project_id: 'proj-bg',
+        initialized: true,
+        studies: [],
+        threads: [{ id: 'th-bg', study_id: null, title: 'Background Thread', archived: 0, responding: false }],
+      });
+    }
+    if (url.includes('/proj-launch/threads/th-launch')) {
+      return Response.json({
+        id: 'th-launch',
+        study_id: null,
+        project_id: 'proj-launch',
+        title: 'Launch Thread',
+        archived: 0,
+        draft: '',
+        mode: 'discuss',
+        unsaved: false,
+        messages: [],
+      });
+    }
+    if (url.includes('/proj-launch/threads')) {
+      return Response.json({
+        threads: [
+          {
+            id: 'th-launch',
+            study_id: null,
+            project_id: 'proj-launch',
+            title: 'Launch Thread',
+            archived: 0,
+            draft: '',
+            mode: 'discuss',
+            unsaved: false,
+            messages: [],
+          },
+        ],
+      });
+    }
+    if (url.includes('/health')) {
+      return Response.json({
+        ok: true,
+        project: '/tmp/repo-launch',
+        acp_mode: 'mock',
+        acp_detail: 'Offline mock ACP mode (--mock-acp)',
+        acp_available: true,
+        version: '1.2.0',
+      });
+    }
+    if (url.includes('/status')) {
+      return Response.json({ studies: [], jobs: [], auto_mode: {}, slot_pool: null });
+    }
+    return Response.json({});
+  };
+
+  class NoopEventSource {
+    onerror: (() => void) | null = null;
+    addEventListener() {}
+    close() {}
+  }
+
+  // 1) Default `/` renders Version A with rollback link to `?ui=classic`
+  const envDefault = installDom('http://127.0.0.1:4173/');
+  Object.assign(globalThis, { EventSource: NoopEventSource, fetch: makeMockFetch() });
+  const { createRoot } = await import('react-dom/client');
+  const rootDefault = createRoot(envDefault.host);
+  try {
+    await act(async () => {
+      rootDefault.render(React.createElement(App));
+      await new Promise(r => setTimeout(r, 80));
+    });
+    assert.ok(envDefault.host.querySelector('aside[aria-label="Workspace sidebar"]'), 'Default / must render Version A');
+    const classicLink = envDefault.host.querySelector<HTMLAnchorElement>('aside a[href="?ui=classic"]');
+    assert.ok(classicLink && classicLink.textContent === 'Classic workbench');
+  } finally {
+    await act(async () => rootDefault.unmount());
+    envDefault.restore();
+  }
+
+  // 2) Rollback `/?ui=classic` renders Classic UI bound to launch project with link back to Version A (`./`)
+  const envClassic = installDom('http://127.0.0.1:4173/?ui=classic');
+  Object.assign(globalThis, { EventSource: NoopEventSource, fetch: makeMockFetch() });
+  const rootClassic = createRoot(envClassic.host);
+  try {
+    await act(async () => {
+      rootClassic.render(React.createElement(App));
+      await new Promise(r => setTimeout(r, 80));
+    });
+    assert.ok(
+      envClassic.host.querySelector('nav[aria-label="Projects and conversations"]'),
+      '?ui=classic must render Classic UI',
+    );
+    const projectSelect = envClassic.host.querySelector<HTMLSelectElement>('select[aria-label="Project"]')!;
+    assert.equal(projectSelect.value, 'proj-launch', 'Classic rollback must stay on launch project');
+    const versionALink = envClassic.host.querySelector<HTMLAnchorElement>('header.topbar a[href="./"]');
+    assert.ok(versionALink && versionALink.textContent === 'Version A');
+  } finally {
+    await act(async () => rootClassic.unmount());
+    envClassic.restore();
+  }
+});

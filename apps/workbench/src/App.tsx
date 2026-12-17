@@ -69,14 +69,41 @@ function createTurnId(): string {
 }
 
 const AgentChat = React.lazy(() => import('./components/AgentChat.js'));
-const useAgentChat = typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('chat') === 'assistant';
-const modern = typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('ui') === 'a';
-const Picker = modern ? VersionA : ProjectPicker;
-const Chat = modern || useAgentChat ? AgentChat : ChatPanel;
 
-export const App = () => <Picker render={props => <Workspace key={conversationKey(props.thread)} {...props} />} />;
+export function resolveWorkbenchUi(search?: string): { modern: boolean; useAgentChat: boolean } {
+  const raw = search ?? (typeof window !== 'undefined' ? window.location.search : '');
+  const params = new URLSearchParams(raw);
+  const modern = params.get('ui') !== 'classic';
+  const useAgentChat = modern || params.get('chat') === 'assistant';
+  return { modern, useAgentChat };
+}
 
-function Workspace({ thread, tab, access, drafts, pending, steeringDrafts, steeringStatus, temporary, initialized = true }: Conversation) {
+export const App = () => {
+  const { modern, useAgentChat } = resolveWorkbenchUi();
+  const Picker = modern ? VersionA : ProjectPicker;
+  return (
+    <Picker
+      render={props => (
+        <Workspace key={conversationKey(props.thread)} {...props} modern={modern} useAgentChat={useAgentChat} />
+      )}
+    />
+  );
+};
+
+function Workspace({
+  thread,
+  tab,
+  access,
+  drafts,
+  pending,
+  steeringDrafts,
+  steeringStatus,
+  temporary,
+  initialized = true,
+  modern,
+  useAgentChat,
+}: Conversation & { modern: boolean; useAgentChat: boolean }) {
+  const Chat = useAgentChat ? AgentChat : ChatPanel;
   const selectedStudyId = thread.study_id;
   const key = conversationKey(thread);
   const api = React.useMemo(() => projectApi(thread.project_id, tab, thread.id, selectedStudyId),
@@ -937,7 +964,7 @@ function Workspace({ thread, tab, access, drafts, pending, steeringDrafts, steer
           <span>{selectedStudy?.title ?? selectedStudyId ?? 'Onboarding'}</span>
           <span>{temporary ? 'Temporary' : unsaved ? 'Unsaved' : 'Saved'}</span>
           {save}
-          <a href="?ui=a">Version A</a>
+          <a href="./">Version A</a>
 
           <span className={`badge ${sseConnected ? 'badge-ok' : 'badge-warn'}`}>
             {sseConnected ? 'Live SSE' : 'Connecting...'}
