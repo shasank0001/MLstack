@@ -1,5 +1,5 @@
 import { checkAgent } from '../api.js';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AssistantRuntimeProvider, ThreadPrimitive, useAuiState, useExternalStoreRuntime,
   type ThreadMessageLike,
@@ -45,17 +45,27 @@ function Message() {
   const activity = message.content.flatMap(part => part.type === 'tool-call'
     ? [`${part.toolName} · ${part.result ?? (custom.status === 'running' ? 'Working…' : 'No result')}`] : []);
   activity.push(...(custom.decisions as string[] ?? []));
-  return <article className={user ? 'question' : 'answer'}>
-    <div className="byline">{user ? 'You' : 'Assistant'} · {String(custom.mode)}
-      {!user && custom.status !== 'running' && <Copy text={text} />}
-    </div>
-    {activity.length > 0 && <details>
+  if (user) {
+    return <article className="question" data-mode={String(custom.mode)} title={`Mode: ${String(custom.mode)}`}>
+      <div className="question-text">{text}</div>
+    </article>;
+  }
+  return <article className="answer">
+    {activity.length > 0 && <details className="activity-disclosure">
       <summary>Tool activity ({activity.length})</summary>
-      {activity.map((item, index) => <div key={index}>{item}</div>)}
+      <div className="activity-list">
+        {activity.map((item, index) => <div key={index} className="activity-item">{item}</div>)}
+      </div>
     </details>}
-    {user ? <div style={{ whiteSpace: 'pre-wrap' }}>{text}</div> : <RichText text={text} />}
-    {custom.status === 'running' && <span role="status">Generating…</span>}
-    {custom.status === 'paused' && <span role="status">Response paused</span>}
+    <div className="answer-body">
+      <RichText text={text} />
+    </div>
+    <div className="answer-meta">
+      <span className="mode-tag">{String(custom.mode)}</span>
+      {custom.status === 'running' && <span role="status" className="turn-state">Generating…</span>}
+      {custom.status === 'paused' && <span role="status" className="turn-state">Response paused</span>}
+      {custom.status !== 'running' && <Copy text={text} />}
+    </div>
   </article>;
 }
 
@@ -64,6 +74,13 @@ export default function AgentChat(props: ChatPanelProps) {
   const { messages, busy, turnId, liveEvents, mode, onSend, draft, onDraftChange, available, acpMode } = props;
   const [checking, setChecking] = useState(false);
   const [diagnostic, setDiagnostic] = useState('');
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
+  }, [draft]);
   const last = messages.at(-1);
   const thread = useMemo<ChatMessage[]>(() => {
     if (!turnId || !last) return messages;
@@ -90,11 +107,18 @@ export default function AgentChat(props: ChatPanelProps) {
   const connected = liveEvents.some(event => event.type === 'status' && event.state === 'session_started');
   return <AssistantRuntimeProvider runtime={runtime}>
     <ThreadPrimitive.Root className="card conversation">
-      <div className="byline"><strong>{props.workspace ? props.onboarding ? 'Onboarding' : 'Study conversation' : 'Conversation'}</strong>
-        <span role="status" title={props.acpDetail}>{acpMode === 'mock' ? 'Offline mock' : !available ? 'ACP offline'
-          : connected ? 'ACP session active' : busy ? 'Connecting…' : 'Antigravity · idle'}</span>
+      <div className="byline conversation-header">
+        <strong>{props.workspace ? props.onboarding ? 'Onboarding' : 'Study conversation' : 'Conversation'}</strong>
+        <span
+          role="status"
+          className={`agent-pill ${acpMode === 'mock' ? 'mock' : !available ? 'offline' : connected ? 'active' : 'idle'}`}
+          title={props.acpDetail}
+        >
+          {acpMode === 'mock' ? 'Offline mock' : !available ? 'ACP offline'
+            : connected ? 'ACP session active' : busy ? 'Connecting…' : 'Antigravity · idle'}
+        </span>
       </div>
-      {(!props.workspace || acpMode !== 'mock') && <small>{props.acpDetail} {available && acpMode === 'antigravity' &&
+      {(!props.workspace || acpMode !== 'mock') && <small className="acp-detail">{props.acpDetail} {available && acpMode === 'antigravity' &&
         <button disabled={busy || checking} onClick={async () => {
           setChecking(true);
           try {
@@ -106,7 +130,7 @@ export default function AgentChat(props: ChatPanelProps) {
           }
         }}>{checking ? 'Checking…' : 'Check connection'}</button>}
       </small>}
-      {diagnostic && <small role="status">{diagnostic}</small>}
+      {diagnostic && <small role="status" className="acp-detail">{diagnostic}</small>}
       <ThreadPrimitive.Viewport className="conversation-feed">
         {!messages.length && <div className="intro">
           {props.workspace && props.onboarding ? <>
@@ -120,34 +144,43 @@ export default function AgentChat(props: ChatPanelProps) {
         </div>}
         <ThreadPrimitive.Messages components={components} />
       </ThreadPrimitive.Viewport>
-      {previous?.role === 'user' && last?.role === 'assistant' &&
-        (last.status === 'failed' || last.status === 'timeout' || last.status === 'cancelled') &&
-        <div role="alert">{last.events?.some(event => event.state === 'auth_required') ? 'Sign in with agy and check the connection. '
-            : last.status === 'timeout' ? 'Check the connection or try a shorter prompt. '
-            : last.status === 'failed' ? 'Check the agent connection before resending. ' : 'Generation stopped. '}{last.mode !== 'discuss' && 'Check for partial changes.'}
-          <button disabled={!!draft} onClick={() => onDraftChange(previous.text)}>Restore prompt</button>
-          {last.mode === 'discuss' && mode === 'discuss' && last.status !== 'cancelled' &&
-            <button disabled={!available} onClick={() => runtime.thread.append(previous.text)}>Retry</button>}
-        </div>}
-      <div className="compose">
-        <textarea rows={3} aria-label="Message" placeholder={props.onboarding ? "Ask about this repository…" : "Ask about this study…"} value={draft}
-          onChange={event => onDraftChange(event.target.value)}
-          onKeyDown={event => {
-            if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
-              event.preventDefault();
-              if (!event.repeat) send();
-            }
-          }} />
-        <div className="byline">
-          <select aria-label="Permission mode" disabled={busy} value={mode}
-            onChange={event => props.onModeChange(event.target.value as AgentMode)}>
-            <option value="discuss">Discuss · read only</option>
-            <option value="plan">Plan · planning files</option>
-            <option value="act">Act · runs need approval</option>
-          </select>
+      <div className="compose-dock">
+        <ThreadPrimitive.ScrollToBottom className="scroll-to-end" aria-label="Scroll to end">
+          ⌄ Scroll to end
+        </ThreadPrimitive.ScrollToBottom>
+        {previous?.role === 'user' && last?.role === 'assistant' &&
+          (last.status === 'failed' || last.status === 'timeout' || last.status === 'cancelled') &&
+          <div role="alert" className="chat-alert">{last.events?.some(event => event.state === 'auth_required') ? 'Sign in with agy and check the connection. '
+              : last.status === 'timeout' ? 'Check the connection or try a shorter prompt. '
+              : last.status === 'failed' ? 'Check the agent connection before resending. ' : 'Generation stopped. '}{last.mode !== 'discuss' && 'Check for partial changes.'}
+            <button disabled={!!draft} onClick={() => onDraftChange(previous.text)}>Restore prompt</button>
+            {last.mode === 'discuss' && mode === 'discuss' && last.status !== 'cancelled' &&
+              <button disabled={!available} onClick={() => runtime.thread.append(previous.text)}>Retry</button>}
+          </div>}
+        <div className="compose">
+          <textarea ref={textareaRef} rows={2} aria-label="Message" placeholder={props.onboarding ? "Ask about this repository…" : "Ask about this study…"} value={draft}
+            onChange={event => onDraftChange(event.target.value)}
+            onKeyDown={event => {
+              if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+                event.preventDefault();
+                if (!event.repeat) send();
+              }
+            }} />
+          <div className="byline compose-bar">
+            <select aria-label="Permission mode" className="mode-select" disabled={busy} value={mode}
+              onChange={event => props.onModeChange(event.target.value as AgentMode)}>
+              <option value="discuss">Discuss · read only</option>
+              <option value="plan">Plan · planning files</option>
+              <option value="act">Act · runs need approval</option>
+            </select>
 
-          {busy ? props.onCancel ? <button onClick={() => runtime.thread.cancelRun()}>Stop</button> : <span>Responding…</span>
-            : <button disabled={!available || !draft.trim()} onClick={send}>Send ↑</button>}
+            {busy ? props.onCancel ? <button type="button" className="stop-btn" onClick={() => runtime.thread.cancelRun()}>Stop</button> : <span className="responding-pill">Responding…</span>
+              : <button type="button" className="send-btn" aria-label="Send ↑" title="Send message (Enter)" disabled={!available || !draft.trim()} onClick={send}>
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M12 19V5M5 12l7-7 7 7" />
+                  </svg>
+                </button>}
+          </div>
         </div>
       </div>
     </ThreadPrimitive.Root>
