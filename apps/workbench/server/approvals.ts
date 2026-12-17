@@ -7,6 +7,7 @@ import {
   prepareStudyApproval,
   prepareStudyRunApply,
   prepareStudyUnlockApproval,
+  rejectStudyUnlock,
   Store,
   type ApplyStudyRunResult,
   type SandboxConfig,
@@ -99,6 +100,7 @@ export interface UnlockApprovalReviewBinding {
   patch_path: string;
   patch_sha256: string;
   patch_bytes: number;
+  affected_paths: string[];
   reason: string;
   proposed_at: string;
   proposed_by: string;
@@ -145,6 +147,26 @@ const MAX_STORED_APPROVALS = 512;
 
 function httpError(statusCode: number, message: string): Error & { statusCode: number } {
   return Object.assign(new Error(message), { statusCode });
+}
+
+function extractUnifiedDiffPaths(patchText: string): string[] {
+  const seen = new Set<string>();
+  const lines = patchText.split(/\r?\n/);
+  for (const line of lines) {
+    if (line.startsWith('diff --git ')) {
+      const m = /^diff --git a\/(.+?) b\/(.+)$/.exec(line);
+      if (m?.[2]) seen.add(m[2].trim());
+      else if (m?.[1]) seen.add(m[1].trim());
+      continue;
+    }
+    if (line.startsWith('+++ ') || line.startsWith('--- ')) {
+      const raw = line.slice(4).split('\t')[0]?.trim() ?? '';
+      if (!raw || raw === '/dev/null') continue;
+      const cleaned = raw.replace(/^[ab]\//, '');
+      if (cleaned) seen.add(cleaned);
+    }
+  }
+  return [...seen].sort();
 }
 
 function checkOptionalStringField(
@@ -435,6 +457,7 @@ export class ApprovalBindingStore {
       patch_path: proposal.patch_path,
       patch_sha256: proposal.patch_sha256,
       patch_bytes: patchBytes.byteLength,
+      affected_paths: extractUnifiedDiffPaths(patchText),
       reason: proposal.reason,
       proposed_at: proposal.proposed_at,
       proposed_by: proposal.proposed_by,
@@ -572,6 +595,41 @@ export class ApprovalBindingStore {
         expectedRootRunSourceDigest: binding.root_run_source_digest,
       });
       return { approved: true, result };
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      throw httpError(409, msg);
+    }
+  }
+
+  /** Re-verify bound unlock rejection against the exact pending proposal so a delayed rejection cannot reject its replacement. */
+  commitUnlockRejection(
+    store: Store,
+    projectRoot: string,
+    studyId: string,
+    body: Record<string, unknown>,
+  ): { rejected: true; study: Study } {
+    const binding = this.consume(body.approval_id, 'approve_unlock', projectRoot, studyId);
+    if (store.project.id !== binding.project_id) {
+      throw httpError(409, 'Project identity changed while unlock review was pending');
+    }
+    checkOptionalStringField(body, 'project_id', binding.project_id, 'project_id');
+    checkOptionalStringField(body, 'study_id', binding.study_id, 'study_id');
+    checkOptionalStringField(body, 'unlock_id', binding.unlock_id, 'unlock_id');
+    checkOptionalStringField(body, 'patch_sha256', binding.patch_sha256, 'patch_sha256');
+    checkOptionalStringField(body, 'base_ref', binding.base_ref, 'base_ref');
+    checkOptionalStringField(body, 'base_ref_sha', binding.base_ref_sha, 'base_ref_sha');
+    checkOptionalNumberField(body, 'protocol_epoch', binding.protocol_epoch, 'protocol_epoch');
+
+    const reasonRaw = typeof body.reason === 'string' ? body.reason.trim() : '';
+    const reason = reasonRaw ? reasonRaw.slice(0, 500) : 'Rejected from Workbench UI';
+
+    try {
+      const study = rejectStudyUnlock(store, studyId, reason, {
+        expectedUnlockId: binding.unlock_id,
+        expectedPatchSha256: binding.patch_sha256,
+        expectedProtocolEpoch: binding.protocol_epoch,
+      });
+      return { rejected: true, study };
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
       throw httpError(409, msg);

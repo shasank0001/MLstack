@@ -4,11 +4,12 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { basename, dirname, extname, join, normalize, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { resolveJobKind, type MetricPoint } from '@mlstack/contracts';
+import { resolveEvidenceProvenance, resolveJobKind, type MetricPoint } from '@mlstack/contracts';
 import {
   alive,
   type Job,
   detectAvailableGpuIds,
+  finalPrimaryMetric,
   metricPoints,
   metricsJsonlPath,
   metricsPath,
@@ -46,7 +47,6 @@ import {
   opListStudies,
   opPauseStudy,
   opReconcile,
-  opRejectStudyUnlock,
   opResumeStudy,
   opRunDiff,
   opRunLogs,
@@ -1077,7 +1077,45 @@ export async function createWorkbenchServer(
 
       if (method === 'GET' && pathname === '/api/status') {
         const studyId = urlObj.searchParams.get('study') ?? undefined;
-        const status = withReadStore(store => opStatus(store, studyId));
+        const status = withReadStore(store => {
+          const base = opStatus(store, studyId);
+          const enrichedStudies = base.studies.map(study => {
+            const baselineId = study.root_run_id ?? study.adopted_baseline_run_id ?? null;
+            let baseline_run: {
+              id: string;
+              name: string;
+              status: string;
+              provenance: string;
+              protocol_epoch: number;
+              metric: string;
+              direction: 'maximize' | 'minimize';
+              value: number | null;
+            } | null = null;
+            if (baselineId) {
+              try {
+                const run = store.run(baselineId);
+                baseline_run = {
+                  id: run.id,
+                  name: run.spec.name,
+                  status: run.status,
+                  provenance: resolveEvidenceProvenance(run),
+                  protocol_epoch: run.protocol_epoch ?? 1,
+                  metric: run.spec.metric,
+                  direction: run.spec.direction,
+                  value: finalPrimaryMetric(store, run),
+                };
+              } catch {
+                baseline_run = null;
+              }
+            }
+            return { ...study, baseline_run };
+          });
+          return {
+            ...base,
+            studies: enrichedStudies,
+            jobs: base.jobs.map(job => projectBrowserJob(job)),
+          };
+        });
         const statusById = new Map(status.studies.map(s => [s.id, s.status ?? 'active']));
         sendJson(res, 200, { ...status, auto_mode: autoMode.getAllStatuses(statusById) });
         return;
@@ -1236,8 +1274,10 @@ export async function createWorkbenchServer(
         }
         if (method === 'POST' && action === 'reject-unlock') {
           const body = await readJsonBody(req);
-          const reason = typeof body.reason === 'string' ? body.reason : undefined;
-          sendJson(res, 200, { study: withWriteStore(store => opRejectStudyUnlock(store, studyId, reason)) });
+          if (reviews.get(tab) !== approvals) conflict('Review invalidated by navigation');
+          requireConfirmed(body, 'reject study unlock');
+          const result = withWriteStore(store => approvals.commitUnlockRejection(store, projectRoot, studyId, body));
+          sendJson(res, 200, result);
           return;
         }
         if (method === 'POST' && action === 'pause') {
@@ -1412,7 +1452,45 @@ export async function createWorkbenchServer(
           return;
         }
         if (method === 'POST' && action === 'cancel') {
-          const resCancel = await withWriteStoreAsync(store => opCancelRun(store, runId));
+          const body = await readJsonBody(req);
+          if (body.orphan === true) {
+            conflict('Orphaned process group cancellation requires explicit CLI confirmation (mlctl cancel <run_id> --orphan)');
+          }
+          const bodyProjectId = typeof body.project_id === 'string' && body.project_id.trim() ? body.project_id.trim() : null;
+          if (bodyProjectId && bodyProjectId !== project.id) {
+            conflict(`Wrong project for run cancellation: expected ${project.id}, received ${bodyProjectId}`);
+          }
+          const bodyStudyId = typeof body.study_id === 'string' && body.study_id.trim() ? body.study_id.trim() : null;
+          if (owner !== null && bodyStudyId && owner !== bodyStudyId) {
+            conflict('Mismatched study ownership parameters for run cancellation');
+          }
+          const expectedStudy = owner ?? bodyStudyId;
+          const resCancel = await withWriteStoreAsync(async store => {
+            const run = store.run(runId);
+            if (expectedStudy !== null && run.study_id !== expectedStudy) {
+              conflict('Wrong study for run');
+            }
+            const cancelled = await opCancelRun(store, runId);
+            if (!cancelled.cancelled) {
+              return {
+                cancelled: false as const,
+                cancellation_state: 'not_requested' as const,
+                run_id: runId,
+                study_id: run.study_id,
+                project_id: project.id,
+              };
+            }
+            const job = projectBrowserJob(cancelled.job, resolveJobKind(run.spec));
+            const terminal = job.status === 'exited' || job.status === 'terminated' || job.status === 'failed';
+            return {
+              cancelled: true as const,
+              cancellation_state: terminal ? ('terminated' as const) : ('requested' as const),
+              run_id: runId,
+              study_id: run.study_id,
+              project_id: project.id,
+              job,
+            };
+          });
           sendJson(res, 200, resCancel);
           return;
         }

@@ -1907,13 +1907,40 @@ export function approveStudyUnlock(store: Store, studyId: string, expected?: Unl
   }
 }
 
-export function rejectStudyUnlock(store: Store, studyId: string, reason = 'Rejected by user'): Study {
+export interface RejectStudyUnlockOptions {
+  expectedUnlockId?: string;
+  expectedPatchSha256?: string;
+  expectedProtocolEpoch?: number;
+}
+
+export function rejectStudyUnlock(
+  store: Store,
+  studyId: string,
+  reason = 'Rejected by user',
+  options: RejectStudyUnlockOptions = {},
+): Study {
   return store.transaction(() => {
     const study = store.study(studyId);
     if (study.status !== 'paused_awaiting_approval' || !study.pending_unlock) {
       throw new Error('Study has no pending unlock proposal to reject');
     }
     const proposal = study.pending_unlock;
+    if (options.expectedUnlockId !== undefined && proposal.id !== options.expectedUnlockId) {
+      throw new Error(
+        `Pending unlock proposal changed before rejection (expected ${options.expectedUnlockId}, found ${proposal.id}); review the current proposal before deciding`,
+      );
+    }
+    if (options.expectedPatchSha256 !== undefined && proposal.patch_sha256 !== options.expectedPatchSha256) {
+      throw new Error(
+        `Pending unlock patch digest changed before rejection (expected ${options.expectedPatchSha256.slice(0, 12)}, found ${proposal.patch_sha256.slice(0, 12)})`,
+      );
+    }
+    const epoch = study.protocol_epoch ?? 1;
+    if (options.expectedProtocolEpoch !== undefined && epoch !== options.expectedProtocolEpoch) {
+      throw new Error(
+        `Study protocol_epoch changed before unlock rejection (expected ${options.expectedProtocolEpoch}, found ${epoch})`,
+      );
+    }
     study.pending_unlock = null;
     study.status = 'active';
     store.put('studies', study);

@@ -30,6 +30,7 @@ import {
   readTail,
   reconcile,
   rejectStudyUnlock,
+  type RejectStudyUnlockOptions,
   requestCancellation,
   resolveConfiguredSinks,
   resolveStudyConcurrency,
@@ -258,8 +259,13 @@ export async function opApproveStudyUnlock(
   return { approved: true, result };
 }
 
-export function opRejectStudyUnlock(store: Store, studyId: string, reason?: string): Study {
-  return rejectStudyUnlock(store, studyId, reason);
+export function opRejectStudyUnlock(
+  store: Store,
+  studyId: string,
+  reason?: string,
+  options?: RejectStudyUnlockOptions,
+): Study {
+  return rejectStudyUnlock(store, studyId, reason, options);
 }
 
 export function opPromoteCandidate(
