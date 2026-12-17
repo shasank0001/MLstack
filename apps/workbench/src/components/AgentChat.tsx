@@ -91,7 +91,7 @@ export default function AgentChat(props: ChatPanelProps) {
   return <AssistantRuntimeProvider runtime={runtime}>
     <ThreadPrimitive.Root className="card conversation">
       <div className="byline"><strong>{props.workspace ? props.onboarding ? 'Onboarding' : 'Study conversation' : 'Conversation'}</strong>
-        <span role="status">{acpMode === 'mock' ? 'Offline mock' : !available ? 'ACP offline'
+        <span role="status" title={props.acpDetail}>{acpMode === 'mock' ? 'Offline mock' : !available ? 'ACP offline'
           : connected ? 'ACP session active' : busy ? 'Connecting…' : 'Antigravity · idle'}</span>
       </div>
       {(!props.workspace || acpMode !== 'mock') && <small>{props.acpDetail} {available && acpMode === 'antigravity' &&

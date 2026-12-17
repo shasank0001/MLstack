@@ -1055,6 +1055,7 @@ function Workspace({ thread, tab, access, drafts, pending, steeringDrafts, steer
           <AutoModeBar
             projectId={thread.project_id}
             projectRoot={health?.project ?? null}
+            temporary={temporary}
             agentAvailable={health?.acp_available ?? false}
             study={selectedStudy}
             readiness={readiness}

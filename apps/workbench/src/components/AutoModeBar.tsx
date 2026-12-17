@@ -6,6 +6,7 @@ import { ConfirmModal } from './ConfirmModal.js';
 export interface AutoModeBarProps {
   projectId?: string | null;
   projectRoot?: string | null;
+  temporary?: boolean;
   study: StudySummary | null;
   readiness: StudyReadinessReport | null;
   slotPool: SlotPoolStatus | null;
@@ -35,6 +36,7 @@ function formatWallSec(sec: number): string {
 export const AutoModeBar: React.FC<AutoModeBarProps> = ({
   projectId = null,
   projectRoot = null,
+  temporary = false,
   study,
   readiness,
   slotPool,
@@ -95,13 +97,15 @@ export const AutoModeBar: React.FC<AutoModeBarProps> = ({
             <button
               type="button"
               className="btn-ok"
-              disabled={busy || !agentAvailable || !display.canStart}
+              disabled={busy || temporary || !agentAvailable || !display.canStart}
               title={
-                !agentAvailable
-                  ? 'Agent unavailable. Check ACP setup or launch with --mock-acp.'
-                  : display.canStart
-                    ? 'Start single-agent multi-GPU Auto Mode'
-                    : 'Study must be approved, active, and ready'
+                temporary
+                  ? 'Auto Mode unavailable in temporary session. Fix private storage and restart.'
+                  : !agentAvailable
+                    ? 'Agent unavailable. Check ACP setup or launch with --mock-acp.'
+                    : display.canStart
+                      ? 'Start single-agent multi-GPU Auto Mode'
+                      : 'Study must be approved, active, and ready'
               }
               onClick={() => void onStartAutoMode()}
             >
@@ -137,6 +141,12 @@ export const AutoModeBar: React.FC<AutoModeBarProps> = ({
           </button>
         </div>
       </div>
+
+      {temporary && (
+        <div className="banner banner-warn" role="status" style={{ marginBottom: 8 }}>
+          <strong>Temporary session:</strong> private storage unavailable — Auto Mode and durable conversation saving are disabled.
+        </div>
+      )}
 
       {autoMode?.last_error && (
         <div className="banner banner-error" style={{ marginBottom: 8 }}>
@@ -236,7 +246,7 @@ export const AutoModeBar: React.FC<AutoModeBarProps> = ({
             value={steeringDraft}
             onChange={e => onSteeringDraftChange(e.target.value)}
             placeholder="Pause -> Steer -> Resume: add durable steering note for next agent turn..."
-            style={{ flex: 1, minWidth: 240 }}
+            style={{ flex: 1, minWidth: 180 }}
             disabled={busy || steeringPending}
           />
           <button type="submit" disabled={busy || steeringPending || !steeringDraft.trim()}>
