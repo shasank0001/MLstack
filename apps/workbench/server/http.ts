@@ -1168,6 +1168,13 @@ export async function createWorkbenchServer(
         }
         sendJson(res, 200, withReadStore(store => {
           if (requestedStudy) {
+            let studyRecord: { root_run_id?: string | null; adopted_baseline_run_id?: string | null } | null = null;
+            try {
+              studyRecord = store.study(requestedStudy);
+            } catch {
+              conflict(`Unknown study: ${requestedStudy}`);
+            }
+            const adoptedBaselineId = studyRecord.root_run_id ?? studyRecord.adopted_baseline_run_id ?? null;
             for (const id of [...baselineIds, ...candidateIds]) {
               let run: Run;
               try {
@@ -1175,7 +1182,7 @@ export async function createWorkbenchServer(
               } catch {
                 conflict(`Unknown run for study ${requestedStudy}: ${id}`);
               }
-              if (run.study_id !== requestedStudy) {
+              if (run.study_id !== requestedStudy && id !== adoptedBaselineId) {
                 conflict(`Run ${id} does not belong to study ${requestedStudy}`);
               }
             }
@@ -1411,8 +1418,21 @@ export async function createWorkbenchServer(
       if (runMatch) {
         const runId = decodeSegment(runMatch[1]!);
         const owner = urlObj.searchParams.get('study');
-        if (owner !== null && withReadStore(store => store.run(runId).study_id) !== owner) conflict('Wrong study for run');
         const action = runMatch[2];
+        if (owner !== null && method === 'GET') {
+          const allowed = withReadStore(store => {
+            const run = store.run(runId);
+            if (run.study_id === owner) return true;
+            try {
+              const st = store.study(owner);
+              const adoptedId = st.root_run_id ?? st.adopted_baseline_run_id ?? null;
+              return adoptedId === runId;
+            } catch {
+              return false;
+            }
+          });
+          if (!allowed) conflict('Wrong study for run');
+        }
 
         if (method === 'GET' && !action) {
           sendJson(res, 200, withReadStore(store => buildRunDetailPayload(store, runId)));
