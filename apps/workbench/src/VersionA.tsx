@@ -102,6 +102,8 @@ export function VersionA({ render }: { render: (props: Conversation) => React.Re
   const [tab] = useState(() => crypto.randomUUID());
   const drafts = useRef<Conversation['drafts']>(new Map()).current;
   const pending = useRef<Conversation['pending']>(new Map()).current;
+  const steeringDrafts = useRef<NonNullable<Conversation['steeringDrafts']>>(new Map()).current;
+  const steeringStatus = useRef<NonNullable<Conversation['steeringStatus']>>(new Map()).current;
   const last = useRef(new Map<string, string>()).current;
   const navigation = useRef(0);
   const refresh = useRef(0);
@@ -201,6 +203,12 @@ export function VersionA({ render }: { render: (props: Conversation) => React.Re
       await post(path + '/' + operation, { confirmed: true, root: field('root') });
       if (operation === 'forget') {
         for (const item of views.get(id)?.threads ?? []) drafts.delete(conversationKey({ ...item, project_id: id }));
+        for (const key of [...steeringDrafts.keys()]) {
+          if (key.startsWith(`["${id}",`)) {
+            steeringDrafts.delete(key);
+            steeringStatus.delete(key);
+          }
+        }
         last.delete(id); id = '';
       }
     }
@@ -283,7 +291,7 @@ export function VersionA({ render }: { render: (props: Conversation) => React.Re
       {hidden && <button className="reveal" aria-label="Show sidebar" onClick={() => setHidden(false)}><Icon kind="panel"/></button>}
       {registry?.warning && <div role="alert">{registry.warning}</div>}
       {error && <div role="alert">{error} <button onClick={() => void load(project)}>Retry</button></div>}
-      {thread && registry && current?.online && available ? render({ thread: { ...thread, archived: available.archived }, tab, drafts, pending, access: registry.access, temporary: !!registry.warning }) :
+      {thread && registry && current?.online && available ? render({ thread: { ...thread, archived: available.archived }, tab, drafts, pending, steeringDrafts, steeringStatus, access: registry.access, temporary: !!registry.warning }) :
         <div className="welcome">
           <Icon kind="study"/><h1>{current ? name(current) : 'MLStack'}</h1><small>{current?.root}</small>
           {!registry ? <p>Opening workspace…</p> : !current ? <button onClick={() => setDialog({ action: 'Add project' })}>Add project</button> :

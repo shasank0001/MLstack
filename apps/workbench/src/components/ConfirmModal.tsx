@@ -1,4 +1,11 @@
-import React from 'react';
+import React, { useEffect } from 'react';
+
+export interface ConfirmModalAction {
+  label: string;
+  variant?: 'ok' | 'warn' | 'danger' | 'primary';
+  disabled?: boolean;
+  onClick: () => void;
+}
 
 export interface ConfirmModalProps {
   open: boolean;
@@ -6,12 +13,15 @@ export interface ConfirmModalProps {
   description: string;
   details?: string[];
   codePreview?: string | null;
-  confirmLabel: string;
+  confirmLabel?: string;
   confirmDisabled?: boolean;
+  cancelLabel?: string;
   variant?: 'ok' | 'warn' | 'danger' | 'primary';
+  secondaryAction?: ConfirmModalAction;
   busy?: boolean;
+  children?: React.ReactNode;
   onCancel: () => void;
-  onConfirm: () => void;
+  onConfirm?: () => void;
 }
 
 export const ConfirmModal: React.FC<ConfirmModalProps> = ({
@@ -22,11 +32,27 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
   codePreview,
   confirmLabel,
   confirmDisabled = false,
+  cancelLabel = 'Cancel',
   variant = 'primary',
+  secondaryAction,
   busy = false,
+  children,
   onCancel,
   onConfirm,
 }) => {
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !busy) {
+        e.preventDefault();
+        e.stopPropagation();
+        onCancel();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, busy, onCancel]);
+
   if (!open) return null;
 
   return (
@@ -46,24 +72,37 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
               ))}
             </ul>
           )}
+          {children}
           {codePreview && (
-            <pre className="diff-box" style={{ maxHeight: 220, marginBottom: 14 }}>
+            <pre className="diff-box" style={{ maxHeight: 320, marginBottom: 14 }}>
               {codePreview}
             </pre>
           )}
         </div>
         <div className="row modal-actions">
           <button type="button" onClick={onCancel} disabled={busy}>
-            Cancel
+            {cancelLabel}
           </button>
-          <button
-            type="button"
-            className={`btn-${variant}`}
-            onClick={onConfirm}
-            disabled={busy || confirmDisabled}
-          >
-            {busy ? 'Working...' : confirmLabel}
-          </button>
+          {secondaryAction && (
+            <button
+              type="button"
+              className={`btn-${secondaryAction.variant ?? 'danger'}`}
+              onClick={secondaryAction.onClick}
+              disabled={busy || secondaryAction.disabled}
+            >
+              {busy ? 'Working...' : secondaryAction.label}
+            </button>
+          )}
+          {confirmLabel && onConfirm && (
+            <button
+              type="button"
+              className={`btn-${variant}`}
+              onClick={onConfirm}
+              disabled={busy || confirmDisabled}
+            >
+              {busy ? 'Working...' : confirmLabel}
+            </button>
+          )}
         </div>
       </div>
     </div>

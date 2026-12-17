@@ -1,6 +1,7 @@
 import type {
   AgentMode,
   AggregationPoint,
+  CancelRunResponse,
   ChatTurnResponse,
   ComparisonResponse,
   DecisionReportResponse,
@@ -181,10 +182,21 @@ export function projectApi(project: string, tab: string, thread: string, study: 
       }),
     });
 
-  const rejectUnlock = (studyId: string, reason?: string) =>
-    apiFetch<{ study: unknown }>(`/api/studies/${encodeURIComponent(studyId)}/reject-unlock`, {
+  const rejectUnlock = (studyId: string, prepared: PreparedUnlockApprovalResponse, reason?: string) =>
+    apiFetch<{ rejected: boolean; study: unknown }>(`/api/studies/${encodeURIComponent(studyId)}/reject-unlock`, {
       method: 'POST',
-      body: JSON.stringify({ reason }),
+      body: JSON.stringify({
+        confirmed: true,
+        approval_id: prepared.approval_id,
+        project_id: prepared.binding.project_id,
+        study_id: prepared.binding.study_id,
+        unlock_id: prepared.binding.unlock_id,
+        patch_sha256: prepared.binding.patch_sha256,
+        base_ref: prepared.binding.base_ref,
+        base_ref_sha: prepared.binding.base_ref_sha,
+        protocol_epoch: prepared.binding.protocol_epoch,
+        ...(reason ? { reason } : {}),
+      }),
     });
 
   const pauseStudy = (studyId: string, reason?: string) =>
@@ -251,10 +263,13 @@ export function projectApi(project: string, tab: string, thread: string, study: 
       },
     );
 
-  const cancelRun = (runId: string) =>
-    apiFetch<{ cancelled: boolean; job?: unknown }>(`/api/runs/${encodeURIComponent(runId)}/cancel`, {
+  const cancelRun = (runId: string, options: { studyId?: string | null; projectId?: string } = {}) =>
+    apiFetch<CancelRunResponse>(`/api/runs/${encodeURIComponent(runId)}/cancel`, {
       method: 'POST',
-      body: JSON.stringify({}),
+      body: JSON.stringify({
+        project_id: options.projectId ?? project,
+        ...(options.studyId ?? study ? { study_id: options.studyId ?? study } : {}),
+      }),
     });
 
   const sendChatTurn = (

@@ -16,6 +16,7 @@ import {
   beginRunDetailLoad,
   beginRunEvidenceLoad,
   beginScopedChatTurn,
+  beginScopedSteeringSubmit,
   clearRunEvidenceState,
   commitComparisonResult,
   commitRunDetailError,
@@ -35,6 +36,7 @@ import {
   setScopedChatDraft,
   setScopedSteeringDraft,
   shouldPollRunDetail,
+  steeringScopeKey,
   studyScopeKey,
   type ComparisonOwner,
   type ScopedComparisonState,
@@ -74,7 +76,7 @@ const Chat = modern || useAgentChat ? AgentChat : ChatPanel;
 
 export const App = () => <Picker render={props => <Workspace key={conversationKey(props.thread)} {...props} />} />;
 
-function Workspace({ thread, tab, access, drafts, pending, temporary }: Conversation) {
+function Workspace({ thread, tab, access, drafts, pending, steeringDrafts, steeringStatus, temporary }: Conversation) {
   const selectedStudyId = thread.study_id;
   const key = conversationKey(thread);
   const api = React.useMemo(() => projectApi(thread.project_id, tab, thread.id, selectedStudyId),
@@ -84,6 +86,7 @@ function Workspace({ thread, tab, access, drafts, pending, temporary }: Conversa
     approveStudy,
     approveUnlock,
     cancelChatTurn,
+    cancelRun,
     fetchCompare,
     fetchDecisionReport,
     fetchHealth,
@@ -142,7 +145,17 @@ function Workspace({ thread, tab, access, drafts, pending, temporary }: Conversa
     ...createScopedChatState(), messagesByScope: { [scope]: thread.messages },
     draftByScope: { [scope]: local?.draft ?? thread.draft },
   }));
-  const [steeringState, setSteeringState] = useState(createScopedSteeringState);
+  const currentSteeringScope = selectedStudyId ? steeringScopeKey(thread.project_id, selectedStudyId) : null;
+  const [steeringState, setSteeringState] = useState(() => {
+    const base = createScopedSteeringState();
+    if (currentSteeringScope) {
+      const savedDraft = steeringDrafts?.get(currentSteeringScope);
+      if (savedDraft !== undefined) base.draftByStudy[currentSteeringScope] = savedDraft;
+      const savedStatus = steeringStatus?.get(currentSteeringScope);
+      if (savedStatus !== undefined) base.statusByStudy[currentSteeringScope] = savedStatus;
+    }
+    return base;
+  });
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
 
@@ -686,17 +699,21 @@ function Workspace({ thread, tab, access, drafts, pending, temporary }: Conversa
     };
   }, [selectedStudyId, scheduleRefresh]);
 
-  const runAction = async (label: string, fn: () => Promise<void>): Promise<boolean> => {
+  const runAction = async <T = void,>(
+    label: string | ((result: T) => string),
+    fn: () => Promise<T>,
+  ): Promise<{ ok: true; value: T } | { ok: false; error: string }> => {
     setBusy(true);
     setNotice(null);
     try {
-      await fn();
-      setNotice({ kind: 'ok', text: label });
+      const value = await fn();
+      setNotice({ kind: 'ok', text: typeof label === 'function' ? label(value) : label });
       await refreshAll();
-      return true;
+      return { ok: true, value };
     } catch (error) {
-      setNotice({ kind: 'error', text: error instanceof Error ? error.message : String(error) });
-      return false;
+      const message = error instanceof Error ? error.message : String(error);
+      setNotice({ kind: 'error', text: message });
+      return { ok: false, error: message };
     } finally {
       setBusy(false);
     }
@@ -785,7 +802,8 @@ function Workspace({ thread, tab, access, drafts, pending, temporary }: Conversa
   const currentChatDraft = chatState.draftByScope[currentScope] ?? '';
   const currentLiveChatEvents = chatState.liveEventsByScope[currentScope] ?? [];
   const currentChatBusy = Boolean(chatState.activeTurnByScope[currentScope]);
-  const currentSteeringDraft = selectedStudyId ? (steeringState.draftByStudy[selectedStudyId] ?? '') : '';
+  const currentSteeringDraft = currentSteeringScope ? (steeringState.draftByStudy[currentSteeringScope] ?? '') : '';
+  const currentSteeringStatus = currentSteeringScope ? steeringState.statusByStudy[currentSteeringScope] : undefined;
 
   const selectedStudy = status?.studies.find(s => s.id === selectedStudyId) ?? null;
   const activeAutoMode = selectedStudyId ? (status?.auto_mode[selectedStudyId] ?? null) : null;
@@ -830,6 +848,66 @@ function Workspace({ thread, tab, access, drafts, pending, temporary }: Conversa
               if (!latest || (latest.draft === currentChatDraft && latest.mode === chatMode)) drafts.delete(key);
               await sync();
             })}>Save conversation</button>;
+  const handleCancelIndividualRun = async (targetRunId: string) => {
+    const targetStudyId = selectedStudyIdRef.current;
+    await runAction(
+      res =>
+        res.cancellation_state === 'terminated'
+          ? `Run ${res.run_id} confirmed terminated.`
+          : `Cancellation requested for run ${res.run_id} (waiting for supervisor confirmation).`,
+      async () => cancelRun(targetRunId, { projectId: thread.project_id, studyId: targetStudyId }),
+    );
+  };
+
+  const handleApproveStudy = async (studyId: string, prepared: PreparedStudyApprovalResponse) => {
+    await runAction('Study approved for Auto Mode (approval alone launches nothing).', async () => {
+      await approveStudy(studyId, prepared);
+    });
+  };
+
+  const handleApproveUnlock = async (studyId: string, prepared: PreparedUnlockApprovalResponse) => {
+    await runAction('Immutable-path unlock approved (protocol_epoch bumped).', async () => {
+      await approveUnlock(studyId, prepared);
+    });
+  };
+
+  const handleRejectUnlock = async (studyId: string, prepared: PreparedUnlockApprovalResponse, reason?: string) => {
+    await runAction('Immutable-path unlock rejected.', async () => {
+      await rejectUnlock(studyId, prepared, reason);
+    });
+  };
+
+  const handleSteerStudy = async (note: string): Promise<boolean> => {
+    const targetStudyId = selectedStudyIdRef.current;
+    if (!targetStudyId) return false;
+    const scopeKey = steeringScopeKey(thread.project_id, targetStudyId);
+    steeringStatus?.set(scopeKey, { state: 'pending', message: 'Saving steering note…' });
+    setSteeringState(prev => beginScopedSteeringSubmit(prev, scopeKey));
+    const outcome = await runAction('Steering note saved.', async () => {
+      await steerStudy(targetStudyId, note);
+    });
+    const currentDraft = steeringDrafts?.get(scopeKey);
+    if (outcome.ok && currentDraft !== undefined && currentDraft.trim() === note.trim()) {
+      steeringDrafts?.set(scopeKey, '');
+    }
+    steeringStatus?.set(
+      scopeKey,
+      outcome.ok
+        ? { state: 'saved', message: 'Saved for next agent turn' }
+        : { state: 'failed', message: outcome.error },
+    );
+    setSteeringState(prev =>
+      commitScopedSteeringResult(
+        prev,
+        scopeKey,
+        note,
+        outcome.ok,
+        outcome.ok ? 'Saved for next agent turn' : outcome.error,
+      ),
+    );
+    return outcome.ok;
+  };
+
   const links = [...new Set(currentChatMessages.flatMap(m => m.evidence ?? []))];
   return (
     <div className="app-shell" ref={shell}>
@@ -879,6 +957,22 @@ function Workspace({ thread, tab, access, drafts, pending, temporary }: Conversa
 
       <main className="main-grid">
         <section className="column">
+          {selectedStudy && readiness && (
+            <ReadinessCard
+              compact
+              projectId={thread.project_id}
+              study={selectedStudy}
+              readiness={readiness}
+              busy={busy}
+              onOpenExperiments={modern ? () => setPanel(true) : undefined}
+              onPrepareApproveStudy={studyId => handlePrepare(() => prepareApproveStudy(studyId))}
+              onApproveStudy={handleApproveStudy}
+              onPrepareApproveUnlock={studyId => handlePrepare(() => prepareApproveUnlock(studyId))}
+              onApproveUnlock={handleApproveUnlock}
+              onRejectUnlock={handleRejectUnlock}
+            />
+          )}
+
           <React.Suspense fallback={<div role="status">Loading conversation…</div>}>
             <Chat
               key={currentScope}
@@ -959,15 +1053,20 @@ function Workspace({ thread, tab, access, drafts, pending, temporary }: Conversa
           </>}
           {(!modern || selectedStudyId) && <>
           <AutoModeBar
+            projectId={thread.project_id}
+            projectRoot={health?.project ?? null}
             agentAvailable={health?.acp_available ?? false}
             study={selectedStudy}
             readiness={readiness}
             slotPool={status?.slot_pool ?? null}
+            jobs={status?.jobs ?? []}
             autoMode={activeAutoMode}
             steeringDraft={currentSteeringDraft}
+            steeringStatus={currentSteeringStatus}
             onSteeringDraftChange={note => {
-              if (!selectedStudyId) return;
-              setSteeringState(prev => setScopedSteeringDraft(prev, selectedStudyId, note));
+              if (!currentSteeringScope) return;
+              steeringDrafts?.set(currentSteeringScope, note);
+              setSteeringState(prev => setScopedSteeringDraft(prev, currentSteeringScope, note));
             }}
             busy={busy}
             onStartAutoMode={async () => {
@@ -991,15 +1090,7 @@ function Workspace({ thread, tab, access, drafts, pending, temporary }: Conversa
                 await pauseStudy(targetId, 'Paused from Workbench UI');
               });
             }}
-            onSteer={async note => {
-              const targetId = selectedStudyIdRef.current;
-              if (!targetId) return false;
-              const ok = await runAction('Steering note saved.', async () => {
-                await steerStudy(targetId, note);
-              });
-              setSteeringState(prev => commitScopedSteeringResult(prev, targetId, note, ok));
-              return ok;
-            }}
+            onSteer={handleSteerStudy}
             onResume={async () => {
               const targetId = selectedStudyIdRef.current;
               if (!targetId) return;
@@ -1007,29 +1098,19 @@ function Workspace({ thread, tab, access, drafts, pending, temporary }: Conversa
                 await resumeStudy(targetId, 'Resumed from Workbench UI');
               });
             }}
+            onCancelRun={handleCancelIndividualRun}
           />
 
           <ReadinessCard
+            projectId={thread.project_id}
             study={selectedStudy}
             readiness={readiness}
             busy={busy}
             onPrepareApproveStudy={studyId => handlePrepare(() => prepareApproveStudy(studyId))}
-            onApproveStudy={async (studyId: string, prepared: PreparedStudyApprovalResponse) => {
-              await runAction('Study approved for Auto Mode.', async () => {
-                await approveStudy(studyId, prepared);
-              });
-            }}
+            onApproveStudy={handleApproveStudy}
             onPrepareApproveUnlock={studyId => handlePrepare(() => prepareApproveUnlock(studyId))}
-            onApproveUnlock={async (studyId: string, prepared: PreparedUnlockApprovalResponse) => {
-              await runAction('Immutable-path unlock approved (protocol_epoch bumped).', async () => {
-                await approveUnlock(studyId, prepared);
-              });
-            }}
-            onRejectUnlock={async (studyId: string) => {
-              await runAction('Immutable-path unlock rejected.', async () => {
-                await rejectUnlock(studyId, 'Rejected from Workbench UI');
-              });
-            }}
+            onApproveUnlock={handleApproveUnlock}
+            onRejectUnlock={handleRejectUnlock}
           />
 
           <ChartsAndTree
@@ -1041,9 +1122,13 @@ function Workspace({ thread, tab, access, drafts, pending, temporary }: Conversa
 
           {modern && <div ref={evidenceAnchor} className="evidence-anchor"/>}
           <ExperimentInspector
+            projectId={thread.project_id}
+            projectRoot={health?.project ?? null}
             studyId={selectedStudyId}
             runs={runs}
+            jobs={status?.jobs ?? []}
             runsError={runsError}
+            busy={busy}
             selectedRunId={selectedRunId}
             baselineRunId={baselineRunId}
             recommendedRunId={recommendedRunId}
@@ -1062,6 +1147,7 @@ function Workspace({ thread, tab, access, drafts, pending, temporary }: Conversa
             onRetryRuns={() => {
               if (selectedStudyId) void refreshStudyDetails(selectedStudyId);
             }}
+            onCancelRun={handleCancelIndividualRun}
             onCompareBaselineChange={handleCompareBaselineChange}
             onCompareCandidateChange={handleCompareCandidateChange}
             onCompareAggregationChange={handleCompareAggregationChange}
@@ -1070,6 +1156,7 @@ function Workspace({ thread, tab, access, drafts, pending, temporary }: Conversa
 
           <EvidenceAndDecision
             key={modern ? selectedRunId : undefined}
+            projectId={thread.project_id}
             initialTab={modern && selectedRunId ? 'diff' : 'decision'}
             studyId={selectedStudyId}
             selectedRunId={selectedRunId}
@@ -1080,14 +1167,22 @@ function Workspace({ thread, tab, access, drafts, pending, temporary }: Conversa
             runLogsError={visibleRunEvidence.logsError}
             decision={decision}
             busy={busy}
+            onSelectRun={modern ? inspect : handleSelectRun}
+            onCompareRuns={(baseId, candId) => {
+              setCompareBaselineId(baseId);
+              setCompareCandidateId(candId);
+              handleRunCompare([baseId], [candId], compareAggregation);
+            }}
             onPrepareApplyRun={(studyId, runId) => handlePrepare(() => prepareApplyStudyRun(studyId, runId))}
             onApplyRun={async (studyId: string, prepared: PreparedApplyApprovalResponse) => {
-              await runAction(
-                `Applied run ${prepared.binding.run_id} to review branch ${prepared.binding.branch} (main untouched).`,
-                async () => {
-                  await applyStudyRun(studyId, prepared);
-                },
+              const outcome = await runAction(
+                res =>
+                  res.result
+                    ? `Applied run ${prepared.binding.run_id} to review branch ${res.result.branch} at commit ${res.result.commit.slice(0, 12)} (main untouched).`
+                    : `Applied run ${prepared.binding.run_id} to review branch ${prepared.binding.branch} (main untouched).`,
+                async () => applyStudyRun(studyId, prepared),
               );
+              return outcome.ok ? (outcome.value.result ?? null) : null;
             }}
           />
           </>}

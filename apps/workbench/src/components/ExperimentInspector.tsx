@@ -2,15 +2,21 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { LIVE_RUN_POLL_INTERVAL_MS, type ScopedComparisonState, type ScopedRunDetailState } from '../state.js';
 import type {
   AggregationPoint,
+  JobSummary,
   MetricPointSummary,
   RunDetailResponse,
   RunListItem,
 } from '../types.js';
+import { ConfirmModal } from './ConfirmModal.js';
 
 export interface ExperimentInspectorProps {
+  projectId?: string | null;
+  projectRoot?: string | null;
   studyId: string | null;
   runs: RunListItem[];
+  jobs?: JobSummary[];
   runsError?: string | null;
+  busy?: boolean;
   selectedRunId: string | null;
   baselineRunId: string | null;
   recommendedRunId: string | null;
@@ -22,6 +28,7 @@ export interface ExperimentInspectorProps {
   onSelectRun: (runId: string) => void;
   onRefreshRun: () => void;
   onRetryRuns?: () => void;
+  onCancelRun?: (runId: string) => Promise<void>;
   onCompareBaselineChange: (runId: string) => void;
   onCompareCandidateChange: (runId: string) => void;
   onCompareAggregationChange: (agg: AggregationPoint) => void;
@@ -248,6 +255,9 @@ const RunDetailView: React.FC<{
         {isBaseline && <span className="badge">Study baseline</span>}
         {isRecommended && <span className="badge badge-ok">Recommended</span>}
         <span className={`badge ${statusBadgeClass(run.status)}`}>{run.status}</span>
+        {job?.cancel_requested && run.status === 'active' && (
+          <span className="badge badge-warn">cancellation requested</span>
+        )}
         <span className="badge">ep {run.protocol_epoch ?? 1}</span>
         <span className="badge badge-purple">{provenanceLabel}</span>
         {run.spec.job_kind && <span className="badge">{run.spec.job_kind}</span>}
@@ -276,6 +286,13 @@ const RunDetailView: React.FC<{
           <div className="muted">Process</div>
           <div className="row" style={{ marginTop: 2 }}>
             <span className={`badge ${statusBadgeClass(job?.status ?? run.status)}`}>{job?.status ?? run.status}</span>
+            {job?.cancel_requested && (
+              <span className="badge badge-warn">
+                {run.status === 'cancelled' || job.status === 'terminated'
+                  ? 'confirmed terminated'
+                  : 'cancellation requested'}
+              </span>
+            )}
             {job?.exit_code !== null && job?.exit_code !== undefined && (
               <span className="mono muted">exit {job.exit_code}</span>
             )}
@@ -558,9 +575,13 @@ const RunDetailView: React.FC<{
 };
 
 export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
+  projectId = null,
+  projectRoot = null,
   studyId,
   runs,
+  jobs = [],
   runsError = null,
+  busy = false,
   selectedRunId,
   baselineRunId,
   recommendedRunId,
@@ -572,11 +593,18 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
   onSelectRun,
   onRefreshRun,
   onRetryRuns,
+  onCancelRun,
   onCompareBaselineChange,
   onCompareCandidateChange,
   onCompareAggregationChange,
   onRunCompare,
 }) => {
+  const [cancelTarget, setCancelTarget] = useState<RunListItem | null>(null);
+  useEffect(() => {
+    setCancelTarget(null);
+  }, [projectId, studyId]);
+
+  const jobByRunId = useMemo(() => new Map(jobs.map(j => [j.run_id, j])), [jobs]);
   const baselineInStudy = Boolean(baselineRunId && runs.some(r => r.id === baselineRunId));
   const canCompare =
     Boolean(studyId) &&
@@ -623,16 +651,26 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
               const isCmpCand = compareCandidateId === run.id;
               const value = run.final_metric?.value ?? run.final_value ?? null;
               const step = run.final_metric?.step ?? run.final_step ?? null;
+              const runJob = jobByRunId.get(run.id);
+              const cancelRequested = Boolean(
+                runJob?.cancel_requested ||
+                  (runDetailState.detail?.run.id === run.id && runDetailState.detail.job?.cancel_requested),
+              );
+              const eligibleForCancel = run.status === 'active' || run.status === 'queued' || run.status === 'starting' || run.status === 'running';
               return (
-                <div key={run.id} role="listitem">
+                <div key={run.id} role="listitem" className="row" style={{ gap: 6, alignItems: 'stretch' }}>
                   <button
                     type="button"
                     aria-current={isSelected ? 'true' : undefined}
                     className={`run-list-row ${isSelected ? 'selected' : ''}`}
+                    style={{ flex: 1 }}
                     onClick={() => onSelectRun(run.id)}
                   >
                     <div className="row">
                       <span className={`badge ${statusBadgeClass(run.status)}`}>{run.status}</span>
+                      {cancelRequested && eligibleForCancel && (
+                        <span className="badge badge-warn">cancel requested</span>
+                      )}
                       <strong>{run.name}</strong>
                       <span className="mono muted" style={{ fontSize: 11 }}>
                         {run.id}
@@ -655,6 +693,17 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
                             : 'no metrics'}
                     </span>
                   </button>
+                  {onCancelRun && eligibleForCancel && (
+                    <button
+                      type="button"
+                      className="btn-danger"
+                      aria-label={`Cancel run ${run.id}`}
+                      disabled={busy || cancelRequested}
+                      onClick={() => setCancelTarget(run)}
+                    >
+                      {cancelRequested ? 'Requested' : 'Cancel'}
+                    </button>
+                  )}
                 </div>
               );
             })}
@@ -860,6 +909,30 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
           </div>
         )}
       </div>
+
+      <ConfirmModal
+        open={Boolean(cancelTarget)}
+        title="Cancel Individual Active Run"
+        description="Request cancellation for this specific owned run. Cancellation requested is distinct from confirmed termination. Stopping an orphaned process group requires explicit CLI confirmation (mlctl cancel <run_id> --orphan)."
+        details={
+          cancelTarget
+            ? [
+                `Project: ${projectRoot ?? projectId ?? '(current project)'}${projectId ? ` (${projectId})` : ''}`,
+                `Study ID: ${cancelTarget.study_id}`,
+                `Run: ${cancelTarget.name} (${cancelTarget.id})`,
+              ]
+            : []
+        }
+        confirmLabel="Request Run Cancellation"
+        variant="danger"
+        busy={busy}
+        onCancel={() => setCancelTarget(null)}
+        onConfirm={() => {
+          const target = cancelTarget;
+          if (!target || !onCancelRun) return;
+          void onCancelRun(target.id).finally(() => setCancelTarget(null));
+        }}
+      />
     </div>
   );
 };

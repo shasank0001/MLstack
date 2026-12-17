@@ -8,7 +8,13 @@ import type {
 } from '../types.js';
 import { ConfirmModal } from './ConfirmModal.js';
 
+export interface AppliedBranchResult {
+  branch: string;
+  commit: string;
+}
+
 export interface EvidenceAndDecisionProps {
+  projectId?: string | null;
   studyId: string | null;
   selectedRunId: string | null;
   runDiff: RunDiffResponse | null;
@@ -18,13 +24,24 @@ export interface EvidenceAndDecisionProps {
   runLogsError?: string | null;
   decision: DecisionReportResponse | null;
   busy: boolean;
+  onSelectRun?: (runId: string) => void;
+  onCompareRuns?: (baselineId: string, candidateId: string) => void;
   onPrepareApplyRun: (studyId: string, runId: string) => Promise<PreparedApplyApprovalResponse | null>;
-  onApplyRun: (studyId: string, prepared: PreparedApplyApprovalResponse) => Promise<void>;
+  onApplyRun: (studyId: string, prepared: PreparedApplyApprovalResponse) => Promise<AppliedBranchResult | null | void>;
   /** Optional initial active tab (used for deterministic rendering checks). */
   initialTab?: 'decision' | 'diff' | 'logs';
 }
 
+function fmtWallSec(sec: number): string {
+  if (!Number.isFinite(sec) || sec < 0) return '0s';
+  if (sec < 60) return `${Math.round(sec)}s`;
+  const m = Math.floor(sec / 60);
+  const s = Math.round(sec % 60);
+  return `${m}m ${s}s`;
+}
+
 export const EvidenceAndDecision: React.FC<EvidenceAndDecisionProps> = ({
+  projectId = null,
   studyId,
   selectedRunId,
   runDiff,
@@ -34,39 +51,51 @@ export const EvidenceAndDecision: React.FC<EvidenceAndDecisionProps> = ({
   runLogsError = null,
   decision,
   busy,
+  onSelectRun,
+  onCompareRuns,
   onPrepareApplyRun,
   onApplyRun,
   initialTab = 'decision',
 }) => {
   const [tab, setTab] = useState<'decision' | 'diff' | 'logs'>(initialTab);
   const [preparedApply, setPreparedApply] = useState<PreparedApplyApprovalResponse | null>(null);
+  const [lastApplied, setLastApplied] = useState<(AppliedBranchResult & { runId: string }) | null>(null);
   const [preparing, setPreparing] = useState(false);
 
+  const projectIdRef = useRef<string | null>(projectId);
   const studyIdRef = useRef<string | null>(studyId);
   const prepareGuardRef = useRef(new AsyncEpochGuard());
 
-  // Dismiss any open apply modal and invalidate in-flight prepare requests on study navigation.
+  // Dismiss any open apply modal and invalidate in-flight prepare requests on project or study navigation.
   useEffect(() => {
+    projectIdRef.current = projectId;
     studyIdRef.current = studyId;
     prepareGuardRef.current.invalidate('apply_run');
     setPreparedApply(null);
+    setLastApplied(null);
     setPreparing(false);
-  }, [studyId]);
+  }, [projectId, studyId]);
 
-  const recommended = decision?.report.recommended_run ?? null;
+  const report = decision?.report ?? null;
+  const baseline = report?.baseline_run ?? null;
+  const recommended = report?.recommended_run ?? null;
+  const comparison = report?.comparison ?? null;
   // Defense-in-depth owner guard: never render diff or logs belonging to a different run than selectedRunId.
   const matchedRunDiff = selectedRunId && runDiff && runDiff.run_id === selectedRunId ? runDiff : null;
   const matchedRunLogs = selectedRunId && runLogs && runLogs.run_id === selectedRunId ? runLogs : null;
+  const inspectedDiffersFromRecommended = Boolean(selectedRunId && recommended && selectedRunId !== recommended.id);
 
   const handleOpenApply = async (targetRunId: string) => {
     if (!studyId) return;
     const originStudyId = studyId;
+    const originProjectId = projectId;
     const req = prepareGuardRef.current.begin('apply_run');
     setPreparing(true);
     try {
       const prepared = await onPrepareApplyRun(originStudyId, targetRunId);
       if (
         prepared &&
+        projectIdRef.current === originProjectId &&
         shouldAcceptPreparedApproval(
           studyIdRef.current,
           originStudyId,
@@ -84,7 +113,7 @@ export const EvidenceAndDecision: React.FC<EvidenceAndDecisionProps> = ({
   return (
     <div className="card">
       <div className="card-header">
-        <h2 className="card-title">Evidence Inspector &amp; Morning-After Decision Report</h2>
+        <h2 className="card-title">Evidence Inspector &amp; Morning Summary</h2>
         {recommended && studyId && (
           <button
             type="button"
@@ -97,13 +126,21 @@ export const EvidenceAndDecision: React.FC<EvidenceAndDecisionProps> = ({
         )}
       </div>
 
+      {lastApplied && (
+        <div className="banner banner-ok" role="status" style={{ marginBottom: 10 }}>
+          Applied run <span className="mono">{lastApplied.runId}</span> to review branch{' '}
+          <strong className="mono">{lastApplied.branch}</strong> at commit{' '}
+          <strong className="mono">{lastApplied.commit.slice(0, 12)}</strong> (main untouched).
+        </div>
+      )}
+
       <div className="tabs">
         <button
           type="button"
           className={`tab-btn ${tab === 'decision' ? 'active' : ''}`}
           onClick={() => setTab('decision')}
         >
-          Decision Report
+          Morning Summary
         </button>
         <button
           type="button"
@@ -123,41 +160,166 @@ export const EvidenceAndDecision: React.FC<EvidenceAndDecisionProps> = ({
 
       {tab === 'decision' && (
         <div>
-          {!decision ? (
+          {!decision || !report ? (
             <p className="muted" style={{ margin: 0 }}>
               No decision report available yet for this study.
             </p>
           ) : (
             <>
-              <div className="row" style={{ marginBottom: 10 }}>
-                <span className="badge">
-                  runs: {decision.report.runs_completed}/{decision.report.runs_total} completed
+              <div className="row" style={{ marginBottom: 8, flexWrap: 'wrap' }}>
+                <span className="badge">epoch {report.protocol_epoch}</span>
+                <span className="badge badge-ok">{report.runs_completed} completed</span>
+                <span className={`badge ${report.runs_failed > 0 ? 'badge-danger' : ''}`}>
+                  {report.runs_failed} failed
                 </span>
-                {decision.report.baseline_run && (
+                <span className={`badge ${report.runs_cancelled > 0 ? 'badge-warn' : ''}`}>
+                  {report.runs_cancelled} cancelled
+                </span>
+                <span className="badge">{report.runs_total} total</span>
+                {report.budget_used && (
                   <span className="badge">
-                    baseline: {decision.report.baseline_run.name} ({decision.report.baseline_run.value})
-                  </span>
-                )}
-                {recommended && (
-                  <span className="badge badge-ok">
-                    recommended: {recommended.name} ({recommended.value}
-                    {recommended.delta_vs_baseline !== null
-                      ? `, Δ=${recommended.delta_vs_baseline >= 0 ? '+' : ''}${recommended.delta_vs_baseline}`
-                      : ''}
-                    )
-                  </span>
-                )}
-                {decision.report.diff_stats && (
-                  <span className="badge badge-accent">
-                    {decision.report.diff_stats.files_changed} files (+{decision.report.diff_stats.lines_added}/-
-                    {decision.report.diff_stats.lines_removed})
+                    budget: {report.budget_used.runs_used}/{report.budget_used.max_runs ?? '∞'} runs ·{' '}
+                    {fmtWallSec(report.budget_used.total_wall_time_sec)}/
+                    {report.budget_used.max_total_wall_time_sec !== null
+                      ? fmtWallSec(report.budget_used.max_total_wall_time_sec)
+                      : '∞'}
                   </span>
                 )}
               </div>
 
-              {decision.report.caveats.length > 0 && (
+              {inspectedDiffersFromRecommended && (
+                <div className="check-item" style={{ marginBottom: 8 }}>
+                  <span className="badge badge-accent">Inspected: {selectedRunId}</span>
+                  <span className="badge badge-ok">Recommended: {recommended!.id}</span>
+                  <span className="muted">
+                    You are currently inspecting a different run than the recommended candidate.
+                  </span>
+                </div>
+              )}
+
+              <div className="check-list" style={{ marginBottom: 10 }}>
+                <div className="check-item">
+                  <strong>Baseline:</strong>
+                  {baseline ? (
+                    <span className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                      <span className="mono">{baseline.id}</span>
+                      <span>({baseline.name})</span>
+                      <span className="mono">
+                        {baseline.metric}={baseline.value} ({baseline.direction})
+                      </span>
+                      <span className="badge badge-purple">{baseline.provenance}</span>
+                    </span>
+                  ) : (
+                    <span className="muted">None recorded in protocol epoch {report.protocol_epoch}</span>
+                  )}
+                </div>
+
+                <div className="check-item">
+                  <strong>Recommended candidate:</strong>
+                  {recommended ? (
+                    <span className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                      <span className="mono">{recommended.id}</span>
+                      <span>({recommended.name})</span>
+                      <span className="mono">
+                        {recommended.metric}={recommended.value} ({recommended.direction}
+                        {recommended.delta_vs_baseline !== null
+                          ? `, Δ=${recommended.delta_vs_baseline >= 0 ? '+' : ''}${recommended.delta_vs_baseline}`
+                          : ''}
+                        )
+                      </span>
+                      <span className="badge badge-purple">{recommended.provenance}</span>
+                      {report.diff_stats && (
+                        <span className="badge badge-accent">
+                          {report.diff_stats.files_changed} files (+{report.diff_stats.lines_added}/-
+                          {report.diff_stats.lines_removed})
+                        </span>
+                      )}
+                    </span>
+                  ) : (
+                    <span className="muted">
+                      No recommendation yet — no completed verified non-reported candidate exists in protocol epoch{' '}
+                      {report.protocol_epoch}.
+                    </span>
+                  )}
+                </div>
+
+                {comparison && (
+                  <div className="check-item">
+                    <strong>Uncertainty &amp; comparability:</strong>
+                    <span className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                      <span
+                        className={`badge ${comparison.compatibility === 'comparable' ? 'badge-ok' : 'badge-warn'}`}
+                      >
+                        {comparison.compatibility}
+                      </span>
+                      {comparison.comparability_tier && (
+                        <span className="badge">{comparison.comparability_tier}</span>
+                      )}
+                      {comparison.n !== undefined && (
+                        <span className="mono muted">
+                          n={comparison.n} ({comparison.paired ? 'paired' : 'unpaired'})
+                        </span>
+                      )}
+                      {comparison.bootstrap_ci ? (
+                        <span className="mono muted">
+                          95% CI [{comparison.bootstrap_ci[0]}, {comparison.bootstrap_ci[1]}]
+                        </span>
+                      ) : comparison.n !== undefined && comparison.n < 5 ? (
+                        <span className="muted">CI omitted (n &lt; 5)</span>
+                      ) : null}
+                      {comparison.probability_of_improvement != null && (
+                        <span className="mono muted">
+                          P(improve)={Number(comparison.probability_of_improvement).toFixed(3)}
+                        </span>
+                      )}
+                      {comparison.paired_permutation_p_value != null && (
+                        <span className="mono muted">
+                          p={Number(comparison.paired_permutation_p_value).toFixed(4)}
+                        </span>
+                      )}
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              {recommended && (
+                <div className="row" style={{ marginBottom: 10, gap: 6, flexWrap: 'wrap' }}>
+                  {baseline && baseline.id !== recommended.id && onCompareRuns && (
+                    <button
+                      type="button"
+                      onClick={() => onCompareRuns(baseline.id, recommended.id)}
+                    >
+                      Compare baseline vs recommended
+                    </button>
+                  )}
+                  {onSelectRun && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onSelectRun(recommended.id);
+                        setTab('logs');
+                      }}
+                    >
+                      Inspect recommended logs
+                    </button>
+                  )}
+                  {onSelectRun && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onSelectRun(recommended.id);
+                        setTab('diff');
+                      }}
+                    >
+                      View candidate patch
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {report.caveats.length > 0 && (
                 <div className="check-list" style={{ marginBottom: 10 }}>
-                  {decision.report.caveats.map((c, idx) => (
+                  {report.caveats.map((c, idx) => (
                     <div key={idx} className="check-item">
                       <span className="badge badge-warn">caveat</span>
                       <span>{c}</span>
@@ -169,7 +331,7 @@ export const EvidenceAndDecision: React.FC<EvidenceAndDecisionProps> = ({
               {decision.patch ? (
                 <pre className="diff-box">{decision.patch}</pre>
               ) : (
-                <pre className="diff-box">{decision.report.markdown}</pre>
+                <pre className="diff-box">{report.markdown}</pre>
               )}
             </>
           )}
@@ -291,18 +453,23 @@ export const EvidenceAndDecision: React.FC<EvidenceAndDecisionProps> = ({
       <ConfirmModal
         open={Boolean(preparedApply)}
         title="Apply Candidate Change to Review Branch"
-        description="This applies the exact reviewed candidate patch below onto a new isolated Git branch while leaving your main branch completely untouched."
+        description="This applies the exact reviewed candidate patch below onto a new isolated Git review branch while leaving your current checkout, index, working files, and main branch untouched."
         details={
           preparedApply
             ? [
-                `Project: ${preparedApply.binding.project_root}`,
+                `Project: ${preparedApply.binding.project_root} (${preparedApply.binding.project_id})`,
                 `Study ID: ${preparedApply.binding.study_id} (epoch ${preparedApply.binding.protocol_epoch})`,
-                `Candidate Run: ${preparedApply.binding.run_id} (${preparedApply.binding.run_name})`,
-                `Base ref: ${preparedApply.binding.base_ref} (${preparedApply.binding.base_ref_sha.slice(0, 12)})`,
-                `Target Branch: ${preparedApply.binding.branch}`,
-                `Files (${preparedApply.binding.files_changed}): ${preparedApply.binding.modified_files.join(', ')} (+${preparedApply.binding.lines_added}/-${preparedApply.binding.lines_removed})`,
+                `Candidate Run: ${preparedApply.binding.run_id} (${preparedApply.binding.run_name})${
+                  preparedApply.binding.run_source_digest
+                    ? ` · source ${preparedApply.binding.run_source_digest.slice(0, 12)}`
+                    : ''
+                }`,
+                `Destination Branch: ${preparedApply.binding.branch}`,
+                `Pinned Base Ref: ${preparedApply.binding.base_ref} (${preparedApply.binding.base_ref_sha})`,
+                `Pinned Candidate Commit: ${preparedApply.binding.worktree_branch} (${preparedApply.binding.run_branch_sha})`,
+                `Changed Files (${preparedApply.binding.files_changed}): ${preparedApply.binding.modified_files.join(', ')} (+${preparedApply.binding.lines_added}/-${preparedApply.binding.lines_removed})`,
                 `Patch SHA-256: ${preparedApply.binding.patch_sha256}`,
-                'Main branch: UNTOUCHED',
+                'Main branch, HEAD, index & working tree: UNTOUCHED',
               ]
             : []
         }
@@ -314,7 +481,13 @@ export const EvidenceAndDecision: React.FC<EvidenceAndDecisionProps> = ({
         onConfirm={() => {
           const frozen = preparedApply;
           if (!frozen) return;
-          void onApplyRun(frozen.binding.study_id, frozen).finally(() => setPreparedApply(null));
+          void onApplyRun(frozen.binding.study_id, frozen)
+            .then(result => {
+              if (result && result.branch && result.commit) {
+                setLastApplied({ runId: frozen.binding.run_id, branch: result.branch, commit: result.commit });
+              }
+            })
+            .finally(() => setPreparedApply(null));
         }}
       />
     </div>

@@ -57,15 +57,39 @@ export interface StudySummary {
     proposed_by: string;
   } | null;
   config?: {
+    command_template?: string[];
+    eval_command_template?: string[] | null;
     metric?: string;
     direction?: 'maximize' | 'minimize';
+    protocol?: StudyProtocolSummary | null;
     immutable_paths: string[];
     mutable_paths: string[];
+    allowed_output_paths?: string[];
+    symlink_caches?: Record<string, string>;
     max_runs: number;
     max_wall_time_sec: number;
     max_total_wall_time_sec: number;
     max_concurrent_runs?: number;
+    promote_after_seeds?: number;
+    promote_require_ci?: boolean;
+    keep_top_k?: number | null;
+    auto_prune?: boolean;
+    auto_promote?: boolean;
+    warn_eval_peeks?: number | null;
+    sandbox?: StudySandboxSummary | null;
+    sinks?: string[];
+    watchdogs?: Record<string, unknown> | null;
     approved_at: string | null;
+  } | null;
+  baseline_run?: {
+    id: string;
+    name: string;
+    status: string;
+    provenance: string;
+    protocol_epoch: number;
+    metric: string;
+    direction: 'maximize' | 'minimize';
+    value: number | null;
   } | null;
   budget_usage?: {
     runs_used: number;
@@ -80,6 +104,7 @@ export interface JobSummary {
   run_id: string;
   job_kind?: string;
   status: string;
+  cancel_requested?: boolean;
   device_ids?: string[];
   lease?: { owner: string; expires_at: string } | null;
   telemetry?: {
@@ -224,13 +249,30 @@ export interface DecisionReportResponse {
   report: {
     study_id: string;
     title: string;
+    hypothesis?: string;
+    generated_at?: string;
     status: string;
     protocol_epoch: number;
     runs_total: number;
     runs_completed: number;
     runs_failed: number;
     runs_cancelled: number;
-    baseline_run: { id: string; name: string; metric: string; direction: string; value: number; provenance: string } | null;
+    budget_used?: {
+      runs_used: number;
+      max_runs: number | null;
+      total_wall_time_sec: number;
+      max_total_wall_time_sec: number | null;
+    };
+    baseline_run: {
+      id: string;
+      name: string;
+      metric: string;
+      direction: string;
+      value: number;
+      provenance: string;
+      protocol_epoch?: number;
+      worktree_branch?: string | null;
+    } | null;
     recommended_run: {
       id: string;
       name: string;
@@ -238,14 +280,29 @@ export interface DecisionReportResponse {
       direction: string;
       value: number;
       provenance: string;
+      protocol_epoch?: number;
+      worktree_branch?: string | null;
       delta_vs_baseline: number | null;
     } | null;
     comparison: {
       compatibility: string;
+      comparability_tier?: string;
+      n?: number;
+      paired?: boolean;
+      baseline_mean?: number | null;
+      candidate_mean?: number | null;
       delta: number | null;
+      bootstrap_ci?: [number, number] | null;
       probability_of_improvement?: number | null;
       paired_permutation_p_value?: number | null;
+      warnings?: string[];
     } | null;
+    promotable_candidates?: Array<{
+      representative_run_id: string;
+      run_ids: string[];
+      distinct_seeds: number;
+      delta: number | null;
+    }>;
     review_patch_path: string | null;
     diff_stats: { files_changed: number; lines_added: number; lines_removed: number } | null;
     caveats: string[];
@@ -253,6 +310,15 @@ export interface DecisionReportResponse {
     markdown: string;
   };
   patch: string | null;
+}
+
+export interface CancelRunResponse {
+  cancelled: boolean;
+  cancellation_state: 'requested' | 'terminated' | 'not_requested';
+  run_id: string;
+  study_id: string | null;
+  project_id: string;
+  job?: JobSummary;
 }
 
 export interface MetricPointSummary {
@@ -581,6 +647,7 @@ export interface PreparedUnlockApprovalResponse {
     patch_path: string;
     patch_sha256: string;
     patch_bytes?: number;
+    affected_paths?: string[];
     reason: string;
     proposed_at: string;
     proposed_by: string;

@@ -145,21 +145,49 @@ export function acceptScopedChatSseEvent(
   };
 }
 
+export interface SteeringSubmitStatus {
+  state: 'idle' | 'pending' | 'saved' | 'failed';
+  message?: string;
+}
+
 export interface ScopedSteeringState {
   draftByStudy: Record<string, string>;
+  statusByStudy: Record<string, SteeringSubmitStatus>;
+}
+
+export function steeringScopeKey(projectId: string, studyId: string): string {
+  return JSON.stringify([projectId, studyId]);
 }
 
 export function createScopedSteeringState(): ScopedSteeringState {
-  return { draftByStudy: {} };
+  return { draftByStudy: {}, statusByStudy: {} };
 }
 
 export function setScopedSteeringDraft(
   state: ScopedSteeringState,
-  studyId: string,
+  studyScope: string,
   note: string,
 ): ScopedSteeringState {
+  const prevStatus = state.statusByStudy[studyScope];
   return {
-    draftByStudy: { ...state.draftByStudy, [studyId]: note },
+    draftByStudy: { ...state.draftByStudy, [studyScope]: note },
+    statusByStudy:
+      prevStatus && prevStatus.state !== 'pending'
+        ? { ...state.statusByStudy, [studyScope]: { state: 'idle' } }
+        : state.statusByStudy,
+  };
+}
+
+export function beginScopedSteeringSubmit(
+  state: ScopedSteeringState,
+  studyScope: string,
+): ScopedSteeringState {
+  return {
+    ...state,
+    statusByStudy: {
+      ...state.statusByStudy,
+      [studyScope]: { state: 'pending', message: 'Saving steering note…' },
+    },
   };
 }
 
@@ -169,15 +197,25 @@ export function setScopedSteeringDraft(
  */
 export function commitScopedSteeringResult(
   state: ScopedSteeringState,
-  studyId: string,
+  studyScope: string,
   submittedNote: string,
   succeeded: boolean,
+  message?: string,
 ): ScopedSteeringState {
-  if (!succeeded) return state;
-  const current = state.draftByStudy[studyId] ?? '';
-  if (current.trim() !== submittedNote.trim()) return state;
+  const nextStatus: SteeringSubmitStatus = succeeded
+    ? { state: 'saved', message: message ?? 'Saved for next agent turn' }
+    : { state: 'failed', message: message ?? 'Failed to save steering note' };
+  if (!succeeded) {
+    return {
+      ...state,
+      statusByStudy: { ...state.statusByStudy, [studyScope]: nextStatus },
+    };
+  }
+  const current = state.draftByStudy[studyScope] ?? '';
+  const shouldClear = current.trim() === submittedNote.trim();
   return {
-    draftByStudy: { ...state.draftByStudy, [studyId]: '' },
+    draftByStudy: shouldClear ? { ...state.draftByStudy, [studyScope]: '' } : state.draftByStudy,
+    statusByStudy: { ...state.statusByStudy, [studyScope]: nextStatus },
   };
 }
 

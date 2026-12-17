@@ -1,13 +1,18 @@
-import React from 'react';
-import { resolveAutoModeDisplay } from '../state.js';
-import type { LiveAutoModeStatus, SlotPoolStatus, StudyReadinessReport, StudySummary } from '../types.js';
+import React, { useEffect, useState } from 'react';
+import { resolveAutoModeDisplay, type SteeringSubmitStatus } from '../state.js';
+import type { JobSummary, LiveAutoModeStatus, SlotPoolStatus, StudyReadinessReport, StudySummary } from '../types.js';
+import { ConfirmModal } from './ConfirmModal.js';
 
 export interface AutoModeBarProps {
+  projectId?: string | null;
+  projectRoot?: string | null;
   study: StudySummary | null;
   readiness: StudyReadinessReport | null;
   slotPool: SlotPoolStatus | null;
+  jobs?: JobSummary[];
   autoMode: LiveAutoModeStatus | null;
   steeringDraft: string;
+  steeringStatus?: SteeringSubmitStatus;
   onSteeringDraftChange: (note: string) => void;
   busy: boolean;
   agentAvailable: boolean;
@@ -16,14 +21,27 @@ export interface AutoModeBarProps {
   onPause: () => Promise<void>;
   onSteer: (note: string) => Promise<boolean>;
   onResume: () => Promise<void>;
+  onCancelRun?: (runId: string) => Promise<void>;
+}
+
+function formatWallSec(sec: number): string {
+  if (!Number.isFinite(sec) || sec < 0) return '0s';
+  if (sec < 60) return `${Math.round(sec)}s`;
+  const m = Math.floor(sec / 60);
+  const s = Math.round(sec % 60);
+  return `${m}m ${s}s`;
 }
 
 export const AutoModeBar: React.FC<AutoModeBarProps> = ({
+  projectId = null,
+  projectRoot = null,
   study,
   readiness,
   slotPool,
+  jobs = [],
   autoMode,
   steeringDraft,
+  steeringStatus,
   onSteeringDraftChange,
   busy,
   agentAvailable,
@@ -32,7 +50,14 @@ export const AutoModeBar: React.FC<AutoModeBarProps> = ({
   onPause,
   onSteer,
   onResume,
+  onCancelRun,
 }) => {
+  const [cancelTargetRunId, setCancelTargetRunId] = useState<string | null>(null);
+
+  useEffect(() => {
+    setCancelTargetRunId(null);
+  }, [projectId, study?.id]);
+
   const handleSteerSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const note = steeringDraft.trim();
@@ -41,6 +66,10 @@ export const AutoModeBar: React.FC<AutoModeBarProps> = ({
   };
 
   const display = resolveAutoModeDisplay(study, readiness, autoMode);
+  const budget = study?.budget_usage ?? null;
+  const activeRunIds = slotPool?.active_run_ids ?? [];
+  const jobByRunId = new Map(jobs.map(j => [j.run_id, j]));
+  const steeringPending = steeringStatus?.state === 'pending';
 
   return (
     <div className="card">
@@ -48,7 +77,11 @@ export const AutoModeBar: React.FC<AutoModeBarProps> = ({
         <div className="row">
           <h2 className="card-title">Auto Mode &amp; Slot Pool</h2>
           <span className={`badge ${display.badgeClass}`}>{display.label}</span>
-          {autoMode?.queue_reason && <span role="status">{autoMode.queue_reason}</span>}
+          {autoMode?.queue_reason && (
+            <span className="badge badge-warn" role="status">
+              Queued: {autoMode.queue_reason}
+            </span>
+          )}
           {autoMode?.turns_executed ? (
             <span className="badge">turns: {autoMode.turns_executed}</span>
           ) : null}
@@ -63,7 +96,13 @@ export const AutoModeBar: React.FC<AutoModeBarProps> = ({
               type="button"
               className="btn-ok"
               disabled={busy || !agentAvailable || !display.canStart}
-              title={!agentAvailable ? 'Agent unavailable. Check ACP setup or launch with --mock-acp.' : display.canStart ? 'Start single-agent multi-GPU Auto Mode' : 'Study must be approved, active, and ready'}
+              title={
+                !agentAvailable
+                  ? 'Agent unavailable. Check ACP setup or launch with --mock-acp.'
+                  : display.canStart
+                    ? 'Start single-agent multi-GPU Auto Mode'
+                    : 'Study must be approved, active, and ready'
+              }
               onClick={() => void onStartAutoMode()}
             >
               Start Auto Mode
@@ -99,39 +138,154 @@ export const AutoModeBar: React.FC<AutoModeBarProps> = ({
         </div>
       </div>
 
+      {autoMode?.last_error && (
+        <div className="banner banner-error" style={{ marginBottom: 8 }}>
+          <strong>Coordinator error:</strong> {autoMode.last_error}
+        </div>
+      )}
+
+      {budget && (
+        <div className="row" style={{ marginBottom: 8 }}>
+          <span className="badge">
+            Budget runs: {budget.runs_used}/{budget.max_runs ?? '∞'}
+          </span>
+          <span className="badge">
+            Wall time: {formatWallSec(budget.total_wall_time_sec)}/
+            {budget.max_total_wall_time_sec !== null ? formatWallSec(budget.max_total_wall_time_sec) : '∞'}
+          </span>
+        </div>
+      )}
+
       {slotPool && (
-        <div className="row" style={{ marginBottom: 10 }}>
-          <span className="badge badge-purple">
-            {slotPool.mode.toUpperCase()} Pool: {slotPool.effective_max_concurrent_runs - slotPool.free_slots}/
-            {slotPool.effective_max_concurrent_runs} busy
-          </span>
-          <span className="muted mono" style={{ fontSize: 12 }}>
-            free_slots={slotPool.free_slots}
-            {slotPool.mode === 'gpu'
-              ? ` · gpus=[${slotPool.available_device_ids.join(',')}] · leased=[${slotPool.leased_device_ids.join(',')}] · free=[${slotPool.free_device_ids.join(',')}]`
-              : ' · CPU slot mode'}
-          </span>
-          {slotPool.active_run_ids.length > 0 && (
-            <span className="badge badge-accent">detached active runs: {slotPool.active_run_ids.join(', ')}</span>
+        <div style={{ marginBottom: 10 }}>
+          <div className="row" style={{ marginBottom: activeRunIds.length > 0 ? 6 : 0 }}>
+            <span className="badge badge-purple">
+              {slotPool.mode.toUpperCase()} Pool: {slotPool.effective_max_concurrent_runs - slotPool.free_slots}/
+              {slotPool.effective_max_concurrent_runs} busy
+            </span>
+            <span className="muted mono" style={{ fontSize: 12 }}>
+              free_slots={slotPool.free_slots}
+              {slotPool.mode === 'gpu'
+                ? ` · gpus=[${slotPool.available_device_ids.join(',')}] · leased=[${slotPool.leased_device_ids.join(',')}] · free=[${slotPool.free_device_ids.join(',')}]`
+                : ' · CPU slot mode'}
+            </span>
+          </div>
+          {activeRunIds.length > 0 && (
+            <div className="check-list" style={{ gap: 6 }}>
+              {activeRunIds.map(runId => {
+                const job = jobByRunId.get(runId);
+                const cancelRequested = Boolean(job?.cancel_requested);
+                const gpuUtil = job?.telemetry?.last_gpu_util_pct ?? job?.telemetry?.gpu_util_pct;
+                const cpuPct = job?.telemetry?.cpu_pct;
+                const peakVram = job?.telemetry?.peak_vram_mib ?? job?.telemetry?.gpu_mem_mb;
+                return (
+                  <div key={runId} className="check-item" style={{ justifyContent: 'space-between', padding: '6px 8px' }}>
+                    <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                      <span className="mono" style={{ fontSize: 12 }}>{runId}</span>
+                      <span className={`badge ${cancelRequested ? 'badge-warn' : 'badge-accent'}`}>
+                        {cancelRequested ? 'cancellation requested' : job?.status ?? 'active'}
+                      </span>
+                      {job?.device_ids && job.device_ids.length > 0 && (
+                        <span className="mono muted" style={{ fontSize: 11 }}>
+                          gpu={job.device_ids.join(',')}
+                        </span>
+                      )}
+                      {gpuUtil != null && (
+                        <span className="mono muted" style={{ fontSize: 11 }}>
+                          GPU {Math.round(gpuUtil)}%
+                        </span>
+                      )}
+                      {peakVram != null && (
+                        <span className="mono muted" style={{ fontSize: 11 }}>
+                          VRAM {Math.round(peakVram)} MiB
+                        </span>
+                      )}
+                      {cpuPct != null && (
+                        <span className="mono muted" style={{ fontSize: 11 }}>
+                          CPU {Math.round(cpuPct)}%
+                        </span>
+                      )}
+                    </div>
+                    {onCancelRun && (
+                      <button
+                        type="button"
+                        className="btn-danger"
+                        disabled={busy || cancelRequested}
+                        onClick={() => setCancelTargetRunId(runId)}
+                      >
+                        {cancelRequested ? 'Cancel Requested' : 'Cancel Run'}
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
           )}
         </div>
       )}
 
+      <p className="muted" style={{ margin: '0 0 8px', fontSize: 12 }}>
+        Detached jobs continue running independently when Auto Mode is paused or stopped. Use individual run cancellation to stop a single active run.
+      </p>
+
       {study && (
-        <form onSubmit={e => void handleSteerSubmit(e)} className="row">
+        <form onSubmit={e => void handleSteerSubmit(e)} className="row" style={{ alignItems: 'center' }}>
           <input
             type="text"
+            aria-label="Steering note"
             value={steeringDraft}
             onChange={e => onSteeringDraftChange(e.target.value)}
             placeholder="Pause -> Steer -> Resume: add durable steering note for next agent turn..."
             style={{ flex: 1, minWidth: 240 }}
-            disabled={busy}
+            disabled={busy || steeringPending}
           />
-          <button type="submit" disabled={busy || !steeringDraft.trim()}>
-            Save Steering Note
+          <button type="submit" disabled={busy || steeringPending || !steeringDraft.trim()}>
+            {steeringPending ? 'Saving…' : 'Save Steering Note'}
           </button>
+          {steeringStatus && steeringStatus.state !== 'idle' && (
+            <span
+              role="status"
+              className={`badge ${
+                steeringStatus.state === 'saved'
+                  ? 'badge-ok'
+                  : steeringStatus.state === 'failed'
+                    ? 'badge-danger'
+                    : 'badge-warn'
+              }`}
+            >
+              {steeringStatus.state === 'pending'
+                ? 'Pending'
+                : steeringStatus.state === 'saved'
+                  ? 'Saved'
+                  : `Failed: ${steeringStatus.message ?? 'not saved'}`}
+            </span>
+          )}
         </form>
       )}
+
+      <ConfirmModal
+        open={Boolean(cancelTargetRunId)}
+        title="Cancel Individual Active Run"
+        description="Request cancellation for this specific managed run. Other runs, the study coordinator, and unrelated projects remain unaffected. Stopping an orphaned process group requires explicit CLI confirmation (mlctl cancel <run_id> --orphan)."
+        details={
+          cancelTargetRunId
+            ? [
+                `Project: ${projectRoot ?? projectId ?? '(current project)'}${projectId ? ` (${projectId})` : ''}`,
+                `Study ID: ${study?.id ?? '(none)'}`,
+                `Run ID: ${cancelTargetRunId}`,
+              ]
+            : []
+        }
+        confirmLabel="Request Run Cancellation"
+        variant="danger"
+        busy={busy}
+        onCancel={() => setCancelTargetRunId(null)}
+        onConfirm={() => {
+          const target = cancelTargetRunId;
+          if (!target || !onCancelRun) return;
+          void onCancelRun(target).finally(() => setCancelTargetRunId(null));
+        }}
+      />
     </div>
   );
 };

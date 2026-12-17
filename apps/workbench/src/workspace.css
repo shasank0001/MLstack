@@ -171,3 +171,8 @@
 .version-a:not(.dark) .badge-accent { color: #075985; background: rgba(2, 132, 199, 0.12); border-color: rgba(2, 132, 199, 0.35); }
 .version-a:not(.dark) .badge-purple { color: #5b21b6; background: rgba(124, 58, 237, 0.12); border-color: rgba(124, 58, 237, 0.35); }
 .version-a:not(.dark) .tab-btn.active { color: #075985; background: rgba(2, 132, 199, 0.12); }
+.version-a .chat-readiness-strip { margin: 8px 12px 0; padding: 10px 12px; border: 1px solid var(--border); background: var(--surface); border-radius: 10px; flex-shrink: 0; }
+.version-a .chat-readiness-strip button { padding: 4px 10px; font-size: 12px; }
+.version-a:not(.dark) .modal-card { background: #ffffff; color: #0f172a; border-color: var(--border); }
+.version-a:not(.dark) .modal-card p { color: #334155 !important; }
+.version-a:not(.dark) .modal-card .diff-box { background: #f8fafc; color: #0f172a; border-color: var(--border); }

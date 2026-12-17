@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { request } from './api.js';
-import { conversationKey } from './state.js';
+import { conversationKey, type SteeringSubmitStatus } from './state.js';
 import type { AgentMode, ChatMessage, StudySummary } from './types.js';
 
 export interface Registry {
@@ -27,6 +27,8 @@ export interface Conversation {
   temporary: boolean;
   pending: Map<string, { turnId: string; controller: AbortController }>;
   drafts: Map<string, { draft: string; mode: AgentMode }>;
+  steeringDrafts?: Map<string, string>;
+  steeringStatus?: Map<string, SteeringSubmitStatus>;
 }
 
 export function ProjectPicker({ render }: { render: (view: Conversation) => React.ReactNode }) {
@@ -40,6 +42,8 @@ export function ProjectPicker({ render }: { render: (view: Conversation) => Reac
   const [tab] = useState(() => crypto.randomUUID());
   const pending = useRef<Conversation['pending']>(new Map()).current;
   const drafts = useRef<Conversation['drafts']>(new Map()).current;
+  const steeringDrafts = useRef<NonNullable<Conversation['steeringDrafts']>>(new Map()).current;
+  const steeringStatus = useRef<NonNullable<Conversation['steeringStatus']>>(new Map()).current;
   const last = useRef(new Map<string, string>()).current;
   const epoch = useRef(0);
   const current = registry?.projects.find(p => p.id === project);
@@ -58,6 +62,12 @@ export function ProjectPicker({ render }: { render: (view: Conversation) => Reac
         if (action.endsWith('/clear') && thread) drafts.delete(conversationKey(thread));
         if (action.endsWith('/forget')) {
           for (const t of threads) drafts.delete(conversationKey(t));
+          for (const key of [...steeringDrafts.keys()]) {
+            if (key.startsWith(`["${project}",`)) {
+              steeringDrafts.delete(key);
+              steeringStatus.delete(key);
+            }
+          }
           last.delete(project);
         }
       }
@@ -148,6 +158,6 @@ export function ProjectPicker({ render }: { render: (view: Conversation) => Reac
     {error && <div role="alert" className="banner banner-error">{error}</div>}
     {current && !current.online && <p>Project offline. Verify the checkout before relinking.</p>}
     {current?.online && !threads.length && <p>Choose a study or onboarding and start a new thread.</p>}
-    {thread && registry && render({ thread, tab, drafts, pending, access: registry.access, temporary: !!registry.warning })}
+    {thread && registry && render({ thread, tab, drafts, pending, steeringDrafts, steeringStatus, access: registry.access, temporary: !!registry.warning })}
   </>;
 }
