@@ -291,7 +291,7 @@ export function VersionA({ render }: { render: (props: Conversation) => React.Re
       {hidden && <button className="reveal" aria-label="Show sidebar" onClick={() => setHidden(false)}><Icon kind="panel"/></button>}
       {registry?.warning && <div role="alert">{registry.warning}</div>}
       {error && <div role="alert">{error} <button onClick={() => void load(project)}>Retry</button></div>}
-      {thread && registry && current?.online && available ? render({ thread: { ...thread, archived: available.archived }, tab, drafts, pending, steeringDrafts, steeringStatus, access: registry.access, temporary: !!registry.warning }) :
+      {thread && registry && current?.online && available ? render({ thread: { ...thread, archived: available.archived }, tab, drafts, pending, steeringDrafts, steeringStatus, access: registry.access, temporary: !!registry.warning, initialized: view?.initialized ?? false }) :
         <div className="welcome">
           <Icon kind="study"/><h1>{current ? name(current) : 'MLStack'}</h1><small>{current?.root}</small>
           {!registry ? <p>Opening workspace…</p> : !current ? <button onClick={() => setDialog({ action: 'Add project' })}>Add project</button> :

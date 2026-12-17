@@ -76,7 +76,7 @@ const Chat = modern || useAgentChat ? AgentChat : ChatPanel;
 
 export const App = () => <Picker render={props => <Workspace key={conversationKey(props.thread)} {...props} />} />;
 
-function Workspace({ thread, tab, access, drafts, pending, steeringDrafts, steeringStatus, temporary }: Conversation) {
+function Workspace({ thread, tab, access, drafts, pending, steeringDrafts, steeringStatus, temporary, initialized = true }: Conversation) {
   const selectedStudyId = thread.study_id;
   const key = conversationKey(thread);
   const api = React.useMemo(() => projectApi(thread.project_id, tab, thread.id, selectedStudyId),
@@ -233,10 +233,15 @@ function Workspace({ thread, tab, access, drafts, pending, steeringDrafts, steer
   const refreshAll = useCallback(async () => {
     const req = epochGuardRef.current.begin('status');
     try {
-      const [h, st] = await Promise.all([fetchHealth(), fetchStatus().catch(error => {
-        if (selectedStudyId) throw error;
-        return null;
-      })]);
+      const [h, st] = await Promise.all([
+        fetchHealth(),
+        !initialized && !selectedStudyId
+          ? Promise.resolve(null)
+          : fetchStatus().catch(error => {
+              if (selectedStudyId) throw error;
+              return null;
+            }),
+      ]);
       if (!req.isCurrent()) return;
       setHealth(h);
       setStatus(st);
@@ -256,7 +261,7 @@ function Workspace({ thread, tab, access, drafts, pending, steeringDrafts, steer
       if (!req.isCurrent()) return;
       setNotice({ kind: 'error', text: error instanceof Error ? error.message : String(error) });
     }
-  }, [refreshStudyDetails]);
+  }, [refreshStudyDetails, initialized, selectedStudyId]);
 
   const handleSelectRun = useCallback((nextRunId: string | null) => {
     const transition = applyRunSelectionChange({

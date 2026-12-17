@@ -25,6 +25,7 @@ export interface Conversation {
   access: string;
   thread: Thread;
   temporary: boolean;
+  initialized?: boolean;
   pending: Map<string, { turnId: string; controller: AbortController }>;
   drafts: Map<string, { draft: string; mode: AgentMode }>;
   steeringDrafts?: Map<string, string>;
