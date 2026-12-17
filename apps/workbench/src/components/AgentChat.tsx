@@ -122,7 +122,9 @@ export default function AgentChat(props: ChatPanelProps) {
         <button disabled={busy || checking} onClick={async () => {
           setChecking(true);
           try {
-            setDiagnostic((await (props.checkConnection ?? checkAgent)()).detail);
+            const res = await (props.checkConnection ?? checkAgent)();
+            setDiagnostic(res.detail);
+            if (res.config !== undefined) props.onAgentConfigUpdate?.(res.config ?? null);
           } catch {
             setDiagnostic('Could not check ACP. Verify the workbench connection.');
           } finally {
@@ -174,8 +176,54 @@ export default function AgentChat(props: ChatPanelProps) {
               <option value="act">Act · runs need approval</option>
             </select>
 
-            {busy ? props.onCancel ? <button type="button" className="stop-btn" onClick={() => runtime.thread.cancelRun()}>Stop</button> : <span className="responding-pill">Responding…</span>
-              : <button type="button" className="send-btn" aria-label="Send ↑" title="Send message (Enter)" disabled={!available || !draft.trim()} onClick={send}>
+            {props.agentConfig && props.agentConfig.models.length > 0 && props.onModelChange && (
+              <select
+                aria-label="Model"
+                className="mode-select"
+                disabled={busy}
+                value={props.model ?? ''}
+                onChange={event => props.onModelChange?.(event.target.value)}
+              >
+                <option value="">
+                  Model · default{props.agentConfig.currentModel ? ` (${props.agentConfig.models.find(m => m.value === props.agentConfig?.currentModel)?.name ?? props.agentConfig.currentModel})` : ''}
+                </option>
+                {props.agentConfig.models.map(opt => (
+                  <option key={opt.value} value={opt.value}>{opt.name}</option>
+                ))}
+              </select>
+            )}
+
+            {(() => {
+              const cfg = props.agentConfig;
+              if (!cfg || !cfg.efforts.length || !props.onEffortChange) return null;
+              const effectiveModel = props.model || cfg.currentModel || '';
+              const allowedForModel = effectiveModel && Object.prototype.hasOwnProperty.call(cfg.effortsByModel, effectiveModel)
+                ? cfg.effortsByModel[effectiveModel]
+                : null;
+              const visibleEfforts = allowedForModel
+                ? cfg.efforts.filter(e => allowedForModel.includes(e.value))
+                : cfg.efforts;
+              if (!visibleEfforts.length) return null;
+              return (
+                <select
+                  aria-label="Effort level"
+                  className="mode-select"
+                  disabled={busy}
+                  value={props.effort ?? ''}
+                  onChange={event => props.onEffortChange?.(event.target.value)}
+                >
+                  <option value="">
+                    Effort · default{cfg.currentEffort ? ` (${cfg.efforts.find(e => e.value === cfg.currentEffort)?.name ?? cfg.currentEffort})` : ''}
+                  </option>
+                  {visibleEfforts.map(opt => (
+                    <option key={opt.value} value={opt.value}>{opt.name}</option>
+                  ))}
+                </select>
+              );
+            })()}
+
+            {busy ? props.onCancel ? <button type="button" className="stop-btn push" onClick={() => runtime.thread.cancelRun()}>Stop</button> : <span className="responding-pill push">Responding…</span>
+              : <button type="button" className="send-btn push" aria-label="Send ↑" title="Send message (Enter)" disabled={!available || !draft.trim()} onClick={send}>
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                     <path d="M12 19V5M5 12l7-7 7 7" />
                   </svg>

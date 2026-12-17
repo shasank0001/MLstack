@@ -1,5 +1,6 @@
 import type {
   AgentMode,
+  AgentSessionConfig,
   AggregationPoint,
   CancelRunResponse,
   ChatTurnResponse,
@@ -223,11 +224,21 @@ export function projectApi(project: string, tab: string, thread: string, study: 
       body: JSON.stringify({ reason }),
     });
 
-  const startAutoMode = (studyId: string, maxTurns = 10) =>
-    apiFetch<{ auto_mode: unknown }>(`/api/studies/${encodeURIComponent(studyId)}/auto-mode/start`, {
+  const startAutoMode = (
+    studyId: string,
+    maxTurnsOrOptions: number | { maxTurns?: number; model?: string | null; effort?: string | null } = 10,
+  ) => {
+    const opts = typeof maxTurnsOrOptions === 'number' ? { maxTurns: maxTurnsOrOptions } : maxTurnsOrOptions;
+    return apiFetch<{ auto_mode: unknown }>(`/api/studies/${encodeURIComponent(studyId)}/auto-mode/start`, {
       method: 'POST',
-      body: JSON.stringify({ max_turns: maxTurns, wait_on_pause: true }),
+      body: JSON.stringify({
+        max_turns: opts.maxTurns ?? 10,
+        wait_on_pause: true,
+        ...(opts.model ? { model: opts.model } : {}),
+        ...(opts.effort ? { effort: opts.effort } : {}),
+      }),
     });
+  };
 
   const stopAutoMode = (studyId: string) =>
     apiFetch<{ stopped: boolean; auto_mode: unknown }>(`/api/studies/${encodeURIComponent(studyId)}/auto-mode/stop`, {
@@ -276,7 +287,7 @@ export function projectApi(project: string, tab: string, thread: string, study: 
     prompt: string,
     mode: AgentMode,
     studyId?: string | null,
-    options: { clientId?: string; turnId?: string; signal?: AbortSignal } = {},
+    options: { clientId?: string; turnId?: string; model?: string | null; effort?: string | null; signal?: AbortSignal } = {},
   ) =>
     apiFetch<ChatTurnResponse>('/api/chat/turn', {
       method: 'POST',
@@ -288,6 +299,8 @@ export function projectApi(project: string, tab: string, thread: string, study: 
         ...(options.clientId ? { client_id: options.clientId } : {}),
         thread_id: thread,
         ...(options.turnId ? { turn_id: options.turnId } : {}),
+        ...(options.model ? { model: options.model } : {}),
+        ...(options.effort ? { effort: options.effort } : {}),
       }),
     });
 
@@ -302,9 +315,12 @@ export function projectApi(project: string, tab: string, thread: string, study: 
       }),
     });
 
+  const fetchAgentOptions = () =>
+    apiFetch<{ available: boolean; config: AgentSessionConfig | null }>('/api/chat/options');
+
   const checkAgent = () =>
-    apiFetch<{ state: string; detail: string }>('/api/chat/check', { method: 'POST', body: '{}' });
-  return { prefix, invalidate, fetchHealth, fetchStatus, fetchReadiness, fetchRunTree, fetchReportData, fetchDecisionReport, fetchRuns, fetchRunDetail, fetchCompare, fetchRunDiff, fetchRunLogs, prepareApproveStudy, approveStudy, prepareApproveUnlock, approveUnlock, rejectUnlock, pauseStudy, steerStudy, resumeStudy, stopStudy, startAutoMode, stopAutoMode, prepareApplyStudyRun, applyStudyRun, cancelRun, sendChatTurn, cancelChatTurn, checkAgent };
+    apiFetch<{ state: string; detail: string; config?: AgentSessionConfig | null }>('/api/chat/check', { method: 'POST', body: '{}' });
+  return { prefix, invalidate, fetchHealth, fetchStatus, fetchReadiness, fetchRunTree, fetchReportData, fetchDecisionReport, fetchRuns, fetchRunDetail, fetchCompare, fetchRunDiff, fetchRunLogs, prepareApproveStudy, approveStudy, prepareApproveUnlock, approveUnlock, rejectUnlock, pauseStudy, steerStudy, resumeStudy, stopStudy, startAutoMode, stopAutoMode, prepareApplyStudyRun, applyStudyRun, cancelRun, sendChatTurn, cancelChatTurn, fetchAgentOptions, checkAgent };
 }
 
-export const checkAgent = () => request<{ detail: string }>('/api/chat/check', { method: 'POST' });
+export const checkAgent = () => request<{ detail: string; config?: AgentSessionConfig | null }>('/api/chat/check', { method: 'POST' });

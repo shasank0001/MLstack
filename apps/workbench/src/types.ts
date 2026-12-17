@@ -1,5 +1,19 @@
 export type AgentMode = 'discuss' | 'plan' | 'act';
 
+export interface AgentSelectOption {
+  value: string;
+  name: string;
+}
+
+export interface AgentSessionConfig {
+  currentModel: string | null;
+  models: AgentSelectOption[];
+  currentEffort: string | null;
+  effortConfigId: string;
+  efforts: AgentSelectOption[];
+  effortsByModel: Record<string, string[]>;
+}
+
 export type AutoModeState = 'idle' | 'running' | 'paused' | 'stopping' | 'stopped';
 
 export interface HealthResponse {

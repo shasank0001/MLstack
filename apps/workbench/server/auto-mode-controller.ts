@@ -127,6 +127,8 @@ export class AutoModeController {
       pollIntervalMs?: number;
       turnTimeoutSec?: number;
       waitOnPause?: boolean;
+      model?: string | null;
+      effort?: string | null;
       onAutoModeEvent?: (studyId: string, event: AutoModeEvent) => void;
       onTurnEvent?: (studyId: string, event: SafeUiTurnEvent) => void;
     } = {},
@@ -199,7 +201,12 @@ export class AutoModeController {
     const uiAdapter: AgentAdapter = {
       name: adapter.name,
       runTurn: request => streamAutoModeTurn(
-        onEvent => adapter.runTurn({ ...request, onEvent }),
+        onEvent => adapter.runTurn({
+          ...request,
+          ...(options.model ? { model: options.model } : {}),
+          ...(options.effort ? { effort: options.effort } : {}),
+          onEvent,
+        }),
         event => options.onTurnEvent?.(studyId, event),
         request.signal,
       ),

@@ -62,10 +62,11 @@ import {
 import {
   AntigravityAcpAdapter,
   discoverAntigravityAcpBinary,
+  type AcpSessionConfigSummary,
 } from '../../../integrations/agents/antigravity/index.js';
 import { ApprovalBindingStore } from './approvals.js';
 import { AutoModeController } from './auto-mode-controller.js';
-import { MockAntigravityAcpAdapter } from './mock-acp.js';
+import { MockAntigravityAcpAdapter, MOCK_ACP_SESSION_CONFIG } from './mock-acp.js';
 import {
   sanitizeAutoModeEvent,
   sanitizeBrowserText,
@@ -73,6 +74,19 @@ import {
   sanitizeInteractiveTurnResult,
   sanitizePublicFailureMessage,
 } from './sanitize.js';
+
+function parseOptionalAgentConfigId(raw: unknown, field: 'model' | 'effort'): string | null {
+  if (raw === undefined || raw === null || raw === '') return null;
+  if (typeof raw !== 'string') {
+    throw Object.assign(new Error(`Invalid ${field}: must be a string`), { statusCode: 400 });
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (!/^[A-Za-z0-9._:/-]{1,80}$/.test(trimmed)) {
+    throw Object.assign(new Error(`Invalid ${field} identifier`), { statusCode: 400 });
+  }
+  return trimmed;
+}
 
 export interface WorkbenchServerOptions {
   projectRoot: string;
@@ -843,6 +857,8 @@ export async function createWorkbenchServer(
       }
     };
 
+    let cachedAgentConfig: AcpSessionConfigSummary | null | undefined = undefined;
+
     const withReadStore = <T>(fn: (store: Store) => T): T => {
       verify();
       const store = new Store(projectRoot, { readOnly: true });
@@ -1355,6 +1371,8 @@ export async function createWorkbenchServer(
           const body = await readJsonBody(req);
           const maxTurns = typeof body.max_turns === 'number' && Number.isInteger(body.max_turns) ? body.max_turns : undefined;
           const waitOnPause = typeof body.wait_on_pause === 'boolean' ? body.wait_on_pause : true;
+          const model = parseOptionalAgentConfigId(body.model, 'model');
+          const effort = parseOptionalAgentConfigId(body.effort, 'effort');
           verify();
           if (history.warning) conflict('Auto Mode requires a private project registry');
           let autoTurn: string | null = null;
@@ -1363,6 +1381,8 @@ export async function createWorkbenchServer(
             verify, canSchedule: detectAvailableGpuIds().length ? canSchedule : undefined,
             maxTurns,
             waitOnPause,
+            model,
+            effort,
             onAutoModeEvent: (sid: string, ev: AutoModeEvent) => {
               if (ev.type === 'turn_started') {
                 autoTurn = randomBytes(16).toString('hex');
@@ -1519,6 +1539,34 @@ export async function createWorkbenchServer(
         }
       }
 
+      // Read available model & effort level options without sending a prompt: GET /api/chat/options
+      if (method === 'GET' && pathname === '/api/chat/options') {
+        if (acpMode === 'mock') {
+          sendJson(res, 200, { available: true, config: MOCK_ACP_SESSION_CONFIG });
+          return;
+        }
+        if (!(adapter instanceof AntigravityAcpAdapter)) {
+          sendJson(res, 200, { available: false, config: null });
+          return;
+        }
+        if (cachedAgentConfig !== undefined) {
+          sendJson(res, 200, { available: cachedAgentConfig !== null, config: cachedAgentConfig });
+          return;
+        }
+        try {
+          const check = await adapter.checkConnection({
+            cwd: projectRoot,
+            verifySession: true,
+            timeoutMs: 8000,
+          });
+          cachedAgentConfig = check.ok ? (check.sessionConfig ?? null) : null;
+          sendJson(res, 200, { available: check.ok && cachedAgentConfig !== null, config: cachedAgentConfig });
+        } catch {
+          sendJson(res, 200, { available: false, config: null });
+        }
+        return;
+      }
+
       // Explicit setup check only. Never send a prompt, return provider text or
       // rediscover a different executable from the environment.
       if (method === 'POST' && pathname === '/api/chat/check') {
@@ -1527,6 +1575,7 @@ export async function createWorkbenchServer(
           const check = await adapter.checkConnection({
             cwd: projectRoot, verifySession: true,
           });
+          if (check.ok) cachedAgentConfig = check.sessionConfig ?? null;
           const detail = {
             ready: 'ACP v1 session opened successfully. The test session has closed.',
             auth_required: 'Sign in with agy in a terminal, then check again.',
@@ -1535,7 +1584,7 @@ export async function createWorkbenchServer(
             timeout: 'ACP timed out. Check the local CLI and authentication.',
             failed: 'Session failed. Check agy acp and sign in with agy.',
           }[check.state];
-          sendJson(res, 200, { state: check.state, detail });
+          sendJson(res, 200, { state: check.state, detail, config: check.sessionConfig ?? null });
         } catch {
           sendJson(res, 502, { error: 'Could not check ACP setup.' });
         }
@@ -1584,6 +1633,8 @@ export async function createWorkbenchServer(
           return;
         }
         const mode = parseMode(body.mode ?? 'discuss');
+        const model = parseOptionalAgentConfigId(body.model, 'model');
+        const effort = parseOptionalAgentConfigId(body.effort, 'effort');
         const clientId = typeof body.client_id === 'string' && body.client_id.trim() ? body.client_id.trim() : null;
         const turnId =
           typeof body.turn_id === 'string' && body.turn_id.trim()
@@ -1661,6 +1712,8 @@ export async function createWorkbenchServer(
             worktreeDir: projectRoot,
             statePacket: packet, priorMessages,
             prompt,
+            ...(model ? { model } : {}),
+            ...(effort ? { effort } : {}),
             permissions: {
               mode,
               // Interactive chat turns never auto-execute commands; execution remains gated.

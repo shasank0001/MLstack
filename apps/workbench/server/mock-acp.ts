@@ -5,6 +5,29 @@ import type {
   AgentTurnResult,
   ProposedRunSpecInput,
 } from '@mlstack/autonomy';
+import type { AcpSessionConfigSummary } from '../../../integrations/agents/antigravity/protocol.js';
+
+export const MOCK_ACP_SESSION_CONFIG: AcpSessionConfigSummary = {
+  currentModel: 'gemini-4-hydrogen',
+  models: [
+    { value: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen' },
+    { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+    { value: 'gemini-4-carbon', name: 'Gemini 4 Carbon' },
+  ],
+  currentEffort: 'low',
+  effortConfigId: 'thought_level',
+  efforts: [
+    { value: 'low', name: 'Low' },
+    { value: 'medium', name: 'Medium' },
+    { value: 'high', name: 'High' },
+    { value: 'xhigh', name: 'Extra' },
+  ],
+  effortsByModel: {
+    'gemini-4-hydrogen': ['low', 'medium', 'high', 'xhigh'],
+    'gemini-4-neon': ['low', 'medium', 'high', 'xhigh'],
+    'gemini-4-carbon': ['low', 'medium', 'high'],
+  },
+};
 
 export interface MockAntigravityOptions {
   /** Artificial per-event streaming delay in ms (default 0 for fast deterministic tests). */
@@ -187,15 +210,23 @@ export class MockAntigravityAcpAdapter implements AgentAdapter {
     } else if (request.statePacket) {
       const st = request.statePacket.study;
       const best = request.statePacket.best_run;
+      const selectionSuffix =
+        request.model || request.effort
+          ? ` [model: ${request.model ?? 'default'}, effort: ${request.effort ?? 'default'}]`
+          : '';
       reply = [
         `Reviewed study **${st.title}** (\`${st.id}\`, status: \`${st.status}\`, epoch ${st.protocol_epoch}).`,
         best
           ? `Current best run: \`${best.name}\` (\`${best.id}\`) with ${best.metric}=${best.value}.`
           : 'No completed baseline/best run recorded yet.',
-        `Active mode: \`${mode}\`. Ready for your next instruction or Auto Mode launch.`,
+        `Active mode: \`${mode}\`${selectionSuffix}. Ready for your next instruction or Auto Mode launch.`,
       ].join(' ');
     } else {
-      reply = `[Offline Mock ACP · ${mode} mode] Received: "${request.prompt.slice(0, 140)}". Connect a local Antigravity ACP binary (or set MLSTACK_ANTIGRAVITY_ACP_BIN) for live reasoning turns.`;
+      const selectionSuffix =
+        request.model || request.effort
+          ? ` (${[request.model, request.effort].filter(Boolean).join(' · ')})`
+          : '';
+      reply = `[Offline Mock ACP · ${mode} mode${selectionSuffix}] Received: "${request.prompt.slice(0, 140)}". Connect a local Antigravity ACP binary (or set MLSTACK_ANTIGRAVITY_ACP_BIN) for live reasoning turns.`;
     }
 
     for (const text of reply.match(/.{1,36}/gsu) ?? []) {

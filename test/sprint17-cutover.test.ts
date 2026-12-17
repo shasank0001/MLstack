@@ -30,6 +30,7 @@ import {
 import type { AgentAdapter } from '@mlstack/autonomy';
 import { createWorkbenchServer, type WorkbenchServerHandle } from '../apps/workbench/server/http.js';
 import { History } from '../apps/workbench/server/history.js';
+import { parseAcpSessionConfig } from '../integrations/agents/antigravity/protocol.js';
 import { commitGitFixture, settled, spec, until } from './fixtures.js';
 
 function makeApi(server: WorkbenchServerHandle, clientId = 'tab-s17') {
@@ -721,4 +722,98 @@ test('Sprint 17 (4): rollback validation preserves private history, background p
     waitBg.close();
   }
   await until(() => !isPidAlive(bgPid!), 5000);
+});
+
+test('Sprint 17 (5): ACP model & effort option parsing, /api/chat/options, and validated forwarding on chat turns', async t => {
+  const parsed = parseAcpSessionConfig({
+    sessionId: 'sess-1',
+    models: {
+      availableModels: [
+        { modelId: 'gemini-4-hydrogen-low', name: 'Gemini 4 Hydrogen (Low)' },
+        { modelId: 'gemini-4-hydrogen-xhigh', name: 'Gemini 4 Hydrogen (XHigh)' },
+        { modelId: 'gemini-4-carbon-low', name: 'Gemini 4 Carbon (Low)' },
+        { modelId: 'gemini-pro-orchestrator-neon', name: 'Orchestrator (Neon)' },
+      ],
+    },
+    configOptions: [
+      {
+        id: 'model',
+        category: 'model',
+        currentValue: 'gemini-4-neon',
+        options: [
+          { value: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen' },
+          { value: 'gemini-4-carbon', name: 'Gemini 4 Carbon' },
+          { value: 'gemini-pro-orchestrator-neon', name: 'Orchestrator (Neon)' },
+        ],
+      },
+      {
+        id: 'thought_level',
+        category: 'thought_level',
+        currentValue: 'high',
+        options: [
+          { value: 'low', name: 'Low' },
+          { value: 'xhigh', name: 'Extra' },
+        ],
+      },
+    ],
+  });
+  assert.ok(parsed);
+  assert.equal(parsed.currentModel, 'gemini-4-neon');
+  assert.equal(parsed.currentEffort, 'high');
+  assert.deepEqual(parsed.effortsByModel['gemini-4-hydrogen'], ['low', 'xhigh']);
+  assert.deepEqual(parsed.effortsByModel['gemini-4-carbon'], ['low']);
+  assert.deepEqual(parsed.effortsByModel['gemini-pro-orchestrator-neon'], []);
+
+  const dir = mkdtempSync(join(tmpdir(), 'mlstack-s17-model-'));
+  const prevXdg = process.env.XDG_STATE_HOME;
+  process.env.XDG_STATE_HOME = join(dir, 'state');
+  let server: WorkbenchServerHandle | null = null;
+  t.after(async () => {
+    if (server) await server.close();
+    if (prevXdg === undefined) delete process.env.XDG_STATE_HOME;
+    else process.env.XDG_STATE_HOME = prevXdg;
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const repo = join(dir, 'repo');
+  createGitRepo(repo);
+  new Store(repo).close();
+
+  server = await createWorkbenchServer({ projectRoot: repo, port: 0, mockAcp: true });
+  const api = makeApi(server);
+  const pid = (await api('/projects')).launch as string;
+
+  const opts = await api(`/projects/${pid}/chat/options`);
+  assert.equal(opts.available, true);
+  assert.ok(opts.config.models.some((m: any) => m.value === 'gemini-4-hydrogen'));
+  assert.ok(opts.config.efforts.some((e: any) => e.value === 'low'));
+
+  const th = await api(`/projects/${pid}/threads`, { title: 'Model Test', study_id: null }, 201);
+  const reply = await api(`/projects/${pid}/chat/turn`, {
+    thread_id: th.id,
+    client_id: 'tab-s17',
+    turn_id: 'model-turn-1',
+    study_id: null,
+    mode: 'discuss',
+    model: 'gemini-4-hydrogen',
+    effort: 'low',
+    prompt: 'Hello with Hydrogen low',
+  });
+  assert.match(reply.result.summary, /gemini-4-hydrogen/);
+  assert.match(reply.result.summary, /low/);
+
+  // Malformed model/effort identifiers are rejected (400)
+  await api(
+    `/projects/${pid}/chat/turn`,
+    {
+      thread_id: th.id,
+      client_id: 'tab-s17',
+      turn_id: 'bad-model-1',
+      study_id: null,
+      mode: 'discuss',
+      model: 'bad model with spaces!',
+      prompt: 'Should fail',
+    },
+    400,
+  );
 });

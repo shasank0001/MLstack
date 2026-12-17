@@ -46,6 +46,7 @@ import {
 } from './state.js';
 import type {
   AgentMode,
+  AgentSessionConfig,
   AggregationPoint,
   ChatSsePayload,
   DecisionReportResponse,
@@ -125,6 +126,7 @@ function Workspace({
     fetchRuns,
     fetchRunTree,
     fetchStatus,
+    fetchAgentOptions,
     pauseStudy,
     prepareApplyStudyRun,
     prepareApproveStudy,
@@ -142,6 +144,9 @@ function Workspace({
   const scope = studyScopeKey(selectedStudyId);
   useEffect(() => () => { void api.invalidate().catch(() => {}); }, [api]);
   const [health, setHealth] = useState<HealthResponse | null>(null);
+  const [agentConfig, setAgentConfig] = useState<AgentSessionConfig | null>(null);
+  const [selectedModel, setSelectedModel] = useState<string>('');
+  const [selectedEffort, setSelectedEffort] = useState<string>('');
   const [status, setStatus] = useState<StatusResponse | null>(null);
   const [readiness, setReadiness] = useState<StudyReadinessReport | null>(null);
   const [tree, setTree] = useState<RunTreeNode[]>([]);
@@ -314,6 +319,36 @@ function Workspace({
   useEffect(() => {
     void refreshAll();
   }, [refreshAll]);
+
+  useEffect(() => {
+    let active = true;
+    void fetchAgentOptions()
+      .then(res => {
+        if (active && res.config) setAgentConfig(res.config);
+      })
+      .catch(() => {
+        /* Model/effort options are optional; fall back to ACP defaults cleanly. */
+      });
+    return () => {
+      active = false;
+    };
+  }, [fetchAgentOptions]);
+
+  const handleModelChange = useCallback(
+    (nextModel: string) => {
+      setSelectedModel(nextModel);
+      if (selectedEffort && agentConfig) {
+        const effModel = nextModel || agentConfig.currentModel || '';
+        const allowed = effModel && Object.prototype.hasOwnProperty.call(agentConfig.effortsByModel, effModel)
+          ? agentConfig.effortsByModel[effModel]
+          : null;
+        if (allowed && !allowed.includes(selectedEffort)) {
+          setSelectedEffort('');
+        }
+      }
+    },
+    [agentConfig, selectedEffort],
+  );
 
   const loadRunEvidence = useCallback((targetRunId: string) => {
     evidenceAbortRef.current?.abort();
@@ -783,6 +818,8 @@ function Workspace({
       const res = await sendChatTurn(prompt, chatMode, originStudyId, {
         clientId: tabClientIdRef.current,
         turnId,
+        model: selectedModel || undefined,
+        effort: selectedEffort || undefined,
         signal: controller.signal,
       });
       const assistantMsg: ChatMessage = {
@@ -1011,6 +1048,12 @@ function Workspace({
               onboarding={!selectedStudyId}
               workspace={modern}
               checkConnection={api.checkAgent}
+              agentConfig={agentConfig}
+              model={selectedModel}
+              effort={selectedEffort}
+              onModelChange={handleModelChange}
+              onEffortChange={setSelectedEffort}
+              onAgentConfigUpdate={setAgentConfig}
               available={!thread.archived && (health?.acp_available ?? false)}
               turnId={chatState.activeTurnByScope[currentScope]}
               acpMode={health?.acp_mode ?? 'antigravity'}
@@ -1106,7 +1149,10 @@ function Workspace({
               const targetId = selectedStudyIdRef.current;
               if (!targetId) return;
               await runAction('Auto Mode request accepted.', async () => {
-                await startAutoMode(targetId);
+                await startAutoMode(targetId, {
+                  model: selectedModel || undefined,
+                  effort: selectedEffort || undefined,
+                });
               });
             }}
             onStopAutoMode={async () => {

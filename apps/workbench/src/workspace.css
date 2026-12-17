@@ -356,10 +356,12 @@
 }
 .version-a .compose textarea::placeholder { color: var(--muted); opacity: 0.85; }
 .version-a .compose .compose-bar {
-  gap: 10px;
+  gap: 8px;
   padding-top: 2px;
+  flex-wrap: wrap;
 }
 .version-a .compose select.mode-select {
+  max-width: 100%;
   background: transparent;
   font: inherit;
   font-size: 13px;

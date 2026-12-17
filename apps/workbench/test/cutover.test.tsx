@@ -552,3 +552,94 @@ test('Sprint 17 UI (3): Version A is default at /, Classic UI remains selectable
     envClassic.restore();
   }
 });
+
+test('Sprint 17 UI (4): AgentChat renders Model and Effort level selectors filtered by model capabilities', async () => {
+  const env = installDom('http://127.0.0.1:4173/');
+  const { createRoot } = await import('react-dom/client');
+  const root = createRoot(env.host);
+  const config = {
+    currentModel: 'gemini-4-neon',
+    models: [
+      { value: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen' },
+      { value: 'gemini-4-carbon', name: 'Gemini 4 Carbon' },
+      { value: 'gemini-pro-orchestrator-neon', name: 'Orchestrator (Neon)' },
+    ],
+    currentEffort: 'high',
+    effortConfigId: 'thought_level',
+    efforts: [
+      { value: 'low', name: 'Low' },
+      { value: 'high', name: 'High' },
+      { value: 'xhigh', name: 'Extra' },
+    ],
+    effortsByModel: {
+      'gemini-4-hydrogen': ['low', 'high', 'xhigh'],
+      'gemini-4-carbon': ['low', 'high'],
+      'gemini-pro-orchestrator-neon': [],
+    },
+  };
+  let pickedModel = '';
+  let pickedEffort = '';
+  try {
+    await act(async () => {
+      root.render(
+        React.createElement(AgentChat, {
+          workspace: true,
+          onboarding: false,
+          available: true,
+          acpMode: 'antigravity',
+          acpDetail: 'CLI found',
+          agentConfig: config,
+          model: 'gemini-4-carbon',
+          effort: 'low',
+          onModelChange: m => { pickedModel = m; },
+          onEffortChange: e => { pickedEffort = e; },
+          mode: 'discuss',
+          onModeChange: () => {},
+          messages: [],
+          liveEvents: [],
+          draft: '',
+          onDraftChange: () => {},
+          busy: false,
+          onSend: async () => {},
+        }),
+      );
+    });
+    const modelSel = env.host.querySelector<HTMLSelectElement>('select[aria-label="Model"]')!;
+    const effortSel = env.host.querySelector<HTMLSelectElement>('select[aria-label="Effort level"]')!;
+    assert.ok(modelSel && effortSel);
+    const effortValues = [...effortSel.options].map(o => o.value);
+    assert.deepEqual(effortValues, ['', 'low', 'high'], 'Carbon must hide unsupported xhigh effort');
+    assert.equal(pickedModel, '');
+    assert.equal(pickedEffort, '');
+
+    // Orchestrator hides effort selector completely
+    await act(async () => {
+      root.render(
+        React.createElement(AgentChat, {
+          workspace: true,
+          onboarding: false,
+          available: true,
+          acpMode: 'antigravity',
+          acpDetail: 'CLI found',
+          agentConfig: config,
+          model: 'gemini-pro-orchestrator-neon',
+          effort: '',
+          onModelChange: () => {},
+          onEffortChange: () => {},
+          mode: 'discuss',
+          onModeChange: () => {},
+          messages: [],
+          liveEvents: [],
+          draft: '',
+          onDraftChange: () => {},
+          busy: false,
+          onSend: async () => {},
+        }),
+      );
+    });
+    assert.equal(env.host.querySelector('select[aria-label="Effort level"]'), null);
+  } finally {
+    await act(async () => root.unmount());
+    env.restore();
+  }
+});

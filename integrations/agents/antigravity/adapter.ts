@@ -31,6 +31,7 @@ import {
   AcpTimeoutError,
   DEFAULT_ACP_CLIENT_CAPABILITIES,
   SUPPORTED_ACP_PROTOCOL_VERSION,
+  parseAcpSessionConfig,
   validateAcpInitializeResult,
 } from './protocol.js';
 
@@ -442,6 +443,44 @@ export class AntigravityAcpAdapter implements AgentAdapter {
         throw new AcpProtocolError('invalid_response', 'ACP session/new returned missing sessionId');
       }
       sessionId = sessionRes.sessionId;
+      let sessionConfig = parseAcpSessionConfig(sessionRes);
+
+      const requestedModel = typeof request.model === 'string' && request.model.trim() ? request.model.trim() : null;
+      if (requestedModel) {
+        const modelRes = await client.request<unknown>(
+          'session/set_config_option',
+          { sessionId, configId: 'model', value: requestedModel },
+          remainingMs(10_000),
+        );
+        const updated = parseAcpSessionConfig(modelRes);
+        if (updated) {
+          sessionConfig = updated;
+          if (updated.currentModel && updated.currentModel !== requestedModel) {
+            throw new AcpProtocolError(
+              'invalid_response',
+              `Requested model "${requestedModel}" was not applied (ACP reported "${updated.currentModel}")`,
+            );
+          }
+        }
+      }
+
+      const requestedEffort = typeof request.effort === 'string' && request.effort.trim() ? request.effort.trim() : null;
+      if (requestedEffort) {
+        const effortConfigId = sessionConfig?.effortConfigId ?? 'thought_level';
+        const effortRes = await client.request<unknown>(
+          'session/set_config_option',
+          { sessionId, configId: effortConfigId, value: requestedEffort },
+          remainingMs(10_000),
+        );
+        const updated = parseAcpSessionConfig(effortRes);
+        if (updated?.currentEffort && updated.currentEffort !== requestedEffort) {
+          throw new AcpProtocolError(
+            'invalid_response',
+            `Requested effort "${requestedEffort}" was not applied (ACP reported "${updated.currentEffort}")`,
+          );
+        }
+      }
+
       emit({
         type: 'status',
         state: 'session_started',

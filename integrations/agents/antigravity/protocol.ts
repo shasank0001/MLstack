@@ -40,6 +40,99 @@ export interface AcpAuthMethodInfo {
   name: string | null;
 }
 
+export interface AcpSelectOption {
+  value: string;
+  name: string;
+}
+
+export interface AcpSessionConfigSummary {
+  currentModel: string | null;
+  models: AcpSelectOption[];
+  currentEffort: string | null;
+  effortConfigId: string;
+  efforts: AcpSelectOption[];
+  effortsByModel: Record<string, string[]>;
+}
+
+const SAFE_CONFIG_ID_RE = /^[A-Za-z0-9._:/-]{1,80}$/;
+
+function parseSelectOptions(raw: unknown): AcpSelectOption[] {
+  if (!Array.isArray(raw)) return [];
+  const out: AcpSelectOption[] = [];
+  const seen = new Set<string>();
+  for (const item of raw.slice(0, 64)) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const rec = item as Record<string, unknown>;
+    const value = typeof rec.value === 'string' ? rec.value.trim() : '';
+    if (!value || !SAFE_CONFIG_ID_RE.test(value) || seen.has(value)) continue;
+    seen.add(value);
+    const name = cleanShortString(rec.name, 80) ?? value;
+    out.push({ value, name });
+  }
+  return out;
+}
+
+/**
+ * Parse model and reasoning/thinking effort options from an ACP `session/new` or
+ * `session/set_config_option` result. Returns null if neither models nor efforts are advertised.
+ */
+export function parseAcpSessionConfig(raw: unknown): AcpSessionConfigSummary | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const configOptions = Array.isArray(obj.configOptions) ? obj.configOptions : [];
+
+  let currentModel: string | null = null;
+  let models: AcpSelectOption[] = [];
+  let currentEffort: string | null = null;
+  let effortConfigId = 'thought_level';
+  let efforts: AcpSelectOption[] = [];
+
+  for (const item of configOptions) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const rec = item as Record<string, unknown>;
+    const id = typeof rec.id === 'string' ? rec.id.trim() : '';
+    const category = typeof rec.category === 'string' ? rec.category.trim() : '';
+    if (id === 'model' || category === 'model') {
+      models = parseSelectOptions(rec.options);
+      const cur = typeof rec.currentValue === 'string' ? rec.currentValue.trim() : '';
+      if (cur && SAFE_CONFIG_ID_RE.test(cur)) currentModel = cur;
+    } else if (id === 'thought_level' || id === 'effort' || category === 'thought_level' || category === 'effort') {
+      if (id && SAFE_CONFIG_ID_RE.test(id)) effortConfigId = id;
+      efforts = parseSelectOptions(rec.options);
+      const cur = typeof rec.currentValue === 'string' ? rec.currentValue.trim() : '';
+      if (cur && SAFE_CONFIG_ID_RE.test(cur)) currentEffort = cur;
+    }
+  }
+
+  // Derive per-model allowed effort levels from `models.availableModels` when present (e.g. `gemini-4-carbon-low`).
+  const effortsByModel: Record<string, string[]> = {};
+  const rawModelsBlock =
+    obj.models && typeof obj.models === 'object' && !Array.isArray(obj.models)
+      ? (obj.models as Record<string, unknown>)
+      : null;
+  const availableModels = Array.isArray(rawModelsBlock?.availableModels) ? rawModelsBlock.availableModels : [];
+  if (models.length > 0 && efforts.length > 0 && availableModels.length > 0) {
+    const effortValues = efforts.map(e => e.value);
+    const availableIds = new Set<string>();
+    for (const entry of availableModels) {
+      if (!entry || typeof entry !== 'object') continue;
+      const mid = (entry as Record<string, unknown>).modelId;
+      if (typeof mid === 'string' && SAFE_CONFIG_ID_RE.test(mid.trim())) availableIds.add(mid.trim());
+    }
+    for (const m of models) {
+      const matched = effortValues.filter(ev => availableIds.has(`${m.value}-${ev}`));
+      if (matched.length > 0) {
+        effortsByModel[m.value] = matched;
+      } else if (availableIds.has(m.value)) {
+        effortsByModel[m.value] = [];
+      }
+    }
+  }
+
+  if (models.length === 0 && efforts.length === 0) return null;
+  return { currentModel, models, currentEffort, effortConfigId, efforts, effortsByModel };
+}
+
 export interface AcpAgentCapabilitiesSummary {
   loadSession: boolean;
   promptCapabilities: {

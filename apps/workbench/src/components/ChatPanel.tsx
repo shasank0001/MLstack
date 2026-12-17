@@ -1,12 +1,18 @@
 import React from 'react';
-import type { AgentMode, AgentTurnEvent, ChatMessage } from '../types.js';
+import type { AgentMode, AgentSessionConfig, AgentTurnEvent, ChatMessage } from '../types.js';
 
 export type { ChatMessage };
 
 export interface ChatPanelProps {
   onboarding?: boolean;
   workspace?: boolean;
-  checkConnection?: () => Promise<{ detail: string }>;
+  checkConnection?: () => Promise<{ detail: string; config?: AgentSessionConfig | null }>;
+  agentConfig?: AgentSessionConfig | null;
+  model?: string;
+  effort?: string;
+  onModelChange?: (model: string) => void;
+  onEffortChange?: (effort: string) => void;
+  onAgentConfigUpdate?: (config: AgentSessionConfig | null) => void;
   acpMode: 'antigravity' | 'mock';
   acpDetail: string;
   available?: boolean;

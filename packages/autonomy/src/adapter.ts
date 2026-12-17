@@ -31,6 +31,10 @@ export interface AgentTurnRequest {
   permissions: AgentAdapterPermissions;
   timeout: number;
   maxProposedRuns?: number;
+  /** Optional explicit model identifier requested for this turn (never silently substituted). */
+  model?: string | null;
+  /** Optional explicit reasoning/thinking effort level requested for this turn (e.g. 'low', 'medium', 'high', 'xhigh'). */
+  effort?: string | null;
   /**
    * When false, adapters must not write turn transcripts to disk/repository for any outcome
    * (used by interactive workbench chat to keep interactive turns out of repo `.mlstack/`).

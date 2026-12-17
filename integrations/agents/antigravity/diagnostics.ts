@@ -11,9 +11,11 @@ import {
   AcpTransportClosedError,
   DEFAULT_ACP_CLIENT_CAPABILITIES,
   SUPPORTED_ACP_PROTOCOL_VERSION,
+  parseAcpSessionConfig,
   validateAcpInitializeResult,
   type AcpAgentCapabilitiesSummary,
   type AcpAuthMethodInfo,
+  type AcpSessionConfigSummary,
 } from './protocol.js';
 
 export type AntigravityConnectionState =
@@ -66,6 +68,7 @@ export interface AntigravityAcpDiagnostics {
     authRequired: boolean;
   };
   checkedAt: string;
+  sessionConfig?: AcpSessionConfigSummary | null;
 }
 
 export interface AntigravityProbeOptions extends AntigravityBinaryDiscoveryOptions {
@@ -363,6 +366,7 @@ export async function probeAntigravityAcp(
       };
     }
 
+    let sessionConfig: AcpSessionConfigSummary | null = null;
     if (options.verifySession) {
       const sessionRes = await client.request<{ sessionId?: unknown }>(
         'session/new',
@@ -375,6 +379,7 @@ export async function probeAntigravityAcp(
       if (!sessionRes || typeof sessionRes.sessionId !== 'string' || !sessionRes.sessionId.trim()) {
         throw new AcpProtocolError('invalid_response', 'ACP session/new returned missing sessionId');
       }
+      sessionConfig = parseAcpSessionConfig(sessionRes);
     }
 
     const agentLabel = initResult.agentInfo?.name
@@ -398,6 +403,7 @@ export async function probeAntigravityAcp(
         authMethods: initResult.authMethods,
         authRequired: false,
       },
+      ...(sessionConfig ? { sessionConfig } : {}),
       checkedAt,
     };
   } catch (error) {
