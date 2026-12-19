@@ -4,6 +4,7 @@ import type { Store } from './store.js';
 import {
   computeImmutableDigest,
   computeImmutableDigestFromRef,
+  getCheckpointEvalRecovery,
   hasPendingStudyUnlock,
   resolveStudyConcurrency,
   studyApprovalDigest,
@@ -302,6 +303,10 @@ export function evaluateStudyReadiness(store: Store, studyId: string): StudyRead
 
   // 6. Budgets valid and remaining
   const usage = studyBudgetUsage(store, studyId);
+  const recoveringCheckpointEval = config && usage.runs_used === config.max_runs &&
+    usage.total_wall_time_sec < config.max_total_wall_time_sec &&
+    getCheckpointEvalRecovery(store, study, studyRuns, store.getAutoModeCheckpointState(studyId)?.dispatched_keys)
+      .preparedEvalRunsByKey.size > 0;
   if (!config) {
     checks.push({
       id: 'budgets',
@@ -327,7 +332,8 @@ export function evaluateStudyReadiness(store: Store, studyId: string): StudyRead
         max_total_wall_time_sec: config.max_total_wall_time_sec,
       },
     });
-  } else if (usage.runs_used >= config.max_runs || usage.total_wall_time_sec >= config.max_total_wall_time_sec) {
+  } else if ((usage.runs_used >= config.max_runs && !recoveringCheckpointEval) ||
+             usage.total_wall_time_sec >= config.max_total_wall_time_sec) {
     checks.push({
       id: 'budgets',
       label: 'Compute budgets',
@@ -346,7 +352,9 @@ export function evaluateStudyReadiness(store: Store, studyId: string): StudyRead
       id: 'budgets',
       label: 'Compute budgets',
       status: 'pass',
-      message: `Budgets valid (${usage.runs_used}/${config.max_runs} runs used, ${usage.total_wall_time_sec}s/${config.max_total_wall_time_sec}s wall time, ${config.max_wall_time_sec}s/run cap).`,
+      message: recoveringCheckpointEval
+        ? 'All run allocations are used. Auto Mode can launch an already approved checkpoint evaluation.'
+        : `Budgets valid (${usage.runs_used}/${config.max_runs} runs used, ${usage.total_wall_time_sec}s/${config.max_total_wall_time_sec}s wall time, ${config.max_wall_time_sec}s/run cap).`,
       details: {
         runs_used: usage.runs_used,
         max_runs: config.max_runs,

@@ -1,9 +1,11 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { resolveJobKind, type CheckpointRef } from '@mlstack/contracts';
+import type { CheckpointRef } from '@mlstack/contracts';
 import {
+  checkpointKey,
   consumeSteeringNotes,
+  getCheckpointEvalRecovery,
   getSlotPoolStatus,
   gitRefExists,
   hasPendingStudyUnlock,
@@ -12,6 +14,7 @@ import {
   prepareAutonomousRun,
   reconcile,
   Store,
+  studyBudgetUsage,
   verifyWorktreeLocks,
   type Job,
   type Run,
@@ -132,9 +135,7 @@ async function sleep(ms: number, signal?: AbortSignal): Promise<void> {
 
 const MAX_PERSISTED_DISPATCHED_KEYS = 2000;
 
-export function checkpointKey(ckpt: CheckpointRef): string {
-  return `${ckpt.run_id}:${ckpt.step}:${ckpt.sha256}`;
-}
+export { checkpointKey };
 
 function isStudyExecutable(study: Study): boolean {
   return (study.status ?? 'active') === 'active' && !hasPendingStudyUnlock(study);
@@ -277,18 +278,9 @@ export async function runAutoModeStudy(
   const persistedState = store.getAutoModeCheckpointState(studyId);
   const studyRunsInit = store.runsForStudy(studyId);
   const currentEpochInit = initial.study.protocol_epoch ?? 1;
-  const dispatchedKeys = new Set<string>(persistedState?.dispatched_keys ?? []);
-  const preparedEvalRunsByKey = new Map<string, Run>();
-  for (const r of studyRunsInit) {
-    if (resolveJobKind(r.spec) !== 'eval' || !r.spec.checkpoint_ref) continue;
-    const key = checkpointKey(r.spec.checkpoint_ref);
-    if (store.jobFor(r.id) !== undefined || r.status !== 'approved') {
-      dispatchedKeys.add(key);
-      preparedEvalRunsByKey.delete(key);
-    } else if ((r.protocol_epoch ?? 1) === currentEpochInit && !dispatchedKeys.has(key)) {
-      preparedEvalRunsByKey.set(key, r);
-    }
-  }
+  const { dispatchedKeys, preparedEvalRunsByKey } = getCheckpointEvalRecovery(
+    store, store.study(studyId), studyRunsInit, persistedState?.dispatched_keys,
+  );
   const pendingCheckpoints: CheckpointRef[] = (persistedState?.pending_checkpoints ?? []).filter(
     ckpt => !dispatchedKeys.has(checkpointKey(ckpt)),
   );
@@ -407,17 +399,24 @@ export async function runAutoModeStudy(
       persistCheckpointState();
     }
 
-    // Dispatch queued checkpoints whenever a free slot, run budget, and active unstopped state are available.
+    // A prepared eval already holds a run allocation. Only new allocations need unused run budget.
     if (options.onCheckpointSaved && pendingCheckpoints.length > 0) {
       while (pendingCheckpoints.length > 0) {
         if (options.signal?.aborted) break;
         const freshStudy = store.study(studyId);
-        if (!isStudyExecutable(freshStudy)) break;
+        if (!isStudyExecutable(freshStudy) || !freshStudy.config) break;
         const pool = getSlotPoolStatus(store, studyId);
-        const budget = buildStudyStatePacket(store, studyId, packetOpts).locks_and_budget;
         if (pool.free_slots <= 0) break;
-        if (budget && budget.runs_remaining <= 0) break;
-        const ckpt = pendingCheckpoints.shift()!;
+        const { max_runs, max_total_wall_time_sec } = freshStudy.config;
+        const usage = studyBudgetUsage(store, studyId);
+        if (usage.total_wall_time_sec >= max_total_wall_time_sec || usage.runs_used > max_runs) break;
+
+        const canAllocate = usage.runs_used < max_runs;
+        const checkpointIndex = canAllocate ? 0 : pendingCheckpoints.findIndex(
+          ckpt => preparedEvalRunsByKey.has(checkpointKey(ckpt)),
+        );
+        if (checkpointIndex < 0) break;
+        const ckpt = pendingCheckpoints.splice(checkpointIndex, 1)[0]!;
         const key = checkpointKey(ckpt);
         if (dispatchedKeys.has(key)) {
           preparedEvalRunsByKey.delete(key);
@@ -442,9 +441,13 @@ export async function runAutoModeStudy(
             }
           }
           if (!evalRun) {
+            if (!canAllocate) {
+              pendingCheckpoints.splice(checkpointIndex, 0, ckpt);
+              continue;
+            }
             const evalSpec = await options.onCheckpointSaved(ckpt, store, studyId);
             if (options.signal?.aborted || !isStudyExecutable(store.study(studyId))) {
-              if (evalSpec) pendingCheckpoints.unshift(ckpt);
+              if (evalSpec) pendingCheckpoints.splice(checkpointIndex, 0, ckpt);
               persistCheckpointState();
               break;
             }
@@ -463,7 +466,7 @@ export async function runAutoModeStudy(
             preparedEvalRunsByKey.set(key, evalRun);
           }
           if (options.signal?.aborted || !isStudyExecutable(store.study(studyId))) {
-            pendingCheckpoints.unshift(ckpt);
+            pendingCheckpoints.splice(checkpointIndex, 0, ckpt);
             persistCheckpointState();
             break;
           }
@@ -493,8 +496,13 @@ export async function runAutoModeStudy(
           });
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
+          if (/reached max_(runs|total_wall_time_sec) cap/.test(msg)) {
+            pendingCheckpoints.splice(checkpointIndex, 0, ckpt);
+            persistCheckpointState();
+            break;
+          }
           if (/slot|capacity|busy|unavailable|no free/i.test(msg)) {
-            pendingCheckpoints.unshift(ckpt);
+            pendingCheckpoints.splice(checkpointIndex, 0, ckpt);
             persistCheckpointState();
             break;
           }

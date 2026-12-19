@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join, relative, resolve, sep, isAbsolute } from 'node:path';
-import { resolveEvidenceProvenance, resolveJobKind, validateProtocol, type Protocol, type RunSpec, type SteeringNote, type StudyStatus } from '@mlstack/contracts';
+import { resolveEvidenceProvenance, resolveJobKind, validateProtocol, type CheckpointRef, type Protocol, type RunSpec, type SteeringNote, type StudyStatus } from '@mlstack/contracts';
 import { Store, id, now } from './store.js';
 import { comparisonFacts, finalPrimaryMetric } from './core.js';
 import { verifyCheckpointRef } from './evidence.js';
@@ -1257,6 +1257,33 @@ export function studyBudgetUsage(store: Store, studyId: string): {
   return { runs_used: runs.length, total_wall_time_sec: Math.round(totalWallSec * 100) / 100 };
 }
 
+export function checkpointKey(checkpoint: CheckpointRef): string {
+  return `${checkpoint.run_id}:${checkpoint.step}:${checkpoint.sha256}`;
+}
+
+/** Reconcile the durable checkpoint queue with eval allocations that survived a restart. */
+export function getCheckpointEvalRecovery(
+  store: Store,
+  study: Study,
+  runs: Run[],
+  persistedDispatchedKeys: string[] = [],
+): { dispatchedKeys: Set<string>; preparedEvalRunsByKey: Map<string, Run> } {
+  const dispatchedKeys = new Set(persistedDispatchedKeys);
+  const preparedEvalRunsByKey = new Map<string, Run>();
+  const epoch = study.protocol_epoch ?? 1;
+  for (const run of runs) {
+    if (resolveJobKind(run.spec) !== 'eval' || !run.spec.checkpoint_ref) continue;
+    const key = checkpointKey(run.spec.checkpoint_ref);
+    if (store.jobFor(run.id) || run.status !== 'approved') {
+      dispatchedKeys.add(key);
+      preparedEvalRunsByKey.delete(key);
+    } else if (run.kind === 'managed' && (run.protocol_epoch ?? 1) === epoch && !dispatchedKeys.has(key)) {
+      preparedEvalRunsByKey.set(key, run);
+    }
+  }
+  return { dispatchedKeys, preparedEvalRunsByKey };
+}
+
 export function assertAutonomousStudyReady(store: Store, study: Study, options: { checkNewRunCap?: boolean } = {}): void {
   if (study.mode !== 'autonomous' || !study.config) {
     throw new Error('Study is not in autonomous mode');
@@ -1274,7 +1301,7 @@ export function assertAutonomousStudyReady(store: Store, study: Study, options: 
     throw new Error('Autonomous study configuration changed since approval; re-approve the study');
   }
   const usage = studyBudgetUsage(store, study.id);
-  if (options.checkNewRunCap && usage.runs_used >= study.config.max_runs) {
+  if (usage.runs_used > study.config.max_runs || (options.checkNewRunCap && usage.runs_used === study.config.max_runs)) {
     throw new Error(`Autonomous study reached max_runs cap (${usage.runs_used}/${study.config.max_runs})`);
   }
   if (usage.total_wall_time_sec >= study.config.max_total_wall_time_sec) {

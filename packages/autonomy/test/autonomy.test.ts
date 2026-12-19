@@ -8,6 +8,7 @@ import {
   approveAutonomousStudy,
   createAutonomousStudy,
   evaluatePromotionGate,
+  evaluateStudyReadiness,
   getRegisteredPromotionEvaluator,
   ingest,
   launch,
@@ -521,7 +522,7 @@ test('C1: max_concurrent_runs validates integer >= 1 and reflects active GPU/CPU
   }
 });
 
-test('checkpoint eval recovery resumes prepared-but-unlaunched eval runs without duplication or suppression', async () => {
+test('checkpoint eval recovery launches an existing allocation at the run cap without exceeding the wall cap', async () => {
   const root = mkdtempSync(join(tmpdir(), 'mlstack-autonomy-ckpt-resume-'));
   try {
     writeFileSync(join(root, '.gitignore'), '.mlstack/\nresults/\n');
@@ -551,7 +552,7 @@ test('checkpoint eval recovery resumes prepared-but-unlaunched eval runs without
         immutable_paths: ['eval.mjs'],
         mutable_paths: ['train.mjs'],
         allowed_output_paths: ['results'],
-        max_runs: 5,
+        max_runs: 2,
         max_wall_time_sec: 30,
         max_total_wall_time_sec: 150,
       });
@@ -576,10 +577,15 @@ test('checkpoint eval recovery resumes prepared-but-unlaunched eval runs without
         await new Promise(r => setTimeout(r, 60));
       }
       assert.equal(store.run(trainRun.id).status, 'completed');
+      // A study-managed baseline still counts against the run budget.
+      const studyWithBaseline = store.study(study.id);
+      studyWithBaseline.root_run_id = trainRun.id;
+      store.put('studies', studyWithBaseline);
 
       const ckptSrc = join(root, '.mlstack', 'tmp-model.ckpt');
       writeFileSync(ckptSrc, 'weights-v1');
-      const ckpt = saveCheckpoint(store, trainRun.id, 1, ckptSrc);
+      const unallocated = saveCheckpoint(store, trainRun.id, 1, ckptSrc);
+      const ckpt = saveCheckpoint(store, trainRun.id, 2, ckptSrc);
 
       // Simulate crash AFTER prepareAutonomousRun persisted the approved eval run, BEFORE launch().
       const evalSpec = defaultCheckpointEvalHandler(ckpt, store, study.id)!;
@@ -592,19 +598,39 @@ test('checkpoint eval recovery resumes prepared-but-unlaunched eval runs without
       });
       assert.equal(store.jobFor(preparedEval.id), undefined);
       assert.equal(store.run(preparedEval.id).status, 'approved');
+      store.putAutoModeCheckpointState({
+        study_id: study.id,
+        wakeup_cursor_seq: store.latestEventSeq(),
+        pending_checkpoints: [unallocated, ckpt],
+        dispatched_keys: [],
+        updated_at: new Date().toISOString(),
+      });
+      assert.equal(evaluateStudyReadiness(store, study.id).can_start_auto_mode, true);
 
       const idleAdapter: AgentAdapter = {
-        name: 'idle-mock',
+        name: 'checkpoint-recovery-mock',
         async runTurn() {
-          return { summary: 'done', status: 'idle', transcriptRef: null };
+          assert.fail('the closed run budget must prevent agent turns');
+        },
+      };
+      const options = {
+        maxTurns: 1,
+        pollIntervalMs: 40,
+        onCheckpointSaved() {
+          assert.fail('the closed run budget must prevent new checkpoint allocations');
         },
       };
 
-      const res1 = await runAutoModeStudy(store, study.id, idleAdapter, {
-        maxTurns: 1,
-        pollIntervalMs: 40,
-        onCheckpointSaved: defaultCheckpointEvalHandler,
-      });
+      const completedJob = store.jobFor(trainRun.id)!;
+      store.putJob({ ...completedJob, started_at: '2026-01-01T00:00:00Z', finished_at: '2026-01-01T00:02:30Z' });
+      assert.equal(evaluateStudyReadiness(store, study.id).can_start_auto_mode, false);
+      const blocked = await runAutoModeStudy(store, study.id, idleAdapter, options);
+      assert.deepEqual(blocked.checkpoint_evals_dispatched, []);
+      assert.equal(store.jobFor(preparedEval.id), undefined);
+      assert.deepEqual(store.getAutoModeCheckpointState(study.id)?.pending_checkpoints, [unallocated, ckpt]);
+      store.putJob(completedJob);
+
+      const res1 = await runAutoModeStudy(store, study.id, idleAdapter, options);
       assert.equal(res1.checkpoint_evals_dispatched.length, 1);
       assert.equal(res1.checkpoint_evals_dispatched[0]!.run_id, preparedEval.id);
       assert.ok(store.jobFor(preparedEval.id), 'prepared eval run must now have a job');
@@ -612,13 +638,11 @@ test('checkpoint eval recovery resumes prepared-but-unlaunched eval runs without
 
       const evalRunsAfter1 = store.runsForStudy(study.id).filter(r => r.spec.job_kind === 'eval');
       assert.equal(evalRunsAfter1.length, 1, 'must reuse prepared eval run without duplicating it');
+      assert.deepEqual(store.getAutoModeCheckpointState(study.id)?.pending_checkpoints, [unallocated]);
+      assert.equal(evaluateStudyReadiness(store, study.id).can_start_auto_mode, false);
 
       // Second restart must NOT re-dispatch the already launched checkpoint eval.
-      const res2 = await runAutoModeStudy(store, study.id, idleAdapter, {
-        maxTurns: 1,
-        pollIntervalMs: 40,
-        onCheckpointSaved: defaultCheckpointEvalHandler,
-      });
+      const res2 = await runAutoModeStudy(store, study.id, idleAdapter, options);
       assert.equal(res2.checkpoint_evals_dispatched.length, 0);
       assert.equal(store.runsForStudy(study.id).filter(r => r.spec.job_kind === 'eval').length, 1);
     } finally {
