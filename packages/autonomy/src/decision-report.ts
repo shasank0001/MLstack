@@ -111,7 +111,7 @@ function summarizeGroup(
 /**
  * Build a concise morning-after decision report + in-memory reviewable Git diff preview for a study.
  * Strictly read-only unless `writePatch: true` is explicitly passed (used by `writeDecisionReport` / CLI export).
- * Keeps `main` untouched and surfaces the exact `mlctl study apply <study_id> --run <run_id>` command.
+ * Keeps `main` untouched and surfaces the exact `mlctl study apply <study_id> --run <run_id> --dialog` command.
  */
 export function buildDecisionReportPreview(
   store: Store,
@@ -335,7 +335,7 @@ export function buildDecisionReportPreview(
 
   const applyCommand =
     chosenRun && chosenRun.run.worktree_branch && (beatsBaseline || Boolean(options.candidateRunId))
-      ? `mlctl study apply ${studyId} --run ${chosenRun.run.id}`
+      ? `mlctl study apply ${studyId} --run ${chosenRun.run.id} --dialog`
       : null;
 
   const recommendedSummary = summarizeGroup(

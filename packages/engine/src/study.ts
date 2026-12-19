@@ -1289,7 +1289,7 @@ export function assertAutonomousStudyReady(store: Store, study: Study, options: 
     throw new Error('Study is not in autonomous mode');
   }
   if (hasPendingStudyUnlock(study)) {
-    throw new Error('Study is paused awaiting unlock approval (run mlctl study approve-unlock or reject-unlock)');
+    throw new Error('Study is paused awaiting unlock approval. Use Desktop or run mlctl study approve-unlock or reject-unlock with --dialog.');
   }
   if (study.status !== 'active') {
     throw new Error(`Study is not active (status: ${study.status})`);

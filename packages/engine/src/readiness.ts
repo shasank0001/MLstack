@@ -81,7 +81,7 @@ export function evaluateStudyReadiness(store: Store, studyId: string): StudyRead
         study.status === 'paused_awaiting_approval'
           ? 'Study is paused awaiting an immutable-path unlock decision.'
           : `Study has a pending immutable-path unlock decision (status: ${study.status}).`,
-      remediation: `Resolve the pending unlock with: mlctl study approve-unlock ${studyId} (or mlctl study reject-unlock ${studyId})`,
+      remediation: `Resolve the pending unlock with: mlctl study approve-unlock ${studyId} --dialog (or mlctl study reject-unlock ${studyId} --dialog)`,
     });
   } else if (study.status === 'active') {
     checks.push({
@@ -452,7 +452,7 @@ export function evaluateStudyReadiness(store: Store, studyId: string): StudyRead
         label: 'Study contract approval',
         status: 'warn',
         message: 'Autonomous Study Contract is not yet approved by a human.',
-        remediation: `Approve the Study Contract to enter Auto Mode: mlctl study approve ${studyId}`,
+        remediation: `Approve the Study Contract to enter Auto Mode: mlctl study approve ${studyId} --dialog`,
       });
     } else if (studyApprovalDigest(study) !== config.approval_digest) {
       checks.push({
@@ -460,7 +460,7 @@ export function evaluateStudyReadiness(store: Store, studyId: string): StudyRead
         label: 'Study contract approval',
         status: 'fail',
         message: 'Autonomous Study Contract changed after approval.',
-        remediation: `Re-approve the updated Study Contract: mlctl study approve ${studyId}`,
+        remediation: `Re-approve the updated Study Contract: mlctl study approve ${studyId} --dialog`,
       });
     } else {
       checks.push({
@@ -477,7 +477,7 @@ export function evaluateStudyReadiness(store: Store, studyId: string): StudyRead
       label: 'Study contract approval',
       status: 'fail',
       message: 'No autonomous Study Contract exists to approve.',
-      remediation: 'Create an autonomous Study Contract first, then approve it via mlctl study approve <study_id>.',
+      remediation: 'Create an autonomous Study Contract first, then approve it via mlctl study approve <study_id> --dialog.',
     });
   }
 

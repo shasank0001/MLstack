@@ -400,7 +400,7 @@ writeFileSync(process.env.MLSTACK_METRICS_PATH, JSON.stringify({
       assert.equal(decisionOut.report.recommended_run?.delta_vs_baseline, 0.21);
       assert.ok(decisionOut.patch_path && existsSync(join(root, decisionOut.patch_path)));
       assert.ok(existsSync(join(root, decisionOut.markdown_path)));
-      assert.equal(decisionOut.report.apply_command, `mlctl study apply ${study.id} --run ${winningRunId}`);
+      assert.equal(decisionOut.report.apply_command, `mlctl study apply ${study.id} --run ${winningRunId} --dialog`);
       assert.match(readFileSync(join(root, decisionOut.patch_path), 'utf8'), /const LR = 0\.05;/);
 
       // 4. Safe `mlctl study apply`: fails closed without TTY/confirm, rejects protected branch `main`

@@ -121,7 +121,7 @@ export async function handleRunRoutes(
     ctx.requireScope(session, 'stop');
     const body = await readJsonBody(req);
     if (body.orphan === true) {
-      conflict('Orphaned process group cancellation requires explicit CLI confirmation (mlctl cancel <run_id> --orphan)');
+      conflict('Orphaned process group cancellation requires explicit CLI confirmation (mlctl cancel <run_id> --orphan --dialog)');
     }
     const bodyProjectId = typeof body.project_id === 'string' && body.project_id.trim() ? body.project_id.trim() : null;
     if (bodyProjectId && bodyProjectId !== ctx.project.id) {
