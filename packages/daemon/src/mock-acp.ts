@@ -1,9 +1,10 @@
-import type {
-  AgentAdapter,
-  AgentTurnEvent,
-  AgentTurnRequest,
-  AgentTurnResult,
-  ProposedRunSpecInput,
+import {
+  UnsupportedAttachmentError,
+  type AgentAdapter,
+  type AgentTurnEvent,
+  type AgentTurnRequest,
+  type AgentTurnResult,
+  type ProposedRunSpecInput,
 } from '@mlstack/autonomy';
 import type { DaemonAgentSessionConfig } from './types.js';
 
@@ -34,6 +35,8 @@ export interface MockAntigravityOptions {
   delayMs?: number;
   /** Optional canned proposal returned when running in act mode with a study statePacket. */
   proposalFactory?: (request: AgentTurnRequest) => ProposedRunSpecInput[] | null;
+  /** Whether the mock adapter accepts image attachments (default false — refuses explicitly). */
+  supportsImagePrompts?: boolean;
 }
 
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {
@@ -66,6 +69,22 @@ export class MockAntigravityAcpAdapter implements AgentAdapter {
       throw new Error(
         `Invalid adapter permissions: allow_execution=true is forbidden in ${request.permissions.mode} mode`,
       );
+    }
+
+    const imageAttachments = (request.attachments ?? []).filter(att => att.kind === 'image');
+    if (imageAttachments.length > 0) {
+      if (!this.options.supportsImagePrompts) {
+        throw new UnsupportedAttachmentError(
+          'Offline mock ACP adapter does not support image attachments.',
+        );
+      }
+      for (const att of imageAttachments) {
+        if (!(att.image_bytes instanceof Uint8Array) || att.image_bytes.byteLength === 0 || att.image_bytes.byteLength !== att.size_bytes) {
+          throw new UnsupportedAttachmentError(
+            'Image attachment is missing validated image bytes.',
+          );
+        }
+      }
     }
 
     const delay = this.options.delayMs ?? 0;

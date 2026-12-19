@@ -6,6 +6,13 @@ import { DatabaseSync } from 'node:sqlite';
 import { publicText, type SafeUiTurnEvent } from './sanitize.js';
 
 export interface Project { id: string; root: string; identity: string }
+export interface HistoryAttachmentMeta {
+  name: string;
+  mime_type: string;
+  kind: 'image' | 'text';
+  size_bytes: number;
+  sha256: string;
+}
 interface Thread {
   id: string; project_id: string; study_id: string | null; title: string;
   archived: number; draft: string; mode: string;
@@ -196,26 +203,52 @@ export class History {
       const common = { mode: r.mode, timestamp: r.timestamp };
       const refs = JSON.parse(r.evidence);
       const evidence = Array.isArray(refs) ? refs : refs.runs;
-      return [{ ...common, id: 'u-' + r.id, role: 'user', text: r.prompt },
+      const attachments = !Array.isArray(refs) && Array.isArray(refs.attachments) && refs.attachments.length > 0
+        ? (refs.attachments as HistoryAttachmentMeta[])
+        : undefined;
+      return [{ ...common, id: 'u-' + r.id, role: 'user', text: r.prompt, ...(attachments ? { attachments } : {}) },
         { ...common, id: 'a-' + r.id, role: 'assistant', text: r.answer, status: r.status,
           evidence, events: refs.tools ?? [] }];
     }) };
   }
 
-  begin(t: Thread, id: string, client: string | null, prompt: string, mode: string, runs: string[]) {
+  begin(
+    t: Thread,
+    id: string,
+    client: string | null,
+    prompt: string,
+    mode: string,
+    runs: string[],
+    attachments?: ReadonlyArray<HistoryAttachmentMeta>,
+  ) {
     if (this.clean(id) !== id) conflict('Invalid request ID');
     const rows = this.turns(t.id);
     if (this.db.prepare('SELECT 1 FROM cleared WHERE thread=? AND id=?').get(t.id, id))
       conflict('This request was cleared');
-    const digest = createHash('sha256').update(JSON.stringify([client, mode, prompt])).digest('hex');
+    // Strictly project metadata only; never persist binary bytes, base64, or attachment content.
+    const meta: HistoryAttachmentMeta[] = attachments && attachments.length > 0
+      ? attachments.map(a => ({
+          name: this.clean(a.name),
+          mime_type: a.mime_type,
+          kind: a.kind,
+          size_bytes: a.size_bytes,
+          sha256: a.sha256,
+        }))
+      : [];
+    const digest = createHash('sha256')
+      .update(JSON.stringify(meta.length > 0 ? [client, mode, prompt, meta] : [client, mode, prompt]))
+      .digest('hex');
     const existing = rows.find(r => r.id === id);
     if (existing) {
       if (digest !== existing.digest) conflict('Conflicting request ID');
       return { existing };
     }
     if (t.archived || rows.some(r => r.status === 'running')) conflict('Thread archived or busy');
+    const initialEvidence = meta.length > 0
+      ? JSON.stringify({ runs: runs.slice(0, 8), attachments: meta })
+      : JSON.stringify(runs.slice(0, 8));
     const turn = { thread: t.id, id, digest, mode, prompt: this.clean(prompt), answer: '', status: 'running',
-      timestamp: new Date().toISOString(), position: (rows.at(-1)?.position ?? -1) + 1, saved: 0, evidence: JSON.stringify(runs.slice(0, 8)) };
+      timestamp: new Date().toISOString(), position: (rows.at(-1)?.position ?? -1) + 1, saved: 0, evidence: initialEvidence };
     if (mode !== 'discuss') {
       this.remember(t.id);
       this.persist(turn);
@@ -235,7 +268,12 @@ export class History {
     const tools = events.filter(e => e.type === 'tool_call' || e.type === 'tool_result')
       .slice(0, 32).map(e => ({ type: e.type, name: this.clean(e.name ?? 'Tool'), callId: e.callId,
         status: e.type === 'tool_call' ? e.status : undefined, timestamp: turn.timestamp }));
-    turn.evidence = JSON.stringify({ runs: JSON.parse(turn.evidence), tools });
+    const prev = JSON.parse(turn.evidence);
+    const runs = Array.isArray(prev) ? prev : prev.runs;
+    const attachments = !Array.isArray(prev) && Array.isArray(prev.attachments) && prev.attachments.length > 0
+      ? prev.attachments
+      : undefined;
+    turn.evidence = JSON.stringify({ runs, tools, ...(attachments ? { attachments } : {}) });
     turn.answer = this.clean(answer);
     turn.status = status;
     if (turn.saved) this.persist(turn);

@@ -2,6 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
   buildStudyStatePacket,
+  UnsupportedAttachmentError,
   type AgentAdapter,
   type AgentTurnAttachment,
   type AgentTurnEvent,
@@ -172,6 +173,7 @@ export function validateChatAttachments(raw: unknown): AgentTurnAttachment[] {
         kind: 'image',
         size_bytes: rawBuf.length,
         sha256: createHash('sha256').update(rawBuf).digest('hex'),
+        image_bytes: Uint8Array.from(rawBuf),
       });
     }
   }
@@ -370,7 +372,7 @@ export async function handleChatRoutes(
         }))
       : [];
     const packet: StudyStatePacket = statePacket ?? emptyOnboardingPacket();
-    const record = t ? ctx.history.begin(t, turnId, clientId, prompt, mode, packet.active_run_ids) : null;
+    const record = t ? ctx.history.begin(t, turnId, clientId, prompt, mode, packet.active_run_ids, attachmentMeta) : null;
     const envelope = {
       project_id: ctx.project.id,
       thread_id: thread,
@@ -443,7 +445,18 @@ export async function handleChatRoutes(
           );
         },
       });
-    } catch {
+    } catch (error) {
+      const isUnsupportedAttachment =
+        error instanceof UnsupportedAttachmentError ||
+        (error instanceof Error && (error as { code?: unknown }).code === 'unsupported_attachment');
+      if (isUnsupportedAttachment) {
+        const refusal = 'Image attachments are not supported by the active ACP agent.';
+        if (record?.turn) ctx.history.finish(record.turn, 'failed', refusal);
+        if (!res.writableEnded) {
+          sendJson(res, 422, { error: refusal, code: 'unsupported_attachment' });
+        }
+        return true;
+      }
       if (record?.turn) ctx.history.finish(record.turn, 'failed', sanitizePublicFailureMessage('chat_turn'));
       if (!res.writableEnded) {
         sendJson(res, 502, { error: sanitizePublicFailureMessage('chat_turn') });

@@ -1,12 +1,13 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
-import type {
-  AgentAdapter,
-  AgentTurnEvent,
-  AgentTurnRequest,
-  AgentTurnResult,
-  ProposedRunSpecInput,
+import {
+  UnsupportedAttachmentError,
+  type AgentAdapter,
+  type AgentTurnEvent,
+  type AgentTurnRequest,
+  type AgentTurnResult,
+  type ProposedRunSpecInput,
 } from '@mlstack/autonomy';
 import { buildAcpTurnPrompt } from './context.js';
 import {
@@ -215,6 +216,30 @@ function saveTranscript(
   }
 }
 
+const SUPPORTED_ACP_IMAGE_MIME_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+
+type AcpPromptContentBlock =
+  | { type: 'text'; text: string }
+  | { type: 'image'; mimeType: string; data: string };
+
+function extractValidatedImageAttachments(request: AgentTurnRequest) {
+  const images = (request.attachments ?? []).filter(att => att.kind === 'image');
+  for (const att of images) {
+    if (
+      !SUPPORTED_ACP_IMAGE_MIME_TYPES.has(att.mime_type) ||
+      !(att.image_bytes instanceof Uint8Array) ||
+      att.image_bytes.byteLength === 0 ||
+      att.image_bytes.byteLength !== att.size_bytes ||
+      createHash('sha256').update(att.image_bytes).digest('hex') !== att.sha256
+    ) {
+      throw new UnsupportedAttachmentError(
+        'Image attachment is missing validated image bytes or failed integrity validation.',
+      );
+    }
+  }
+  return images;
+}
+
 /**
  * Antigravity ACP (`Agent Client Protocol`) adapter implementing `@mlstack/autonomy`'s `AgentAdapter`.
  * Spawns a fresh ACP subprocess & `session/new` per turn (strict context reset for autonomous turns,
@@ -249,6 +274,7 @@ export class AntigravityAcpAdapter implements AgentAdapter {
       );
     }
 
+    const imageAttachments = extractValidatedImageAttachments(request);
     const bin = discoverAntigravityAcpBinary(this.options);
     const turnId = `acp-${Date.now()}-${randomUUID().slice(0, 8)}`;
     // Never write transcripts into the repository in discuss (read-only) mode or when disabled (e.g. interactive chat).
@@ -431,6 +457,17 @@ export class AntigravityAcpAdapter implements AgentAdapter {
         };
       }
 
+      if (imageAttachments.length > 0 && !initResult.capabilities.promptCapabilities.image) {
+        emit({
+          type: 'status',
+          state: 'unsupported_capability',
+          timestamp: new Date().toISOString(),
+        });
+        throw new UnsupportedAttachmentError(
+          'Connected ACP agent does not advertise image prompt capability (promptCapabilities.image).',
+        );
+      }
+
       const sessionRes = await client.request<{ sessionId?: unknown }>(
         'session/new',
         {
@@ -493,6 +530,16 @@ export class AntigravityAcpAdapter implements AgentAdapter {
         maxContextChars: this.options.maxInteractiveContextChars,
       });
 
+      const promptBlocks: AcpPromptContentBlock[] = [{ type: 'text', text: builtPrompt.text }];
+      for (const att of imageAttachments) {
+        const bytes = att.image_bytes!;
+        promptBlocks.push({
+          type: 'image',
+          mimeType: att.mime_type,
+          data: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64'),
+        });
+      }
+
       const promptRes = await client.request<{
         stopReason?: string;
         summary?: string;
@@ -502,7 +549,7 @@ export class AntigravityAcpAdapter implements AgentAdapter {
         'session/prompt',
         {
           sessionId,
-          prompt: [{ type: 'text', text: builtPrompt.text }],
+          prompt: promptBlocks,
         },
         remainingMs(),
       );
@@ -570,6 +617,9 @@ export class AntigravityAcpAdapter implements AgentAdapter {
         events,
       };
     } catch (error) {
+      if (error instanceof UnsupportedAttachmentError) {
+        throw error;
+      }
       if (timedOut || error instanceof AcpTimeoutError) {
         return {
           summary: `Antigravity ACP turn timed out after ${request.timeout}s`,

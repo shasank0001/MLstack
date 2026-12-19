@@ -30,6 +30,28 @@ export interface AgentTurnAttachment {
   size_bytes: number;
   sha256: string;
   text_excerpt?: string;
+  /**
+   * Validated in-memory image bytes for `kind: 'image'`.
+   * Adapters must never persist, log, or echo binary attachment bytes.
+   */
+  image_bytes?: Uint8Array;
+}
+
+/**
+ * Explicit fail-closed error thrown when an adapter cannot honor a requested
+ * attachment capability (for example, an ACP agent that does not advertise
+ * `promptCapabilities.image`).
+ */
+export class UnsupportedAttachmentError extends Error {
+  readonly code = 'unsupported_attachment' as const;
+  readonly capability: 'image';
+  readonly statusCode = 422;
+
+  constructor(message: string, capability: 'image' = 'image') {
+    super(message);
+    this.name = 'UnsupportedAttachmentError';
+    this.capability = capability;
+  }
 }
 
 export interface AgentTurnRequest {
