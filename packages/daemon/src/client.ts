@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { evaluateStudyReadiness, Store } from '@mlstack/engine';
@@ -111,17 +111,37 @@ async function spawnDetachedDaemon(options: StudyAutoLaunchOptions, projectRoot:
   throw new Error(`Timed out waiting for detached mlstackd (pid=${child.pid ?? 'unknown'}) to become healthy`);
 }
 
+function canonicalProjectRoot(input: string): string {
+  const abs = resolve(input);
+  try {
+    return realpathSync(abs);
+  } catch {
+    return abs;
+  }
+}
+
+function normalizeBaseUrl(url: string): string {
+  return url.trim().replace(/\/+$/, '');
+}
+
 /**
  * Attach to or launch a headless `mlstackd` daemon for `mlctl study auto <study_id>`.
  * Runs strictly without UI windows; closing any browser/desktop window never stops detached jobs.
  */
 export async function startHeadlessStudyAuto(options: StudyAutoLaunchOptions): Promise<unknown> {
-  const projectRoot = resolve(options.projectRoot);
+  const projectRoot = canonicalProjectRoot(options.projectRoot);
   const studyId = options.studyId;
 
-  const discovered = options.daemonUrl ? null : await readDaemonRuntimeMetadata();
-  const attachUrl = options.daemonUrl ?? discovered?.url ?? null;
-  const attachToken = options.daemonToken ?? (discovered ? discovered.coordinator_token : undefined);
+  const discovered = await readDaemonRuntimeMetadata();
+  const requestedUrl = options.daemonUrl ? normalizeBaseUrl(options.daemonUrl) : null;
+  const matchedDiscovered =
+    requestedUrl && discovered && normalizeBaseUrl(discovered.url) === requestedUrl
+      ? discovered
+      : !requestedUrl
+        ? discovered
+        : null;
+  const attachUrl = requestedUrl ?? matchedDiscovered?.url ?? null;
+  const attachToken = options.daemonToken ?? matchedDiscovered?.coordinator_token;
 
   if (attachUrl) {
     if (!(await isDaemonHealthy(attachUrl))) {
@@ -135,7 +155,7 @@ export async function startHeadlessStudyAuto(options: StudyAutoLaunchOptions): P
         attached: true,
         spawned: false,
         daemon_url: attachUrl,
-        ...(discovered ? { daemon_pid: discovered.pid } : {}),
+        ...(matchedDiscovered ? { daemon_pid: matchedDiscovered.pid } : {}),
         study_id: studyId,
         auto_mode: res.auto_mode,
       };
@@ -152,7 +172,7 @@ export async function startHeadlessStudyAuto(options: StudyAutoLaunchOptions): P
         spawned: false,
         stopped: res.stopped,
         daemon_url: attachUrl,
-        ...(discovered ? { daemon_pid: discovered.pid } : {}),
+        ...(matchedDiscovered ? { daemon_pid: matchedDiscovered.pid } : {}),
         study_id: studyId,
         auto_mode: res.auto_mode,
       };
@@ -170,7 +190,7 @@ export async function startHeadlessStudyAuto(options: StudyAutoLaunchOptions): P
       attached: true,
       spawned: false,
       daemon_url: attachUrl,
-      ...(discovered ? { daemon_pid: discovered.pid } : {}),
+      ...(matchedDiscovered ? { daemon_pid: matchedDiscovered.pid } : {}),
       study_id: studyId,
       auto_mode: res.auto_mode,
     };

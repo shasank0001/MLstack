@@ -2,8 +2,10 @@ import './workbench-state.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFile, execFileSync } from 'node:child_process';
+import { promisify } from 'node:util';
+const execFileAsync = promisify(execFile);
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
@@ -24,7 +26,7 @@ import {
   type AgentAdapter,
   type AgentTurnResult,
 } from '@mlstack/autonomy';
-import { AutoModeController } from '@mlstack/daemon';
+import { AutoModeController, createDaemonServer, daemonRuntimeFilePath, readDaemonRuntimeFile } from '@mlstack/daemon';
 import { commitGitFixture, settled } from './fixtures.js';
 
 function makeIdleAdapter(): AgentAdapter {
@@ -358,4 +360,141 @@ test('Sprint 19 P1: Morning Decision Report uses group-level stats across unprom
   assert.equal(preview3.report.apply_command, null, 'group-level regression must omit apply_command');
   assert.ok(preview3.report.caveats.some(c => /did not beat baseline/i.test(c)));
   assert.equal(existsSync(join(dir, '.mlstack', 'studies', s3.id)), false, 'preview must remain read-only');
+});
+
+test('Sprint 19: mlctl study auto attaches to headless mlstackd, spawns detached daemon, and restricts coordinator token', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'mlstack-s19-auto-cli-'));
+  const prevGpuIds = process.env.MLSTACK_GPU_IDS;
+  process.env.MLSTACK_GPU_IDS = '';
+  t.after(() => {
+    if (prevGpuIds === undefined) delete process.env.MLSTACK_GPU_IDS;
+    else process.env.MLSTACK_GPU_IDS = prevGpuIds;
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  });
+
+  writeFileSync(join(dir, '.gitignore'), '.mlstack/\n');
+  writeFileSync(join(dir, 'eval.mjs'), '// locked\n');
+  writeFileSync(
+    join(dir, 'train.mjs'),
+    `import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
+const out = process.env.MLSTACK_METRICS_PATH;
+mkdirSync(dirname(out), { recursive: true });
+writeFileSync(out, JSON.stringify({ schema_version: 1, metrics: [{ name: 'val_acc', value: 0.75, step: 1 }] }));
+`,
+  );
+  commitGitFixture(dir);
+
+  const store = new Store(dir);
+  const study = createAutonomousStudy(store, {
+    title: 'Headless Auto CLI Study',
+    hypothesis: 'mlctl study auto attaches to and spawns headless mlstackd',
+    command_template: [process.execPath, 'train.mjs'],
+    metric: 'val_acc',
+    direction: 'maximize',
+    protocol: { dataset: 'synth', split: 'val', evaluation: 'acc' },
+    immutable_paths: ['eval.mjs'],
+    mutable_paths: ['train.mjs'],
+    max_runs: 4,
+    max_wall_time_sec: 30,
+    max_total_wall_time_sec: 120,
+  });
+  approveAutonomousStudy(store, study.id);
+  const baseRun = prepareAutonomousRun(store, study.id, {
+    name: 'baseline',
+    metric: 'val_acc',
+    direction: 'maximize',
+    protocol: { dataset: 'synth', split: 'val', evaluation: 'acc' },
+    timeout_seconds: 30,
+  });
+  launch(store, baseRun.id);
+  await settled(store, baseRun.id);
+  adoptBaselineRun(store, study.id, baseRun.id);
+  store.close();
+
+  const mlctl = async (args: string[]) => {
+    const { stdout } = await execFileAsync(
+      process.execPath,
+      [resolve('dist/mlctl.js'), ...args, '--project', dir, '--json'],
+      { encoding: 'utf8', env: process.env },
+    );
+    return JSON.parse(stdout.trim()) as Record<string, unknown>;
+  };
+
+  // 1. Attach mode against an already-running headless mlstackd
+  const daemon = await createDaemonServer({
+    projectRoot: dir,
+    port: 0,
+    mockAcp: true,
+    browserLocal: false,
+  });
+  try {
+    const rtFile = daemonRuntimeFilePath();
+    assert.equal(existsSync(rtFile), true, 'mlstackd must publish daemon-runtime.json outside repo');
+    assert.equal(rtFile.startsWith(dir), false, 'daemon-runtime.json must never live inside the repo');
+    assert.equal(statSync(rtFile).mode & 0o777, 0o600, 'daemon-runtime.json must be owner-only 0600');
+
+    const rtMeta = readDaemonRuntimeFile()!;
+    assert.equal(rtMeta.url, daemon.url);
+    assert.equal(rtMeta.headless, true);
+
+    // coordinator_token from daemon-runtime.json MUST fail closed with 403 on approve/unlock/apply
+    const projReg = (await (
+      await fetch(`${daemon.url}/api/projects`, {
+        headers: { 'X-MLStack-Token': rtMeta.coordinator_token },
+      })
+    ).json()) as { launch: string };
+    for (const [path, body] of [
+      [`/api/projects/${projReg.launch}/studies/${study.id}/approve/prepare`, {}],
+      [`/api/projects/${projReg.launch}/studies/${study.id}/approve-unlock/prepare`, {}],
+      [`/api/projects/${projReg.launch}/studies/${study.id}/apply/prepare`, { run_id: baseRun.id }],
+    ] as const) {
+      const r = await fetch(`${daemon.url}${path}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-MLStack-Token': rtMeta.coordinator_token },
+        body: JSON.stringify(body),
+      });
+      assert.equal(r.status, 403, `coordinator token MUST get 403 on ${path}`);
+    }
+
+    const statusBefore = await mlctl(['study', 'auto', study.id, '--show-status', '--daemon-url', daemon.url]);
+    assert.equal(statusBefore.attached, true);
+    assert.equal(statusBefore.spawned, false);
+
+    const started = await mlctl(['study', 'auto', study.id, '--max-turns', '1', '--daemon-url', daemon.url]);
+    assert.equal(started.attached, true);
+    assert.equal(started.spawned, false);
+    assert.equal(started.daemon_url, daemon.url);
+
+    const stopped = await mlctl(['study', 'auto', study.id, '--stop', '--daemon-url', daemon.url]);
+    assert.equal(stopped.attached, true);
+  } finally {
+    await daemon.close();
+  }
+
+  // 2. Detached spawn mode (`mlctl study auto <id> --detach --mock-acp`) with zero UI windows
+  let spawnedPid: number | undefined;
+  t.after(() => {
+    if (spawnedPid) {
+      try {
+        process.kill(spawnedPid, 'SIGTERM');
+      } catch { /* already exited */ }
+    }
+  });
+  const detached = await mlctl(['study', 'auto', study.id, '--detach', '--max-turns', '1', '--mock-acp', '--port', '0']);
+  assert.equal(detached.spawned, true);
+  assert.equal(detached.detached, true);
+  assert.equal(typeof detached.daemon_pid, 'number');
+  spawnedPid = detached.daemon_pid as number;
+
+  const rtAfterSpawn = readDaemonRuntimeFile();
+  assert.ok(rtAfterSpawn && rtAfterSpawn.pid === spawnedPid);
+  assert.equal(rtAfterSpawn.headless, true);
+
+  const attachedStatus = await mlctl(['study', 'auto', study.id, '--show-status']);
+  assert.equal(attachedStatus.attached, true);
+  assert.equal(attachedStatus.daemon_pid, spawnedPid);
+
+  const stoppedDetached = await mlctl(['study', 'auto', study.id, '--stop']);
+  assert.equal(stoppedDetached.attached, true);
 });

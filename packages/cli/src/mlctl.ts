@@ -78,6 +78,7 @@ Commands (read-only commands read .mlstack/ledger.db directly in WAL mode):
   mlctl study promote <study_id> --runs <id1,id2,...> [--baseline <id1,...>] [--dry-run]
   mlctl study prune <study_id> [--keep-top-k <k>] [--dry-run]
   mlctl study readiness <study_id>
+  mlctl study auto <study_id> [--max-turns <n>] [--detach|--show-status|--stop] [--daemon-url <url>] [--host <addr>] [--port <n>] [--model <m>] [--effort <e>] [--wait-on-pause] [--mock-acp]
   mlctl study step <study_id> [--prompt]
   mlctl study report <study_id> [--out <file.html>]
   mlctl profile show [name]
@@ -292,6 +293,14 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
       port: { type: 'string' },
       host: { type: 'string' },
       'mock-acp': { type: 'boolean', default: false },
+      'max-turns': { type: 'string' },
+      model: { type: 'string' },
+      effort: { type: 'string' },
+      'daemon-url': { type: 'string' },
+      detach: { type: 'boolean', default: false },
+      stop: { type: 'boolean', default: false },
+      'show-status': { type: 'boolean', default: false },
+      'wait-on-pause': { type: 'boolean', default: false },
     },
   });
 
@@ -314,6 +323,33 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
       host: workbenchBindAddress(values.host),
       port: port ?? 4173,
       mockAcp: values['mock-acp'],
+    });
+    return { code: 0, output: result };
+  }
+  if (cmd === 'study' && sub === 'auto') {
+    if (!ext.startHeadlessStudyAuto) {
+      throw new Error('Headless daemon coordinator extension (mlstackd) is not registered in this CLI runtime');
+    }
+    const studyId = required(arg3 ?? values.study, '<study_id>');
+    const requestedRoot = values.project ?? process.env.MLSTACK_PROJECT ?? process.cwd();
+    if (requestedRoot.split('/').includes('..')) throw new Error('Use a canonical project directory');
+    const root = resolve(requestedRoot);
+    const port = parseIntFlag(values.port, '--port', 0);
+    const maxTurns = parseIntFlag(values['max-turns'], '--max-turns', 1);
+    const result = await ext.startHeadlessStudyAuto({
+      projectRoot: root,
+      studyId,
+      host: workbenchBindAddress(values.host),
+      ...(port !== undefined ? { port } : {}),
+      ...(values['daemon-url'] ? { daemonUrl: values['daemon-url'] } : {}),
+      ...(maxTurns !== undefined ? { maxTurns } : {}),
+      ...(values.model ? { model: values.model } : {}),
+      ...(values.effort ? { effort: values.effort } : {}),
+      ...(values['wait-on-pause'] ? { waitOnPause: true } : {}),
+      mockAcp: values['mock-acp'],
+      detach: values.detach,
+      stop: values.stop,
+      statusOnly: values['show-status'],
     });
     return { code: 0, output: result };
   }
