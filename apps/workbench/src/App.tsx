@@ -1,10 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { VersionA, Icon } from './VersionA.js';
 import { projectApi, request } from './api.js';
-import { ProjectPicker, type Conversation } from './ProjectPicker.js';
 import { AutoModeBar } from './components/AutoModeBar.js';
 import { ChartsAndTree } from './components/ChartsAndTree.js';
-import { ChatPanel, type ChatMessage } from './components/ChatPanel.js';
 import { EvidenceAndDecision } from './components/EvidenceAndDecision.js';
 import { ExperimentInspector } from './components/ExperimentInspector.js';
 import { ReadinessCard } from './components/ReadinessCard.js';
@@ -48,7 +46,9 @@ import type {
   AgentMode,
   AgentSessionConfig,
   AggregationPoint,
+  ChatMessage,
   ChatSsePayload,
+  Conversation,
   DecisionReportResponse,
   HealthResponse,
   LedgerEvent,
@@ -71,25 +71,13 @@ function createTurnId(): string {
 
 const AgentChat = React.lazy(() => import('./components/AgentChat.js'));
 
-export function resolveWorkbenchUi(search?: string): { modern: boolean; useAgentChat: boolean } {
-  const raw = search ?? (typeof window !== 'undefined' ? window.location.search : '');
-  const params = new URLSearchParams(raw);
-  const modern = params.get('ui') !== 'classic';
-  const useAgentChat = modern || params.get('chat') === 'assistant';
-  return { modern, useAgentChat };
-}
-
-export const App = () => {
-  const { modern, useAgentChat } = resolveWorkbenchUi();
-  const Picker = modern ? VersionA : ProjectPicker;
-  return (
-    <Picker
-      render={props => (
-        <Workspace key={conversationKey(props.thread)} {...props} modern={modern} useAgentChat={useAgentChat} />
-      )}
-    />
-  );
-};
+export const App = () => (
+  <VersionA
+    render={props => (
+      <Workspace key={conversationKey(props.thread)} {...props} />
+    )}
+  />
+);
 
 function Workspace({
   thread,
@@ -101,10 +89,7 @@ function Workspace({
   steeringStatus,
   temporary,
   initialized = true,
-  modern,
-  useAgentChat,
-}: Conversation & { modern: boolean; useAgentChat: boolean }) {
-  const Chat = useAgentChat ? AgentChat : ChatPanel;
+}: Conversation) {
   const selectedStudyId = thread.study_id;
   const key = conversationKey(thread);
   const api = React.useMemo(() => projectApi(thread.project_id, tab, thread.id, selectedStudyId),
@@ -167,10 +152,9 @@ function Workspace({
   const [pageVisible, setPageVisible] = useState(
     () => (typeof document === 'undefined' ? true : document.visibilityState !== 'hidden'),
   );
-  const inspectorVisible = !modern || panel;
+  const inspectorVisible = panel;
 
   const [sseConnected, setSseConnected] = useState(false);
-  const [recentEvents, setRecentEvents] = useState<LedgerEvent[]>([]);
   const [modes, setModes] = useState<Record<string, AgentMode>>({ [scope]: local?.mode ?? thread.mode });
   const chatMode = modes[studyScopeKey(selectedStudyId)] ?? 'discuss';
   const [chatState, setChatState] = useState(() => ({
@@ -725,10 +709,6 @@ function Workspace({
         const parsed = JSON.parse(ev.data) as LedgerEvent;
         if (parsed.project_id !== thread.project_id || parsed.study_id !== selectedStudyId || parsed.seq <= lastSequence) return;
         lastSequence = parsed.seq;
-        setRecentEvents(prev => {
-          if (prev.some(item => item.seq === parsed.seq)) return prev;
-          return [...prev.slice(-24), parsed];
-        });
         const activeRunId = selectedRunIdRef.current;
         if (activeRunId && (parsed.run_id === activeRunId || parsed.aggregate_id === activeRunId)) {
           triggerAutoRunDetailRefresh(parsed.type);
@@ -980,43 +960,13 @@ function Workspace({
   const links = [...new Set(currentChatMessages.flatMap(m => m.evidence ?? []))];
   return (
     <div className="app-shell" ref={shell}>
-      {modern ? <header className="bar thread-bar">
+      <header className="bar thread-bar">
         <span title={health?.project}>{health?.project.split('/').at(-1)} /</span>
         <b title={selectedStudy?.title ?? 'Onboarding'}>{thread.title}</b>
         <small className="push">{!sseConnected ? 'Reconnecting…' : thread.archived ? 'Archived' : temporary ? 'Temporary' : unsaved ? 'Unsaved' : 'Saved'}</small>
         {save}
         <button aria-expanded={panel} onClick={() => panel ? closePanel() : setPanel(true)}><Icon kind="chart"/>Experiments</button>
-      </header> : <header className="topbar">
-        <div className="brand">
-          <span className="brand-dot" />
-          <span>MLStack Workbench</span>
-          {health && (
-            <span className="muted mono" style={{ fontSize: 12, fontWeight: 400 }}>
-              {health.project}
-            </span>
-          )}
-        </div>
-
-        <div className="row">
-          <span>{selectedStudy?.title ?? selectedStudyId ?? 'Onboarding'}</span>
-          <span>{temporary ? 'Temporary' : unsaved ? 'Unsaved' : 'Saved'}</span>
-          {save}
-          <a href="./">Version A</a>
-
-          <span className={`badge ${sseConnected ? 'badge-ok' : 'badge-warn'}`}>
-            {sseConnected ? 'Live SSE' : 'Connecting...'}
-          </span>
-          <button type="button" onClick={() => void refreshAll()} disabled={busy}>
-            Refresh
-          </button>
-        </div>
-      </header>}
-
-      {!modern && health?.acp_mode === 'mock' && (
-        <div className="banner banner-warn">
-          <strong>Offline Mock ACP Mode:</strong> {health.acp_detail}. Zero live provider calls will be made.
-        </div>
-      )}
+      </header>
 
       {notice && (
         <div className={`banner ${notice.kind === 'ok' ? 'banner-ok' : 'banner-error'}`}>
@@ -1033,7 +983,7 @@ function Workspace({
               study={selectedStudy}
               readiness={readiness}
               busy={busy}
-              onOpenExperiments={modern ? () => setPanel(true) : undefined}
+              onOpenExperiments={() => setPanel(true)}
               onPrepareApproveStudy={studyId => handlePrepare(() => prepareApproveStudy(studyId))}
               onApproveStudy={handleApproveStudy}
               onPrepareApproveUnlock={studyId => handlePrepare(() => prepareApproveUnlock(studyId))}
@@ -1043,10 +993,10 @@ function Workspace({
           )}
 
           <React.Suspense fallback={<div role="status">Loading conversation…</div>}>
-            <Chat
+            <AgentChat
               key={currentScope}
               onboarding={!selectedStudyId}
-              workspace={modern}
+              workspace
               checkConnection={api.checkAgent}
               agentConfig={agentConfig}
               model={selectedModel}
@@ -1078,55 +1028,30 @@ function Workspace({
             />
           </React.Suspense>
 
-          {modern && selectedStudyId && links.length > 0 && <div className="run-links">{links.map(id =>
+          {selectedStudyId && links.length > 0 && <div className="run-links">{links.map(id =>
             <button key={id} onClick={() => inspect(id)}>Inspect {id}</button>)}</div>}
-          {!modern && <div className="card">
-            <div className="card-header">
-              <h2 className="card-title">Live Event Stream (WAL)</h2>
-              <span className="badge">{recentEvents.length}</span>
-            </div>
-            {recentEvents.length === 0 ? (
-              <p className="muted" style={{ margin: 0 }}>
-                Waiting for ledger events (auto_mode.*, job.*, checkpoint_saved, watchdog.triggered)...
-              </p>
-            ) : (
-              <div className="check-list" style={{ maxHeight: 200, overflowY: 'auto' }}>
-                {[...recentEvents].reverse().map(ev => (
-                  <div key={ev.seq} className="check-item" style={{ padding: '4px 8px' }}>
-                    <span className="mono muted">#{ev.seq}</span>
-                    <span className="badge badge-accent">{ev.type}</span>
-                    <span className="mono muted" style={{ fontSize: 11 }}>
-                      {ev.aggregate_id}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>}
         </section>
 
-        {(!modern || panel) && <section aria-label="Experiments" className={'column experiments' + (full ? ' full' : '')}
-          style={modern ? { width } : undefined} onKeyDown={e => {
-            if (modern && e.key === 'Escape' && !shell.current?.querySelector('[role="dialog"]')) closePanel();
+        {panel && <section aria-label="Experiments" className={'column experiments' + (full ? ' full' : '')}
+          style={{ width }} onKeyDown={e => {
+            if (e.key === 'Escape' && !shell.current?.querySelector('[role="dialog"]')) closePanel();
           }}>
-          {modern && <>
-            <div className="grip" role="separator" aria-label="Resize experiments" aria-orientation="vertical"
-              tabIndex={0} aria-valuenow={width} aria-valuemin={340} aria-valuemax={1000}
-              onPointerDown={e => e.currentTarget.setPointerCapture(e.pointerId)}
-              onPointerMove={e => {
-                if (e.currentTarget.hasPointerCapture(e.pointerId)) setWidth(Math.min(1000, Math.max(340, window.innerWidth - e.clientX)));
-              }}
-              onKeyDown={e => {
-                if (e.key === 'ArrowLeft' || e.key === 'ArrowRight')
-                  setWidth(w => Math.min(1000, Math.max(340, w + (e.key === 'ArrowLeft' ? 32 : -32))));
-              }}/>
-            <div className="bar panel-bar"><b>Experiments</b>
-              <button className="push" onClick={() => void refreshAll()}>Refresh</button>
-              <button onClick={() => setFull(!full)}>{full ? 'Restore' : 'Expand'}</button>
-              <button autoFocus aria-label="Close experiments" onClick={closePanel}>✕</button></div>
-            {!selectedStudyId && <p>Open a study thread to inspect runs and evidence.</p>}
-          </>}
-          {(!modern || selectedStudyId) && <>
+          <div className="grip" role="separator" aria-label="Resize experiments" aria-orientation="vertical"
+            tabIndex={0} aria-valuenow={width} aria-valuemin={340} aria-valuemax={1000}
+            onPointerDown={e => e.currentTarget.setPointerCapture(e.pointerId)}
+            onPointerMove={e => {
+              if (e.currentTarget.hasPointerCapture(e.pointerId)) setWidth(Math.min(1000, Math.max(340, window.innerWidth - e.clientX)));
+            }}
+            onKeyDown={e => {
+              if (e.key === 'ArrowLeft' || e.key === 'ArrowRight')
+                setWidth(w => Math.min(1000, Math.max(340, w + (e.key === 'ArrowLeft' ? 32 : -32))));
+            }}/>
+          <div className="bar panel-bar"><b>Experiments</b>
+            <button className="push" onClick={() => void refreshAll()}>Refresh</button>
+            <button onClick={() => setFull(!full)}>{full ? 'Restore' : 'Expand'}</button>
+            <button autoFocus aria-label="Close experiments" onClick={closePanel}>✕</button></div>
+          {!selectedStudyId && <p>Open a study thread to inspect runs and evidence.</p>}
+          {selectedStudyId && <>
           <AutoModeBar
             projectId={thread.project_id}
             projectRoot={health?.project ?? null}
@@ -1196,10 +1121,10 @@ function Workspace({
             reportData={reportData}
             tree={tree}
             selectedRunId={selectedRunId}
-            onSelectRun={modern ? inspect : handleSelectRun}
+            onSelectRun={inspect}
           />
 
-          {modern && <div ref={evidenceAnchor} className="evidence-anchor"/>}
+          <div ref={evidenceAnchor} className="evidence-anchor"/>
           <ExperimentInspector
             projectId={thread.project_id}
             projectRoot={health?.project ?? null}
@@ -1216,7 +1141,7 @@ function Workspace({
             compareBaselineId={compareBaselineId}
             compareCandidateId={compareCandidateId}
             compareAggregation={compareAggregation}
-            onSelectRun={modern ? inspect : handleSelectRun}
+            onSelectRun={inspect}
             onRefreshRun={() => {
               if (selectedRunId) {
                 loadRunDetail(selectedRunId, { isBackgroundRefresh: false, force: true });
@@ -1234,9 +1159,9 @@ function Workspace({
           />
 
           <EvidenceAndDecision
-            key={modern ? selectedRunId : undefined}
+            key={selectedRunId}
             projectId={thread.project_id}
-            initialTab={modern && selectedRunId ? 'diff' : 'decision'}
+            initialTab={selectedRunId ? 'diff' : 'decision'}
             studyId={selectedStudyId}
             selectedRunId={selectedRunId}
             runDiff={visibleRunEvidence.diff}
@@ -1246,7 +1171,7 @@ function Workspace({
             runLogsError={visibleRunEvidence.logsError}
             decision={decision}
             busy={busy}
-            onSelectRun={modern ? inspect : handleSelectRun}
+            onSelectRun={inspect}
             onCompareRuns={(baseId, candId) => {
               setCompareBaselineId(baseId);
               setCompareCandidateId(candId);

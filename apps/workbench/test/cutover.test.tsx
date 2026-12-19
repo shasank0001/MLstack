@@ -128,7 +128,7 @@ function makeReadiness(): StudyReadinessReport {
 }
 
 test('Sprint 17 UI (1): temporary session disables Start Auto Mode and shows storage warning; offline mock and ACP failure UI are labeled honestly', async () => {
-  const env = installDom('http://127.0.0.1:4173/?ui=a');
+  const env = installDom('http://127.0.0.1:4173/');
   const { createRoot } = await import('react-dom/client');
   const root = createRoot(env.host);
   try {
@@ -252,7 +252,7 @@ test('Sprint 17 UI (1): temporary session disables Start Auto Mode and shows sto
 });
 
 test('Sprint 17 UI (2): SSE disconnect/reconnect shows Reconnecting and reconciles canonical thread; keyboard navigation and Escape focus restoration work', async () => {
-  const env = installDom('http://127.0.0.1:4173/?ui=a');
+  const env = installDom('http://127.0.0.1:4173/');
 
   class MockEventSource {
     static instances: MockEventSource[] = [];
@@ -425,12 +425,8 @@ test('Sprint 17 UI (2): SSE disconnect/reconnect shows Reconnecting and reconcil
   }
 });
 
-test('Sprint 17 UI (3): Version A is default at /, Classic UI remains selectable at ?ui=classic on launch project with bidirectional switch links', async () => {
-  const { resolveWorkbenchUi, App } = await import('../src/App.js');
-  assert.deepEqual(resolveWorkbenchUi(''), { modern: true, useAgentChat: true });
-  assert.deepEqual(resolveWorkbenchUi('?ui=a'), { modern: true, useAgentChat: true });
-  assert.deepEqual(resolveWorkbenchUi('?ui=classic'), { modern: false, useAgentChat: false });
-  assert.deepEqual(resolveWorkbenchUi('?ui=classic&chat=assistant'), { modern: false, useAgentChat: true });
+test('Sprint 18 UI (3): Version A is the sole workbench UI at / and ignores legacy ?ui=classic bookmarks', async () => {
+  const { App } = await import('../src/App.js');
 
   const makeMockFetch = () => async (input: string | URL) => {
     const url = String(input);
@@ -512,7 +508,7 @@ test('Sprint 17 UI (3): Version A is default at /, Classic UI remains selectable
     close() {}
   }
 
-  // 1) Default `/` renders Version A with rollback link to `?ui=classic`
+  // 1) Default `/` renders Version A with no Classic UI rollback link
   const envDefault = installDom('http://127.0.0.1:4173/');
   Object.assign(globalThis, { EventSource: NoopEventSource, fetch: makeMockFetch() });
   const { createRoot } = await import('react-dom/client');
@@ -523,33 +519,30 @@ test('Sprint 17 UI (3): Version A is default at /, Classic UI remains selectable
       await new Promise(r => setTimeout(r, 80));
     });
     assert.ok(envDefault.host.querySelector('aside[aria-label="Workspace sidebar"]'), 'Default / must render Version A');
-    const classicLink = envDefault.host.querySelector<HTMLAnchorElement>('aside a[href="?ui=classic"]');
-    assert.ok(classicLink && classicLink.textContent === 'Classic workbench');
+    assert.equal(envDefault.host.querySelector('aside a[href="?ui=classic"]'), null, 'Classic rollback link must be removed');
+    assert.equal(envDefault.host.querySelector('nav[aria-label="Projects and conversations"]'), null, 'Classic nav must be absent');
   } finally {
     await act(async () => rootDefault.unmount());
     envDefault.restore();
   }
 
-  // 2) Rollback `/?ui=classic` renders Classic UI bound to launch project with link back to Version A (`./`)
-  const envClassic = installDom('http://127.0.0.1:4173/?ui=classic');
+  // 2) Legacy `/?ui=classic` bookmark also renders Version A bound to the launch project
+  const envLegacy = installDom('http://127.0.0.1:4173/?ui=classic');
   Object.assign(globalThis, { EventSource: NoopEventSource, fetch: makeMockFetch() });
-  const rootClassic = createRoot(envClassic.host);
+  const rootLegacy = createRoot(envLegacy.host);
   try {
     await act(async () => {
-      rootClassic.render(React.createElement(App));
+      rootLegacy.render(React.createElement(App));
       await new Promise(r => setTimeout(r, 80));
     });
-    assert.ok(
-      envClassic.host.querySelector('nav[aria-label="Projects and conversations"]'),
-      '?ui=classic must render Classic UI',
-    );
-    const projectSelect = envClassic.host.querySelector<HTMLSelectElement>('select[aria-label="Project"]')!;
-    assert.equal(projectSelect.value, 'proj-launch', 'Classic rollback must stay on launch project');
-    const versionALink = envClassic.host.querySelector<HTMLAnchorElement>('header.topbar a[href="./"]');
-    assert.ok(versionALink && versionALink.textContent === 'Version A');
+    assert.ok(envLegacy.host.querySelector('aside[aria-label="Workspace sidebar"]'), 'Legacy ?ui=classic must render Version A');
+    assert.equal(envLegacy.host.querySelector('nav[aria-label="Projects and conversations"]'), null, 'Classic UI must be retired');
+    assert.equal(envLegacy.host.querySelector('aside a[href="?ui=classic"]'), null, 'Classic rollback link must be removed');
+    const activeProject = envLegacy.host.querySelector<HTMLButtonElement>('button.project[aria-current="true"]');
+    assert.equal(activeProject?.getAttribute('title'), '/tmp/repo-launch', 'Must stay bound to launch project');
   } finally {
-    await act(async () => rootClassic.unmount());
-    envClassic.restore();
+    await act(async () => rootLegacy.unmount());
+    envLegacy.restore();
   }
 });
 

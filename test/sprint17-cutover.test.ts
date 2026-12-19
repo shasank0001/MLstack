@@ -523,7 +523,7 @@ test('Sprint 17 (3): provider/ACP failure sanitization, Stop without agent, and 
   await until(() => !isPidAlive(launchedPid!), 5000);
 });
 
-test('Sprint 17 (4): rollback validation preserves private history, background projects, ledger schemas 2 & 3, evidence hashes, and detached jobs without redirecting legacy view', async t => {
+test('Sprint 17 (4): multi-project isolation preserves private history, background projects, ledger schemas 2 & 3, evidence hashes, and detached jobs without redirecting launch scope', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'mlstack-s17-rollback-'));
   const prevXdg = process.env.XDG_STATE_HOME;
   process.env.XDG_STATE_HOME = join(dir, 'state');
@@ -666,7 +666,7 @@ test('Sprint 17 (4): rollback validation preserves private history, background p
   assert.equal(bgSchemaAfterRead, '2', 'Read-only Workbench access must preserve ledger schema 2');
   assert.deepEqual(readFileSync(bgDbPath), bgBytesBefore, 'Schema 2 ledger bytes must remain untouched on read');
 
-  // Simulate rollback to Classic UI (`?ui=classic`):
+  // Verify multi-project isolation and launch-project binding:
   // 1) Legacy unscoped routes stay bound to launch project (NEVER redirect background project into legacy view)
   const legacyStatus = await api('/status');
   assert.equal(legacyStatus.studies.length, 1);

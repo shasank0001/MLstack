@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
 import { act } from 'react';
-import type { ChatPanelProps } from '../src/components/ChatPanel.js';
+import type { ChatPanelProps } from '../src/types.js';
 
 test('assistant-ui renders scoped turns and routes composer, cancellation and retry through the host', async () => {
   const { window } = new JSDOM('<main></main>', { pretendToBeVisual: true });

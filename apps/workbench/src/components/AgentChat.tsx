@@ -4,8 +4,7 @@ import {
   AssistantRuntimeProvider, ThreadPrimitive, useAuiState, useExternalStoreRuntime,
   type ThreadMessageLike,
 } from '@assistant-ui/react';
-import type { ChatPanelProps } from './ChatPanel.js';
-import type { AgentMode, ChatMessage } from '../types.js';
+import type { AgentMode, ChatMessage, ChatPanelProps } from '../types.js';
 import { Copy, RichText } from './RichText.js';
 
 export function toThreadMessage(message: ChatMessage): ThreadMessageLike {

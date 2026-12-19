@@ -21,7 +21,7 @@ import type {
 } from '../src/types.js';
 
 function setupDom() {
-  const dom = new JSDOM('<main></main>', { url: 'http://127.0.0.1:4000/?ui=a' });
+  const dom = new JSDOM('<main></main>', { url: 'http://127.0.0.1:4000/' });
   Object.assign(globalThis, {
     window: dom.window,
     document: dom.window.document,

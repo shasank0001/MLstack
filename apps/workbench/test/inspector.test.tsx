@@ -392,7 +392,7 @@ test('scoped run detail and comparison reject late responses across identical ID
 });
 
 test('Version A Experiment Inspector streams sparse steps without overlapping polls, stops on terminal, and never cancels jobs on close', async () => {
-  const { window } = new JSDOM('<main></main>', { url: 'http://127.0.0.1:4173/?ui=a' });
+  const { window } = new JSDOM('<main></main>', { url: 'http://127.0.0.1:4173/' });
   class MockEventSource {
     static instances: MockEventSource[] = [];
     listeners = new Map<string, Array<(ev: MessageEvent) => void>>();
@@ -628,7 +628,7 @@ test('Version A Experiment Inspector streams sparse steps without overlapping po
 });
 
 test('transient polling failure retries and recovers, 3 consecutive failures pause polling, SSE respects hidden/terminal, and empty patch with mutable_diff renders safely', async () => {
-  const { window } = new JSDOM('<main></main>', { url: 'http://127.0.0.1:4173/?ui=a' });
+  const { window } = new JSDOM('<main></main>', { url: 'http://127.0.0.1:4173/' });
   class MockEventSource {
     static instances: MockEventSource[] = [];
     listeners = new Map<string, Array<(ev: MessageEvent) => void>>();

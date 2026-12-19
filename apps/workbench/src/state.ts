@@ -9,9 +9,12 @@ import type {
   RunDetailResponse,
   RunDiffResponse,
   RunLogsResponse,
+  SteeringSubmitStatus,
   StudyReadinessReport,
   StudySummary,
 } from './types.js';
+
+export type { SteeringSubmitStatus };
 
 export const ONBOARDING_SCOPE = '__onboarding__';
 
@@ -143,11 +146,6 @@ export function acceptScopedChatSseEvent(
       [scope]: [...prev, payload.event],
     },
   };
-}
-
-export interface SteeringSubmitStatus {
-  state: 'idle' | 'pending' | 'saved' | 'failed';
-  message?: string;
 }
 
 export interface ScopedSteeringState {

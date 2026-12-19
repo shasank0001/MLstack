@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { request } from './api.js';
 import { conversationKey } from './state.js';
-import type { Conversation, Registry, Thread } from './ProjectPicker.js';
+import type { Conversation, Registry, Thread } from './types.js';
 
 type Project = Registry['projects'][number];
 type Study = { id: string; title: string; active: boolean; coordinator: string | null; review: string | null; baseline: string | null };
@@ -283,7 +283,6 @@ export function VersionA({ render }: { render: (props: Conversation) => React.Re
           {thread && (['Rename', thread.archived ? 'Reopen' : 'Archive', 'Clear history'] as const).map(action =>
             <button key={action} onClick={() => setDialog({ action, project: current, thread })}>{action}</button>)}
           <button onClick={() => setDialog({ action: 'Forget project', project: current })}>Forget project</button>
-          <a href="?ui=classic">Classic workbench</a>
         </details>
       </>}
     </aside>}

@@ -766,3 +766,64 @@ export interface LedgerEvent {
   created_at?: string;
   payload: unknown;
 }
+
+export interface SteeringSubmitStatus {
+  state: 'idle' | 'pending' | 'saved' | 'failed';
+  message?: string;
+}
+
+export interface Registry {
+  launch: string;
+  access: string;
+  warning?: string;
+  projects: { id: string; root: string; online: boolean }[];
+}
+
+export interface Thread {
+  id: string;
+  study_id: string | null;
+  project_id: string;
+  title: string;
+  archived: number;
+  draft: string;
+  mode: AgentMode;
+  messages: ChatMessage[];
+  unsaved: boolean;
+}
+
+export interface Conversation {
+  tab: string;
+  access: string;
+  thread: Thread;
+  temporary: boolean;
+  initialized?: boolean;
+  pending: Map<string, { turnId: string; controller: AbortController }>;
+  drafts: Map<string, { draft: string; mode: AgentMode }>;
+  steeringDrafts?: Map<string, string>;
+  steeringStatus?: Map<string, SteeringSubmitStatus>;
+}
+
+export interface ChatPanelProps {
+  onboarding?: boolean;
+  workspace?: boolean;
+  checkConnection?: () => Promise<{ detail: string; config?: AgentSessionConfig | null }>;
+  agentConfig?: AgentSessionConfig | null;
+  model?: string;
+  effort?: string;
+  onModelChange?: (model: string) => void;
+  onEffortChange?: (effort: string) => void;
+  onAgentConfigUpdate?: (config: AgentSessionConfig | null) => void;
+  acpMode: 'antigravity' | 'mock';
+  acpDetail: string;
+  available?: boolean;
+  turnId?: string | null;
+  mode: AgentMode;
+  onModeChange: (mode: AgentMode) => void;
+  messages: ChatMessage[];
+  liveEvents: AgentTurnEvent[];
+  draft: string;
+  onDraftChange: (text: string) => void;
+  busy: boolean;
+  onSend: (prompt: string) => Promise<void>;
+  onCancel?: () => Promise<void>;
+}
