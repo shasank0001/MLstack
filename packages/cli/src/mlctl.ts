@@ -1,12 +1,13 @@
-import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { createInterface } from 'node:readline/promises';
-import { stdin, stdout } from 'node:process';
 import { parseArgs } from 'node:util';
 import { Store } from '@mlstack/engine';
 import type { AggregationPoint } from '@mlstack/evaluate';
 import { resolveMlctlExtensions, workbenchBindAddress, type MlctlExtensions } from './extensions.js';
+import {
+  invokeTrustedGuiApproval,
+  validateHumanApprovalMessage,
+} from './human-approval.js';
 import {
   opAdoptBaseline,
   opApplyStudyRun,
@@ -65,15 +66,15 @@ Commands (read-only commands read .mlstack/ledger.db directly in WAL mode):
   mlctl study create --title <t> --hypothesis <h> [--mode interactive|autonomous] [--config <json>] [--root-run <id>]
   mlctl study list
   mlctl study show <study_id>
-  mlctl study approve <study_id> [--dialog]         (human TTY or zenity dialog required)
+  mlctl study approve <study_id> --dialog
   mlctl study adopt-baseline <study_id> --run <run_id>
   mlctl study pause|stop|complete|resume <study_id> [--reason <text>]
   mlctl study steer <study_id> --note <text> [--by <author>]
-  mlctl study apply <study_id> --run <run_id> [--branch <name>] [--dialog] (human TTY or zenity dialog required)
+  mlctl study apply <study_id> --run <run_id> [--branch <name>] --dialog
   mlctl study decision <study_id> [--run <run_id>] [--out <file.md>]
   mlctl study propose-unlock <study_id> --patch <file> --reason <text> [--by <author>]
-  mlctl study approve-unlock <study_id> [--dialog]  (human TTY or zenity dialog required)
-  mlctl study reject-unlock <study_id> [--reason <text>]
+  mlctl study approve-unlock <study_id> --dialog
+  mlctl study reject-unlock <study_id> --dialog [--reason <text>]
   mlctl study candidates <study_id>
   mlctl study promote <study_id> --runs <id1,id2,...> [--baseline <id1,...>] [--dry-run]
   mlctl study prune <study_id> [--keep-top-k <k>] [--dry-run]
@@ -86,7 +87,7 @@ Commands (read-only commands read .mlstack/ledger.db directly in WAL mode):
   mlctl dataset inspect <path> [--label <col>] [--no-cache]  (alias: mlctl inspect <path>)
   mlctl run import --study <study_id> (--file <json> | --spec-json <json>)
   mlctl run propose --study <study_id> (--spec <file> | --spec-json <json> | --name <n> [--command-json <json>] [--metric <m>] [--direction maximize|minimize] [--metrics-regex <json>] [--metrics-file <path>] [--parent <id>] [--seed <int>] [--timeout <sec>] [--artifacts <a,b>])
-  mlctl run approve <run_id> [--dialog]             (human TTY or zenity dialog required)
+  mlctl run approve <run_id> --dialog
   mlctl run launch <run_id>
   mlctl run wait <run_id> [--timeout <sec>]
   mlctl run show <run_id>
@@ -98,7 +99,7 @@ Commands (read-only commands read .mlstack/ledger.db directly in WAL mode):
   mlctl compare <baseline_id> <candidate_id> [--aggregation final|best|mean] [--seed <int>]
   mlctl compare --baseline <id1,id2,...> --candidate <id3,id4,...> [--aggregation final|best|mean] [--seed <int>]
   mlctl logs <run_id> [--tail <bytes>]
-  mlctl cancel <run_id> [--orphan] [--dialog]       (--orphan requires human TTY or zenity dialog)
+  mlctl cancel <run_id> [--orphan] [--dialog]       (--orphan requires --dialog)
   mlctl sink list | status [<run_id>] | retry <run_id> [--sink <name>]
   mlctl events [--limit <n>] [--since <seq>] [--aggregate <id>] [--type <type>]
   mlctl ui [--port <n>] [--host <addr>] [--project <dir>] [--mock-acp]
@@ -120,9 +121,9 @@ function parseIntFlag(value: string | undefined, label: string, min = 0): number
 }
 
 export interface MlctlOptions {
-  /** Programmatic confirmation hook for in-process callers/tests only (never reachable via env vars or CLI flags). */
+  /** Programmatic confirmation hook for in-process callers/tests only (never reachable via CLI binary, env vars, or flags). */
   confirm?: (message: string) => Promise<boolean>;
-  /** Programmatic Linux dialog runner override for tests only (never reachable via env vars or CLI flags). */
+  /** Programmatic Linux dialog runner override for in-process tests only (never reachable via CLI binary, env vars, or flags). */
   dialogRunner?: (message: string) => Promise<boolean>;
   extensions?: Partial<MlctlExtensions>;
 }
@@ -133,87 +134,20 @@ export interface HumanApprovalOptions {
   dialogRunner?: (message: string) => Promise<boolean>;
 }
 
-function invokeZenityDialog(message: string): boolean {
-  if (process.platform !== 'linux') {
-    throw new Error('Desktop confirmation dialog (--dialog) is supported on Linux only.');
-  }
-  if (!process.env.DISPLAY && !process.env.WAYLAND_DISPLAY) {
-    throw new Error(
-      'Desktop confirmation dialog (--dialog) requires DISPLAY or WAYLAND_DISPLAY. Use an interactive terminal (TTY) or the MLStack Workbench / mlstackd approval flow.',
-    );
-  }
-  try {
-    execFileSync(
-      'zenity',
-      [
-        '--question',
-        '--title=MLStack Human Approval Required',
-        '--no-markup',
-        '--text',
-        message.slice(0, 4000),
-        '--ok-label=Approve',
-        '--cancel-label=Decline',
-      ],
-      { stdio: ['ignore', 'ignore', 'pipe'], timeout: 300_000 },
-    );
-    return true;
-  } catch (error) {
-    const err = error as NodeJS.ErrnoException & { status?: number | null };
-    if (err.code === 'ENOENT') {
-      throw new Error(
-        'Desktop confirmation dialog (--dialog) requires zenity to be installed. Use an interactive terminal (TTY) or the MLStack Workbench / mlstackd approval flow.',
-      );
-    }
-    return false;
-  }
-}
-
-/**
- * Enforce a human-approval boundary on `study approve`, `study approve-unlock`, `study apply`,
- * `run approve`, and `cancel --orphan`.
- *
- * Security invariant: `--yes` and environment-variable bypasses are strictly rejected so non-interactive
- * shells and coding agents can never self-approve governed operations.
- */
+/** CLI entry points require an explicit graphical confirmation. Host callbacks stay in-process. */
 export async function requireHumanApproval(
   message: string,
   yesFlagOrOptions: boolean | HumanApprovalOptions,
   confirmOverride?: (message: string) => Promise<boolean>,
 ): Promise<void> {
-  const opts: HumanApprovalOptions =
-    typeof yesFlagOrOptions === 'boolean' ? { yes: yesFlagOrOptions } : yesFlagOrOptions;
-
-  if (opts.yes) {
-    throw new Error(
-      'Non-interactive --yes approval is disabled for security. Human approval requires an interactive terminal (TTY) prompt, explicit Linux desktop dialog (--dialog), or the MLStack Workbench / mlstackd approval flow. Agents cannot self-approve studies, unlocks, or runs.',
-    );
+  const opts = typeof yesFlagOrOptions === 'boolean' ? { yes: yesFlagOrOptions } : yesFlagOrOptions;
+  if (opts.yes) throw new Error('Non-interactive --yes approval is disabled for security. Use --dialog or MLStack Desktop.');
+  const confirm = confirmOverride ?? (opts.dialog ? opts.dialogRunner ?? invokeTrustedGuiApproval : undefined);
+  if (!confirm) {
+    throw new Error('Human approval requires explicit --dialog or MLStack Desktop. TTY input cannot approve actions.');
   }
-  if (confirmOverride) {
-    if (!(await confirmOverride(message))) {
-      throw new Error('Human approval declined');
-    }
-    return;
-  }
-  if (stdin.isTTY && stdout.isTTY && !opts.dialog) {
-    const rl = createInterface({ input: stdin, output: stdout });
-    try {
-      const answer = (await rl.question(`${message}\nType yes to approve: `)).trim().toLowerCase();
-      if (answer !== 'yes') throw new Error('Human approval declined');
-      return;
-    } finally {
-      rl.close();
-    }
-  }
-  if (opts.dialog) {
-    const approved = opts.dialogRunner
-      ? await opts.dialogRunner(message)
-      : invokeZenityDialog(message);
-    if (!approved) throw new Error('Human approval declined');
-    return;
-  }
-  throw new Error(
-    'Human approval requires an interactive terminal (TTY), explicit desktop dialog (--dialog with zenity), or the MLStack Workbench / mlstackd approval flow. Agents cannot self-approve studies, unlocks, or runs.',
-  );
+  validateHumanApprovalMessage(message);
+  if (await confirm(message) !== true) throw new Error('Human approval declined');
 }
 
 function makeHumanConfirm(
@@ -490,13 +424,23 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
           }
           case 'approve-unlock': {
             const studyId = required(arg3 ?? values.study, '<study_id>');
-            const res = await opApproveStudyUnlock(store, studyId, humanConfirm);
+            const res = await opApproveStudyUnlock(store, studyId, humanConfirm, { detailedPrompt: true });
             if (!res.approved) throw new Error('Human approval declined');
             return { code: 0, output: res.result };
           }
           case 'reject-unlock': {
             const studyId = required(arg3 ?? values.study, '<study_id>');
-            return { code: 0, output: { study: opRejectStudyUnlock(store, studyId, values.reason) } };
+            const study = store.study(studyId);
+            const proposal = study.pending_unlock;
+            if (!proposal) throw new Error('Study has no pending unlock proposal to reject');
+            const review = `Reject unlock ${proposal.id} for study ${studyId}?\nReason for proposal: ${proposal.reason}\nPatch SHA-256: ${proposal.patch_sha256}\nRejection reason: ${values.reason ?? '(none)'}`;
+            if (!(await humanConfirm(review))) throw new Error('Human approval declined');
+            const rejected = opRejectStudyUnlock(store, studyId, values.reason, {
+              expectedUnlockId: proposal.id,
+              expectedPatchSha256: proposal.patch_sha256,
+              expectedProtocolEpoch: study.protocol_epoch ?? 1,
+            });
+            return { code: 0, output: rejected };
           }
           case 'promote': {
             const studyId = required(arg3 ?? values.study, '<study_id>');
@@ -716,10 +660,15 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
   }
 }
 
-export async function runMlctlCli(argv: string[], options: MlctlOptions = {}): Promise<void> {
+export async function runMlctlCli(
+  argv: string[],
+  options: Pick<MlctlOptions, 'extensions'> = {},
+): Promise<void> {
   const compact = argv.includes('--json');
   try {
-    const { code, output } = await runMlctl(argv, options);
+    const { code, output } = await runMlctl(argv, {
+      ...(options.extensions ? { extensions: options.extensions } : {}),
+    });
     if (output && typeof output === 'object' && 'help' in output && !compact) {
       console.log((output as { help: string }).help);
     } else {

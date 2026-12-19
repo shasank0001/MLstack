@@ -52,7 +52,6 @@ import {
   buildRunTree,
   buildStudyStatePacket,
   compareRunsStatistical,
-  formatUnlockReviewPrompt,
   runMutableDiffVsParent,
   writeDecisionReport,
 } from '@mlstack/autonomy';
@@ -137,7 +136,8 @@ export async function opApproveStudy(
   confirm: OperationalConfirm,
 ): Promise<{ approved: true; study: Study } | { approved: false; study_id: string }> {
   const prepared = prepareStudyApproval(store, studyId);
-  if (!(await confirm(prepared.prompt))) {
+  const review = `${prepared.prompt}\nBase commit: ${prepared.baseRefSha}\nContract:\n${JSON.stringify(prepared.study.config, null, 2)}`;
+  if (!(await confirm(review))) {
     return { approved: false, study_id: studyId };
   }
   const study = approveAutonomousStudy(store, studyId, {
@@ -186,7 +186,8 @@ export async function opApplyStudyRun(
   options: { branchName?: string } = {},
 ): Promise<{ applied: true; result: ApplyStudyRunResult } | { applied: false; study_id: string; run_id: string }> {
   const prepared = prepareStudyRunApply(store, studyId, runId, { branchName: options.branchName });
-  if (!(await confirm(prepared.prompt))) {
+  const review = `${prepared.prompt}\nBase commit: ${prepared.base_ref_sha}\nRun commit: ${prepared.run_branch_sha}\n\n${prepared.patch}`;
+  if (!(await confirm(review))) {
     return { applied: false, study_id: studyId, run_id: runId };
   }
   const result = applyStudyRunToBranch(store, studyId, runId, {
@@ -237,9 +238,11 @@ export async function opApproveStudyUnlock(
   }
   const prepared = prepareStudyUnlockApproval(store, studyId);
   const proposal = prepared.proposal;
+  const epoch = prepared.study.protocol_epoch ?? 1;
+  const summary = `Approve unlock ${proposal.id} for study ${studyId} (epoch ${epoch} -> ${epoch + 1})?\nReason: ${proposal.reason}\nPatch: ${proposal.patch_path} (SHA-256: ${proposal.patch_sha256})`;
   const message = options.detailedPrompt
-    ? formatUnlockReviewPrompt(store, target)
-    : `Approve unlock for study ${studyId} (epoch ${target.protocol_epoch ?? 1} -> ${(target.protocol_epoch ?? 1) + 1})?\nReason: ${proposal.reason}\nPatch: ${proposal.patch_path} (sha256: ${proposal.patch_sha256})`;
+    ? `${summary}\nBase commit: ${prepared.baseRefSha}\n\n${new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(prepared.patchBytes)}`
+    : summary;
   if (!(await confirm(message))) {
     return { approved: false, study_id: studyId };
   }

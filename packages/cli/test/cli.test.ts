@@ -1,12 +1,20 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
-import { opCancelRun, opProposeRun, renderStudyReportHtmlFromData, runMlctl } from '@mlstack/cli';
+import {
+  buildSanitizedGuiEnv,
+  opCancelRun,
+  opProposeRun,
+  renderStudyReportHtmlFromData,
+  requireHumanApproval,
+  runMlctl,
+  validateHumanApprovalMessage,
+} from '@mlstack/cli';
 import { buildReportData } from '@mlstack/evaluate';
-import { approveAutonomousStudy, createAutonomousStudy, Store } from '@mlstack/engine';
+import { approveAutonomousStudy, createAutonomousStudy, importExternalRun, proposeStudyUnlock, Store } from '@mlstack/engine';
 
 function initGitRepo(root: string): void {
   execFileSync('git', ['init', '-b', 'main'], { cwd: root, stdio: 'ignore' });
@@ -407,5 +415,175 @@ console.log('val_loss=0.55');
     assert.equal(ready.summary.warn, 0);
   } finally {
     rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test('CLI approval requires an explicit dialog and strips caller executable and GUI overrides', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'mlstack-approval-env-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const xauth = join(dir, '.Xauthority');
+  writeFileSync(xauth, 'cookie', { mode: 0o600 });
+  const sanitized = buildSanitizedGuiEnv({
+    DISPLAY: ':98',
+    XAUTHORITY: xauth,
+    PATH: dir,
+    LD_PRELOAD: '/tmp/override.so',
+    GTK_MODULES: '/tmp/override-gtk.so',
+    DBUS_SESSION_BUS_ADDRESS: 'unix:path=/tmp/override-bus',
+  });
+  assert.equal(sanitized.DISPLAY, ':98');
+  assert.equal(sanitized.XAUTHORITY, xauth);
+  assert.equal(sanitized.PATH, '/usr/bin:/bin');
+  for (const name of ['LD_PRELOAD', 'GTK_MODULES', 'DBUS_SESSION_BUS_ADDRESS']) {
+    assert.equal(sanitized[name], undefined);
+  }
+  assert.throws(() => buildSanitizedGuiEnv({ DISPLAY: 'host.example:0' }), /local DISPLAY/);
+  assert.throws(() => validateHumanApprovalMessage('ok\x1b[31mspoof'), /disallowed control/);
+  assert.throws(() => validateHumanApprovalMessage('ok\u202Ereverse'), /disallowed control/);
+  assert.throws(() => validateHumanApprovalMessage('x'.repeat(5 * 1024 * 1024)), /exceeds the display limit/);
+
+  const unexpectedConfirmation = async () => assert.fail('confirmation must not run');
+  await assert.rejects(requireHumanApproval('Approve?', { dialogRunner: unexpectedConfirmation }), /explicit --dialog/);
+  await assert.rejects(requireHumanApproval('Approve?', { yes: true }, unexpectedConfirmation), /disabled for security/);
+
+  const fakeZenity = join(dir, 'zenity');
+  const sentinel = join(dir, 'fake-zenity-ran');
+  writeFileSync(fakeZenity, `#!/bin/sh\ntouch "${sentinel}"\nexit 0\n`, { mode: 0o755 });
+  const cliModule = import.meta.resolve('@mlstack/cli');
+  const childSource = `
+    import { requireHumanApproval } from ${JSON.stringify(cliModule)};
+    try { await requireHumanApproval('Approve?', { dialog: true }); }
+    catch { process.exitCode = 1; }
+  `;
+  assert.throws(() => execFileSync(process.execPath, ['--input-type=module', '-e', childSource], {
+    env: { ...process.env, PATH: dir, DISPLAY: ':99999', WAYLAND_DISPLAY: '', XDG_RUNTIME_DIR: '' },
+    timeout: 3000,
+    stdio: 'pipe',
+  }), { status: 1 });
+  assert.equal(existsSync(sentinel), false);
+});
+
+test('CLI unlock and apply confirmation receives the complete patch', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mlstack-cli-patch-review-'));
+  try {
+    const repo = join(dir, 'repo');
+    mkdirSync(repo, { recursive: true });
+    writeFileSync(join(repo, '.gitignore'), '.mlstack/\n*.patch\n');
+    writeFileSync(join(repo, 'train.mjs'), 'export const lr = 0.01;\n');
+    writeFileSync(join(repo, 'eval.mjs'), '// locked eval\n');
+    initGitRepo(repo);
+
+    const store = new Store(repo);
+    let studyId: string;
+    let candRunId: string;
+    const tailMarker = 'TAIL_PAYLOAD_BEYOND_4000_CHARS_MUST_BE_VISIBLE';
+    try {
+      const study = createAutonomousStudy(store, {
+        title: 'Untruncated Review Test',
+        hypothesis: 'Verify full >4000-byte unlock and apply patches',
+        command_template: [process.execPath, 'train.mjs'],
+        immutable_paths: ['eval.mjs'],
+        mutable_paths: ['train.mjs'],
+        max_runs: 3,
+        max_wall_time_sec: 30,
+        max_total_wall_time_sec: 90,
+      });
+      approveAutonomousStudy(store, study.id);
+      studyId = study.id;
+
+      // Create >5000-byte candidate diff on worktree branch before unlocking.
+      const imported = importExternalRun(store, study.id, {
+        schema_version: 1,
+        name: 'big-cand',
+        evidence_provenance: 'imported',
+        metric: 'val_acc',
+        direction: 'maximize',
+        protocol: { dataset: 'synth', split: 'val', evaluation: 'top1' },
+        metrics: [{ name: 'val_acc', step: 1, value: 0.9 }],
+        seed: 1,
+      });
+      const candBranch = `mlstack/run-${imported.id}`;
+      const wtDir = join(dir, `wt-${imported.id}`);
+      execFileSync('git', ['worktree', 'add', '-b', candBranch, wtDir, study.base_ref!], { cwd: repo, stdio: 'pipe' });
+      const paddingLines = Array.from({ length: 120 }, (_, i) => `// apply padding line ${i}: ${'x'.repeat(40)}`).join('\n');
+      writeFileSync(join(wtDir, 'train.mjs'), `export const lr = 0.05;\n${paddingLines}\n// ${tailMarker}\n`);
+      execFileSync('git', ['add', 'train.mjs'], { cwd: wtDir, stdio: 'pipe' });
+      execFileSync('git', ['commit', '-m', 'large mutable diff'], { cwd: wtDir, stdio: 'pipe' });
+      execFileSync('git', ['worktree', 'remove', '--force', wtDir], { cwd: repo, stdio: 'pipe' });
+      const withBranch = store.run(imported.id);
+      withBranch.worktree_branch = candBranch;
+      store.put('runs', withBranch);
+      candRunId = imported.id;
+    } finally {
+      store.close();
+    }
+
+    // Apply: decline first (branch not created), then approve and assert full >4000-byte patch is visible.
+    let seenApplyPrompt = '';
+    await assert.rejects(
+      runMlctl(['study', 'apply', studyId, '--run', candRunId, '--project', repo], {
+        confirm: async msg => {
+          seenApplyPrompt = msg;
+          return false;
+        },
+      }),
+      /declined/i,
+    );
+    assert.ok(seenApplyPrompt.length > 5000, 'apply review must not truncate at 4000 chars');
+    assert.ok(seenApplyPrompt.includes(tailMarker), 'apply review must include tail beyond 4000 chars');
+
+    const applied = await runMlctl(['study', 'apply', studyId, '--run', candRunId, '--project', repo], {
+      confirm: async () => true,
+    });
+    assert.equal(applied.code, 0);
+
+    // Unlock: create >5000-byte unlock patch, decline then approve and verify full >4000-byte patch is visible.
+    const unlockPadding = Array.from({ length: 120 }, (_, i) => `+// unlock padding line ${i}: ${'y'.repeat(40)}`).join('\n');
+    const bigUnlockPatch = [
+      'diff --git a/eval.mjs b/eval.mjs',
+      '--- a/eval.mjs',
+      '+++ b/eval.mjs',
+      '@@ -1 +1,122 @@',
+      '-// locked eval',
+      '+// unlocked eval',
+      unlockPadding,
+      `+// ${tailMarker}`,
+      '',
+    ].join('\n');
+    const patchFile = join(repo, 'big-unlock.patch');
+    writeFileSync(patchFile, bigUnlockPatch);
+    const s2 = new Store(repo);
+    try {
+      proposeStudyUnlock(s2, studyId, 'big-unlock.patch', 'Large patch full-review check', 'tester');
+    } finally {
+      s2.close();
+    }
+
+    let seenUnlockPrompt = '';
+    await assert.rejects(
+      runMlctl(['study', 'approve-unlock', studyId, '--project', repo], {
+        confirm: async msg => {
+          seenUnlockPrompt = msg;
+          return false;
+        },
+      }),
+      /declined/i,
+    );
+    assert.ok(seenUnlockPrompt.length > 5000, 'unlock review must not truncate at 4000 chars');
+    assert.ok(seenUnlockPrompt.includes(tailMarker), 'unlock review must include tail beyond 4000 chars');
+
+    await assert.rejects(runMlctl(['study', 'reject-unlock', studyId, '--project', repo]), /explicit --dialog/);
+    const rejected = await runMlctl(['study', 'reject-unlock', studyId, '--project', repo, '--dialog'], {
+      dialogRunner: async msg => msg.includes('Reject unlock'),
+    });
+    assert.equal(rejected.code, 0);
+    const readBack = new Store(repo);
+    try {
+      assert.equal(readBack.study(studyId).pending_unlock, null);
+    } finally {
+      readBack.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });

@@ -401,7 +401,7 @@ export function buildStudyStatePacket(
     nextReason = `Study status is ${study.status}.`;
   } else if (study.mode === 'autonomous' && (!study.config?.approved_at || !study.config.approval_digest)) {
     nextAction = 'needs_approval';
-    nextReason = 'Autonomous study requires study-level approval (`mlctl study approve`).';
+    nextReason = 'Autonomous study requires study-level approval (`mlctl study approve <study_id> --dialog`).';
   } else if (locksAndBudget && (locksAndBudget.runs_remaining <= 0 || locksAndBudget.wall_time_remaining_sec <= 0)) {
     if (activeRunIds.length > 0) {
       nextAction = 'awaiting_active_run';
