@@ -270,13 +270,19 @@ export async function runAutoModeStudy(
   const checkpointEvals: AutoModeRunResult['checkpoint_evals_dispatched'] = [];
   const persistedState = store.getAutoModeCheckpointState(studyId);
   const studyRunsInit = store.runsForStudy(studyId);
-  const existingEvalKeys = studyRunsInit
-    .filter(r => resolveJobKind(r.spec) === 'eval' && r.spec.checkpoint_ref)
-    .map(r => checkpointKey(r.spec.checkpoint_ref!));
-  const dispatchedKeys = new Set<string>([
-    ...(persistedState?.dispatched_keys ?? []),
-    ...existingEvalKeys,
-  ]);
+  const currentEpochInit = initial.study.protocol_epoch ?? 1;
+  const dispatchedKeys = new Set<string>(persistedState?.dispatched_keys ?? []);
+  const preparedEvalRunsByKey = new Map<string, Run>();
+  for (const r of studyRunsInit) {
+    if (resolveJobKind(r.spec) !== 'eval' || !r.spec.checkpoint_ref) continue;
+    const key = checkpointKey(r.spec.checkpoint_ref);
+    if (store.jobFor(r.id) !== undefined || r.status !== 'approved') {
+      dispatchedKeys.add(key);
+      preparedEvalRunsByKey.delete(key);
+    } else if ((r.protocol_epoch ?? 1) === currentEpochInit && !dispatchedKeys.has(key)) {
+      preparedEvalRunsByKey.set(key, r);
+    }
+  }
   const pendingCheckpoints: CheckpointRef[] = (persistedState?.pending_checkpoints ?? []).filter(
     ckpt => !dispatchedKeys.has(checkpointKey(ckpt)),
   );
@@ -284,7 +290,13 @@ export async function runAutoModeStudy(
     ...dispatchedKeys,
     ...pendingCheckpoints.map(checkpointKey),
   ]);
-  let lastEventSeq = persistedState !== null ? persistedState.wakeup_cursor_seq : getLatestEventSeq(store);
+  for (const [key, run] of preparedEvalRunsByKey.entries()) {
+    if (!dispatchedKeys.has(key) && !seenCheckpointKeys.has(key) && run.spec.checkpoint_ref) {
+      seenCheckpointKeys.add(key);
+      pendingCheckpoints.push(run.spec.checkpoint_ref);
+    }
+  }
+  let lastEventSeq = persistedState !== null ? persistedState.wakeup_cursor_seq : 0;
 
   const persistCheckpointState = () => {
     try {
@@ -302,20 +314,27 @@ export async function runAutoModeStudy(
   };
 
   if (persistedState === null) {
-    const currentEpoch = initial.study.protocol_epoch ?? 1;
     const studyRunIdsInit = new Set(
-      studyRunsInit.filter(r => (r.protocol_epoch ?? 1) === currentEpoch).map(r => r.id),
+      studyRunsInit.filter(r => (r.protocol_epoch ?? 1) === currentEpochInit).map(r => r.id),
     );
-    const backlogEvents = store.events({ type: 'checkpoint_saved', limit: 500 });
-    for (const ev of backlogEvents) {
-      if (!studyRunIdsInit.has(ev.aggregate_id)) continue;
-      const ckpt = ev.payload as CheckpointRef;
-      const key = checkpointKey(ckpt);
-      if (!seenCheckpointKeys.has(key)) {
-        seenCheckpointKeys.add(key);
-        pendingCheckpoints.push(ckpt);
+    const snapshotLatestSeq = getLatestEventSeq(store);
+    let scanSeq = 0;
+    while (true) {
+      const page = store.events({ since_seq: scanSeq, type: 'checkpoint_saved', limit: 500 });
+      if (page.length === 0) break;
+      for (const ev of page) {
+        if (ev.seq > scanSeq) scanSeq = ev.seq;
+        if (!studyRunIdsInit.has(ev.aggregate_id)) continue;
+        const ckpt = ev.payload as CheckpointRef;
+        const key = checkpointKey(ckpt);
+        if (!seenCheckpointKeys.has(key)) {
+          seenCheckpointKeys.add(key);
+          pendingCheckpoints.push(ckpt);
+        }
       }
+      if (page.length < 500) break;
     }
+    lastEventSeq = Math.max(snapshotLatestSeq, scanSeq);
     persistCheckpointState();
   }
 
@@ -348,30 +367,34 @@ export async function runAutoModeStudy(
 
   const processCheckpointEvents = async (): Promise<boolean> => {
     const studyRunIds = new Set(store.runsForStudy(studyId).map(r => r.id));
-    const newEvents = store.events({ since_seq: lastEventSeq, limit: 100 });
     let sawWakeEvent = false;
     let stateDirty = false;
 
-    for (const ev of newEvents) {
-      if (ev.seq > lastEventSeq) {
-        lastEventSeq = ev.seq;
-        stateDirty = true;
-      }
-      if (ev.type === 'job.exited' || ev.type === 'job.failed') {
-        sawWakeEvent = true;
-        wakeReason = 'run_finished';
-      }
-      if (ev.type === 'checkpoint_saved' && studyRunIds.has(ev.aggregate_id)) {
-        const ckpt = ev.payload as CheckpointRef;
-        const key = checkpointKey(ckpt);
-        if (!seenCheckpointKeys.has(key)) {
-          seenCheckpointKeys.add(key);
-          pendingCheckpoints.push(ckpt);
-          sawWakeEvent = true;
+    while (true) {
+      const newEvents = store.events({ since_seq: lastEventSeq, limit: 500 });
+      if (newEvents.length === 0) break;
+      for (const ev of newEvents) {
+        if (ev.seq > lastEventSeq) {
+          lastEventSeq = ev.seq;
           stateDirty = true;
-          wakeReason = 'checkpoint_saved';
+        }
+        if (ev.type === 'job.exited' || ev.type === 'job.failed') {
+          sawWakeEvent = true;
+          wakeReason = 'run_finished';
+        }
+        if (ev.type === 'checkpoint_saved' && studyRunIds.has(ev.aggregate_id)) {
+          const ckpt = ev.payload as CheckpointRef;
+          const key = checkpointKey(ckpt);
+          if (!seenCheckpointKeys.has(key)) {
+            seenCheckpointKeys.add(key);
+            pendingCheckpoints.push(ckpt);
+            sawWakeEvent = true;
+            stateDirty = true;
+            wakeReason = 'checkpoint_saved';
+          }
         }
       }
+      if (newEvents.length < 500) break;
     }
 
     if (stateDirty) {
@@ -391,28 +414,48 @@ export async function runAutoModeStudy(
         const ckpt = pendingCheckpoints.shift()!;
         const key = checkpointKey(ckpt);
         if (dispatchedKeys.has(key)) {
+          preparedEvalRunsByKey.delete(key);
           persistCheckpointState();
           continue;
         }
         try {
-          const evalSpec = await options.onCheckpointSaved(ckpt, store, studyId);
-          if (options.signal?.aborted || store.study(studyId).status !== 'active') {
-            if (evalSpec) pendingCheckpoints.unshift(ckpt);
-            persistCheckpointState();
-            break;
+          let evalRun: Run | null = null;
+          const existingPrepared = preparedEvalRunsByKey.get(key);
+          if (existingPrepared) {
+            const fresh = store.run(existingPrepared.id);
+            const currentEpoch = store.study(studyId).protocol_epoch ?? 1;
+            if (fresh.status === 'approved' && !store.jobFor(fresh.id) && (fresh.protocol_epoch ?? 1) === currentEpoch) {
+              evalRun = fresh;
+            } else {
+              preparedEvalRunsByKey.delete(key);
+              if (store.jobFor(fresh.id)) {
+                dispatchedKeys.add(key);
+                persistCheckpointState();
+                continue;
+              }
+            }
           }
-          if (!evalSpec) {
-            dispatchedKeys.add(key);
-            persistCheckpointState();
-            continue;
+          if (!evalRun) {
+            const evalSpec = await options.onCheckpointSaved(ckpt, store, studyId);
+            if (options.signal?.aborted || store.study(studyId).status !== 'active') {
+              if (evalSpec) pendingCheckpoints.unshift(ckpt);
+              persistCheckpointState();
+              break;
+            }
+            if (!evalSpec) {
+              dispatchedKeys.add(key);
+              persistCheckpointState();
+              continue;
+            }
+            evalRun = prepareAutonomousRun(store, studyId, {
+              ...evalSpec,
+              name: evalSpec.name ?? `eval-${ckpt.run_id}-step-${ckpt.step}`,
+              parent_run_id: evalSpec.parent_run_id ?? ckpt.run_id,
+              job_kind: 'eval',
+              checkpoint_ref: evalSpec.checkpoint_ref ?? ckpt,
+            });
+            preparedEvalRunsByKey.set(key, evalRun);
           }
-          const evalRun: Run = prepareAutonomousRun(store, studyId, {
-            ...evalSpec,
-            name: evalSpec.name ?? `eval-${ckpt.run_id}-step-${ckpt.step}`,
-            parent_run_id: evalSpec.parent_run_id ?? ckpt.run_id,
-            job_kind: 'eval',
-            checkpoint_ref: evalSpec.checkpoint_ref ?? ckpt,
-          });
           if (options.signal?.aborted || store.study(studyId).status !== 'active') {
             pendingCheckpoints.unshift(ckpt);
             persistCheckpointState();
@@ -420,6 +463,7 @@ export async function runAutoModeStudy(
           }
           options.verifyProject?.();
           const evalJob: Job = launch(store, evalRun.id);
+          preparedEvalRunsByKey.delete(key);
           dispatchedKeys.add(key);
           persistCheckpointState();
           const deviceIds = evalJob.device_ids ?? [];
@@ -448,6 +492,7 @@ export async function runAutoModeStudy(
             persistCheckpointState();
             break;
           }
+          preparedEvalRunsByKey.delete(key);
           dispatchedKeys.add(key);
           persistCheckpointState();
           emit({

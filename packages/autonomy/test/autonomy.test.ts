@@ -16,15 +16,18 @@ import {
   reconcile,
   registerPromotionEvaluator,
   runDirectory,
+  saveCheckpoint,
   Store,
 } from '@mlstack/engine';
 import {
   buildStudyStatePacket,
   compareRunsStatistical,
+  defaultCheckpointEvalHandler,
   defaultSearchStrategy,
   evaluateStudyPromotionGate,
   formatUnlockReviewPrompt,
   nullSearchStrategy,
+  runAutoModeStudy,
   runAutonomousStudyWithAdapter,
   type AgentAdapter,
   type AgentTurnRequest,
@@ -514,6 +517,211 @@ test('C1: max_concurrent_runs validates integer >= 1 and reflects active GPU/CPU
   } finally {
     if (prevGpuIds === undefined) delete process.env.MLSTACK_GPU_IDS;
     else process.env.MLSTACK_GPU_IDS = prevGpuIds;
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test('checkpoint eval recovery resumes prepared-but-unlaunched eval runs without duplication or suppression', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'mlstack-autonomy-ckpt-resume-'));
+  try {
+    writeFileSync(join(root, '.gitignore'), '.mlstack/\nresults/\n');
+    writeFileSync(
+      join(root, 'train.mjs'),
+      [
+        "import { writeFileSync, mkdirSync } from 'node:fs';",
+        "import { dirname } from 'node:path';",
+        'const out = process.env.MLSTACK_METRICS_PATH;',
+        'mkdirSync(dirname(out), { recursive: true });',
+        "writeFileSync(out, JSON.stringify({ schema_version: 1, metrics: [{ name: 'val_loss', step: 1, value: 0.42 }] }));",
+      ].join('\n') + '\n',
+    );
+    writeFileSync(join(root, 'eval.mjs'), '// immutable eval\n');
+    initGitRepo(root);
+
+    const store = new Store(root);
+    try {
+      const study = createAutonomousStudy(store, {
+        title: 'Checkpoint Resume Study',
+        hypothesis: 'Prepared unlaunched eval run resumes across restart',
+        command_template: [process.execPath, 'train.mjs'],
+        eval_command_template: [process.execPath, 'train.mjs'],
+        metric: 'val_loss',
+        direction: 'minimize',
+        protocol: { dataset: 'synth', split: 'val', evaluation: 'loss' },
+        immutable_paths: ['eval.mjs'],
+        mutable_paths: ['train.mjs'],
+        allowed_output_paths: ['results'],
+        max_runs: 5,
+        max_wall_time_sec: 30,
+        max_total_wall_time_sec: 150,
+      });
+      approveAutonomousStudy(store, study.id);
+
+      const trainRun = prepareAutonomousRun(store, study.id, {
+        name: 'train-parent',
+        command: [process.execPath, 'train.mjs'],
+        eval_command: [process.execPath, 'train.mjs'],
+        metric: 'val_loss',
+        direction: 'minimize',
+        protocol: { dataset: 'synth', split: 'val', evaluation: 'loss' },
+        timeout_seconds: 30,
+        metrics_file: 'results/train.json',
+        artifacts: [],
+        source_files: ['train.mjs'],
+        seed: 1,
+      });
+      launch(store, trainRun.id);
+      const trainDeadline = Date.now() + 10_000;
+      while (Date.now() < trainDeadline && store.run(trainRun.id).status === 'active') {
+        await new Promise(r => setTimeout(r, 60));
+      }
+      assert.equal(store.run(trainRun.id).status, 'completed');
+
+      const ckptSrc = join(root, '.mlstack', 'tmp-model.ckpt');
+      writeFileSync(ckptSrc, 'weights-v1');
+      const ckpt = saveCheckpoint(store, trainRun.id, 1, ckptSrc);
+
+      // Simulate crash AFTER prepareAutonomousRun persisted the approved eval run, BEFORE launch().
+      const evalSpec = defaultCheckpointEvalHandler(ckpt, store, study.id)!;
+      const preparedEval = prepareAutonomousRun(store, study.id, {
+        ...evalSpec,
+        name: evalSpec.name ?? `eval-${ckpt.run_id}-step-${ckpt.step}`,
+        parent_run_id: ckpt.run_id,
+        job_kind: 'eval',
+        checkpoint_ref: ckpt,
+      });
+      assert.equal(store.jobFor(preparedEval.id), undefined);
+      assert.equal(store.run(preparedEval.id).status, 'approved');
+
+      const idleAdapter: AgentAdapter = {
+        name: 'idle-mock',
+        async runTurn() {
+          return { summary: 'done', status: 'idle', transcriptRef: null };
+        },
+      };
+
+      const res1 = await runAutoModeStudy(store, study.id, idleAdapter, {
+        maxTurns: 1,
+        pollIntervalMs: 40,
+        onCheckpointSaved: defaultCheckpointEvalHandler,
+      });
+      assert.equal(res1.checkpoint_evals_dispatched.length, 1);
+      assert.equal(res1.checkpoint_evals_dispatched[0]!.run_id, preparedEval.id);
+      assert.ok(store.jobFor(preparedEval.id), 'prepared eval run must now have a job');
+      assert.equal(store.run(preparedEval.id).status, 'completed');
+
+      const evalRunsAfter1 = store.runsForStudy(study.id).filter(r => r.spec.job_kind === 'eval');
+      assert.equal(evalRunsAfter1.length, 1, 'must reuse prepared eval run without duplicating it');
+
+      // Second restart must NOT re-dispatch the already launched checkpoint eval.
+      const res2 = await runAutoModeStudy(store, study.id, idleAdapter, {
+        maxTurns: 1,
+        pollIntervalMs: 40,
+        onCheckpointSaved: defaultCheckpointEvalHandler,
+      });
+      assert.equal(res2.checkpoint_evals_dispatched.length, 0);
+      assert.equal(store.runsForStudy(study.id).filter(r => r.spec.job_kind === 'eval').length, 1);
+    } finally {
+      store.close();
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test('initial checkpoint recovery pages past >500 checkpoint_saved events without truncating older checkpoints', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'mlstack-autonomy-ckpt-pages-'));
+  try {
+    writeFileSync(join(root, '.gitignore'), '.mlstack/\nresults/\n');
+    writeFileSync(
+      join(root, 'train.mjs'),
+      [
+        "import { writeFileSync, mkdirSync } from 'node:fs';",
+        "import { dirname } from 'node:path';",
+        'const out = process.env.MLSTACK_METRICS_PATH;',
+        'mkdirSync(dirname(out), { recursive: true });',
+        "writeFileSync(out, JSON.stringify({ schema_version: 1, metrics: [{ name: 'val_loss', step: 1, value: 0.33 }] }));",
+      ].join('\n') + '\n',
+    );
+    writeFileSync(join(root, 'eval.mjs'), '// immutable eval\n');
+    initGitRepo(root);
+
+    const store = new Store(root);
+    try {
+      const study = createAutonomousStudy(store, {
+        title: 'Checkpoint Backlog Pagination Study',
+        hypothesis: 'Older checkpoint beyond 500 events is still recovered on first scan',
+        command_template: [process.execPath, 'train.mjs'],
+        eval_command_template: [process.execPath, 'train.mjs'],
+        metric: 'val_loss',
+        direction: 'minimize',
+        protocol: { dataset: 'synth', split: 'val', evaluation: 'loss' },
+        immutable_paths: ['eval.mjs'],
+        mutable_paths: ['train.mjs'],
+        allowed_output_paths: ['results'],
+        max_runs: 5,
+        max_wall_time_sec: 30,
+        max_total_wall_time_sec: 150,
+      });
+      approveAutonomousStudy(store, study.id);
+
+      const trainRun = prepareAutonomousRun(store, study.id, {
+        name: 'train-early',
+        command: [process.execPath, 'train.mjs'],
+        eval_command: [process.execPath, 'train.mjs'],
+        metric: 'val_loss',
+        direction: 'minimize',
+        protocol: { dataset: 'synth', split: 'val', evaluation: 'loss' },
+        timeout_seconds: 30,
+        metrics_file: 'results/train.json',
+        artifacts: [],
+        source_files: ['train.mjs'],
+        seed: 1,
+      });
+      launch(store, trainRun.id);
+      const trainDeadline = Date.now() + 10_000;
+      while (Date.now() < trainDeadline && store.run(trainRun.id).status === 'active') {
+        await new Promise(r => setTimeout(r, 60));
+      }
+      assert.equal(store.run(trainRun.id).status, 'completed');
+
+      const ckptSrc = join(root, '.mlstack', 'early.ckpt');
+      writeFileSync(ckptSrc, 'weights-early');
+      const earlyCkpt = saveCheckpoint(store, trainRun.id, 1, ckptSrc);
+
+      // Push the study's checkpoint event >500 checkpoint_saved events behind MAX(seq).
+      store.transaction(() => {
+        for (let i = 0; i < 520; i += 1) {
+          store.event('checkpoint_saved', `other-run-${i}`, {
+            run_id: `other-run-${i}`,
+            step: 1,
+            path: `.mlstack/runs/other-run-${i}/checkpoints/step-1.ckpt`,
+            sha256: '0'.repeat(64),
+          });
+        }
+      });
+      const seqBeforeStart = store.latestEventSeq();
+      assert.equal(store.getAutoModeCheckpointState(study.id), null);
+
+      const idleAdapter: AgentAdapter = {
+        name: 'idle-mock',
+        async runTurn() {
+          return { summary: 'done', status: 'idle', transcriptRef: null };
+        },
+      };
+
+      const res = await runAutoModeStudy(store, study.id, idleAdapter, {
+        maxTurns: 1,
+        pollIntervalMs: 40,
+        onCheckpointSaved: defaultCheckpointEvalHandler,
+      });
+      assert.equal(res.checkpoint_evals_dispatched.length, 1);
+      assert.equal(res.checkpoint_evals_dispatched[0]!.checkpoint.sha256, earlyCkpt.sha256);
+      assert.ok(store.getAutoModeCheckpointState(study.id)!.wakeup_cursor_seq >= seqBeforeStart);
+    } finally {
+      store.close();
+    }
+  } finally {
     rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
