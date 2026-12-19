@@ -1,6 +1,6 @@
 # `@mlstack/desktop` — MLStack Linux Desktop App
 
-Lean, security-hardened Electron shell (~1,175 LOC TypeScript across `src/` + `electron-builder.yml`) wrapping `@mlstack/workbench` and managing headless `mlstackd` as an independent Node 22.19+ child process.
+Lean, security-hardened Electron shell (1,253 LOC TypeScript across `src/` + `electron-builder.yml`) wrapping `@mlstack/workbench` and managing headless `mlstackd` as an independent Node 22.19+ child process.
 
 ## Architecture
 
