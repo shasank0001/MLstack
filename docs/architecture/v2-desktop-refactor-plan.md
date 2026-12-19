@@ -1,0 +1,219 @@
+# MLStack v2.0 — Desktop Architecture & Refactor Plan
+
+**Status:** Locked · 19 December 2026  
+**Target Window:** 1–3 months (final-year defense milestone first, continuing as an open-source product post-submission)  
+**Migration Target:** Complete the refactor cleanly in this workspace, verify end-to-end (including real local GPU runs), then create and push to a clean new GitHub repository.
+
+---
+
+## 1. Locked Product Direction (v2.0)
+
+MLStack v2.0 is a **Linux-first, subscription-friendly agentic Desktop Workbench for ML Research** backed by an independent headless experiment control plane (`mlstackd` + `mlctl --json`).
+
+### Core decisions locked
+
+1. **Primary interface:** Standalone **Electron Desktop App** (`apps/desktop/`, ~870 LOC) wrapping our React 19 + Vite 6 frontend (`apps/workbench/`) and spawning a headless Node 22.19+ control plane daemon (`mlstackd`).
+   - **Why Reference & Port instead of forking `pingdotgg/t3code`:** Direct inspection of `pingdotgg/t3code` confirmed ~1.6M LOC (`apps/server` 428k, `apps/web` 421k, `apps/mobile` 323k, `packages/client-runtime` 123k, `apps/desktop` 55k), heavily coupled to Effect-TS, Node 26, pnpm 12, `vite-plus`, and Rust. Porting only the ~3,000 LOC of clean, MIT-licensed blueprints and drop-in libraries gives us every capability we want with **zero upstream rebase tax** and **all existing MLStack safety guarantees preserved**.
+2. **Two-Plane Architecture (relaxed coding + strict science):**
+   - **Interactive Plane (Relaxed):** T3 Code–style coding experience driving the user's existing subscription-backed coding agents (**Antigravity ACP**, **Codex `app-server`**, **Mistral Vibe ACP**, **Claude Code SDK**) with native subagents/multi-model delegation, collapsible tool-call viewer, image/file attachments, native OS folder picker, syntax-highlighted diffs, and an **"Open in IDE"** launcher. No in-app code editor, no full repo file tree, and no raw PTY terminal (leave heavy editing & terminal to VS Code / Cursor / Antigravity IDE).
+   - **Governed ML Plane (`mlstackd`, Strict):** Exclusive owner of `.mlstack/ledger.db`, isolated Git worktrees (`mlstack/*`), `immutable_paths` / `mutable_paths` locks, Linux `bwrap` + cgroups sandboxing, multi-GPU slot scheduling, zero-token watchdogs, statistical comparisons, TOCTOU-bound approvals, Morning Decision Reports, and branch-only Apply (`mlstack/apply-<run_id>`, leaving `main` untouched).
+3. **UX hierarchy:** `Project → Studies` (each Study exposes Readiness, Live Experiments/GPU telemetry, Lineage/Charts, Auto Mode controls, Morning Summary, and linked Threads directly—without forcing a chat thread first) plus general Repo Threads.
+4. **Multi-provider Auto Mode:** Select any configured subscription-backed provider per study (Antigravity, Codex, Mistral Vibe, Claude Code); add role-based multi-model routing (e.g., frontier planner + cheap log summarizer + adviser review) once single-provider Auto Mode is proven live on real GPUs.
+5. **Remote / mobile overnight supervision (zero React Native):** Port T3 Code's ~300-LOC Tailscale Serve + private-network socket filter + 5-min QR pairing flow onto our mobile-responsive web view. Phone sessions receive `["read", "pause", "steer", "resume", "stop"]` scopes only; `["approve", "unlock", "apply"]` stay **desktop-only** (or behind explicit PIN step-up).
+6. **Legacy retirement:** Retire **both** Classic Web UI (`?ui=classic`, `ProjectPicker.tsx`, `ChatPanel.tsx`) **and** `integrations/pi/` (dropping `@earendil-works/pi-coding-agent` 1.3.0, `typebox`, and the `undici`/`zod` overrides). Keep `mlctl --json` and offline zero-JS HTML5 reports (`mlctl study report`) canonical.
+7. **Compute priority:** Prove real live overnight Auto Mode runs on **local Linux RTX GPU first**, then build Phase 3 `SSHBackend` (referencing `t3code`'s `packages/ssh` ControlMaster & env-probe patterns).
+
+---
+
+## 2. Target Architecture
+
+```mermaid
+flowchart LR
+  subgraph Desktop["apps/desktop (~870 LOC Electron, AppImage/.deb)"]
+    Main["Main Process: spawns mlstackd, holds admin secret, pickFolder, Open-in-IDE, Notifications"]
+    UI["apps/workbench (React 19 + @pierre/diffs + @base-ui/react)"]
+    Main -- "contextBridge + isTrustedSender IPC" --> UI
+  end
+
+  subgraph Phone["Phone Browser (Tailscale Serve HTTPS / LAN)"]
+    Mob["Responsive Web View (QR paired, scoped cookie)"]
+  end
+
+  subgraph Daemon["packages/daemon (mlstackd, Node 22.19+ headless)"]
+    API["Versioned HTTP/SSE API + Scope Auth + Private-Net Filter"]
+    MCP["mlstack-mcp (ML read/propose tools + cross-provider subagents)"]
+    AP["approvals.ts (TOCTOU digest/epoch/SHA binding, human-only)"]
+    AM["AutoModeController (durable queue + checkpoint evals)"]
+    Core["@mlstack/engine + @mlstack/evaluate + @mlstack/autonomy"]
+    API --> AP --> Core
+    API --> AM --> Core
+    MCP --> Core
+  end
+
+  subgraph Providers["integrations/agents/ (Subscription Backends)"]
+    ACP["GenericAcpAdapter (Antigravity, Mistral Vibe, Gemini CLI, ACP Registry)"]
+    CDX["CodexAppServerAdapter (codex app-server, ChatGPT sub)"]
+    CLD["ClaudeAgentAdapter (claude-agent-sdk, Claude sub)"]
+  end
+
+  UI -- "desktop-admin secret" --> API
+  Mob -- "monitor/steer scopes only" --> API
+  AM --> Providers
+  Providers -- "MCP read/propose + delegate_task" --> MCP
+```
+
+---
+
+## 3. Target Repository Layout (After Refactor)
+
+| Path | Responsibility | Status vs. Current |
+| --- | --- | --- |
+| `packages/contracts/` | Shared pure-data experiment/protocol/metrics/evidence/diagnostic contracts (`0` deps, `0` `node:*`) | Keep intact |
+| `packages/engine/` | Execution, detached `worker.js`, `bwrap`/cgroups sandbox, git worktrees, watchdogs, GPU slot scheduler, SQLite WAL `ledger.db`, immutable evidence, async sinks | Keep + fix representative-run selection & harden approval checks |
+| `packages/evaluate/` | Pure comparability, matched-seed bootstrap/permutation stats, diagnostics, promotion eligibility, report data | Keep intact |
+| `packages/autonomy/` | Event-driven `runAutoModeStudy`, state packet assembly, `AgentAdapter`, Pause/Steer/Resume, group-level Decision Reports | Keep + wire durable checkpoint evals & group-level decision delta |
+| `packages/daemon/` (`@mlstack/daemon`) | **NEW** — Headless `mlstackd` server extracted from `apps/workbench/server/`: ML REST/SSE API, scoped auth, private-network socket filter, `approvals.ts`, durable `AutoModeController`, `sanitize.ts`, `mlstack-mcp`, Tailscale Serve & QR pairing | Extract from `apps/workbench/server/` |
+| `packages/cli/` (`@mlstack/cli`) | Canonical `mlctl --json` CLI (`mlctl daemon`, `mlctl study auto`, `mlctl ui`, `mlctl study report`, etc.) | Keep + add `study auto` & daemon client; remove `MLSTACK_ALLOW_NON_INTERACTIVE_APPROVAL` exploit |
+| `integrations/agents/` | Subscription-backed providers: `acp/` (generic ACP stdio client: Antigravity, Mistral Vibe, Gemini CLI, ACP registry), `codex/` (`codex app-server`), `claude/` (`claude-agent-sdk`), `registry.ts` (delegation/subagents) | Generalize `antigravity/` + add `codex/`, `claude/`, `registry.ts` |
+| `integrations/` | `mlflow/`, `trackio/`, `dataset-inspect/`, `memory/`, `helper-python.ts` (**remove `integrations/pi/`**) | Delete `pi/` |
+| `apps/workbench/` | React 19 + Vite 6 frontend (`@pierre/diffs`, `@base-ui/react`, `lucide-react`, 5 ML panels, Study-first workspace, attachments, persisted theme) — **remove Classic UI** | Refactor & upgrade |
+| `apps/desktop/` | **NEW** — Lean ~870-LOC Electron desktop shell (AppImage/`.deb`, native folder picker, "Open in IDE", OS notifications, per-launch `desktop-admin` secret) | Build fresh porting T3 Code patterns |
+| `skills/`, `workflows/`, `profiles/` | Standalone portable Markdown ML methodology & profiles | Keep intact; move `resolveBundledSkillRead` out of deleted `pi/` |
+| `python/`, `examples/`, `docs/`, `test/` | Isolated Python helpers, example projects, operating guides, deterministic + live-validation suites | Clean up Pi/Classic tests; add daemon/desktop/provider suites |
+
+### Retired / Removed Files
+- `integrations/pi/*` (5 files, 632 LOC)
+- Root `cli.ts` Pi interactive runner (replace `mlstack` bin with thin launcher to desktop/UI or `mlctl`, or consolidate cleanly onto `mlctl`)
+- `src/agent.ts`, `src/terminal-ui.ts`, `src/wakeups.ts` (Pi-only re-exports) and `workflowCompletions` Pi re-export in `src/workflows.ts`
+- `apps/workbench/src/ProjectPicker.tsx`, `apps/workbench/src/components/ChatPanel.tsx`, and `?ui=classic` branching in `apps/workbench/src/App.tsx` + `VersionA.tsx`
+- Root `package.json` dependencies: `@earendil-works/pi-coding-agent`, `typebox`, and `overrides` (`undici`, `zod`)
+
+---
+
+## 4. Reference & Port Attribution Plan
+
+All ported patterns derive from MIT-licensed `pingdotgg/t3code` or permissive npm packages (zero upstream trademarks/branding reused; add `THIRD_PARTY_NOTICES.md` before publishing):
+
+| Feature | Reference / Package | License | Target in MLStack | Est. LOC |
+| --- | --- | --- | --- | :---: |
+| Syntax-highlighted unified/split diffs & code blocks | `@pierre/diffs` | MIT / OSS | `apps/workbench/src/components/DiffView.tsx` | ~80 + pkg |
+| Accessible collapsible tool calls, dialogs, Cmd+K | `@base-ui/react`, `lucide-react` | MIT / ISC | `apps/workbench/src/components/ui/` | ~300 + pkg |
+| Electron shell, preload IPC guard, folder picker, Linux IDE launcher, AppImage/`.deb` | `pingdotgg/t3code` (`apps/desktop`, `packages/shared/src/editor.ts`) | MIT | `apps/desktop/` | ~870 |
+| Generic ACP + Codex `app-server` launch + subagent event parsing | `pingdotgg/t3code` (`provider-acp-registry`, `codexLaunchArgs`, `subagentSessions.ts`) | MIT | `integrations/agents/` | ~1,400 |
+| Tailscale Serve + private-net socket filter + QR pairing + scoped cookies | `pingdotgg/t3code` (`packages/tailscale`, `startupAccess.ts`, `PairingGrantStore.ts`, `auth/http.ts`) | MIT | `packages/daemon/src/remote/` | ~300 |
+| Phase 3 SSH ControlMaster + remote env probes | `pingdotgg/t3code` (`packages/ssh`) | MIT | `packages/engine/src/ssh-backend.ts` *(Phase 3)* | ~600 |
+
+---
+
+## 5. Sprint-by-Sprint Execution Roadmap
+
+### Sprint 18 · Legacy Retirement & Clean Baseline (~2–3 days)
+**Goal:** Delete Pi and Classic UI cleanly so every subsequent sprint builds on a lean, zero-legacy codebase.
+
+- [ ] Move `resolveBundledSkillRead` (if still needed by `skills-workflows-standalone.test.ts`) out of `integrations/pi/agent.ts` into `workflows/index.ts`.
+- [ ] Audit `test/agent.test.ts` and `test/v04-integration.test.ts` and migrate any non-Pi core/memory/workflow assertions into core test suites so zero non-Pi regression coverage is lost.
+- [ ] Remove `integrations/pi/`, `src/agent.ts`, `src/terminal-ui.ts`, `src/wakeups.ts`, Pi-only tests (`test/agent.test.ts`, `test/terminal-runtime.test.ts`, `test/terminal-ui.test.ts`, `test/v04-integration.test.ts`), and Pi chat code in `cli.ts` (make `mlstack` bin a clean wrapper around `mlctl` / desktop launcher).
+- [ ] Remove `@earendil-works/pi-coding-agent`, `typebox`, and `undici`/`zod` overrides from root `package.json` and regenerate `package-lock.json`.
+- [ ] Remove Classic Web UI: delete `apps/workbench/src/ProjectPicker.tsx`, `apps/workbench/src/components/ChatPanel.tsx`, `?ui=classic` fallback paths in `App.tsx` / `VersionA.tsx`, and Classic-only rollback assertions in `apps/workbench/test/cutover.test.tsx` & `test/sprint17-cutover.test.ts` (moving `ChatPanelProps` / `Conversation` / `Registry` / `Thread` types into `apps/workbench/src/types.ts`).
+- [ ] Update `test/package-boundaries.test.ts`, `AGENTS.md`, and `README.md` to reflect zero Pi/TypeBox dependencies and Version A as the sole frontend.
+- [ ] **Gate:** `npm run check`, `npm test`, `npm run demo`, and `git diff --check` pass with 0 failures, 0 skips, 0 cycles.
+
+---
+
+### Sprint 19 · Headless `mlstackd` Extraction & Core P0/P1 Fixes (~4–6 days)
+**Goal:** Separate the governed ML backend from the browser SPA and close all P0/P1 safety & scientific correctness bugs found during the deep audit.
+
+- [ ] Create private workspace `packages/daemon/` (`@mlstack/daemon`, binary `mlstackd`) depending on `@mlstack/contracts`, `@mlstack/engine`, `@mlstack/evaluate`, `@mlstack/autonomy`, `@mlstack/cli`.
+- [ ] Move `approvals.ts`, `auto-mode-controller.ts`, `sanitize.ts`, `history.ts`, `mock-acp.ts`, and the ML + chat + SSE HTTP routes out of `apps/workbench/server/` into `packages/daemon/src/`, splitting monolithic `http.ts` (1,892 LOC) into clean route modules (`routes/projects.ts`, `routes/studies.ts`, `routes/runs.ts`, `routes/approvals.ts`, `routes/auto-mode.ts`, `routes/chat.ts`, `routes/events.ts`, `server.ts`).
+- [ ] Replace `index.html`-only token auth with a **versioned, scope-based auth layer**:
+  - `desktop-admin` token (supplied via Electron IPC / stdin pipe, never written to repo or agent env): full scopes including `approve`, `unlock`, `apply`.
+  - `browser-local` session token (for standalone `mlctl ui` web mode): loopback-only + Origin/`Sec-Fetch-Site` check + CSRF header.
+  - `remote-monitor` scope set (`read`, `pause`, `steer`, `resume`, `stop` only — `approve`/`unlock`/`apply` fail closed with HTTP 403 unless explicit desktop/PIN step-up).
+  - Add socket-level `acceptsPrivateNetworkConnection` filter (~30 LOC) to close DNS-rebinding & direct-LAN exposure.
+- [ ] **P0 Security Fix (Approval Forgery):** Remove the exploitable `MLSTACK_ALLOW_NON_INTERACTIVE_APPROVAL=1` / PTY `--yes` self-approval bypass in `packages/cli/src/mlctl.ts` (`requireHumanApproval`). Route approvals through `mlstackd` with human-intent tokens (or daemon-spawned `zenity` confirmation dialog for CLI-only workflows, plus an explicit test-only hook isolated from production binaries). Document honest trust boundaries for unsandboxed interactive agents.
+- [ ] **P1 Fix (Durable Checkpoint Evals):** Wire `onCheckpointSaved` in `packages/daemon`'s `AutoModeController` and persist pending checkpoint eval queue / wakeup cursor in SQLite WAL so coordinator restarts never drop queued mid-training evaluations.
+- [ ] **P1 Fix (Group-Level Decision Report):** Fix `packages/autonomy/src/decision-report.ts` and `packages/engine/src/study.ts` so multi-seed promoted candidate groups report **group-level** mean, delta, bootstrap CI, `P(improve)`, and permutation p-value rather than a single strongest-seed representative.
+- [ ] Add `mlctl study auto <study_id>` (attaches to/starts `mlstackd` coordinator headlessly) so unattended Auto Mode runs survive closing every UI window.
+- [ ] **Gate:** Migrate and pass all Sprint 11–17 server/hardening/remediation tests against `@mlstack/daemon`, plus new regression tests for P0 approval-forgery rejection, checkpoint-eval restart recovery, and group-level decision report parity.
+
+---
+
+### Sprint 20 · Study-First Workspace & High-Impact UI Ports (~4–5 days)
+**Goal:** Turn `apps/workbench/` into a sharp, Study-first ML interface with real syntax-highlighted diffs, collapsible tool calls, attachments, and persisted preferences.
+
+- [ ] **Study-first navigation (`Project → Studies` + Repo Threads):** Decouple the Experiments control plane from requiring an active chat thread. Selecting any Study opens its live dashboard directly (Readiness, Auto Mode + GPU slots, Trajectory/Pareto/Lineage charts, Run Inspector, Morning Summary & Apply) alongside linked Study Threads and general Repo Threads.
+- [ ] **Native browser fallback folder picker:** Add `POST /api/system/pick-folder` in `mlstackd` calling `zenity --file-selection --directory` on Linux (with manual path fallback when headless) so even browser-mode `mlctl ui` has a real folder picker immediately.
+- [ ] **Drop-in `@pierre/diffs`:** Replace raw `<pre>` diffs in `EvidenceAndDecision.tsx` and `ReadinessCard.tsx` (candidate patches, run diffs, unlock patches) with unified/split syntax-highlighted `<CodeView>` from `@pierre/diffs`.
+- [ ] **Drop-in `@base-ui/react` + `lucide-react`:** Upgrade tool-call / subagent activity rows to accessible collapsible disclosures, add a `Cmd+K` command palette (switch projects/studies/runs/actions), and add clean error boundaries + loading states.
+- [ ] **Composer upgrades & persistence:** Add image/file attachment strip to the interactive composer, persist dark/light/system theme + sidebar/panel layout in `localStorage`, and add browser/SSE notifications on Auto Mode terminal/pause/unlock events.
+- [ ] **Gate:** `npm run check`, `npm test` (including updated React/jsdom workbench tests), and headless Chromium smoke check across desktop + `390 × 844` mobile viewports with 0 console/page errors.
+
+---
+
+### Sprint 21 · Lean Electron Desktop App (`apps/desktop/`, ~870 LOC) (~4–5 days)
+**Goal:** Deliver the real Linux Desktop Application porting T3 Code's 5 proven Electron patterns with zero bloat.
+
+- [ ] Create `apps/desktop/` workspace (`@mlstack/desktop`) with plain TypeScript + Electron + `electron-builder`:
+  - `src/backend.ts` (~150 LOC): spawn `mlstackd` as a separate detached-safe Node 22 process on a free loopback port, pass per-launch `desktop-admin` secret via stdin/FD (not argv/public env), poll `/health`, gracefully SIGTERM only `mlstackd` on quit (**detached training jobs survive app close**).
+  - `src/preload.ts` (~80 LOC) + `src/ipc.ts` (~120 LOC): `contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`, `isTrustedSender` frame validation on every IPC channel (`pickFolder`, `openInEditor`, `probeEditors`, `notify`, `getBootstrap`).
+  - `src/editors.ts` (~150 LOC): Linux "Open in IDE" detector & launcher (`code`, `cursor`, `antigravity-ide`/`agy-ide`, `zeditor`) using `--version` impostor checks (port from `t3code`'s `packages/shared/src/editor.ts`).
+  - `src/main.ts` (~200 LOC) + `src/notifications.ts` (~30 LOC): window state persistence, native `dialog.showOpenDialog({ properties: ['openDirectory', 'createDirectory'] })`, native `Electron.Notification` on Auto Mode finish/pause/unlock.
+  - `electron-builder.yml` (~60 LOC): Linux `AppImage` + `.deb` targets (**explicitly NO Snap/Flatpak** so `bwrap` user namespaces and `/dev/nvidia*` passthrough stay unbroken).
+- [ ] Wire `apps/workbench/` to detect `window.mlstackDesktop` preload bridge seamlessly (using native Electron `pickFolder` + `openInEditor` + `desktop-admin` token in desktop mode, falling back cleanly to `zenity` + browser session token in `mlctl ui` web mode).
+- [ ] **Gate:** Automated IPC/preload security tests, real Linux Electron launch smoke test, `AppImage` build verification, and detached-job survival check across Electron app quit & relaunch.
+
+---
+
+### Sprint 22 · Multi-Provider Subscriptions, `mlstack-mcp` Subagents & Tailscale Mobile (~1.5–2 weeks)
+**Goal:** Unlock all subscription-backed coding agents, cross-provider subagent delegation, and secure phone supervision of overnight GPU runs.
+
+- [ ] **Generic `AcpAgentAdapter` (`integrations/agents/acp/`, ~200 LOC):** Generalize `integrations/agents/antigravity/` so any stdio ACP CLI plugs in via `{ id, command, args, env }` — immediately supporting **Antigravity (`agy acp`)**, **Mistral Vibe**, **Gemini CLI**, and ACP Registry agents (`npx`/`uvx`/binary), with per-model thinking/effort discovery and fail-closed Auto Mode permissions.
+- [ ] **`CodexAppServerAdapter` (`integrations/agents/codex/`, ~500 LOC):** Reuse our stdio JSON-RPC framing to drive `codex app-server -c thread_unload_delay_secs=0` using the user's **ChatGPT Plus/Pro subscription** (`codex login`), plus model catalog & reasoning effort options.
+- [ ] **`ClaudeAgentAdapter` (`integrations/agents/claude/`, ~400 LOC):** Wrap `@anthropic-ai/claude-agent-sdk` using the user's **Claude Pro/Max subscription** (`claude login`).
+- [ ] **Provider & Model Picker in UI:** Select provider + model + effort per interactive thread AND per Auto Mode study, surfacing auth status clearly without ever silently substituting models or falling back to paid API keys.
+- [ ] **`mlstack-mcp` Server inside `mlstackd` (~300 LOC):** Expose two tool groups over local MCP to any connected agent:
+  - *ML Control Plane (read & propose only — NEVER approve):* `mlstack_status`, `mlstack_study_readiness`, `mlstack_run_propose`, `mlstack_compare`, `mlstack_dataset_inspect`, `mlstack_logs`.
+  - *Cross-Provider Subagents (`AgentRegistry` + `delegate_task` + `extractAcpSubagentSessionEvent`):* `orchestrator_capabilities`, `delegate_task`, `task_status`, `task_cancel` — enabling multi-model workflows (e.g., Antigravity delegating cheap analysis to Mistral Flash or review to Codex).
+- [ ] **Tailscale Serve + QR Mobile Supervision (`packages/daemon/src/remote/`, ~300 LOC):**
+  - Port `manageTailscaleServe` (`tailscale serve --bg --https=443 http://127.0.0.1:PORT`, 30s health repair, route ownership check).
+  - Single-use 5-min `PairingGrantStore` (SQLite) + QR code in Desktop UI ("Pair Phone") → port-scoped `HttpOnly; SameSite=Lax` cookie session with **monitor/steer scopes only** (`read`, `pause`, `steer`, `resume`, `stop`), rejecting `approve`/`unlock`/`apply` with HTTP 403.
+- [ ] **Gate:** Offline mock-driver tests for Generic ACP, Codex `app-server`, Claude SDK, `mlstack-mcp` delegation, and Tailscale/QR scoped-auth rejection (proving a paired phone session can pause/steer/resume but receives 403 on approve/unlock/apply).
+
+---
+
+### Sprint 23 · Live RTX GPU Validation & New Git Repository Migration (~1 week)
+**Goal:** Prove MLStack v2.0 end-to-end on real hardware with real subscription providers, complete licensing/cleanliness hygiene, and migrate to the new GitHub repository.
+
+- [ ] **Live RTX GPU Overnight Validation (Defense Evidence):**
+  - Run **2–3 real live Auto Mode studies** on the local RTX GPU using real **Antigravity ACP**, **Codex**, and **Mistral Vibe** providers on real ML repos (e.g., char-level nanoGPT + vision/tabular benchmark).
+  - Explicitly exercise and record:
+    1. Multi-seed statistically verified candidate improvement (`bootstrap_ci`, `P(improve)`, `paired_permutation_p_value`) + Morning Decision Report + branch-only Apply (`main` untouched).
+    2. Live watchdog termination recovery (`nan_inf` / divergence / OOM) + Pause → Steer → Resume (tested from a paired phone over Tailscale/LAN!).
+    3. Deliberate reward-hacking / immutable-path tamper block + human-confirmed Unlock bumping `protocol_epoch` (`1 → 2`).
+    4. Mid-training standalone checkpoint evaluation on a live training run.
+  - Archive reproducible evidence bundles & offline HTML5 reports under `docs/validation-v2.md`.
+- [ ] **Pre-Migration Repo Hygiene:**
+  - Choose and add an explicit open-source `LICENSE` file (e.g., MIT or Apache-2.0) and `THIRD_PARTY_NOTICES.md` (crediting MIT `pingdotgg/t3code` ported patterns, `@pierre/diffs`, `@base-ui/react`, `lucide-react`).
+  - Run full clean-checkout verification (`git archive` → `npm ci --ignore-scripts` → `npm run check` → `npm test` → `npm run demo` → `apps/desktop` AppImage build).
+  - Run secret/credential scan across all tracked files (ensure zero `.mlstack/`, `work/`, auth tokens, or personal paths are tracked).
+  - Refresh `README.md`, `CONTRIBUTING.md`, `AGENTS.md`, and `docs/` for v2.0.
+- [ ] **Create & Push New GitHub Repository:**
+  - Create the new GitHub repository via `gh repo create` (confirm repository name, visibility, and whether to start with a clean v2.0 initial commit or push full refactored history).
+  - Push `main`, tag `v2.0.0`, verify GitHub Actions CI passes green on the new repository.
+
+---
+
+### Phase 3 (Post-v2.0 / Next Milestone)
+- [ ] **Remote Linux GPU Compute (`SSHBackend`):** Implement `ExecutionBackend` over SSH in `@mlstack/engine`, porting `t3code`'s `packages/ssh/` ControlMaster multiplexing, stdin-piped POSIX GPU/CUDA/Python probes, and lockfile launch/adopt lifecycle.
+- [ ] **Role-Based Multi-Model Auto Mode:** Configurable planner / cheap log-summarizer / adviser routing per study.
+
+---
+
+## 6. Non-Negotiable Safety Invariants (v2.0 Updated)
+
+1. **Governed Plane Isolation:** Interactive host agents (even in relaxed mode) never self-approve studies, unlocks, or applies, never mutate `.mlstack/ledger.db` directly, and never write into Engine-owned `mlstack/*` worktrees.
+2. **TOCTOU Approval Binding:** Every `Approve Study`, `Approve Unlock`, `Reject Unlock`, and `Apply Change` binds cryptographically to exact commands, budgets, immutable SHA-256 digests, protocol epoch, and pinned Git commits, verified inside SQLite transactions.
+3. **Detached Lifecycle Independence:** Closing Electron, disconnecting a phone, or cancelling an interactive chat turn never kills active detached training workers or corrupts study state.
+4. **Independent Failure Reporting:** Process exit, metric ingestion, artifact capture, and MLflow/Trackio sink publication are always tracked and reported separately.
+5. **No Silent Substitution:** Never silently substitute an unavailable provider/model or fall back from a subscription CLI to a paid API key.
+6. **Hardware-Safe Linux Packaging:** Desktop builds ship as AppImage/`.deb` only—never Snap/Flatpak confinement that breaks `bwrap` sandboxing or `/dev/nvidia*` GPU access.
