@@ -28,8 +28,8 @@ import {
   type CreateAutonomousStudyInput,
 } from '@mlstack/engine';
 import type { AgentAdapter } from '@mlstack/autonomy';
-import { createWorkbenchServer, type WorkbenchServerHandle } from '../apps/workbench/server/http.js';
-import { History } from '../apps/workbench/server/history.js';
+import { createWorkbenchServer, type WorkbenchServerHandle } from '../apps/workbench/server/index.js';
+import { History } from '@mlstack/daemon';
 import { parseAcpSessionConfig } from '../integrations/agents/antigravity/protocol.js';
 import { commitGitFixture, settled, spec, until } from './fixtures.js';
 

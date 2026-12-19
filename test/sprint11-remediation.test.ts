@@ -50,7 +50,7 @@ import {
 import { opApproveStudyUnlock } from '@mlstack/cli';
 import { AntigravityAcpAdapter } from '../integrations/agents/antigravity/index.js';
 import { createWorkbenchServer } from '../apps/workbench/server/index.js';
-import { ApprovalBindingStore } from '../apps/workbench/server/approvals.js';
+import { ApprovalBindingStore } from '@mlstack/daemon';
 import {
   AsyncEpochGuard,
   applyRunSelectionChange,

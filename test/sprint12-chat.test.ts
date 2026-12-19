@@ -5,8 +5,8 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { createWorkbenchServer } from '../apps/workbench/server/http.js';
-import { createUiEventStream, sanitizeInteractiveTurnResult } from '../apps/workbench/server/sanitize.js';
+import { createWorkbenchServer } from '../apps/workbench/server/index.js';
+import { createUiEventStream, sanitizeInteractiveTurnResult } from '@mlstack/daemon';
 import {
   acceptScopedChatSseEvent, beginScopedChatTurn, createScopedChatState, finishScopedChatTurn,
   setScopedChatDraft, studyScopeKey,

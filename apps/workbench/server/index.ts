@@ -1,34 +1,93 @@
 export {
   ApprovalBindingStore,
-  type ApplyApprovalReviewBinding,
-  type ApprovalKind,
-  type ApprovalReviewBinding,
-  type StudyApprovalReviewBinding,
-  type UnlockApprovalReviewBinding,
-} from './approvals.js';
-export {
   AutoModeController,
-  type AutoModeState,
-  type LiveAutoModeStatus,
-} from './auto-mode-controller.js';
-export {
-  createWorkbenchServer,
-  type WorkbenchServerHandle,
-  type WorkbenchServerOptions,
-} from './http.js';
-export { MockAntigravityAcpAdapter, type MockAntigravityOptions } from './mock-acp.js';
-export {
+  History,
+  MOCK_ACP_SESSION_CONFIG,
+  MockAntigravityAcpAdapter,
+  acceptsPrivateNetworkConnection,
+  createDaemonServer,
+  createUiEventStream,
+  isAllowedHostHeader,
+  isLoopbackAddress,
+  isPrivateIpAddress,
+  readSecretFromFd,
   sanitizeInteractiveTurnResult,
   sanitizeUiTurnEvent,
   sanitizeUiTurnEvents,
+  startDaemonServer,
+  streamAutoModeTurn,
+  type ApplyApprovalReviewBinding,
+  type ApprovalKind,
+  type ApprovalReviewBinding,
+  type AutoModeState,
+  type DaemonServerHandle,
+  type DaemonServerOptions,
+  type LiveAutoModeStatus,
+  type MockAntigravityOptions,
   type SafeUiTurnEvent,
-} from './sanitize.js';
+  type StartDaemonOptions,
+  type StudyApprovalReviewBinding,
+  type UnlockApprovalReviewBinding,
+} from '@mlstack/daemon';
 
-import { createWorkbenchServer, type WorkbenchServerOptions } from './http.js';
+import { existsSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  createDaemonServer,
+  startDaemonServer,
+  type DaemonAdapterResolver,
+  type DaemonServerHandle,
+  type DaemonServerOptions,
+  type StartDaemonOptions,
+} from '@mlstack/daemon';
+import {
+  AntigravityAcpAdapter,
+  discoverAntigravityAcpBinary,
+} from '../../../integrations/agents/antigravity/index.js';
 
-export interface StartWorkbenchUiOptions extends WorkbenchServerOptions {
-  /** If true, return immediately with handle info without blocking on SIGINT (used by tests). */
-  noWait?: boolean;
+export type WorkbenchServerOptions = DaemonServerOptions;
+export type WorkbenchServerHandle = DaemonServerHandle;
+export type StartWorkbenchUiOptions = StartDaemonOptions;
+
+function defaultStaticDir(): string {
+  const here = dirname(fileURLToPath(import.meta.url));
+  // Compiled path: <repoRoot>/dist/apps/workbench/server/index.js -> <repoRoot>/apps/workbench/dist/web
+  const fromDist = resolve(here, '../../../../apps/workbench/dist/web');
+  if (existsSync(fromDist)) return fromDist;
+  // Fallback when invoked from source tree
+  return resolve(here, '../dist/web');
+}
+
+export const resolveAntigravityDefaultAdapter: DaemonAdapterResolver = () => {
+  try {
+    const found = discoverAntigravityAcpBinary();
+    return {
+      adapter: new AntigravityAcpAdapter({ executablePath: found.executable, args: found.args }),
+      acpMode: 'antigravity',
+      acpDetail: `CLI found via ${found.source}. Each turn opens a fresh ACP session. Sign in with agy before use.`,
+    };
+  } catch {
+    return {
+      adapter: null,
+      acpMode: 'antigravity',
+      acpDetail: 'ACP unavailable. Install agy on PATH, sign in and restart, or explicitly launch with --mock-acp.',
+    };
+  }
+};
+
+/**
+ * Compatibility launcher wiring Version A static assets and Antigravity ACP discovery into `@mlstack/daemon`.
+ */
+export async function createWorkbenchServer(
+  options: WorkbenchServerOptions,
+): Promise<WorkbenchServerHandle> {
+  return createDaemonServer({
+    ...options,
+    staticDir: options.staticDir ?? defaultStaticDir(),
+    resolveDefaultAdapter: options.resolveDefaultAdapter ?? resolveAntigravityDefaultAdapter,
+    browserLocal: options.browserLocal ?? true,
+  });
 }
 
 /**
@@ -43,36 +102,18 @@ export async function startWorkbenchUi(options: StartWorkbenchUiOptions): Promis
   acp_mode: 'antigravity' | 'mock';
   acp_detail: string;
 }> {
-  const handle = await createWorkbenchServer(options);
-  const info = {
-    url: handle.url,
-    host: handle.host,
-    port: handle.port,
-    project: options.projectRoot,
-    acp_mode: handle.acpMode,
-    acp_detail: handle.acpDetail,
-  };
-
-  if (options.noWait) {
-    await handle.close();
-    return info;
-  }
-
-  console.error(`MLStack Workbench listening at ${handle.url}`);
-  console.error(`Project: ${options.projectRoot}`);
-  console.error(`Agent backend: ${handle.acpMode} (${handle.acpDetail})`);
-  if (handle.storageWarning) console.error(handle.storageWarning);
-  console.error('Press Ctrl+C to stop.');
-
-  await new Promise<void>(resolveWait => {
-    const shutdown = () => {
-      process.off('SIGINT', shutdown);
-      process.off('SIGTERM', shutdown);
-      void handle.close().finally(resolveWait);
-    };
-    process.on('SIGINT', shutdown);
-    process.on('SIGTERM', shutdown);
+  const info = await startDaemonServer({
+    ...options,
+    staticDir: options.staticDir ?? defaultStaticDir(),
+    resolveDefaultAdapter: options.resolveDefaultAdapter ?? resolveAntigravityDefaultAdapter,
+    browserLocal: options.browserLocal ?? true,
   });
-
-  return info;
+  return {
+    url: info.url,
+    host: info.host,
+    port: info.port,
+    project: info.project,
+    acp_mode: info.acp_mode,
+    acp_detail: info.acp_detail,
+  };
 }

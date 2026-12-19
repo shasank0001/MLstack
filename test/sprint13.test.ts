@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, readFileSync, statSync, mkdirSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { History } from '../apps/workbench/server/history.js';
+import { History } from '@mlstack/daemon';
 import { Store } from '@mlstack/engine';
 
 function fixture(t: test.TestContext) {
@@ -56,7 +56,7 @@ test('unsafe private storage uses temporary memory only', t => {
 });
 
 import { cpSync, writeFileSync, renameSync, chmodSync, readdirSync } from 'node:fs';
-import { createWorkbenchServer, type WorkbenchServerHandle } from '../apps/workbench/server/http.js';
+import { createWorkbenchServer, type WorkbenchServerHandle } from '../apps/workbench/server/index.js';
 import { approve, createAutonomousStudy, createStudy, launch, propose, runDirectory } from '@mlstack/engine';
 import { commitGitFixture, settled, spec, until } from './fixtures.js';
 import type { AgentAdapter, AgentTurnRequest } from '@mlstack/autonomy';

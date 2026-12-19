@@ -9,6 +9,8 @@ import * as engine from '@mlstack/engine';
 import * as evaluate from '@mlstack/evaluate';
 import * as autonomy from '@mlstack/autonomy';
 import * as cliPkg from '@mlstack/cli';
+import * as daemonPkg from '@mlstack/daemon';
+import * as workbenchServer from '../apps/workbench/server/index.js';
 import * as workflows from '../workflows/index.js';
 import * as profiles from '../workflows/profiles.js';
 import * as mlflowIntegration from '../integrations/mlflow/index.js';
@@ -78,6 +80,12 @@ const PACKAGE_POLICIES: Record<string, PackagePolicy> = {
     allowNodeBuiltins: true,
     allowExternalDeps: false,
     forbiddenExternalPrefixes: ['@earendil-works/', 'typebox'],
+  },
+  '@mlstack/daemon': {
+    allowedWorkspaceDeps: ['@mlstack/contracts', '@mlstack/engine', '@mlstack/evaluate', '@mlstack/autonomy', '@mlstack/cli'],
+    allowNodeBuiltins: true,
+    allowExternalDeps: false,
+    forbiddenExternalPrefixes: ['@earendil-works/', 'typebox', 'react', 'vite'],
   },
 };
 
@@ -252,6 +260,15 @@ test('compatibility re-exports match @mlstack/contracts and preserve executionDi
   assert.equal(renderStudyReportHtml, cliPkg.renderStudyReportHtml);
   assert.equal(writeStudyReportHtml, cliPkg.writeStudyReportHtml);
   assert.equal(runMlctl, cliPkg.runMlctl);
+  assert.equal(workbenchServer.ApprovalBindingStore, daemonPkg.ApprovalBindingStore);
+  assert.equal(workbenchServer.AutoModeController, daemonPkg.AutoModeController);
+  assert.equal(workbenchServer.History, daemonPkg.History);
+  assert.equal(workbenchServer.MockAntigravityAcpAdapter, daemonPkg.MockAntigravityAcpAdapter);
+  assert.equal(workbenchServer.sanitizeInteractiveTurnResult, daemonPkg.sanitizeInteractiveTurnResult);
+  assert.equal(workbenchServer.createUiEventStream, daemonPkg.createUiEventStream);
+  assert.equal(workbenchServer.streamAutoModeTurn, daemonPkg.streamAutoModeTurn);
+  assert.equal(workbenchServer.createDaemonServer, daemonPkg.createDaemonServer);
+  assert.equal(workbenchServer.acceptsPrivateNetworkConnection, daemonPkg.acceptsPrivateNetworkConnection);
   assert.equal(buildRunTree, autonomy.buildRunTree);
   assert.equal(compareRunsStatistical, autonomy.compareRunsStatistical);
   assert.equal(runMutableDiffVsParent, autonomy.runMutableDiffVsParent);

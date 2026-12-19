@@ -20,7 +20,7 @@ import {
   type CreateAutonomousStudyInput,
 } from '@mlstack/engine';
 import { buildDecisionReportPreview } from '@mlstack/autonomy';
-import { createWorkbenchServer, type WorkbenchServerHandle } from '../apps/workbench/server/http.js';
+import { createWorkbenchServer, type WorkbenchServerHandle } from '../apps/workbench/server/index.js';
 import { commitGitFixture, settled, spec } from './fixtures.js';
 
 function makeApi(server: WorkbenchServerHandle, clientId = 'tab-1') {

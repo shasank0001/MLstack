@@ -4,7 +4,7 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } f
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { approve, createStudy, importExternalRun, launch, propose, runDirectory, Store } from '@mlstack/engine';
-import { createWorkbenchServer, type WorkbenchServerHandle } from '../apps/workbench/server/http.js';
+import { createWorkbenchServer, type WorkbenchServerHandle } from '../apps/workbench/server/index.js';
 import { commitGitFixture, settled, spec } from './fixtures.js';
 
 function makeApi(server: WorkbenchServerHandle) {

@@ -1,5 +1,5 @@
 import './workbench-state.js';
-import { streamAutoModeTurn, type SafeUiTurnEvent } from '../apps/workbench/server/sanitize.js';
+import { createDaemonServer, streamAutoModeTurn, type SafeUiTurnEvent } from '@mlstack/daemon';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { connect } from 'node:net';
@@ -7,12 +7,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { runMlctl } from '@mlstack/cli';
-import { createWorkbenchServer } from '../apps/workbench/server/http.js';
+import { createWorkbenchServer } from '../apps/workbench/server/index.js';
 
 test('workbench rejects non-loopback binds at both entry points before listening', async () => {
   let launches = 0;
   for (const host of ['0.0.0.0', '::', '::ffff:127.0.0.1', '192.0.2.1', 'example.org', '', '[::1]x']) {
     await assert.rejects(createWorkbenchServer({ projectRoot: tmpdir(), port: 0, mockAcp: true, host }), /loopback/);
+    await assert.rejects(createDaemonServer({ projectRoot: tmpdir(), port: 0, mockAcp: true, host }), /loopback/);
     await assert.rejects(runMlctl(['ui', '--host', host], {
       extensions: { launchWorkbenchUi: async () => { launches++; } },
     }), /loopback/);
