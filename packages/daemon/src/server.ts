@@ -30,6 +30,7 @@ import type {
   DaemonAgentSessionConfig,
   DaemonServerHandle,
   DaemonServerOptions,
+  DaemonStartInfo,
   ResolvedDaemonAdapter,
   StartDaemonOptions,
 } from './types.js';
@@ -503,9 +504,11 @@ export async function createDaemonServer(
       }
       ctx.sseClients.clear();
     }
-    await new Promise<void>((resolveClose, rejectClose) => {
+    const closePromise = new Promise<void>((resolveClose, rejectClose) => {
       server.close(err => (err ? rejectClose(err) : resolveClose()));
     });
+    server.closeAllConnections?.();
+    await closePromise;
     if (runtimeFile) {
       removeDaemonRuntimeMetadata(instanceId);
     }
@@ -534,17 +537,9 @@ export async function createDaemonServer(
 /**
  * Start `mlstackd` and wait until SIGINT/SIGTERM (unless `noWait` is true).
  */
-export async function startDaemonServer(options: StartDaemonOptions): Promise<{
-  url: string;
-  host: string;
-  port: number;
-  project: string;
-  acp_mode: 'antigravity' | 'mock';
-  acp_detail: string;
-  headless: boolean;
-}> {
+export async function startDaemonServer(options: StartDaemonOptions): Promise<DaemonStartInfo> {
   const handle = await createDaemonServer(options);
-  const info = {
+  const info: DaemonStartInfo = {
     url: handle.url,
     host: handle.host,
     port: handle.port,
@@ -553,6 +548,8 @@ export async function startDaemonServer(options: StartDaemonOptions): Promise<{
     acp_detail: handle.acpDetail,
     headless: handle.headless,
   };
+
+  options.onReady?.(info);
 
   if (options.noWait) {
     await handle.close();

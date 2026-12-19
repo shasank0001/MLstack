@@ -157,7 +157,19 @@ export interface DaemonServerHandle {
   close: () => Promise<void>;
 }
 
+export interface DaemonStartInfo {
+  url: string;
+  host: string;
+  port: number;
+  project: string;
+  acp_mode: 'antigravity' | 'mock';
+  acp_detail: string;
+  headless: boolean;
+}
+
 export interface StartDaemonOptions extends DaemonServerOptions {
   /** If true, return immediately with handle info without blocking on SIGINT (used by tests). */
   noWait?: boolean;
+  /** Invoked as soon as the daemon binds and is ready to accept connections (never includes secrets). */
+  onReady?: (info: DaemonStartInfo) => void;
 }

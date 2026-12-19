@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { closeSync, existsSync, mkdtempSync, openSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
@@ -586,4 +586,103 @@ test('POST /api/chat/turn validates attachments, redacts secrets, avoids disk wr
     });
     assert.equal(res.status, 400, `expected 400 for ${c.label}, got ${res.status}`);
   }
+});
+
+test('mlstackd bin --no-browser-local suppresses HTML token injection and emits immediate --json ready line', async t => {
+  const dir = withIsolatedState(t);
+  const repo = initSampleRepo(dir);
+  const staticDir = join(dir, 'static');
+  execFileSync('mkdir', ['-p', staticDir]);
+  writeFileSync(join(staticDir, 'index.html'), '<html><head><title>Desktop</title></head><body>ok</body></html>');
+
+  const binPath = join(process.cwd(), 'dist', 'bin.js');
+  const spawnCli = (extraArgs: string[], adminToken: string) => {
+    const child = spawn(
+      process.execPath,
+      [binPath, '--project', repo, '--port', '0', '--static-dir', staticDir, '--admin-token-stdin', '--mock-acp', '--json', ...extraArgs],
+      {
+        stdio: ['pipe', 'pipe', 'pipe'],
+        env: { ...process.env, XDG_STATE_HOME: join(dir, `xdg-${randomBytes(4).toString('hex')}`) },
+      },
+    );
+    child.stdin.write(`${adminToken}\n`);
+    child.stdin.end();
+    return child;
+  };
+
+  const readReadyLine = async (child: ReturnType<typeof spawn>, adminToken: string) => {
+    let stdout = '';
+    let stderr = '';
+    child.stderr!.setEncoding('utf8');
+    child.stderr!.on('data', chunk => {
+      stderr += chunk;
+    });
+    const line = await new Promise<string>((resolveLine, rejectLine) => {
+      const timer = setTimeout(() => {
+        rejectLine(new Error(`Timed out waiting for mlstackd --json ready line. stderr=${stderr}`));
+      }, 10_000);
+      child.stdout!.setEncoding('utf8');
+      child.stdout!.on('data', chunk => {
+        stdout += chunk;
+        const nl = stdout.indexOf('\n');
+        if (nl >= 0) {
+          clearTimeout(timer);
+          resolveLine(stdout.slice(0, nl).trim());
+        }
+      });
+      child.once('exit', (code, signal) => {
+        clearTimeout(timer);
+        rejectLine(new Error(`mlstackd exited early (code=${code}, signal=${signal}). stderr=${stderr}`));
+      });
+    });
+    assert.ok(!line.includes(adminToken), 'ready JSON must NEVER include admin token');
+    return JSON.parse(line) as { url: string; host: string; port: number; headless: boolean };
+  };
+
+  // 1. With --no-browser-local and --require-auth-for-reads: zero browser-local token in HTML, strict auth on reads.
+  const adminToken = randomBytes(32).toString('hex');
+  const child = spawnCli(['--no-browser-local', '--require-auth-for-reads'], adminToken);
+  t.after(() => {
+    if (child.exitCode === null) child.kill('SIGKILL');
+  });
+  const ready = await readReadyLine(child, adminToken);
+  assert.equal(ready.headless, false);
+  assert.ok(ready.port > 0);
+
+  const html = await (await fetch(`${ready.url}/`)).text();
+  assert.ok(!html.includes('mlstack-session-token'), 'index.html must NOT inject mlstack-session-token with --no-browser-local');
+  assert.ok(!html.includes(adminToken), 'index.html must NEVER inject adminToken');
+
+  assert.equal((await fetch(`${ready.url}/api/health`)).status, 403);
+  assert.equal((await fetch(`${ready.url}/api/projects`)).status, 403);
+
+  const authHeaders = { 'X-MLStack-Token': adminToken };
+  assert.equal((await fetch(`${ready.url}/api/health`, { headers: authHeaders })).status, 200);
+  const sessionRes = await fetch(`${ready.url}/api/auth/session`, { headers: authHeaders });
+  assert.equal(sessionRes.status, 200);
+  assert.equal(((await sessionRes.json()) as { role: string }).role, 'desktop-admin');
+  assert.equal((await fetch(`${ready.url}/api/projects`, { headers: authHeaders })).status, 200);
+
+  const exitCode = await new Promise<number | null>(resolveExit => {
+    child.once('exit', code => resolveExit(code));
+    child.kill('SIGTERM');
+  });
+  assert.equal(exitCode, 0);
+
+  // 2. Backwards compatibility: omitting --no-browser-local with --static-dir still injects browser-local (never adminToken).
+  const adminToken2 = randomBytes(32).toString('hex');
+  const child2 = spawnCli([], adminToken2);
+  t.after(() => {
+    if (child2.exitCode === null) child2.kill('SIGKILL');
+  });
+  const ready2 = await readReadyLine(child2, adminToken2);
+  const html2 = await (await fetch(`${ready2.url}/`)).text();
+  const match = /name="mlstack-session-token" content="([^"]+)"/.exec(html2);
+  assert.ok(match, 'default --static-dir mode must still inject browser-local meta token');
+  assert.notEqual(match[1], adminToken2, 'injected meta token must never equal adminToken');
+  const exitCode2 = await new Promise<number | null>(resolveExit => {
+    child2.once('exit', code => resolveExit(code));
+    child2.kill('SIGTERM');
+  });
+  assert.equal(exitCode2, 0);
 });

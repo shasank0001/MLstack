@@ -29,6 +29,7 @@ export async function runDaemonCli(argv = process.argv.slice(2)): Promise<void> 
       'allow-private-network': { type: 'boolean', default: false },
       'allowed-host': { type: 'string', multiple: true },
       'static-dir': { type: 'string' },
+      'no-browser-local': { type: 'boolean', default: false },
       'require-auth-for-reads': { type: 'boolean', default: false },
       'no-wait': { type: 'boolean', default: false },
       json: { type: 'boolean', default: false },
@@ -61,25 +62,30 @@ export async function runDaemonCli(argv = process.argv.slice(2)): Promise<void> 
     throw new Error(`--port must be an integer in 0..65535 (got ${String(values.port)})`);
   }
 
+  const browserLocal = values['no-browser-local']
+    ? false
+    : values['static-dir'] !== undefined || !adminToken;
+
   const projectRoot = resolve(values.project ?? process.env.MLSTACK_PROJECT ?? process.cwd());
-  const info = await startDaemonServer({
+  await startDaemonServer({
     projectRoot,
     host: values.host,
     port,
     mockAcp: values['mock-acp'],
     adminToken,
     remoteMonitorTokens,
-    browserLocal: values['static-dir'] !== undefined || !adminToken,
+    browserLocal,
     allowPrivateNetwork: values['allow-private-network'],
     allowedHosts: values['allowed-host'],
     staticDir: values['static-dir'],
     requireAuthForReads: values['require-auth-for-reads'],
     noWait: values['no-wait'],
+    onReady: values.json
+      ? info => {
+          process.stdout.write(`${JSON.stringify(info)}\n`);
+        }
+      : undefined,
   });
-
-  if (values.json) {
-    console.log(JSON.stringify(info));
-  }
 }
 
 const isEntrypoint = (() => {
