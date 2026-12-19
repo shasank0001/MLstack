@@ -38,6 +38,7 @@ npm run demo           # Synthetic CPU PyTorch demo (output in work/demos/)
 | `workflows/`, `skills/`, `profiles/` | Standalone portable Markdown ML methodology (`skills/ml-research/`), reusable workflow definitions/profile discovery (`workflows/`), and declarative profiles (`researcher`, `perf-optimizer`, `data-curator`) with zero workspace/external deps |
 | `integrations/` | Optional external hosts & adapters: `agents/antigravity/` (Antigravity ACP adapter), `mlflow/`, `trackio/`, `dataset-inspect/`, `memory/`, and `helper-python.ts` (zero Pi/TypeBox) |
 | `apps/workbench/` (`@mlstack/workbench`) | React 19 + Vite 6 Version A frontend (sole Workbench UI) and thin compatibility launcher (`apps/workbench/server/index.ts`) wiring static assets + Antigravity ACP into `@mlstack/daemon` |
+| `apps/desktop/` (`@mlstack/desktop`) | Lean Linux Electron desktop shell (1,175 LOC TS + `electron-builder.yml`): spawns independent Node 22.19+ `mlstackd` with stdin-only `desktop-admin` secret and `--no-browser-local`, `contextIsolation`/`sandbox: true` preload + `isTrustedSender` IPC, native folder picker & OS notifications, `--version`-verified Linux "Open in IDE" launcher, mode-`0o600` window-state persistence, and `AppImage`/`.deb` packaging (NO Snap/Flatpak) |
 | `cli.ts`, `mlctl.ts`, `mlstackd.ts`, `src/` | Root compiled entry points (`dist/mlctl.js`, `dist/mlstackd.js`, thin `dist/cli.js` wrapper delegating to `mlctl`, `dist/src/worker.js`, `dist/src/telemetry-sink.js`) and thin `src/*` compatibility re-exports preserving public imports and relative resource paths |
 | `python/` | Isolated Python helpers (`mlstack_log.py`, `dataset_inspect.py`, `mlflow_helper.py`, `trackio_helper.py`, pinned `requirements.txt`) |
 | `benchmarks/`, `test/` | Benchmark entry points and `node:test` unit, boundary/cycle, regression, and integration tests |
@@ -67,7 +68,7 @@ Do not weaken or bypass any of these invariants:
    - Never silently substitute an unavailable model or fall back to a paid model.
    - Never automatically install packages, upload sessions/data, or submit cloud training. Do not use OpenCode.
 5. **Dependencies:**
-   - Maintain zero `@earendil-works/` or `typebox` dependencies and zero retired `undici`/`zod` overrides anywhere in the repository (enforced by `test/package-boundaries.test.ts`).
+   - Maintain zero `@earendil-works/` or `typebox` dependencies and zero retired `undici`/`zod` overrides anywhere in the repository; isolate `electron` and `electron-builder` strictly to `apps/desktop/package.json` (enforced by `test/package-boundaries.test.ts`).
 
 ## Code Style & Testing Guidelines
 
