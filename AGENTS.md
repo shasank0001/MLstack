@@ -1,6 +1,6 @@
 # AGENTS.md — MLStack Development Guide
 
-MLStack is a Linux-only local ML experiment workbench built with Node.js 22.19+, TypeScript (`NodeNext` ESM), built-in `node:sqlite`, the Pi SDK (`@earendil-works/pi-coding-agent` 1.3.0), and an isolated Python MLflow adapter.
+MLStack is a Linux-only local ML experiment workbench built with Node.js 22.19+, TypeScript (`NodeNext` ESM), built-in `node:sqlite`, Antigravity ACP, a React 19 + Vite 6 Workbench UI (Version A), and an isolated Python MLflow adapter.
 
 Always check [plan.md](plan.md) before starting substantial work — it holds the locked product direction, Phase 1 modular refactoring roadmap (Sprints 2–7, feature-frozen), Phase 2–3 plans, and active checklist.
 
@@ -35,8 +35,9 @@ npm run demo           # Synthetic CPU PyTorch demo (output in work/demos/)
 | `packages/autonomy/` (`@mlstack/autonomy`) | Context-resetting autonomous study loop, state packet assembly (`buildStudyStatePacket`), pluggable `SearchStrategy` (`defaultSearchStrategy`, `nullSearchStrategy`), minimal `AgentAdapter` interface, and Engine+Evaluate analysis helpers |
 | `packages/cli/` (`@mlstack/cli`) | Single canonical operational CLI (`mlctl --json`), shared operational actions (`operations.ts`), offline HTML report rendering (`report.ts`), and pluggable integration hooks (`extensions.ts`; zero Pi/TypeBox deps) |
 | `workflows/`, `skills/`, `profiles/` | Standalone portable Markdown ML methodology (`skills/ml-research/`), reusable workflow definitions/profile discovery (`workflows/`), and declarative profiles (`researcher`, `perf-optimizer`, `data-curator`) with zero workspace/external deps |
-| `integrations/` | Optional external hosts & adapters: `pi/` (isolated Pi SDK 1.3.0 / TypeBox terminal runtime, tools, extension hooks, wakeups), `mlflow/`, `trackio/`, `dataset-inspect/`, `memory/`, and `helper-python.ts` |
-| `cli.ts`, `mlctl.ts`, `src/` | Root compiled entry points (`dist/cli.js`, `dist/mlctl.js`, `dist/src/worker.js`, `dist/src/telemetry-sink.js`) and thin `src/*` compatibility re-exports preserving public imports and relative resource paths |
+| `integrations/` | Optional external hosts & adapters: `agents/antigravity/` (Antigravity ACP adapter), `mlflow/`, `trackio/`, `dataset-inspect/`, `memory/`, and `helper-python.ts` (zero Pi/TypeBox) |
+| `apps/workbench/` (`@mlstack/workbench`) | React 19 + Vite 6 Version A frontend (sole Workbench UI) and pure `node:http`/SSE server (`apps/workbench/server/`) |
+| `cli.ts`, `mlctl.ts`, `src/` | Root compiled entry points (`dist/mlctl.js`, thin `dist/cli.js` wrapper delegating to `mlctl`, `dist/src/worker.js`, `dist/src/telemetry-sink.js`) and thin `src/*` compatibility re-exports preserving public imports and relative resource paths |
 | `python/` | Isolated Python helpers (`mlstack_log.py`, `dataset_inspect.py`, `mlflow_helper.py`, `trackio_helper.py`, pinned `requirements.txt`) |
 | `benchmarks/`, `test/` | Benchmark entry points and `node:test` unit, boundary/cycle, regression, and integration tests |
 | `docs/` | Operating guides (`mlctl.md`, `metrics.md`, `workflows.md`, `artifacts.md`, `memory.md`, `configuration.md`), Sprint 0 architecture audit (`docs/architecture/`), and historical records |
@@ -61,11 +62,10 @@ Do not weaken or bypass any of these invariants:
    - Process exit status, metric ingestion, artifact capture, and MLflow publication are tracked and reported separately so one failure never fabricates or hides another.
 4. **Path, UI, and model boundaries:**
    - Canonicalize paths and reject symlinks, escapes outside the project root, direct writes to `.mlstack/`, and ambiguous Unicode paths.
-   - Keep native Pi `!` / `!!` shell shortcuts and session resume/fork/tree imports disabled.
    - Never silently substitute an unavailable model or fall back to a paid model.
    - Never automatically install packages, upload sessions/data, or submit cloud training. Do not use OpenCode.
 5. **Dependencies:**
-   - Keep `@earendil-works/pi-coding-agent` pinned to `1.3.0` and preserve the `undici` and `zod` overrides in `package.json` (and lockfile) unless deliberately upgrading and re-verifying SDK tests.
+   - Maintain zero `@earendil-works/` or `typebox` dependencies and zero retired `undici`/`zod` overrides anywhere in the repository (enforced by `test/package-boundaries.test.ts`).
 
 ## Code Style & Testing Guidelines
 

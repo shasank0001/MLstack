@@ -110,13 +110,13 @@ All ported patterns derive from MIT-licensed `pingdotgg/t3code` or permissive np
 ### Sprint 18 · Legacy Retirement & Clean Baseline (~2–3 days)
 **Goal:** Delete Pi and Classic UI cleanly so every subsequent sprint builds on a lean, zero-legacy codebase.
 
-- [ ] Move `resolveBundledSkillRead` (if still needed by `skills-workflows-standalone.test.ts`) out of `integrations/pi/agent.ts` into `workflows/index.ts`.
-- [ ] Audit `test/agent.test.ts` and `test/v04-integration.test.ts` and migrate any non-Pi core/memory/workflow assertions into core test suites so zero non-Pi regression coverage is lost.
-- [ ] Remove `integrations/pi/`, `src/agent.ts`, `src/terminal-ui.ts`, `src/wakeups.ts`, Pi-only tests (`test/agent.test.ts`, `test/terminal-runtime.test.ts`, `test/terminal-ui.test.ts`, `test/v04-integration.test.ts`), and Pi chat code in `cli.ts` (make `mlstack` bin a clean wrapper around `mlctl` / desktop launcher).
-- [ ] Remove `@earendil-works/pi-coding-agent`, `typebox`, and `undici`/`zod` overrides from root `package.json` and regenerate `package-lock.json`.
-- [ ] Remove Classic Web UI: delete `apps/workbench/src/ProjectPicker.tsx`, `apps/workbench/src/components/ChatPanel.tsx`, `?ui=classic` fallback paths in `App.tsx` / `VersionA.tsx`, and Classic-only rollback assertions in `apps/workbench/test/cutover.test.tsx` & `test/sprint17-cutover.test.ts` (moving `ChatPanelProps` / `Conversation` / `Registry` / `Thread` types into `apps/workbench/src/types.ts`).
-- [ ] Update `test/package-boundaries.test.ts`, `AGENTS.md`, and `README.md` to reflect zero Pi/TypeBox dependencies and Version A as the sole frontend.
-- [ ] **Gate:** `npm run check`, `npm test`, `npm run demo`, and `git diff --check` pass with 0 failures, 0 skips, 0 cycles.
+- [x] Move `resolveBundledSkillRead` (if still needed by `skills-workflows-standalone.test.ts`) out of `integrations/pi/agent.ts` into `workflows/index.ts`.
+- [x] Audit `test/agent.test.ts` and `test/v04-integration.test.ts` and migrate any non-Pi core/memory/workflow assertions into core test suites so zero non-Pi regression coverage is lost.
+- [x] Remove `integrations/pi/`, `src/agent.ts`, `src/terminal-ui.ts`, `src/wakeups.ts`, Pi-only tests (`test/agent.test.ts`, `test/terminal-runtime.test.ts`, `test/terminal-ui.test.ts`, `test/v04-integration.test.ts`), and Pi chat code in `cli.ts` (make `mlstack` bin a clean wrapper around `mlctl` / desktop launcher).
+- [x] Remove `@earendil-works/pi-coding-agent`, `typebox`, and `undici`/`zod` overrides from root `package.json` and regenerate `package-lock.json`.
+- [x] Remove Classic Web UI: delete `apps/workbench/src/ProjectPicker.tsx`, `apps/workbench/src/components/ChatPanel.tsx`, `?ui=classic` fallback paths in `App.tsx` / `VersionA.tsx`, and Classic-only rollback assertions in `apps/workbench/test/cutover.test.tsx` & `test/sprint17-cutover.test.ts` (moving `ChatPanelProps` / `Conversation` / `Registry` / `Thread` types into `apps/workbench/src/types.ts`).
+- [x] Update `test/package-boundaries.test.ts`, `AGENTS.md`, and `README.md` to reflect zero Pi/TypeBox dependencies and Version A as the sole frontend.
+- [x] **Gate:** `npm run check`, `npm test`, `npm run demo`, and `git diff --check` pass with 0 failures, 0 skips, 0 cycles.
 
 ---
 

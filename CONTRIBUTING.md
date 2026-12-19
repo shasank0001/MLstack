@@ -31,13 +31,14 @@ The optional synthetic CPU demo also needs a training interpreter with PyTorch. 
 The [workspace map](packages/README.md) explains the ongoing extraction. Run commands from the root. A clean `npm ci --ignore-scripts` links the five private workspaces. Use `npm ls --workspaces --depth=0` to verify the links. The root build still owns both executables. TypeScript checks unused locals and parameters as part of `npm run check`.
 
 ```text
-cli.ts                    Pi interactive terminal UI and legacy CLI
+cli.ts                    Thin wrapper delegating to canonical mlctl (legacy Pi terminal retired)
 mlctl.ts                  Canonical agent-agnostic control plane CLI (--json)
 packages/                 Private workspace manifests for contracts, engine, evaluate, autonomy and CLI
-workflows/                Workflow migration notes and links to active definitions
-integrations/             Adapter locations and migration notes
+apps/workbench/           React 19 + Vite 6 Version A Workbench UI and HTTP/SSE server
+workflows/                Standalone workflow definitions, skill allowlist, and profile discovery
+integrations/             Optional adapters (Antigravity ACP, MLflow, Trackio, dataset-inspect, memory)
 benchmarks/               Index of examples, offline evidence and optional evaluations
-src/                      Control plane, ledger, sandboxing, watchdogs, diagnostics, stats, reports, Pi agent
+src/                      Thin compatibility re-exports for Engine, Evaluate, Autonomy, workflows, and adapters
 python/                   MLflow & Trackio adapters, dataset_inspect.py, mlstack_log.py, pinned requirements
 skills/ml-research/       Bundled entry skill and 6 on-demand workflow references
 profiles/                 Declarative agent profiles (researcher, perf-optimizer, data-curator)
@@ -51,7 +52,7 @@ Use the [documentation index](docs/README.md) to distinguish current guidance fr
 
 ## Workbench testing
 
-Use `npm test` for offline coverage or launch `node dist/mlctl.js ui --project /absolute/path --mock-acp` against a disposable project. Live workbench chat uses [Antigravity ACP](docs/configuration.md). The Pi terminal has separate provider settings.
+Use `npm test` for offline coverage or launch `node dist/mlctl.js ui --project /absolute/path --mock-acp` against a disposable project. Live workbench chat uses [Antigravity ACP](docs/configuration.md).
 
 Never commit credentials, generated provider configuration, local databases or full raw conversations.
 
@@ -61,4 +62,4 @@ Keep the README focused on getting started. Put detailed contracts and procedure
 
 ## Dependency maintenance
 
-Pi stays pinned to 1.3.0. The root package overrides its transitive Undici to 8.12.2 and the optional Zod peers to 4.6.6 to address the advisories reviewed during repository preparation. Keep these overrides and the lockfile consistent; rerun the SDK and integration tests when changing them. `npm audit` reports the current registry advisory state, which can change after a passing check.
+The repository carries zero `@earendil-works/` or `typebox` dependencies and zero retired `undici`/`zod` overrides; `test/package-boundaries.test.ts` enforces this automatically. Keep lockfile updates consistent and run `npm audit` to inspect the current registry advisory state.
