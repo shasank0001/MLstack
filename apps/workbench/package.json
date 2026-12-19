@@ -11,7 +11,10 @@
   },
   "dependencies": {
     "@assistant-ui/react": "0.15.40",
+    "@base-ui/react": "^1.10.0",
+    "@pierre/diffs": "^1.7.3",
     "highlight.js": "11.13.0",
+    "lucide-react": "^1.94.0",
     "react": "19.1.0",
     "react-dom": "19.1.0",
     "react-markdown": "10.1.0",

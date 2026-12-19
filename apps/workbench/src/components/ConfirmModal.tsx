@@ -1,4 +1,5 @@
 import React, { useEffect } from 'react';
+import { DiffView } from './DiffView.js';
 
 export interface ConfirmModalAction {
   label: string;
@@ -13,6 +14,7 @@ export interface ConfirmModalProps {
   description: string;
   details?: string[];
   codePreview?: string | null;
+  codePreviewKind?: 'diff' | 'plain';
   confirmLabel?: string;
   confirmDisabled?: boolean;
   cancelLabel?: string;
@@ -30,6 +32,7 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
   description,
   details,
   codePreview,
+  codePreviewKind = 'diff',
   confirmLabel,
   confirmDisabled = false,
   cancelLabel = 'Cancel',
@@ -74,9 +77,15 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
           )}
           {children}
           {codePreview && (
-            <pre className="diff-box" style={{ maxHeight: 320, marginBottom: 14 }}>
-              {codePreview}
-            </pre>
+            codePreviewKind === 'plain' ? (
+              <pre className="diff-box" style={{ maxHeight: 320, marginBottom: 14 }}>
+                {codePreview}
+              </pre>
+            ) : (
+              <div style={{ marginBottom: 14 }}>
+                <DiffView patch={codePreview} maxHeight={320} label={`${title} patch`} />
+              </div>
+            )
           )}
         </div>
         <div className="row modal-actions">

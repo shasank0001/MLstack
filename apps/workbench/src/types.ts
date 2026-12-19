@@ -259,6 +259,24 @@ export interface RunDiffResponse {
   patch: string | null;
 }
 
+export interface DecisionReportRunSummary {
+  id: string;
+  name: string;
+  metric: string;
+  direction: string;
+  value: number;
+  provenance: string;
+  protocol_epoch?: number;
+  worktree_branch?: string | null;
+  run_ids?: string[];
+  replicate_count?: number;
+  representative_value?: number;
+}
+
+export type BootstrapCiSummary =
+  | { lower: number; upper: number; level?: number; resamples?: number }
+  | [number, number];
+
 export interface DecisionReportResponse {
   report: {
     study_id: string;
@@ -277,27 +295,8 @@ export interface DecisionReportResponse {
       total_wall_time_sec: number;
       max_total_wall_time_sec: number | null;
     };
-    baseline_run: {
-      id: string;
-      name: string;
-      metric: string;
-      direction: string;
-      value: number;
-      provenance: string;
-      protocol_epoch?: number;
-      worktree_branch?: string | null;
-    } | null;
-    recommended_run: {
-      id: string;
-      name: string;
-      metric: string;
-      direction: string;
-      value: number;
-      provenance: string;
-      protocol_epoch?: number;
-      worktree_branch?: string | null;
-      delta_vs_baseline: number | null;
-    } | null;
+    baseline_run: DecisionReportRunSummary | null;
+    recommended_run: (DecisionReportRunSummary & { delta_vs_baseline: number | null }) | null;
     comparison: {
       compatibility: string;
       comparability_tier?: string;
@@ -306,7 +305,7 @@ export interface DecisionReportResponse {
       baseline_mean?: number | null;
       candidate_mean?: number | null;
       delta: number | null;
-      bootstrap_ci?: [number, number] | null;
+      bootstrap_ci?: BootstrapCiSummary | null;
       probability_of_improvement?: number | null;
       paired_permutation_p_value?: number | null;
       warnings?: string[];
@@ -717,8 +716,26 @@ export interface AgentTurnEvent {
 
 export type ChatStatus = 'interrupted' | 'completed' | 'proposed' | 'idle' | 'paused' | 'failed' | 'timeout' | 'cancelled';
 
+export interface ChatAttachmentMeta {
+  name: string;
+  mime_type: string;
+  kind: 'image' | 'text';
+  size_bytes: number;
+  sha256?: string;
+}
+
+export interface ChatAttachmentInput {
+  name: string;
+  mime_type: string;
+  kind: 'image' | 'text';
+  /** UTF-8 text for `kind: 'text'`, strict base64 (no `data:` prefix) for `kind: 'image'`. */
+  content: string;
+  size_bytes?: number;
+}
+
 export interface ChatMessage {
   evidence?: string[];
+  attachments?: ChatAttachmentMeta[];
   status?: ChatStatus | 'running';
   id: string;
   role: 'user' | 'assistant';
@@ -747,6 +764,7 @@ export interface ChatTurnResponse {
   study_id: string | null;
   client_id?: string | null;
   turn_id?: string;
+  attachments?: ChatAttachmentMeta[];
   result: {
     summary: string;
     status: ChatStatus;
@@ -791,6 +809,41 @@ export interface Thread {
   unsaved: boolean;
 }
 
+export interface FolderPickerResponse {
+  cancelled: boolean;
+  path: string | null;
+  unavailable?: boolean;
+  error?: string;
+}
+
+export interface MlstackDesktopBridge {
+  pickFolder?: (options?: { title?: string; initialPath?: string }) => Promise<FolderPickerResponse>;
+  notify?: (payload: { title: string; body: string }) => Promise<void> | void;
+}
+
+export interface StudyOverviewItem {
+  id: string;
+  title: string;
+  mode?: 'interactive' | 'autonomous';
+  active: boolean;
+  coordinator: string | null;
+  review: string | null;
+  baseline: string | null;
+}
+
+export interface PaletteWorkspaceAction {
+  id: string;
+  category: 'Runs' | 'Navigation' | 'Appearance';
+  title: string;
+  subtitle?: string;
+  keywords?: string[];
+  onSelect: () => void;
+}
+
+export interface WorkspacePaletteContribution {
+  actions: PaletteWorkspaceAction[];
+}
+
 export interface Conversation {
   tab: string;
   access: string;
@@ -801,6 +854,38 @@ export interface Conversation {
   drafts: Map<string, { draft: string; mode: AgentMode }>;
   steeringDrafts?: Map<string, string>;
   steeringStatus?: Map<string, SteeringSubmitStatus>;
+  dark?: boolean;
+  panelWidth?: number;
+  onPanelWidthChange?: (width: number) => void;
+  notificationsEnabled?: boolean;
+  onToggleNotifications?: () => void;
+  onOpenStudyDashboard?: (studyId: string) => void;
+  onOpenPalette?: () => void;
+  onRegisterPaletteActions?: (contribution: WorkspacePaletteContribution | null) => void;
+  linkedThreads?: Array<{ id: string; title: string; archived: number; responding: boolean }>;
+  onSelectThread?: (threadId: string) => void;
+  onNewStudyThread?: (studyId: string) => void;
+}
+
+export interface StudyWorkspaceProps {
+  projectId: string;
+  projectRoot: string;
+  studyId: string;
+  studyOverview?: StudyOverviewItem;
+  tab: string;
+  access: string;
+  temporary: boolean;
+  initialized?: boolean;
+  steeringDrafts?: Map<string, string>;
+  steeringStatus?: Map<string, SteeringSubmitStatus>;
+  dark?: boolean;
+  notificationsEnabled?: boolean;
+  onToggleNotifications?: () => void;
+  onOpenPalette?: () => void;
+  onRegisterPaletteActions?: (contribution: WorkspacePaletteContribution | null) => void;
+  linkedThreads: Array<{ id: string; title: string; archived: number; responding: boolean }>;
+  onSelectThread: (threadId: string) => void;
+  onNewStudyThread: (studyId: string) => void;
 }
 
 export interface ChatPanelProps {
@@ -824,6 +909,6 @@ export interface ChatPanelProps {
   draft: string;
   onDraftChange: (text: string) => void;
   busy: boolean;
-  onSend: (prompt: string) => Promise<void>;
+  onSend: (prompt: string, attachments?: ChatAttachmentInput[]) => Promise<void>;
   onCancel?: () => Promise<void>;
 }

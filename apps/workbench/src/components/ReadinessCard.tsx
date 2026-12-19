@@ -353,6 +353,7 @@ export const ReadinessCard: React.FC<ReadinessCardProps> = ({
         }
         details={preparedUnlockApproval ? formatUnlockApprovalDetails(preparedUnlockApproval) : []}
         codePreview={isUnlockPreviewComplete(preparedUnlockApproval) ? preparedUnlockApproval!.patch_preview : null}
+        codePreviewKind="diff"
         confirmLabel="Confirm & Approve Unlock"
         confirmDisabled={!isUnlockPreviewComplete(preparedUnlockApproval)}
         variant="warn"

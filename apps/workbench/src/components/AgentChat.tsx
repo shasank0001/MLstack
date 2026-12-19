@@ -4,18 +4,97 @@ import {
   AssistantRuntimeProvider, ThreadPrimitive, useAuiState, useExternalStoreRuntime,
   type ThreadMessageLike,
 } from '@assistant-ui/react';
-import type { AgentMode, ChatMessage, ChatPanelProps } from '../types.js';
+import { FileText, Paperclip, ShieldAlert, ShieldCheck, Wrench, X } from 'lucide-react';
+import type {
+  AgentMode,
+  ChatAttachmentInput,
+  ChatAttachmentMeta,
+  ChatMessage,
+  ChatPanelProps,
+} from '../types.js';
 import { Copy, RichText } from './RichText.js';
+import { Disclosure } from './ui/Disclosure.js';
+
+export const MAX_CHAT_ATTACHMENTS = 4;
+export const MAX_ATTACHMENT_BYTES = 256 * 1024;
+export const MAX_TOTAL_ATTACHMENT_BYTES = 512 * 1024;
+
+const ALLOWED_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+const ALLOWED_TEXT_MIMES = new Set([
+  'text/plain',
+  'text/markdown',
+  'text/csv',
+  'text/x-python',
+  'application/json',
+  'application/x-yaml',
+  'text/yaml',
+  'text/x-diff',
+  'text/x-patch',
+]);
+
+const EXT_TO_MIME: Record<string, string> = {
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  webp: 'image/webp',
+  gif: 'image/gif',
+  txt: 'text/plain',
+  log: 'text/plain',
+  md: 'text/markdown',
+  csv: 'text/csv',
+  py: 'text/x-python',
+  json: 'application/json',
+  yaml: 'application/x-yaml',
+  yml: 'application/x-yaml',
+  diff: 'text/x-diff',
+  patch: 'text/x-patch',
+};
+
+interface PendingAttachment extends ChatAttachmentInput {
+  id: string;
+  size_bytes: number;
+  previewUrl?: string;
+}
+
+export function resolveAttachmentMime(file: Pick<File, 'name' | 'type'>): { mimeType: string; kind: 'image' | 'text' } | null {
+  const declared = (file.type || '').trim().toLowerCase();
+  if (ALLOWED_IMAGE_MIMES.has(declared)) return { mimeType: declared, kind: 'image' };
+  if (ALLOWED_TEXT_MIMES.has(declared)) return { mimeType: declared, kind: 'text' };
+  if (declared && declared !== 'application/octet-stream') return null;
+  const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
+  const inferred = EXT_TO_MIME[ext];
+  if (!inferred) return null;
+  return {
+    mimeType: inferred,
+    kind: ALLOWED_IMAGE_MIMES.has(inferred) ? 'image' : 'text',
+  };
+}
+
+function fmtBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  return `${(bytes / 1024).toFixed(1)} KiB`;
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]!);
+  }
+  return btoa(binary);
+}
 
 export function toThreadMessage(message: ChatMessage): ThreadMessageLike {
-  const { id, role, timestamp, status, mode, text } = message;
+  const { id, role, timestamp, status, mode, text, attachments } = message;
   const base = { id, role, createdAt: new Date(timestamp) };
-  if (role === 'user') return { ...base, content: text, metadata: { custom: { mode } } };
+  if (role === 'user') return { ...base, content: text, metadata: { custom: { mode, attachments: attachments ?? [] } } };
   const calls = new Map<string, { type: 'tool-call'; toolCallId: string; toolName: string; result?: string }>();
-  const decisions: string[] = [];
+  const decisions: Array<{ allowed: boolean; label: string }> = [];
   for (const event of message.events ?? []) {
     if (event.type === 'permission') {
-      decisions.push(`${event.allowed ? 'Allowed' : 'Denied'} · ${event.action}`);
+      decisions.push({
+        allowed: Boolean(event.allowed),
+        label: `${event.allowed ? 'Allowed' : 'Denied'} · ${event.action}`,
+      });
     } else if (event.type === 'tool_call' || event.type === 'tool_result') {
       const key = event.callId ?? `anonymous-${calls.size}`;
       const call = calls.get(key) ?? { type: 'tool-call', toolCallId: key, toolName: event.name ?? 'Tool' };
@@ -41,21 +120,49 @@ function Message() {
   const custom = message.metadata.custom;
   const user = message.role === 'user';
   const text = message.content.map(part => part.type === 'text' ? part.text : '').join('');
-  const activity = message.content.flatMap(part => part.type === 'tool-call'
-    ? [`${part.toolName} · ${part.result ?? (custom.status === 'running' ? 'Working…' : 'No result')}`] : []);
-  activity.push(...(custom.decisions as string[] ?? []));
+  const toolRows = message.content.flatMap(part => part.type === 'tool-call'
+    ? [{ kind: 'tool' as const, label: `${part.toolName} · ${part.result ?? (custom.status === 'running' ? 'Working…' : 'No result')}` }] : []);
+  const decisionRows = ((custom.decisions as Array<{ allowed: boolean; label: string } | string> | undefined) ?? []).map(item =>
+    typeof item === 'string'
+      ? { kind: 'permission' as const, allowed: !item.startsWith('Denied'), label: item }
+      : { kind: 'permission' as const, allowed: item.allowed, label: item.label },
+  );
+  const activity = [...toolRows, ...decisionRows];
+  const attachments = (custom.attachments as ChatAttachmentMeta[] | undefined) ?? [];
   if (user) {
     return <article className="question" data-mode={String(custom.mode)} title={`Mode: ${String(custom.mode)}`}>
+      {attachments.length > 0 && (
+        <div className="message-attachments">
+          {attachments.map((att, idx) => (
+            <span key={`${att.name}-${idx}`} className="badge">
+              <FileText size={11} aria-hidden="true" />
+              {att.name} ({fmtBytes(att.size_bytes)})
+            </span>
+          ))}
+        </div>
+      )}
       <div className="question-text">{text}</div>
     </article>;
   }
   return <article className="answer">
-    {activity.length > 0 && <details className="activity-disclosure">
-      <summary>Tool activity ({activity.length})</summary>
-      <div className="activity-list">
-        {activity.map((item, index) => <div key={index} className="activity-item">{item}</div>)}
-      </div>
-    </details>}
+    {activity.length > 0 && (
+      <Disclosure label={`Tool activity (${activity.length})`}>
+        <div className="activity-list">
+          {activity.map((item, index) => (
+            <div key={index} className="activity-item">
+              {item.kind === 'tool' ? (
+                <Wrench size={12} aria-hidden="true" />
+              ) : item.allowed ? (
+                <ShieldCheck size={12} aria-hidden="true" />
+              ) : (
+                <ShieldAlert size={12} aria-hidden="true" />
+              )}
+              <span>{item.label}</span>
+            </div>
+          ))}
+        </div>
+      </Disclosure>
+    )}
     <div className="answer-body">
       <RichText text={text} />
     </div>
@@ -73,6 +180,11 @@ export default function AgentChat(props: ChatPanelProps) {
   const { messages, busy, turnId, liveEvents, mode, onSend, draft, onDraftChange, available, acpMode } = props;
   const [checking, setChecking] = useState(false);
   const [diagnostic, setDiagnostic] = useState('');
+  const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
+  const [attachError, setAttachError] = useState('');
+  const attachmentsRef = useRef<PendingAttachment[]>([]);
+  attachmentsRef.current = attachments;
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
     const el = textareaRef.current;
@@ -80,6 +192,87 @@ export default function AgentChat(props: ChatPanelProps) {
     el.style.height = 'auto';
     el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
   }, [draft]);
+
+  const handleFilesSelected = async (fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0) return;
+    setAttachError('');
+    const current = [...attachmentsRef.current];
+    let totalBytes = current.reduce((sum, a) => sum + a.size_bytes, 0);
+    const additions: PendingAttachment[] = [];
+
+    for (const file of Array.from(fileList)) {
+      if (current.length + additions.length >= MAX_CHAT_ATTACHMENTS) {
+        setAttachError(`Maximum ${MAX_CHAT_ATTACHMENTS} attachments per message.`);
+        break;
+      }
+      const name = file.name.trim();
+      if (!name || name.length > 120 || name.includes('/') || name.includes('\\') || name.includes('..')) {
+        setAttachError(`Invalid filename: "${file.name}".`);
+        continue;
+      }
+      const resolved = resolveAttachmentMime(file);
+      if (!resolved) {
+        setAttachError(`Unsupported file type "${file.type || file.name}". Allowed: PNG, JPEG, WebP, GIF, and text/code files.`);
+        continue;
+      }
+      if (file.size === 0) {
+        setAttachError(`"${name}" is empty.`);
+        continue;
+      }
+      if (file.size > MAX_ATTACHMENT_BYTES) {
+        setAttachError(`"${name}" exceeds the ${fmtBytes(MAX_ATTACHMENT_BYTES)} per-file limit.`);
+        continue;
+      }
+      if (totalBytes + file.size > MAX_TOTAL_ATTACHMENT_BYTES) {
+        setAttachError(`Total attachments exceed the ${fmtBytes(MAX_TOTAL_ATTACHMENT_BYTES)} limit.`);
+        continue;
+      }
+      try {
+        if (resolved.kind === 'image') {
+          const buf = new Uint8Array(await file.arrayBuffer());
+          const b64 = bytesToBase64(buf);
+          additions.push({
+            id: `${Date.now()}-${Math.random().toString(16).slice(2, 8)}`,
+            name,
+            mime_type: resolved.mimeType,
+            kind: 'image',
+            content: b64,
+            size_bytes: buf.byteLength,
+            previewUrl: `data:${resolved.mimeType};base64,${b64}`,
+          });
+          totalBytes += buf.byteLength;
+        } else {
+          const text = await file.text();
+          if (text.includes('\0')) {
+            setAttachError(`"${name}" contains binary NUL bytes and cannot be attached as text.`);
+            continue;
+          }
+          const sizeBytes = new TextEncoder().encode(text).byteLength;
+          if (sizeBytes > MAX_ATTACHMENT_BYTES || totalBytes + sizeBytes > MAX_TOTAL_ATTACHMENT_BYTES) {
+            setAttachError(`"${name}" exceeds the attachment size limit.`);
+            continue;
+          }
+          additions.push({
+            id: `${Date.now()}-${Math.random().toString(16).slice(2, 8)}`,
+            name,
+            mime_type: resolved.mimeType,
+            kind: 'text',
+            content: text,
+            size_bytes: sizeBytes,
+          });
+          totalBytes += sizeBytes;
+        }
+      } catch {
+        setAttachError(`Could not read "${name}".`);
+      }
+    }
+
+    if (additions.length > 0) {
+      setAttachments(prev => [...prev, ...additions].slice(0, MAX_CHAT_ATTACHMENTS));
+    }
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  };
+
   const last = messages.at(-1);
   const thread = useMemo<ChatMessage[]>(() => {
     if (!turnId || !last) return messages;
@@ -93,7 +286,24 @@ export default function AgentChat(props: ChatPanelProps) {
     messages: thread, convertMessage: toThreadMessage, isRunning: busy,
     onNew: async message => {
       const part = message.content[0];
-      if (part?.type === 'text' && available && !busy) await onSend(part.text);
+      if (part?.type === 'text' && available && !busy) {
+        const queued = attachmentsRef.current;
+        if (queued.length > 0) {
+          const payload: ChatAttachmentInput[] = queued.map(({ name, mime_type, kind, content, size_bytes }) => ({
+            name,
+            mime_type,
+            kind,
+            content,
+            size_bytes,
+          }));
+          setAttachments([]);
+          attachmentsRef.current = [];
+          setAttachError('');
+          await onSend(part.text, payload);
+        } else {
+          await onSend(part.text);
+        }
+      }
     },
     onCancel: props.onCancel,
   });
@@ -159,6 +369,44 @@ export default function AgentChat(props: ChatPanelProps) {
               <button disabled={!available} onClick={() => runtime.thread.append(previous.text)}>Retry</button>}
           </div>}
         <div className="compose">
+          {attachError && (
+            <div role="alert" className="attach-alert">
+              {attachError}
+            </div>
+          )}
+          {attachments.length > 0 && (
+            <div className="attachment-strip" aria-label="Pending attachments">
+              {attachments.map(att => (
+                <div key={att.id} className="attachment-chip">
+                  {att.previewUrl ? (
+                    <img src={att.previewUrl} alt={att.name} className="attachment-thumb" />
+                  ) : (
+                    <FileText size={14} aria-hidden="true" />
+                  )}
+                  <span className="attachment-name" title={att.name}>{att.name}</span>
+                  <small>{fmtBytes(att.size_bytes)}</small>
+                  <button
+                    type="button"
+                    className="attachment-remove"
+                    aria-label={`Remove ${att.name}`}
+                    disabled={busy}
+                    onClick={() => setAttachments(prev => prev.filter(item => item.id !== att.id))}
+                  >
+                    <X size={12} aria-hidden="true" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            hidden
+            aria-label="Attachment file input"
+            accept="image/png,image/jpeg,image/webp,image/gif,.txt,.md,.csv,.json,.yaml,.yml,.py,.log,.diff,.patch"
+            onChange={event => void handleFilesSelected(event.target.files)}
+          />
           <textarea ref={textareaRef} rows={2} aria-label="Message" placeholder={props.onboarding ? "Ask about this repository…" : "Ask about this study…"} value={draft}
             onChange={event => onDraftChange(event.target.value)}
             onKeyDown={event => {
@@ -168,6 +416,16 @@ export default function AgentChat(props: ChatPanelProps) {
               }
             }} />
           <div className="byline compose-bar">
+            <button
+              type="button"
+              className="attach-btn"
+              aria-label="Attach files"
+              title="Attach up to 4 images or text/code files (max 256 KiB each)"
+              disabled={busy || attachments.length >= MAX_CHAT_ATTACHMENTS}
+              onClick={() => fileInputRef.current?.click()}
+            >
+              <Paperclip size={14} aria-hidden="true" />
+            </button>
             <select aria-label="Permission mode" className="mode-select" disabled={busy} value={mode}
               onChange={event => props.onModeChange(event.target.value as AgentMode)}>
               <option value="discuss">Discuss · read only</option>

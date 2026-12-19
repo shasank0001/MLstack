@@ -3,10 +3,13 @@ import type {
   AgentSessionConfig,
   AggregationPoint,
   CancelRunResponse,
+  ChatAttachmentInput,
   ChatTurnResponse,
   ComparisonResponse,
   DecisionReportResponse,
+  FolderPickerResponse,
   HealthResponse,
+  MlstackDesktopBridge,
   PreparedApplyApprovalResponse,
   PreparedStudyApprovalResponse,
   PreparedUnlockApprovalResponse,
@@ -54,7 +57,67 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
   return parsed as T;
 }
 
-export function projectApi(project: string, tab: string, thread: string, study: string | null) {
+export async function pickFolder(initialPath?: string): Promise<FolderPickerResponse> {
+  const bridge =
+    typeof window !== 'undefined'
+      ? (window as { mlstackDesktop?: MlstackDesktopBridge }).mlstackDesktop
+      : undefined;
+  if (bridge?.pickFolder) {
+    try {
+      return await bridge.pickFolder({
+        title: 'Select MLStack Project Folder',
+        ...(initialPath ? { initialPath } : {}),
+      });
+    } catch (error) {
+      return {
+        cancelled: false,
+        path: null,
+        unavailable: true,
+        error: error instanceof Error ? error.message : String(error),
+      };
+    }
+  }
+  const headers = new Headers();
+  const token = readSessionToken();
+  if (token) headers.set('X-MLStack-Token', token);
+  headers.set('Content-Type', 'application/json');
+  const res = await fetch('/api/system/pick-folder', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(initialPath ? { initial_path: initialPath } : {}),
+  });
+  const text = await res.text();
+  let parsed: unknown = null;
+  try {
+    parsed = text ? JSON.parse(text) : null;
+  } catch {
+    parsed = null;
+  }
+  if (!res.ok) {
+    const errMsg =
+      parsed && typeof parsed === 'object' && 'error' in parsed && typeof (parsed as { error: unknown }).error === 'string'
+        ? (parsed as { error: string }).error
+        : `Folder picker unavailable (HTTP ${res.status}). Enter the path manually.`;
+    return {
+      cancelled: false,
+      path: null,
+      unavailable: true,
+      error: errMsg,
+    };
+  }
+  if (parsed && typeof parsed === 'object') {
+    const obj = parsed as Partial<FolderPickerResponse>;
+    return {
+      cancelled: Boolean(obj.cancelled),
+      path: typeof obj.path === 'string' ? obj.path : null,
+      ...(obj.unavailable ? { unavailable: true } : {}),
+      ...(typeof obj.error === 'string' ? { error: obj.error } : {}),
+    };
+  }
+  return { cancelled: true, path: null };
+}
+
+export function projectApi(project: string, tab: string, thread: string | null, study: string | null) {
   const prefix = '/api/projects/' + encodeURIComponent(project);
   function apiFetch<T>(path: string, init: RequestInit = {}) {
     const url = new URL(prefix + path.slice(4), location.origin);
@@ -287,7 +350,14 @@ export function projectApi(project: string, tab: string, thread: string, study: 
     prompt: string,
     mode: AgentMode,
     studyId?: string | null,
-    options: { clientId?: string; turnId?: string; model?: string | null; effort?: string | null; signal?: AbortSignal } = {},
+    options: {
+      clientId?: string;
+      turnId?: string;
+      model?: string | null;
+      effort?: string | null;
+      attachments?: ChatAttachmentInput[];
+      signal?: AbortSignal;
+    } = {},
   ) =>
     apiFetch<ChatTurnResponse>('/api/chat/turn', {
       method: 'POST',
@@ -297,10 +367,11 @@ export function projectApi(project: string, tab: string, thread: string, study: 
         mode,
         ...(studyId ? { study_id: studyId } : {}),
         ...(options.clientId ? { client_id: options.clientId } : {}),
-        thread_id: thread,
+        ...(thread ? { thread_id: thread } : {}),
         ...(options.turnId ? { turn_id: options.turnId } : {}),
         ...(options.model ? { model: options.model } : {}),
         ...(options.effort ? { effort: options.effort } : {}),
+        ...(options.attachments && options.attachments.length > 0 ? { attachments: options.attachments } : {}),
       }),
     });
 
@@ -308,7 +379,7 @@ export function projectApi(project: string, tab: string, thread: string, study: 
     apiFetch<{ cancelled: boolean; turn_ids: string[] }>('/api/chat/cancel', {
       method: 'POST',
       body: JSON.stringify({
-        thread_id: thread,
+        ...(thread ? { thread_id: thread } : {}),
         ...(options.turnId ? { turn_id: options.turnId } : {}),
         ...(options.clientId ? { client_id: options.clientId } : {}),
         ...(options.studyId !== undefined ? { study_id: options.studyId } : {}),

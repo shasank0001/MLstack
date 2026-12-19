@@ -1,12 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AsyncEpochGuard, shouldAcceptPreparedApproval } from '../state.js';
 import type {
+  BootstrapCiSummary,
   DecisionReportResponse,
   PreparedApplyApprovalResponse,
   RunDiffResponse,
   RunLogsResponse,
 } from '../types.js';
 import { ConfirmModal } from './ConfirmModal.js';
+import { DiffView } from './DiffView.js';
 
 export interface AppliedBranchResult {
   branch: string;
@@ -30,6 +32,21 @@ export interface EvidenceAndDecisionProps {
   onApplyRun: (studyId: string, prepared: PreparedApplyApprovalResponse) => Promise<AppliedBranchResult | null | void>;
   /** Optional initial active tab (used for deterministic rendering checks). */
   initialTab?: 'decision' | 'diff' | 'logs';
+  /** Optional controlled tab override (used by Command Palette navigation). */
+  activeTab?: 'decision' | 'diff' | 'logs';
+  onTabChange?: (tab: 'decision' | 'diff' | 'logs') => void;
+}
+
+export function formatBootstrapCi(ci: BootstrapCiSummary | null | undefined): string | null {
+  if (!ci) return null;
+  if (Array.isArray(ci)) {
+    return ci.length === 2 ? `95% CI [${ci[0]}, ${ci[1]}]` : null;
+  }
+  if (typeof ci.lower === 'number' && typeof ci.upper === 'number') {
+    const pct = ci.level !== undefined && Number.isFinite(ci.level) ? Math.round(ci.level * 100) : 95;
+    return `${pct}% CI [${ci.lower}, ${ci.upper}]`;
+  }
+  return null;
 }
 
 function fmtWallSec(sec: number): string {
@@ -56,8 +73,15 @@ export const EvidenceAndDecision: React.FC<EvidenceAndDecisionProps> = ({
   onPrepareApplyRun,
   onApplyRun,
   initialTab = 'decision',
+  activeTab,
+  onTabChange,
 }) => {
-  const [tab, setTab] = useState<'decision' | 'diff' | 'logs'>(initialTab);
+  const [internalTab, setInternalTab] = useState<'decision' | 'diff' | 'logs'>(initialTab);
+  const tab = activeTab ?? internalTab;
+  const setTab = (next: 'decision' | 'diff' | 'logs') => {
+    setInternalTab(next);
+    onTabChange?.(next);
+  };
   const [preparedApply, setPreparedApply] = useState<PreparedApplyApprovalResponse | null>(null);
   const [lastApplied, setLastApplied] = useState<(AppliedBranchResult & { runId: string }) | null>(null);
   const [preparing, setPreparing] = useState(false);
@@ -208,6 +232,15 @@ export const EvidenceAndDecision: React.FC<EvidenceAndDecisionProps> = ({
                         {baseline.metric}={baseline.value} ({baseline.direction})
                       </span>
                       <span className="badge badge-purple">{baseline.provenance}</span>
+                      {baseline.replicate_count !== undefined && baseline.replicate_count > 1 && (
+                        <span
+                          className="badge badge-accent"
+                          title={baseline.run_ids?.length ? `Runs: ${baseline.run_ids.join(', ')}` : undefined}
+                        >
+                          n={baseline.replicate_count} mean
+                          {baseline.representative_value !== undefined ? ` (rep ${baseline.representative_value})` : ''}
+                        </span>
+                      )}
                     </span>
                   ) : (
                     <span className="muted">None recorded in protocol epoch {report.protocol_epoch}</span>
@@ -228,6 +261,15 @@ export const EvidenceAndDecision: React.FC<EvidenceAndDecisionProps> = ({
                         )
                       </span>
                       <span className="badge badge-purple">{recommended.provenance}</span>
+                      {recommended.replicate_count !== undefined && recommended.replicate_count > 1 && (
+                        <span
+                          className="badge badge-accent"
+                          title={recommended.run_ids?.length ? `Runs: ${recommended.run_ids.join(', ')}` : undefined}
+                        >
+                          n={recommended.replicate_count} mean
+                          {recommended.representative_value !== undefined ? ` (rep ${recommended.representative_value})` : ''}
+                        </span>
+                      )}
                       {report.diff_stats && (
                         <span className="badge badge-accent">
                           {report.diff_stats.files_changed} files (+{report.diff_stats.lines_added}/-
@@ -260,9 +302,9 @@ export const EvidenceAndDecision: React.FC<EvidenceAndDecisionProps> = ({
                           n={comparison.n} ({comparison.paired ? 'paired' : 'unpaired'})
                         </span>
                       )}
-                      {comparison.bootstrap_ci ? (
+                      {formatBootstrapCi(comparison.bootstrap_ci) ? (
                         <span className="mono muted">
-                          95% CI [{comparison.bootstrap_ci[0]}, {comparison.bootstrap_ci[1]}]
+                          {formatBootstrapCi(comparison.bootstrap_ci)}
                         </span>
                       ) : comparison.n !== undefined && comparison.n < 5 ? (
                         <span className="muted">CI omitted (n &lt; 5)</span>
@@ -329,7 +371,7 @@ export const EvidenceAndDecision: React.FC<EvidenceAndDecisionProps> = ({
               )}
 
               {decision.patch ? (
-                <pre className="diff-box">{decision.patch}</pre>
+                <DiffView patch={decision.patch} label="Candidate decision patch" />
               ) : (
                 <pre className="diff-box">{report.markdown}</pre>
               )}
@@ -370,12 +412,15 @@ export const EvidenceAndDecision: React.FC<EvidenceAndDecisionProps> = ({
                   </span>
                 )}
               </div>
-              <pre className="diff-box">
-                {matchedRunDiff.patch ||
-                  ((matchedRunDiff.mutable_diff?.files_changed ?? matchedRunDiff.diff_stats?.files_changed ?? 0) > 0
+              {matchedRunDiff.patch ? (
+                <DiffView patch={matchedRunDiff.patch} label={`Diff for ${matchedRunDiff.run_id}`} />
+              ) : (
+                <pre className="diff-box">
+                  {(matchedRunDiff.mutable_diff?.files_changed ?? matchedRunDiff.diff_stats?.files_changed ?? 0) > 0
                     ? '(Patch text unavailable for this run)'
-                    : '(No code changes recorded for this run)')}
-              </pre>
+                    : '(No code changes recorded for this run)'}
+                </pre>
+              )}
             </>
           )}
         </div>
@@ -474,6 +519,7 @@ export const EvidenceAndDecision: React.FC<EvidenceAndDecisionProps> = ({
             : []
         }
         codePreview={preparedApply?.patch ?? null}
+        codePreviewKind="diff"
         confirmLabel="Confirm & Apply to Branch"
         variant="ok"
         busy={busy}
