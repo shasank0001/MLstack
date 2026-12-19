@@ -1,0 +1,72 @@
+appId: dev.mlstack.desktop
+productName: MLStack
+asar: true
+npmRebuild: false
+nodeGypRebuild: false
+directories:
+  output: dist/release
+files:
+  - dist/main/**/*
+  - dist/preload/**/*
+  - package.json
+  - "!dist/test/**/*"
+  - "!dist/release/**/*"
+extraResources:
+  - from: ../../dist
+    to: mlstack/dist
+    filter:
+      - "**/*"
+      - "!test/**"
+  - from: ../../packages/contracts/dist
+    to: mlstack/node_modules/@mlstack/contracts/dist
+  - from: ../../packages/contracts/package.json
+    to: mlstack/node_modules/@mlstack/contracts/package.json
+  - from: ../../packages/engine/dist
+    to: mlstack/node_modules/@mlstack/engine/dist
+  - from: ../../packages/engine/package.json
+    to: mlstack/node_modules/@mlstack/engine/package.json
+  - from: ../../packages/engine/python
+    to: mlstack/node_modules/@mlstack/engine/python
+  - from: ../../packages/evaluate/dist
+    to: mlstack/node_modules/@mlstack/evaluate/dist
+  - from: ../../packages/evaluate/package.json
+    to: mlstack/node_modules/@mlstack/evaluate/package.json
+  - from: ../../packages/autonomy/dist
+    to: mlstack/node_modules/@mlstack/autonomy/dist
+  - from: ../../packages/autonomy/package.json
+    to: mlstack/node_modules/@mlstack/autonomy/package.json
+  - from: ../../packages/cli/dist
+    to: mlstack/node_modules/@mlstack/cli/dist
+  - from: ../../packages/cli/package.json
+    to: mlstack/node_modules/@mlstack/cli/package.json
+  - from: ../../packages/daemon/dist
+    to: mlstack/node_modules/@mlstack/daemon/dist
+  - from: ../../packages/daemon/package.json
+    to: mlstack/node_modules/@mlstack/daemon/package.json
+  - from: ../workbench/dist/web
+    to: mlstack/web
+  - from: ../../python
+    to: mlstack/python
+  - from: ../../skills
+    to: mlstack/skills
+  - from: ../../profiles
+    to: mlstack/profiles
+  - from: resources/mlstack-runtime-package.json
+    to: mlstack/package.json
+linux:
+  icon: resources/icon.png
+  category: Development
+  maintainer: MLStack <dev@mlstack.local>
+  # Explicitly AppImage + deb only — NO Snap or Flatpak so bwrap user namespaces
+  # and /dev/nvidia* GPU passthrough remain unbroken.
+  target:
+    - target: AppImage
+      arch:
+        - x64
+    - target: deb
+      arch:
+        - x64
+deb:
+  packageName: mlstack-desktop
+appImage:
+  artifactName: MLStack-${version}-${arch}.AppImage

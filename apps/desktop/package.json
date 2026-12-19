@@ -1,0 +1,22 @@
+{
+  "name": "@mlstack/desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "MLStack Linux Desktop Workbench",
+  "author": "MLStack",
+  "type": "module",
+  "main": "dist/main/main.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.json && tsc -p tsconfig.preload.json && node --input-type=module -e \"import { writeFileSync } from 'node:fs'; writeFileSync('dist/preload/package.json', '{\\\"type\\\":\\\"commonjs\\\"}\\n');\"",
+    "check": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.preload.json --noEmit && tsc -p tsconfig.test.json --noEmit",
+    "test": "npm run build && tsc -p tsconfig.test.json && node --test dist/test/*.test.js",
+    "start": "npm run build && electron .",
+    "dist:appimage": "npm run build && electron-builder --config electron-builder.yml --linux AppImage",
+    "dist:deb": "npm run build && electron-builder --config electron-builder.yml --linux deb",
+    "dist:linux": "npm run build && electron-builder --config electron-builder.yml --linux AppImage deb"
+  },
+  "devDependencies": {
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0"
+  }
+}
