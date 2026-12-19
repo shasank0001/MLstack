@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { EventEmitter, once } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -61,6 +62,7 @@ test('startDesktopBackend isolates desktop-admin secret from argv/env/HTML and s
     daemonEntrypoint: paths.daemonEntrypoint,
     staticDir: paths.staticDir,
     mockAcp: true,
+    onUnexpectedExit: () => assert.fail('intentional shutdown must not report a backend crash'),
   });
   t.after(() => backend.stop());
 
@@ -91,6 +93,24 @@ test('startDesktopBackend isolates desktop-admin secret from argv/env/HTML and s
 
   await backend.stop();
   assert.equal(isPidAlive(backend.pid), false, 'mlstackd must exit on backend.stop()');
+});
+
+test('startDesktopBackend reports a daemon exit after readiness', { timeout: 10_000 }, async t => {
+  const { repo } = withIsolatedRepo(t);
+  const paths = resolveDesktopRuntimePaths({ startDir: dirname(fileURLToPath(import.meta.url)) });
+  const events = new EventEmitter();
+  const exited = once(events, 'exit');
+  const backend = await startDesktopBackend({
+    projectRoot: repo,
+    ...paths,
+    mockAcp: true,
+    onUnexpectedExit: (code, signal) => events.emit('exit', code, signal),
+  });
+  t.after(() => backend.stop());
+
+  process.kill(backend.pid, 'SIGKILL');
+  assert.deepEqual(await exited, [null, 'SIGKILL']);
+  assert.equal(isPidAlive(backend.pid), false);
 });
 
 test('detached ML training worker spawned by mlstackd survives SIGTERM and completes across relaunch', async t => {

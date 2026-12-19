@@ -27,6 +27,7 @@ export interface DesktopBackendOptions {
   shutdownTimeoutMs?: number;
   signal?: AbortSignal;
   onSpawned?: (stop: () => Promise<void>, pid: number) => void;
+  onUnexpectedExit?: (code: number | null, signal: NodeJS.Signals | null) => void;
 }
 
 export interface DesktopBackendHandle {
@@ -411,6 +412,13 @@ export async function startDesktopBackend(options: DesktopBackendOptions): Promi
     if (!healthy) {
       throw new Error(`Timed out polling /api/health on ${readyInfo.url}. ${stderrBuf.trim()}`);
     }
+    if (options.signal?.aborted) throw new Error('Desktop backend startup aborted.');
+    if (child.exitCode !== null || child.signalCode !== null) {
+      throw new Error(`mlstackd exited before becoming healthy. ${stderrBuf.trim()}`);
+    }
+    child.once('exit', (code, signal) => {
+      if (!stopPromise) options.onUnexpectedExit?.(code, signal);
+    });
 
     return {
       url: readyInfo.url,

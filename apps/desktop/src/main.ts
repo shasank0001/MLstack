@@ -80,7 +80,7 @@ process.on('SIGINT', () => {
 });
 
 app.on('window-all-closed', () => {
-  app.quit();
+  if (!isQuitting) app.quit();
 });
 
 function takeStopFn(): (() => Promise<void>) | null {
@@ -137,6 +137,23 @@ async function bootstrap(): Promise<void> {
     signal: startupAbort.signal,
     onSpawned: stop => {
       activeStop = stop;
+    },
+    onUnexpectedExit: (code, signal) => {
+      if (isQuitting) return;
+      isQuitting = true;
+      startupAbort.abort();
+      takeStopFn();
+      unregisterDesktopIpcHandlers(ipcMain);
+      if (saveTimer) {
+        clearTimeout(saveTimer);
+        saveTimer = null;
+      }
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        captureWindowState(mainWindow, statePath);
+        mainWindow.destroy();
+      }
+      console.error(`MLStack Desktop backend exited (code=${code}, signal=${signal}).`);
+      app.exit(1);
     },
   });
 
