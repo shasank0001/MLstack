@@ -18,7 +18,14 @@
 
 Human-approval boundaries (`study approve`, `study approve-unlock`, `study apply`, `run approve`, `cancel --orphan`) require an interactive TTY prompt, an explicit Linux desktop confirmation dialog (`--dialog`, backed by `zenity --question --no-markup` when `DISPLAY`/`WAYLAND_DISPLAY` is set), or the `mlstackd`/Workbench approval flow with a `desktop-admin` or loopback `browser-local` session. Non-interactive `--yes` and `MLSTACK_ALLOW_NON_INTERACTIVE_APPROVAL=1` bypasses were removed in Sprint 19 so external coding agents cannot self-approve governed actions. Note the honest trust boundary: an unsandboxed interactive agent running as the same OS user could still mutate files outside Engine controls, so `mlctl` and `mlstackd` enforce fail-closed approval boundaries rather than claiming OS-user isolation against arbitrary host processes.
 
-`mlctl study auto <study_id>` attaches to a live headless `mlstackd` (discovered via owner-only `0600` `daemon-runtime.json` in `$XDG_STATE_HOME/mlstack/` or passed with `--daemon-url`) or starts one (`--detach` spawns `dist/mlstackd.js` in the background; omitting `--detach` runs in the foreground until completion or SIGINT/SIGTERM). Its `coordinator` token grants `read`/`pause`/`steer`/`resume`/`stop`/`auto_start`/`projects` only—never `approve`, `unlock`, or `apply`.
+### Choosing a coordinator
+
+`mlctl study auto <study_id>` first tries to attach to a running daemon. Discovery uses the owner-only `daemon-runtime.json` in `$XDG_STATE_HOME/mlstack/` (default `~/.local/state/mlstack/`). Its coordinator token authenticates health checks and grants project registration, reads, pause, steer, resume, stop and Auto Mode start. The client refuses redirects. An explicit `--daemon-url` must match the registered daemon to use its credential.
+
+- For offline runs, pass `--mock-acp`. The client refuses to start a turn on an attached daemon unless it advertises mock mode.
+- With no daemon running, the CLI hosts the coordinator until completion or an interrupt. Add `--detach` to launch it in the background. If startup fails, the CLI cleans up the daemon it launched.
+- An attached coordinator keeps its original lifetime. Quitting Desktop ends its coordinator loop. Already launched training jobs continue independently.
+- Use `--show-status` or `--stop` to manage an existing loop. Neither option starts a daemon.
 
 ## Local workbench boundaries
 

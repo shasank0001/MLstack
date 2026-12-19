@@ -11,7 +11,7 @@ React 19 + Vite 6 frontend for MLStack's Study-first local experiment workbench,
   - Collapsible tool-call and permission disclosures in `AgentChat.tsx` (`src/components/ui/Disclosure.tsx`).
   - `Cmd+K` / `Ctrl+K` Command Palette (`src/components/ui/CommandPalette.tsx`) for switching projects, studies, threads, runs, evidence tabs, and themes (read/navigation only — never bypasses confirmation modals for approvals).
   - Panel `ErrorBoundary` and `LoadingState` / `EmptyState` primitives under `src/components/ui/`.
-- **Composer attachments:** Client- and daemon-validated image (`png`/`jpeg`/`webp`/`gif`) and text/code attachments (max 4 files, 256 KiB/file, 512 KiB total, strict MIME allowlist, magic-byte checks, zero writes into `.mlstack/`).
+- **Composer attachments:** Client- and daemon-validated image (`png`/`jpeg`/`webp`/`gif`) and text/code attachments (max 4 files, 256 KiB/file, 512 KiB total, strict MIME allowlist, magic-byte checks, zero writes into `.mlstack/`). The daemon sends validated images as native ACP image blocks only when the agent advertises image support. A text-only agent returns HTTP 422. Saved history retains attachment metadata and hashes, so reattach a file to send it in a later turn.
 - **Persisted preferences & notifications:** Theme (`system`/`light`/`dark`), sidebar visibility, Experiments drawer width, and notification mute state persist in `localStorage` (`mlstack.workbench.prefs.v1`) with no-flash head bootstrap and safe recovery on corrupt JSON or `SecurityError`. Live SSE `auto_mode_event` and `mlstack` events trigger in-app toasts and optional browser notifications.
 
 ## Keyboard Shortcuts
