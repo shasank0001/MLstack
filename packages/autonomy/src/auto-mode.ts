@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import type { CheckpointRef } from '@mlstack/contracts';
+import { resolveJobKind, type CheckpointRef } from '@mlstack/contracts';
 import {
   consumeSteeringNotes,
   getSlotPoolStatus,
@@ -128,6 +128,42 @@ async function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
+const MAX_PERSISTED_DISPATCHED_KEYS = 2000;
+
+export function checkpointKey(ckpt: CheckpointRef): string {
+  return `${ckpt.run_id}:${ckpt.step}:${ckpt.sha256}`;
+}
+
+/**
+ * Default durable checkpoint evaluation handler used by `mlstackd`.
+ * Dispatches a standalone `job_kind: 'eval'` run whenever the study defines an approved
+ * `eval_command_template` and the checkpoint's parent run belongs to the current protocol epoch.
+ */
+export function defaultCheckpointEvalHandler(
+  checkpoint: CheckpointRef,
+  store: Store,
+  studyId: string,
+): ProposedRunSpecInput | null {
+  const study = store.study(studyId);
+  if (!study.config?.eval_command_template?.length) return null;
+  let parentRun: Run;
+  try {
+    parentRun = store.run(checkpoint.run_id);
+  } catch {
+    return null;
+  }
+  if (parentRun.study_id !== studyId) return null;
+  if ((parentRun.protocol_epoch ?? 1) !== (study.protocol_epoch ?? 1)) return null;
+  return {
+    name: `eval-${checkpoint.run_id}-step-${checkpoint.step}`,
+    parent_run_id: checkpoint.run_id,
+    job_kind: 'eval',
+    checkpoint_ref: checkpoint,
+    ...(parentRun.spec.split_digest ? { split_digest: parentRun.spec.split_digest } : {}),
+    ...(parentRun.spec.split_role ? { split_role: parentRun.spec.split_role } : {}),
+  };
+}
+
 function getLatestEventSeq(store: Store): number {
   const recent = store.events({ limit: 1 });
   return recent[0]?.seq ?? 0;
@@ -232,9 +268,57 @@ export async function runAutoModeStudy(
   const turns: AgentTurnResult[] = [];
   const dispatchedRuns: AutoModeRunResult['dispatched_runs'] = [];
   const checkpointEvals: AutoModeRunResult['checkpoint_evals_dispatched'] = [];
-  const seenCheckpointKeys = new Set<string>();
-  const pendingCheckpoints: CheckpointRef[] = [];
-  let lastEventSeq = getLatestEventSeq(store);
+  const persistedState = store.getAutoModeCheckpointState(studyId);
+  const studyRunsInit = store.runsForStudy(studyId);
+  const existingEvalKeys = studyRunsInit
+    .filter(r => resolveJobKind(r.spec) === 'eval' && r.spec.checkpoint_ref)
+    .map(r => checkpointKey(r.spec.checkpoint_ref!));
+  const dispatchedKeys = new Set<string>([
+    ...(persistedState?.dispatched_keys ?? []),
+    ...existingEvalKeys,
+  ]);
+  const pendingCheckpoints: CheckpointRef[] = (persistedState?.pending_checkpoints ?? []).filter(
+    ckpt => !dispatchedKeys.has(checkpointKey(ckpt)),
+  );
+  const seenCheckpointKeys = new Set<string>([
+    ...dispatchedKeys,
+    ...pendingCheckpoints.map(checkpointKey),
+  ]);
+  let lastEventSeq = persistedState !== null ? persistedState.wakeup_cursor_seq : getLatestEventSeq(store);
+
+  const persistCheckpointState = () => {
+    try {
+      const cappedDispatched = [...dispatchedKeys].slice(-MAX_PERSISTED_DISPATCHED_KEYS);
+      store.putAutoModeCheckpointState({
+        study_id: studyId,
+        wakeup_cursor_seq: lastEventSeq,
+        pending_checkpoints: [...pendingCheckpoints],
+        dispatched_keys: cappedDispatched,
+        updated_at: new Date().toISOString(),
+      });
+    } catch {
+      /* Best-effort persistence (e.g. if ledger became read-only). */
+    }
+  };
+
+  if (persistedState === null) {
+    const currentEpoch = initial.study.protocol_epoch ?? 1;
+    const studyRunIdsInit = new Set(
+      studyRunsInit.filter(r => (r.protocol_epoch ?? 1) === currentEpoch).map(r => r.id),
+    );
+    const backlogEvents = store.events({ type: 'checkpoint_saved', limit: 500 });
+    for (const ev of backlogEvents) {
+      if (!studyRunIdsInit.has(ev.aggregate_id)) continue;
+      const ckpt = ev.payload as CheckpointRef;
+      const key = checkpointKey(ckpt);
+      if (!seenCheckpointKeys.has(key)) {
+        seenCheckpointKeys.add(key);
+        pendingCheckpoints.push(ckpt);
+      }
+    }
+    persistCheckpointState();
+  }
+
   let turnsExecuted = 0;
   let wakeReason: AutoModeWakeReason = 'initial';
 
@@ -266,23 +350,32 @@ export async function runAutoModeStudy(
     const studyRunIds = new Set(store.runsForStudy(studyId).map(r => r.id));
     const newEvents = store.events({ since_seq: lastEventSeq, limit: 100 });
     let sawWakeEvent = false;
+    let stateDirty = false;
 
     for (const ev of newEvents) {
-      if (ev.seq > lastEventSeq) lastEventSeq = ev.seq;
+      if (ev.seq > lastEventSeq) {
+        lastEventSeq = ev.seq;
+        stateDirty = true;
+      }
       if (ev.type === 'job.exited' || ev.type === 'job.failed') {
         sawWakeEvent = true;
         wakeReason = 'run_finished';
       }
       if (ev.type === 'checkpoint_saved' && studyRunIds.has(ev.aggregate_id)) {
         const ckpt = ev.payload as CheckpointRef;
-        const key = `${ckpt.run_id}:${ckpt.step}:${ckpt.sha256}`;
+        const key = checkpointKey(ckpt);
         if (!seenCheckpointKeys.has(key)) {
           seenCheckpointKeys.add(key);
           pendingCheckpoints.push(ckpt);
           sawWakeEvent = true;
+          stateDirty = true;
           wakeReason = 'checkpoint_saved';
         }
       }
+    }
+
+    if (stateDirty) {
+      persistCheckpointState();
     }
 
     // Dispatch queued checkpoints whenever a free slot, run budget, and active unstopped state are available.
@@ -296,13 +389,23 @@ export async function runAutoModeStudy(
         if (pool.free_slots <= 0) break;
         if (budget && budget.runs_remaining <= 0) break;
         const ckpt = pendingCheckpoints.shift()!;
+        const key = checkpointKey(ckpt);
+        if (dispatchedKeys.has(key)) {
+          persistCheckpointState();
+          continue;
+        }
         try {
           const evalSpec = await options.onCheckpointSaved(ckpt, store, studyId);
           if (options.signal?.aborted || store.study(studyId).status !== 'active') {
             if (evalSpec) pendingCheckpoints.unshift(ckpt);
+            persistCheckpointState();
             break;
           }
-          if (!evalSpec) continue;
+          if (!evalSpec) {
+            dispatchedKeys.add(key);
+            persistCheckpointState();
+            continue;
+          }
           const evalRun: Run = prepareAutonomousRun(store, studyId, {
             ...evalSpec,
             name: evalSpec.name ?? `eval-${ckpt.run_id}-step-${ckpt.step}`,
@@ -311,10 +414,14 @@ export async function runAutoModeStudy(
             checkpoint_ref: evalSpec.checkpoint_ref ?? ckpt,
           });
           if (options.signal?.aborted || store.study(studyId).status !== 'active') {
+            pendingCheckpoints.unshift(ckpt);
+            persistCheckpointState();
             break;
           }
           options.verifyProject?.();
           const evalJob: Job = launch(store, evalRun.id);
+          dispatchedKeys.add(key);
+          persistCheckpointState();
           const deviceIds = evalJob.device_ids ?? [];
           const rec = {
             checkpoint: ckpt,
@@ -335,10 +442,18 @@ export async function runAutoModeStudy(
             timestamp: new Date().toISOString(),
           });
         } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          if (/slot|capacity|busy|unavailable|no free/i.test(msg)) {
+            pendingCheckpoints.unshift(ckpt);
+            persistCheckpointState();
+            break;
+          }
+          dispatchedKeys.add(key);
+          persistCheckpointState();
           emit({
             type: 'proposal_rejected',
             name: `eval-${ckpt.run_id}-step-${ckpt.step}`,
-            error: err instanceof Error ? err.message : String(err),
+            error: msg,
             timestamp: new Date().toISOString(),
           });
         }

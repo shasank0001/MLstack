@@ -2110,11 +2110,17 @@ export function promoteCandidate(
   const study = store.transaction(() => {
     const current = store.study(studyId);
     const previousRoot = current.root_run_id ?? null;
+    const previousBaselineRunIds =
+      gate.baseline_run_ids.length > 0
+        ? gate.baseline_run_ids
+        : (current.baseline_run_ids ?? (previousRoot ? [previousRoot] : null));
     current.root_run_id = gate.promoted_run_id;
     current.baseline_run_ids = gate.candidate_run_ids;
     store.put('studies', current);
     store.event('study.candidate_promoted', current.id, {
+      protocol_epoch: current.protocol_epoch ?? 1,
       previous_root_run_id: previousRoot,
+      previous_baseline_run_ids: previousBaselineRunIds,
       promoted_run_id: gate.promoted_run_id,
       candidate_run_ids: gate.candidate_run_ids,
       observed_distinct_seeds: gate.observed_distinct_seeds,
@@ -2124,6 +2130,142 @@ export function promoteCandidate(
     return current;
   });
   return { study, gate };
+}
+
+export interface StudyBaselineAndPromotedGroups {
+  epoch: number;
+  baselineRunIds: string[];
+  promotedRunIds: string[];
+  promotedRepresentativeRunId: string | null;
+}
+
+/**
+ * Resolve the current-epoch baseline group and (if any candidate group beat a prior baseline
+ * during the current epoch) the pre-promotion baseline group vs latest promoted candidate group.
+ * Strictly filters to `study.protocol_epoch` and excludes standalone `job_kind === 'eval'` runs.
+ */
+export function resolveStudyBaselineAndPromotedGroups(
+  store: Store,
+  studyId: string,
+): StudyBaselineAndPromotedGroups {
+  const study = store.study(studyId);
+  const epoch = study.protocol_epoch ?? 1;
+
+  const isValidEpochRun = (runId: string): boolean => {
+    try {
+      const r = store.run(runId);
+      if (r.study_id !== studyId && runId !== study.adopted_baseline_run_id) return false;
+      if ((r.protocol_epoch ?? 1) !== epoch) return false;
+      if (resolveJobKind(r.spec) === 'eval') return false;
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const uniqueValid = (ids: readonly string[] | null | undefined): string[] => {
+    if (!ids || ids.length === 0) return [];
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const runId of ids) {
+      if (typeof runId !== 'string' || !runId || seen.has(runId)) continue;
+      if (!isValidEpochRun(runId)) continue;
+      seen.add(runId);
+      out.push(runId);
+    }
+    return out;
+  };
+
+  const promoEvents = store
+    .events({ aggregate_id: studyId, type: 'study.candidate_promoted', limit: 500 })
+    .map(ev => (ev.payload && typeof ev.payload === 'object' ? (ev.payload as Record<string, unknown>) : null))
+    .filter((p): p is Record<string, unknown> => {
+      if (!p) return false;
+      if (typeof p.protocol_epoch === 'number') return p.protocol_epoch === epoch;
+      const candIds = Array.isArray(p.candidate_run_ids)
+        ? (p.candidate_run_ids as unknown[]).filter((x): x is string => typeof x === 'string')
+        : typeof p.promoted_run_id === 'string'
+          ? [p.promoted_run_id]
+          : [];
+      return uniqueValid(candIds).length > 0;
+    });
+
+  const promoOverBaseline = promoEvents.filter(p => {
+    const hasPrevGroup = Array.isArray(p.previous_baseline_run_ids) && p.previous_baseline_run_ids.length > 0;
+    const hasPrevRoot = typeof p.previous_root_run_id === 'string' && p.previous_root_run_id.length > 0;
+    return hasPrevGroup || hasPrevRoot;
+  });
+
+  if (promoOverBaseline.length > 0) {
+    const earliest = promoOverBaseline[0]!;
+    const latest = promoOverBaseline.at(-1)!;
+
+    let baselineRunIds = uniqueValid(
+      Array.isArray(earliest.previous_baseline_run_ids)
+        ? (earliest.previous_baseline_run_ids as string[])
+        : null,
+    );
+    if (baselineRunIds.length === 0 && typeof earliest.previous_root_run_id === 'string') {
+      const prevId = earliest.previous_root_run_id;
+      if (isValidEpochRun(prevId)) {
+        const prevRun = store.run(prevId);
+        const digest = prevRun.provenance?.source_digest ?? null;
+        if (digest) {
+          const siblings = store
+            .runsForStudy(studyId)
+            .filter(
+              r =>
+                r.status === 'completed' &&
+                r.ingestion === 'complete' &&
+                resolveJobKind(r.spec) !== 'eval' &&
+                (r.protocol_epoch ?? 1) === epoch &&
+                r.provenance?.source_digest === digest,
+            )
+            .map(r => r.id);
+          baselineRunIds = uniqueValid([prevId, ...siblings]);
+        } else {
+          baselineRunIds = [prevId];
+        }
+      }
+    }
+
+    const latestCandIds = uniqueValid(
+      Array.isArray(latest.candidate_run_ids)
+        ? (latest.candidate_run_ids as string[])
+        : typeof latest.promoted_run_id === 'string'
+          ? [latest.promoted_run_id]
+          : null,
+    );
+    const currentBaseIds = uniqueValid(study.baseline_run_ids);
+    const promotedRunIds = currentBaseIds.length > 0 ? currentBaseIds : latestCandIds;
+    const promotedRepresentativeRunId =
+      study.root_run_id && promotedRunIds.includes(study.root_run_id)
+        ? study.root_run_id
+        : (promotedRunIds[0] ?? null);
+
+    // Only treat as promoted-vs-baseline when the groups are distinct.
+    if (
+      baselineRunIds.length > 0 &&
+      promotedRunIds.length > 0 &&
+      baselineRunIds.every(id => !promotedRunIds.includes(id))
+    ) {
+      return { epoch, baselineRunIds, promotedRunIds, promotedRepresentativeRunId };
+    }
+  }
+
+  let baselineRunIds = uniqueValid(study.baseline_run_ids);
+  if (baselineRunIds.length === 0) {
+    const singleBase = study.root_run_id ?? study.adopted_baseline_run_id ?? null;
+    if (singleBase && isValidEpochRun(singleBase)) {
+      baselineRunIds = [singleBase];
+    }
+  }
+  return {
+    epoch,
+    baselineRunIds,
+    promotedRunIds: [],
+    promotedRepresentativeRunId: null,
+  };
 }
 
 export interface PromotableCandidate {

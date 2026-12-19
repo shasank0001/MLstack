@@ -3,7 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join, basename } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import type { EvalPeek, Project, SplitRole } from '@mlstack/contracts';
+import type { CheckpointRef, EvalPeek, Project, SplitRole } from '@mlstack/contracts';
 import { exportLegacyResearchFromRecords } from './legacy-export.js';
 import { alive, identity } from './process.js';
 import type { Job, Memory, ProcessIdentity, Run, Study } from './types.js';
@@ -25,6 +25,14 @@ export interface EventRecord {
   aggregate_id: string;
   payload: unknown;
   created_at: string;
+}
+
+export interface AutoModeCheckpointState {
+  study_id: string;
+  wakeup_cursor_seq: number;
+  pending_checkpoints: CheckpointRef[];
+  dispatched_keys: string[];
+  updated_at: string;
 }
 
 const SCHEMA_V2 = `
@@ -458,6 +466,42 @@ export class Store {
       peek_count: number; first_peeked_at: string; last_peeked_at: string; run_ids: string;
     }[];
     return rows.map(row => ({ ...row, run_ids: JSON.parse(row.run_ids) as string[] }));
+  }
+
+  getAutoModeCheckpointState(studyId: string): AutoModeCheckpointState | null {
+    const row = this.db
+      .prepare('SELECT value FROM meta WHERE key = ?')
+      .get(`auto_mode_checkpoint_state:${studyId}`) as { value: string } | undefined;
+    if (!row) return null;
+    try {
+      const parsed = JSON.parse(row.value) as Partial<AutoModeCheckpointState>;
+      if (
+        parsed.study_id !== studyId ||
+        typeof parsed.wakeup_cursor_seq !== 'number' ||
+        !Number.isInteger(parsed.wakeup_cursor_seq) ||
+        parsed.wakeup_cursor_seq < 0 ||
+        !Array.isArray(parsed.pending_checkpoints) ||
+        !Array.isArray(parsed.dispatched_keys)
+      ) {
+        return null;
+      }
+      return {
+        study_id: studyId,
+        wakeup_cursor_seq: parsed.wakeup_cursor_seq,
+        pending_checkpoints: parsed.pending_checkpoints as CheckpointRef[],
+        dispatched_keys: parsed.dispatched_keys.filter((k): k is string => typeof k === 'string'),
+        updated_at: typeof parsed.updated_at === 'string' ? parsed.updated_at : now(),
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  putAutoModeCheckpointState(state: AutoModeCheckpointState): void {
+    this.assertWritable();
+    this.db
+      .prepare('INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)')
+      .run(`auto_mode_checkpoint_state:${state.study_id}`, JSON.stringify(state));
   }
 
   study(key: string) { return this.get<Study>('studies', key); }

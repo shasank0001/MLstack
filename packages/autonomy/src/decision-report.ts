@@ -7,6 +7,7 @@ import {
   findPromotableCandidates,
   gitRefExists,
   parseNumstat,
+  resolveStudyBaselineAndPromotedGroups,
   Store,
   studyBudgetUsage,
   type PromotableCandidate,
@@ -24,6 +25,9 @@ export interface DecisionReportRunSummary {
   provenance: string;
   protocol_epoch: number;
   worktree_branch: string | null;
+  run_ids?: string[];
+  replicate_count?: number;
+  representative_value?: number;
 }
 
 export interface DecisionReport {
@@ -75,6 +79,35 @@ export interface DecisionReportPreview {
   patch: string | null;
 }
 
+function round6(value: number): number {
+  return Math.round(value * 1e6) / 1e6;
+}
+
+function summarizeGroup(
+  entries: Array<{ run: Run; summary: DecisionReportRunSummary }>,
+  representativeId?: string | null,
+  meanOverride?: number | null,
+): DecisionReportRunSummary | null {
+  if (entries.length === 0) return null;
+  const targetDir = entries[0]!.summary.direction;
+  const sorted = [...entries].sort((a, b) =>
+    targetDir === 'maximize' ? b.summary.value - a.summary.value : a.summary.value - b.summary.value,
+  );
+  const rep =
+    (representativeId ? entries.find(e => e.run.id === representativeId) : undefined) ?? sorted[0]!;
+  const groupMean =
+    meanOverride !== null && meanOverride !== undefined
+      ? round6(meanOverride)
+      : round6(entries.reduce((acc, e) => acc + e.summary.value, 0) / entries.length);
+  return {
+    ...rep.summary,
+    value: groupMean,
+    run_ids: entries.map(e => e.run.id),
+    replicate_count: entries.length,
+    ...(entries.length > 1 ? { representative_value: rep.summary.value } : {}),
+  };
+}
+
 /**
  * Build a concise morning-after decision report + in-memory reviewable Git diff preview for a study.
  * Strictly read-only unless `writePatch: true` is explicitly passed (used by `writeDecisionReport` / CLI export).
@@ -94,18 +127,20 @@ export function buildDecisionReportPreview(
   const runsFailed = runs.filter(r => r.status === 'failed').length;
   const runsCancelled = runs.filter(r => r.status === 'cancelled').length;
 
-  const baselineId = study.root_run_id ?? study.adopted_baseline_run_id ?? null;
-  let baselineRun: DecisionReportRunSummary | null = null;
-  if (baselineId) {
+  const groups = resolveStudyBaselineAndPromotedGroups(store, studyId);
+  const baselineEntries: Array<{ run: Run; summary: DecisionReportRunSummary }> = [];
+  for (const bId of groups.baselineRunIds) {
     try {
-      const bRun = store.run(baselineId);
-      if ((bRun.protocol_epoch ?? 1) === epoch) {
-        baselineRun = summarizeRun(store, bRun);
+      const bRun = store.run(bId);
+      if ((bRun.protocol_epoch ?? 1) === epoch && resolveJobKind(bRun.spec) !== 'eval') {
+        const s = summarizeRun(store, bRun);
+        if (s) baselineEntries.push({ run: bRun, summary: s });
       }
     } catch {
-      baselineRun = null;
+      /* Skip unreadable baseline run. */
     }
   }
+  const baselineSet = new Set(baselineEntries.map(e => e.run.id));
 
   const promotable = findPromotableCandidates(store, studyId);
   const completedEpochRuns = runs
@@ -119,8 +154,12 @@ export function buildDecisionReportPreview(
     )
     .map(r => ({ run: r, summary: summarizeRun(store, r) }))
     .filter((x): x is { run: Run; summary: DecisionReportRunSummary } => x.summary !== null);
+  const completedById = new Map(completedEpochRuns.map(x => [x.run.id, x]));
 
+  let candidateEntries: Array<{ run: Run; summary: DecisionReportRunSummary }> = [];
+  let candidateRepId: string | null = null;
   let chosenRun: { run: Run; summary: DecisionReportRunSummary } | null = null;
+
   if (options.candidateRunId) {
     const r = store.run(options.candidateRunId);
     if (r.study_id !== studyId) throw new Error(`Candidate run ${r.id} does not belong to study ${studyId}`);
@@ -135,30 +174,96 @@ export function buildDecisionReportPreview(
       throw new Error(`Candidate run ${r.id} is a standalone eval job (job_kind=eval) and cannot be applied`);
     }
     const s = summarizeRun(store, r);
-    if (s) chosenRun = { run: r, summary: s };
+    if (s) {
+      const explicit = { run: r, summary: s };
+      const matchingPromotable = promotable.find(p => p.run_ids.includes(r.id));
+      if (matchingPromotable) {
+        candidateEntries = matchingPromotable.run_ids
+          .map(id => completedById.get(id))
+          .filter((x): x is { run: Run; summary: DecisionReportRunSummary } => !!x);
+      } else if (groups.promotedRunIds.includes(r.id)) {
+        candidateEntries = groups.promotedRunIds
+          .map(id => completedById.get(id))
+          .filter((x): x is { run: Run; summary: DecisionReportRunSummary } => !!x);
+      } else if (r.provenance?.source_digest) {
+        const siblings = completedEpochRuns.filter(
+          x => x.run.provenance?.source_digest === r.provenance!.source_digest && !baselineSet.has(x.run.id),
+        );
+        candidateEntries = siblings.some(x => x.run.id === r.id) ? siblings : [explicit];
+      } else {
+        candidateEntries = [explicit];
+      }
+      candidateRepId = r.id;
+      chosenRun = explicit;
+    }
   } else if (promotable.length > 0) {
-    const repId = promotable[0]!.representative_run_id;
-    chosenRun = completedEpochRuns.find(x => x.run.id === repId) ?? null;
+    const top = promotable[0]!;
+    candidateEntries = top.run_ids
+      .map(id => completedById.get(id))
+      .filter((x): x is { run: Run; summary: DecisionReportRunSummary } => !!x);
+    candidateRepId = top.representative_run_id;
+    chosenRun = candidateEntries.find(x => x.run.id === candidateRepId) ?? candidateEntries[0] ?? null;
+  } else if (groups.promotedRunIds.length > 0) {
+    candidateEntries = groups.promotedRunIds
+      .map(id => completedById.get(id))
+      .filter((x): x is { run: Run; summary: DecisionReportRunSummary } => !!x);
+    candidateRepId = groups.promotedRepresentativeRunId ?? candidateEntries[0]?.run.id ?? null;
+    chosenRun = candidateEntries.find(x => x.run.id === candidateRepId) ?? candidateEntries[0] ?? null;
   } else if (completedEpochRuns.length > 0) {
     const targetMetric = study.config?.metric ?? completedEpochRuns.at(-1)!.summary.metric;
     const targetDir = study.config?.direction ?? completedEpochRuns.at(-1)!.summary.direction;
-    const matching = completedEpochRuns.filter(
-      x => x.summary.metric === targetMetric && x.summary.direction === targetDir && x.run.id !== baselineId,
+    const nonBaseline = completedEpochRuns.filter(
+      x => x.summary.metric === targetMetric && x.summary.direction === targetDir && !baselineSet.has(x.run.id),
     );
-    const pool = matching.length > 0 ? matching : completedEpochRuns;
-    pool.sort((a, b) => (targetDir === 'maximize' ? b.summary.value - a.summary.value : a.summary.value - b.summary.value));
-    chosenRun = pool[0] ?? null;
+    const pool = nonBaseline.length > 0 ? nonBaseline : completedEpochRuns;
+    const byDigest = new Map<string, Array<{ run: Run; summary: DecisionReportRunSummary }>>();
+    for (const entry of pool) {
+      const key = entry.run.provenance?.source_digest ?? `run:${entry.run.id}`;
+      const bucket = byDigest.get(key) ?? [];
+      bucket.push(entry);
+      byDigest.set(key, bucket);
+    }
+    const rankedGroups = [...byDigest.values()].map(entries => ({
+      entries,
+      mean: entries.reduce((acc, e) => acc + e.summary.value, 0) / entries.length,
+    }));
+    rankedGroups.sort((a, b) => (targetDir === 'maximize' ? b.mean - a.mean : a.mean - b.mean));
+    const bestGroup = rankedGroups[0];
+    if (bestGroup) {
+      candidateEntries = bestGroup.entries;
+      const sortedReps = [...bestGroup.entries].sort((a, b) =>
+        targetDir === 'maximize' ? b.summary.value - a.summary.value : a.summary.value - b.summary.value,
+      );
+      chosenRun = sortedReps[0] ?? null;
+      candidateRepId = chosenRun?.run.id ?? null;
+    }
   }
+
+  const baselineIds = baselineEntries.map(e => e.run.id);
+  const candidateIds = candidateEntries.map(e => e.run.id);
+  const candidateSet = new Set(candidateIds);
+  const baselineRun = summarizeGroup(
+    baselineEntries,
+    study.adopted_baseline_run_id && baselineSet.has(study.adopted_baseline_run_id)
+      ? study.adopted_baseline_run_id
+      : baselineIds[0],
+  );
 
   let comparison: StatisticalComparison | null = null;
   let deltaVsBaseline: number | null = null;
   let beatsBaseline = !baselineRun;
-  if (baselineRun && chosenRun && baselineRun.id !== chosenRun.run.id) {
+  const groupsDisjoint =
+    baselineIds.length > 0 &&
+    candidateIds.length > 0 &&
+    baselineIds.every(id => !candidateSet.has(id));
+  if (groupsDisjoint) {
     try {
-      comparison = compareRunsStatistical(store, [baselineRun.id], [chosenRun.run.id]);
-      deltaVsBaseline = comparison.delta !== null ? Math.round(comparison.delta * 1e6) / 1e6 : null;
+      comparison = compareRunsStatistical(store, baselineIds, candidateIds);
+      deltaVsBaseline = comparison.delta !== null ? round6(comparison.delta) : null;
       if (deltaVsBaseline !== null && comparison.compatibility === 'comparable') {
         beatsBaseline = comparison.direction === 'maximize' ? deltaVsBaseline > 0 : deltaVsBaseline < 0;
+      } else {
+        beatsBaseline = false;
       }
     } catch {
       // Never synthesize a cross-epoch or incompatible delta on comparison error.
@@ -167,6 +272,11 @@ export function buildDecisionReportPreview(
       beatsBaseline = false;
     }
   }
+
+  const baselineSummary =
+    baselineRun && comparison?.baseline_mean !== null && comparison?.baseline_mean !== undefined
+      ? { ...baselineRun, value: round6(comparison.baseline_mean) }
+      : baselineRun;
 
   let reviewPatchPath: string | null = null;
   let patchContent: string | null = null;
@@ -228,7 +338,14 @@ export function buildDecisionReportPreview(
       ? `mlctl study apply ${studyId} --run ${chosenRun.run.id}`
       : null;
 
-  const recommended = chosenRun ? { ...chosenRun.summary, delta_vs_baseline: deltaVsBaseline } : null;
+  const recommendedSummary = summarizeGroup(
+    candidateEntries,
+    candidateRepId,
+    comparison?.candidate_mean ?? null,
+  );
+  const recommended = recommendedSummary
+    ? { ...recommendedSummary, delta_vs_baseline: deltaVsBaseline }
+    : null;
 
   const mdLines: string[] = [
     `# Morning-After Decision Report — ${study.title} (${study.id})`,
@@ -240,19 +357,40 @@ export function buildDecisionReportPreview(
     '',
     '## Outcome',
   ];
-  if (baselineRun) {
-    mdLines.push(`- **Baseline:** \`${baselineRun.id}\` (${baselineRun.name}) — \`${baselineRun.metric}=${baselineRun.value}\``);
+  if (baselineSummary) {
+    const nBase = baselineSummary.replicate_count && baselineSummary.replicate_count > 1
+      ? `, n=${baselineSummary.replicate_count} mean`
+      : '';
+    mdLines.push(
+      `- **Baseline:** \`${baselineSummary.id}\` (${baselineSummary.name}${nBase}) — \`${baselineSummary.metric}=${baselineSummary.value}\``,
+    );
   }
   if (recommended) {
+    const nCand = recommended.replicate_count && recommended.replicate_count > 1
+      ? `, n=${recommended.replicate_count} mean`
+      : '';
     const deltaStr =
       recommended.delta_vs_baseline !== null
         ? ` (delta: ${recommended.delta_vs_baseline >= 0 ? '+' : ''}${recommended.delta_vs_baseline})`
         : '';
     mdLines.push(
-      `- **Recommended run:** \`${recommended.id}\` (${recommended.name}) — \`${recommended.metric}=${recommended.value}\`${deltaStr}`,
+      `- **Recommended run:** \`${recommended.id}\` (${recommended.name}${nCand}) — \`${recommended.metric}=${recommended.value}\`${deltaStr}`,
     );
   } else {
     mdLines.push('- **Recommended run:** None (no completed verified candidate yet).');
+  }
+  if (comparison) {
+    const statParts = [`n=${comparison.n} (${comparison.paired ? 'paired' : 'unpaired'})`];
+    if (comparison.bootstrap_ci) {
+      statParts.push(`95% CI [${comparison.bootstrap_ci.lower}, ${comparison.bootstrap_ci.upper}]`);
+    }
+    if (comparison.probability_of_improvement !== null) {
+      statParts.push(`P(improve)=${comparison.probability_of_improvement}`);
+    }
+    if (comparison.paired_permutation_p_value !== null) {
+      statParts.push(`p=${comparison.paired_permutation_p_value}`);
+    }
+    mdLines.push(`- **Statistical comparison:** ${statParts.join(', ')}`);
   }
   if (reviewPatchPath && diffStats) {
     mdLines.push(
@@ -298,7 +436,7 @@ export function buildDecisionReportPreview(
       total_wall_time_sec: usage.total_wall_time_sec,
       max_total_wall_time_sec: study.config?.max_total_wall_time_sec ?? null,
     },
-    baseline_run: baselineRun,
+    baseline_run: baselineSummary,
     recommended_run: recommended,
     comparison,
     promotable_candidates: promotable,

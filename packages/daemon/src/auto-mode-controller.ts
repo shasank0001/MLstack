@@ -3,6 +3,7 @@ import {
   Store,
 } from '@mlstack/engine';
 import {
+  defaultCheckpointEvalHandler,
   runAutoModeStudy,
   type AgentAdapter,
   type AutoModeEvent,
@@ -129,6 +130,7 @@ export class AutoModeController {
       waitOnPause?: boolean;
       model?: string | null;
       effort?: string | null;
+      onCheckpointSaved?: AutoModeOptions['onCheckpointSaved'];
       onAutoModeEvent?: (studyId: string, event: AutoModeEvent) => void;
       onTurnEvent?: (studyId: string, event: SafeUiTurnEvent) => void;
     } = {},
@@ -183,6 +185,7 @@ export class AutoModeController {
       waitOnPause: options.waitOnPause ?? false,
       waitForDrain: true,
       signal: controller.signal,
+      onCheckpointSaved: options.onCheckpointSaved ?? defaultCheckpointEvalHandler,
       onEvent: (ev) => {
         if (ev.type === 'turn_completed') {
           status.turns_executed += 1;
@@ -211,6 +214,17 @@ export class AutoModeController {
         request.signal,
       ),
     };
+
+    // Register session synchronously BEFORE starting the async IIFE so immediate
+    // callbacks (`onEvent`, `onCheckpointSaved`) can call `stop(studyId)` safely
+    // while `queue_reason` is still populated synchronously.
+    const session: ActiveSession = {
+      studyId,
+      controller,
+      promise: undefined as unknown as Promise<AutoModeRunResult>,
+      status,
+    };
+    this.sessions.set(studyId, session);
 
     const promise = (async () => {
       let loopStore: Store | undefined;
@@ -250,10 +264,10 @@ export class AutoModeController {
     })();
 
     // Prevent unhandled rejection when loop fails asynchronously.
+    session.promise = promise;
     const release = () => this.sessions.delete(studyId);
     void promise.then(release, release);
 
-    this.sessions.set(studyId, { studyId, controller, promise, status });
     return { ...status };
   }
 
