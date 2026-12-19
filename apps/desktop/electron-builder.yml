@@ -55,6 +55,7 @@ extraResources:
   - from: resources/mlstack-runtime-package.json
     to: mlstack/package.json
 linux:
+  executableName: mlstack-desktop
   icon: resources/icon.png
   category: Development
   maintainer: MLStack <dev@mlstack.local>
