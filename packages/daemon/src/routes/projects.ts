@@ -163,7 +163,7 @@ export async function handleRegistryRoute(
     if (method === 'GET') {
       daemon.auth.requireScope(session, 'read');
       sendJson(res, 200, {
-        launch: daemon.launch.id,
+        launch: daemon.launch?.id ?? null,
         access: session!.streamKey,
         auth_version: daemon.auth.authVersion,
         warning: daemon.history.warning,
@@ -298,7 +298,7 @@ export async function handleProjectRoutes(
             active: runs.some(run => run.study_id === study.id && run.status === 'active'),
             coordinator: auto.loop_active ? (auto.queue_reason ? 'Queued' : auto.state) : null,
             review:
-              study.status === 'paused_awaiting_approval'
+              study.status === 'paused_awaiting_approval' || Boolean(study.pending_unlock)
                 ? 'Unlock review'
                 : study.mode === 'autonomous' && !study.config?.approved_at
                   ? 'Draft contract'

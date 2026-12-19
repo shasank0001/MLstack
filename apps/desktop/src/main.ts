@@ -9,12 +9,12 @@ import { showDesktopNotification } from './notifications.js';
 import { loadWindowState, resolveWindowStatePath, saveWindowState } from './window-state.js';
 
 interface LaunchOptions {
-  projectRoot: string;
+  projectRoot: string | null;
   mockAcp: boolean;
 }
 
 function parseLaunchOptions(argv: readonly string[]): LaunchOptions {
-  let projectRoot = process.env.MLSTACK_PROJECT?.trim() || process.cwd();
+  let projectRoot = process.env.MLSTACK_PROJECT?.trim() || null;
   let mockAcp = process.env.MLSTACK_MOCK_ACP === '1';
 
   for (let i = 0; i < argv.length; i += 1) {
@@ -28,7 +28,7 @@ function parseLaunchOptions(argv: readonly string[]): LaunchOptions {
       mockAcp = true;
     }
   }
-  return { projectRoot: resolve(projectRoot), mockAcp };
+  return { projectRoot: projectRoot ? resolve(projectRoot) : null, mockAcp };
 }
 
 function resolvePreloadPath(): string {

@@ -1,10 +1,47 @@
 #!/usr/bin/env node
-import { realpathSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { lstatSync, realpathSync } from 'node:fs';
+import { homedir, tmpdir, userInfo } from 'node:os';
+import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { readSecretFromFd } from './auth.js';
 import { startDaemonServer } from './server.js';
+
+function canonicalOrAbsolute(path: string): string {
+  try {
+    return realpathSync.native(path);
+  } catch {
+    return resolve(path);
+  }
+}
+
+function containsPath(directory: string, path: string): boolean {
+  return path === directory || path.startsWith(directory === '/' ? '/' : directory + '/');
+}
+
+/** Use the implicit working directory only when it identifies an existing project. */
+export function resolveImplicitProjectRoot(cwd: string): string | null {
+  const root = resolve(cwd);
+  if (root === '/' || root.trim() !== root || /[\\\p{Cc}\p{Cf}\p{Cs}\uFFFD]/u.test(root) || root.normalize('NFKC') !== root) {
+    return null;
+  }
+
+  try {
+    if (realpathSync.native(root) !== root || !lstatSync(root).isDirectory()) return null;
+    if ([homedir(), userInfo().homedir].some(home => containsPath(root, canonicalOrAbsolute(home)))) return null;
+    if (root === canonicalOrAbsolute(tmpdir())) return null;
+
+    const stateBase = process.env.XDG_STATE_HOME || join(homedir(), '.local', 'state');
+    const stateDir = canonicalOrAbsolute(join(stateBase, 'mlstack'));
+    if (containsPath(root, stateDir) || containsPath(stateDir, root)) return null;
+    const git = lstatSync(join(root, '.git'), { throwIfNoEntry: false });
+    const state = lstatSync(join(root, '.mlstack'), { throwIfNoEntry: false });
+    if (git?.isSymbolicLink() || state?.isSymbolicLink()) return null;
+    return git?.isDirectory() || git?.isFile() || state?.isDirectory() ? root : null;
+  } catch {
+    return null;
+  }
+}
 
 function parseFdFlag(raw: string | undefined, flagName: string): number {
   const n = Number(raw);
@@ -20,6 +57,7 @@ export async function runDaemonCli(argv = process.argv.slice(2)): Promise<void> 
     allowPositionals: false,
     options: {
       project: { type: 'string' },
+      'no-project': { type: 'boolean', default: false },
       host: { type: 'string' },
       port: { type: 'string' },
       'mock-acp': { type: 'boolean', default: false },
@@ -38,6 +76,9 @@ export async function runDaemonCli(argv = process.argv.slice(2)): Promise<void> 
 
   if (values['admin-token-fd'] !== undefined && values['admin-token-stdin']) {
     throw new Error('Specify only one of --admin-token-fd or --admin-token-stdin');
+  }
+  if (values['no-project'] && values.project !== undefined) {
+    throw new Error('Specify only one of --project or --no-project');
   }
 
   let adminToken: string | undefined;
@@ -66,7 +107,14 @@ export async function runDaemonCli(argv = process.argv.slice(2)): Promise<void> 
     ? false
     : values['static-dir'] !== undefined || !adminToken;
 
-  const projectRoot = resolve(values.project ?? process.env.MLSTACK_PROJECT ?? process.cwd());
+  const explicitEnvProject = process.env.MLSTACK_PROJECT?.trim();
+  const projectRoot: string | null = values['no-project']
+    ? null
+    : values.project !== undefined
+      ? resolve(values.project)
+      : explicitEnvProject
+        ? resolve(explicitEnvProject)
+        : resolveImplicitProjectRoot(process.cwd());
   await startDaemonServer({
     projectRoot,
     host: values.host,

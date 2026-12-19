@@ -16,7 +16,7 @@ export interface NodeRuntimeChoice {
 }
 
 export interface DesktopBackendOptions {
-  projectRoot: string;
+  projectRoot?: string | null;
   staticDir?: string;
   daemonEntrypoint?: string;
   host?: string;
@@ -206,7 +206,7 @@ export async function startDesktopBackend(options: DesktopBackendOptions): Promi
   const defaults = !options.daemonEntrypoint || !options.staticDir ? resolveDesktopRuntimePaths() : null;
   const daemonEntrypoint = resolve(options.daemonEntrypoint ?? defaults!.daemonEntrypoint);
   const staticDir = resolve(options.staticDir ?? defaults!.staticDir);
-  const projectRoot = resolve(options.projectRoot);
+  const projectRoot = options.projectRoot ? resolve(options.projectRoot) : null;
   const host = options.host ?? '127.0.0.1';
   const port = options.port ?? 0;
   const startupTimeoutMs = Math.max(1000, options.startupTimeoutMs ?? 15_000);
@@ -231,8 +231,7 @@ export async function startDesktopBackend(options: DesktopBackendOptions): Promi
 
   const args = [
     daemonEntrypoint,
-    '--project',
-    projectRoot,
+    ...(projectRoot ? ['--project', projectRoot] : ['--no-project']),
     '--host',
     host,
     '--port',

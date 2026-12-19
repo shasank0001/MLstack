@@ -791,7 +791,7 @@ export interface SteeringSubmitStatus {
 }
 
 export interface Registry {
-  launch: string;
+  launch: string | null;
   access: string;
   warning?: string;
   projects: { id: string; root: string; online: boolean }[];

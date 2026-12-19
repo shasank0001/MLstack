@@ -98,7 +98,7 @@ export async function startWorkbenchUi(options: StartWorkbenchUiOptions): Promis
   url: string;
   host: string;
   port: number;
-  project: string;
+  project: string | null;
   acp_mode: 'antigravity' | 'mock';
   acp_detail: string;
 }> {

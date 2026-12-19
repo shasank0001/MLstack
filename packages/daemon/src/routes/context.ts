@@ -64,7 +64,7 @@ export interface ProjectRouteContext {
 }
 
 export interface DaemonRouteContext {
-  launch: Project;
+  readonly launch: Project | null;
   history: History;
   auth: DaemonAuthManager;
   contexts: Map<string, ProjectRouteContext>;

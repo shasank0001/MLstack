@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { closeSync, existsSync, mkdtempSync, openSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -590,7 +590,10 @@ test('POST /api/chat/turn validates attachments, redacts secrets, avoids disk wr
 
 test('mlstackd bin --no-browser-local suppresses HTML token injection and emits immediate --json ready line', async t => {
   const dir = withIsolatedState(t);
-  const repo = initSampleRepo(dir);
+  const launchHome = join(dir, 'home');
+  mkdirSync(launchHome);
+  execFileSync('git', ['init', '-b', 'main'], { cwd: launchHome, stdio: 'pipe' });
+  const repo = initSampleRepo(launchHome);
   const staticDir = join(dir, 'static');
   execFileSync('mkdir', ['-p', staticDir]);
   writeFileSync(join(staticDir, 'index.html'), '<html><head><title>Desktop</title></head><body>ok</body></html>');
@@ -599,10 +602,11 @@ test('mlstackd bin --no-browser-local suppresses HTML token injection and emits 
   const spawnCli = (extraArgs: string[], adminToken: string) => {
     const child = spawn(
       process.execPath,
-      [binPath, '--project', repo, '--port', '0', '--static-dir', staticDir, '--admin-token-stdin', '--mock-acp', '--json', ...extraArgs],
+      [binPath, '--port', '0', '--static-dir', staticDir, '--admin-token-stdin', '--mock-acp', '--json', ...extraArgs],
       {
+        cwd: launchHome,
         stdio: ['pipe', 'pipe', 'pipe'],
-        env: { ...process.env, XDG_STATE_HOME: join(dir, `xdg-${randomBytes(4).toString('hex')}`) },
+        env: { ...process.env, HOME: launchHome, MLSTACK_PROJECT: '', XDG_STATE_HOME: join(dir, `xdg-${randomBytes(4).toString('hex')}`) },
       },
     );
     child.stdin.write(`${adminToken}\n`);
@@ -636,17 +640,18 @@ test('mlstackd bin --no-browser-local suppresses HTML token injection and emits 
       });
     });
     assert.ok(!line.includes(adminToken), 'ready JSON must NEVER include admin token');
-    return JSON.parse(line) as { url: string; host: string; port: number; headless: boolean };
+    return JSON.parse(line) as { url: string; host: string; port: number; headless: boolean; project: string | null };
   };
 
   // 1. With --no-browser-local and --require-auth-for-reads: zero browser-local token in HTML, strict auth on reads.
   const adminToken = randomBytes(32).toString('hex');
-  const child = spawnCli(['--no-browser-local', '--require-auth-for-reads'], adminToken);
+  const child = spawnCli(['--project', repo, '--no-browser-local', '--require-auth-for-reads'], adminToken);
   t.after(() => {
     if (child.exitCode === null) child.kill('SIGKILL');
   });
   const ready = await readReadyLine(child, adminToken);
   assert.equal(ready.headless, false);
+  assert.equal(ready.project, repo);
   assert.ok(ready.port > 0);
 
   const html = await (await fetch(`${ready.url}/`)).text();
@@ -662,6 +667,16 @@ test('mlstackd bin --no-browser-local suppresses HTML token injection and emits 
   assert.equal(sessionRes.status, 200);
   assert.equal(((await sessionRes.json()) as { role: string }).role, 'desktop-admin');
   assert.equal((await fetch(`${ready.url}/api/projects`, { headers: authHeaders })).status, 200);
+  const dotGit = join(repo, '.git');
+  renameSync(dotGit, `${dotGit}-offline`);
+  try {
+    assert.equal((await fetch(`${ready.url}/api/health`, { headers: authHeaders })).status, 200);
+    assert.equal((await fetch(`${ready.url}/api/auth/session`, { headers: authHeaders })).status, 200);
+    assert.equal((await fetch(`${ready.url}/api/health`)).status, 403);
+    assert.equal((await fetch(`${ready.url}/api/status`, { headers: authHeaders })).status, 409);
+  } finally {
+    renameSync(`${dotGit}-offline`, dotGit);
+  }
 
   const exitCode = await new Promise<number | null>(resolveExit => {
     child.once('exit', code => resolveExit(code));
@@ -676,6 +691,17 @@ test('mlstackd bin --no-browser-local suppresses HTML token injection and emits 
     if (child2.exitCode === null) child2.kill('SIGKILL');
   });
   const ready2 = await readReadyLine(child2, adminToken2);
+  assert.equal(ready2.project, null);
+  const adminHeaders2 = { 'X-MLStack-Token': adminToken2 };
+  const registry = await (await fetch(`${ready2.url}/api/projects`, { headers: adminHeaders2 })).json();
+  assert.equal(registry.launch, null);
+  assert.deepEqual(registry.projects, []);
+  const registration = await fetch(`${ready2.url}/api/projects`, {
+    method: 'POST',
+    headers: { ...adminHeaders2, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ root: repo, confirmed: true }),
+  });
+  assert.equal(registration.status, 201);
   const html2 = await (await fetch(`${ready2.url}/`)).text();
   const match = /name="mlstack-session-token" content="([^"]+)"/.exec(html2);
   assert.ok(match, 'default --static-dir mode must still inject browser-local meta token');

@@ -57,7 +57,7 @@ export function registerDaemonAdapterResolver(resolver: DaemonAdapterResolver | 
   registeredDefaultAdapterResolver = resolver;
 }
 
-function resolveAdapter(options: DaemonServerOptions): ResolvedDaemonAdapter {
+function resolveAdapter(options: DaemonServerOptions, launchRoot: string | null): ResolvedDaemonAdapter {
   if (options.adapter) {
     return {
       adapter: options.adapter,
@@ -74,7 +74,7 @@ function resolveAdapter(options: DaemonServerOptions): ResolvedDaemonAdapter {
   }
   const resolver = options.resolveDefaultAdapter ?? registeredDefaultAdapterResolver;
   if (resolver) {
-    return resolver({ projectRoot: options.projectRoot, mockAcp: options.mockAcp });
+    return resolver({ projectRoot: launchRoot, mockAcp: options.mockAcp });
   }
   return {
     adapter: null,
@@ -107,8 +107,14 @@ function resolveDaemonBindHost(host: string | undefined, allowPrivateNetwork: bo
 export async function createDaemonServer(
   options: DaemonServerOptions,
 ): Promise<DaemonServerHandle> {
-  if (options.projectRoot.split('/').includes('..')) conflict('Use a canonical launch directory');
-  const launchRoot = resolve(options.projectRoot);
+  const rawProjectRoot =
+    typeof options.projectRoot === 'string' && options.projectRoot.trim()
+      ? options.projectRoot
+      : null;
+  if (rawProjectRoot && rawProjectRoot.split('/').includes('..')) {
+    conflict('Use a canonical launch directory');
+  }
+  const launchRoot = rawProjectRoot ? resolve(rawProjectRoot) : null;
   const allowPrivateNetwork = Boolean(options.allowPrivateNetwork);
   const host = resolveDaemonBindHost(options.host, allowPrivateNetwork);
   const requestedPort = options.port ?? 4173;
@@ -125,7 +131,7 @@ export async function createDaemonServer(
     requireAuthForReads: options.requireAuthForReads,
   });
 
-  const { adapter, acpMode, acpDetail } = resolveAdapter(options);
+  const { adapter, acpMode, acpDetail } = resolveAdapter(options, launchRoot);
 
   const serveStatic = (pathname: string, res: ServerResponse): void => {
     if (!staticDir) {
@@ -187,14 +193,19 @@ export async function createDaemonServer(
     res.end(content);
   };
 
-  const history = new History(launchRoot, () => auth.allSecrets());
-  let launch: Project;
-  try {
-    launch = history.projects().find(p => p.root === launchRoot) ?? history.register(launchRoot);
-  } catch (error) {
-    history.db.close();
-    throw error;
+  const history = new History(launchRoot ?? '', () => auth.allSecrets());
+  let launchId: string | null = null;
+  if (launchRoot !== null) {
+    try {
+      const launchProject = history.projects().find(p => p.root === launchRoot) ?? history.register(launchRoot);
+      launchId = launchProject.id;
+    } catch (error) {
+      history.db.close();
+      throw error;
+    }
   }
+  const getLaunchProject = (): Project | null =>
+    launchId ? (history.projects().find(p => p.id === launchId) ?? null) : null;
 
   const contexts = new Map<string, ProjectRouteContext>();
 
@@ -356,7 +367,9 @@ export async function createDaemonServer(
   };
 
   const daemonCtx: DaemonRouteContext = {
-    launch,
+    get launch() {
+      return getLaunchProject();
+    },
     history,
     auth,
     contexts,
@@ -371,8 +384,9 @@ export async function createDaemonServer(
     res.setHeader('X-MLStack-Auth-Version', String(auth.authVersion));
 
     const match = /^\/api\/projects(?:\/([^/]+)(\/.*)?)?$/.exec(url.pathname);
+    const method = (req.method ?? 'GET').toUpperCase();
     const streamAccessParam =
-      match && (req.method ?? 'GET').toUpperCase() === 'GET' && match[2] === '/events/stream'
+      match && method === 'GET' && match[2] === '/events/stream'
         ? url.searchParams.get('access')
         : null;
 
@@ -386,12 +400,41 @@ export async function createDaemonServer(
     }
     const session = authResult.session;
 
+    // Daemon-level endpoints must remain available regardless of whether a launch project
+    // was configured, went offline, or changed identity on disk.
+    if (url.pathname === '/api/health' && method === 'GET') {
+      if (auth.requireAuthForReads || session) {
+        auth.requireScope(session, 'read');
+      }
+      sendJson(res, 200, {
+        ok: true,
+        project: getLaunchProject()?.root ?? null,
+        acp_mode: acpMode,
+        acp_detail: acpDetail,
+        acp_available: adapter !== null,
+        auth_version: auth.authVersion,
+        version: '1.2.0',
+      });
+      return;
+    }
+
+    if (url.pathname === '/api/auth/session' && method === 'GET') {
+      const verified = auth.requireScope(session, 'read');
+      sendJson(res, 200, {
+        auth_version: verified.authVersion,
+        role: verified.role,
+        scopes: [...verified.scopes],
+        token_id: verified.tokenId,
+      });
+      return;
+    }
+
     if (url.pathname === '/api/system/pick-folder') {
       await handleSystemPickFolderRoute(daemonCtx, req, res, session);
       return;
     }
 
-    let targetProject = launch;
+    let targetProject = getLaunchProject();
     if (match) {
       const reg = await handleRegistryRoute(daemonCtx, req, res, url, match, session);
       if (reg.handled) return;
@@ -399,17 +442,19 @@ export async function createDaemonServer(
       url.pathname = '/api' + (match[2] ?? '');
     }
 
-    const ctx = getOrCreateContext(targetProject);
-    const method = (req.method ?? 'GET').toUpperCase();
-    const isScoped = Boolean(match);
-    const tabKey = JSON.stringify([isScoped, req.headers['x-mlstack-client'] ?? '']);
-
-    // Mutating API endpoints always require an authenticated session with the route's scope.
-    // Validate project online state right after auth so offline projects return 409 as before.
-    if (method !== 'GET' && method !== 'HEAD' && !session) {
+    // Authenticate before resolving project-local routes, including with no launch project.
+    if (!session && (auth.requireAuthForReads || (method !== 'GET' && method !== 'HEAD'))) {
       sendJson(res, 403, { error: 'Missing or invalid session token (X-MLStack-Token)' });
       return;
     }
+
+    if (!targetProject) {
+      conflict('No active launch project. Select or register a project under /api/projects.');
+    }
+
+    const ctx = getOrCreateContext(targetProject);
+    const isScoped = Boolean(match);
+    const tabKey = JSON.stringify([isScoped, req.headers['x-mlstack-client'] ?? '']);
 
     ctx.verify();
 
@@ -539,11 +584,15 @@ export async function createDaemonServer(
  */
 export async function startDaemonServer(options: StartDaemonOptions): Promise<DaemonStartInfo> {
   const handle = await createDaemonServer(options);
+  const resolvedProject =
+    typeof options.projectRoot === 'string' && options.projectRoot.trim()
+      ? resolve(options.projectRoot)
+      : null;
   const info: DaemonStartInfo = {
     url: handle.url,
     host: handle.host,
     port: handle.port,
-    project: options.projectRoot,
+    project: resolvedProject,
     acp_mode: handle.acpMode,
     acp_detail: handle.acpDetail,
     headless: handle.headless,
@@ -557,7 +606,7 @@ export async function startDaemonServer(options: StartDaemonOptions): Promise<Da
   }
 
   console.error(`MLStack ${handle.headless ? 'Daemon (mlstackd)' : 'Workbench'} listening at ${handle.url}`);
-  console.error(`Project: ${options.projectRoot}`);
+  console.error(`Project: ${resolvedProject ?? '(none — select or add a project in the Workbench)'}`);
   console.error(`Agent backend: ${handle.acpMode} (${handle.acpDetail})`);
   if (handle.storageWarning) console.error(handle.storageWarning);
   console.error('Press Ctrl+C to stop.');

@@ -12,7 +12,7 @@ export interface DaemonRuntimeMetadata {
   auth_version: 1;
   coordinator_token: string;
   started_at: string;
-  project_root: string;
+  project_root: string | null;
   headless: boolean;
 }
 
@@ -91,7 +91,7 @@ export function readDaemonRuntimeFile(): DaemonRuntimeMetadata | null {
       parsed.auth_version !== 1 ||
       typeof parsed.coordinator_token !== 'string' ||
       parsed.coordinator_token.length < 16 ||
-      typeof parsed.project_root !== 'string'
+      (typeof parsed.project_root !== 'string' && parsed.project_root !== null)
     ) {
       return null;
     }

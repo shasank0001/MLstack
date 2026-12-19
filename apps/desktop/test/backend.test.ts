@@ -96,17 +96,22 @@ test('startDesktopBackend isolates desktop-admin secret from argv/env/HTML and s
 });
 
 test('startDesktopBackend reports a daemon exit after readiness', { timeout: 10_000 }, async t => {
-  const { repo } = withIsolatedRepo(t);
+  withIsolatedRepo(t);
   const paths = resolveDesktopRuntimePaths({ startDir: dirname(fileURLToPath(import.meta.url)) });
   const events = new EventEmitter();
   const exited = once(events, 'exit');
   const backend = await startDesktopBackend({
-    projectRoot: repo,
     ...paths,
     mockAcp: true,
     onUnexpectedExit: (code, signal) => events.emit('exit', code, signal),
   });
   t.after(() => backend.stop());
+
+  const response = await fetch(`${backend.url}/api/projects`, { headers: { 'X-MLStack-Token': backend.token } });
+  assert.equal(response.status, 200);
+  const registry = await response.json();
+  assert.equal(registry.launch, null);
+  assert.deepEqual(registry.projects, []);
 
   process.kill(backend.pid, 'SIGKILL');
   assert.deepEqual(await exited, [null, 'SIGKILL']);

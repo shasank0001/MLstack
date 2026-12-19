@@ -40,7 +40,7 @@ export interface ResolvedDaemonAdapter {
 }
 
 export type DaemonAdapterResolver = (options: {
-  projectRoot: string;
+  projectRoot: string | null;
   mockAcp?: boolean;
 }) => ResolvedDaemonAdapter;
 
@@ -84,7 +84,8 @@ export type FolderPickerRunner = (options: {
 }) => Promise<FolderPickerResult>;
 
 export interface DaemonServerOptions {
-  projectRoot: string;
+  /** Optional launch project root; omit or pass `null` for projectless mode. */
+  projectRoot?: string | null;
   host?: string;
   port?: number;
   /** Force offline mock ACP mode (zero live provider calls). */
@@ -161,7 +162,7 @@ export interface DaemonStartInfo {
   url: string;
   host: string;
   port: number;
-  project: string;
+  project: string | null;
   acp_mode: 'antigravity' | 'mock';
   acp_detail: string;
   headless: boolean;
