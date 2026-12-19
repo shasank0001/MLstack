@@ -6,6 +6,7 @@ import {
   consumeSteeringNotes,
   getSlotPoolStatus,
   gitRefExists,
+  hasPendingStudyUnlock,
   id,
   launch,
   prepareAutonomousRun,
@@ -14,6 +15,7 @@ import {
   verifyWorktreeLocks,
   type Job,
   type Run,
+  type Study,
 } from '@mlstack/engine';
 import type {
   AgentAdapter,
@@ -132,6 +134,10 @@ const MAX_PERSISTED_DISPATCHED_KEYS = 2000;
 
 export function checkpointKey(ckpt: CheckpointRef): string {
   return `${ckpt.run_id}:${ckpt.step}:${ckpt.sha256}`;
+}
+
+function isStudyExecutable(study: Study): boolean {
+  return (study.status ?? 'active') === 'active' && !hasPendingStudyUnlock(study);
 }
 
 /**
@@ -406,7 +412,7 @@ export async function runAutoModeStudy(
       while (pendingCheckpoints.length > 0) {
         if (options.signal?.aborted) break;
         const freshStudy = store.study(studyId);
-        if (freshStudy.status !== 'active') break;
+        if (!isStudyExecutable(freshStudy)) break;
         const pool = getSlotPoolStatus(store, studyId);
         const budget = buildStudyStatePacket(store, studyId, packetOpts).locks_and_budget;
         if (pool.free_slots <= 0) break;
@@ -437,7 +443,7 @@ export async function runAutoModeStudy(
           }
           if (!evalRun) {
             const evalSpec = await options.onCheckpointSaved(ckpt, store, studyId);
-            if (options.signal?.aborted || store.study(studyId).status !== 'active') {
+            if (options.signal?.aborted || !isStudyExecutable(store.study(studyId))) {
               if (evalSpec) pendingCheckpoints.unshift(ckpt);
               persistCheckpointState();
               break;
@@ -456,7 +462,7 @@ export async function runAutoModeStudy(
             });
             preparedEvalRunsByKey.set(key, evalRun);
           }
-          if (options.signal?.aborted || store.study(studyId).status !== 'active') {
+          if (options.signal?.aborted || !isStudyExecutable(store.study(studyId))) {
             pendingCheckpoints.unshift(ckpt);
             persistCheckpointState();
             break;
@@ -524,7 +530,7 @@ export async function runAutoModeStudy(
       if (options.signal?.aborted) return 'aborted';
 
       const freshStudy = store.study(studyId);
-      if (freshStudy.status === 'paused' || freshStudy.status === 'paused_awaiting_approval' || freshStudy.status !== 'active') {
+      if (!isStudyExecutable(freshStudy)) {
         return 'woke';
       }
 
@@ -600,8 +606,8 @@ export async function runAutoModeStudy(
         if (options.signal?.aborted) break;
         reconcile(store);
         const s = store.study(studyId);
-        if (s.status !== 'paused') {
-          if (s.status === 'active') {
+        if (s.status !== 'paused' || hasPendingStudyUnlock(s)) {
+          if (isStudyExecutable(s)) {
             emit({ type: 'resumed', timestamp: new Date().toISOString() });
             wakeReason = 'resumed';
           }
@@ -691,7 +697,7 @@ export async function runAutoModeStudy(
     if (options.signal?.aborted) {
       return makeAbortedResult();
     }
-    if ((store.study(studyId).status ?? 'active') !== 'active') {
+    if (!isStudyExecutable(store.study(studyId))) {
       continue;
     }
 
@@ -716,7 +722,7 @@ export async function runAutoModeStudy(
     if (options.signal?.aborted) {
       return makeAbortedResult();
     }
-    if ((store.study(studyId).status ?? 'active') !== 'active') {
+    if (!isStudyExecutable(store.study(studyId))) {
       continue;
     }
 
@@ -741,7 +747,7 @@ export async function runAutoModeStudy(
       if (options.signal?.aborted) {
         return makeAbortedResult();
       }
-      if ((store.study(studyId).status ?? 'active') !== 'active') {
+      if (!isStudyExecutable(store.study(studyId))) {
         continue;
       }
 
@@ -778,12 +784,12 @@ export async function runAutoModeStudy(
       turnsExecuted += 1;
 
       const abortedAfterTurn = Boolean(options.signal?.aborted);
-      const postTurnStudyStatus = store.study(studyId).status ?? 'active';
+      const postTurnExecutable = isStudyExecutable(store.study(studyId));
 
       // Never consume steering notes or dispatch proposals after stop/abort or when study is no longer active.
       if (
         !abortedAfterTurn &&
-        postTurnStudyStatus === 'active' &&
+        postTurnExecutable &&
         deliveredSteeringIds.length > 0 &&
         (turnResult.status === 'completed' || turnResult.status === 'proposed')
       ) {
@@ -792,7 +798,7 @@ export async function runAutoModeStudy(
 
       if (
         !abortedAfterTurn &&
-        postTurnStudyStatus === 'active' &&
+        postTurnExecutable &&
         autoDispatch &&
         (turnResult.status === 'completed' || turnResult.status === 'proposed')
       ) {
@@ -824,7 +830,7 @@ export async function runAutoModeStudy(
           const freshPacket = buildStudyStatePacket(store, studyId, packetOpts);
           if (freshPool.free_slots <= 0) break;
           if (freshPacket.locks_and_budget && freshPacket.locks_and_budget.runs_remaining <= 0) break;
-          if (freshPacket.study.status !== 'active') break;
+          if (freshPacket.study.status !== 'active' || !isStudyExecutable(store.study(studyId))) break;
 
           const runName = proposal.name ?? `auto-iter-${packet.iteration}-${turnDispatchedIds.length + 1}`;
           try {
@@ -835,7 +841,7 @@ export async function runAutoModeStudy(
             if (verifiedTurnPatch) {
               applyTurnPatchToRunWorktree(store, run, verifiedTurnPatch);
             }
-            if (options.signal?.aborted || store.study(studyId).status !== 'active') break;
+            if (options.signal?.aborted || !isStudyExecutable(store.study(studyId))) break;
             options.verifyProject?.();
             const job = launch(store, run.id);
             const deviceIds = job.device_ids ?? [];
@@ -915,8 +921,7 @@ export async function runAutoModeStudy(
     }
 
     // Prevent tight spin loops when the adapter dispatches 0 runs (and created no runs directly).
-    const postStudyStatus = store.study(studyId).status ?? 'active';
-    if (postStudyStatus !== 'active') {
+    if (!isStudyExecutable(store.study(studyId))) {
       continue;
     }
     const runsAfterTurn = store.runsForStudy(studyId).length;

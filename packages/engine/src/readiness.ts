@@ -4,6 +4,7 @@ import type { Store } from './store.js';
 import {
   computeImmutableDigest,
   computeImmutableDigestFromRef,
+  hasPendingStudyUnlock,
   resolveStudyConcurrency,
   studyApprovalDigest,
   studyBudgetUsage,
@@ -70,20 +71,23 @@ export function evaluateStudyReadiness(store: Store, studyId: string): StudyRead
   const checks: StudyReadinessCheck[] = [];
 
   // 1. Study status
-  if (study.status === 'active') {
+  if (hasPendingStudyUnlock(study)) {
+    checks.push({
+      id: 'study_status',
+      label: 'Study status',
+      status: 'fail',
+      message:
+        study.status === 'paused_awaiting_approval'
+          ? 'Study is paused awaiting an immutable-path unlock decision.'
+          : `Study has a pending immutable-path unlock decision (status: ${study.status}).`,
+      remediation: `Resolve the pending unlock with: mlctl study approve-unlock ${studyId} (or mlctl study reject-unlock ${studyId})`,
+    });
+  } else if (study.status === 'active') {
     checks.push({
       id: 'study_status',
       label: 'Study status',
       status: 'pass',
       message: 'Study is active.',
-    });
-  } else if (study.status === 'paused_awaiting_approval') {
-    checks.push({
-      id: 'study_status',
-      label: 'Study status',
-      status: 'fail',
-      message: 'Study is paused awaiting an immutable-path unlock decision.',
-      remediation: `Resolve the pending unlock with: mlctl study approve-unlock ${studyId} (or mlctl study reject-unlock ${studyId})`,
     });
   } else {
     checks.push({

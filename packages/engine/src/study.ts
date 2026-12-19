@@ -1017,6 +1017,10 @@ export function createAutonomousStudy(store: Store, input: CreateAutonomousStudy
   }
 }
 
+export function hasPendingStudyUnlock(study: Study): boolean {
+  return study.status === 'paused_awaiting_approval' || Boolean(study.pending_unlock);
+}
+
 export function setStudyStatus(
   store: Store,
   studyId: string,
@@ -1025,8 +1029,12 @@ export function setStudyStatus(
 ): Study {
   return store.transaction(() => {
     const study = store.study(studyId);
-    if (study.status === 'paused_awaiting_approval' && nextStatus === 'active') {
-      throw new Error('Study is paused awaiting unlock approval; run approve-unlock or reject-unlock instead');
+    if (hasPendingStudyUnlock(study) && nextStatus !== 'stopped') {
+      throw new Error(
+        nextStatus === 'active'
+          ? 'Study is paused awaiting unlock approval; run approve-unlock or reject-unlock instead'
+          : `Study is paused awaiting unlock approval and cannot transition to ${nextStatus}; run approve-unlock, reject-unlock, or stop instead`,
+      );
     }
     const previous = study.status ?? 'active';
     study.status = nextStatus;
@@ -1076,7 +1084,7 @@ export function consumeSteeringNotes(store: Store, studyId: string, noteIds?: st
   return store.transaction(() => {
     const study = store.study(studyId);
     // Never consume steering notes on a paused, awaiting-unlock, stopped, or completed study.
-    if ((study.status ?? 'active') !== 'active') {
+    if ((study.status ?? 'active') !== 'active' || hasPendingStudyUnlock(study)) {
       return [];
     }
     const notes = study.steering_notes ?? [];
@@ -1104,7 +1112,7 @@ export function consumeSteeringNotes(store: Store, studyId: string, noteIds?: st
 export function adoptBaselineRun(store: Store, studyId: string, runId: string): Study {
   return store.transaction(() => {
     const study = store.study(studyId);
-    if (study.status === 'paused_awaiting_approval') {
+    if (hasPendingStudyUnlock(study)) {
       throw new Error('Cannot adopt baseline while study is paused awaiting unlock approval');
     }
     const run = store.run(runId);
@@ -1148,7 +1156,7 @@ export function prepareStudyApproval(store: Store, studyId: string): {
   if (study.mode !== 'autonomous' || !study.config || !study.base_ref) {
     throw new Error('Only autonomous studies support study-level approval');
   }
-  if (study.status === 'paused_awaiting_approval') {
+  if (hasPendingStudyUnlock(study)) {
     throw new Error('Study is paused awaiting unlock approval; resolve unlock first');
   }
   if (!gitRefExists(store.root, study.base_ref)) {
@@ -1171,7 +1179,7 @@ export function approveAutonomousStudy(store: Store, studyId: string, expected?:
     if (study.mode !== 'autonomous' || !study.config || !study.base_ref) {
       throw new Error('Only autonomous studies support study-level approval');
     }
-    if (study.status === 'paused_awaiting_approval') {
+    if (hasPendingStudyUnlock(study)) {
       throw new Error('Study is paused awaiting unlock approval; resolve unlock first');
     }
     if (expected?.expectedStudyStatus !== undefined && (study.status ?? 'active') !== expected.expectedStudyStatus) {
@@ -1253,7 +1261,7 @@ export function assertAutonomousStudyReady(store: Store, study: Study, options: 
   if (study.mode !== 'autonomous' || !study.config) {
     throw new Error('Study is not in autonomous mode');
   }
-  if (study.status === 'paused_awaiting_approval') {
+  if (hasPendingStudyUnlock(study)) {
     throw new Error('Study is paused awaiting unlock approval (run mlctl study approve-unlock or reject-unlock)');
   }
   if (study.status !== 'active') {
@@ -1560,7 +1568,7 @@ export function proposeStudyUnlock(
     if (study.mode !== 'autonomous' || !study.config) {
       throw new Error('Unlock proposals apply only to autonomous studies');
     }
-    if (study.status === 'paused_awaiting_approval') {
+    if (hasPendingStudyUnlock(study)) {
       throw new Error('Study already has a pending unlock proposal');
     }
     const unlockId = id('unlock');
@@ -1621,7 +1629,7 @@ export function prepareStudyUnlockApproval(store: Store, studyId: string): Prepa
   if (study.mode !== 'autonomous' || !study.config || !study.base_ref) {
     throw new Error('Study is not an autonomous study');
   }
-  if (study.status !== 'paused_awaiting_approval' || !study.pending_unlock) {
+  if (!study.pending_unlock) {
     throw new Error('Study has no pending unlock proposal to approve');
   }
   const proposal = study.pending_unlock;
@@ -1676,7 +1684,7 @@ function assertUnlockApprovalBinding(
   if (study.mode !== 'autonomous' || !study.config || !study.base_ref) {
     throw new Error('Study is not an autonomous study');
   }
-  if (study.status !== 'paused_awaiting_approval' || !study.pending_unlock) {
+  if (!study.pending_unlock) {
     throw new Error('Study has no pending unlock proposal to approve');
   }
   const proposal = study.pending_unlock;
@@ -1858,7 +1866,9 @@ export function approveStudyUnlock(store: Store, studyId: string, expected?: Unl
       current.config!.approved_at = now();
       current.config!.approval_digest = studyApprovalDigest(current);
       current.pending_unlock = null;
-      current.status = 'active';
+      if (current.status === 'paused_awaiting_approval') {
+        current.status = 'active';
+      }
       store.put('studies', current);
       store.event('study.unlock_approved', current.id, {
         unlock_id: proposal.id,
@@ -1921,7 +1931,7 @@ export function rejectStudyUnlock(
 ): Study {
   return store.transaction(() => {
     const study = store.study(studyId);
-    if (study.status !== 'paused_awaiting_approval' || !study.pending_unlock) {
+    if (!study.pending_unlock) {
       throw new Error('Study has no pending unlock proposal to reject');
     }
     const proposal = study.pending_unlock;
@@ -1942,7 +1952,9 @@ export function rejectStudyUnlock(
       );
     }
     study.pending_unlock = null;
-    study.status = 'active';
+    if (study.status === 'paused_awaiting_approval') {
+      study.status = 'active';
+    }
     store.put('studies', study);
     store.event('study.unlock_rejected', study.id, { unlock_id: proposal.id, reason });
     return study;

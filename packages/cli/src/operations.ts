@@ -228,7 +228,7 @@ export async function opApproveStudyUnlock(
   options: { detailedPrompt?: boolean } = {},
 ): Promise<{ approved: true; result: ReturnType<typeof approveStudyUnlock> } | { approved: false; study_id: string }> {
   const target = store.study(studyId);
-  if (target.status !== 'paused_awaiting_approval' || !target.pending_unlock) {
+  if (!target.pending_unlock) {
     throw new Error(
       options.detailedPrompt
         ? 'Study has no pending unlock proposal to review'

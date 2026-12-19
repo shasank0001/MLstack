@@ -5,6 +5,7 @@ import {
   finalPrimaryMetric,
   findPromotableCandidates,
   getSlotPoolStatus,
+  hasPendingStudyUnlock,
   projectPath,
   readTail,
   resolveStudyConcurrency,
@@ -386,9 +387,12 @@ export function buildStudyStatePacket(
 
   let nextAction: StudyNextAction = 'ready_for_iteration';
   let nextReason = 'Ready for next hypothesis and run proposal.';
-  if (study.status === 'paused_awaiting_approval') {
+  if (hasPendingStudyUnlock(study)) {
     nextAction = 'paused_awaiting_unlock';
-    nextReason = `Paused awaiting human unlock approval (${study.pending_unlock?.reason ?? 'unlock pending'}).`;
+    nextReason =
+      study.status && study.status !== 'paused_awaiting_approval' && study.status !== 'active'
+        ? `Study is ${study.status} with a pending human unlock approval (${study.pending_unlock?.reason ?? 'unlock pending'}).`
+        : `Paused awaiting human unlock approval (${study.pending_unlock?.reason ?? 'unlock pending'}).`;
   } else if (study.status === 'paused') {
     nextAction = 'paused';
     nextReason = `Study paused (${study.paused_reason ?? 'paused by user'}). Steer and resume to continue.`;
@@ -568,7 +572,7 @@ export function buildStudyStatePacket(
 
 /** Format a human-readable confirmation prompt for reviewing a pending unlock patch (UI modal / CLI). */
 export function formatUnlockReviewPrompt(store: Store, study: Study, maxPatchBytes = 4000): string {
-  if (study.status !== 'paused_awaiting_approval' || !study.pending_unlock) {
+  if (!study.pending_unlock) {
     throw new Error('Study has no pending unlock proposal to review');
   }
   const proposal = study.pending_unlock;
