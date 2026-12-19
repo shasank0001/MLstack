@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import React, { act } from 'react';
 import { JSDOM } from 'jsdom';
 import { AutoModeBar } from '../src/components/AutoModeBar.js';
-import AgentChat from '../src/components/AgentChat.js';
 import type { StudyReadinessReport, StudySummary } from '../src/types.js';
 
 function installDom(url: string) {
@@ -16,6 +15,7 @@ function installDom(url: string) {
     'navigator',
     'ResizeObserver',
     'MutationObserver',
+    'getComputedStyle',
     'Node',
     'Element',
     'HTMLElement',
@@ -41,6 +41,7 @@ function installDom(url: string) {
     location: dom.window.location,
     ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
     MutationObserver: dom.window.MutationObserver,
+    getComputedStyle: dom.window.getComputedStyle,
     Node: dom.window.Node,
     Element: dom.window.Element,
     HTMLElement: dom.window.HTMLElement,
@@ -130,6 +131,7 @@ function makeReadiness(): StudyReadinessReport {
 test('Sprint 17 UI (1): temporary session disables Start Auto Mode and shows storage warning; offline mock and ACP failure UI are labeled honestly', async () => {
   const env = installDom('http://127.0.0.1:4173/');
   const { createRoot } = await import('react-dom/client');
+  const { default: AgentChat } = await import('../src/components/AgentChat.js');
   const root = createRoot(env.host);
   try {
     let startCalls = 0;
@@ -396,13 +398,19 @@ test('Sprint 17 UI (2): SSE disconnect/reconnect shows Reconnecting and reconcil
     assert.match(env.host.textContent!, /Reconciled answer after SSE drop/);
     assert.match(env.host.querySelector('.thread-bar')?.textContent ?? '', /Saved/);
 
-    // Keyboard shortcut Ctrl+K focuses search input
+    // Keyboard shortcut Ctrl+K opens Command Palette and focuses its search input; Escape closes it
     await act(async () => {
       env.dom.window.dispatchEvent(new env.dom.window.KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true }));
-      await new Promise(r => setTimeout(r, 20));
+      await new Promise(r => setTimeout(r, 40));
     });
-    const searchInput = env.host.querySelector<HTMLInputElement>('input[aria-label="Search threads"]')!;
-    assert.equal(env.dom.window.document.activeElement, searchInput, 'Ctrl+K must focus thread search input');
+    const paletteInput = env.host.querySelector<HTMLInputElement>('input[aria-label="Command palette search"]')!;
+    assert.ok(paletteInput, 'Ctrl+K must open Command Palette');
+    assert.equal(env.dom.window.document.activeElement, paletteInput, 'Ctrl+K must focus Command Palette search input');
+    await act(async () => {
+      paletteInput.dispatchEvent(new env.dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      await new Promise(r => setTimeout(r, 40));
+    });
+    assert.equal(env.host.querySelector('input[aria-label="Command palette search"]'), null, 'Escape must close Command Palette');
 
     // Open Experiments panel, then press Escape -> panel closes and focus returns to composer textarea
     const expBtn = [...env.host.querySelectorAll('button')].find(b => b.textContent?.includes('Experiments'))!;
@@ -549,6 +557,7 @@ test('Sprint 18 UI (3): Version A is the sole workbench UI at / and ignores lega
 test('Sprint 17 UI (4): AgentChat renders Model and Effort level selectors filtered by model capabilities', async () => {
   const env = installDom('http://127.0.0.1:4173/');
   const { createRoot } = await import('react-dom/client');
+  const { default: AgentChat } = await import('../src/components/AgentChat.js');
   const root = createRoot(env.host);
   const config = {
     currentModel: 'gemini-4-neon',
