@@ -1,0 +1,149 @@
+import type { Server } from 'node:http';
+import type { AgentAdapter } from '@mlstack/autonomy';
+
+export interface DaemonSelectOption {
+  value: string;
+  name: string;
+}
+
+export interface DaemonAgentSessionConfig {
+  currentModel: string | null;
+  models: DaemonSelectOption[];
+  currentEffort: string | null;
+  effortConfigId: string;
+  efforts: DaemonSelectOption[];
+  effortsByModel: Record<string, string[]>;
+}
+
+export interface DaemonAgentConnectionCheck {
+  ok: boolean;
+  state: 'ready' | 'auth_required' | 'not_configured' | 'protocol_error' | 'timeout' | 'failed';
+  sessionConfig?: DaemonAgentSessionConfig | null;
+}
+
+export interface CheckableAgentAdapter extends AgentAdapter {
+  checkConnection(options: {
+    cwd: string;
+    verifySession?: boolean;
+    timeoutMs?: number;
+  }): Promise<DaemonAgentConnectionCheck>;
+}
+
+export function isCheckableAgentAdapter(adapter: AgentAdapter | null): adapter is CheckableAgentAdapter {
+  return adapter !== null && typeof (adapter as Partial<CheckableAgentAdapter>).checkConnection === 'function';
+}
+
+export interface ResolvedDaemonAdapter {
+  adapter: AgentAdapter | null;
+  acpMode: 'antigravity' | 'mock';
+  acpDetail: string;
+}
+
+export type DaemonAdapterResolver = (options: {
+  projectRoot: string;
+  mockAcp?: boolean;
+}) => ResolvedDaemonAdapter;
+
+export type DaemonScope =
+  | 'read'
+  | 'write'
+  | 'pause'
+  | 'steer'
+  | 'resume'
+  | 'stop'
+  | 'auto_start'
+  | 'approve'
+  | 'unlock'
+  | 'apply'
+  | 'projects';
+
+export type DaemonTokenRole =
+  | 'desktop-admin'
+  | 'browser-local'
+  | 'remote-monitor'
+  | 'coordinator';
+
+export interface AuthenticatedSession {
+  authVersion: 1;
+  role: DaemonTokenRole;
+  scopes: ReadonlySet<DaemonScope>;
+  tokenId: string;
+  streamKey: string;
+}
+
+export interface DaemonServerOptions {
+  projectRoot: string;
+  host?: string;
+  port?: number;
+  /** Force offline mock ACP mode (zero live provider calls). */
+  mockAcp?: boolean;
+  /** Optional explicit AgentAdapter override (primarily for tests). */
+  adapter?: AgentAdapter;
+  /** Optional default adapter resolver (e.g. Antigravity ACP discovery). */
+  resolveDefaultAdapter?: DaemonAdapterResolver;
+  /**
+   * Optional explicit path to a built static web directory.
+   * When omitted, `mlstackd` runs strictly headless (non-API routes return 404).
+   */
+  staticDir?: string;
+  /** SSE SQLite WAL polling interval in ms (default 250ms). */
+  ssePollIntervalMs?: number;
+  /** Optional TTL in ms for server-prepared human approval bindings (default 10 minutes). */
+  approvalTtlMs?: number;
+  /** Optional per-turn interactive chat timeout in seconds (default 120s). */
+  chatTurnTimeoutSec?: number;
+  /**
+   * Optional pre-supplied `desktop-admin` secret (e.g. via stdin/FD pipe from Electron or tests).
+   * Full scopes including `approve`, `unlock`, `apply`. Never injected into HTML or written to disk.
+   */
+  adminToken?: string;
+  /**
+   * Enable loopback-only `browser-local` session token (default true when `staticDir` is set or `adminToken` is unset).
+   * Only `browser-local` tokens are ever injected into static `index.html`.
+   */
+  browserLocal?: boolean;
+  /** Optional explicit `remote-monitor` token(s) (`read`, `pause`, `steer`, `resume`, `stop` only). */
+  remoteMonitorTokens?: string[];
+  /** Optional explicit `coordinator` token (used by headless `mlctl study auto`; zero approval scopes). */
+  coordinatorToken?: string;
+  /** When true, accept connections from RFC1918 / Tailscale CGNAT / ULA / link-local peers in addition to loopback. */
+  allowPrivateNetwork?: boolean;
+  /** Additional exact hostnames allowed in the `Host` header when `allowPrivateNetwork` is enabled. */
+  allowedHosts?: string[];
+  /** Require an explicit token even on loopback GET endpoints (default false for backwards compatibility). */
+  requireAuthForReads?: boolean;
+  /** Publish owner-only `daemon-runtime.json` in `XDG_STATE_HOME/mlstack/` (default true when private state is available). */
+  publishRuntimeFile?: boolean;
+}
+
+export interface DaemonServerHandle {
+  server: Server;
+  host: string;
+  port: number;
+  url: string;
+  /**
+   * Primary session token for callers: `browser-local` token when enabled, otherwise `adminToken` or `coordinatorToken`.
+   * Note: `adminToken` is never injected into static HTML.
+   */
+  token: string;
+  adminToken?: string;
+  coordinatorToken: string;
+  authVersion: 1;
+  acpMode: 'antigravity' | 'mock';
+  acpDetail: string;
+  headless: boolean;
+  storageWarning?: string;
+  runtimeFile?: string;
+  issueRemoteMonitorToken(explicitToken?: string): {
+    token: string;
+    streamKey: string;
+    role: 'remote-monitor';
+    scopes: DaemonScope[];
+  };
+  close: () => Promise<void>;
+}
+
+export interface StartDaemonOptions extends DaemonServerOptions {
+  /** If true, return immediately with handle info without blocking on SIGINT (used by tests). */
+  noWait?: boolean;
+}

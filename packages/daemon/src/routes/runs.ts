@@ -1,0 +1,166 @@
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { resolveJobKind } from '@mlstack/contracts';
+import { opCancelRun, opRunDiff, opRunLogs } from '@mlstack/cli';
+import { conflict } from '../history.js';
+import {
+  buildRunDetailPayload,
+  buildRunsListPayload,
+  decodeSegment,
+  projectBrowserJob,
+  readJsonBody,
+  sanitizeLogStream,
+  sendJson,
+} from '../http-utils.js';
+import { sanitizeBrowserText } from '../sanitize.js';
+import type { AuthenticatedSession } from '../types.js';
+import type { ProjectRouteContext } from './context.js';
+
+function checkRead(ctx: ProjectRouteContext, session: AuthenticatedSession | null): void {
+  if (ctx.auth.requireAuthForReads || session) {
+    ctx.requireScope(session, 'read');
+  }
+}
+
+export async function handleRunRoutes(
+  ctx: ProjectRouteContext,
+  req: IncomingMessage,
+  res: ServerResponse,
+  urlObj: URL,
+  session: AuthenticatedSession | null,
+): Promise<boolean> {
+  const method = (req.method ?? 'GET').toUpperCase();
+  const pathname = urlObj.pathname;
+
+  if (method === 'GET' && pathname === '/api/runs') {
+    checkRead(ctx, session);
+    const hasStudyParam = urlObj.searchParams.has('study');
+    const studyId = urlObj.searchParams.get('study')?.trim() || undefined;
+    if (hasStudyParam && !studyId) {
+      sendJson(res, 400, { error: 'study query parameter must be non-empty when provided' });
+      return true;
+    }
+    const status = urlObj.searchParams.get('status') ?? undefined;
+    const limitParam = urlObj.searchParams.get('limit');
+    const limit = limitParam ? Number(limitParam) : undefined;
+    if (limit !== undefined && (!Number.isInteger(limit) || limit < 1)) {
+      sendJson(res, 400, { error: 'limit must be a positive integer' });
+      return true;
+    }
+    sendJson(res, 200, ctx.withReadStore(store => buildRunsListPayload(store, { studyId, status, limit })));
+    return true;
+  }
+
+  const runMatch = /^\/api\/runs\/([^/]+)(?:\/([a-z-]+))?$/.exec(pathname);
+  if (!runMatch) return false;
+
+  const runId = decodeSegment(runMatch[1]!);
+  const owner = urlObj.searchParams.get('study');
+  const action = runMatch[2];
+
+  if (method === 'GET') {
+    checkRead(ctx, session);
+    if (owner !== null) {
+      const allowed = ctx.withReadStore(store => {
+        const run = store.run(runId);
+        if (run.study_id === owner) return true;
+        try {
+          const st = store.study(owner);
+          const adoptedId = st.root_run_id ?? st.adopted_baseline_run_id ?? null;
+          return adoptedId === runId;
+        } catch {
+          return false;
+        }
+      });
+      if (!allowed) conflict('Wrong study for run');
+    }
+
+    if (!action) {
+      sendJson(res, 200, ctx.withReadStore(store => buildRunDetailPayload(store, runId)));
+      return true;
+    }
+    if (action === 'diff') {
+      sendJson(res, 200, ctx.withReadStore(store => {
+        const raw = opRunDiff(store, runId);
+        return {
+          run_id: raw.run_id,
+          parent_run_id: raw.parent_run_id,
+          worktree_branch: raw.worktree_branch,
+          diff_stats: raw.diff_stats
+            ? {
+                files_changed: raw.diff_stats.files_changed,
+                lines_added: raw.diff_stats.lines_added,
+                lines_removed: raw.diff_stats.lines_removed,
+              }
+            : null,
+          mutable_diff: raw.mutable_diff,
+          patch: raw.patch !== null ? sanitizeBrowserText(raw.patch) : null,
+        };
+      }));
+      return true;
+    }
+    if (action === 'logs') {
+      const tailParam = urlObj.searchParams.get('tail');
+      const tailBytes = tailParam ? Math.min(65536, Math.max(256, Number(tailParam))) : 6000;
+      sendJson(res, 200, ctx.withReadStore(store => {
+        const raw = opRunLogs(store, runId, tailBytes);
+        return {
+          run_id: raw.run_id,
+          status: raw.status,
+          stdout: sanitizeLogStream(raw.stdout),
+          stderr: sanitizeLogStream(raw.stderr),
+          supervisor: sanitizeLogStream(raw.supervisor),
+          ...(raw.live_metrics ? { live_metrics: raw.live_metrics } : {}),
+        };
+      }));
+      return true;
+    }
+    return false;
+  }
+
+  if (method === 'POST' && action === 'cancel') {
+    ctx.requireScope(session, 'stop');
+    const body = await readJsonBody(req);
+    if (body.orphan === true) {
+      conflict('Orphaned process group cancellation requires explicit CLI confirmation (mlctl cancel <run_id> --orphan)');
+    }
+    const bodyProjectId = typeof body.project_id === 'string' && body.project_id.trim() ? body.project_id.trim() : null;
+    if (bodyProjectId && bodyProjectId !== ctx.project.id) {
+      conflict(`Wrong project for run cancellation: expected ${ctx.project.id}, received ${bodyProjectId}`);
+    }
+    const bodyStudyId = typeof body.study_id === 'string' && body.study_id.trim() ? body.study_id.trim() : null;
+    if (owner !== null && bodyStudyId && owner !== bodyStudyId) {
+      conflict('Mismatched study ownership parameters for run cancellation');
+    }
+    const expectedStudy = owner ?? bodyStudyId;
+    const resCancel = await ctx.withWriteStoreAsync(async store => {
+      const run = store.run(runId);
+      if (expectedStudy !== null && run.study_id !== expectedStudy) {
+        conflict('Wrong study for run');
+      }
+      const cancelled = await opCancelRun(store, runId);
+      if (!cancelled.cancelled) {
+        return {
+          cancelled: false as const,
+          cancellation_state: 'not_requested' as const,
+          run_id: runId,
+          study_id: run.study_id,
+          project_id: ctx.project.id,
+        };
+      }
+      const job = projectBrowserJob(cancelled.job, resolveJobKind(run.spec));
+      const terminal = job.status === 'exited' || job.status === 'terminated' || job.status === 'failed';
+      return {
+        cancelled: true as const,
+        cancellation_state: terminal ? ('terminated' as const) : ('requested' as const),
+        run_id: runId,
+        study_id: run.study_id,
+        project_id: ctx.project.id,
+        job,
+      };
+    });
+    sendJson(res, 200, resCancel);
+    return true;
+  }
+
+  return false;
+}
