@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { closeSync, mkdtempSync, openSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdtempSync, openSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -13,6 +13,7 @@ import {
   proposeStudyUnlock,
   Store,
 } from '@mlstack/engine';
+import type { AgentTurnRequest } from '@mlstack/autonomy';
 import {
   acceptsPrivateNetworkConnection,
   createDaemonServer,
@@ -20,6 +21,7 @@ import {
   isLoopbackAddress,
   isPrivateIpAddress,
   readSecretFromFd,
+  type FolderPickerResult,
 } from '@mlstack/daemon';
 
 function withIsolatedState(t: { after: (fn: () => void) => void }): string {
@@ -365,4 +367,223 @@ test('scoped auth enforces desktop-admin, browser-local CSRF, remote-monitor 403
   assert.equal(headless.headless, true);
   assert.equal((await fetch(`${headless.url}/`)).status, 404);
   assert.equal((await fetch(`${headless.url}/api/health`)).status, 200);
+});
+
+test('POST /api/system/pick-folder enforces scopes, uses injected picker, handles cancel/headless, and works offline', async t => {
+  const dir = withIsolatedState(t);
+  const repo = initSampleRepo(dir);
+  const pickedDir = join(dir, 'other-repo');
+  execFileSync('mkdir', ['-p', pickedDir]);
+
+  let nextResult: FolderPickerResult = { cancelled: false, path: pickedDir };
+  let capturedInitial: string | undefined;
+  const adminToken = randomBytes(32).toString('hex');
+  const handle = await createDaemonServer({
+    projectRoot: repo,
+    port: 0,
+    mockAcp: true,
+    adminToken,
+    browserLocal: true,
+    folderPicker: async opts => {
+      capturedInitial = opts.initialPath;
+      return nextResult;
+    },
+  });
+  t.after(() => handle.close());
+
+  const remote = handle.issueRemoteMonitorToken();
+
+  // Unauthenticated and remote-monitor callers are rejected with 403.
+  assert.equal(
+    (await fetch(`${handle.url}/api/system/pick-folder`, { method: 'POST', body: '{}' })).status,
+    403,
+  );
+  assert.equal(
+    (
+      await fetch(`${handle.url}/api/system/pick-folder`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-MLStack-Token': remote.token },
+        body: '{}',
+      })
+    ).status,
+    403,
+  );
+  // Non-POST returns 405.
+  assert.equal(
+    (
+      await fetch(`${handle.url}/api/system/pick-folder`, {
+        method: 'GET',
+        headers: { 'X-MLStack-Token': handle.token },
+      })
+    ).status,
+    405,
+  );
+
+  // Selected path via browser-local token.
+  const okRes = await fetch(`${handle.url}/api/system/pick-folder`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-MLStack-Token': handle.token },
+    body: JSON.stringify({ initial_path: repo }),
+  });
+  assert.equal(okRes.status, 200);
+  assert.deepEqual(await okRes.json(), { cancelled: false, path: pickedDir });
+  assert.equal(capturedInitial, repo);
+
+  // User cancel via desktop-admin token.
+  nextResult = { cancelled: true, path: null };
+  const cancelRes = await fetch(`${handle.url}/api/system/pick-folder`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+    body: '{}',
+  });
+  assert.equal(cancelRes.status, 200);
+  assert.deepEqual(await cancelRes.json(), { cancelled: true, path: null });
+
+  // Headless / unavailable returns 503 with clean fallback error.
+  nextResult = { cancelled: false, path: null, unavailable: true, error: 'No DISPLAY available.' };
+  const unavailableRes = await fetch(`${handle.url}/api/system/pick-folder`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-MLStack-Token': handle.token },
+    body: '{}',
+  });
+  assert.equal(unavailableRes.status, 503);
+  assert.deepEqual(await unavailableRes.json(), {
+    cancelled: false,
+    path: null,
+    unavailable: true,
+    error: 'No DISPLAY available.',
+  });
+
+  // Still works when the launch project directory is removed (offline relink flow).
+  nextResult = { cancelled: false, path: pickedDir };
+  rmSync(repo, { recursive: true, force: true });
+  const offlineRes = await fetch(`${handle.url}/api/system/pick-folder`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-MLStack-Token': handle.token },
+    body: '{}',
+  });
+  assert.equal(offlineRes.status, 200);
+  assert.deepEqual(await offlineRes.json(), { cancelled: false, path: pickedDir });
+});
+
+test('POST /api/chat/turn validates attachments, redacts secrets, avoids disk writes, and rejects spoofed/oversized files', async t => {
+  const dir = withIsolatedState(t);
+  const repo = initSampleRepo(dir);
+  const seenRequests: AgentTurnRequest[] = [];
+  const handle = await createDaemonServer({
+    projectRoot: repo,
+    port: 0,
+    mockAcp: true,
+    adapter: {
+      name: 'recording-adapter',
+      async runTurn(request) {
+        seenRequests.push(request);
+        return { status: 'completed', summary: 'ok', transcriptRef: null, events: [] };
+      },
+    },
+  });
+  t.after(() => handle.close());
+
+  const headers = { 'Content-Type': 'application/json', 'X-MLStack-Token': handle.token };
+  // Minimal valid 1x1 PNG bytes.
+  const pngBase64 = Buffer.from([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+    0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+  ]).toString('base64');
+
+  const okRes = await fetch(`${handle.url}/api/chat/turn`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      prompt: 'Inspect these files',
+      mode: 'discuss',
+      attachments: [
+        {
+          name: 'notes.md',
+          mime_type: 'text/markdown',
+          kind: 'text',
+          content: 'api_key=sk-supersecret1234567890\nloss=0.42',
+        },
+        {
+          name: 'curve.png',
+          mime_type: 'image/png',
+          kind: 'image',
+          content: pngBase64,
+        },
+      ],
+    }),
+  });
+  assert.equal(okRes.status, 200);
+  const okJson = (await okRes.json()) as {
+    attachments?: Array<{ name: string; mime_type: string; kind: string; size_bytes: number; sha256: string; content?: string }>;
+  };
+  assert.equal(okJson.attachments?.length, 2);
+  assert.equal(okJson.attachments?.[0]?.name, 'notes.md');
+  assert.equal(okJson.attachments?.[1]?.name, 'curve.png');
+  assert.equal('content' in (okJson.attachments?.[0] ?? {}), false);
+  assert.equal('content' in (okJson.attachments?.[1] ?? {}), false);
+  assert.equal(seenRequests.length, 1);
+  assert.doesNotMatch(seenRequests[0]!.prompt, /sk-supersecret1234567890/);
+  assert.match(seenRequests[0]!.prompt, /\[redacted\]/);
+  assert.match(seenRequests[0]!.prompt, /loss=0\.42/);
+  assert.equal(seenRequests[0]!.attachments?.length, 2);
+  // Zero files written to .mlstack/ or project directory.
+  assert.equal(existsSync(join(repo, '.mlstack')), false);
+  assert.deepEqual(readdirSync(repo).sort(), ['.git', '.gitignore', 'eval.py', 'train.py']);
+
+  const badCases: Array<{ label: string; attachments: unknown }> = [
+    {
+      label: 'too many attachments',
+      attachments: Array.from({ length: 5 }, (_, i) => ({
+        name: `f${i}.txt`,
+        mime_type: 'text/plain',
+        kind: 'text',
+        content: 'hello',
+      })),
+    },
+    {
+      label: 'SVG image blocked',
+      attachments: [
+        { name: 'x.svg', mime_type: 'image/svg+xml', kind: 'image', content: Buffer.from('<svg/>').toString('base64') },
+      ],
+    },
+    {
+      label: 'text/html blocked',
+      attachments: [{ name: 'x.html', mime_type: 'text/html', kind: 'text', content: '<b>hi</b>' }],
+    },
+    {
+      label: 'path traversal filename',
+      attachments: [{ name: '../secret.txt', mime_type: 'text/plain', kind: 'text', content: 'abc' }],
+    },
+    {
+      label: 'spoofed PNG magic bytes',
+      attachments: [
+        { name: 'fake.png', mime_type: 'image/png', kind: 'image', content: Buffer.from('not-a-png').toString('base64') },
+      ],
+    },
+    {
+      label: 'oversized text attachment',
+      attachments: [{ name: 'big.txt', mime_type: 'text/plain', kind: 'text', content: 'a'.repeat(256 * 1024 + 1) }],
+    },
+    {
+      label: 'oversized total attachments',
+      attachments: [
+        { name: 'a.txt', mime_type: 'text/plain', kind: 'text', content: 'a'.repeat(200 * 1024) },
+        { name: 'b.txt', mime_type: 'text/plain', kind: 'text', content: 'b'.repeat(200 * 1024) },
+        { name: 'c.txt', mime_type: 'text/plain', kind: 'text', content: 'c'.repeat(200 * 1024) },
+      ],
+    },
+    {
+      label: 'NUL byte in text attachment',
+      attachments: [{ name: 'nul.txt', mime_type: 'text/plain', kind: 'text', content: 'ok\0bad' }],
+    },
+  ];
+  for (const c of badCases) {
+    const res = await fetch(`${handle.url}/api/chat/turn`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ prompt: 'check', mode: 'discuss', attachments: c.attachments }),
+    });
+    assert.equal(res.status, 400, `expected 400 for ${c.label}, got ${res.status}`);
+  }
 });

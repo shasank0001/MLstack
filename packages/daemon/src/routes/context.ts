@@ -9,6 +9,7 @@ import type {
   AuthenticatedSession,
   DaemonAgentSessionConfig,
   DaemonScope,
+  FolderPickerRunner,
 } from '../types.js';
 
 export interface ActiveChatTurn {
@@ -69,4 +70,5 @@ export interface DaemonRouteContext {
   contexts: Map<string, ProjectRouteContext>;
   getOrCreateContext: (project: Project) => ProjectRouteContext;
   jobs: (project: Project, gpuOnly?: boolean) => boolean;
+  folderPicker: FolderPickerRunner;
 }

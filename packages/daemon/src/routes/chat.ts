@@ -1,8 +1,9 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
   buildStudyStatePacket,
   type AgentAdapter,
+  type AgentTurnAttachment,
   type AgentTurnEvent,
   type StudyStatePacket,
 } from '@mlstack/autonomy';
@@ -18,11 +19,175 @@ import {
 import { MOCK_ACP_SESSION_CONFIG } from '../mock-acp.js';
 import {
   createUiEventStream,
+  publicText,
   sanitizeInteractiveTurnResult,
   sanitizePublicFailureMessage,
 } from '../sanitize.js';
 import { isCheckableAgentAdapter, type AuthenticatedSession } from '../types.js';
 import type { ActiveChatTurn, ProjectRouteContext } from './context.js';
+
+export const MAX_CHAT_ATTACHMENTS = 4;
+export const MAX_ATTACHMENT_BYTES = 256 * 1024;
+export const MAX_TOTAL_ATTACHMENT_BYTES = 512 * 1024;
+export const MAX_TEXT_EXCERPT_CHARS = 16_000;
+
+const IMAGE_MIME_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+const TEXT_MIME_TYPES = new Set([
+  'text/plain',
+  'text/markdown',
+  'text/csv',
+  'text/x-python',
+  'application/json',
+  'application/x-yaml',
+  'text/yaml',
+  'text/x-diff',
+  'text/x-patch',
+]);
+
+function badRequest(message: string): never {
+  throw Object.assign(new Error(message), { statusCode: 400 });
+}
+
+function matchesImageMagicBytes(buf: Buffer, mimeType: string): boolean {
+  if (mimeType === 'image/png') {
+    return (
+      buf.length >= 8 &&
+      buf[0] === 0x89 &&
+      buf[1] === 0x50 &&
+      buf[2] === 0x4e &&
+      buf[3] === 0x47 &&
+      buf[4] === 0x0d &&
+      buf[5] === 0x0a &&
+      buf[6] === 0x1a &&
+      buf[7] === 0x0a
+    );
+  }
+  if (mimeType === 'image/jpeg') {
+    return buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+  }
+  if (mimeType === 'image/gif') {
+    const header = buf.subarray(0, 6).toString('ascii');
+    return buf.length >= 6 && (header === 'GIF87a' || header === 'GIF89a');
+  }
+  if (mimeType === 'image/webp') {
+    return (
+      buf.length >= 12 &&
+      buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+      buf.subarray(8, 12).toString('ascii') === 'WEBP'
+    );
+  }
+  return false;
+}
+
+export function validateChatAttachments(raw: unknown): AgentTurnAttachment[] {
+  if (raw === undefined || raw === null) return [];
+  if (!Array.isArray(raw)) badRequest('attachments must be an array');
+  if (raw.length > MAX_CHAT_ATTACHMENTS) {
+    badRequest(`Too many attachments (maximum ${MAX_CHAT_ATTACHMENTS})`);
+  }
+
+  let totalBytes = 0;
+  const validated: AgentTurnAttachment[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      badRequest('Each attachment must be an object');
+    }
+    const obj = item as Record<string, unknown>;
+    const rawName = typeof obj.name === 'string' ? obj.name.trim() : '';
+    if (
+      !rawName ||
+      rawName.length > 120 ||
+      rawName.includes('/') ||
+      rawName.includes('\\') ||
+      rawName.includes('..') ||
+      /[\p{Cc}\p{Cf}]/u.test(rawName)
+    ) {
+      badRequest('Invalid attachment filename');
+    }
+    const name = publicText(rawName);
+    const mimeType = typeof obj.mime_type === 'string' ? obj.mime_type.trim().toLowerCase() : '';
+    const isImage = IMAGE_MIME_TYPES.has(mimeType);
+    const isText = TEXT_MIME_TYPES.has(mimeType);
+    if (!isImage && !isText) {
+      badRequest(`Unsupported attachment MIME type: ${mimeType || '(empty)'}`);
+    }
+    const kind = obj.kind;
+    if ((isImage && kind !== 'image') || (isText && kind !== 'text')) {
+      badRequest(`Attachment kind "${String(kind)}" does not match MIME type "${mimeType}"`);
+    }
+    if (typeof obj.content !== 'string') {
+      badRequest(`Attachment "${name}" is missing content`);
+    }
+
+    if (isText) {
+      if (obj.content.includes('\0')) {
+        badRequest(`Text attachment "${name}" contains NUL bytes`);
+      }
+      const rawBuf = Buffer.from(obj.content, 'utf8');
+      if (rawBuf.length === 0) {
+        badRequest(`Text attachment "${name}" is empty`);
+      }
+      if (rawBuf.length > MAX_ATTACHMENT_BYTES) {
+        badRequest(`Attachment "${name}" exceeds ${MAX_ATTACHMENT_BYTES} byte limit`);
+      }
+      totalBytes += rawBuf.length;
+      if (totalBytes > MAX_TOTAL_ATTACHMENT_BYTES) {
+        badRequest(`Total attachments exceed ${MAX_TOTAL_ATTACHMENT_BYTES} byte limit`);
+      }
+      const sanitizedText = publicText(obj.content);
+      const excerpt =
+        sanitizedText.length > MAX_TEXT_EXCERPT_CHARS
+          ? `${sanitizedText.slice(0, MAX_TEXT_EXCERPT_CHARS)}\n[truncated]`
+          : sanitizedText;
+      validated.push({
+        name,
+        mime_type: mimeType,
+        kind: 'text',
+        size_bytes: rawBuf.length,
+        sha256: createHash('sha256').update(rawBuf).digest('hex'),
+        text_excerpt: excerpt,
+      });
+    } else {
+      const b64 = obj.content;
+      if (!b64 || !/^[A-Za-z0-9+/]+={0,2}$/.test(b64) || b64.length % 4 !== 0) {
+        badRequest(`Image attachment "${name}" must be strict base64 (without data: URI prefix)`);
+      }
+      const rawBuf = Buffer.from(b64, 'base64');
+      if (rawBuf.length === 0) {
+        badRequest(`Image attachment "${name}" is empty`);
+      }
+      if (rawBuf.length > MAX_ATTACHMENT_BYTES) {
+        badRequest(`Attachment "${name}" exceeds ${MAX_ATTACHMENT_BYTES} byte limit`);
+      }
+      if (!matchesImageMagicBytes(rawBuf, mimeType)) {
+        badRequest(`Image attachment "${name}" content does not match declared MIME type "${mimeType}"`);
+      }
+      totalBytes += rawBuf.length;
+      if (totalBytes > MAX_TOTAL_ATTACHMENT_BYTES) {
+        badRequest(`Total attachments exceed ${MAX_TOTAL_ATTACHMENT_BYTES} byte limit`);
+      }
+      validated.push({
+        name,
+        mime_type: mimeType,
+        kind: 'image',
+        size_bytes: rawBuf.length,
+        sha256: createHash('sha256').update(rawBuf).digest('hex'),
+      });
+    }
+  }
+  return validated;
+}
+
+function formatAttachmentPromptBlock(attachments: ReadonlyArray<AgentTurnAttachment>): string {
+  if (attachments.length === 0) return '';
+  const blocks = attachments.map(att => {
+    if (att.kind === 'image') {
+      return `[Image attachment: ${att.name}, ${att.mime_type}, ${att.size_bytes} bytes, sha256:${att.sha256.slice(0, 12)}]`;
+    }
+    return `[Text attachment: ${att.name}, ${att.mime_type}, ${att.size_bytes} bytes, sha256:${att.sha256.slice(0, 12)}]\n${att.text_excerpt ?? ''}`;
+  });
+  return `\n\nAttached context (sanitized in-memory, not written to repository):\n${blocks.join('\n\n')}`;
+}
 
 export async function handleChatRoutes(
   ctx: ProjectRouteContext,
@@ -140,6 +305,15 @@ export async function handleChatRoutes(
       sendJson(res, 400, { error: 'prompt is required' });
       return true;
     }
+    const attachments = validateChatAttachments(body.attachments);
+    const attachmentMeta = attachments.map(({ name, mime_type, kind, size_bytes, sha256 }) => ({
+      name,
+      mime_type,
+      kind,
+      size_bytes,
+      sha256,
+    }));
+    const adapterPrompt = attachments.length > 0 ? `${prompt}${formatAttachmentPromptBlock(attachments)}` : prompt;
     const mode = parseMode(body.mode ?? 'discuss');
     const model = parseOptionalAgentConfigId(body.model, 'model');
     const effort = parseOptionalAgentConfigId(body.effort, 'effort');
@@ -206,6 +380,7 @@ export async function handleChatRoutes(
       study_id: studyId,
       client_id: clientId,
       turn_id: turnId,
+      ...(attachmentMeta.length > 0 ? { attachments: attachmentMeta } : {}),
     };
     if (record?.existing) {
       const { status, answer } = record.existing;
@@ -232,7 +407,8 @@ export async function handleChatRoutes(
         worktreeDir: ctx.projectRoot,
         statePacket: packet,
         priorMessages,
-        prompt,
+        prompt: adapterPrompt,
+        ...(attachments.length > 0 ? { attachments } : {}),
         ...(model ? { model } : {}),
         ...(effort ? { effort } : {}),
         permissions: {

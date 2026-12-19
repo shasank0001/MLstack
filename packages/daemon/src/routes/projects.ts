@@ -1,13 +1,137 @@
-import { existsSync } from 'node:fs';
+import { execFile } from 'node:child_process';
+import { existsSync, statSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 import { resolveEvidenceProvenance } from '@mlstack/contracts';
 import { finalPrimaryMetric, Store, type Run, type Study } from '@mlstack/engine';
 import { opInit, opReconcile, opStatus } from '@mlstack/cli';
 import { conflict, type Project } from '../history.js';
 import { projectBrowserJob, readJsonBody, requireConfirmed, sendJson } from '../http-utils.js';
-import type { AuthenticatedSession } from '../types.js';
+import type { AuthenticatedSession, FolderPickerResult, FolderPickerRunner } from '../types.js';
 import type { DaemonRouteContext, ProjectRouteContext } from './context.js';
+
+export const pickLinuxFolderWithZenity: FolderPickerRunner = async ({ title, initialPath }) => {
+  if (process.platform !== 'linux') {
+    return {
+      cancelled: false,
+      path: null,
+      unavailable: true,
+      error: 'Native folder picker is supported on Linux only. Enter the absolute directory path manually.',
+    };
+  }
+  if (!process.env.DISPLAY && !process.env.WAYLAND_DISPLAY) {
+    return {
+      cancelled: false,
+      path: null,
+      unavailable: true,
+      error: 'No graphical display (DISPLAY or WAYLAND_DISPLAY) available. Enter the absolute directory path manually.',
+    };
+  }
+  const args = ['--file-selection', '--directory', `--title=${title}`];
+  if (
+    initialPath &&
+    isAbsolute(initialPath) &&
+    !/[\p{Cc}\p{Cf}]/u.test(initialPath) &&
+    existsSync(initialPath)
+  ) {
+    try {
+      if (statSync(initialPath).isDirectory()) {
+        args.push(`--filename=${initialPath.endsWith('/') ? initialPath : `${initialPath}/`}`);
+      }
+    } catch {
+      /* ignore inaccessible initial path */
+    }
+  }
+  return new Promise<FolderPickerResult>(resolvePick => {
+    execFile(
+      'zenity',
+      args,
+      { timeout: 120_000, maxBuffer: 64 * 1024 },
+      (error, stdout) => {
+        if (!error) {
+          const picked = String(stdout ?? '').replace(/\r?\n$/, '');
+          if (picked) {
+            resolvePick({ cancelled: false, path: picked });
+          } else {
+            resolvePick({ cancelled: true, path: null });
+          }
+          return;
+        }
+        const err = error as { code?: string | number | null; killed?: boolean };
+        if (err.code === 'ENOENT') {
+          resolvePick({
+            cancelled: false,
+            path: null,
+            unavailable: true,
+            error: 'zenity is not installed. Enter the absolute directory path manually.',
+          });
+          return;
+        }
+        if (err.code === 1 || err.code === 5 || err.killed) {
+          resolvePick({ cancelled: true, path: null });
+          return;
+        }
+        resolvePick({
+          cancelled: false,
+          path: null,
+          unavailable: true,
+          error: 'Desktop folder dialog is unavailable in this environment. Enter the absolute directory path manually.',
+        });
+      },
+    );
+  });
+};
+
+export async function handleSystemPickFolderRoute(
+  daemon: DaemonRouteContext,
+  req: IncomingMessage,
+  res: ServerResponse,
+  session: AuthenticatedSession | null,
+): Promise<boolean> {
+  const method = (req.method ?? 'GET').toUpperCase();
+  if (method !== 'POST') {
+    sendJson(res, 405, { error: 'POST required' });
+    return true;
+  }
+  if (!session || (!session.scopes.has('projects') && !session.scopes.has('write'))) {
+    sendJson(res, 403, { error: `Forbidden: role "${session?.role ?? 'anonymous'}" lacks required scope "projects"` });
+    return true;
+  }
+  const body = await readJsonBody(req);
+  let initialPath: string | undefined;
+  if (body.initial_path !== undefined && body.initial_path !== null) {
+    if (typeof body.initial_path !== 'string') {
+      sendJson(res, 400, { error: 'initial_path must be a string' });
+      return true;
+    }
+    const trimmed = body.initial_path.trim();
+    if (trimmed) {
+      if (/[\p{Cc}\p{Cf}]/u.test(trimmed)) {
+        sendJson(res, 400, { error: 'initial_path contains invalid control characters' });
+        return true;
+      }
+      initialPath = trimmed;
+    }
+  }
+  const result = await daemon.folderPicker({
+    title: 'Select MLStack Project Folder',
+    ...(initialPath ? { initialPath } : {}),
+  });
+  if (result.unavailable) {
+    sendJson(res, 503, {
+      cancelled: false,
+      path: null,
+      unavailable: true,
+      error: result.error ?? 'Folder picker unavailable. Enter the path manually.',
+    });
+    return true;
+  }
+  sendJson(res, 200, {
+    cancelled: Boolean(result.cancelled),
+    path: result.cancelled ? null : result.path,
+  });
+  return true;
+}
 
 export function checkReadAccess(ctx: ProjectRouteContext, session: AuthenticatedSession | null): void {
   if (ctx.auth.requireAuthForReads) {

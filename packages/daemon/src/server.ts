@@ -16,7 +16,12 @@ import { handleAutoModeRoutes } from './routes/auto-mode.js';
 import { handleChatRoutes } from './routes/chat.js';
 import type { ActiveChatTurn, DaemonRouteContext, ProjectRouteContext, SseClient } from './routes/context.js';
 import { handleEventRoutes } from './routes/events.js';
-import { handleProjectRoutes, handleRegistryRoute } from './routes/projects.js';
+import {
+  handleProjectRoutes,
+  handleRegistryRoute,
+  handleSystemPickFolderRoute,
+  pickLinuxFolderWithZenity,
+} from './routes/projects.js';
 import { handleRunRoutes } from './routes/runs.js';
 import { handleStudyRoutes } from './routes/studies.js';
 import { removeDaemonRuntimeMetadata, writeDaemonRuntimeMetadata } from './runtime-file.js';
@@ -356,6 +361,7 @@ export async function createDaemonServer(
     contexts,
     getOrCreateContext,
     jobs,
+    folderPicker: options.folderPicker ?? pickLinuxFolderWithZenity,
   };
 
   let actualPort = requestedPort;
@@ -378,6 +384,11 @@ export async function createDaemonServer(
       return;
     }
     const session = authResult.session;
+
+    if (url.pathname === '/api/system/pick-folder') {
+      await handleSystemPickFolderRoute(daemonCtx, req, res, session);
+      return;
+    }
 
     let targetProject = launch;
     if (match) {

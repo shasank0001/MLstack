@@ -71,6 +71,18 @@ export interface AuthenticatedSession {
   streamKey: string;
 }
 
+export interface FolderPickerResult {
+  cancelled: boolean;
+  path: string | null;
+  unavailable?: boolean;
+  error?: string;
+}
+
+export type FolderPickerRunner = (options: {
+  title: string;
+  initialPath?: string;
+}) => Promise<FolderPickerResult>;
+
 export interface DaemonServerOptions {
   projectRoot: string;
   host?: string;
@@ -114,6 +126,8 @@ export interface DaemonServerOptions {
   requireAuthForReads?: boolean;
   /** Publish owner-only `daemon-runtime.json` in `XDG_STATE_HOME/mlstack/` (default true when private state is available). */
   publishRuntimeFile?: boolean;
+  /** Optional injectable OS folder picker runner (defaults to Linux `zenity`). */
+  folderPicker?: FolderPickerRunner;
 }
 
 export interface DaemonServerHandle {

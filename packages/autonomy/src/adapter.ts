@@ -23,11 +23,21 @@ export type AgentTurnEvent =
   | { type: 'permission'; requestId?: string | number; action: string; allowed: boolean; reason: string; timestamp: string }
   | { type: 'status'; state: string; detail?: string; timestamp: string };
 
+export interface AgentTurnAttachment {
+  name: string;
+  mime_type: string;
+  kind: 'image' | 'text';
+  size_bytes: number;
+  sha256: string;
+  text_excerpt?: string;
+}
+
 export interface AgentTurnRequest {
   priorMessages?: ReadonlyArray<{ role: "user" | "assistant"; text: string }>;
   worktreeDir: string;
   statePacket: StudyStatePacket;
   prompt: string;
+  attachments?: ReadonlyArray<AgentTurnAttachment>;
   permissions: AgentAdapterPermissions;
   timeout: number;
   maxProposedRuns?: number;
