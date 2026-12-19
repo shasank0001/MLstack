@@ -14,3 +14,4 @@ export {
   readLegacyMemoriesFromSqlite,
   researchIndex,
 } from './research.js';
+export { memoryCliHelp, runMemoryCli } from './cli.js';

@@ -6,6 +6,9 @@ import { runMlctlCli } from '@mlstack/cli';
 // profiles, dataset inspector, and Workbench UI without invoking mlctl's CLI guard.
 import './mlctl.js';
 import { workflowHelp } from './workflows/index.js';
+import { runMemoryCli } from './integrations/memory/cli.js';
+
+const VALUE_FLAGS = new Set(['--project', '-p', '--scope', '--key', '--text', '--query']);
 
 function extractPositionals(argv: readonly string[]): string[] {
   const positionals: string[] = [];
@@ -15,11 +18,10 @@ function extractPositionals(argv: readonly string[]): string[] {
       positionals.push(...argv.slice(i + 1));
       break;
     }
-    if (token === '--project' || token === '-p') {
+    if (VALUE_FLAGS.has(token)) {
       i++;
       continue;
     }
-    if (token.startsWith('--project=') || token.startsWith('-p=')) continue;
     if (token.startsWith('-')) continue;
     positionals.push(token);
   }
@@ -42,6 +44,10 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     throw new Error(
       'The legacy Pi terminal (`mlstack chat`) has been retired. Use `mlctl ui` (or `mlstack ui`) for the Antigravity ACP Workbench.',
     );
+  }
+  if (positionals[0] === 'memory') {
+    await runMemoryCli(argv);
+    return;
   }
   await runMlctlCli(argv);
 }
