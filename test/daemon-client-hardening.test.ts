@@ -1,10 +1,10 @@
 import './workbench-state.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { createServer, type RequestListener, type IncomingHttpHeaders } from 'node:http';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
@@ -19,6 +19,8 @@ import {
 import type { AgentAdapter, AgentTurnResult } from '@mlstack/autonomy';
 import {
   createDaemonServer,
+  isProcessAlive,
+  readDaemonRuntimeFile,
   readDaemonRuntimeMetadata,
   startHeadlessStudyAuto,
   writeDaemonRuntimeMetadata,
@@ -497,4 +499,285 @@ test('daemon client: verifies advertised acp_mode before start on attach and fai
   assert.equal(postHealthHits, 0, 'must fail closed before calling /api/projects or /auto-mode/start');
 
 
+});
+
+test('daemon client: detached spawn failures clean up only owned child with bounded stop across no-metadata, SIGTERM-ignoring timeout, early exit, and start rejection', async t => {
+  const { dir, studyId } = await setupReadyStudy(t);
+  const scriptDir = mkdtempSync(join(tmpdir(), 'mlstack-fake-daemons-'));
+  t.after(() => rmSync(scriptDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
+
+  // Bystander process that must NEVER be touched by owned-child cleanup.
+  const bystander = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+    stdio: 'ignore',
+  });
+  t.after(() => {
+    try {
+      bystander.kill('SIGKILL');
+    } catch { /* already exited */ }
+  });
+  assert.ok(bystander.pid && isProcessAlive(bystander.pid));
+
+  // 1. No metadata published: child stays alive without writing daemon-runtime.json -> stopped on timeout.
+  const noMetaPidFile = join(scriptDir, 'no-meta.pid');
+  const noMetaScript = join(scriptDir, 'no-meta.mjs');
+  writeFileSync(
+    noMetaScript,
+    `import { writeFileSync } from 'node:fs';
+writeFileSync(${JSON.stringify(noMetaPidFile)}, String(process.pid));
+setInterval(() => {}, 1000);
+`,
+  );
+
+  await assert.rejects(
+    () =>
+      startHeadlessStudyAuto(
+        { projectRoot: dir, studyId, detach: true, mockAcp: true },
+        {
+          daemonEntrypoint: noMetaScript,
+          startupTimeoutMs: 1_200,
+          startupPollIntervalMs: 25,
+          shutdownGraceMs: 400,
+          shutdownKillWaitMs: 400,
+        },
+      ),
+    /Timed out waiting for detached mlstackd.*metadata was not published/i,
+  );
+  const noMetaPid = Number(readFileSync(noMetaPidFile, 'utf8').trim());
+  assert.ok(Number.isInteger(noMetaPid) && noMetaPid > 0);
+  assert.equal(isProcessAlive(noMetaPid), false, 'owned child that never published metadata must be stopped');
+  assert.equal(isProcessAlive(bystander.pid), true, 'bystander process must remain untouched');
+
+  // 2. Timeout with SIGTERM-ignoring child -> bounded SIGKILL escalation + runtime file cleanup.
+  const hangPidFile = join(scriptDir, 'hang.pid');
+  const hangScript = join(scriptDir, 'hang-sigterm.mjs');
+  const runtimeFileModule = resolve('packages/daemon/dist/runtime-file.js');
+  writeFileSync(
+    hangScript,
+    `import { writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { randomUUID } from 'node:crypto';
+import { pathToFileURL } from 'node:url';
+const { writeDaemonRuntimeMetadata } = await import(pathToFileURL(${JSON.stringify(runtimeFileModule)}).href);
+process.on('SIGTERM', () => { /* intentionally ignore SIGTERM to test bounded SIGKILL escalation */ });
+writeFileSync(${JSON.stringify(hangPidFile)}, String(process.pid));
+const server = createServer((_req, res) => {
+  res.writeHead(503, { 'Content-Type': 'application/json' });
+  res.end(JSON.stringify({ ok: false }));
+});
+server.listen(0, '127.0.0.1', () => {
+  const addr = server.address();
+  writeDaemonRuntimeMetadata({
+    instance_id: randomUUID(),
+    pid: process.pid,
+    url: 'http://127.0.0.1:' + addr.port,
+    host: '127.0.0.1',
+    port: addr.port,
+    auth_version: 1,
+    coordinator_token: 'hang-child-token-1234567890abcdef',
+    started_at: new Date().toISOString(),
+    project_root: ${JSON.stringify(dir)},
+    headless: true,
+  });
+});
+`,
+  );
+
+  const hangStart = Date.now();
+  await assert.rejects(
+    () =>
+      startHeadlessStudyAuto(
+        { projectRoot: dir, studyId, detach: true, mockAcp: true },
+        {
+          daemonEntrypoint: hangScript,
+          startupTimeoutMs: 1_200,
+          startupPollIntervalMs: 25,
+          shutdownGraceMs: 250,
+          shutdownKillWaitMs: 500,
+        },
+      ),
+    /Timed out waiting for detached mlstackd.*HTTP 503/i,
+  );
+  const hangElapsedMs = Date.now() - hangStart;
+  assert.ok(hangElapsedMs < 3500, `bounded stop must finish promptly (took ${hangElapsedMs}ms)`);
+  const hangPid = Number(readFileSync(hangPidFile, 'utf8').trim());
+  assert.equal(isProcessAlive(hangPid), false, 'SIGTERM-ignoring owned child must be stopped via SIGKILL');
+  assert.equal(readDaemonRuntimeFile(), null, 'runtime metadata from killed owned child must be removed');
+  assert.equal(isProcessAlive(bystander.pid), true, 'bystander process must remain untouched');
+
+  // 3. Immediate early exit -> fails fast instead of waiting full startupTimeoutMs.
+  const exitScript = join(scriptDir, 'exit-fast.mjs');
+  writeFileSync(exitScript, 'process.exit(7);\n');
+  const exitStart = Date.now();
+  await assert.rejects(
+    () =>
+      startHeadlessStudyAuto(
+        { projectRoot: dir, studyId, detach: true, mockAcp: true },
+        {
+          daemonEntrypoint: exitScript,
+          startupTimeoutMs: 5_000,
+          startupPollIntervalMs: 50,
+        },
+      ),
+    /exited during startup.*code=7/i,
+  );
+  const exitElapsedMs = Date.now() - exitStart;
+  assert.ok(exitElapsedMs < 2000, `early exit must fail fast (took ${exitElapsedMs}ms)`);
+
+  // 4. Start rejected after healthy spawn (503 on /auto-mode/start) -> stops owned child + removes runtime file.
+  const rejectPidFile = join(scriptDir, 'reject-start.pid');
+  const rejectStartScript = join(scriptDir, 'reject-start.mjs');
+  writeFileSync(
+    rejectStartScript,
+    `import { writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { randomUUID } from 'node:crypto';
+import { pathToFileURL } from 'node:url';
+const { writeDaemonRuntimeMetadata, removeDaemonRuntimeMetadata } = await import(pathToFileURL(${JSON.stringify(runtimeFileModule)}).href);
+writeFileSync(${JSON.stringify(rejectPidFile)}, String(process.pid));
+const instanceId = randomUUID();
+const server = createServer((req, res) => {
+  if (req.url === '/api/health') {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: true, acp_mode: 'mock' }));
+    return;
+  }
+  if (req.url === '/api/projects') {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ launch: 'p1', projects: [{ id: 'p1', root: ${JSON.stringify(dir)}, online: true }] }));
+    return;
+  }
+  res.writeHead(503, { 'Content-Type': 'application/json' });
+  res.end(JSON.stringify({ error: 'ACP unavailable on spawned daemon' }));
+});
+process.on('SIGTERM', () => {
+  server.close(() => {
+    removeDaemonRuntimeMetadata(instanceId);
+    process.exit(0);
+  });
+});
+server.listen(0, '127.0.0.1', () => {
+  const addr = server.address();
+  writeDaemonRuntimeMetadata({
+    instance_id: instanceId,
+    pid: process.pid,
+    url: 'http://127.0.0.1:' + addr.port,
+    host: '127.0.0.1',
+    port: addr.port,
+    auth_version: 1,
+    coordinator_token: 'reject-start-token-1234567890abcdef',
+    started_at: new Date().toISOString(),
+    project_root: ${JSON.stringify(dir)},
+    headless: true,
+  });
+});
+`,
+  );
+
+  await assert.rejects(
+    () =>
+      startHeadlessStudyAuto(
+        { projectRoot: dir, studyId, detach: true, mockAcp: true },
+        {
+          daemonEntrypoint: rejectStartScript,
+          startupTimeoutMs: 3_000,
+          startupPollIntervalMs: 25,
+          shutdownGraceMs: 1_000,
+        },
+      ),
+    /ACP unavailable on spawned daemon/i,
+  );
+  const rejectPid = Number(readFileSync(rejectPidFile, 'utf8').trim());
+  assert.equal(isProcessAlive(rejectPid), false, 'owned child must be stopped when /auto-mode/start rejects');
+  assert.equal(readDaemonRuntimeFile(), null, 'runtime metadata must be cleaned up after start rejection');
+
+  // 5. Detached spawn with real mlstackd whose /auto-mode/start rejects invalid --model cleans up child.
+  await assert.rejects(
+    () =>
+      startHeadlessStudyAuto({
+        projectRoot: dir,
+        studyId,
+        detach: true,
+        mockAcp: true,
+        port: 0,
+        model: 'invalid\nmodel',
+      }),
+    /model/i,
+  );
+  assert.equal(readDaemonRuntimeFile(), null, 'real mlstackd must be stopped and cleaned up when start rejects');
+
+  // 6. Detached spawn advertising wrong acp_mode under --mock-acp fails closed and stops owned child.
+  const mismatchPidFile = join(scriptDir, 'mismatch.pid');
+  const mismatchScript = join(scriptDir, 'mismatch.mjs');
+  writeFileSync(
+    mismatchScript,
+    `import { writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { randomUUID } from 'node:crypto';
+import { pathToFileURL } from 'node:url';
+const { writeDaemonRuntimeMetadata } = await import(pathToFileURL(${JSON.stringify(runtimeFileModule)}).href);
+writeFileSync(${JSON.stringify(mismatchPidFile)}, String(process.pid));
+const server = createServer((req, res) => {
+  if (req.url === '/api/health') {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: true, acp_mode: 'antigravity' }));
+    return;
+  }
+  res.writeHead(500);
+  res.end();
+});
+server.listen(0, '127.0.0.1', () => {
+  const addr = server.address();
+  writeDaemonRuntimeMetadata({
+    instance_id: randomUUID(),
+    pid: process.pid,
+    url: 'http://127.0.0.1:' + addr.port,
+    host: '127.0.0.1',
+    port: addr.port,
+    auth_version: 1,
+    coordinator_token: 'mismatch-token-1234567890abcdef',
+    started_at: new Date().toISOString(),
+    project_root: ${JSON.stringify(dir)},
+    headless: true,
+  });
+});
+`,
+  );
+
+  await assert.rejects(
+    () =>
+      startHeadlessStudyAuto(
+        { projectRoot: dir, studyId, detach: true, mockAcp: true },
+        {
+          daemonEntrypoint: mismatchScript,
+          startupTimeoutMs: 3_000,
+          startupPollIntervalMs: 25,
+          shutdownGraceMs: 500,
+        },
+      ),
+    /Refusing to start Auto Mode with --mock-acp.*acp_mode="antigravity"/i,
+  );
+  const mismatchPid = Number(readFileSync(mismatchPidFile, 'utf8').trim());
+  assert.equal(isProcessAlive(mismatchPid), false, 'owned child with mismatched acp_mode must be stopped');
+  assert.equal(readDaemonRuntimeFile(), null);
+  assert.equal(isProcessAlive(bystander.pid), true, 'bystander process must remain untouched');
+});
+
+test('daemon client: foreground mode runs cleanly with --mock-acp and closes server on completion', async t => {
+  const { dir, studyId } = await setupReadyStudy(t);
+
+  const fg = (await startHeadlessStudyAuto({
+    projectRoot: dir,
+    studyId,
+    detach: false,
+    mockAcp: true,
+    maxTurns: 1,
+    port: 0,
+  })) as Record<string, unknown>;
+
+  assert.equal(fg.attached, false);
+  assert.equal(fg.spawned, true);
+  assert.equal(fg.detached, false);
+  assert.equal(fg.study_id, studyId);
+  assert.equal(typeof fg.daemon_url, 'string');
+  assert.equal(readDaemonRuntimeFile(), null, 'foreground daemon must remove runtime metadata on close');
 });

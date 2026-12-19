@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, realpathSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -7,6 +7,7 @@ import type { StudyAutoLaunchOptions } from '@mlstack/cli';
 import {
   isProcessAlive,
   readDaemonRuntimeFile,
+  removeDaemonRuntimeMetadata,
   type DaemonRuntimeMetadata,
 } from './runtime-file.js';
 import { createDaemonServer } from './server.js';
@@ -133,24 +134,111 @@ function resolveDaemonEntrypoint(): string {
   return resolve(here, './bin.js');
 }
 
-async function spawnDetachedDaemon(options: StudyAutoLaunchOptions, projectRoot: string): Promise<DaemonRuntimeMetadata> {
-  const entry = resolveDaemonEntrypoint();
+interface DetachedLaunchOptions {
+  /** Override the wrapper and time limits for offline process tests. */
+  daemonEntrypoint?: string;
+  startupTimeoutMs?: number;
+  startupPollIntervalMs?: number;
+  shutdownGraceMs?: number;
+  shutdownKillWaitMs?: number;
+}
+
+function hasExited(child: ChildProcess) {
+  return child.exitCode !== null || child.signalCode !== null;
+}
+
+function waitForExit(child: ChildProcess, timeout: number): Promise<void> {
+  if (hasExited(child)) return Promise.resolve();
+  return new Promise(done => {
+    const finish = () => {
+      clearTimeout(timer);
+      child.off('exit', finish);
+      done();
+    };
+    const timer = setTimeout(finish, timeout);
+    child.once('exit', finish);
+  });
+}
+
+async function stopOwnedChild(child: ChildProcess, limits: DetachedLaunchOptions, instanceId?: string) {
+  if (!child.pid) return;
+  // Signal just our child. Managed workers and unrelated registered daemons have separate lifetimes.
+  if (!hasExited(child)) {
+    child.kill('SIGTERM');
+    await waitForExit(child, limits.shutdownGraceMs ?? 2_000);
+  }
+  if (!hasExited(child)) {
+    child.kill('SIGKILL');
+    await waitForExit(child, limits.shutdownKillWaitMs ?? 1_000);
+  }
+  if (!hasExited(child)) throw new Error(`Failed to stop detached mlstackd (pid=${child.pid})`);
+  const current = readDaemonRuntimeFile();
+  if (current?.pid === child.pid && (!instanceId || current.instance_id === instanceId)) {
+    removeDaemonRuntimeMetadata(current.instance_id);
+  }
+}
+
+async function launchDetachedDaemon(
+  options: StudyAutoLaunchOptions,
+  projectRoot: string,
+  limits: DetachedLaunchOptions,
+) {
+  const entry = limits.daemonEntrypoint ?? resolveDaemonEntrypoint();
   const args = [entry, '--project', projectRoot, '--host', options.host ?? '127.0.0.1', '--port', String(options.port ?? 0)];
   if (options.mockAcp) args.push('--mock-acp');
-  const child = spawn(process.execPath, args, {
-    detached: true,
-    stdio: 'ignore',
-    env: process.env,
-  });
-  child.unref();
-
-  const deadline = Date.now() + 10_000;
-  while (Date.now() < deadline) {
-    const meta = await readDaemonRuntimeMetadata();
-    if (meta && meta.pid === child.pid) return meta;
-    await new Promise(resolveWait => setTimeout(resolveWait, 100));
+  const child = spawn(process.execPath, args, { detached: true, stdio: 'ignore' });
+  let spawnError: Error | undefined;
+  child.on('error', error => { spawnError = error; });
+  let instanceId: string | undefined;
+  try {
+    const deadline = Date.now() + (limits.startupTimeoutMs ?? 10_000);
+    let detail = 'daemon-runtime.json metadata was not published';
+    while (Date.now() < deadline) {
+      if (spawnError) throw spawnError;
+      if (hasExited(child)) {
+        throw new Error(`Detached mlstackd exited during startup (code=${child.exitCode}, signal=${child.signalCode})`);
+      }
+      const meta = readDaemonRuntimeFile();
+      if (meta && meta.pid === child.pid) {
+        instanceId = meta.instance_id;
+        const timeout = Math.max(1, Math.min(1500, deadline - Date.now()));
+        const health = await probeDaemonHealth(meta.url, meta.coordinator_token, timeout).catch(error => {
+          if (error?.name !== 'TimeoutError') detail = String(error);
+          return null;
+        });
+        if (health) {
+          assertRequestedAcpMode(options, health, meta.url);
+          const projectId = await resolveProjectId(meta.url, meta.coordinator_token, projectRoot);
+          const path = `/api/projects/${encodeURIComponent(projectId)}/studies/${encodeURIComponent(options.studyId)}/auto-mode/start`;
+          const res = await fetchDaemonJson<{ auto_mode: unknown }>(meta.url, path, meta.coordinator_token, startRequest(options));
+          if (!res?.auto_mode || hasExited(child)) throw new Error('Detached daemon did not confirm Auto Mode startup');
+          return {
+            attached: false, spawned: true, detached: true, daemon_pid: meta.pid,
+            daemon_url: meta.url, study_id: options.studyId, auto_mode: res.auto_mode,
+          };
+        }
+      }
+      await waitForExit(child, Math.min(limits.startupPollIntervalMs ?? 100, deadline - Date.now()));
+    }
+    throw new Error(`Timed out waiting for detached mlstackd (pid=${child.pid}) to become healthy: ${detail}`);
+  } catch (error) {
+    await stopOwnedChild(child, limits, instanceId);
+    throw error;
+  } finally {
+    child.unref();
   }
-  throw new Error(`Timed out waiting for detached mlstackd (pid=${child.pid ?? 'unknown'}) to become healthy`);
+}
+
+function startRequest(options: StudyAutoLaunchOptions): RequestInit {
+  return {
+    method: 'POST',
+    body: JSON.stringify({
+      max_turns: options.maxTurns,
+      wait_on_pause: options.waitOnPause ?? true,
+      model: options.model || undefined,
+      effort: options.effort || undefined,
+    }),
+  };
 }
 
 function canonicalProjectRoot(input: string): string {
@@ -166,7 +254,7 @@ function canonicalProjectRoot(input: string): string {
  * Attach to or launch a headless `mlstackd` daemon for `mlctl study auto <study_id>`.
  * Runs strictly without UI windows; closing any browser/desktop window never stops detached jobs.
  */
-export async function startHeadlessStudyAuto(options: StudyAutoLaunchOptions): Promise<unknown> {
+export async function startHeadlessStudyAuto(options: StudyAutoLaunchOptions, limits: DetachedLaunchOptions = {}): Promise<unknown> {
   const projectRoot = canonicalProjectRoot(options.projectRoot);
   const studyId = options.studyId;
 
@@ -212,15 +300,7 @@ export async function startHeadlessStudyAuto(options: StudyAutoLaunchOptions): P
         auto_mode: res.auto_mode,
       };
     }
-    const res = await fetchDaemonJson<{ auto_mode: unknown }>(attachUrl, `${basePath}/start`, attachToken, {
-      method: 'POST',
-      body: JSON.stringify({
-        ...(options.maxTurns !== undefined ? { max_turns: options.maxTurns } : {}),
-        wait_on_pause: options.waitOnPause ?? true,
-        ...(options.model ? { model: options.model } : {}),
-        ...(options.effort ? { effort: options.effort } : {}),
-      }),
-    });
+    const res = await fetchDaemonJson<{ auto_mode: unknown }>(attachUrl, `${basePath}/start`, attachToken, startRequest(options));
     return {
       attached: true,
       spawned: false,
@@ -253,29 +333,7 @@ export async function startHeadlessStudyAuto(options: StudyAutoLaunchOptions): P
     checkStore.close();
   }
 
-  if (options.detach) {
-    const meta = await spawnDetachedDaemon(options, projectRoot);
-    const projectId = await resolveProjectId(meta.url, meta.coordinator_token, projectRoot);
-    const startPath = `/api/projects/${encodeURIComponent(projectId)}/studies/${encodeURIComponent(studyId)}/auto-mode/start`;
-    const res = await fetchDaemonJson<{ auto_mode: unknown }>(meta.url, startPath, meta.coordinator_token, {
-      method: 'POST',
-      body: JSON.stringify({
-        ...(options.maxTurns !== undefined ? { max_turns: options.maxTurns } : {}),
-        wait_on_pause: options.waitOnPause ?? true,
-        ...(options.model ? { model: options.model } : {}),
-        ...(options.effort ? { effort: options.effort } : {}),
-      }),
-    });
-    return {
-      attached: false,
-      spawned: true,
-      detached: true,
-      daemon_pid: meta.pid,
-      daemon_url: meta.url,
-      study_id: studyId,
-      auto_mode: res.auto_mode,
-    };
-  }
+  if (options.detach) return launchDetachedDaemon(options, projectRoot, limits);
 
   // Foreground headless daemon hosting Auto Mode until completion or SIGINT/SIGTERM.
   const handle = await createDaemonServer({
@@ -297,15 +355,7 @@ export async function startHeadlessStudyAuto(options: StudyAutoLaunchOptions): P
       handle.url,
       `${basePath}/start`,
       handle.coordinatorToken,
-      {
-        method: 'POST',
-        body: JSON.stringify({
-          ...(options.maxTurns !== undefined ? { max_turns: options.maxTurns } : {}),
-          wait_on_pause: options.waitOnPause ?? true,
-          ...(options.model ? { model: options.model } : {}),
-          ...(options.effort ? { effort: options.effort } : {}),
-        }),
-      },
+      startRequest(options),
     );
 
     let shuttingDown = false;
