@@ -4,6 +4,8 @@ MLStack keeps three kinds of knowledge separate: small lasting preferences/conte
 
 ## Save or correct a preference
 
+After `npm run build`, use `mlstack memory` through the root CLI. The commands below run the same entry point from a checkout. They work offline without model credentials. Check the exit status of `record` and `forget` before assuming the change was saved.
+
 ```bash
 npm start -- --project /path/to/project memory record \
   --scope user --key response-style --text "Use concise explanations with concrete examples."
@@ -40,13 +42,11 @@ The database contains one user namespace and separate project namespaces keyed b
 
 List/search/status/snapshot use read-only access and do not create a missing memory database or directory. Recording the first entry initializes storage. This is separate from opening a project, which can initialize its project-local `.mlstack` execution state.
 
-## What the agent sees
+## Context snapshots
 
-Before each user prompt, the host rebuilds a small context snapshot from current preferences and project context. The default budget for selected preference text and labels is 6,000 characters; serialized record IDs/timestamps add metadata. Project entries take priority; a project key hides the user entry with the same key in this snapshot. Both scoped entries remain available through list/search. Model-facing list/search returns at most 50 entries with explicit total/omission counts; the deterministic CLI can list the full small store.
+The memory integration provides `ContextMemory.snapshot()` for callers that need bounded context. Its default budget is 6,000 characters. Project entries appear first and override user entries with the same key in the snapshot. List and search still show both scopes. The snapshot reports omissions and access failures.
 
-The snapshot labels scope, key and source. Budget omissions and access failures are reported, so the agent can request more information instead of assuming the snapshot is complete. New corrections appear on the next prompt. Earlier conversation text remains in the session, so the agent is instructed to prefer the refreshed snapshot and current user instructions.
-
-The model's `memory` tool offers status/list/search and act-mode record/forget. Discuss and plan may read memory; changing it requires act. These mode checks apply to agent tools. Direct memory CLI commands are explicit user operations and do not require model credentials.
+The CLI manages stored preferences separately from [Workbench conversations](workbench-history.md). Saving a preference does not automatically insert it into an ACP prompt.
 
 ## Research stays flexible
 
@@ -60,18 +60,10 @@ research/evaluation/validation-protocol.md
 
 There is no mandatory document template, required heading set or research schema. The agent can reorganize files as work evolves. Include run/evidence references where a conclusion depends on measurements, and retain limitations when correcting an interpretation. MLStack does not automatically prove that a written claim follows from an artifact.
 
-The host supplies a bounded research index with paths, titles and modification times. The agent reads relevant files on demand instead of injecting all research text into every prompt. `/research` lists the index. Symlinks are skipped and discovery has file-size, traversal and result limits; the index is a convenience, not a complete full-text search system. Ordinary project read/search tools remain available.
+The memory integration can build a bounded research index with paths, titles and modification times. It skips symlinks and limits file size, traversal and result count.
 
 Plan mode permits exact project-relative `research/**/*.md` writes, plus the named planning documents in [the workflow guide](workflows.md). Canonical paths are required; aliases and escaping paths are rejected. Discuss remains read-only.
 
-## Bring earlier research forward
+## Legacy research
 
-```bash
-npm start -- --project /path/to/project export-research
-```
-
-The explicit exporter copies legacy structured records and `.mlstack/project.md` / `.mlstack/research.md` into `research/legacy/`. It retains source IDs, correction links, limitations, evidence links and original records. Those exported headings are a migration format, not a rule for future research files.
-
-Repeating export leaves unchanged documents alone and preserves edited generated files. Changed legacy source receives a distinct digest-suffixed filename. Nothing is automatically promoted into preference memory. The `memory` model tool replaces earlier legacy research memory tools, and `.mlstack/ledger.db` automatically runs a one-time export before migrating from legacy `state.sqlite`.
-
-Workbench conversations remain in memory during the application session. `/new` clears that conversation; saved preferences, research files and jobs remain. `/ml resume` reconstructs context from these sources and experiment records, rather than restoring an unsaved transcript.
+During migration from `state.sqlite` to `ledger.db`, the engine exports legacy research to `research/legacy/` before dropping the old memory tables. It preserves edited generated files and gives changed source records distinct digest-suffixed filenames. The export leaves preference memory untouched.
