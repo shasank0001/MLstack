@@ -33,11 +33,12 @@ npm run demo           # Synthetic CPU PyTorch demo (output in work/demos/)
 | `packages/engine/` (`@mlstack/engine`) | Authorized execution, detached supervisor/worker (`worker-phase`, `worker-monitor`, `worker-finalize`), Linux sandbox, git worktrees, watchdogs/telemetry, SQLite WAL `ledger.db`, immutable evidence, retention, and pluggable sink dispatch (`@mlstack/contracts` + `node:*` only) |
 | `packages/evaluate/` (`@mlstack/evaluate`) | Pure scientific comparability, matched-seed bootstrap/permutation statistics, diagnostics math, error-slice ranking, promotion eligibility, and report data (`@mlstack/contracts` only, `"types": []`) |
 | `packages/autonomy/` (`@mlstack/autonomy`) | Context-resetting autonomous study loop, state packet assembly (`buildStudyStatePacket`), pluggable `SearchStrategy` (`defaultSearchStrategy`, `nullSearchStrategy`), minimal `AgentAdapter` interface, and Engine+Evaluate analysis helpers |
-| `packages/cli/` (`@mlstack/cli`) | Single canonical operational CLI (`mlctl --json`), shared operational actions (`operations.ts`), offline HTML report rendering (`report.ts`), and pluggable integration hooks (`extensions.ts`; zero Pi/TypeBox deps) |
+| `packages/cli/` (`@mlstack/cli`) | Single canonical operational CLI (`mlctl --json`, including `mlctl study auto`), shared operational actions (`operations.ts`), offline HTML report rendering (`report.ts`), and pluggable integration hooks (`extensions.ts`; zero Pi/TypeBox deps) |
+| `packages/daemon/` (`@mlstack/daemon`, binary `mlstackd`) | Headless control-plane daemon extracted from `apps/workbench/server/`: modular REST/SSE routes (`routes/{projects,studies,runs,approvals,auto-mode,chat,events}.ts`), versioned scope-based auth (`desktop-admin`, loopback-only `browser-local`, `remote-monitor`, `coordinator`), private-network socket filter (`net.ts`), TOCTOU approval bindings (`approvals.ts`), durable `AutoModeController`, sanitization, and `mlctl study auto` daemon client (`client.ts`) |
 | `workflows/`, `skills/`, `profiles/` | Standalone portable Markdown ML methodology (`skills/ml-research/`), reusable workflow definitions/profile discovery (`workflows/`), and declarative profiles (`researcher`, `perf-optimizer`, `data-curator`) with zero workspace/external deps |
 | `integrations/` | Optional external hosts & adapters: `agents/antigravity/` (Antigravity ACP adapter), `mlflow/`, `trackio/`, `dataset-inspect/`, `memory/`, and `helper-python.ts` (zero Pi/TypeBox) |
-| `apps/workbench/` (`@mlstack/workbench`) | React 19 + Vite 6 Version A frontend (sole Workbench UI) and pure `node:http`/SSE server (`apps/workbench/server/`) |
-| `cli.ts`, `mlctl.ts`, `src/` | Root compiled entry points (`dist/mlctl.js`, thin `dist/cli.js` wrapper delegating to `mlctl`, `dist/src/worker.js`, `dist/src/telemetry-sink.js`) and thin `src/*` compatibility re-exports preserving public imports and relative resource paths |
+| `apps/workbench/` (`@mlstack/workbench`) | React 19 + Vite 6 Version A frontend (sole Workbench UI) and thin compatibility launcher (`apps/workbench/server/index.ts`) wiring static assets + Antigravity ACP into `@mlstack/daemon` |
+| `cli.ts`, `mlctl.ts`, `mlstackd.ts`, `src/` | Root compiled entry points (`dist/mlctl.js`, `dist/mlstackd.js`, thin `dist/cli.js` wrapper delegating to `mlctl`, `dist/src/worker.js`, `dist/src/telemetry-sink.js`) and thin `src/*` compatibility re-exports preserving public imports and relative resource paths |
 | `python/` | Isolated Python helpers (`mlstack_log.py`, `dataset_inspect.py`, `mlflow_helper.py`, `trackio_helper.py`, pinned `requirements.txt`) |
 | `benchmarks/`, `test/` | Benchmark entry points and `node:test` unit, boundary/cycle, regression, and integration tests |
 | `docs/` | Operating guides (`mlctl.md`, `metrics.md`, `workflows.md`, `artifacts.md`, `memory.md`, `configuration.md`), Sprint 0 architecture audit (`docs/architecture/`), and historical records |
@@ -52,8 +53,9 @@ Do not weaken or bypass any of these invariants:
    - `plan`: read + exact named planning Markdown files + `research/**/*.md` + `experiment_run(action="plan")`.
    - `act`: code edits + approval-gated `project_bash` (timeout 1–60s) and `experiment_run(action="start"|"stop")`.
    - Selecting `act` mode never approves a job or command; each execution still requires explicit approval.
-2. **Approval binding & TOCTOU protection:**
+2. **Approval binding, human-only CLI & TOCTOU protection:**
    - Approvals bind to the exact command array, run specification, and source file digest. Any source/config change—including while approval is pending or during interpreter probing—invalidates approval.
+   - Non-interactive `--yes` and `MLSTACK_ALLOW_NON_INTERACTIVE_APPROVAL=1` bypasses are removed; CLI approvals require an interactive TTY prompt, explicit `--dialog` (`zenity --question --no-markup`), or the `mlstackd`/Workbench approval flow (`remote-monitor` and `coordinator` tokens fail closed with HTTP 403 on `approve`/`unlock`/`apply`).
    - Declined launches leave a proposed run with no job; refused requests are not re-prompted in the same user turn.
    - Never infer batch approval or auto-launch sweeps (until explicitly governed by a future Autonomous Study Mode).
 3. **Managed execution & independent failure reporting:**
