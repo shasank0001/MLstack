@@ -11,7 +11,6 @@ import * as autonomy from '@mlstack/autonomy';
 import * as cliPkg from '@mlstack/cli';
 import * as workflows from '../workflows/index.js';
 import * as profiles from '../workflows/profiles.js';
-import * as piIntegration from '../integrations/pi/index.js';
 import * as mlflowIntegration from '../integrations/mlflow/index.js';
 import * as trackioIntegration from '../integrations/trackio/index.js';
 import * as datasetInspectIntegration from '../integrations/dataset-inspect/index.js';
@@ -30,11 +29,8 @@ import { launch } from '../src/supervisor.js';
 import { captureRunArtifacts } from '../src/artifacts.js';
 import { evaluateTier1Watchdogs } from '../src/watchdogs.js';
 import { artifactLimits } from '../src/types.js';
-import { parseWorkflow, workflowCompletions, workflowPrompt, workflowRoutes } from '../src/workflows.js';
+import { parseWorkflow, resolveBundledSkillRead, workflowPrompt, workflowRoutes } from '../src/workflows.js';
 import { listProfiles, loadProfile } from '../src/profile.js';
-import { formatWakeupNotification } from '../src/wakeups.js';
-import { agentTools, resolveBundledSkillRead } from '../src/agent.js';
-import { createWorkbenchExtension } from '../src/terminal-ui.js';
 import { importMlflow, syncMlflow } from '../src/mlflow.js';
 import { MlflowTelemetrySink, TrackioTelemetrySink } from '../src/telemetry-sink.js';
 import { inspectDataset } from '../src/dataset-inspect.js';
@@ -85,19 +81,27 @@ const PACKAGE_POLICIES: Record<string, PackagePolicy> = {
   },
 };
 
-function collectTsFiles(dir: string): string[] {
+function collectSourceFiles(dir: string, extensions: readonly string[] = ['.ts']): string[] {
   if (!existsSync(dir)) return [];
   const results: string[] = [];
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const full = join(dir, entry.name);
     if (entry.isDirectory()) {
       if (entry.name === 'dist' || entry.name === 'node_modules') continue;
-      results.push(...collectTsFiles(full));
-    } else if (entry.isFile() && entry.name.endsWith('.ts') && !entry.name.endsWith('.d.ts')) {
+      results.push(...collectSourceFiles(full, extensions));
+    } else if (
+      entry.isFile() &&
+      extensions.some(ext => entry.name.endsWith(ext)) &&
+      !entry.name.endsWith('.d.ts')
+    ) {
       results.push(full);
     }
   }
   return results;
+}
+
+function collectTsFiles(dir: string): string[] {
+  return collectSourceFiles(dir, ['.ts']);
 }
 
 function extractModuleSpecifiers(filePath: string): string[] {
@@ -261,13 +265,9 @@ test('compatibility re-exports match @mlstack/contracts and preserve executionDi
   assert.equal(parseWorkflow, workflows.parseWorkflow);
   assert.equal(workflowPrompt, workflows.workflowPrompt);
   assert.equal(workflowRoutes, workflows.workflowRoutes);
-  assert.equal(workflowCompletions, piIntegration.workflowCompletions);
+  assert.equal(resolveBundledSkillRead, workflows.resolveBundledSkillRead);
   assert.equal(listProfiles, profiles.listProfiles);
   assert.equal(loadProfile, profiles.loadProfile);
-  assert.equal(formatWakeupNotification, piIntegration.formatWakeupNotification);
-  assert.equal(agentTools, piIntegration.agentTools);
-  assert.equal(resolveBundledSkillRead, piIntegration.resolveBundledSkillRead);
-  assert.equal(createWorkbenchExtension, piIntegration.createWorkbenchExtension);
   assert.equal(syncMlflow, mlflowIntegration.syncMlflow);
   assert.equal(importMlflow, mlflowIntegration.importMlflow);
   assert.equal(MlflowTelemetrySink, mlflowIntegration.MlflowTelemetrySink);
@@ -314,7 +314,73 @@ test('compatibility re-exports match @mlstack/contracts and preserve executionDi
   );
 });
 
-test('workflows/ and integrations/ obey isolation boundaries (Pi/TypeBox isolated to integrations/pi/)', () => {
+test('repo has zero Pi/TypeBox dependencies or imports, and workflows/ and integrations/ obey isolation boundaries', () => {
+  assert.equal(existsSync(join(REPO_ROOT, 'integrations', 'pi')), false, 'integrations/pi/ must remain retired');
+
+  // Assert zero @earendil-works/ or typebox dependencies across root, packages/*, and apps/* manifests.
+  const manifestPaths = [
+    join(REPO_ROOT, 'package.json'),
+    ...readdirSync(PACKAGES_DIR, { withFileTypes: true })
+      .filter(e => e.isDirectory())
+      .map(e => join(PACKAGES_DIR, e.name, 'package.json')),
+    ...readdirSync(join(REPO_ROOT, 'apps'), { withFileTypes: true })
+      .filter(e => e.isDirectory())
+      .map(e => join(REPO_ROOT, 'apps', e.name, 'package.json')),
+  ].filter(p => existsSync(p));
+
+  for (const manifestPath of manifestPaths) {
+    const relManifest = relative(REPO_ROOT, manifestPath);
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as {
+      dependencies?: Record<string, string>;
+      devDependencies?: Record<string, string>;
+      peerDependencies?: Record<string, string>;
+      optionalDependencies?: Record<string, string>;
+      overrides?: Record<string, unknown>;
+    };
+    for (const section of ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies'] as const) {
+      for (const dep of Object.keys(manifest[section] ?? {})) {
+        assert.ok(
+          !dep.startsWith('@earendil-works/') && dep !== 'typebox' && !dep.startsWith('typebox/'),
+          `${relManifest} ${section} declares forbidden Pi/TypeBox package "${dep}"`,
+        );
+      }
+    }
+    for (const key of Object.keys(manifest.overrides ?? {})) {
+      assert.ok(
+        !key.startsWith('@earendil-works/') && key !== 'typebox' && key !== 'undici' && key !== 'zod',
+        `${relManifest} overrides retains retired entry "${key}"`,
+      );
+    }
+  }
+
+  // Assert zero @earendil-works/, typebox, or integrations/pi/ imports across all TS/TSX source and test files.
+  const scanFiles = [
+    ...['cli.ts', 'mlctl.ts', 'demo.ts'].map(f => join(REPO_ROOT, f)).filter(existsSync),
+    ...collectSourceFiles(join(REPO_ROOT, 'src'), ['.ts', '.tsx']),
+    ...collectSourceFiles(join(REPO_ROOT, 'workflows'), ['.ts', '.tsx']),
+    ...collectSourceFiles(join(REPO_ROOT, 'integrations'), ['.ts', '.tsx']),
+    ...collectSourceFiles(join(REPO_ROOT, 'test'), ['.ts', '.tsx']),
+    ...collectSourceFiles(join(REPO_ROOT, 'apps', 'workbench', 'src'), ['.ts', '.tsx']),
+    ...collectSourceFiles(join(REPO_ROOT, 'apps', 'workbench', 'server'), ['.ts', '.tsx']),
+    ...collectSourceFiles(join(REPO_ROOT, 'apps', 'workbench', 'test'), ['.ts', '.tsx']),
+    ...readdirSync(PACKAGES_DIR, { withFileTypes: true })
+      .filter(e => e.isDirectory())
+      .flatMap(e => collectSourceFiles(join(PACKAGES_DIR, e.name), ['.ts', '.tsx'])),
+  ];
+  for (const file of scanFiles) {
+    const relFile = relative(REPO_ROOT, file);
+    for (const spec of extractModuleSpecifiers(file)) {
+      assert.ok(
+        !spec.startsWith('@earendil-works/') && spec !== 'typebox' && !spec.startsWith('typebox/'),
+        `${relFile} imports forbidden Pi/TypeBox package "${spec}"`,
+      );
+      assert.ok(
+        !/(?:^|\/)integrations\/pi(?:\/|$)/.test(spec),
+        `${relFile} imports retired integrations/pi/ module "${spec}"`,
+      );
+    }
+  }
+
   const workflowsDir = join(REPO_ROOT, 'workflows');
   for (const file of collectTsFiles(workflowsDir)) {
     const relFile = relative(REPO_ROOT, file);
@@ -333,27 +399,15 @@ test('workflows/ and integrations/ obey isolation boundaries (Pi/TypeBox isolate
   }
 
   const integrationsDir = join(REPO_ROOT, 'integrations');
-  const piDir = join(integrationsDir, 'pi');
   for (const file of collectTsFiles(integrationsDir)) {
     const relFile = relative(REPO_ROOT, file);
-    const inPi = !relative(piDir, file).startsWith('..');
     for (const spec of extractModuleSpecifiers(file)) {
-      if (!inPi) {
+      if (spec.startsWith('.')) {
+        const target = resolve(dirname(file), spec);
         assert.ok(
-          !spec.startsWith('@earendil-works/') && !spec.startsWith('typebox'),
-          `${relFile} outside integrations/pi/ imports forbidden Pi/TypeBox package "${spec}"`,
+          !relative(integrationsDir, target).startsWith('..'),
+          `${relFile} must not use relative imports escaping integrations/: "${spec}"`,
         );
-        if (spec.startsWith('.')) {
-          const target = resolve(dirname(file), spec);
-          assert.ok(
-            !relative(integrationsDir, target).startsWith('..'),
-            `${relFile} must not use relative imports escaping integrations/: "${spec}"`,
-          );
-          assert.ok(
-            relative(piDir, target).startsWith('..'),
-            `${relFile} outside integrations/pi/ must not import from integrations/pi/: "${spec}"`,
-          );
-        }
       }
     }
   }
@@ -363,16 +417,9 @@ test('workflows/ and integrations/ obey isolation boundaries (Pi/TypeBox isolate
     const relFile = relative(REPO_ROOT, file);
     for (const spec of extractModuleSpecifiers(file)) {
       assert.ok(
-        !spec.startsWith('@earendil-works/') && !spec.startsWith('typebox') && !spec.startsWith('react') && !spec.startsWith('vite'),
+        !spec.startsWith('react') && !spec.startsWith('vite'),
         `${relFile} in apps/workbench/server/ imports forbidden package "${spec}"`,
       );
-      if (spec.startsWith('.')) {
-        const target = resolve(dirname(file), spec);
-        assert.ok(
-          relative(piDir, target).startsWith('..'),
-          `${relFile} in apps/workbench/server/ must not import from integrations/pi/: "${spec}"`,
-        );
-      }
     }
   }
 });

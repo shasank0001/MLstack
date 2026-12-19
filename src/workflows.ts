@@ -19,4 +19,3 @@ export {
   type WorkflowName,
   type WorkflowRequest,
 } from '../workflows/index.js';
-export { workflowCompletions } from '../integrations/pi/workflows.js';
