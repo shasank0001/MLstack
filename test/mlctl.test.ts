@@ -6,6 +6,7 @@ import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { Store } from '../src/store.js';
 import { ingest, propose, runDirectory } from '../src/core.js';
+import { approveAutonomousStudy, createAutonomousStudy, importExternalRun, proposeStudyUnlock } from '@mlstack/engine';
 import { runMlctl } from '../mlctl.js';
 import { fixture, spec, settled, commitGitFixture } from './fixtures.js';
 
@@ -55,9 +56,13 @@ test('mlctl --json runs all core commands with daemon-independent WAL reads and 
       // Create & approve autonomous study via CLI subprocess.
       const created = mlctlCli(['study', 'create', '--project', root, '--title', 'Auto', '--hypothesis', 'LR tuning', '--mode', 'autonomous', '--config', cfgFile]) as { study: { id: string } };
       const studyId = created.study.id;
-      // Non-interactive approval without explicit host env fails closed (agents cannot self-approve).
+      // Non-interactive approval fails closed even with --yes and MLSTACK_ALLOW_NON_INTERACTIVE_APPROVAL=1.
       assert.throws(() => mlctlCli(['study', 'approve', studyId, '--project', root, '--yes']), /interactive terminal|TTY/i);
-      mlctlCli(['study', 'approve', studyId, '--project', root, '--yes'], { MLSTACK_ALLOW_NON_INTERACTIVE_APPROVAL: '1' });
+      assert.throws(
+        () => mlctlCli(['study', 'approve', studyId, '--project', root, '--yes'], { MLSTACK_ALLOW_NON_INTERACTIVE_APPROVAL: '1' }),
+        /disabled for security|interactive terminal|TTY/i,
+      );
+      await runMlctl(['study', 'approve', studyId, '--project', root], { confirm: async () => true });
 
       // Propose & launch baseline run.
       const p1 = mlctlCli(['run', 'propose', '--project', root, '--study', studyId, '--spec', specFile]) as { run: { id: string } };
@@ -245,7 +250,7 @@ test('mlctl run launch wires detached worker statistical comparator so promote_r
       '--mode', 'autonomous', '--config', cfgFile,
     ]) as { study: { id: string } };
     const studyId = created.study.id;
-    mlctlCli(['study', 'approve', studyId, '--project', root, '--yes'], { MLSTACK_ALLOW_NON_INTERACTIVE_APPROVAL: '1' });
+    await runMlctl(['study', 'approve', studyId, '--project', root], { confirm: async () => true });
 
     const runSeedViaCli = (variant: 'base' | 'noisy' | 'winner', seed: number, parentId?: string) => {
       const specJson = JSON.stringify({
@@ -292,6 +297,145 @@ test('mlctl run launch wires detached worker statistical comparator so promote_r
     assert.equal(afterWinner.study.baseline_run_ids?.length, 5);
   } finally {
     rmSync(cfgDir, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test('P0 security regression: MLSTACK_ALLOW_NON_INTERACTIVE_APPROVAL=1 and --yes cannot self-approve any governed CLI action', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'mlstack-p0-forgery-'));
+  try {
+    writeFileSync(join(root, '.gitignore'), '.mlstack/\n');
+    writeFileSync(join(root, 'eval.mjs'), '// locked\n');
+    writeFileSync(join(root, 'train.mjs'), 'export const lr = 0.01;\n');
+    writeFileSync(join(root, 'model.py'), '# fixture model\n');
+    commitGitFixture(root);
+
+    const store = new Store(root);
+    let draftStudyId: string;
+    let unlockStudyId: string;
+    let proposedRunId: string;
+    let importedRunId: string;
+    try {
+      const draftStudy = createAutonomousStudy(store, {
+        title: 'Draft Forgery Target',
+        hypothesis: 'Must reject env/--yes self-approval',
+        command_template: [process.execPath, 'train.mjs'],
+        immutable_paths: ['eval.mjs'],
+        mutable_paths: ['train.mjs'],
+        max_runs: 3,
+        max_wall_time_sec: 30,
+        max_total_wall_time_sec: 90,
+      });
+      draftStudyId = draftStudy.id;
+
+      const unlockStudy = createAutonomousStudy(store, {
+        title: 'Unlock Forgery Target',
+        hypothesis: 'Must reject env/--yes unlock and apply',
+        command_template: [process.execPath, 'train.mjs'],
+        immutable_paths: ['eval.mjs'],
+        mutable_paths: ['train.mjs'],
+        max_runs: 3,
+        max_wall_time_sec: 30,
+        max_total_wall_time_sec: 90,
+      });
+      approveAutonomousStudy(store, unlockStudy.id);
+      unlockStudyId = unlockStudy.id;
+
+      const patchPath = join(root, 'unlock.patch');
+      writeFileSync(
+        patchPath,
+        'diff --git a/eval.mjs b/eval.mjs\n--- a/eval.mjs\n+++ b/eval.mjs\n@@ -1 +1 @@\n-// locked\n+// tampered\n',
+      );
+      proposeStudyUnlock(store, unlockStudyId, 'unlock.patch', 'Forgery test', 'agent');
+
+      const proposedRun = propose(store, draftStudyId, spec());
+      proposedRunId = proposedRun.id;
+
+      const importedRun = importExternalRun(store, unlockStudyId, {
+        schema_version: 1,
+        name: 'imported-cand',
+        evidence_provenance: 'imported',
+        metric: 'accuracy',
+        direction: 'maximize',
+        protocol: spec().protocol,
+        metrics: [{ name: 'accuracy', step: 1, value: 0.9 }],
+        seed: 1,
+      });
+      const candBranch = `mlstack/run-${importedRun.id}`;
+      const wtDir = join(root, '..', `wt-${importedRun.id}`);
+      execFileSync('git', ['worktree', 'add', '-b', candBranch, wtDir, unlockStudy.base_ref!], { cwd: root, stdio: 'pipe' });
+      writeFileSync(join(wtDir, 'train.mjs'), 'export const lr = 0.05;\n');
+      execFileSync('git', ['add', 'train.mjs'], { cwd: wtDir, stdio: 'pipe' });
+      execFileSync('git', ['commit', '-m', 'cand change'], { cwd: wtDir, stdio: 'pipe' });
+      execFileSync('git', ['worktree', 'remove', '--force', wtDir], { cwd: root, stdio: 'pipe' });
+      const withBranch = store.run(importedRun.id);
+      withBranch.worktree_branch = candBranch;
+      store.put('runs', withBranch);
+      importedRunId = importedRun.id;
+    } finally {
+      store.close();
+    }
+
+    const forgeryEnv = { MLSTACK_ALLOW_NON_INTERACTIVE_APPROVAL: '1' };
+    const forgedCommands: string[][] = [
+      ['study', 'approve', draftStudyId, '--project', root, '--yes'],
+      ['study', 'approve', draftStudyId, '--project', root],
+      ['run', 'approve', proposedRunId, '--project', root, '--yes'],
+      ['study', 'approve-unlock', unlockStudyId, '--project', root, '--yes'],
+      ['study', 'apply', unlockStudyId, '--run', importedRunId, '--project', root, '--yes'],
+      ['cancel', proposedRunId, '--orphan', '--project', root, '--yes'],
+    ];
+
+    for (const args of forgedCommands) {
+      assert.throws(
+        () => mlctlCli(args, forgeryEnv),
+        /disabled for security|interactive terminal|TTY/i,
+        `expected forged command to fail closed: mlctl ${args.join(' ')}`,
+      );
+    }
+
+    // Verify durable state stayed strictly unapproved / unchanged.
+    const verifyStore = new Store(root, { readOnly: true });
+    try {
+      assert.equal(verifyStore.study(draftStudyId).config?.approved_at ?? null, null);
+      assert.equal(verifyStore.run(proposedRunId).status, 'proposed');
+      assert.equal(verifyStore.study(unlockStudyId).status, 'paused_awaiting_approval');
+      assert.equal(verifyStore.study(unlockStudyId).protocol_epoch ?? 1, 1);
+    } finally {
+      verifyStore.close();
+    }
+
+    // Verify --dialog fails closed cleanly when no display server is present.
+    const prevDisplay = process.env.DISPLAY;
+    const prevWayland = process.env.WAYLAND_DISPLAY;
+    delete process.env.DISPLAY;
+    delete process.env.WAYLAND_DISPLAY;
+    try {
+      await assert.rejects(
+        runMlctl(['study', 'approve', draftStudyId, '--project', root, '--dialog']),
+        /DISPLAY|WAYLAND_DISPLAY/,
+      );
+    } finally {
+      if (prevDisplay === undefined) delete process.env.DISPLAY;
+      else process.env.DISPLAY = prevDisplay;
+      if (prevWayland === undefined) delete process.env.WAYLAND_DISPLAY;
+      else process.env.WAYLAND_DISPLAY = prevWayland;
+    }
+
+    // Verify programmatic test-only dialogRunner works for decline then approve, and --yes still fails even with confirm.
+    await assert.rejects(
+      runMlctl(['study', 'approve', draftStudyId, '--project', root, '--yes'], { confirm: async () => true }),
+      /disabled for security/i,
+    );
+    await assert.rejects(
+      runMlctl(['study', 'approve', draftStudyId, '--project', root, '--dialog'], { dialogRunner: async () => false }),
+      /declined/i,
+    );
+    const approved = await runMlctl(['study', 'approve', draftStudyId, '--project', root, '--dialog'], {
+      dialogRunner: async () => true,
+    });
+    assert.ok((approved.output as { study: { config?: { approved_at?: string | null } } }).study.config?.approved_at);
+  } finally {
     rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });

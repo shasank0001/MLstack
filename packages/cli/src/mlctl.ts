@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
@@ -64,14 +65,14 @@ Commands (read-only commands read .mlstack/ledger.db directly in WAL mode):
   mlctl study create --title <t> --hypothesis <h> [--mode interactive|autonomous] [--config <json>] [--root-run <id>]
   mlctl study list
   mlctl study show <study_id>
-  mlctl study approve <study_id> [--yes]            (human TTY confirmation required)
+  mlctl study approve <study_id> [--dialog]         (human TTY or zenity dialog required)
   mlctl study adopt-baseline <study_id> --run <run_id>
   mlctl study pause|stop|complete|resume <study_id> [--reason <text>]
   mlctl study steer <study_id> --note <text> [--by <author>]
-  mlctl study apply <study_id> --run <run_id> [--branch <name>] [--yes] (human TTY confirmation required)
+  mlctl study apply <study_id> --run <run_id> [--branch <name>] [--dialog] (human TTY or zenity dialog required)
   mlctl study decision <study_id> [--run <run_id>] [--out <file.md>]
   mlctl study propose-unlock <study_id> --patch <file> --reason <text> [--by <author>]
-  mlctl study approve-unlock <study_id> [--yes]     (human TTY confirmation required)
+  mlctl study approve-unlock <study_id> [--dialog]  (human TTY or zenity dialog required)
   mlctl study reject-unlock <study_id> [--reason <text>]
   mlctl study candidates <study_id>
   mlctl study promote <study_id> --runs <id1,id2,...> [--baseline <id1,...>] [--dry-run]
@@ -84,7 +85,7 @@ Commands (read-only commands read .mlstack/ledger.db directly in WAL mode):
   mlctl dataset inspect <path> [--label <col>] [--no-cache]  (alias: mlctl inspect <path>)
   mlctl run import --study <study_id> (--file <json> | --spec-json <json>)
   mlctl run propose --study <study_id> (--spec <file> | --spec-json <json> | --name <n> [--command-json <json>] [--metric <m>] [--direction maximize|minimize] [--metrics-regex <json>] [--metrics-file <path>] [--parent <id>] [--seed <int>] [--timeout <sec>] [--artifacts <a,b>])
-  mlctl run approve <run_id> [--yes]                (human TTY confirmation required)
+  mlctl run approve <run_id> [--dialog]             (human TTY or zenity dialog required)
   mlctl run launch <run_id>
   mlctl run wait <run_id> [--timeout <sec>]
   mlctl run show <run_id>
@@ -96,7 +97,7 @@ Commands (read-only commands read .mlstack/ledger.db directly in WAL mode):
   mlctl compare <baseline_id> <candidate_id> [--aggregation final|best|mean] [--seed <int>]
   mlctl compare --baseline <id1,id2,...> --candidate <id3,id4,...> [--aggregation final|best|mean] [--seed <int>]
   mlctl logs <run_id> [--tail <bytes>]
-  mlctl cancel <run_id> [--orphan] [--yes]          (--orphan requires human TTY confirmation)
+  mlctl cancel <run_id> [--orphan] [--dialog]       (--orphan requires human TTY or zenity dialog)
   mlctl sink list | status [<run_id>] | retry <run_id> [--sink <name>]
   mlctl events [--limit <n>] [--since <seq>] [--aggregate <id>] [--type <type>]
   mlctl ui [--port <n>] [--host <addr>] [--project <dir>] [--mock-acp]
@@ -118,28 +119,81 @@ function parseIntFlag(value: string | undefined, label: string, min = 0): number
 }
 
 export interface MlctlOptions {
+  /** Programmatic confirmation hook for in-process callers/tests only (never reachable via env vars or CLI flags). */
   confirm?: (message: string) => Promise<boolean>;
+  /** Programmatic Linux dialog runner override for tests only (never reachable via env vars or CLI flags). */
+  dialogRunner?: (message: string) => Promise<boolean>;
   extensions?: Partial<MlctlExtensions>;
 }
 
+export interface HumanApprovalOptions {
+  yes?: boolean;
+  dialog?: boolean;
+  dialogRunner?: (message: string) => Promise<boolean>;
+}
+
+function invokeZenityDialog(message: string): boolean {
+  if (process.platform !== 'linux') {
+    throw new Error('Desktop confirmation dialog (--dialog) is supported on Linux only.');
+  }
+  if (!process.env.DISPLAY && !process.env.WAYLAND_DISPLAY) {
+    throw new Error(
+      'Desktop confirmation dialog (--dialog) requires DISPLAY or WAYLAND_DISPLAY. Use an interactive terminal (TTY) or the MLStack Workbench / mlstackd approval flow.',
+    );
+  }
+  try {
+    execFileSync(
+      'zenity',
+      [
+        '--question',
+        '--title=MLStack Human Approval Required',
+        '--no-markup',
+        '--text',
+        message.slice(0, 4000),
+        '--ok-label=Approve',
+        '--cancel-label=Decline',
+      ],
+      { stdio: ['ignore', 'ignore', 'pipe'], timeout: 300_000 },
+    );
+    return true;
+  } catch (error) {
+    const err = error as NodeJS.ErrnoException & { status?: number | null };
+    if (err.code === 'ENOENT') {
+      throw new Error(
+        'Desktop confirmation dialog (--dialog) requires zenity to be installed. Use an interactive terminal (TTY) or the MLStack Workbench / mlstackd approval flow.',
+      );
+    }
+    return false;
+  }
+}
+
 /**
- * Enforce a human-approval boundary on `study approve`, `study approve-unlock`, and `run approve`.
- * Non-interactive shells (such as external coding agents) fail closed unless an explicit
- * host-provided confirmation callback or `MLSTACK_ALLOW_NON_INTERACTIVE_APPROVAL=1` + `--yes` is set.
+ * Enforce a human-approval boundary on `study approve`, `study approve-unlock`, `study apply`,
+ * `run approve`, and `cancel --orphan`.
+ *
+ * Security invariant: `--yes` and environment-variable bypasses are strictly rejected so non-interactive
+ * shells and coding agents can never self-approve governed operations.
  */
 export async function requireHumanApproval(
   message: string,
-  yesFlag: boolean,
+  yesFlagOrOptions: boolean | HumanApprovalOptions,
   confirmOverride?: (message: string) => Promise<boolean>,
 ): Promise<void> {
+  const opts: HumanApprovalOptions =
+    typeof yesFlagOrOptions === 'boolean' ? { yes: yesFlagOrOptions } : yesFlagOrOptions;
+
+  if (opts.yes) {
+    throw new Error(
+      'Non-interactive --yes approval is disabled for security. Human approval requires an interactive terminal (TTY) prompt, explicit Linux desktop dialog (--dialog), or the MLStack Workbench / mlstackd approval flow. Agents cannot self-approve studies, unlocks, or runs.',
+    );
+  }
   if (confirmOverride) {
     if (!(await confirmOverride(message))) {
       throw new Error('Human approval declined');
     }
     return;
   }
-  if (stdin.isTTY && stdout.isTTY) {
-    if (yesFlag) return;
+  if (stdin.isTTY && stdout.isTTY && !opts.dialog) {
     const rl = createInterface({ input: stdin, output: stdout });
     try {
       const answer = (await rl.question(`${message}\nType yes to approve: `)).trim().toLowerCase();
@@ -149,18 +203,25 @@ export async function requireHumanApproval(
       rl.close();
     }
   }
-  if (yesFlag && process.env.MLSTACK_ALLOW_NON_INTERACTIVE_APPROVAL === '1') {
+  if (opts.dialog) {
+    const approved = opts.dialogRunner
+      ? await opts.dialogRunner(message)
+      : invokeZenityDialog(message);
+    if (!approved) throw new Error('Human approval declined');
     return;
   }
   throw new Error(
-    'Human approval requires an interactive terminal (TTY). Agents cannot self-approve studies, unlocks, or runs.',
+    'Human approval requires an interactive terminal (TTY), explicit desktop dialog (--dialog with zenity), or the MLStack Workbench / mlstackd approval flow. Agents cannot self-approve studies, unlocks, or runs.',
   );
 }
 
-function makeHumanConfirm(yesFlag: boolean, confirmOverride?: (message: string) => Promise<boolean>) {
+function makeHumanConfirm(
+  opts: HumanApprovalOptions,
+  confirmOverride?: (message: string) => Promise<boolean>,
+) {
   return async (message: string): Promise<boolean> => {
     try {
-      await requireHumanApproval(message, yesFlag, confirmOverride);
+      await requireHumanApproval(message, opts, confirmOverride);
       return true;
     } catch (error) {
       if (error instanceof Error && error.message === 'Human approval declined') return false;
@@ -177,6 +238,7 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
       json: { type: 'boolean', default: false },
       help: { type: 'boolean', short: 'h', default: false },
       yes: { type: 'boolean', short: 'y', default: false },
+      dialog: { type: 'boolean', default: false },
       project: { type: 'string' },
       study: { type: 'string' },
       title: { type: 'string' },
@@ -293,7 +355,10 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
     (cmd === 'study' && (sub === 'list' || sub === 'show' || sub === 'readiness' || sub === 'step' || sub === 'candidates' || sub === 'report' || sub === 'decision' || (sub === 'prune' && values['dry-run']) || (sub === 'promote' && values['dry-run']))) ||
     (cmd === 'run' && (sub === 'show' || sub === 'wait'));
 
-  const humanConfirm = makeHumanConfirm(values.yes, options.confirm);
+  const humanConfirm = makeHumanConfirm(
+    { yes: values.yes, dialog: values.dialog, dialogRunner: options.dialogRunner },
+    options.confirm,
+  );
   const store = new Store(root, { readOnly: isReadOnlyCommand });
   try {
     switch (cmd) {
