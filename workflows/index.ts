@@ -1,5 +1,6 @@
+import { realpathSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { join } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { listProfiles, profileFiles } from './profiles.js';
 
 export {
@@ -40,6 +41,32 @@ export const bundledSkills = [
     extraFiles: [profileFiles.profile, profileFiles.agents] as readonly string[],
   } as const)),
 ] as const;
+
+/** Narrow read exception for the installed, reviewed skill and its named Markdown playbooks. */
+export function resolveBundledSkillRead(file: string, directory?: string): string | undefined {
+  if (!isAbsolute(file) || file.split(/[\\/]/).includes('..')) return undefined;
+  const path = resolve(file);
+  const sources = directory ? [{
+    directory,
+    references: bundledSkills.find(skill => skill.name === basename(resolve(directory)))?.references ?? bundledSkills[0].references,
+    extraFiles: bundledSkills.find(skill => skill.name === basename(resolve(directory)))?.extraFiles ?? [],
+  }]
+    : bundledSkills.map(skill => ({ directory: dirname(skill.path), references: skill.references, extraFiles: skill.extraFiles }));
+  for (const source of sources) {
+    const entry = relative(resolve(source.directory), path);
+    const allowed = new Set<string>(['SKILL.md', ...source.extraFiles, ...source.references.map(name => `references/${name}`)]);
+    if (!allowed.has(entry)) continue;
+    try {
+      const root = realpathSync(source.directory);
+      if (root !== resolve(source.directory)) return undefined;
+      const actual = realpathSync(path);
+      // Exact canonical identity rejects escaping symlinks, including symlinked ancestors.
+      if (actual !== resolve(root, entry) || !statSync(actual).isFile()) return undefined;
+      return actual;
+    } catch { return undefined; }
+  }
+  return undefined;
+}
 
 export const workflowRoutes = [
   { name: 'define', skill: 'ml-research', portableSkill: 'ml-design', reference: 'define.md', mode: 'discuss', description: 'Define study goal, invariant metric, budget, mutable/immutable paths and keep/discard rules.' },

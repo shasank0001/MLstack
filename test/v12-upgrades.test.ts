@@ -20,7 +20,7 @@ import { compareRunsStatistical } from '../src/compare.js';
 import { computeStepsPerSec, evaluateTier2Watchdogs, parseGpuCsv } from '../src/watchdogs.js';
 import { probeSandboxCapabilities, wrapCommandWithSandbox } from '../src/sandbox.js';
 import { launch } from '../src/supervisor.js';
-import { readEventWakeups } from '../src/wakeups.js';
+import { readEventWakeups } from '@mlstack/engine';
 import { publishToSinks, resolveConfiguredSinks, TrackioTelemetrySink } from '../src/telemetry-sink.js';
 import { renderStudyReportHtml } from '../src/report.js';
 import { runMlctl } from '../mlctl.js';

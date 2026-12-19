@@ -1,5 +1,5 @@
-import { existsSync, lstatSync, realpathSync, readdirSync, statSync } from 'node:fs';
-import { join, relative, resolve, basename, dirname, isAbsolute } from 'node:path';
+import { existsSync, lstatSync, realpathSync, readdirSync } from 'node:fs';
+import { join, relative, resolve, basename, dirname } from 'node:path';
 import { homedir } from 'node:os';
 import {
   createAgentSession, createReadToolDefinition, createWriteToolDefinition, createEditToolDefinition, createLsToolDefinition, createGrepToolDefinition, createBashToolDefinition,
@@ -31,37 +31,12 @@ import {
   bundledSkillPath,
   bundledSkills,
   planningDocuments,
+  resolveBundledSkillRead,
   type WorkflowAccess,
 } from '../../workflows/index.js';
 import { getContextMemory, researchIndex, type ContextMemory } from '../memory/index.js';
 
-export { approveWithConfirmation, bundledSkillDirectory, bundledSkillPath, type ApprovalRequest, type Confirm };
-
-/** Narrow read exception for the installed, reviewed skill and its named Markdown playbooks. */
-export function resolveBundledSkillRead(file: string, directory?: string): string | undefined {
-  if (!isAbsolute(file) || file.split(/[\\/]/).includes('..')) return undefined;
-  const path = resolve(file);
-  const sources = directory ? [{
-    directory,
-    references: bundledSkills.find(skill => skill.name === basename(resolve(directory)))?.references ?? bundledSkills[0].references,
-    extraFiles: bundledSkills.find(skill => skill.name === basename(resolve(directory)))?.extraFiles ?? [],
-  }]
-    : bundledSkills.map(skill => ({ directory: dirname(skill.path), references: skill.references, extraFiles: skill.extraFiles }));
-  for (const source of sources) {
-    const entry = relative(resolve(source.directory), path);
-    const allowed = new Set<string>(['SKILL.md', ...source.extraFiles, ...source.references.map(name => `references/${name}`)]);
-    if (!allowed.has(entry)) continue;
-    try {
-      const root = realpathSync(source.directory);
-      if (root !== resolve(source.directory)) return undefined;
-      const actual = realpathSync(path);
-      // Exact canonical identity rejects escaping symlinks, including symlinked ancestors.
-      if (actual !== resolve(root, entry) || !statSync(actual).isFile()) return undefined;
-      return actual;
-    } catch { return undefined; }
-  }
-  return undefined;
-}
+export { approveWithConfirmation, bundledSkillDirectory, bundledSkillPath, resolveBundledSkillRead, type ApprovalRequest, type Confirm };
 const result = (value: unknown) => ({ content: [{ type: 'text' as const, text: JSON.stringify(value, null, 2) }], details: {} });
 const specSchema = Type.Object({
   name: Type.String(), command: Type.Array(Type.String()), metric: Type.String(), direction: Type.Union([Type.Literal('maximize'), Type.Literal('minimize')]),

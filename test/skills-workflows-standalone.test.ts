@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
   bundledSkillDirectory,
@@ -13,12 +14,12 @@ import {
   parseWorkflow,
   PORTABLE_SKILL_NAMES,
   portableSkills,
+  resolveBundledSkillRead,
   skillsRoot,
   workflowHelp,
   workflowPrompt,
   workflowRoutes,
 } from '../workflows/index.js';
-import { resolveBundledSkillRead } from '../integrations/pi/agent.js';
 
 test('bundled skills (ml-research router + 5 standalone portable skills) and profiles/ validate as standalone plain Markdown', () => {
   assert.ok(existsSync(skillsRoot), 'skillsRoot must exist');
@@ -50,7 +51,7 @@ test('bundled skills (ml-research router + 5 standalone portable skills) and pro
     assert.match(content, /## Optional MLStack \/ `mlctl` operational integration/i, `${skill.name} must have Optional MLStack section`);
     assert.ok(mainSkill.includes(`../${skill.name}/SKILL.md`), `ml-research router must link to ${skill.name}`);
     assert.ok(bundledSkills.some(entry => entry.name === skill.name && entry.path === skill.path), `bundledSkills must include ${skill.name}`);
-    assert.equal(resolveBundledSkillRead(skill.path), skill.path, `Pi allowlist must permit reading ${skill.name}`);
+    assert.equal(resolveBundledSkillRead(skill.path), skill.path, `Bundled skill allowlist must permit reading ${skill.name}`);
   }
 
   // ml-onboard must explicitly cover all 3 repo archetypes + imported/reported history + zero-edit adoption + readiness gate
@@ -105,4 +106,37 @@ test('workflows/ runs completely standalone in a fresh Node process with zero Pi
   assert.deepEqual(result.profiles, [...BUNDLED_PROFILE_NAMES]);
   assert.ok(workflowPrompt(result.parsed).includes('references/experiment.md'));
   assert.ok(workflowHelp.includes('/ml --discuss'));
+});
+
+test('bundled read allowlist rejects symlink files and ancestors, directories, and traversal', () => {
+  const root = mkdtempSync(join(tmpdir(), 'mlstack-skill-allowlist-'));
+  try {
+    const installed = join(root, 'installed');
+    const references = join(installed, 'references');
+    mkdirSync(references, { recursive: true });
+    const target = join(root, 'target.py');
+    writeFileSync(target, '# target\n');
+    const onboard = join(references, 'onboard.md');
+    writeFileSync(onboard, '# Onboard\n');
+    assert.equal(resolveBundledSkillRead(onboard, installed), onboard);
+    assert.equal(resolveBundledSkillRead(`${references}/../references/onboard.md`, installed), undefined);
+    assert.equal(resolveBundledSkillRead('references/onboard.md', installed), undefined);
+    writeFileSync(join(references, 'unreviewed.md'), '# Unreviewed\n');
+    assert.equal(resolveBundledSkillRead(join(references, 'unreviewed.md'), installed), undefined);
+    mkdirSync(join(references, 'review.md'));
+    assert.equal(resolveBundledSkillRead(join(references, 'review.md'), installed), undefined);
+    symlinkSync(target, join(references, 'debugging.md'));
+    assert.equal(resolveBundledSkillRead(join(references, 'debugging.md'), installed), undefined);
+    // Even an allowlisted filename beneath a symlinked references directory must remain contained.
+    const other = join(root, 'other-installed');
+    mkdirSync(other);
+    symlinkSync(references, join(other, 'references'));
+    assert.equal(resolveBundledSkillRead(join(other, 'references', 'onboard.md'), other), undefined);
+    const alias = join(root, 'installed-alias');
+    symlinkSync(installed, alias);
+    assert.equal(resolveBundledSkillRead(join(alias, 'references', 'onboard.md'), alias), undefined);
+    assert.equal(resolveBundledSkillRead(join(references, 'define.md'), installed), undefined);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

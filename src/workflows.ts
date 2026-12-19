@@ -1,10 +1,13 @@
 export {
+  bundledSkillDirectory,
+  bundledSkillPath,
   bundledSkills,
   parseWorkflow,
   planningDocuments,
   PORTABLE_SKILL_NAMES,
   portableSkills,
   profilesRoot,
+  resolveBundledSkillRead,
   skillsRoot,
   tokenize,
   workflowHelp,

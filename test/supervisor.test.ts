@@ -36,7 +36,7 @@ test('a real CLI process exits while its detached job continues, and a new conne
   try {
     const code = `setTimeout(()=>{require('node:fs').writeFileSync(process.env.MLSTACK_METRICS_PATH,JSON.stringify({schema_version:1,metrics:[{name:'accuracy',value:0.7,step:1}]}));console.log('survived client exit')},1200)`;
     const run = propose(f.store, f.study.id, spec(code)); approve(f.store, run.id);
-    await exec(process.execPath, [resolve('dist/cli.js'), '--project', f.root, 'launch', run.id], { timeout: 10000, env: process.env });
+    await exec(process.execPath, [resolve('dist/mlctl.js'), 'run', 'launch', run.id, '--project', f.root, '--json'], { timeout: 10000, env: process.env });
     const reopened = new Store(f.root);
     try {
       await until(() => reopened.jobFor(run.id)?.status === 'running');
@@ -95,9 +95,9 @@ test('concurrent CLI clients still produce one job and one execution', async () 
   try {
     const run = propose(f.store, f.study.id, spec(`require('node:fs').appendFileSync('launches.txt','once\\n');setTimeout(()=>{},300)`));
     approve(f.store, run.id);
-    const args = [resolve('dist/cli.js'), '--project', f.root, 'launch', run.id];
+    const args = [resolve('dist/mlctl.js'), 'run', 'launch', run.id, '--project', f.root, '--json'];
     const [a, b] = await Promise.all([exec(process.execPath, args, { env: process.env }), exec(process.execPath, args, { env: process.env })]);
-    assert.equal(JSON.parse(a.stdout).id, JSON.parse(b.stdout).id);
+    assert.equal(JSON.parse(a.stdout).job.id, JSON.parse(b.stdout).job.id);
     await settled(f.store, run.id);
     assert.equal(readFileSync(join(f.root, 'launches.txt'), 'utf8'), 'once\n');
     assert.equal(f.store.list('jobs').length, 1);

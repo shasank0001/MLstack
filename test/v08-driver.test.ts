@@ -18,8 +18,7 @@ import { computeAndSaveDiagnostics } from '../src/diagnostics.js';
 import { buildStudyStatePacket } from '../src/study-driver.js';
 import { loadResearcherProfile } from '../src/profile.js';
 import { appendWakeup } from '../src/watchdogs.js';
-import { currentWakeupOffset, formatWakeupNotification, readNewWakeups } from '../src/wakeups.js';
-import { createWorkbenchExtension } from '../src/terminal-ui.js';
+import { currentWakeupOffset, readNewWakeups } from '@mlstack/engine';
 import { runMlctl } from '../mlctl.js';
 import { fixture, commitGitFixture } from './fixtures.js';
 
@@ -115,67 +114,26 @@ test('bundled Researcher profile loads profile.yaml, SKILL.md, and AGENTS.md shi
   assert.equal(viaCli.profile_yaml, profile.profile_yaml);
 });
 
-test('wakeups.jsonl tailing delivers compact watchdog and run-completion notifications once in Pi Terminal UI', async () => {
+test('wakeups.jsonl tailing delivers compact watchdog and run-completion events once by byte offset', () => {
   const f = fixture();
   try {
     const startOffset = currentWakeupOffset(f.store.state);
     assert.equal(startOffset, 0);
 
-    // Wire mock Pi extension harness to test wakeup delivery without triggering model turns.
-    const handlers = new Map<string, (...args: unknown[]) => unknown>();
-    const notifications: { text: string; level: string }[] = [];
-    const sentMessages: unknown[] = [];
-    const mockPi = {
-      on: (event: string, fn: (...args: unknown[]) => unknown) => { handlers.set(event, fn); },
-      registerCommand: () => {},
-      sendMessage: (msg: unknown) => { sentMessages.push(msg); },
-      sendUserMessage: () => { throw new Error('Wakeups must never trigger a model turn'); },
-    };
-    const mockCtx = {
-      hasUI: true,
-      ui: {
-        confirm: async () => false,
-        setStatus: () => {},
-        notify: (text: string, level: string) => { notifications.push({ text, level }); },
-        setTitle: () => {},
-        setHeader: () => {},
-        setWidget: () => {},
-      },
-      shutdown: () => {},
-    };
-
-    const ext = createWorkbenchExtension({
-      store: f.store,
-      access: { mode: 'discuss' },
-      executeCommand: async () => {},
-      onConfirmReady: () => {},
-      getContext: async () => '',
-    });
-    ext(mockPi as never);
-
-    // Start session, append a watchdog wakeup and a run.settled wakeup, then trigger bind via tool_call.
-    handlers.get('session_start')?.({}, mockCtx);
     appendWakeup(f.store.state, { event: 'watchdog.triggered', tier: 1, code: 'nan_inf', run_id: 'run-test1', reason: 'NaN detected' });
     appendWakeup(f.store.state, { event: 'run.settled', run_id: 'run-test1', status: 'cancelled', flags: ['watchdog:nan_inf'] });
 
-    // Direct reader verification
     const read1 = readNewWakeups(f.store.state, 0);
     assert.equal(read1.events.length, 2);
-    assert.equal(formatWakeupNotification(read1.events[0]!).level, 'warning');
+    assert.equal(read1.events[0]!.event, 'watchdog.triggered');
+    assert.equal(read1.events[0]!.code, 'nan_inf');
+    assert.equal(read1.events[0]!.run_id, 'run-test1');
+    assert.equal(read1.events[1]!.event, 'run.settled');
+    assert.equal(read1.events[1]!.status, 'cancelled');
+    assert.deepEqual(read1.events[1]!.flags, ['watchdog:nan_inf']);
+
     assert.equal(readNewWakeups(f.store.state, read1.nextOffset).events.length, 0);
-
-    // Extension drains once and does not duplicate on subsequent hook invocations.
-    handlers.get('tool_call')?.({}, mockCtx);
-    assert.equal(notifications.length, 2);
-    assert.match(notifications[0]!.text, /Tier 1 watchdog \(nan_inf\) stopped run-test1/);
-    assert.match(notifications[1]!.text, /MLStack run-test1 cancelled \[watchdog:nan_inf\]/);
-
-    handlers.get('tool_call')?.({}, mockCtx);
-    assert.equal(notifications.length, 2, 'Delivered wakeups are not re-notified');
-    assert.equal(sentMessages.length, 0);
-
-    // Cleanly stop interval timer on session_shutdown.
-    handlers.get('session_shutdown')?.({}, mockCtx);
+    assert.equal(currentWakeupOffset(f.store.state), read1.nextOffset);
   } finally { f.cleanup(); }
 });
 

@@ -1,11 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFileSync, mkdirSync, existsSync, readFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { writeFileSync, mkdirSync, existsSync, readFileSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import { Store } from '../src/store.js';
-import { approve, assertApproval, propose, ingest, compare, runDirectory, validateMetrics } from '../src/core.js';
+import { approve, approveWithConfirmation, assertApproval, propose, ingest, compare, runDirectory, validateMetrics } from '../src/core.js';
 import { validateSpec, projectPath } from '../src/provenance.js';
 import { fixture, spec } from './fixtures.js';
 
@@ -164,5 +164,19 @@ test('run specifications reject ambiguous settings and escaped project paths', (
     assert.throws(() => validateSpec({ ...spec(), command: 'python train.py' }), /array/);
     assert.throws(() => validateSpec({ ...spec(), protocol: {} }), /protocol/);
     assert.throws(() => projectPath(f.root, '../outside.py'), /inside/);
+    symlinkSync('/etc', join(f.root, 'outside-link'));
+    assert.throws(() => projectPath(f.root, 'outside-link/passwd'), /Symlink escapes project/);
+  } finally { f.cleanup(); }
+});
+
+test('changes while approval is pending require review again', async () => {
+  const f = fixture();
+  try {
+    const run = propose(f.store, f.study.id, spec());
+    await assert.rejects(approveWithConfirmation(f.store, run.id, async () => {
+      writeFileSync(join(f.root, 'model.py'), '# source changed during confirmation');
+      return true;
+    }), /pending/);
+    assert.equal(f.store.run(run.id).status, 'proposed');
   } finally { f.cleanup(); }
 });

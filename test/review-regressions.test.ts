@@ -27,14 +27,12 @@ import { createIdleTracker, evaluateTier1Watchdogs, evaluateTier2Watchdogs } fro
 import { applyRetentionPolicy } from '../src/retention.js';
 import { launch } from '../src/supervisor.js';
 import { readTail } from '../src/evidence.js';
-import { readNewWakeups } from '../src/wakeups.js';
+import { readNewWakeups } from '@mlstack/engine';
 import { dispatchAsyncSinks, registerTelemetrySink, type TelemetrySink } from '../src/telemetry-sink.js';
 import { runAutonomousStudyLoop } from '../src/study-driver.js';
-import { agentTools, resolveBundledSkillRead } from '../src/agent.js';
-import { createWorkbenchExtension } from '../src/terminal-ui.js';
+import { resolveBundledSkillRead } from '../src/workflows.js';
 import { researcherProfileDirectory } from '../src/profile.js';
 import { runMlctl } from '../mlctl.js';
-import { execute as executeCli } from '../cli.js';
 import { fixture, settled, spec, commitGitFixture } from './fixtures.js';
 
 process.env.MLSTACK_PYTHON = '/nonexistent/mlstack-review-tests';
@@ -501,7 +499,7 @@ test('JSONL/dual ingestion dedupes steps, CPU idle watchdog handles worker exit,
   } finally { f.cleanup(); }
 });
 
-test('Pi autonomous runner, unlock/study modals, Researcher skill allowlist, mlctl approvals, and autonomous experiment_run work end-to-end', async () => {
+test('Researcher skill allowlist, mlctl study approval fail-closed, and autonomous study loop work end-to-end', async () => {
   // 1. Bundled Researcher profile files are readable via resolveBundledSkillRead.
   const profDir = researcherProfileDirectory();
   assert.equal(resolveBundledSkillRead(join(profDir, 'SKILL.md')), join(profDir, 'SKILL.md'));
@@ -511,7 +509,7 @@ test('Pi autonomous runner, unlock/study modals, Researcher skill allowlist, mlc
   const f = gitBench();
   try {
     const study = createAutonomousStudy(f.store, {
-      title: 'Pi Runner Study', hypothesis: 'Exercise modals and loop',
+      title: 'Autonomous Loop Study', hypothesis: 'Exercise approval gate and loop',
       command_template: [process.execPath, 'train.mjs'],
       immutable_paths: ['eval.mjs'],
       mutable_paths: ['train.mjs'],
@@ -520,80 +518,11 @@ test('Pi autonomous runner, unlock/study modals, Researcher skill allowlist, mlc
 
     // 2. mlctl study approve fails closed when confirm declines (and succeeds when approved).
     await assert.rejects(runMlctl(['study', 'approve', study.id, '--project', f.root], { confirm: async () => false }), /declined/i);
-
-    // 3. Pi experiment_run rejects action='plan' on autonomous studies (no stray worktree-less run).
-    const planTools = agentTools(f.store, async () => true, { mode: 'plan' });
-    const expTool = planTools.find(t => t.name === 'experiment_run')!;
-    await assert.rejects(expTool.execute('auto-plan', {
-      action: 'plan', study_id: study.id,
-      spec: { name: 'stray', command: [process.execPath, 'train.mjs'], metric: 'val_acc', direction: 'maximize', protocol: { dataset: 'd', split: 'v', evaluation: 'e' }, timeout_seconds: 10 },
-    }, undefined, undefined, {} as never), /Autonomous studies/);
-    assert.equal(f.store.list('runs').length, 0);
-
-    // 4. Pi /study-step --run opens native Pi confirmation modal for study approval, then unlock approval, then dispatches prompt in act mode!
-    const commands = new Map<string, any>();
-    const dialogs: string[] = [];
-    const userMessages: string[] = [];
-    const access = { mode: 'discuss' as 'discuss' | 'plan' | 'act' };
-    const ext = createWorkbenchExtension({
-      store: f.store,
-      access,
-      executeCommand: (args, confirm, out) => executeCli(f.store, args, confirm, out),
-      onConfirmReady: () => {},
-      getContext: async () => '',
-    });
-    ext({
-      on: () => {},
-      registerCommand: (name: string, cmd: any) => commands.set(name, cmd),
-      sendMessage: () => {},
-      sendUserMessage: (msg: string) => userMessages.push(msg),
-    } as never);
-    const ctx = {
-      hasUI: true,
-      ui: {
-        confirm: async (_title: string, body: string) => { dialogs.push(body); return true; },
-        setStatus: () => {},
-        notify: () => {},
-        setTitle: () => {},
-        setHeader: () => {},
-        setWidget: () => {},
-      },
-    };
-    const studyStepCmd = commands.get('study-step');
-    // First call: needs_approval -> triggers Pi study-approval modal and approves!
-    await studyStepCmd.handler(`${study.id} --run`, ctx);
-    assert.equal(dialogs.length, 1);
-    assert.match(dialogs[0]!, /Approve autonomous study/);
+    assert.equal(f.store.study(study.id).config?.approved_at ?? null, null);
+    await runMlctl(['study', 'approve', study.id, '--project', f.root], { confirm: async () => true });
     assert.ok(f.store.study(study.id).config?.approved_at);
 
-    // Propose an unlock patch and verify /study-step --run opens the Pi unlock approval modal!
-    const patchFile = join(f.root, 'eval-fix.patch');
-    writeFileSync(patchFile, [
-      'diff --git a/eval.mjs b/eval.mjs',
-      '--- a/eval.mjs',
-      '+++ b/eval.mjs',
-      '@@ -1 +1 @@',
-      '-console.log("eval");',
-      '+console.log("eval-fixed");',
-      '',
-    ].join('\n'));
-    proposeStudyUnlock(f.store, study.id, patchFile, 'Fix eval via Pi modal');
-    await studyStepCmd.handler(`${study.id} --run`, ctx);
-    assert.equal(dialogs.length, 2);
-    assert.match(dialogs[1]!, /Approve immutable_paths unlock/);
-    assert.equal(f.store.study(study.id).protocol_epoch, 2);
-
-    // In discuss mode, /study-step --run must NOT trigger a model turn.
-    await studyStepCmd.handler(`${study.id} --run`, ctx);
-    assert.equal(userMessages.length, 0);
-
-    // In act mode, /study-step --run dispatches the bounded fresh-turn prompt!
-    access.mode = 'act';
-    await studyStepCmd.handler(`${study.id} --run`, ctx);
-    assert.equal(userMessages.length, 1);
-    assert.match(userMessages[0]!, /Autonomous Study Iteration #1/);
-
-    // 5. runAutonomousStudyLoop runs bounded iterations and stops automatically on budget_exhausted.
+    // 3. runAutonomousStudyLoop runs bounded iterations and stops automatically on budget_exhausted.
     const loopRes = await runAutonomousStudyLoop(f.store, study.id, {
       maxIterations: 5,
       runIteration: async () => {

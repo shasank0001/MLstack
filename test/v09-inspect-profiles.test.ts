@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { computeDatasetCacheKey, inspectDataset, type DatasetInspectResult } from '../src/dataset-inspect.js';
 import { listProfiles, loadProfile, profileDirectory } from '../src/profile.js';
-import { resolveBundledSkillRead } from '../src/agent.js';
+import { resolveBundledSkillRead } from '../src/workflows.js';
 import { bundledSkills, profilesRoot } from '../src/workflows.js';
 import { runMlctl } from '../mlctl.js';
 
@@ -125,7 +125,7 @@ test('mlctl inspect extracts compact schema, nulls, cardinality, class balance, 
   }
 });
 
-test('bundled Researcher, Perf Optimizer, and Data Curator profiles load via API, mlctl, and Pi skill allowlist', async () => {
+test('bundled Researcher, Perf Optimizer, and Data Curator profiles load via API, mlctl, and bundled skill allowlist', async () => {
   const names = ['researcher', 'perf-optimizer', 'data-curator'] as const;
   const expectedProfiles = names.map(name => ({ name, directory: join(profilesRoot, name) }));
   assert.deepEqual(listProfiles(), expectedProfiles);

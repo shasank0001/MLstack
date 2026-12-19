@@ -133,6 +133,8 @@ test('corrupt storage and invalid writes report errors with no pending operation
   assert.match(memory.status().error!, /database/);
   const failed = await memory.record({ scope: 'project', key: 'device', text: 'Use CPU' });
   assert.equal(failed.ok, false); assert.equal(failed.pending, false);
+  const failedForget = await memory.forget('missing-id', 'project');
+  assert.equal(failedForget.ok, false); assert.equal(failedForget.pending, false);
   assert.equal(readFileSync(memory.paths.database, 'utf8'), 'not a sqlite database');
   const invalid = new ContextMemory(store, { home: join(home, 'invalid') });
   assert.equal((await invalid.record({ scope: 'project', key: '', text: 'value' })).ok, false);
