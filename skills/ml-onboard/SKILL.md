@@ -59,7 +59,7 @@ When `mlctl --json` is available:
 3. **Zero-edit first run (no code edits required):**
    - Propose with `--metrics-regex` to extract metrics from stdout/stderr, or omit metrics for clean log-only capture (`ingestion: "not_available"` with stdout/stderr/artifacts still captured):
      `mlctl run propose --study <study_id> --name baseline-zero-edit --command-json '["python3","train.py"]' --metric val_loss --direction minimize --metrics-regex '{"val_loss":"val_loss=([0-9.eE+-]+)"}' --json`
-   - Approve and launch (`mlctl run approve <run_id>`, `mlctl run launch <run_id>`, `mlctl run wait <run_id>`).
+   - Ask the user to review the run with `mlctl run approve <run_id> --dialog`. After approval, use `mlctl run launch <run_id>` and `mlctl run wait <run_id>`.
 4. **Step up to structured metrics & Study Contract readiness:**
    - Write strict JSONL/JSON to `os.environ['MLSTACK_METRICS_PATH']` (or use bundled `mlstack_log.py`).
    - Run a managed baseline with structured metrics and adopt it: `mlctl study adopt-baseline <study_id> --run <run_id> --json`.

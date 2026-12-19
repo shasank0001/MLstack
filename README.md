@@ -73,7 +73,7 @@ node dist/mlctl.js dataset inspect data/train.parquet --label target --json
 
 # Autonomous study lifecycle
 node dist/mlctl.js study create --title "LR & Arch" --hypothesis "Lower val_loss" --config study.json --json
-node dist/mlctl.js study approve <study_id>          # human TTY confirmation
+node dist/mlctl.js study approve <study_id> --dialog # review the study in Zenity
 node dist/mlctl.js study step <study_id> --json      # fresh-turn bounded state packet
 node dist/mlctl.js run propose --study <study_id> --name "lr-1e3" --parent <base_id> --seed 1 --json
 node dist/mlctl.js run launch <run_id> --json
@@ -84,6 +84,8 @@ node dist/mlctl.js study promote <study_id> --runs <id1,id2> --json
 node dist/mlctl.js study report <study_id> --out report.html --json
 ```
 
+Use MLStack Desktop for study approvals, unlock decisions and applying changes. The browser Workbench can monitor and steer studies. CLI approvals require `--dialog`, a local graphical session and the system Zenity executable.
+
 See [mlctl & Autonomous Studies](docs/mlctl.md) for the full command reference, study config schema, sandbox options, and unlock escape hatch.
 
 ## Autonomous Studies
@@ -91,7 +93,7 @@ See [mlctl & Autonomous Studies](docs/mlctl.md) for the full command reference, 
 1. Lock small evaluation/split scripts in `immutable_paths`; allow edits only in `mutable_paths`.
 2. Each run gets an isolated git worktree under `.mlstack/worktrees/<run_id>` with read-only `symlink_caches` for large datasets/caches.
 3. Under `sandbox: "auto"` (default for autonomous studies), `worker.ts` wraps execution in `bwrap` (`--ro-bind / /`, `--unshare-net`, NVIDIA GPU passthrough) + optional `systemd-run --user --scope` cgroups v2, falling back cleanly with an audit event if `bwrap` is blocked. Set `sandbox.mode: "required"` to fail closed.
-4. If an immutable evaluation script itself has a bug, an agent proposes a patch via `mlctl study propose-unlock`, pausing the study until a human approves via `mlctl study approve-unlock` — applying the patch, bumping `protocol_epoch`, and marking cross-epoch runs `not_directly_comparable`.
+4. If an immutable evaluation script itself has a bug, an agent proposes a patch via `mlctl study propose-unlock`, pausing the study for review. A human can approve or reject the proposal in Desktop or via `mlctl study approve-unlock <study_id> --dialog` or `mlctl study reject-unlock <study_id> --dialog`. Approval applies the patch, increments `protocol_epoch` and marks cross-epoch runs `not_directly_comparable`.
 
 ## Documentation
 

@@ -41,8 +41,8 @@ When `mlctl --json` is available:
   `mlctl study create --title "<title>" --hypothesis "<hypothesis>" --mode autonomous --config study-contract.json --root-run <baseline_run_id> --json`
 - **Verify readiness before switching from Interactive to Auto Mode:**
   `mlctl study readiness <study_id> --json`
-  Resolve every `fail` check (baseline run, commands, non-overlapping verified `immutable_paths`/`mutable_paths`, valid budgets, structured metrics) before human approval via `mlctl study approve <study_id>`.
+  Resolve every `fail` check (baseline run, commands, non-overlapping verified `immutable_paths`/`mutable_paths`, valid budgets, structured metrics) before human approval via `mlctl study approve <study_id> --dialog`.
 - **Unlocking immutable paths intentionally:**
-  Never silently edit immutable eval/split files. Use `mlctl study propose-unlock <study_id> --patch <file> --reason "<reason>"` and require explicit human `mlctl study approve-unlock` (which increments `protocol_epoch` and prevents cross-epoch comparisons).
+  Never silently edit immutable eval/split files. Use `mlctl study propose-unlock <study_id> --patch <file> --reason "<reason>"` and require explicit human `mlctl study approve-unlock <study_id> --dialog` (which increments `protocol_epoch` and prevents cross-epoch comparisons).
 - **Single-variable autonomous steps:**
   Inspect bounded state via `mlctl study step <study_id> --json` and `mlctl runs tree --study <study_id> --json`.

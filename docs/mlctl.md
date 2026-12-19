@@ -8,15 +8,21 @@
 | --- | --- |
 | **Workbench** | `mlctl ui [--project <dir>] [--host <loopback>] [--port <n>] [--mock-acp]` |
 | **Project** | `mlctl init`, `mlctl status [--study <id>]`, `mlctl reconcile`, `mlctl events [--since <seq>] [--limit <n>] [--aggregate <id>] [--type <type>]` |
-| **Studies** | `mlctl study create --title <t> --hypothesis <h> [--mode interactive\|autonomous] [--config <json>] [--root-run <id>]`, `study list`, `study show <id>`, `study approve <id>`, `study adopt-baseline <id> --run <run_id>`, `study stop\|complete\|resume <id> [--reason <text>]` |
+| **Studies** | `mlctl study create --title <t> --hypothesis <h> [--mode interactive\|autonomous] [--config <json>] [--root-run <id>]`, `study list`, `study show <id>`, `study approve <id> --dialog`, `study adopt-baseline <id> --run <run_id>`, `study stop\|complete\|resume <id> [--reason <text>]` |
 | **Autonomous Loop** | `mlctl study auto <id> [--max-turns <n>] [--detach\|--show-status\|--stop] [--daemon-url <url>] [--host <addr>] [--port <n>] [--model <m>] [--effort <e>] [--wait-on-pause] [--mock-acp]`, `mlctl study step <id> [--prompt]`, `study candidates <id>`, `study promote <id> --runs <ids> [--baseline <ids>] [--dry-run]`, `study prune <id> [--keep-top-k <k>] [--dry-run]`, `study report <id> [--out <file.html>]` |
-| **Unlock Escape Hatch** | `mlctl study propose-unlock <id> --patch <file> --reason <text> [--by <author>]`, `study approve-unlock <id>`, `study reject-unlock <id> [--reason <text>]` |
-| **Runs & Evidence** | `mlctl run propose --study <id> (--spec <file> \| --spec-json <json> \| --name <n> [--parent <id>] [--seed <int>] [--timeout <sec>] [--artifacts <a,b>])`, `run approve <id>`, `run launch <id>`, `run wait <id> [--timeout <sec>]`, `run show <id>`, `runs [--study <id>] [--status <s>]`, `runs tree [--study <id>]`, `diff <id>`, `logs <id> [--tail <bytes>]`, `cancel <id> [--orphan]` |
+| **Unlock Escape Hatch** | `mlctl study propose-unlock <id> --patch <file> --reason <text> [--by <author>]`, `study approve-unlock <id> --dialog`, `study reject-unlock <id> --dialog [--reason <text>]` |
+| **Runs & Evidence** | `mlctl run propose --study <id> (--spec <file> \| --spec-json <json> \| --name <n> [--parent <id>] [--seed <int>] [--timeout <sec>] [--artifacts <a,b>])`, `run approve <id> --dialog`, `run launch <id>`, `run wait <id> [--timeout <sec>]`, `run show <id>`, `runs [--study <id>] [--status <s>]`, `runs tree [--study <id>]`, `diff <id>`, `logs <id> [--tail <bytes>]`, `cancel <id> [--orphan --dialog]` |
 | **Comparison** | `mlctl compare <base> <cand> [--aggregation final\|best\|mean] [--seed <int>]`, `mlctl compare --baseline <ids> --candidate <ids>` |
 | **Data & Profiles** | `mlctl dataset inspect <path> [--label <col>] [--no-cache]` (alias: `mlctl inspect`), `mlctl profile list`, `mlctl profile show [name]` |
 | **Telemetry Sinks** | `mlctl sink list`, `mlctl sink status [<run_id>]`, `mlctl sink retry <run_id> [--sink <name>]` |
 
-Human-approval boundaries (`study approve`, `study approve-unlock`, `study apply`, `run approve`, `cancel --orphan`) require an interactive TTY prompt, an explicit Linux desktop confirmation dialog (`--dialog`, backed by `zenity --question --no-markup` when `DISPLAY`/`WAYLAND_DISPLAY` is set), or the `mlstackd`/Workbench approval flow with a `desktop-admin` or loopback `browser-local` session. Non-interactive `--yes` and `MLSTACK_ALLOW_NON_INTERACTIVE_APPROVAL=1` bypasses were removed in Sprint 19 so external coding agents cannot self-approve governed actions. Note the honest trust boundary: an unsandboxed interactive agent running as the same OS user could still mutate files outside Engine controls, so `mlctl` and `mlstackd` enforce fail-closed approval boundaries rather than claiming OS-user isolation against arbitrary host processes.
+### Human approval
+
+For contract reviews, unlock decisions and applying a candidate branch, use MLStack Desktop or pass `--dialog` to the CLI. Run approval and orphan cancellation also require `--dialog`. For example, `mlctl study apply <study_id> --run <run_id> --dialog` opens a review of the candidate patch before creating a new branch.
+
+The CLI uses the system `/usr/bin/zenity` and a local display. It refuses a review it cannot present in full. A terminal prompt, piped input, `--yes` and environment overrides cannot confirm an action. Only `desktop-admin` has the daemon's `approve`, `unlock` and `apply` scopes. The browser session token, coordinator and remote monitor receive HTTP 403 on those routes.
+
+A pending unlock stays blocked until a human decides on the reviewed proposal. Pause, resume and stop cannot clear that decision. These controls govern MLStack actions. An unsandboxed process running under your Linux account can still change your files or control your desktop session.
 
 ### Choosing a coordinator
 

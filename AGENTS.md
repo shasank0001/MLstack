@@ -56,7 +56,7 @@ Do not weaken or bypass any of these invariants:
    - Selecting `act` mode never approves a job or command; each execution still requires explicit approval.
 2. **Approval binding, human-only CLI & TOCTOU protection:**
    - Approvals bind to the exact command array, run specification, and source file digest. Any source/config change—including while approval is pending or during interpreter probing—invalidates approval.
-   - Non-interactive `--yes` and `MLSTACK_ALLOW_NON_INTERACTIVE_APPROVAL=1` bypasses are removed; CLI approvals require an interactive TTY prompt, explicit `--dialog` (`zenity --question --no-markup`), or the `mlstackd`/Workbench approval flow (`remote-monitor` and `coordinator` tokens fail closed with HTTP 403 on `approve`/`unlock`/`apply`).
+   - Require explicit `--dialog` with system Zenity for CLI approvals. Never accept a TTY response, `--yes` or `MLSTACK_ALLOW_NON_INTERACTIVE_APPROVAL`. Only `desktop-admin` may approve, decide unlocks or apply changes via the daemon. Return HTTP 403 for `browser-local`, `remote-monitor` and `coordinator` sessions on those routes.
    - Declined launches leave a proposed run with no job; refused requests are not re-prompted in the same user turn.
    - Never infer batch approval or auto-launch sweeps (until explicitly governed by a future Autonomous Study Mode).
 3. **Managed execution & independent failure reporting:**

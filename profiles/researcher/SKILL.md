@@ -39,4 +39,4 @@ Portable plain-Markdown methodology for quantitative, context-resetting ML exper
 If an `immutable_paths` evaluator/split file is genuinely broken:
 1. Write a minimal unified patch inside the project.
 2. Run `mlctl study propose-unlock <study_id> --patch <file> --reason "<why>" --json`.
-3. Stop immediately — a human must approve via `mlctl study approve-unlock <study_id>` (which bumps `protocol_epoch`).
+3. Stop immediately — a human must approve via `mlctl study approve-unlock <study_id> --dialog` (which bumps `protocol_epoch`).
