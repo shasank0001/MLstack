@@ -10,6 +10,7 @@ files:
   - dist/preload/**/*
   - package.json
   - "!dist/test/**/*"
+  - "!dist/tests/**/*"
   - "!dist/release/**/*"
 extraResources:
   - from: ../../dist

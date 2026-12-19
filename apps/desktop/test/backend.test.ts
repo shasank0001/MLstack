@@ -1,0 +1,322 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { resolveDesktopRuntimePaths, startDesktopBackend } from '../src/backend.js';
+
+function isPidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function withIsolatedRepo(t: { after: (fn: () => void) => void }) {
+  const dir = mkdtempSync(join(tmpdir(), 'mlstack-desktop-backend-'));
+  const prevState = process.env.XDG_STATE_HOME;
+  const stateHome = join(dir, 'xdg-state');
+  process.env.XDG_STATE_HOME = stateHome;
+  const repo = join(dir, 'repo');
+  mkdirSync(repo, { recursive: true });
+  writeFileSync(join(repo, '.gitignore'), '.mlstack/\nresults/\n');
+  writeFileSync(join(repo, 'eval.py'), 'FIXED = 1\n');
+  writeFileSync(
+    join(repo, 'train.mjs'),
+    [
+      "import { writeFileSync, mkdirSync } from 'node:fs';",
+      "import { dirname } from 'node:path';",
+      'const out = process.env.MLSTACK_METRICS_PATH;',
+      "const sleepMs = process.argv.includes('--slow') ? 2200 : 0;",
+      "const val = process.argv.includes('--slow') ? 0.25 : 0.5;",
+      'if (sleepMs > 0) await new Promise(r => setTimeout(r, sleepMs));',
+      'mkdirSync(dirname(out), { recursive: true });',
+      "writeFileSync(out, JSON.stringify({ schema_version: 1, metrics: [{ name: 'val_loss', step: 1, value: val }] }));",
+    ].join('\n'),
+  );
+  execFileSync('git', ['init', '-b', 'main'], { cwd: repo, stdio: 'pipe' });
+  execFileSync('git', ['config', 'user.name', 'Desktop Test'], { cwd: repo, stdio: 'pipe' });
+  execFileSync('git', ['config', 'user.email', 'desktop@local'], { cwd: repo, stdio: 'pipe' });
+  execFileSync('git', ['add', '-A'], { cwd: repo, stdio: 'pipe' });
+  execFileSync('git', ['commit', '-m', 'init'], { cwd: repo, stdio: 'pipe' });
+
+  t.after(() => {
+    if (prevState === undefined) delete process.env.XDG_STATE_HOME;
+    else process.env.XDG_STATE_HOME = prevState;
+    rmSync(dir, { recursive: true, force: true });
+  });
+  return { dir, repo };
+}
+
+test('startDesktopBackend isolates desktop-admin secret from argv/env/HTML and shuts down cleanly', async t => {
+  const { repo } = withIsolatedRepo(t);
+  const here = dirname(fileURLToPath(import.meta.url));
+  const paths = resolveDesktopRuntimePaths({ startDir: here });
+  const backend = await startDesktopBackend({
+    projectRoot: repo,
+    daemonEntrypoint: paths.daemonEntrypoint,
+    staticDir: paths.staticDir,
+    mockAcp: true,
+  });
+  t.after(() => backend.stop());
+
+  assert.equal(backend.token.length, 64);
+  assert.ok(backend.url.startsWith('http://127.0.0.1:'));
+
+  // Zero browser-local token injection in served HTML.
+  const html = await (await fetch(`${backend.url}/`)).text();
+  assert.ok(!html.includes('mlstack-session-token'), 'HTML must not contain mlstack-session-token');
+  assert.ok(!html.includes(backend.token), 'HTML must not contain desktop-admin token');
+
+  // Strict auth enforced on reads.
+  assert.equal((await fetch(`${backend.url}/api/health`)).status, 403);
+  const authHeaders = { 'X-MLStack-Token': backend.token };
+  assert.equal((await fetch(`${backend.url}/api/health`, { headers: authHeaders })).status, 200);
+  const session = (await (await fetch(`${backend.url}/api/auth/session`, { headers: authHeaders })).json()) as {
+    role: string;
+  };
+  assert.equal(session.role, 'desktop-admin');
+
+  // Secret must NEVER appear on Linux /proc/<pid>/cmdline or /proc/<pid>/environ.
+  if (existsSync(`/proc/${backend.pid}/cmdline`)) {
+    const cmdline = readFileSync(`/proc/${backend.pid}/cmdline`, 'utf8');
+    const environ = readFileSync(`/proc/${backend.pid}/environ`, 'utf8');
+    assert.ok(!cmdline.includes(backend.token), 'token must not appear in process cmdline');
+    assert.ok(!environ.includes(backend.token), 'token must not appear in process environ');
+  }
+
+  await backend.stop();
+  assert.equal(isPidAlive(backend.pid), false, 'mlstackd must exit on backend.stop()');
+});
+
+test('detached ML training worker spawned by mlstackd survives SIGTERM and completes across relaunch', async t => {
+  const { dir, repo } = withIsolatedRepo(t);
+  const here = dirname(fileURLToPath(import.meta.url));
+  const paths = resolveDesktopRuntimePaths({ startDir: here });
+  const repoRoot = dirname(dirname(paths.daemonEntrypoint));
+  const mlctlEntry = join(repoRoot, 'dist', 'mlctl.js');
+
+  execFileSync(process.execPath, [mlctlEntry, '--project', repo, 'init', '--json'], {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+
+  const storeMod = (await import(pathToFileURL(join(repoRoot, 'dist', 'src', 'store.js')).href)) as {
+    Store: new (root: string, opts?: { readOnly?: boolean }) => {
+      close: () => void;
+      run: (id: string) => { id: string; study_id: string; status: string };
+      jobFor: (runId: string) => { id: string; status: string; worker: { pid: number } | null } | null;
+      list: <T>(table: string) => T[];
+      runsForStudy: (studyId: string) => Array<{ id: string; status: string; spec: { name: string } }>;
+    };
+  };
+  const coreMod = (await import(pathToFileURL(join(repoRoot, 'dist', 'src', 'core.js')).href)) as {
+    createStudy: (store: unknown, title: string, hypothesis: string) => { id: string };
+    propose: (store: unknown, studyId: string, spec: Record<string, unknown>) => { id: string };
+    approve: (store: unknown, runId: string) => void;
+  };
+  const studyMod = (await import(pathToFileURL(join(repoRoot, 'dist', 'src', 'study.js')).href)) as {
+    createAutonomousStudy: (store: unknown, input: Record<string, unknown>) => { id: string };
+    approveAutonomousStudy: (store: unknown, studyId: string) => void;
+  };
+  const supMod = (await import(pathToFileURL(join(repoRoot, 'dist', 'src', 'supervisor.js')).href)) as {
+    launch: (store: unknown, runId: string) => { id: string; status: string };
+  };
+
+  // Run a quick managed baseline first so the autonomous study passes readiness with managed provenance.
+  let baselineId: string;
+  const baseStore = new storeMod.Store(repo);
+  try {
+    const baseStudy = baseStore.list<{ id: string }>('studies')[0]?.id ?? coreMod.createStudy(baseStore, 'Init', 'Base').id;
+    const baseRun = coreMod.propose(baseStore, baseStudy, {
+      name: 'baseline-fast',
+      command: [process.execPath, 'train.mjs'],
+      metric: 'val_loss',
+      direction: 'minimize',
+      protocol: { dataset: 'synth', split: 'val', evaluation: 'loss' },
+      timeout_seconds: 30,
+      metrics_file: 'results/base.json',
+      artifacts: [],
+      source_files: ['train.mjs'],
+      seed: 1,
+    });
+    baselineId = baseRun.id;
+    coreMod.approve(baseStore, baselineId);
+    supMod.launch(baseStore, baselineId);
+  } finally {
+    baseStore.close();
+  }
+
+  const baseDeadline = Date.now() + 10_000;
+  let baseStatus = '';
+  while (Date.now() < baseDeadline) {
+    const s = new storeMod.Store(repo, { readOnly: true });
+    try {
+      baseStatus = s.run(baselineId).status;
+      if (baseStatus === 'completed' || baseStatus === 'failed') break;
+    } finally {
+      s.close();
+    }
+    await new Promise(r => setTimeout(r, 80));
+  }
+  assert.equal(baseStatus, 'completed', 'baseline run must complete before autonomous study');
+
+  let studyId: string;
+  const studyStore = new storeMod.Store(repo);
+  try {
+    const created = studyMod.createAutonomousStudy(studyStore, {
+      title: 'Survival Auto Study',
+      hypothesis: 'Candidate launched by mlstackd survives daemon SIGTERM',
+      root_run_id: baselineId,
+      command_template: [process.execPath, 'train.mjs', '--slow'],
+      metric: 'val_loss',
+      direction: 'minimize',
+      protocol: { dataset: 'synth', split: 'val', evaluation: 'loss' },
+      immutable_paths: ['eval.py'],
+      mutable_paths: ['train.mjs'],
+      allowed_output_paths: ['results'],
+      max_runs: 3,
+      max_wall_time_sec: 30,
+      max_total_wall_time_sec: 120,
+      max_concurrent_runs: 1,
+    });
+    studyId = created.id;
+    studyMod.approveAutonomousStudy(studyStore, studyId);
+  } finally {
+    studyStore.close();
+  }
+
+  // Test daemon wrapper registering MockAntigravityAcpAdapter with a proposalFactory
+  // so mlstackd ITSELF proposes and spawns the detached worker process.
+  const wrapperPath = join(dir, 'survival-daemon.mjs');
+  const supervisorUrl = pathToFileURL(join(repoRoot, 'dist', 'src', 'supervisor.js')).href;
+  const daemonUrl = pathToFileURL(join(repoRoot, 'packages', 'daemon', 'dist', 'index.js')).href;
+  writeFileSync(
+    wrapperPath,
+    [
+      `import ${JSON.stringify(supervisorUrl)};`,
+      `import { MockAntigravityAcpAdapter, registerDaemonAdapterResolver, runDaemonCli } from ${JSON.stringify(daemonUrl)};`,
+      'let proposedOnce = false;',
+      'const adapter = new MockAntigravityAcpAdapter({',
+      '  proposalFactory: () => {',
+      '    if (proposedOnce) return null;',
+      '    proposedOnce = true;',
+      '    return [{',
+      "      name: 'daemon-spawned-survival',",
+      '      command: [process.execPath, "train.mjs", "--slow"],',
+      "      metric: 'val_loss',",
+      "      direction: 'minimize',",
+      "      protocol: { dataset: 'synth', split: 'val', evaluation: 'loss' },",
+      '      timeout_seconds: 30,',
+      "      metrics_file: 'results/metrics.json',",
+      '      artifacts: [],',
+      "      source_files: ['train.mjs'],",
+      '      seed: 1,',
+      '    }];',
+      '  },',
+      '});',
+      "registerDaemonAdapterResolver(() => ({ adapter, acpMode: 'mock', acpDetail: 'survival test' }));",
+      'await runDaemonCli();',
+    ].join('\n'),
+  );
+
+  let workerPid = 0;
+  let survivedVerified = false;
+  t.after(() => {
+    if (!survivedVerified && workerPid > 0 && isPidAlive(workerPid)) {
+      try {
+        process.kill(workerPid, 'SIGKILL');
+      } catch {
+        /* ignore */
+      }
+    }
+  });
+
+  // Start backend #1 and let Auto Mode inside mlstackd propose + launch the detached worker.
+  const backend1 = await startDesktopBackend({
+    projectRoot: repo,
+    daemonEntrypoint: wrapperPath,
+    staticDir: paths.staticDir,
+    mockAcp: false,
+  });
+  t.after(() => backend1.stop());
+
+  const startRes = await fetch(`${backend1.url}/api/studies/${encodeURIComponent(studyId)}/auto-mode/start`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-MLStack-Token': backend1.token },
+    body: JSON.stringify({ max_turns: 1 }),
+  });
+  assert.equal(startRes.status, 200, `auto-mode/start failed: ${await startRes.clone().text()}`);
+
+  // Poll until mlstackd's candidate run is running with a live detached worker PID.
+  let runId = '';
+  const startDeadline = Date.now() + 12_000;
+  while (Date.now() < startDeadline) {
+    const s = new storeMod.Store(repo, { readOnly: true });
+    try {
+      const cand = s.runsForStudy(studyId).find(r => r.spec.name === 'daemon-spawned-survival');
+      if (cand) {
+        runId = cand.id;
+        const job = s.jobFor(cand.id);
+        if (job?.worker?.pid && job.status === 'running') {
+          workerPid = job.worker.pid;
+          break;
+        }
+      }
+    } finally {
+      s.close();
+    }
+    await new Promise(r => setTimeout(r, 80));
+  }
+  assert.ok(runId && workerPid > 0, 'mlstackd Auto Mode must launch a detached worker with a live PID');
+  assert.equal(isPidAlive(workerPid), true);
+
+  // Stop backend #1 (SIGTERM to mlstackd only). Detached worker spawned by mlstackd MUST remain alive.
+  await backend1.stop();
+  assert.equal(isPidAlive(backend1.pid), false, 'backend1 mlstackd must exit');
+  assert.equal(isPidAlive(workerPid), true, 'detached training worker spawned by mlstackd MUST survive SIGTERM');
+
+  // Wait for detached worker to complete cleanly.
+  const finishDeadline = Date.now() + 15_000;
+  let finalStatus = '';
+  while (Date.now() < finishDeadline) {
+    const s = new storeMod.Store(repo, { readOnly: true });
+    try {
+      finalStatus = s.run(runId).status;
+      if (finalStatus === 'completed' || finalStatus === 'failed') break;
+    } finally {
+      s.close();
+    }
+    await new Promise(r => setTimeout(r, 150));
+  }
+  assert.equal(finalStatus, 'completed');
+  survivedVerified = true;
+
+  // Relaunch production dist/mlstackd.js with a fresh secret and verify completed metrics over HTTP.
+  const backend2 = await startDesktopBackend({
+    projectRoot: repo,
+    daemonEntrypoint: paths.daemonEntrypoint,
+    staticDir: paths.staticDir,
+    mockAcp: true,
+  });
+  t.after(() => backend2.stop());
+  assert.notEqual(backend2.token, backend1.token, 'relaunch must generate a fresh per-launch token');
+
+  const detailRes = await fetch(
+    `${backend2.url}/api/runs/${encodeURIComponent(runId)}?study=${encodeURIComponent(studyId)}`,
+    { headers: { 'X-MLStack-Token': backend2.token } },
+  );
+  assert.equal(detailRes.status, 200);
+  const detail = (await detailRes.json()) as {
+    run: { status: string; ingestion: string };
+    metrics: Array<{ name: string; value: number }>;
+  };
+  assert.equal(detail.run.status, 'completed');
+  assert.equal(detail.run.ingestion, 'complete');
+  assert.equal(detail.metrics[0]?.name, 'val_loss');
+  assert.equal(detail.metrics[0]?.value, 0.25);
+});

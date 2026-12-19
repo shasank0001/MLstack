@@ -380,6 +380,8 @@ test('repo has zero Pi/TypeBox dependencies or imports, and workflows/ and integ
     ...collectSourceFiles(join(REPO_ROOT, 'apps', 'workbench', 'src'), ['.ts', '.tsx']),
     ...collectSourceFiles(join(REPO_ROOT, 'apps', 'workbench', 'server'), ['.ts', '.tsx']),
     ...collectSourceFiles(join(REPO_ROOT, 'apps', 'workbench', 'test'), ['.ts', '.tsx']),
+    ...collectSourceFiles(join(REPO_ROOT, 'apps', 'desktop', 'src'), ['.ts', '.tsx']),
+    ...collectSourceFiles(join(REPO_ROOT, 'apps', 'desktop', 'test'), ['.ts', '.tsx']),
     ...readdirSync(PACKAGES_DIR, { withFileTypes: true })
       .filter(e => e.isDirectory())
       .flatMap(e => collectSourceFiles(join(PACKAGES_DIR, e.name), ['.ts', '.tsx'])),
@@ -439,14 +441,54 @@ test('repo has zero Pi/TypeBox dependencies or imports, and workflows/ and integ
       );
     }
   }
+
+  // Electron and electron-builder must live ONLY in apps/desktop/package.json.
+  for (const manifestPath of manifestPaths) {
+    const relManifest = relative(REPO_ROOT, manifestPath);
+    if (relManifest === 'apps/desktop/package.json') continue;
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as {
+      dependencies?: Record<string, string>;
+      devDependencies?: Record<string, string>;
+      peerDependencies?: Record<string, string>;
+      optionalDependencies?: Record<string, string>;
+    };
+    for (const section of ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies'] as const) {
+      for (const dep of Object.keys(manifest[section] ?? {})) {
+        assert.ok(
+          dep !== 'electron' && dep !== 'electron-builder' && !dep.startsWith('electron-'),
+          `${relManifest} ${section} must not declare Electron dependency "${dep}" (apps/desktop/ only)`,
+        );
+      }
+    }
+  }
+  const nonDesktopFiles = [
+    ...collectSourceFiles(join(REPO_ROOT, 'src'), ['.ts', '.tsx']),
+    ...collectSourceFiles(join(REPO_ROOT, 'workflows'), ['.ts', '.tsx']),
+    ...collectSourceFiles(join(REPO_ROOT, 'integrations'), ['.ts', '.tsx']),
+    ...collectSourceFiles(join(REPO_ROOT, 'apps', 'workbench', 'src'), ['.ts', '.tsx']),
+    ...collectSourceFiles(join(REPO_ROOT, 'apps', 'workbench', 'server'), ['.ts', '.tsx']),
+    ...readdirSync(PACKAGES_DIR, { withFileTypes: true })
+      .filter(e => e.isDirectory())
+      .flatMap(e => collectSourceFiles(join(PACKAGES_DIR, e.name, 'src'), ['.ts', '.tsx'])),
+  ];
+  for (const file of nonDesktopFiles) {
+    const relFile = relative(REPO_ROOT, file);
+    for (const spec of extractModuleSpecifiers(file)) {
+      assert.ok(
+        spec !== 'electron' && spec !== 'electron-builder',
+        `${relFile} must not import Electron package "${spec}"`,
+      );
+    }
+  }
 });
 
-test('src/, workflows/, integrations/, and all packages/*/src/ TypeScript module graphs have zero import cycles', () => {
+test('src/, workflows/, integrations/, apps/desktop/src/, and all packages/*/src/ TypeScript module graphs have zero import cycles', () => {
   const dirsToCheck = [
     join(REPO_ROOT, 'src'),
     join(REPO_ROOT, 'workflows'),
     join(REPO_ROOT, 'integrations'),
     join(REPO_ROOT, 'apps', 'workbench', 'server'),
+    join(REPO_ROOT, 'apps', 'desktop', 'src'),
     ...readdirSync(PACKAGES_DIR, { withFileTypes: true })
       .filter(e => e.isDirectory())
       .map(e => join(PACKAGES_DIR, e.name, 'src'))
