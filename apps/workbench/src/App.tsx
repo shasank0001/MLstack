@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Bell, BellOff, LayoutDashboard, Plus, RefreshCw } from 'lucide-react';
 import { VersionA, Icon } from './VersionA.js';
 import { projectApi, request } from './api.js';
 import { AutoModeBar } from './components/AutoModeBar.js';
@@ -6,6 +7,17 @@ import { ChartsAndTree } from './components/ChartsAndTree.js';
 import { EvidenceAndDecision } from './components/EvidenceAndDecision.js';
 import { ExperimentInspector } from './components/ExperimentInspector.js';
 import { ReadinessCard } from './components/ReadinessCard.js';
+import { ErrorBoundary } from './components/ui/ErrorBoundary.js';
+import { NotificationToasts } from './components/ui/NotificationToasts.js';
+import { LoadingState } from './components/ui/PanelState.js';
+import {
+  classifyAutoModeSseNotification,
+  classifyLedgerSseNotification,
+  dispatchBrowserNotification,
+  requestBrowserNotificationPermission,
+  type WorkbenchNotification,
+} from './notifications.js';
+import { clampExperimentsWidth, DEFAULT_EXPERIMENTS_WIDTH } from './preferences.js';
 import {
   acceptScopedChatSseEvent,
   applyRunSelectionChange,
@@ -46,12 +58,14 @@ import type {
   AgentMode,
   AgentSessionConfig,
   AggregationPoint,
+  ChatAttachmentInput,
   ChatMessage,
   ChatSsePayload,
   Conversation,
   DecisionReportResponse,
   HealthResponse,
   LedgerEvent,
+  PaletteWorkspaceAction,
   PreparedApplyApprovalResponse,
   PreparedStudyApprovalResponse,
   PreparedUnlockApprovalResponse,
@@ -59,7 +73,12 @@ import type {
   RunListItem,
   RunTreeNode,
   StatusResponse,
+  SteeringSubmitStatus,
+  StudyOverviewItem,
   StudyReadinessReport,
+  StudyWorkspaceProps,
+  Thread,
+  WorkspacePaletteContribution,
 } from './types.js';
 
 function createTurnId(): string {
@@ -74,26 +93,115 @@ const AgentChat = React.lazy(() => import('./components/AgentChat.js'));
 export const App = () => (
   <VersionA
     render={props => (
-      <Workspace key={conversationKey(props.thread)} {...props} />
+      <WorkspaceStage
+        key={conversationKey(props.thread)}
+        projectId={props.thread.project_id}
+        studyId={props.thread.study_id}
+        thread={props.thread}
+        tab={props.tab}
+        access={props.access}
+        temporary={props.temporary}
+        initialized={props.initialized}
+        drafts={props.drafts}
+        pending={props.pending}
+        steeringDrafts={props.steeringDrafts}
+        steeringStatus={props.steeringStatus}
+        panelWidth={props.panelWidth}
+        onPanelWidthChange={props.onPanelWidthChange}
+        notificationsEnabled={props.notificationsEnabled}
+        onToggleNotifications={props.onToggleNotifications}
+        onOpenStudyDashboard={props.onOpenStudyDashboard}
+        onOpenPalette={props.onOpenPalette}
+        onRegisterPaletteActions={props.onRegisterPaletteActions}
+        linkedThreads={props.linkedThreads}
+        onSelectThread={props.onSelectThread}
+        onNewStudyThread={props.onNewStudyThread}
+      />
+    )}
+    renderStudy={(props: StudyWorkspaceProps) => (
+      <WorkspaceStage
+        key={`study-view:${props.projectId}:${props.studyId}`}
+        projectId={props.projectId}
+        projectRoot={props.projectRoot}
+        studyId={props.studyId}
+        studyOverview={props.studyOverview}
+        thread={null}
+        tab={props.tab}
+        access={props.access}
+        temporary={props.temporary}
+        initialized={props.initialized}
+        steeringDrafts={props.steeringDrafts}
+        steeringStatus={props.steeringStatus}
+        notificationsEnabled={props.notificationsEnabled}
+        onToggleNotifications={props.onToggleNotifications}
+        onOpenPalette={props.onOpenPalette}
+        onRegisterPaletteActions={props.onRegisterPaletteActions}
+        linkedThreads={props.linkedThreads}
+        onSelectThread={props.onSelectThread}
+        onNewStudyThread={props.onNewStudyThread}
+      />
     )}
   />
 );
 
-function Workspace({
+interface WorkspaceStageProps {
+  projectId: string;
+  projectRoot?: string;
+  studyId: string | null;
+  studyOverview?: StudyOverviewItem;
+  thread: Thread | null;
+  tab: string;
+  access: string;
+  temporary: boolean;
+  initialized?: boolean;
+  drafts?: Conversation['drafts'];
+  pending?: Conversation['pending'];
+  steeringDrafts?: Map<string, string>;
+  steeringStatus?: Map<string, SteeringSubmitStatus>;
+  panelWidth?: number;
+  onPanelWidthChange?: (width: number) => void;
+  notificationsEnabled?: boolean;
+  onToggleNotifications?: () => void;
+  onOpenStudyDashboard?: (studyId: string) => void;
+  onOpenPalette?: () => void;
+  onRegisterPaletteActions?: (contribution: WorkspacePaletteContribution | null) => void;
+  linkedThreads?: Array<{ id: string; title: string; archived: number; responding: boolean }>;
+  onSelectThread?: (threadId: string) => void;
+  onNewStudyThread?: (studyId: string) => void;
+}
+
+function WorkspaceStage({
+  projectId,
+  projectRoot,
+  studyId,
+  studyOverview,
   thread,
   tab,
   access,
+  temporary,
+  initialized = true,
   drafts,
   pending,
   steeringDrafts,
   steeringStatus,
-  temporary,
-  initialized = true,
-}: Conversation) {
-  const selectedStudyId = thread.study_id;
-  const key = conversationKey(thread);
-  const api = React.useMemo(() => projectApi(thread.project_id, tab, thread.id, selectedStudyId),
-    [thread.project_id, thread.id, selectedStudyId, tab]);
+  panelWidth,
+  onPanelWidthChange,
+  notificationsEnabled = true,
+  onToggleNotifications,
+  onOpenStudyDashboard,
+  onOpenPalette,
+  onRegisterPaletteActions,
+  linkedThreads = [],
+  onSelectThread,
+  onNewStudyThread,
+}: WorkspaceStageProps) {
+  const isStudyFirst = thread === null;
+  const selectedStudyId = thread ? thread.study_id : studyId;
+  const key = thread ? conversationKey(thread) : `study-only:${projectId}:${selectedStudyId ?? ''}`;
+  const api = useMemo(
+    () => projectApi(projectId, tab, thread?.id ?? null, selectedStudyId),
+    [projectId, thread?.id, selectedStudyId, tab],
+  );
   const {
     applyStudyRun,
     approveStudy,
@@ -123,11 +231,15 @@ function Workspace({
     steerStudy,
     stopAutoMode,
   } = api;
-  const local = drafts.get(key);
-  const [unsaved, setUnsaved] = useState(thread.unsaved || !!local);
-  const [remoteBusy, setRemoteBusy] = useState(pending.has(key) || thread.messages.some(m => m.status === 'running'));
+
+  const local = thread && drafts ? drafts.get(key) : undefined;
+  const [unsaved, setUnsaved] = useState(Boolean(thread && (thread.unsaved || local)));
+  const [remoteBusy, setRemoteBusy] = useState(
+    Boolean(thread && ((pending?.has(key) ?? false) || thread.messages.some(m => m.status === 'running'))),
+  );
   const scope = studyScopeKey(selectedStudyId);
   useEffect(() => () => { void api.invalidate().catch(() => {}); }, [api]);
+
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [agentConfig, setAgentConfig] = useState<AgentSessionConfig | null>(null);
   const [selectedModel, setSelectedModel] = useState<string>('');
@@ -140,28 +252,33 @@ function Workspace({
   const [reportData, setReportData] = useState<ReportDataResponse | null>(null);
   const [decision, setDecision] = useState<DecisionReportResponse | null>(null);
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
+  const [evidenceTab, setEvidenceTab] = useState<'decision' | 'diff' | 'logs'>('decision');
   const [runEvidence, setRunEvidence] = useState<ScopedRunEvidenceState>(createEmptyRunEvidenceState);
   const [runDetailState, setRunDetailState] = useState<ScopedRunDetailState>(createEmptyRunDetailState);
   const [compareBaselineId, setCompareBaselineId] = useState('');
   const [compareCandidateId, setCompareCandidateId] = useState('');
   const [compareAggregation, setCompareAggregation] = useState<AggregationPoint>('final');
   const [comparisonState, setComparisonState] = useState<ScopedComparisonState>(createEmptyComparisonState);
-  const [panel, setPanel] = useState(false);
+  const [panel, setPanel] = useState(isStudyFirst);
   const [full, setFull] = useState(false);
-  const [width, setWidth] = useState(460);
+  const [width, setWidth] = useState(() => clampExperimentsWidth(panelWidth ?? DEFAULT_EXPERIMENTS_WIDTH));
+  const [notifications, setNotifications] = useState<WorkbenchNotification[]>([]);
   const [pageVisible, setPageVisible] = useState(
     () => (typeof document === 'undefined' ? true : document.visibilityState !== 'hidden'),
   );
-  const inspectorVisible = panel;
+  const inspectorVisible = isStudyFirst || panel;
 
   const [sseConnected, setSseConnected] = useState(false);
-  const [modes, setModes] = useState<Record<string, AgentMode>>({ [scope]: local?.mode ?? thread.mode });
+  const [modes, setModes] = useState<Record<string, AgentMode>>(() => ({
+    [scope]: local?.mode ?? thread?.mode ?? 'discuss',
+  }));
   const chatMode = modes[studyScopeKey(selectedStudyId)] ?? 'discuss';
   const [chatState, setChatState] = useState(() => ({
-    ...createScopedChatState(), messagesByScope: { [scope]: thread.messages },
-    draftByScope: { [scope]: local?.draft ?? thread.draft },
+    ...createScopedChatState(),
+    messagesByScope: thread ? { [scope]: thread.messages } : {},
+    draftByScope: thread ? { [scope]: local?.draft ?? thread.draft } : {},
   }));
-  const currentSteeringScope = selectedStudyId ? steeringScopeKey(thread.project_id, selectedStudyId) : null;
+  const currentSteeringScope = selectedStudyId ? steeringScopeKey(projectId, selectedStudyId) : null;
   const [steeringState, setSteeringState] = useState(() => {
     const base = createScopedSteeringState();
     if (currentSteeringScope) {
@@ -189,12 +306,32 @@ function Workspace({
   const compareAbortRef = useRef<AbortController | null>(null);
   const epochGuardRef = useRef(new AsyncEpochGuard());
   const refreshTimerRef = useRef<number | null>(null);
+  const seenNotificationsRef = useRef(new Set<string>());
+  const notificationsEnabledRef = useRef(notificationsEnabled);
+  const studyTitleRef = useRef<string | null>(studyOverview?.title ?? null);
 
   selectedStudyIdRef.current = selectedStudyId;
   selectedRunIdRef.current = selectedRunId;
   inspectorVisibleRef.current = inspectorVisible;
   pageVisibleRef.current = pageVisible;
   runDetailStateRef.current = runDetailState;
+  notificationsEnabledRef.current = notificationsEnabled;
+
+  useEffect(() => {
+    if (panelWidth !== undefined) setWidth(clampExperimentsWidth(panelWidth));
+  }, [panelWidth]);
+
+  const pushNotification = useCallback((note: WorkbenchNotification | null) => {
+    if (!note) return;
+    if (seenNotificationsRef.current.has(note.dedupeKey)) return;
+    seenNotificationsRef.current.add(note.dedupeKey);
+    if (seenNotificationsRef.current.size > 100) {
+      const first = seenNotificationsRef.current.values().next().value;
+      if (first) seenNotificationsRef.current.delete(first);
+    }
+    setNotifications(prev => [...prev.slice(-4), note]);
+    dispatchBrowserNotification(note, notificationsEnabledRef.current);
+  }, []);
 
   const cancelPendingRunDetail = useCallback(() => {
     if (detailPollTimerRef.current !== null) {
@@ -221,19 +358,19 @@ function Workspace({
     setComparisonState(createEmptyComparisonState());
   }, []);
 
-  const refreshStudyDetails = useCallback(async (studyId: string) => {
+  const refreshStudyDetails = useCallback(async (targetStudyId: string) => {
     const req = epochGuardRef.current.begin('studyDetails');
     const [r, t, rep, dec, runListResult] = await Promise.all([
-      fetchReadiness(studyId).catch(() => null),
-      fetchRunTree(studyId).catch(() => ({ study_id: studyId, tree: [] })),
-      fetchReportData(studyId).catch(() => null),
-      fetchDecisionReport(studyId).catch(() => null),
-      fetchRuns(studyId).then(
+      fetchReadiness(targetStudyId).catch(() => null),
+      fetchRunTree(targetStudyId).catch(() => ({ study_id: targetStudyId, tree: [] })),
+      fetchReportData(targetStudyId).catch(() => null),
+      fetchDecisionReport(targetStudyId).catch(() => null),
+      fetchRuns(targetStudyId).then(
         res => ({ ok: true as const, runs: res.runs }),
         err => ({ ok: false as const, error: err instanceof Error ? err.message : String(err) }),
       ),
     ]);
-    if (!req.isCurrent() || selectedStudyIdRef.current !== studyId) return;
+    if (!req.isCurrent() || selectedStudyIdRef.current !== targetStudyId) return;
     setReadiness(r);
     setTree(t.tree);
     setReportData(rep);
@@ -244,7 +381,7 @@ function Workspace({
     } else {
       setRunsError(runListResult.error);
     }
-  }, []);
+  }, [fetchReadiness, fetchRunTree, fetchReportData, fetchDecisionReport, fetchRuns]);
 
   const refreshAll = useCallback(async () => {
     const req = epochGuardRef.current.begin('status');
@@ -277,7 +414,7 @@ function Workspace({
       if (!req.isCurrent()) return;
       setNotice({ kind: 'error', text: error instanceof Error ? error.message : String(error) });
     }
-  }, [refreshStudyDetails, initialized, selectedStudyId]);
+  }, [fetchHealth, fetchStatus, refreshStudyDetails, initialized, selectedStudyId]);
 
   const handleSelectRun = useCallback((nextRunId: string | null) => {
     const transition = applyRunSelectionChange({
@@ -290,6 +427,7 @@ function Workspace({
     selectedRunIdRef.current = transition.selectedRunId;
     setSelectedRunId(transition.selectedRunId);
     setRunEvidence(transition.evidence);
+    if (transition.selectedRunId) setEvidenceTab('diff');
   }, []);
 
   const scheduleRefresh = useCallback(() => {
@@ -371,7 +509,7 @@ function Workspace({
         setRunEvidence(committed);
       }
     });
-  }, []);
+  }, [fetchRunDiff, fetchRunLogs]);
 
   const loadRunDetail = useCallback(
     (targetRunId: string, options: { isBackgroundRefresh?: boolean; force?: boolean } = {}) => {
@@ -393,7 +531,7 @@ function Workspace({
       const controller = new AbortController();
       detailAbortRef.current = controller;
       detailInFlightRef.current = true;
-      const originProjectId = thread.project_id;
+      const originProjectId = projectId;
       const originStudyId = selectedStudyIdRef.current;
       const req = epochGuardRef.current.begin('runDetail');
 
@@ -412,7 +550,7 @@ function Workspace({
             detailInFlightRef.current = false;
           }
           const committed = commitRunDetailResult({
-            currentProjectId: thread.project_id,
+            currentProjectId: projectId,
             currentStudyId: selectedStudyIdRef.current,
             currentRunId: selectedRunIdRef.current,
             originProjectId,
@@ -427,7 +565,6 @@ function Workspace({
           setRunDetailState(committed);
 
           if (!detail.live && isBackgroundRefresh) {
-            // Terminal transition: one-shot evidence/study reconciliation, no further polling.
             loadRunEvidence(targetRunId);
             scheduleRefresh();
           }
@@ -441,7 +578,7 @@ function Workspace({
           const errMsg = err instanceof Error ? err.message : String(err);
           const committed = commitRunDetailError({
             prev: runDetailStateRef.current,
-            currentProjectId: thread.project_id,
+            currentProjectId: projectId,
             currentStudyId: selectedStudyIdRef.current,
             currentRunId: selectedRunIdRef.current,
             originProjectId,
@@ -457,12 +594,9 @@ function Workspace({
         },
       );
     },
-    [loadRunEvidence, scheduleRefresh, thread.project_id],
+    [fetchRunDetail, loadRunEvidence, scheduleRefresh, projectId],
   );
 
-  // Single rate-limited scheduler for all automatic live-refresh triggers (SSE reconnect, ledger events, visibility return).
-  // For terminal runs, periodic polling remains stopped; only relevant post-terminal evidence events
-  // (ingestion, diagnostics, capture, sink publication, checkpoints) trigger a coalesced one-shot reconciliation.
   const triggerAutoRunDetailRefresh = useCallback((eventType?: string) => {
     const activeRunId = selectedRunIdRef.current;
     const state = runDetailStateRef.current;
@@ -500,7 +634,6 @@ function Workspace({
     }, LIVE_RUN_POLL_INTERVAL_MS);
   }, [loadRunDetail]);
 
-  // Schedule next bounded poll purely from committed state (immune to deferred React updaters).
   useEffect(() => {
     if (detailPollTimerRef.current !== null) {
       window.clearTimeout(detailPollTimerRef.current);
@@ -630,7 +763,7 @@ function Workspace({
       const controller = new AbortController();
       compareAbortRef.current = controller;
       const originOwner: ComparisonOwner = {
-        projectId: thread.project_id,
+        projectId,
         studyId: selectedStudyIdRef.current,
         baselineIds,
         candidateIds,
@@ -672,43 +805,48 @@ function Workspace({
         },
       );
     },
-    [thread.project_id],
+    [fetchCompare, projectId],
   );
 
   const sync = useCallback(async () => {
+    if (!thread || !drafts || !pending) return;
     if (pending.has(key) && !remoteBusy) return;
     const guard = epochGuardRef.current.begin('history');
-    const view = await request<typeof thread>(api.prefix + '/threads/' + thread.id);
+    const view = await request<Thread>(api.prefix + '/threads/' + thread.id);
     if (!guard.isCurrent() || (pending.has(key) && !remoteBusy)) return;
     if (conversationKey(view) !== key) return;
     setRemoteBusy(pending.has(key) || view.messages.some(m => m.status === 'running'));
     setUnsaved(view.unsaved || drafts.has(key));
     setChatState(prev => ({ ...prev, messagesByScope: { [scope]: view.messages } }));
-  }, [api, thread.id, scope, drafts, key, pending, remoteBusy]);
+  }, [api, thread, scope, drafts, key, pending, remoteBusy]);
+
   useEffect(() => {
+    if (!thread) return;
     const timer = window.setInterval(() => void sync().catch(() => {}), remoteBusy ? 750 : 5000);
     return () => clearInterval(timer);
-  }, [sync, remoteBusy]);
+  }, [sync, remoteBusy, thread]);
 
-  // Live SSE subscription scoped by this tab's client_id and active study.
+  // Live SSE subscription scoped by this tab's client_id, active study, and optional thread_id.
   useEffect(() => {
     const tabClientId = tabClientIdRef.current;
     const studyQuery = selectedStudyId ?? '__none__';
-    const url = `${api.prefix}/events/stream?access=${access}&thread_id=${thread.id}&client_id=${encodeURIComponent(tabClientId)}&study=${encodeURIComponent(studyQuery)}`;
+    const threadQuery = thread ? `&thread_id=${encodeURIComponent(thread.id)}` : '';
+    const url = `${api.prefix}/events/stream?access=${access}${threadQuery}&client_id=${encodeURIComponent(tabClientId)}&study=${encodeURIComponent(studyQuery)}`;
     setSseConnected(false);
     const es = new EventSource(url);
     es.addEventListener('connected', () => {
       setSseConnected(true);
       scheduleRefresh();
-      void sync().catch(() => {});
+      if (thread) void sync().catch(() => {});
       triggerAutoRunDetailRefresh();
     });
     let lastSequence = 0;
     es.addEventListener('mlstack', (ev: MessageEvent) => {
       try {
         const parsed = JSON.parse(ev.data) as LedgerEvent;
-        if (parsed.project_id !== thread.project_id || parsed.study_id !== selectedStudyId || parsed.seq <= lastSequence) return;
+        if (parsed.project_id !== projectId || parsed.study_id !== selectedStudyId || parsed.seq <= lastSequence) return;
         lastSequence = parsed.seq;
+        pushNotification(classifyLedgerSseNotification(parsed, studyTitleRef.current));
         const activeRunId = selectedRunIdRef.current;
         if (activeRunId && (parsed.run_id === activeRunId || parsed.aggregate_id === activeRunId)) {
           triggerAutoRunDetailRefresh(parsed.type);
@@ -720,22 +858,28 @@ function Workspace({
     });
     es.addEventListener('auto_mode_event', (ev: MessageEvent) => {
       try {
-        const parsed = JSON.parse(ev.data) as { study_id?: string };
+        const parsed = JSON.parse(ev.data) as {
+          study_id?: string;
+          event?: { type?: string; reason?: string; timestamp?: string };
+        };
         if (parsed.study_id && parsed.study_id !== selectedStudyIdRef.current) return;
+        pushNotification(classifyAutoModeSseNotification(parsed, studyTitleRef.current));
       } catch {
         /* ignore */
       }
       scheduleRefresh();
     });
-    es.addEventListener('chat_event', (ev: MessageEvent) => {
-      try {
-        const parsed = JSON.parse(ev.data) as ChatSsePayload;
-        if (parsed.project_id !== thread.project_id || parsed.thread_id !== thread.id) return;
-        setChatState(prev => acceptScopedChatSseEvent(prev, parsed, tabClientId));
-      } catch {
-        /* ignore */
-      }
-    });
+    if (thread) {
+      es.addEventListener('chat_event', (ev: MessageEvent) => {
+        try {
+          const parsed = JSON.parse(ev.data) as ChatSsePayload;
+          if (parsed.project_id !== projectId || parsed.thread_id !== thread.id) return;
+          setChatState(prev => acceptScopedChatSseEvent(prev, parsed, tabClientId));
+        } catch {
+          /* ignore */
+        }
+      });
+    }
     es.onerror = () => setSseConnected(false);
     return () => {
       es.close();
@@ -744,7 +888,7 @@ function Workspace({
         refreshTimerRef.current = null;
       }
     };
-  }, [selectedStudyId, scheduleRefresh]);
+  }, [api.prefix, access, projectId, selectedStudyId, thread?.id, scheduleRefresh, pushNotification, sync, triggerAutoRunDetailRefresh]);
 
   const runAction = async <T = void,>(
     label: string | ((result: T) => string),
@@ -776,7 +920,8 @@ function Workspace({
     }
   };
 
-  const handleSendChat = async (prompt: string) => {
+  const handleSendChat = async (prompt: string, attachments?: ChatAttachmentInput[]) => {
+    if (!thread || !pending) return;
     const originStudyId = selectedStudyIdRef.current;
     if (originStudyId !== selectedStudyId || pending.has(key)) return;
     const originScope = studyScopeKey(originStudyId);
@@ -791,6 +936,16 @@ function Workspace({
       role: 'user',
       mode: chatMode,
       text: prompt,
+      ...(attachments && attachments.length > 0
+        ? {
+            attachments: attachments.map(a => ({
+              name: a.name,
+              mime_type: a.mime_type,
+              kind: a.kind,
+              size_bytes: a.size_bytes ?? a.content.length,
+            })),
+          }
+        : {}),
       timestamp: new Date().toISOString(),
     };
     setChatState(prev => beginScopedChatTurn(prev, originScope, turnId, userMsg));
@@ -800,6 +955,7 @@ function Workspace({
         turnId,
         model: selectedModel || undefined,
         effort: selectedEffort || undefined,
+        attachments,
         signal: controller.signal,
       });
       const assistantMsg: ChatMessage = {
@@ -815,7 +971,9 @@ function Workspace({
     } catch {
       const aborted = controller.signal.aborted;
       const failure: ChatMessage = {
-        id: `a-${turnId}`, role: 'assistant', mode: chatMode,
+        id: `a-${turnId}`,
+        role: 'assistant',
+        mode: chatMode,
         status: aborted ? 'cancelled' : 'failed',
         text: aborted ? 'Generation stopped.' : 'Turn interrupted. Check the workbench and ACP setup before resending.',
         timestamp: new Date().toISOString(),
@@ -831,6 +989,7 @@ function Workspace({
   };
 
   const handleCancelChat = async () => {
+    if (!thread || !pending) return;
     if (selectedStudyIdRef.current !== selectedStudyId) return;
     const active = pending.get(key);
     if (!active) return;
@@ -855,13 +1014,14 @@ function Workspace({
   const currentSteeringStatus = currentSteeringScope ? steeringState.statusByStudy[currentSteeringScope] : undefined;
 
   const selectedStudy = status?.studies.find(s => s.id === selectedStudyId) ?? null;
+  studyTitleRef.current = selectedStudy?.title ?? studyOverview?.title ?? selectedStudyId ?? null;
   const activeAutoMode = selectedStudyId ? (status?.auto_mode[selectedStudyId] ?? null) : null;
   const visibleRunEvidence = resolveRunEvidenceForSelection(runEvidence, selectedStudyId, selectedRunId);
-  const visibleRunDetail = resolveRunDetailForSelection(runDetailState, thread.project_id, selectedStudyId, selectedRunId);
+  const visibleRunDetail = resolveRunDetailForSelection(runDetailState, projectId, selectedStudyId, selectedRunId);
   const currentCompareOwner: ComparisonOwner | null =
     compareBaselineId && compareCandidateId
       ? {
-          projectId: thread.project_id,
+          projectId,
           studyId: selectedStudyId,
           baselineIds: [compareBaselineId],
           candidateIds: [compareCandidateId],
@@ -871,13 +1031,77 @@ function Workspace({
   const visibleComparison = resolveComparisonForSelection(comparisonState, currentCompareOwner);
   const baselineRunId = decision?.report?.baseline_run?.id ?? selectedStudy?.root_run_id ?? null;
   const recommendedRunId = decision?.report?.recommended_run?.id ?? null;
+  const resolvedProjectRoot = health?.project ?? projectRoot ?? null;
 
   const evidenceAnchor = useRef<HTMLDivElement>(null);
-  const inspect = (id: string) => {
+  const inspect = useCallback((id: string) => {
     handleSelectRun(id);
-    setPanel(true);
+    if (!isStudyFirst) setPanel(true);
     requestAnimationFrame(() => evidenceAnchor.current?.scrollIntoView?.({ block: 'start' }));
-  };
+  }, [handleSelectRun, isStudyFirst]);
+
+  // Register safe read/navigation actions into the Cmd+K Command Palette (never approve/unlock/apply).
+  useEffect(() => {
+    if (!onRegisterPaletteActions) return;
+    const actions: PaletteWorkspaceAction[] = [];
+    if (selectedStudyId) {
+      actions.push(
+        {
+          id: 'ws:refresh',
+          category: 'Navigation',
+          title: 'Refresh study state',
+          keywords: ['reload', 'sync'],
+          onSelect: () => void refreshAll(),
+        },
+        {
+          id: 'ws:tab-decision',
+          category: 'Navigation',
+          title: 'Open Morning Summary',
+          keywords: ['report', 'decision', 'apply'],
+          onSelect: () => {
+            if (!isStudyFirst) setPanel(true);
+            setEvidenceTab('decision');
+            requestAnimationFrame(() => evidenceAnchor.current?.scrollIntoView?.({ block: 'start' }));
+          },
+        },
+        {
+          id: 'ws:tab-diff',
+          category: 'Navigation',
+          title: 'Open Run Diff',
+          keywords: ['patch', 'git'],
+          onSelect: () => {
+            if (!isStudyFirst) setPanel(true);
+            setEvidenceTab('diff');
+            requestAnimationFrame(() => evidenceAnchor.current?.scrollIntoView?.({ block: 'start' }));
+          },
+        },
+        {
+          id: 'ws:tab-logs',
+          category: 'Navigation',
+          title: 'Open Run Logs',
+          keywords: ['stdout', 'stderr'],
+          onSelect: () => {
+            if (!isStudyFirst) setPanel(true);
+            setEvidenceTab('logs');
+            requestAnimationFrame(() => evidenceAnchor.current?.scrollIntoView?.({ block: 'start' }));
+          },
+        },
+      );
+      for (const r of runs.slice(0, 20)) {
+        actions.push({
+          id: `run:${r.id}`,
+          category: 'Runs',
+          title: `${r.name} (${r.id})`,
+          subtitle: `${r.status} · epoch ${r.protocol_epoch}`,
+          keywords: [r.metric, r.id],
+          onSelect: () => inspect(r.id),
+        });
+      }
+    }
+    onRegisterPaletteActions({ actions });
+    return () => onRegisterPaletteActions(null);
+  }, [onRegisterPaletteActions, selectedStudyId, runs, isStudyFirst, inspect, refreshAll]);
+
   const shell = useRef<HTMLDivElement>(null);
   function closePanel() {
     cancelPendingRunDetail();
@@ -888,15 +1112,14 @@ function Workspace({
     setFull(false);
     shell.current?.querySelector('textarea')?.focus();
   }
-  const save = <button disabled={temporary || currentChatBusy || remoteBusy || busy}
-            onClick={() => void runAction('Conversation saved.', async () => {
-              await request(api.prefix + '/threads/' + thread.id + '/save', {
-                method: 'POST', body: JSON.stringify({ draft: currentChatDraft, mode: chatMode }),
-              });
-              const latest = drafts.get(key);
-              if (!latest || (latest.draft === currentChatDraft && latest.mode === chatMode)) drafts.delete(key);
-              await sync();
-            })}>Save conversation</button>;
+
+  const handleToggleNotif = () => {
+    if (!notificationsEnabled) {
+      void requestBrowserNotificationPermission();
+    }
+    onToggleNotifications?.();
+  };
+
   const handleCancelIndividualRun = async (targetRunId: string) => {
     const targetStudyId = selectedStudyIdRef.current;
     await runAction(
@@ -904,32 +1127,32 @@ function Workspace({
         res.cancellation_state === 'terminated'
           ? `Run ${res.run_id} confirmed terminated.`
           : `Cancellation requested for run ${res.run_id} (waiting for supervisor confirmation).`,
-      async () => cancelRun(targetRunId, { projectId: thread.project_id, studyId: targetStudyId }),
+      async () => cancelRun(targetRunId, { projectId, studyId: targetStudyId }),
     );
   };
 
-  const handleApproveStudy = async (studyId: string, prepared: PreparedStudyApprovalResponse) => {
+  const handleApproveStudy = async (targetStudyId: string, prepared: PreparedStudyApprovalResponse) => {
     await runAction('Study approved for Auto Mode (approval alone launches nothing).', async () => {
-      await approveStudy(studyId, prepared);
+      await approveStudy(targetStudyId, prepared);
     });
   };
 
-  const handleApproveUnlock = async (studyId: string, prepared: PreparedUnlockApprovalResponse) => {
+  const handleApproveUnlock = async (targetStudyId: string, prepared: PreparedUnlockApprovalResponse) => {
     await runAction('Immutable-path unlock approved (protocol_epoch bumped).', async () => {
-      await approveUnlock(studyId, prepared);
+      await approveUnlock(targetStudyId, prepared);
     });
   };
 
-  const handleRejectUnlock = async (studyId: string, prepared: PreparedUnlockApprovalResponse, reason?: string) => {
+  const handleRejectUnlock = async (targetStudyId: string, prepared: PreparedUnlockApprovalResponse, reason?: string) => {
     await runAction('Immutable-path unlock rejected.', async () => {
-      await rejectUnlock(studyId, prepared, reason);
+      await rejectUnlock(targetStudyId, prepared, reason);
     });
   };
 
   const handleSteerStudy = async (note: string): Promise<boolean> => {
     const targetStudyId = selectedStudyIdRef.current;
     if (!targetStudyId) return false;
-    const scopeKey = steeringScopeKey(thread.project_id, targetStudyId);
+    const scopeKey = steeringScopeKey(projectId, targetStudyId);
     steeringStatus?.set(scopeKey, { state: 'pending', message: 'Saving steering note…' });
     setSteeringState(prev => beginScopedSteeringSubmit(prev, scopeKey));
     const outcome = await runAction('Steering note saved.', async () => {
@@ -957,15 +1180,272 @@ function Workspace({
     return outcome.ok;
   };
 
+  const experimentPanels = selectedStudyId ? (
+    <>
+      <ErrorBoundary title="Auto Mode & Slot Pool" resetKey={selectedStudyId}>
+        <AutoModeBar
+          projectId={projectId}
+          projectRoot={resolvedProjectRoot}
+          temporary={temporary}
+          agentAvailable={health?.acp_available ?? false}
+          study={selectedStudy}
+          readiness={readiness}
+          slotPool={status?.slot_pool ?? null}
+          jobs={status?.jobs ?? []}
+          autoMode={activeAutoMode}
+          steeringDraft={currentSteeringDraft}
+          steeringStatus={currentSteeringStatus}
+          onSteeringDraftChange={note => {
+            if (!currentSteeringScope) return;
+            steeringDrafts?.set(currentSteeringScope, note);
+            setSteeringState(prev => setScopedSteeringDraft(prev, currentSteeringScope, note));
+          }}
+          busy={busy}
+          onStartAutoMode={async () => {
+            const targetId = selectedStudyIdRef.current;
+            if (!targetId) return;
+            await runAction('Auto Mode request accepted.', async () => {
+              await startAutoMode(targetId, {
+                model: selectedModel || undefined,
+                effort: selectedEffort || undefined,
+              });
+            });
+          }}
+          onStopAutoMode={async () => {
+            const targetId = selectedStudyIdRef.current;
+            if (!targetId) return;
+            await runAction('Auto Mode stopped (detached jobs remain independent).', async () => {
+              await stopAutoMode(targetId);
+            });
+          }}
+          onPause={async () => {
+            const targetId = selectedStudyIdRef.current;
+            if (!targetId) return;
+            await runAction('Study paused (detached jobs continue independently).', async () => {
+              await pauseStudy(targetId, 'Paused from Workbench UI');
+            });
+          }}
+          onSteer={handleSteerStudy}
+          onResume={async () => {
+            const targetId = selectedStudyIdRef.current;
+            if (!targetId) return;
+            await runAction('Study resumed.', async () => {
+              await resumeStudy(targetId, 'Resumed from Workbench UI');
+            });
+          }}
+          onCancelRun={handleCancelIndividualRun}
+        />
+      </ErrorBoundary>
+
+      <ErrorBoundary title="Study Readiness" resetKey={selectedStudyId}>
+        <ReadinessCard
+          projectId={projectId}
+          study={selectedStudy}
+          readiness={readiness}
+          busy={busy}
+          onPrepareApproveStudy={sid => handlePrepare(() => prepareApproveStudy(sid))}
+          onApproveStudy={handleApproveStudy}
+          onPrepareApproveUnlock={sid => handlePrepare(() => prepareApproveUnlock(sid))}
+          onApproveUnlock={handleApproveUnlock}
+          onRejectUnlock={handleRejectUnlock}
+        />
+      </ErrorBoundary>
+
+      <ErrorBoundary title="Charts & Lineage Tree" resetKey={selectedStudyId}>
+        <ChartsAndTree
+          reportData={reportData}
+          tree={tree}
+          selectedRunId={selectedRunId}
+          onSelectRun={inspect}
+        />
+      </ErrorBoundary>
+
+      <div ref={evidenceAnchor} className="evidence-anchor" />
+
+      <ErrorBoundary title="Experiment Inspector" resetKey={selectedStudyId}>
+        <ExperimentInspector
+          projectId={projectId}
+          projectRoot={resolvedProjectRoot}
+          studyId={selectedStudyId}
+          runs={runs}
+          jobs={status?.jobs ?? []}
+          runsError={runsError}
+          busy={busy}
+          selectedRunId={selectedRunId}
+          baselineRunId={baselineRunId}
+          recommendedRunId={recommendedRunId}
+          runDetailState={visibleRunDetail}
+          comparisonState={visibleComparison}
+          compareBaselineId={compareBaselineId}
+          compareCandidateId={compareCandidateId}
+          compareAggregation={compareAggregation}
+          onSelectRun={inspect}
+          onRefreshRun={() => {
+            if (selectedRunId) {
+              loadRunDetail(selectedRunId, { isBackgroundRefresh: false, force: true });
+              loadRunEvidence(selectedRunId);
+            }
+          }}
+          onRetryRuns={() => {
+            if (selectedStudyId) void refreshStudyDetails(selectedStudyId);
+          }}
+          onCancelRun={handleCancelIndividualRun}
+          onCompareBaselineChange={handleCompareBaselineChange}
+          onCompareCandidateChange={handleCompareCandidateChange}
+          onCompareAggregationChange={handleCompareAggregationChange}
+          onRunCompare={handleRunCompare}
+        />
+      </ErrorBoundary>
+
+      <ErrorBoundary title="Evidence & Decision Report" resetKey={`${selectedStudyId}:${selectedRunId ?? ''}`}>
+        <EvidenceAndDecision
+          key={selectedRunId}
+          projectId={projectId}
+          initialTab={selectedRunId ? 'diff' : 'decision'}
+          activeTab={evidenceTab}
+          onTabChange={setEvidenceTab}
+          studyId={selectedStudyId}
+          selectedRunId={selectedRunId}
+          runDiff={visibleRunEvidence.diff}
+          runLogs={visibleRunEvidence.logs}
+          runEvidenceLoading={visibleRunEvidence.loading}
+          runDiffError={visibleRunEvidence.diffError}
+          runLogsError={visibleRunEvidence.logsError}
+          decision={decision}
+          busy={busy}
+          onSelectRun={inspect}
+          onCompareRuns={(baseId, candId) => {
+            setCompareBaselineId(baseId);
+            setCompareCandidateId(candId);
+            handleRunCompare([baseId], [candId], compareAggregation);
+          }}
+          onPrepareApplyRun={(sid, runId) => handlePrepare(() => prepareApplyStudyRun(sid, runId))}
+          onApplyRun={async (sid: string, prepared: PreparedApplyApprovalResponse) => {
+            const outcome = await runAction(
+              res =>
+                res.result
+                  ? `Applied run ${prepared.binding.run_id} to review branch ${res.result.branch} at commit ${res.result.commit.slice(0, 12)} (main untouched).`
+                  : `Applied run ${prepared.binding.run_id} to review branch ${prepared.binding.branch} (main untouched).`,
+              async () => applyStudyRun(sid, prepared),
+            );
+            return outcome.ok ? (outcome.value.result ?? null) : null;
+          }}
+        />
+      </ErrorBoundary>
+    </>
+  ) : (
+    <p>Open a study thread or select a study to inspect runs and evidence.</p>
+  );
+
+  if (isStudyFirst && selectedStudyId) {
+    const studyTitle = selectedStudy?.title ?? studyOverview?.title ?? selectedStudyId;
+    return (
+      <div className="app-shell" ref={shell}>
+        <header className="bar thread-bar study-header">
+          <span title={resolvedProjectRoot ?? undefined}>{resolvedProjectRoot?.split('/').at(-1) ?? ''} /</span>
+          <b>{studyTitle}</b>
+          <span className="badge">{selectedStudy?.mode ?? studyOverview?.mode ?? 'study'}</span>
+          {selectedStudy && <span className="badge">{selectedStudy.status} · ep {selectedStudy.protocol_epoch ?? 1}</span>}
+          <small className="push">{sseConnected ? 'Live' : 'Reconnecting…'}</small>
+          {onOpenPalette && (
+            <button type="button" onClick={onOpenPalette} title="Command palette (Ctrl+K / Cmd+K)">⌘K</button>
+          )}
+          {onToggleNotifications && (
+            <button
+              type="button"
+              aria-label={notificationsEnabled ? 'Mute notifications' : 'Enable notifications'}
+              title={notificationsEnabled ? 'Browser notifications on' : 'Browser notifications muted'}
+              onClick={handleToggleNotif}
+            >
+              {notificationsEnabled ? <Bell size={15} aria-hidden="true" /> : <BellOff size={15} aria-hidden="true" />}
+            </button>
+          )}
+          <button type="button" onClick={() => void refreshAll()}>
+            <RefreshCw size={14} aria-hidden="true" /> Refresh
+          </button>
+          {onNewStudyThread && (
+            <button type="button" className="primary" onClick={() => onNewStudyThread(selectedStudyId)}>
+              <Plus size={14} aria-hidden="true" /> New thread
+            </button>
+          )}
+        </header>
+
+        {notice && (
+          <div className={`banner ${notice.kind === 'ok' ? 'banner-ok' : 'banner-error'}`}>
+            {notice.text}
+          </div>
+        )}
+
+        {linkedThreads.length > 0 && onSelectThread && (
+          <div className="study-threads-bar" aria-label="Linked study threads">
+            <small className="muted">Study threads:</small>
+            {linkedThreads.map(t => (
+              <button key={t.id} type="button" className="study-thread-chip" onClick={() => onSelectThread(t.id)}>
+                {t.title}
+                {t.responding && <small> · Responding</small>}
+              </button>
+            ))}
+          </div>
+        )}
+
+        <main className="main-grid study-main">
+          <section aria-label="Experiments" className="column study-dashboard">
+            {!status && !notice ? <LoadingState label="Loading study dashboard…" /> : experimentPanels}
+          </section>
+        </main>
+
+        <NotificationToasts
+          notifications={notifications}
+          onDismiss={id => setNotifications(prev => prev.filter(n => n.id !== id))}
+        />
+      </div>
+    );
+  }
+
+  const save = thread ? (
+    <button
+      type="button"
+      disabled={temporary || currentChatBusy || remoteBusy || busy}
+      onClick={() => void runAction('Conversation saved.', async () => {
+        await request(api.prefix + '/threads/' + thread.id + '/save', {
+          method: 'POST',
+          body: JSON.stringify({ draft: currentChatDraft, mode: chatMode }),
+        });
+        const latest = drafts?.get(key);
+        if (!latest || (latest.draft === currentChatDraft && latest.mode === chatMode)) drafts?.delete(key);
+        await sync();
+      })}
+    >
+      Save conversation
+    </button>
+  ) : null;
+
   const links = [...new Set(currentChatMessages.flatMap(m => m.evidence ?? []))];
   return (
     <div className="app-shell" ref={shell}>
       <header className="bar thread-bar">
         <span title={health?.project}>{health?.project.split('/').at(-1)} /</span>
-        <b title={selectedStudy?.title ?? 'Onboarding'}>{thread.title}</b>
-        <small className="push">{!sseConnected ? 'Reconnecting…' : thread.archived ? 'Archived' : temporary ? 'Temporary' : unsaved ? 'Unsaved' : 'Saved'}</small>
+        <b title={selectedStudy?.title ?? 'Onboarding'}>{thread?.title ?? 'Workspace'}</b>
+        <small className="push">{!sseConnected ? 'Reconnecting…' : thread?.archived ? 'Archived' : temporary ? 'Temporary' : unsaved ? 'Unsaved' : 'Saved'}</small>
+        {selectedStudyId && onOpenStudyDashboard && (
+          <button type="button" onClick={() => onOpenStudyDashboard(selectedStudyId)}>
+            <LayoutDashboard size={15} aria-hidden="true" /> Study Dashboard
+          </button>
+        )}
+        {onToggleNotifications && (
+          <button
+            type="button"
+            aria-label={notificationsEnabled ? 'Mute notifications' : 'Enable notifications'}
+            title={notificationsEnabled ? 'Browser notifications on' : 'Browser notifications muted'}
+            onClick={handleToggleNotif}
+          >
+            {notificationsEnabled ? <Bell size={15} aria-hidden="true" /> : <BellOff size={15} aria-hidden="true" />}
+          </button>
+        )}
         {save}
-        <button aria-expanded={panel} onClick={() => panel ? closePanel() : setPanel(true)}><Icon kind="chart"/>Experiments</button>
+        <button type="button" aria-expanded={panel} onClick={() => panel ? closePanel() : setPanel(true)}>
+          <Icon kind="chart" />Experiments
+        </button>
       </header>
 
       {notice && (
@@ -977,221 +1457,119 @@ function Workspace({
       <main className="main-grid">
         <section className="column">
           {selectedStudy && readiness && (
-            <ReadinessCard
-              compact
-              projectId={thread.project_id}
-              study={selectedStudy}
-              readiness={readiness}
-              busy={busy}
-              onOpenExperiments={() => setPanel(true)}
-              onPrepareApproveStudy={studyId => handlePrepare(() => prepareApproveStudy(studyId))}
-              onApproveStudy={handleApproveStudy}
-              onPrepareApproveUnlock={studyId => handlePrepare(() => prepareApproveUnlock(studyId))}
-              onApproveUnlock={handleApproveUnlock}
-              onRejectUnlock={handleRejectUnlock}
-            />
+            <ErrorBoundary title="Study readiness" resetKey={selectedStudyId}>
+              <ReadinessCard
+                compact
+                projectId={projectId}
+                study={selectedStudy}
+                readiness={readiness}
+                busy={busy}
+                onOpenExperiments={() => setPanel(true)}
+                onPrepareApproveStudy={sid => handlePrepare(() => prepareApproveStudy(sid))}
+                onApproveStudy={handleApproveStudy}
+                onPrepareApproveUnlock={sid => handlePrepare(() => prepareApproveUnlock(sid))}
+                onApproveUnlock={handleApproveUnlock}
+                onRejectUnlock={handleRejectUnlock}
+              />
+            </ErrorBoundary>
           )}
 
-          <React.Suspense fallback={<div role="status">Loading conversation…</div>}>
-            <AgentChat
-              key={currentScope}
-              onboarding={!selectedStudyId}
-              workspace
-              checkConnection={api.checkAgent}
-              agentConfig={agentConfig}
-              model={selectedModel}
-              effort={selectedEffort}
-              onModelChange={handleModelChange}
-              onEffortChange={setSelectedEffort}
-              onAgentConfigUpdate={setAgentConfig}
-              available={!thread.archived && (health?.acp_available ?? false)}
-              turnId={chatState.activeTurnByScope[currentScope]}
-              acpMode={health?.acp_mode ?? 'antigravity'}
-              acpDetail={health?.acp_detail ?? 'Connecting...'}
-              mode={chatMode}
-              onModeChange={mode => {
-                drafts.set(key, { draft: currentChatDraft, mode });
-                setUnsaved(true);
-                setModes(prev => ({ ...prev, [currentScope]: mode }));
-              }}
-              messages={currentChatMessages}
-              liveEvents={currentLiveChatEvents}
-              draft={currentChatDraft}
-              onDraftChange={text => {
-                drafts.set(key, { draft: text, mode: chatMode });
-                setUnsaved(true);
-                setChatState(prev => setScopedChatDraft(prev, currentScope, text));
-              }}
-              busy={currentChatBusy || remoteBusy}
-              onSend={handleSendChat}
-              onCancel={remoteBusy && !pending.has(key) ? undefined : handleCancelChat}
-            />
-          </React.Suspense>
+          <ErrorBoundary title="Conversation" resetKey={currentScope}>
+            <React.Suspense fallback={<LoadingState label="Loading conversation…" />}>
+              <AgentChat
+                key={currentScope}
+                onboarding={!selectedStudyId}
+                workspace
+                checkConnection={api.checkAgent}
+                agentConfig={agentConfig}
+                model={selectedModel}
+                effort={selectedEffort}
+                onModelChange={handleModelChange}
+                onEffortChange={setSelectedEffort}
+                onAgentConfigUpdate={setAgentConfig}
+                available={!thread?.archived && (health?.acp_available ?? false)}
+                turnId={chatState.activeTurnByScope[currentScope]}
+                acpMode={health?.acp_mode ?? 'antigravity'}
+                acpDetail={health?.acp_detail ?? 'Connecting...'}
+                mode={chatMode}
+                onModeChange={mode => {
+                  drafts?.set(key, { draft: currentChatDraft, mode });
+                  setUnsaved(true);
+                  setModes(prev => ({ ...prev, [currentScope]: mode }));
+                }}
+                messages={currentChatMessages}
+                liveEvents={currentLiveChatEvents}
+                draft={currentChatDraft}
+                onDraftChange={text => {
+                  drafts?.set(key, { draft: text, mode: chatMode });
+                  setUnsaved(true);
+                  setChatState(prev => setScopedChatDraft(prev, currentScope, text));
+                }}
+                busy={currentChatBusy || remoteBusy}
+                onSend={handleSendChat}
+                onCancel={remoteBusy && !pending?.has(key) ? undefined : handleCancelChat}
+              />
+            </React.Suspense>
+          </ErrorBoundary>
 
-          {selectedStudyId && links.length > 0 && <div className="run-links">{links.map(id =>
-            <button key={id} onClick={() => inspect(id)}>Inspect {id}</button>)}</div>}
+          {selectedStudyId && links.length > 0 && (
+            <div className="run-links">
+              {links.map(id => <button type="button" key={id} onClick={() => inspect(id)}>Inspect {id}</button>)}
+            </div>
+          )}
         </section>
 
-        {panel && <section aria-label="Experiments" className={'column experiments' + (full ? ' full' : '')}
-          style={{ width }} onKeyDown={e => {
-            if (e.key === 'Escape' && !shell.current?.querySelector('[role="dialog"]')) closePanel();
-          }}>
-          <div className="grip" role="separator" aria-label="Resize experiments" aria-orientation="vertical"
-            tabIndex={0} aria-valuenow={width} aria-valuemin={340} aria-valuemax={1000}
-            onPointerDown={e => e.currentTarget.setPointerCapture(e.pointerId)}
-            onPointerMove={e => {
-              if (e.currentTarget.hasPointerCapture(e.pointerId)) setWidth(Math.min(1000, Math.max(340, window.innerWidth - e.clientX)));
-            }}
+        {panel && (
+          <section
+            aria-label="Experiments"
+            className={'column experiments' + (full ? ' full' : '')}
+            style={{ width }}
             onKeyDown={e => {
-              if (e.key === 'ArrowLeft' || e.key === 'ArrowRight')
-                setWidth(w => Math.min(1000, Math.max(340, w + (e.key === 'ArrowLeft' ? 32 : -32))));
-            }}/>
-          <div className="bar panel-bar"><b>Experiments</b>
-            <button className="push" onClick={() => void refreshAll()}>Refresh</button>
-            <button onClick={() => setFull(!full)}>{full ? 'Restore' : 'Expand'}</button>
-            <button autoFocus aria-label="Close experiments" onClick={closePanel}>✕</button></div>
-          {!selectedStudyId && <p>Open a study thread to inspect runs and evidence.</p>}
-          {selectedStudyId && <>
-          <AutoModeBar
-            projectId={thread.project_id}
-            projectRoot={health?.project ?? null}
-            temporary={temporary}
-            agentAvailable={health?.acp_available ?? false}
-            study={selectedStudy}
-            readiness={readiness}
-            slotPool={status?.slot_pool ?? null}
-            jobs={status?.jobs ?? []}
-            autoMode={activeAutoMode}
-            steeringDraft={currentSteeringDraft}
-            steeringStatus={currentSteeringStatus}
-            onSteeringDraftChange={note => {
-              if (!currentSteeringScope) return;
-              steeringDrafts?.set(currentSteeringScope, note);
-              setSteeringState(prev => setScopedSteeringDraft(prev, currentSteeringScope, note));
+              if (e.key === 'Escape' && !shell.current?.querySelector('[role="dialog"]')) closePanel();
             }}
-            busy={busy}
-            onStartAutoMode={async () => {
-              const targetId = selectedStudyIdRef.current;
-              if (!targetId) return;
-              await runAction('Auto Mode request accepted.', async () => {
-                await startAutoMode(targetId, {
-                  model: selectedModel || undefined,
-                  effort: selectedEffort || undefined,
-                });
-              });
-            }}
-            onStopAutoMode={async () => {
-              const targetId = selectedStudyIdRef.current;
-              if (!targetId) return;
-              await runAction('Auto Mode stopped (detached jobs remain independent).', async () => {
-                await stopAutoMode(targetId);
-              });
-            }}
-            onPause={async () => {
-              const targetId = selectedStudyIdRef.current;
-              if (!targetId) return;
-              await runAction('Study paused (detached jobs continue independently).', async () => {
-                await pauseStudy(targetId, 'Paused from Workbench UI');
-              });
-            }}
-            onSteer={handleSteerStudy}
-            onResume={async () => {
-              const targetId = selectedStudyIdRef.current;
-              if (!targetId) return;
-              await runAction('Study resumed.', async () => {
-                await resumeStudy(targetId, 'Resumed from Workbench UI');
-              });
-            }}
-            onCancelRun={handleCancelIndividualRun}
-          />
-
-          <ReadinessCard
-            projectId={thread.project_id}
-            study={selectedStudy}
-            readiness={readiness}
-            busy={busy}
-            onPrepareApproveStudy={studyId => handlePrepare(() => prepareApproveStudy(studyId))}
-            onApproveStudy={handleApproveStudy}
-            onPrepareApproveUnlock={studyId => handlePrepare(() => prepareApproveUnlock(studyId))}
-            onApproveUnlock={handleApproveUnlock}
-            onRejectUnlock={handleRejectUnlock}
-          />
-
-          <ChartsAndTree
-            reportData={reportData}
-            tree={tree}
-            selectedRunId={selectedRunId}
-            onSelectRun={inspect}
-          />
-
-          <div ref={evidenceAnchor} className="evidence-anchor"/>
-          <ExperimentInspector
-            projectId={thread.project_id}
-            projectRoot={health?.project ?? null}
-            studyId={selectedStudyId}
-            runs={runs}
-            jobs={status?.jobs ?? []}
-            runsError={runsError}
-            busy={busy}
-            selectedRunId={selectedRunId}
-            baselineRunId={baselineRunId}
-            recommendedRunId={recommendedRunId}
-            runDetailState={visibleRunDetail}
-            comparisonState={visibleComparison}
-            compareBaselineId={compareBaselineId}
-            compareCandidateId={compareCandidateId}
-            compareAggregation={compareAggregation}
-            onSelectRun={inspect}
-            onRefreshRun={() => {
-              if (selectedRunId) {
-                loadRunDetail(selectedRunId, { isBackgroundRefresh: false, force: true });
-                loadRunEvidence(selectedRunId);
-              }
-            }}
-            onRetryRuns={() => {
-              if (selectedStudyId) void refreshStudyDetails(selectedStudyId);
-            }}
-            onCancelRun={handleCancelIndividualRun}
-            onCompareBaselineChange={handleCompareBaselineChange}
-            onCompareCandidateChange={handleCompareCandidateChange}
-            onCompareAggregationChange={handleCompareAggregationChange}
-            onRunCompare={handleRunCompare}
-          />
-
-          <EvidenceAndDecision
-            key={selectedRunId}
-            projectId={thread.project_id}
-            initialTab={selectedRunId ? 'diff' : 'decision'}
-            studyId={selectedStudyId}
-            selectedRunId={selectedRunId}
-            runDiff={visibleRunEvidence.diff}
-            runLogs={visibleRunEvidence.logs}
-            runEvidenceLoading={visibleRunEvidence.loading}
-            runDiffError={visibleRunEvidence.diffError}
-            runLogsError={visibleRunEvidence.logsError}
-            decision={decision}
-            busy={busy}
-            onSelectRun={inspect}
-            onCompareRuns={(baseId, candId) => {
-              setCompareBaselineId(baseId);
-              setCompareCandidateId(candId);
-              handleRunCompare([baseId], [candId], compareAggregation);
-            }}
-            onPrepareApplyRun={(studyId, runId) => handlePrepare(() => prepareApplyStudyRun(studyId, runId))}
-            onApplyRun={async (studyId: string, prepared: PreparedApplyApprovalResponse) => {
-              const outcome = await runAction(
-                res =>
-                  res.result
-                    ? `Applied run ${prepared.binding.run_id} to review branch ${res.result.branch} at commit ${res.result.commit.slice(0, 12)} (main untouched).`
-                    : `Applied run ${prepared.binding.run_id} to review branch ${prepared.binding.branch} (main untouched).`,
-                async () => applyStudyRun(studyId, prepared),
-              );
-              return outcome.ok ? (outcome.value.result ?? null) : null;
-            }}
-          />
-          </>}
-        </section>}
+          >
+            <div
+              className="grip"
+              role="separator"
+              aria-label="Resize experiments"
+              aria-orientation="vertical"
+              tabIndex={0}
+              aria-valuenow={width}
+              aria-valuemin={340}
+              aria-valuemax={1000}
+              onPointerDown={e => e.currentTarget.setPointerCapture(e.pointerId)}
+              onPointerMove={e => {
+                if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                  const next = clampExperimentsWidth(window.innerWidth - e.clientX);
+                  setWidth(next);
+                  onPanelWidthChange?.(next);
+                }
+              }}
+              onKeyDown={e => {
+                if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+                  setWidth(w => {
+                    const next = clampExperimentsWidth(w + (e.key === 'ArrowLeft' ? 32 : -32));
+                    onPanelWidthChange?.(next);
+                    return next;
+                  });
+                }
+              }}
+            />
+            <div className="bar panel-bar">
+              <b>Experiments</b>
+              <button type="button" className="push" onClick={() => void refreshAll()}>Refresh</button>
+              <button type="button" onClick={() => setFull(!full)}>{full ? 'Restore' : 'Expand'}</button>
+              <button type="button" autoFocus aria-label="Close experiments" onClick={closePanel}>✕</button>
+            </div>
+            {experimentPanels}
+          </section>
+        )}
       </main>
+
+      <NotificationToasts
+        notifications={notifications}
+        onDismiss={id => setNotifications(prev => prev.filter(n => n.id !== id))}
+      />
     </div>
   );
-};
+}

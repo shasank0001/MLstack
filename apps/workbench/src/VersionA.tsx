@@ -1,29 +1,63 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { request } from './api.js';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  BarChart3,
+  FolderOpen,
+  GitBranch,
+  Monitor,
+  Moon,
+  PanelLeft,
+  Plus,
+  Search,
+  SquarePen,
+  Sun,
+} from 'lucide-react';
+import { pickFolder, request } from './api.js';
+import { CommandPalette, type CommandPaletteItem } from './components/ui/CommandPalette.js';
+import {
+  applyDocumentTheme,
+  clampExperimentsWidth,
+  loadPreferences,
+  nextThemePreference,
+  resolveIsDark,
+  savePreferences,
+  type ThemePreference,
+  type WorkbenchPreferences,
+} from './preferences.js';
 import { conversationKey } from './state.js';
-import type { Conversation, Registry, Thread } from './types.js';
+import type {
+  Conversation,
+  Registry,
+  StudyOverviewItem,
+  StudyWorkspaceProps,
+  Thread,
+  WorkspacePaletteContribution,
+} from './types.js';
 
 type Project = Registry['projects'][number];
-type Study = { id: string; title: string; active: boolean; coordinator: string | null; review: string | null; baseline: string | null };
+type Study = StudyOverviewItem;
 type Item = Pick<Thread, 'id' | 'study_id' | 'title' | 'archived'> & { responding: boolean };
 type Overview = { project_id: string; initialized: boolean; threads: Item[]; studies: Study[] };
 type Action = 'Add project' | 'Relink' | 'Set up project' | 'New study' | 'New thread' | 'Adopt baseline' |
   'Rename' | 'Archive' | 'Reopen' | 'Clear history' | 'Forget project';
 type Dialog = { action: Action; project?: Project; thread?: Thread; study?: Study };
 type Run = { id: string; name: string; metric: string; protocol_epoch: number };
+type LastSelection = { kind: 'study'; studyId: string } | { kind: 'thread'; threadId: string };
+type ActiveView = { kind: 'study'; studyId: string } | { kind: 'thread'; thread: Thread } | null;
+
 const base = (id: string) => '/api/projects/' + encodeURIComponent(id);
 const name = (p: Project) => p.root.split('/').at(-1)!;
 const short = (p: Project) => name(p).split(/[-_ ]+/).map(part => part[0]).join('').slice(0, 2).toUpperCase() || 'ML';
 
-const paths = {
-  panel: 'M3 4h18v16H3zM10 4v16', search: 'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0Zm-2 5 6 6',
-  add: 'M12 5v14M5 12h14', edit: 'M13 4H4v16h16v-9M10 14l1-4 8-8 3 3-8 8z',
-  study: 'M5 3v12a5 5 0 0 0 5 5h9M5 8h14m-2-2 2 2-2 2m0 8 2 2-2 2',
-  moon: 'M20 15A9 9 0 0 1 9 3a9 9 0 1 0 11 12Z',
-  chart: 'M3 4h18v16H3zM14 4v16M6 15l3-5 2 2',
-};
-export function Icon({ kind }: { kind: keyof typeof paths }) {
-  return <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" strokeLinecap="round" aria-hidden><path d={paths[kind]} /></svg>;
+export function Icon({ kind }: { kind: 'panel' | 'search' | 'add' | 'edit' | 'study' | 'moon' | 'chart' }) {
+  switch (kind) {
+    case 'panel': return <PanelLeft size={17} aria-hidden="true" />;
+    case 'search': return <Search size={16} aria-hidden="true" />;
+    case 'add': return <Plus size={17} aria-hidden="true" />;
+    case 'edit': return <SquarePen size={16} aria-hidden="true" />;
+    case 'study': return <GitBranch size={16} aria-hidden="true" />;
+    case 'moon': return <Moon size={16} aria-hidden="true" />;
+    case 'chart': return <BarChart3 size={16} aria-hidden="true" />;
+  }
 }
 
 function ActionForm({ dialog, overview, submit, cancel }: {
@@ -32,9 +66,13 @@ function ActionForm({ dialog, overview, submit, cancel }: {
   const { action, project, thread, study } = dialog;
   const ref = useRef<HTMLDialogElement>(null);
   const [busy, setBusy] = useState(false);
+  const [picking, setPicking] = useState(false);
+  const [pickerMessage, setPickerMessage] = useState('');
   const [error, setError] = useState('');
   const [runs, setRuns] = useState<Run[]>();
   const [auto, setAuto] = useState(false);
+  const [rootPath, setRootPath] = useState(project?.root ?? '');
+
   useEffect(() => {
     const el = ref.current!;
     el.showModal();
@@ -44,6 +82,25 @@ function ActionForm({ dialog, overview, submit, cancel }: {
     }
     return () => el.close();
   }, [action, project]);
+
+  const handleBrowse = async () => {
+    if (picking || busy) return;
+    setPicking(true);
+    setPickerMessage('');
+    try {
+      const picked = await pickFolder(rootPath.trim() || undefined);
+      if (picked.unavailable) {
+        setPickerMessage(picked.error ?? 'Folder picker unavailable. Enter the absolute directory path manually.');
+      } else if (!picked.cancelled && picked.path) {
+        setRootPath(picked.path);
+      }
+    } catch (e) {
+      setPickerMessage(e instanceof Error ? e.message : String(e));
+    } finally {
+      setPicking(false);
+    }
+  };
+
   return <dialog ref={ref} aria-label={action} onCancel={e => { e.preventDefault(); if (!busy) cancel(); }}>
     <form onSubmit={async event => {
       event.preventDefault();
@@ -55,14 +112,37 @@ function ActionForm({ dialog, overview, submit, cancel }: {
       <h2>{action}</h2>
       {project && <small>{project.root}</small>}
       {thread && <strong>{thread.title}</strong>}
-      {(action === 'Add project' || action === 'Relink') &&
-        <label>Absolute directory<input name="root" defaultValue={project?.root} required placeholder="/home/me/research" /></label>}
+      {(action === 'Add project' || action === 'Relink') && (
+        <div className="field-stack">
+          <label>Absolute directory
+            <div className="browse-row">
+              <input
+                name="root"
+                value={rootPath}
+                onChange={e => setRootPath(e.target.value)}
+                required
+                placeholder="/home/me/research"
+              />
+              <button
+                type="button"
+                className="browse-btn"
+                disabled={busy || picking}
+                onClick={() => void handleBrowse()}
+              >
+                <FolderOpen size={14} aria-hidden="true" />
+                {picking ? 'Browsing…' : 'Browse…'}
+              </button>
+            </div>
+          </label>
+          {pickerMessage && <small role="status" className="picker-hint">{pickerMessage}</small>}
+        </div>
+      )}
       {action === 'Relink' && <p>Attach this project's private conversations to the specified checkout.</p>}
       {action === 'Set up project' && <p>Create the local .mlstack directory and experiment ledger. No training will start.</p>}
       {action === 'Forget project' && <p>Delete all private conversations for this project. Files and experiment evidence will stay in place.</p>}
       {action === 'Clear history' && <p>Delete this thread’s messages and saved draft permanently.</p>}
       {action === 'New thread' && <label>Study<select name="study" defaultValue={study?.id ?? ''}>
-        <option value="">Onboarding</option>{overview?.studies.map(s => <option key={s.id} value={s.id}>{s.title} · {s.id}</option>)}
+        <option value="">Repo / Onboarding</option>{overview?.studies.map(s => <option key={s.id} value={s.id}>{s.title} · {s.id}</option>)}
       </select></label>}
       {['Rename', 'New thread', 'New study'].includes(action) &&
         <label>Title<input required pattern=".*\S.*" maxLength={160} name="title" defaultValue={thread?.title} /></label>}
@@ -89,87 +169,246 @@ function ActionForm({ dialog, overview, submit, cancel }: {
   </dialog>;
 }
 
-export function VersionA({ render }: { render: (props: Conversation) => React.ReactNode }) {
+function readSystemDark(): boolean {
+  return window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false;
+}
+
+export function VersionA({
+  render,
+  renderStudy,
+}: {
+  render: (props: Conversation) => React.ReactNode;
+  renderStudy?: (props: StudyWorkspaceProps) => React.ReactNode;
+}) {
+  const initialPrefs = useMemo(() => loadPreferences(), []);
   const [registry, setRegistry] = useState<Registry>();
   const [views, setViews] = useState(new Map<string, Overview>());
   const [project, setProject] = useState('');
-  const [thread, setThread] = useState<Thread>();
+  const [activeView, setActiveView] = useState<ActiveView>(null);
   const [dialog, setDialog] = useState<Dialog>();
   const [error, setError] = useState('');
   const [search, setSearch] = useState('');
-  const [dark, setDark] = useState(() => window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false);
-  const [hidden, setHidden] = useState(() => window.innerWidth < 760);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [workspacePalette, setWorkspacePalette] = useState<WorkspacePaletteContribution | null>(null);
+  const [prefs, setPrefs] = useState<WorkbenchPreferences>(initialPrefs);
+  const [systemDark, setSystemDark] = useState<boolean>(readSystemDark);
+  const [hidden, setHidden] = useState<boolean>(() =>
+    initialPrefs.sidebarHidden !== null ? initialPrefs.sidebarHidden : window.innerWidth < 760,
+  );
   const [tab] = useState(() => crypto.randomUUID());
+
   const drafts = useRef<Conversation['drafts']>(new Map()).current;
   const pending = useRef<Conversation['pending']>(new Map()).current;
   const steeringDrafts = useRef<NonNullable<Conversation['steeringDrafts']>>(new Map()).current;
   const steeringStatus = useRef<NonNullable<Conversation['steeringStatus']>>(new Map()).current;
-  const last = useRef(new Map<string, string>()).current;
+  const lastSelection = useRef(new Map<string, LastSelection>()).current;
   const navigation = useRef(0);
   const refresh = useRef(0);
   const input = useRef<HTMLInputElement>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
+
+  const dark = resolveIsDark(prefs.theme, systemDark);
+
+  useEffect(() => {
+    applyDocumentTheme(prefs.theme, dark);
+  }, [prefs.theme, dark]);
+
+  useEffect(() => {
+    const mq = window.matchMedia?.('(prefers-color-scheme: dark)');
+    if (!mq || typeof mq.addEventListener !== 'function') return;
+    const onChange = (event: MediaQueryListEvent) => setSystemDark(event.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  const updatePrefs = useCallback((patch: Partial<WorkbenchPreferences>) => {
+    setPrefs(prev => {
+      const next: WorkbenchPreferences = {
+        ...prev,
+        ...patch,
+        experimentsWidth:
+          patch.experimentsWidth !== undefined
+            ? clampExperimentsWidth(patch.experimentsWidth)
+            : prev.experimentsWidth,
+      };
+      savePreferences(next);
+      return next;
+    });
+  }, []);
+
+  const setSidebarHidden = useCallback(
+    (next: boolean | ((prev: boolean) => boolean)) => {
+      setHidden(prev => {
+        const value = typeof next === 'function' ? next(prev) : next;
+        updatePrefs({ sidebarHidden: value });
+        return value;
+      });
+    },
+    [updatePrefs],
+  );
+
+  const cycleTheme = useCallback(() => {
+    updatePrefs({ theme: nextThemePreference(prefs.theme) });
+  }, [prefs.theme, updatePrefs]);
+
+  const setTheme = useCallback(
+    (theme: ThemePreference) => {
+      updatePrefs({ theme });
+    },
+    [updatePrefs],
+  );
+
+  const toggleNotifications = useCallback(() => {
+    updatePrefs({ notificationsEnabled: !prefs.notificationsEnabled });
+  }, [prefs.notificationsEnabled, updatePrefs]);
+
+  const handlePanelWidthChange = useCallback(
+    (width: number) => {
+      updatePrefs({ experimentsWidth: width });
+    },
+    [updatePrefs],
+  );
+
   const current = registry?.projects.find(p => p.id === project);
   const view = views.get(project);
-  const study = view?.studies.find(s => s.id === thread?.study_id);
+  const activeThread = activeView?.kind === 'thread' ? activeView.thread : undefined;
+  const activeStudyId =
+    activeView?.kind === 'study'
+      ? activeView.studyId
+      : activeView?.kind === 'thread'
+        ? activeView.thread.study_id
+        : null;
+  const study = view?.studies.find(s => s.id === activeStudyId);
 
-  const select = useCallback(async (id: string, overview?: Overview, requested?: string) => {
-    const ticket = ++navigation.current;
-    setProject(id);
-    setThread(undefined);
-    setError('');
-    const item = overview?.threads.find(t => t.id === (requested ?? last.get(id))) ??
-      overview?.threads.find(t => !t.archived);
-    if (!item) return;
-    try {
-      const next = await request<Thread>(base(id) + '/threads/' + item.id);
-      if (ticket !== navigation.current) return;
-      if (next.project_id !== id || next.id !== item.id || next.study_id !== item.study_id) throw new Error('Thread changed. Refresh the project.');
-      last.set(id, next.id);
-      setThread(next);
+  const selectStudy = useCallback(
+    (id: string, studyId: string) => {
+      ++navigation.current;
+      setProject(id);
+      setActiveView({ kind: 'study', studyId });
+      lastSelection.set(id, { kind: 'study', studyId });
+      setError('');
       if (window.innerWidth < 760) setHidden(true);
-    } catch (e) { if (ticket === navigation.current) setError(String(e)); }
-  }, [last]);
+    },
+    [lastSelection],
+  );
 
-  const load = useCallback(async (target?: string, requested?: string) => {
-    const ticket = ++refresh.current;
-    const origin = navigation.current;
-    try {
-      const data = await request<Registry>('/api/projects');
-      const map = new Map<string, Overview>();
-      await Promise.all(data.projects.filter(p => p.online).map(async p => {
-        try {
-          const value = await request<Overview>(base(p.id) + '/overview');
-          if (value.project_id === p.id) map.set(p.id, value);
-        } catch { /* Leave unreadable projects unavailable until the next refresh. */ }
-      }));
-      if (ticket !== refresh.current) return;
-      setRegistry(data);
-      setViews(map);
-      if (target !== undefined && origin === navigation.current) {
-        const id = data.projects.find(p => p.id === (target || data.launch))?.id ?? data.projects[0]?.id ?? '';
-        await select(id, map.get(id), requested);
+  const select = useCallback(
+    async (id: string, overview?: Overview, requested?: string) => {
+      const ticket = ++navigation.current;
+      setProject(id);
+      setActiveView(null);
+      setError('');
+
+      let item: Item | undefined;
+      if (requested) {
+        item = overview?.threads.find(t => t.id === requested);
+      } else {
+        const saved = lastSelection.get(id);
+        if (saved?.kind === 'study' && renderStudy && overview?.studies.some(s => s.id === saved.studyId)) {
+          setActiveView({ kind: 'study', studyId: saved.studyId });
+          if (window.innerWidth < 760) setHidden(true);
+          return;
+        }
+        if (saved?.kind === 'thread') {
+          item = overview?.threads.find(t => t.id === saved.threadId);
+        }
+        if (!item) {
+          item = overview?.threads.find(t => !t.archived);
+        }
+        if (!item && renderStudy && overview && overview.studies.length > 0) {
+          const firstStudy = overview.studies[0]!;
+          setActiveView({ kind: 'study', studyId: firstStudy.id });
+          lastSelection.set(id, { kind: 'study', studyId: firstStudy.id });
+          if (window.innerWidth < 760) setHidden(true);
+          return;
+        }
       }
-    } catch (e) { if (ticket === refresh.current) setError(String(e)); }
-  }, [select]);
+
+      if (!item) return;
+      try {
+        const next = await request<Thread>(base(id) + '/threads/' + item.id);
+        if (ticket !== navigation.current) return;
+        if (next.project_id !== id || next.id !== item.id || next.study_id !== item.study_id) {
+          throw new Error('Thread changed. Refresh the project.');
+        }
+        lastSelection.set(id, { kind: 'thread', threadId: next.id });
+        setActiveView({ kind: 'thread', thread: next });
+        if (window.innerWidth < 760) setHidden(true);
+      } catch (e) {
+        if (ticket === navigation.current) setError(String(e));
+      }
+    },
+    [lastSelection, renderStudy],
+  );
+
+  const load = useCallback(
+    async (target?: string, requested?: string, requestedStudyId?: string) => {
+      const ticket = ++refresh.current;
+      const origin = navigation.current;
+      try {
+        const data = await request<Registry>('/api/projects');
+        const map = new Map<string, Overview>();
+        await Promise.all(
+          data.projects.filter(p => p.online).map(async p => {
+            try {
+              const value = await request<Overview>(base(p.id) + '/overview');
+              if (value.project_id === p.id) map.set(p.id, value);
+            } catch {
+              /* Leave unreadable projects unavailable until the next refresh. */
+            }
+          }),
+        );
+        if (ticket !== refresh.current) return;
+        setRegistry(data);
+        setViews(map);
+        if (target !== undefined && origin === navigation.current) {
+          const id = data.projects.find(p => p.id === (target || data.launch))?.id ?? data.projects[0]?.id ?? '';
+          if (requestedStudyId && renderStudy) {
+            selectStudy(id, requestedStudyId);
+          } else {
+            await select(id, map.get(id), requested);
+          }
+        }
+      } catch (e) {
+        if (ticket === refresh.current) setError(String(e));
+      }
+    },
+    [select, selectStudy, renderStudy],
+  );
+
   useEffect(() => {
     void load('');
-    return () => { ++navigation.current; ++refresh.current; };
+    return () => {
+      ++navigation.current;
+      ++refresh.current;
+    };
   }, [load]);
+
   useEffect(() => {
     if (dialog || !registry) return;
     const timer = setTimeout(() => void load(), 4000);
     return () => clearTimeout(timer);
   }, [dialog, registry, load]);
+
   useEffect(() => {
     function key(e: KeyboardEvent) {
       if (dialog || !(e.ctrlKey || e.metaKey)) return;
-      if (e.key === 'k') {
-        e.preventDefault(); setHidden(false); requestAnimationFrame(() => input.current?.focus());
-      } else if (e.key === 'b') { e.preventDefault(); setHidden(prev => !prev); }
+      const lowered = e.key.toLowerCase();
+      if (lowered === 'k' && !e.shiftKey) {
+        e.preventDefault();
+        setPaletteOpen(prev => !prev);
+      } else if (lowered === 'f' && e.shiftKey) {
+        e.preventDefault();
+        setSidebarHidden(false);
+        requestAnimationFrame(() => input.current?.focus());
+      } else if (lowered === 'b' && !e.shiftKey) {
+        e.preventDefault();
+        setSidebarHidden(prev => !prev);
+      }
     }
     window.addEventListener('keydown', key);
     return () => window.removeEventListener('keydown', key);
-  }, [dialog]);
+  }, [dialog, setSidebarHidden]);
 
   async function submit(data: FormData) {
     if (!dialog) return;
@@ -178,25 +417,38 @@ export function VersionA({ render }: { render: (props: Conversation) => React.Re
     const post = <T,>(path: string, body: object) => request<T>(path, { method: 'POST', body: JSON.stringify(body) });
     let id = p?.id ?? '';
     let desired = t?.id;
+    let desiredStudy: string | undefined;
     const path = base(id);
-    if (action === 'Add project') id = (await post<{ id: string }>('/api/projects', { root: field('root'), confirmed: true })).id;
-    else if (action === 'New thread') {
+    if (action === 'Add project') {
+      id = (await post<{ id: string }>('/api/projects', { root: field('root'), confirmed: true })).id;
+    } else if (action === 'New thread') {
       desired = (await post<Item>(path + '/threads', { title: field('title'), study_id: field('study') || null })).id;
     } else if (action === 'New study') {
       const config = field('config');
       const { study: created } = await post<{ study: Study }>(path + '/studies', {
-        title: field('title'), hypothesis: field('hypothesis'),
+        title: field('title'),
+        hypothesis: field('hypothesis'),
         ...(config && { mode: 'autonomous', config: JSON.parse(config) }),
       });
       setSearch('');
+      if (renderStudy) {
+        await load(id, undefined, created.id);
+        setDialog(undefined);
+        return;
+      }
       await load(id);
       setDialog({ action: 'New thread', project: p, study: created });
       return;
     } else if (action === 'Adopt baseline' && s) {
       await post(path + '/studies/' + encodeURIComponent(s.id) + '/adopt-baseline', { run_id: field('run') });
+      desiredStudy = activeView?.kind === 'study' ? activeView.studyId : undefined;
     } else if (t) {
       const operation = action === 'Clear history' ? 'clear' : action === 'Rename' ? 'rename' : 'archive';
-      await post(path + '/threads/' + t.id + '/' + operation, { title: field('title'), archived: action === 'Archive', confirmed: true });
+      await post(path + '/threads/' + t.id + '/' + operation, {
+        title: field('title'),
+        archived: action === 'Archive',
+        confirmed: true,
+      });
       if (operation === 'clear') drafts.delete(conversationKey(t));
     } else {
       const operation = action === 'Set up project' ? 'setup' : action === 'Relink' ? 'relink' : 'forget';
@@ -209,24 +461,151 @@ export function VersionA({ render }: { render: (props: Conversation) => React.Re
             steeringStatus.delete(key);
           }
         }
-        last.delete(id); id = '';
+        lastSelection.delete(id);
+        id = '';
       }
     }
     setSearch('');
-    await load(id, desired);
+    await load(id, desired, desiredStudy);
     setDialog(undefined);
   }
 
-  const available = thread && view?.threads.find(t => t.id === thread.id && t.study_id === thread.study_id);
-  const query = search.trim().toLowerCase();
   const projects = registry?.projects ?? [];
+  const paletteItems = useMemo<CommandPaletteItem[]>(() => {
+    const items: CommandPaletteItem[] = [];
+    for (const p of projects) {
+      const v = views.get(p.id);
+      items.push({
+        id: `project:${p.id}`,
+        category: 'Projects',
+        title: name(p),
+        subtitle: p.root,
+        keywords: [p.id, p.online ? 'online' : 'offline'],
+        onSelect: () => void select(p.id, v),
+      });
+      if (v) {
+        for (const s of v.studies) {
+          items.push({
+            id: `study:${p.id}:${s.id}`,
+            category: 'Studies',
+            title: s.title,
+            subtitle: `${name(p)} · ${s.id}`,
+            keywords: [s.review ?? '', s.coordinator ?? '', s.active ? 'running' : ''],
+            onSelect: () => {
+              if (renderStudy) selectStudy(p.id, s.id);
+              else {
+                const firstThread = v.threads.find(t => t.study_id === s.id);
+                if (firstThread) void select(p.id, v, firstThread.id);
+              }
+            },
+          });
+        }
+        for (const t of v.threads) {
+          items.push({
+            id: `thread:${p.id}:${t.id}`,
+            category: 'Threads',
+            title: t.title,
+            subtitle: `${name(p)}${t.study_id ? ` · study ${t.study_id}` : ' · repo'}`,
+            keywords: [t.archived ? 'archived' : 'active'],
+            onSelect: () => void select(p.id, v, t.id),
+          });
+        }
+      }
+    }
+
+    for (const action of workspacePalette?.actions ?? []) {
+      items.push(action);
+    }
+
+    items.push(
+      {
+        id: 'nav:toggle-sidebar',
+        category: 'Navigation',
+        title: hidden ? 'Show sidebar' : 'Hide sidebar',
+        keywords: ['sidebar', 'panel'],
+        onSelect: () => setSidebarHidden(prev => !prev),
+      },
+      {
+        id: 'nav:add-project',
+        category: 'Navigation',
+        title: 'Add project…',
+        keywords: ['open', 'folder', 'repo'],
+        onSelect: () => setDialog({ action: 'Add project' }),
+      },
+    );
+    if (current && view) {
+      items.push({
+        id: 'nav:new-study',
+        category: 'Navigation',
+        title: view.initialized ? 'New study…' : 'Set up project…',
+        keywords: ['create', 'study', 'init'],
+        onSelect: () => setDialog({ project: current, action: view.initialized ? 'New study' : 'Set up project' }),
+      });
+      items.push({
+        id: 'nav:new-thread',
+        category: 'Navigation',
+        title: 'New thread…',
+        keywords: ['chat', 'conversation'],
+        onSelect: () => setDialog({ project: current, study, action: 'New thread' }),
+      });
+    }
+
+    items.push(
+      {
+        id: 'theme:system',
+        category: 'Appearance',
+        title: `Theme: System${prefs.theme === 'system' ? ' (active)' : ''}`,
+        keywords: ['dark', 'light', 'auto'],
+        onSelect: () => setTheme('system'),
+      },
+      {
+        id: 'theme:light',
+        category: 'Appearance',
+        title: `Theme: Light${prefs.theme === 'light' ? ' (active)' : ''}`,
+        keywords: ['appearance', 'bright'],
+        onSelect: () => setTheme('light'),
+      },
+      {
+        id: 'theme:dark',
+        category: 'Appearance',
+        title: `Theme: Dark${prefs.theme === 'dark' ? ' (active)' : ''}`,
+        keywords: ['appearance', 'night'],
+        onSelect: () => setTheme('dark'),
+      },
+    );
+    return items;
+  }, [projects, views, workspacePalette, hidden, current, view, study, prefs.theme, select, selectStudy, renderStudy, setSidebarHidden, setTheme]);
+
+  const availableThread =
+    activeThread && view?.threads.find(t => t.id === activeThread.id && t.study_id === activeThread.study_id);
+  const availableStudy =
+    activeView?.kind === 'study' ? view?.studies.find(s => s.id === activeView.studyId) : undefined;
+
+  const query = search.trim().toLowerCase();
   const matches = (t: Item) => t.title.toLowerCase().includes(query);
   const create = (p: Project, s?: Study) => setDialog({ action: 'New thread', project: p, study: s });
-  return <div className={'version-a' + (dark ? ' dark' : '')}>
+  const themeIcon = prefs.theme === 'light' ? <Sun size={16} aria-hidden="true" /> : prefs.theme === 'dark' ? <Moon size={16} aria-hidden="true" /> : <Monitor size={16} aria-hidden="true" />;
+  const themeTitle = `Theme: ${prefs.theme} (click to cycle)`;
+
+  const linkedThreadsForStudy = (studyId: string | null) =>
+    (view?.threads ?? []).filter(t => t.study_id === studyId);
+
+  return <div ref={rootRef} className={'version-a' + (dark ? ' dark' : '')} data-theme-pref={prefs.theme}>
     {!hidden && <aside aria-label="Workspace sidebar">
-      <div className="bar"><button aria-label="Hide sidebar" onClick={() => setHidden(true)}><Icon kind="panel"/></button>
+      <div className="bar">
+        <button type="button" aria-label="Hide sidebar" onClick={() => setSidebarHidden(true)}><Icon kind="panel"/></button>
         <b>ML<span>Stack</span></b>
-        <button className="push" aria-label="Switch theme" onClick={() => setDark(!dark)}><Icon kind="moon"/></button></div>
+        <button
+          type="button"
+          className="push palette-trigger"
+          aria-label="Command palette"
+          title="Command palette (Ctrl+K / Cmd+K)"
+          onClick={() => setPaletteOpen(true)}
+        >
+          <span>⌘K</span>
+        </button>
+        <button type="button" aria-label="Switch theme" title={themeTitle} onClick={cycleTheme}>{themeIcon}</button>
+      </div>
       <div className="bar search"><Icon kind="search"/><input ref={input} placeholder="Search threads" aria-label="Search threads"
         value={search} onChange={e => setSearch(e.target.value)} onKeyDown={e => {
           if (e.key === 'Escape') setSearch('');
@@ -236,7 +615,7 @@ export function VersionA({ render }: { render: (props: Conversation) => React.Re
             else first?.focus();
           }
         }}/>
-        <button aria-label="New thread" disabled={!current?.online || !view} onClick={() => current && create(current, study)}><Icon kind="edit"/></button>
+        <button type="button" aria-label="New thread" disabled={!current?.online || !view} onClick={() => current && create(current, study)}><Icon kind="edit"/></button>
       </div>
       <div className="projects" onKeyDown={e => {
         if (!(e.target instanceof HTMLButtonElement) || !['ArrowUp', 'ArrowDown'].includes(e.key)) return;
@@ -251,57 +630,166 @@ export function VersionA({ render }: { render: (props: Conversation) => React.Re
           const active = p.id === project;
           const duplicate = projects.some(other => other !== p && name(other) === name(p));
           const activity = v?.studies.find(s => s.review || s.active || s.coordinator);
+          const repoThreads = items.filter(t => t.study_id === null);
           return <div key={p.id}>
-            <button className="project" aria-current={active} title={p.root} onClick={() => void select(p.id, v)}>
+            <button type="button" className="project" aria-current={active} title={p.root} onClick={() => void select(p.id, v)}>
               <span className="initial">{short(p)}</span><span>{name(p)}{duplicate && <small>{p.root}</small>}</span>
               <small className="push">{!p.online ? 'Offline' : !v ? 'Unavailable' :
                 v.threads.some(t => t.responding) ? 'Responding' : activity?.review ?? activity?.coordinator ?? (activity ? 'Running' : '')}</small>
               {active ? '⌄' : '›'}
             </button>
-            {(active || query) && v && [undefined, ...v.studies].map(s => {
-              const group = items.filter(t => t.study_id === (s?.id ?? null));
-              if (query && !group.length) return null;
-              return <details key={s?.id ?? 'onboarding'} open>
-                <summary><Icon kind="study"/>{s?.title ?? 'Onboarding'} <small>{s?.review ?? s?.coordinator ?? (s?.active && 'Running')}</small></summary>
-                {group.map(t => <button key={t.id} className="entry" aria-current={thread?.id === t.id}
-                  onClick={() => void select(p.id, v, t.id)}><span>{t.title}</span>
-                  <small>{t.responding ? 'Responding' : t.archived ? 'Archived' :
-                    drafts.get(conversationKey({ ...t, project_id: p.id }))?.draft ? 'Draft' : ''}</small></button>)}
-                <button className="entry-new" onClick={() => create(p, s)}>＋ New thread</button>
-              </details>;
-            })}
+            {(active || query) && v && (
+              <div className="project-tree">
+                {v.studies.map(s => {
+                  const group = items.filter(t => t.study_id === s.id);
+                  if (query && !group.length) return null;
+                  const studySelected = active && activeView?.kind === 'study' && activeView.studyId === s.id;
+                  return <div key={s.id} className="study-group">
+                    <button
+                      type="button"
+                      className="study-entry"
+                      aria-current={studySelected ? 'page' : undefined}
+                      onClick={() => {
+                        if (renderStudy) selectStudy(p.id, s.id);
+                        else {
+                          const first = group[0] ?? v.threads.find(t => t.study_id === s.id);
+                          if (first) void select(p.id, v, first.id);
+                          else create(p, s);
+                        }
+                      }}
+                    >
+                      <Icon kind="study" />
+                      <span>{s.title}</span>
+                      <small className="push">{s.review ?? s.coordinator ?? (s.active ? 'Running' : '')}</small>
+                    </button>
+                    {group.map(t => (
+                      <button
+                        type="button"
+                        key={t.id}
+                        className="entry"
+                        aria-current={activeThread?.id === t.id}
+                        onClick={() => void select(p.id, v, t.id)}
+                      >
+                        <span>{t.title}</span>
+                        <small>{t.responding ? 'Responding' : t.archived ? 'Archived' :
+                          drafts.get(conversationKey({ ...t, project_id: p.id }))?.draft ? 'Draft' : ''}</small>
+                      </button>
+                    ))}
+                    <button type="button" className="entry-new" onClick={() => create(p, s)}>＋ New thread</button>
+                  </div>;
+                })}
+                {(!query || repoThreads.length > 0) && (
+                  <details open>
+                    <summary><Icon kind="edit" />Repo Threads</summary>
+                    {repoThreads.map(t => (
+                      <button
+                        type="button"
+                        key={t.id}
+                        className="entry"
+                        aria-current={activeThread?.id === t.id}
+                        onClick={() => void select(p.id, v, t.id)}
+                      >
+                        <span>{t.title}</span>
+                        <small>{t.responding ? 'Responding' : t.archived ? 'Archived' :
+                          drafts.get(conversationKey({ ...t, project_id: p.id }))?.draft ? 'Draft' : ''}</small>
+                      </button>
+                    ))}
+                    <button type="button" className="entry-new" onClick={() => create(p)}>＋ New thread</button>
+                  </details>
+                )}
+              </div>
+            )}
           </div>;
         })}
         {query && ![...views.values()].some(v => v.threads.some(matches)) && <p>No matching threads</p>}
       </div>
-      <button onClick={() => setDialog({ action: 'Add project' })}><Icon kind="add"/>Add project</button>
+      <button type="button" onClick={() => setDialog({ action: 'Add project' })}><Icon kind="add"/>Add project</button>
       {current && <>
-        {view && <button onClick={() => setDialog({ project: current, action: view.initialized ? 'New study' : 'Set up project' })}>
+        {view && <button type="button" onClick={() => setDialog({ project: current, action: view.initialized ? 'New study' : 'Set up project' })}>
           <Icon kind="study"/>{view.initialized ? 'New study' : 'Set up project'}</button>}
-        {study && <button onClick={() => setDialog({ project: current, study, action: 'Adopt baseline' })}>Adopt baseline</button>}
+        {study && <button type="button" onClick={() => setDialog({ project: current, study, action: 'Adopt baseline' })}>Adopt baseline</button>}
         <details><summary>Manage workspace</summary>
-          {thread && (['Rename', thread.archived ? 'Reopen' : 'Archive', 'Clear history'] as const).map(action =>
-            <button key={action} onClick={() => setDialog({ action, project: current, thread })}>{action}</button>)}
-          <button onClick={() => setDialog({ action: 'Forget project', project: current })}>Forget project</button>
+          {activeThread && (['Rename', activeThread.archived ? 'Reopen' : 'Archive', 'Clear history'] as const).map(action =>
+            <button type="button" key={action} onClick={() => setDialog({ action, project: current, thread: activeThread })}>{action}</button>)}
+          <button type="button" onClick={() => setDialog({ action: 'Forget project', project: current })}>Forget project</button>
         </details>
       </>}
     </aside>}
     <div className="stage">
-      {hidden && <button className="reveal" aria-label="Show sidebar" onClick={() => setHidden(false)}><Icon kind="panel"/></button>}
+      {hidden && <button type="button" className="reveal" aria-label="Show sidebar" onClick={() => setSidebarHidden(false)}><Icon kind="panel"/></button>}
       {registry?.warning && <div role="alert">{registry.warning}</div>}
-      {error && <div role="alert">{error} <button onClick={() => void load(project)}>Retry</button></div>}
-      {thread && registry && current?.online && available ? render({ thread: { ...thread, archived: available.archived }, tab, drafts, pending, steeringDrafts, steeringStatus, access: registry.access, temporary: !!registry.warning, initialized: view?.initialized ?? false }) :
+      {error && <div role="alert">{error} <button type="button" onClick={() => void load(project)}>Retry</button></div>}
+      {activeView?.kind === 'study' && renderStudy && registry && current?.online && availableStudy ? (
+        renderStudy({
+          projectId: current.id,
+          projectRoot: current.root,
+          studyId: availableStudy.id,
+          studyOverview: availableStudy,
+          tab,
+          access: registry.access,
+          temporary: !!registry.warning,
+          initialized: view?.initialized ?? false,
+          steeringDrafts,
+          steeringStatus,
+          dark,
+          notificationsEnabled: prefs.notificationsEnabled,
+          onToggleNotifications: toggleNotifications,
+          onOpenPalette: () => setPaletteOpen(true),
+          onRegisterPaletteActions: setWorkspacePalette,
+          linkedThreads: linkedThreadsForStudy(availableStudy.id),
+          onSelectThread: tid => void select(current.id, view, tid),
+          onNewStudyThread: sid => {
+            const targetStudy = view?.studies.find(s => s.id === sid);
+            if (current) create(current, targetStudy);
+          },
+        })
+      ) : activeThread && registry && current?.online && availableThread ? (
+        render({
+          thread: { ...activeThread, archived: availableThread.archived },
+          tab,
+          drafts,
+          pending,
+          steeringDrafts,
+          steeringStatus,
+          access: registry.access,
+          temporary: !!registry.warning,
+          initialized: view?.initialized ?? false,
+          dark,
+          panelWidth: prefs.experimentsWidth,
+          onPanelWidthChange: handlePanelWidthChange,
+          notificationsEnabled: prefs.notificationsEnabled,
+          onToggleNotifications: toggleNotifications,
+          onOpenStudyDashboard: renderStudy ? sid => selectStudy(current.id, sid) : undefined,
+          onOpenPalette: () => setPaletteOpen(true),
+          onRegisterPaletteActions: setWorkspacePalette,
+          linkedThreads: linkedThreadsForStudy(activeThread.study_id),
+          onSelectThread: tid => void select(current.id, view, tid),
+          onNewStudyThread: sid => {
+            const targetStudy = view?.studies.find(s => s.id === sid);
+            if (current) create(current, targetStudy);
+          },
+        })
+      ) : (
         <div className="welcome">
           <Icon kind="study"/><h1>{current ? name(current) : 'MLStack'}</h1><small>{current?.root}</small>
-          {!registry ? <p>Opening workspace…</p> : !current ? <button onClick={() => setDialog({ action: 'Add project' })}>Add project</button> :
-            !current.online ? <button onClick={() => setDialog({ project: current, action: 'Relink' })}>Offline · Relink project</button> :
-            !view ? <button onClick={() => void load(project)}>Project unavailable · Retry</button> :
-            <><p>Start with a conversation about your repository or define a study to track experiments.</p>
-              <button className="primary" onClick={() => create(current)}>Start onboarding</button>
-              <button onClick={() => setDialog({ project: current, action: view.initialized ? 'New study' : 'Set up project' })}>
+          {!registry ? <p>Opening workspace…</p> : !current ? <button type="button" onClick={() => setDialog({ action: 'Add project' })}>Add project</button> :
+            !current.online ? <button type="button" onClick={() => setDialog({ project: current, action: 'Relink' })}>Offline · Relink project</button> :
+            !view ? <button type="button" onClick={() => void load(project)}>Project unavailable · Retry</button> :
+            <><p>Open a study dashboard directly or start a conversation about your repository.</p>
+              <button type="button" className="primary" onClick={() => create(current)}>Start onboarding</button>
+              <button type="button" onClick={() => setDialog({ project: current, action: view.initialized ? 'New study' : 'Set up project' })}>
                 {view.initialized ? 'New study' : 'Set up project'}</button></>}
-        </div>}
+        </div>
+      )}
     </div>
+    {paletteOpen && (
+      <CommandPalette
+        open={paletteOpen}
+        onOpenChange={setPaletteOpen}
+        container={rootRef.current}
+        items={paletteItems}
+      />
+    )}
     {dialog && <ActionForm key={dialog.action} dialog={dialog} overview={views.get(dialog.project?.id ?? '')} submit={submit} cancel={() => setDialog(undefined)}/>}
   </div>;
 }

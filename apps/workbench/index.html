@@ -4,6 +4,21 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>MLStack Workbench</title>
+    <script>
+      (function () {
+        try {
+          var raw = localStorage.getItem('mlstack.workbench.prefs.v1');
+          var parsed = raw ? JSON.parse(raw) : null;
+          var pref = parsed && (parsed.theme === 'dark' || parsed.theme === 'light') ? parsed.theme : 'system';
+          var sysDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+          var dark = pref === 'dark' || (pref === 'system' && sysDark);
+          document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+          document.documentElement.dataset.themePref = pref;
+        } catch (_err) {
+          /* ignore storage errors */
+        }
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>
