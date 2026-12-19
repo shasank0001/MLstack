@@ -1,6 +1,6 @@
 # `@mlstack/desktop` — MLStack Linux Desktop App
 
-Lean, security-hardened Electron shell (1,253 LOC TypeScript across `src/` + `electron-builder.yml`) wrapping `@mlstack/workbench` and managing headless `mlstackd` as an independent Node 22.19+ child process.
+Lean, security-hardened Electron shell wrapping `@mlstack/workbench` and managing headless `mlstackd` as an independent Node 22.19+ child process.
 
 ## Architecture
 
@@ -21,7 +21,7 @@ npm -w @mlstack/desktop start
 
 Optional flags/environment variables:
 
-- `--project <dir>` (or `MLSTACK_PROJECT=<dir>`) — Project repository root to open (defaults to current working directory).
+- `--project <dir>` (or `MLSTACK_PROJECT=<dir>`) — Open a specific project. Without this setting, Desktop loads the project registry and lets you select or add a project. Starting from the desktop menu never registers your home directory as a project.
 - `--mock-acp` (or `MLSTACK_MOCK_ACP=1`) — Run `mlstackd` in offline mock ACP mode.
 - `MLSTACK_NODE_BIN=<path>` — Override the Node 22.19+ executable used for `mlstackd`.
 
@@ -42,6 +42,7 @@ npm -w @mlstack/desktop run dist:linux      # Both AppImage and .deb
 - **Zero secret leaks:** The per-launch `desktop-admin` token is never passed on CLI `argv`, `process.env`, query strings, `localStorage`, DOM `<meta>`, or logs.
 - **No `browser-local` injection:** Electron launches `mlstackd` with `--no-browser-local --require-auth-for-reads`, so served `index.html` contains zero session tokens and unauthenticated API reads return HTTP 403.
 - **Renderer isolation:** `contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`, `webSecurity: true`, external navigation and `window.open` denied, permission requests denied, and `isTrustedSender` enforced on every IPC handler.
+- **Backend failure** — If the daemon exits unexpectedly, Desktop unregisters its IPC handlers, destroys the renderer and exits with status 1. Relaunch Desktop to start a new session.
 - **Detached job survival:** Closing Electron terminates only the `mlstackd` PID via `SIGTERM`; detached Engine training workers (`worker.js`) keep running independently and appear completed when the desktop app relaunches.
 
 ## Tests

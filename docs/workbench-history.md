@@ -2,6 +2,8 @@
 
 Start the built workbench with `node dist/mlctl.js ui --project /absolute/path --mock-acp` for offline use. Open the printed loopback URL. **Version A** is the sole workbench UI (the legacy Classic UI was retired in Sprint 18).
 
+Desktop opens the registry without implicitly adding the launch directory. Use **Add project** or launch Desktop with `--project /absolute/path`. Standalone `mlstackd` accepts `--no-project` to skip project detection. When no launch project is configured, `GET /api/projects` returns `launch: null`. Use a registered project ID for project-specific routes. Health and session checks remain available if a project goes offline.
+
 ## Version A workspace
 
 Open the printed loopback URL. The workspace uses assistant-ui and the local HTTP/SSE API, private history, and host-enforced permission modes. Legacy `?ui=classic` bookmarks load Version A directly on the launch project.
