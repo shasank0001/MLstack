@@ -7,6 +7,7 @@ import type {
   ChatTurnResponse,
   ComparisonResponse,
   DecisionReportResponse,
+  DesktopBootstrap,
   FolderPickerResponse,
   HealthResponse,
   MlstackDesktopBridge,
@@ -23,6 +24,69 @@ import type {
   StudyReadinessReport,
 } from './types.js';
 
+let desktopBootstrapCache: DesktopBootstrap | null = null;
+let desktopBootstrapPromise: Promise<DesktopBootstrap | null> | null = null;
+let cachedBridgeRef: MlstackDesktopBridge | null = null;
+
+function getDesktopBridge(): MlstackDesktopBridge | null {
+  if (typeof window === 'undefined') return null;
+  const bridge = (window as { mlstackDesktop?: MlstackDesktopBridge }).mlstackDesktop;
+  return bridge && typeof bridge === 'object' ? bridge : null;
+}
+
+export function resetDesktopBootstrapCache(): void {
+  desktopBootstrapCache = null;
+  desktopBootstrapPromise = null;
+  cachedBridgeRef = null;
+}
+
+/**
+ * Resolve and cache the in-memory Electron `desktop-admin` bootstrap payload once.
+ * Never persists the desktop token to localStorage, sessionStorage, DOM, or window.
+ */
+async function resolveDesktopBootstrap(): Promise<DesktopBootstrap | null> {
+  const bridge = getDesktopBridge();
+  if (!bridge?.getBootstrap) {
+    resetDesktopBootstrapCache();
+    return null;
+  }
+  if (cachedBridgeRef !== bridge) {
+    desktopBootstrapCache = null;
+    desktopBootstrapPromise = null;
+    cachedBridgeRef = bridge;
+  }
+  if (desktopBootstrapCache) return desktopBootstrapCache;
+  if (!desktopBootstrapPromise) {
+    desktopBootstrapPromise = bridge
+      .getBootstrap()
+      .then(result => {
+        if (cachedBridgeRef === bridge && result && typeof result.token === 'string') {
+          desktopBootstrapCache = result;
+        }
+        return desktopBootstrapCache;
+      })
+      .finally(() => {
+        if (cachedBridgeRef === bridge) desktopBootstrapPromise = null;
+      });
+  }
+  return desktopBootstrapPromise;
+}
+
+export function getResolvedApiBaseUrl(): string {
+  const bridge = getDesktopBridge();
+  if (!bridge?.getBootstrap || cachedBridgeRef !== bridge || !desktopBootstrapCache?.apiBaseUrl) {
+    return '';
+  }
+  return desktopBootstrapCache.apiBaseUrl.replace(/\/+$/, '');
+}
+
+function buildRequestUrl(path: string, bootstrap: DesktopBootstrap | null): string {
+  if (bootstrap?.apiBaseUrl && path.startsWith('/')) {
+    return `${bootstrap.apiBaseUrl.replace(/\/+$/, '')}${path}`;
+  }
+  return path;
+}
+
 function readSessionToken(): string {
   const meta = document.querySelector('meta[name="mlstack-session-token"]');
   const fromMeta = meta?.getAttribute('content')?.trim();
@@ -32,14 +96,15 @@ function readSessionToken(): string {
 }
 
 export async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const bootstrap = await resolveDesktopBootstrap();
   const headers = new Headers(init.headers ?? {});
-  const token = readSessionToken();
+  const token = bootstrap?.token || readSessionToken();
   if (token) headers.set('X-MLStack-Token', token);
   if (init.method && init.method.toUpperCase() !== 'GET' && init.method.toUpperCase() !== 'HEAD') {
     headers.set('Content-Type', 'application/json');
 
   }
-  const res = await fetch(path, { ...init, headers });
+  const res = await fetch(buildRequestUrl(path, bootstrap), { ...init, headers });
   const text = await res.text();
   let parsed: unknown = null;
   try {
@@ -58,10 +123,7 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
 }
 
 export async function pickFolder(initialPath?: string): Promise<FolderPickerResponse> {
-  const bridge =
-    typeof window !== 'undefined'
-      ? (window as { mlstackDesktop?: MlstackDesktopBridge }).mlstackDesktop
-      : undefined;
+  const bridge = getDesktopBridge();
   if (bridge?.pickFolder) {
     try {
       return await bridge.pickFolder({
@@ -77,11 +139,12 @@ export async function pickFolder(initialPath?: string): Promise<FolderPickerResp
       };
     }
   }
+  const bootstrap = await resolveDesktopBootstrap();
   const headers = new Headers();
-  const token = readSessionToken();
+  const token = bootstrap?.token || readSessionToken();
   if (token) headers.set('X-MLStack-Token', token);
   headers.set('Content-Type', 'application/json');
-  const res = await fetch('/api/system/pick-folder', {
+  const res = await fetch(buildRequestUrl('/api/system/pick-folder', bootstrap), {
     method: 'POST',
     headers,
     body: JSON.stringify(initialPath ? { initial_path: initialPath } : {}),

@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Bell, BellOff, LayoutDashboard, Plus, RefreshCw } from 'lucide-react';
 import { VersionA, Icon } from './VersionA.js';
-import { projectApi, request } from './api.js';
+import { getResolvedApiBaseUrl, projectApi, request } from './api.js';
+import { OpenInIdeButton } from './components/OpenInIdeButton.js';
 import { AutoModeBar } from './components/AutoModeBar.js';
 import { ChartsAndTree } from './components/ChartsAndTree.js';
 import { EvidenceAndDecision } from './components/EvidenceAndDecision.js';
@@ -63,6 +64,7 @@ import type {
   ChatSsePayload,
   Conversation,
   DecisionReportResponse,
+  DesktopEditorInfo,
   HealthResponse,
   LedgerEvent,
   PaletteWorkspaceAction,
@@ -96,6 +98,8 @@ export const App = () => (
       <WorkspaceStage
         key={conversationKey(props.thread)}
         projectId={props.thread.project_id}
+        projectRoot={props.projectRoot}
+        editors={props.editors}
         studyId={props.thread.study_id}
         thread={props.thread}
         tab={props.tab}
@@ -123,6 +127,7 @@ export const App = () => (
         key={`study-view:${props.projectId}:${props.studyId}`}
         projectId={props.projectId}
         projectRoot={props.projectRoot}
+        editors={props.editors}
         studyId={props.studyId}
         studyOverview={props.studyOverview}
         thread={null}
@@ -147,6 +152,7 @@ export const App = () => (
 interface WorkspaceStageProps {
   projectId: string;
   projectRoot?: string;
+  editors?: DesktopEditorInfo[];
   studyId: string | null;
   studyOverview?: StudyOverviewItem;
   thread: Thread | null;
@@ -173,6 +179,7 @@ interface WorkspaceStageProps {
 function WorkspaceStage({
   projectId,
   projectRoot,
+  editors = [],
   studyId,
   studyOverview,
   thread,
@@ -831,7 +838,7 @@ function WorkspaceStage({
     const tabClientId = tabClientIdRef.current;
     const studyQuery = selectedStudyId ?? '__none__';
     const threadQuery = thread ? `&thread_id=${encodeURIComponent(thread.id)}` : '';
-    const url = `${api.prefix}/events/stream?access=${access}${threadQuery}&client_id=${encodeURIComponent(tabClientId)}&study=${encodeURIComponent(studyQuery)}`;
+    const url = `${getResolvedApiBaseUrl()}${api.prefix}/events/stream?access=${access}${threadQuery}&client_id=${encodeURIComponent(tabClientId)}&study=${encodeURIComponent(studyQuery)}`;
     setSseConnected(false);
     const es = new EventSource(url);
     es.addEventListener('connected', () => {
@@ -1347,6 +1354,11 @@ function WorkspaceStage({
           <span className="badge">{selectedStudy?.mode ?? studyOverview?.mode ?? 'study'}</span>
           {selectedStudy && <span className="badge">{selectedStudy.status} · ep {selectedStudy.protocol_epoch ?? 1}</span>}
           <small className="push">{sseConnected ? 'Live' : 'Reconnecting…'}</small>
+          <OpenInIdeButton
+            projectRoot={resolvedProjectRoot}
+            editors={editors}
+            onError={msg => setNotice({ kind: 'error', text: msg })}
+          />
           {onOpenPalette && (
             <button type="button" onClick={onOpenPalette} title="Command palette (Ctrl+K / Cmd+K)">⌘K</button>
           )}
@@ -1427,6 +1439,11 @@ function WorkspaceStage({
         <span title={health?.project}>{health?.project.split('/').at(-1)} /</span>
         <b title={selectedStudy?.title ?? 'Onboarding'}>{thread?.title ?? 'Workspace'}</b>
         <small className="push">{!sseConnected ? 'Reconnecting…' : thread?.archived ? 'Archived' : temporary ? 'Temporary' : unsaved ? 'Unsaved' : 'Saved'}</small>
+        <OpenInIdeButton
+          projectRoot={resolvedProjectRoot}
+          editors={editors}
+          onError={msg => setNotice({ kind: 'error', text: msg })}
+        />
         {selectedStudyId && onOpenStudyDashboard && (
           <button type="button" onClick={() => onOpenStudyDashboard(selectedStudyId)}>
             <LayoutDashboard size={15} aria-hidden="true" /> Study Dashboard

@@ -162,6 +162,7 @@ export function dispatchBrowserNotification(
 
 export async function requestBrowserNotificationPermission(): Promise<'granted' | 'denied' | 'default' | 'unsupported'> {
   if (typeof window === 'undefined') return 'unsupported';
+  if (getDesktopBridge()?.notify) return 'granted';
   const NotificationCtor = window.Notification;
   if (typeof NotificationCtor !== 'function') return 'unsupported';
   if (NotificationCtor.permission === 'granted' || NotificationCtor.permission === 'denied') {

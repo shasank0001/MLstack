@@ -12,7 +12,9 @@ import {
   Sun,
 } from 'lucide-react';
 import { pickFolder, request } from './api.js';
+import { OpenInIdeButton } from './components/OpenInIdeButton.js';
 import { CommandPalette, type CommandPaletteItem } from './components/ui/CommandPalette.js';
+import { getDesktopBridge } from './notifications.js';
 import {
   applyDocumentTheme,
   clampExperimentsWidth,
@@ -26,6 +28,7 @@ import {
 import { conversationKey } from './state.js';
 import type {
   Conversation,
+  DesktopEditorInfo,
   Registry,
   StudyOverviewItem,
   StudyWorkspaceProps,
@@ -190,6 +193,7 @@ export function VersionA({
   const [search, setSearch] = useState('');
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [workspacePalette, setWorkspacePalette] = useState<WorkspacePaletteContribution | null>(null);
+  const [desktopEditors, setDesktopEditors] = useState<DesktopEditorInfo[]>([]);
   const [prefs, setPrefs] = useState<WorkbenchPreferences>(initialPrefs);
   const [systemDark, setSystemDark] = useState<boolean>(readSystemDark);
   const [hidden, setHidden] = useState<boolean>(() =>
@@ -377,6 +381,23 @@ export function VersionA({
   );
 
   useEffect(() => {
+    const bridge = getDesktopBridge();
+    if (!bridge?.probeEditors) return;
+    let active = true;
+    void bridge
+      .probeEditors()
+      .then(list => {
+        if (active && Array.isArray(list)) setDesktopEditors(list);
+      })
+      .catch(() => {
+        /* Editor detection is optional; omit Open in IDE cleanly on failure. */
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
     void load('');
     return () => {
       ++navigation.current;
@@ -550,6 +571,30 @@ export function VersionA({
       });
     }
 
+    if (current?.online) {
+      const bridge = getDesktopBridge();
+      if (bridge?.openInEditor) {
+        for (const editor of desktopEditors) {
+          if (!editor.available) continue;
+          items.push({
+            id: `ide:${editor.id}:${current.id}`,
+            category: 'Navigation',
+            title: `Open project in ${editor.label}`,
+            subtitle: current.root,
+            keywords: ['ide', 'editor', editor.executable],
+            onSelect: () => {
+              void bridge
+                .openInEditor!({ editorId: editor.id, path: current.root })
+                .then(res => {
+                  if (!res.ok) setError(res.error ?? `Failed to open project in ${editor.label}.`);
+                })
+                .catch(e => setError(e instanceof Error ? e.message : String(e)));
+            },
+          });
+        }
+      }
+    }
+
     items.push(
       {
         id: 'theme:system',
@@ -574,7 +619,7 @@ export function VersionA({
       },
     );
     return items;
-  }, [projects, views, workspacePalette, hidden, current, view, study, prefs.theme, select, selectStudy, renderStudy, setSidebarHidden, setTheme]);
+  }, [projects, views, workspacePalette, hidden, current, view, study, prefs.theme, desktopEditors, select, selectStudy, renderStudy, setSidebarHidden, setTheme]);
 
   const availableThread =
     activeThread && view?.threads.find(t => t.id === activeThread.id && t.study_id === activeThread.study_id);
@@ -723,6 +768,7 @@ export function VersionA({
         renderStudy({
           projectId: current.id,
           projectRoot: current.root,
+          editors: desktopEditors,
           studyId: availableStudy.id,
           studyOverview: availableStudy,
           tab,
@@ -746,6 +792,8 @@ export function VersionA({
       ) : activeThread && registry && current?.online && availableThread ? (
         render({
           thread: { ...activeThread, archived: availableThread.archived },
+          projectRoot: current.root,
+          editors: desktopEditors,
           tab,
           drafts,
           pending,
@@ -778,7 +826,8 @@ export function VersionA({
             <><p>Open a study dashboard directly or start a conversation about your repository.</p>
               <button type="button" className="primary" onClick={() => create(current)}>Start onboarding</button>
               <button type="button" onClick={() => setDialog({ project: current, action: view.initialized ? 'New study' : 'Set up project' })}>
-                {view.initialized ? 'New study' : 'Set up project'}</button></>}
+                {view.initialized ? 'New study' : 'Set up project'}</button>
+              <OpenInIdeButton projectRoot={current.root} editors={desktopEditors} onError={setError} /></>}
         </div>
       )}
     </div>

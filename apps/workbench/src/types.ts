@@ -816,8 +816,25 @@ export interface FolderPickerResponse {
   error?: string;
 }
 
+export interface DesktopBootstrap {
+  apiBaseUrl: string;
+  token: string;
+  role: 'desktop-admin';
+  version: string;
+}
+
+export interface DesktopEditorInfo {
+  id: 'vscode' | 'cursor' | 'antigravity' | 'zed';
+  label: string;
+  executable: string;
+  available: boolean;
+}
+
 export interface MlstackDesktopBridge {
+  getBootstrap?: () => Promise<DesktopBootstrap>;
   pickFolder?: (options?: { title?: string; initialPath?: string }) => Promise<FolderPickerResponse>;
+  probeEditors?: () => Promise<DesktopEditorInfo[]>;
+  openInEditor?: (options: { editorId: DesktopEditorInfo['id']; path: string }) => Promise<{ ok: boolean; error?: string }>;
   notify?: (payload: { title: string; body: string }) => Promise<void> | void;
 }
 
@@ -865,11 +882,14 @@ export interface Conversation {
   linkedThreads?: Array<{ id: string; title: string; archived: number; responding: boolean }>;
   onSelectThread?: (threadId: string) => void;
   onNewStudyThread?: (studyId: string) => void;
+  projectRoot?: string;
+  editors?: DesktopEditorInfo[];
 }
 
 export interface StudyWorkspaceProps {
   projectId: string;
   projectRoot: string;
+  editors?: DesktopEditorInfo[];
   studyId: string;
   studyOverview?: StudyOverviewItem;
   tab: string;
