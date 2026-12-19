@@ -58,6 +58,9 @@ if (!gotSingleInstanceLock) {
 
 let mainWindow: BrowserWindow | null = null;
 let backend: DesktopBackendHandle | null = null;
+let activeStop: (() => Promise<void>) | null = null;
+let startupPromise: Promise<void> | null = null;
+const startupAbort = new AbortController();
 let isQuitting = false;
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 const statePath = resolveWindowStatePath();
@@ -80,9 +83,17 @@ app.on('window-all-closed', () => {
   app.quit();
 });
 
+function takeStopFn(): (() => Promise<void>) | null {
+  const stopFn = backend?.stop ?? activeStop;
+  backend = null;
+  activeStop = null;
+  return stopFn;
+}
+
 app.on('before-quit', event => {
   if (isQuitting) return;
   isQuitting = true;
+  startupAbort.abort();
   if (saveTimer) {
     clearTimeout(saveTimer);
     saveTimer = null;
@@ -92,31 +103,51 @@ app.on('before-quit', event => {
   }
   unregisterDesktopIpcHandlers(ipcMain);
 
-  const activeBackend = backend;
-  backend = null;
-  if (activeBackend) {
+  if (backend || activeStop || startupPromise) {
     event.preventDefault();
-    void activeBackend.stop().finally(() => {
+    const cleanup = (async () => {
+      const stopFn = takeStopFn();
+      if (stopFn) {
+        await stopFn();
+      } else if (startupPromise) {
+        await startupPromise.catch(() => {});
+        const lateStop = takeStopFn();
+        if (lateStop) await lateStop();
+      }
+    })();
+    void cleanup.catch(() => {}).finally(() => {
       app.exit(0);
     });
   }
 });
 
 async function bootstrap(): Promise<void> {
+  if (isQuitting || startupAbort.signal.aborted) return;
   const launch = parseLaunchOptions(process.argv.slice(1));
   const paths = resolveDesktopRuntimePaths({
     isPackaged: app.isPackaged,
     resourcesPath: process.resourcesPath,
   });
 
-  backend = await startDesktopBackend({
+  const started = await startDesktopBackend({
     projectRoot: launch.projectRoot,
     daemonEntrypoint: paths.daemonEntrypoint,
     staticDir: paths.staticDir,
     mockAcp: launch.mockAcp,
+    signal: startupAbort.signal,
+    onSpawned: stop => {
+      activeStop = stop;
+    },
   });
 
-  const activeBackend = backend;
+  if (isQuitting || startupAbort.signal.aborted) {
+    await started.stop();
+    return;
+  }
+
+  backend = started;
+  activeStop = started.stop;
+  const activeBackend = started;
   registerDesktopIpcHandlers(ipcMain, {
     getAllowedOrigin: () => activeBackend.origin,
     getBootstrap: () => ({
@@ -214,7 +245,8 @@ async function bootstrap(): Promise<void> {
   await win.loadURL(activeBackend.url);
 }
 
-void app.whenReady().then(bootstrap).catch(error => {
+startupPromise = app.whenReady().then(bootstrap).catch(error => {
+  if (isQuitting) return;
   const message = error instanceof Error ? error.message : String(error);
   console.error(`MLStack Desktop failed to start: ${message}`);
   try {
@@ -222,10 +254,11 @@ void app.whenReady().then(bootstrap).catch(error => {
   } catch {
     /* Ignore in headless environments without dialog support. */
   }
-  const activeBackend = backend;
+  const stopFn = backend?.stop ?? activeStop;
   backend = null;
-  if (activeBackend) {
-    void activeBackend.stop().finally(() => app.exit(1));
+  activeStop = null;
+  if (stopFn) {
+    void stopFn().finally(() => app.exit(1));
   } else {
     app.exit(1);
   }

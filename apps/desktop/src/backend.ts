@@ -25,6 +25,8 @@ export interface DesktopBackendOptions {
   nodeBin?: string;
   startupTimeoutMs?: number;
   shutdownTimeoutMs?: number;
+  signal?: AbortSignal;
+  onSpawned?: (stop: () => Promise<void>, pid: number) => void;
 }
 
 export interface DesktopBackendHandle {
@@ -216,7 +218,14 @@ export async function startDesktopBackend(options: DesktopBackendOptions): Promi
     throw new Error(`Workbench static bundle not found: ${staticDir}`);
   }
 
+  if (options.signal?.aborted) {
+    throw new Error('Desktop backend startup aborted.');
+  }
+
   const runtime = await resolveNodeRuntime(options.nodeBin);
+  if (options.signal?.aborted) {
+    throw new Error('Desktop backend startup aborted.');
+  }
   const token = randomBytes(32).toString('hex');
 
   const args = [
@@ -266,6 +275,12 @@ export async function startDesktopBackend(options: DesktopBackendOptions): Promi
     return stopPromise;
   };
 
+  options.onSpawned?.(stop, pid);
+  if (options.signal?.aborted) {
+    await stop();
+    throw new Error('Desktop backend startup aborted.');
+  }
+
   child.stderr?.setEncoding('utf8');
   child.stderr?.on('data', (chunk: string) => {
     stderrBuf = appendBounded(stderrBuf, redactSecret(chunk, token), MAX_STDERR_BYTES);
@@ -279,26 +294,42 @@ export async function startDesktopBackend(options: DesktopBackendOptions): Promi
 
   try {
     const readyInfo = await new Promise<{ url: string; origin: string; port: number }>((resolveReady, rejectReady) => {
+      let settled = false;
+      const cleanup = () => {
+        clearTimeout(deadline);
+        child.removeListener('exit', onExit);
+        child.removeListener('error', onError);
+        options.signal?.removeEventListener('abort', onAbort);
+      };
+      const fail = (err: Error) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        rejectReady(err);
+      };
       const deadline = setTimeout(() => {
-        rejectReady(new Error(`Timed out waiting for mlstackd readiness. ${stderrBuf.trim()}`));
+        fail(new Error(`Timed out waiting for mlstackd readiness. ${stderrBuf.trim()}`));
       }, startupTimeoutMs);
 
+      const onAbort = () => {
+        fail(new Error('Desktop backend startup aborted.'));
+      };
       const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
-        clearTimeout(deadline);
-        rejectReady(
+        fail(
           new Error(`mlstackd exited during startup (code=${String(code)}, signal=${String(signal)}). ${stderrBuf.trim()}`),
         );
       };
       const onError = (err: Error) => {
-        clearTimeout(deadline);
-        rejectReady(new Error(`Failed to launch mlstackd: ${err.message}`));
+        fail(new Error(`Failed to launch mlstackd: ${err.message}`));
       };
 
       child.once('exit', onExit);
       child.once('error', onError);
+      options.signal?.addEventListener('abort', onAbort, { once: true });
 
       child.stdout?.setEncoding('utf8');
       child.stdout?.on('data', (chunk: string) => {
+        if (settled) return;
         stdoutBuf = appendBounded(stdoutBuf, chunk, MAX_STDOUT_BYTES);
         const lines = stdoutBuf.split('\n');
         stdoutBuf = lines.pop() ?? '';
@@ -312,9 +343,8 @@ export async function startDesktopBackend(options: DesktopBackendOptions): Promi
             if (!parsedUrl) {
               throw new Error(`mlstackd reported non-loopback URL: ${parsed.url}`);
             }
-            clearTimeout(deadline);
-            child.removeListener('exit', onExit);
-            child.removeListener('error', onError);
+            settled = true;
+            cleanup();
             resolveReady({
               url: parsedUrl.origin,
               origin: parsedUrl.origin,
@@ -323,10 +353,7 @@ export async function startDesktopBackend(options: DesktopBackendOptions): Promi
             return;
           } catch (error) {
             if (error instanceof Error && error.message.includes('non-loopback')) {
-              clearTimeout(deadline);
-              child.removeListener('exit', onExit);
-              child.removeListener('error', onError);
-              rejectReady(error);
+              fail(error);
               return;
             }
           }
@@ -340,13 +367,18 @@ export async function startDesktopBackend(options: DesktopBackendOptions): Promi
     let healthy = false;
 
     while (Date.now() < healthDeadline) {
+      if (options.signal?.aborted) {
+        throw new Error('Desktop backend startup aborted.');
+      }
       if (child.exitCode !== null || child.signalCode !== null) {
         throw new Error(`mlstackd exited before becoming healthy. ${stderrBuf.trim()}`);
       }
       try {
+        const timeoutSignal = AbortSignal.timeout(1500);
+        const fetchSignal = options.signal ? AbortSignal.any([timeoutSignal, options.signal]) : timeoutSignal;
         const res = await fetch(`${readyInfo.url}/api/health`, {
           headers: { 'X-MLStack-Token': token },
-          signal: AbortSignal.timeout(1500),
+          signal: fetchSignal,
         });
         if (res.ok) {
           const json = (await res.json()) as { ok?: boolean; version?: string; acp_mode?: 'antigravity' | 'mock' };
@@ -358,9 +390,22 @@ export async function startDesktopBackend(options: DesktopBackendOptions): Promi
           }
         }
       } catch {
+        if (options.signal?.aborted) {
+          throw new Error('Desktop backend startup aborted.');
+        }
         /* Retry until deadline. */
       }
-      await new Promise(resolveWait => setTimeout(resolveWait, 100));
+      await new Promise<void>(resolveWait => {
+        const timer = setTimeout(() => {
+          options.signal?.removeEventListener('abort', onAbortSleep);
+          resolveWait();
+        }, 100);
+        const onAbortSleep = () => {
+          clearTimeout(timer);
+          resolveWait();
+        };
+        options.signal?.addEventListener('abort', onAbortSleep, { once: true });
+      });
     }
 
     if (!healthy) {

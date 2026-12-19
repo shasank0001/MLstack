@@ -320,3 +320,47 @@ test('detached ML training worker spawned by mlstackd survives SIGTERM and compl
   assert.equal(detail.metrics[0]?.name, 'val_loss');
   assert.equal(detail.metrics[0]?.value, 0.25);
 });
+
+test('startDesktopBackend aborts cleanly during startup and leaves no orphan mlstackd child', async t => {
+  const { dir, repo } = withIsolatedRepo(t);
+  const here = dirname(fileURLToPath(import.meta.url));
+  const paths = resolveDesktopRuntimePaths({ startDir: here });
+  const slowDaemon = join(dir, 'slow-daemon.mjs');
+  writeFileSync(
+    slowDaemon,
+    [
+      "process.stdin.resume();",
+      'setTimeout(() => {}, 10_000);',
+    ].join('\n'),
+  );
+
+  const controller = new AbortController();
+  let spawnedPid = 0;
+  t.after(() => {
+    if (spawnedPid > 0 && isPidAlive(spawnedPid)) {
+      try {
+        process.kill(spawnedPid, 'SIGKILL');
+      } catch {
+        /* ignore */
+      }
+    }
+  });
+
+  await assert.rejects(
+    () =>
+      startDesktopBackend({
+        projectRoot: repo,
+        daemonEntrypoint: slowDaemon,
+        staticDir: paths.staticDir,
+        startupTimeoutMs: 5000,
+        signal: controller.signal,
+        onSpawned: (_stop, pid) => {
+          spawnedPid = pid;
+          controller.abort();
+        },
+      }),
+    /aborted/i,
+  );
+  assert.ok(spawnedPid > 0, 'onSpawned must expose spawned child pid immediately');
+  assert.equal(isPidAlive(spawnedPid), false, 'aborted startup must terminate mlstackd child');
+});
