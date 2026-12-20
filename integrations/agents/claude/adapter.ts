@@ -67,7 +67,7 @@ export interface ClaudeAgentAdapterOptions extends ClaudeDiscoveryOptions {
   sessionConfig?: AcpSessionConfigSummary;
   /**
    * By default MLStack strips `ANTHROPIC_API_KEY` from the Claude child env so Claude Pro/Max
-   * subscription auth (`claude login`) never silently falls back to a paid API key.
+   * subscription auth (`claude auth login`) never silently falls back to a paid API key.
    */
   allowApiKeyAuth?: boolean;
   /** Optional callback receiving normalized subagent events (`parent_tool_use_id`). */
@@ -339,7 +339,7 @@ export async function probeClaudeAgent(options: ClaudeProbeOptions = {}): Promis
     resolveCheck => {
       execFile(
         discovery.executable!,
-        ['auth', 'status'],
+        ['auth', 'status', '--json'],
         { cwd: options.cwd ?? process.cwd(), env, timeout: timeoutMs, maxBuffer: 64 * 1024 },
         (error, stdout, stderr) => {
           const combined = `${stdout ?? ''}\n${stderr ?? ''}`.trim();
@@ -438,7 +438,7 @@ export async function probeClaudeAgent(options: ClaudeProbeOptions = {}): Promis
         ? 'Claude Code is authenticated via API key/cloud billing instead of a Claude Pro/Max subscription.'
         : 'Claude Code requires Claude Pro/Max subscription authentication.',
       action:
-        'Run `claude login` in your terminal to sign in with your Claude subscription, then retry. MLStack will not silently fall back to an API key.',
+        'Run `claude auth login` in your terminal to sign in with your Claude subscription, then retry. MLStack will not silently fall back to an API key.',
       discovery,
       checkedAt,
     };
@@ -450,7 +450,7 @@ export async function probeClaudeAgent(options: ClaudeProbeOptions = {}): Promis
       providerLabel: 'Claude Code',
       state: 'failed',
       summary: `Claude Code check failed: ${sanitizeDiagnosticText(checkAuth.detail, 160)}`,
-      action: 'Verify `claude` is installed and signed in (`claude login`), then retry.',
+      action: 'Verify `claude` is installed and signed in (`claude auth login`), then retry.',
       discovery,
       checkedAt,
     };
@@ -473,7 +473,7 @@ export async function probeClaudeAgent(options: ClaudeProbeOptions = {}): Promis
  * Claude Code adapter implementing `@mlstack/autonomy`'s `AgentAdapter`.
  * Wraps `@anthropic-ai/claude-agent-sdk` (when injected/installed) or drives the local `claude`
  * CLI via its `stream-json` control protocol using the user's Claude Pro/Max subscription
- * (`claude login`), with fail-closed MLStack host permission enforcement and zero silent API-key fallback.
+ * (`claude auth login`), with fail-closed MLStack host permission enforcement and zero silent API-key fallback.
  */
 export class ClaudeAgentAdapter implements AgentAdapter {
   readonly name = 'claude-agent';
@@ -744,7 +744,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
         }
         if (finalAuthRequired) {
           return {
-            summary: 'Claude turn failed: subscription authentication required. Run `claude login` and retry.',
+            summary: 'Claude turn failed: subscription authentication required. Run `claude auth login` and retry.',
             status: 'failed',
             transcriptRef: maybeSaveTranscript(),
             events,
@@ -973,7 +973,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       if (finalAuthRequired || isAuthFailureSignal(finalResultText, stderrLines)) {
         emit({ type: 'status', state: 'auth_required', timestamp: new Date().toISOString() });
         return {
-          summary: 'Claude turn failed: subscription authentication required. Run `claude login` and retry.',
+          summary: 'Claude turn failed: subscription authentication required. Run `claude auth login` and retry.',
           status: 'failed',
           transcriptRef: maybeSaveTranscript(),
           events,

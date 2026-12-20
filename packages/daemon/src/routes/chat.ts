@@ -309,22 +309,28 @@ export async function handleChatRoutes(
       return true;
     }
     try {
-      const check = await ctx.adapter.checkConnection({
+      const targetProvider = ctx.providerRegistry.defaultProviderId();
+      const check = await ctx.providerRegistry.checkProvider(targetProvider, {
         cwd: ctx.projectRoot,
         verifySession: true,
+        timeoutMs: 8000,
       });
       if (check.ok) ctx.setCachedAgentConfig(check.sessionConfig ?? null);
-      const detail = {
-        ready: 'ACP v1 session opened successfully. The test session has closed.',
-        auth_required: 'Sign in with agy in a terminal, then check again.',
-        not_configured: 'Verify the configured executable and restart the workbench.',
-        protocol_error: 'Expected ACP v1. Verify that the CLI supports agy acp.',
-        timeout: 'ACP timed out. Check the local CLI and authentication.',
-        failed: 'Session failed. Check agy acp and sign in with agy.',
-      }[check.state];
-      sendJson(res, 200, { state: check.state, detail, config: check.sessionConfig ?? null });
+      sendJson(res, 200, {
+        provider_id: check.providerId,
+        ok: check.ok,
+        state: check.state,
+        installed: check.installed ?? check.state !== 'not_configured',
+        signed_in: check.signedIn ?? (check.ok ? 'yes' : check.state === 'auth_required' ? 'no' : 'unknown'),
+        verified: check.verified ?? (check.ok && check.state === 'ready'),
+        checked_at: check.checkedAt ?? new Date().toISOString(),
+        sign_in_command: check.signInCommand ?? null,
+        detail: check.detail,
+        action: check.action,
+        config: check.sessionConfig ?? null,
+      });
     } catch {
-      sendJson(res, 502, { error: 'Could not check ACP setup.' });
+      sendJson(res, 502, { error: 'Could not check provider setup.' });
     }
     return true;
   }

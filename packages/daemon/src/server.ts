@@ -21,7 +21,7 @@ import { DelegatedTaskManager } from './mcp/delegation.js';
 import { PairingGrantStore } from './remote/pairing.js';
 import { TailscaleServeManager } from './remote/tailscale.js';
 import { handleProjectRoutes, handleRegistryRoute, handleSystemPickFolderRoute, pickLinuxFolderWithZenity } from './routes/projects.js';
-import { handleProviderRoutes } from './routes/providers.js';
+import { handleProviderRoutes, normalizeProviderSummary, handleGlobalProviderRoutes } from './routes/providers.js';
 import { handleRemoteRoutes, renderPairingLandingHtml } from './routes/remote.js';
 import { handleRunRoutes } from './routes/runs.js';
 import { handleStudyRoutes } from './routes/studies.js';
@@ -80,22 +80,36 @@ function wrapSingleAdapterAsRegistry(
   defaultSessionConfig: DaemonAgentSessionConfig | null = null,
 ): DaemonProviderRegistry {
   let cachedConfig: DaemonAgentSessionConfig | null = defaultSessionConfig;
-  let authState: 'ready' | 'auth_required' | 'not_configured' | 'protocol_error' | 'timeout' | 'failed' =
-    resolved.adapter ? 'ready' : 'not_configured';
+  const isMock = kind === 'mock';
+  let authState: 'ready' | 'unverified' | 'auth_required' | 'not_configured' | 'protocol_error' | 'timeout' | 'failed' =
+    !resolved.adapter ? 'not_configured' : isMock ? 'ready' : 'unverified';
+  let verified = isMock && resolved.adapter !== null;
+  let checkedAt: string | null = null;
+  const signInCommand = id === 'antigravity' && !isMock ? 'agy login' : null;
+  const signedInState = (): 'yes' | 'no' | 'unknown' => {
+    if (!resolved.adapter || authState === 'not_configured' || authState === 'auth_required') return 'no';
+    if (isMock || (authState === 'ready' && verified)) return 'yes';
+    return 'unknown';
+  };
   return {
     defaultProviderId: () => id,
     hasProvider: target => target === id,
     listProviders: () => [
-      {
+      normalizeProviderSummary({
         id,
         label,
         kind,
         available: resolved.adapter !== null,
+        installed: resolved.adapter !== null,
+        signedIn: signedInState(),
+        verified,
+        checkedAt,
+        signInCommand,
         authState,
         detail: resolved.acpDetail,
         action: null,
         sessionConfig: cachedConfig,
-      },
+      }),
     ],
     resolveProvider: target => {
       const want = target && target.trim() ? target.trim() : id;
@@ -107,6 +121,7 @@ function wrapSingleAdapterAsRegistry(
         available: resolved.adapter !== null,
         detail: resolved.acpDetail,
         action: null,
+        signInCommand,
         adapter: resolved.adapter,
         sessionConfig: cachedConfig,
       };
@@ -116,12 +131,18 @@ function wrapSingleAdapterAsRegistry(
       return want === id ? resolved.adapter : null;
     },
     checkProvider: async (target, opts) => {
+      const nowIso = new Date().toISOString();
       const want = target && target.trim() ? target.trim() : id;
       if (want !== id) {
         return {
           providerId: want,
           ok: false,
           state: 'not_configured',
+          installed: false,
+          signedIn: 'no',
+          verified: false,
+          checkedAt: nowIso,
+          signInCommand: null,
           detail: `Unknown provider "${want}". MLStack will not silently substitute another provider.`,
           action: null,
           sessionConfig: null,
@@ -129,26 +150,54 @@ function wrapSingleAdapterAsRegistry(
       }
       if (!resolved.adapter) {
         authState = 'not_configured';
-        return { providerId: id, ok: false, state: 'not_configured', detail: resolved.acpDetail, action: null, sessionConfig: null };
+        verified = false;
+        checkedAt = nowIso;
+        return {
+          providerId: id,
+          ok: false,
+          state: 'not_configured',
+          installed: false,
+          signedIn: 'no',
+          verified: false,
+          checkedAt: nowIso,
+          signInCommand,
+          detail: resolved.acpDetail,
+          action: null,
+          sessionConfig: null,
+        };
       }
       if (isCheckableAgentAdapter(resolved.adapter)) {
         const res = await resolved.adapter.checkConnection(opts);
         authState = res.state;
+        verified = Boolean(res.ok && res.state === 'ready');
+        checkedAt = nowIso;
         if (res.sessionConfig !== undefined) cachedConfig = res.sessionConfig ?? null;
         return {
           providerId: id,
           ok: res.ok,
           state: res.state,
+          installed: true,
+          signedIn: signedInState(),
+          verified,
+          checkedAt: nowIso,
+          signInCommand,
           detail: res.ok ? `${label} connected.` : `${label} check returned ${res.state}.`,
-          action: null,
+          action: res.state === 'auth_required' && signInCommand ? `Run \`${signInCommand}\` in your terminal, then retry.` : null,
           sessionConfig: cachedConfig,
         };
       }
       authState = 'ready';
+      verified = true;
+      checkedAt = nowIso;
       return {
         providerId: id,
         ok: true,
         state: 'ready',
+        installed: true,
+        signedIn: 'yes',
+        verified: true,
+        checkedAt: nowIso,
+        signInCommand,
         detail: resolved.acpDetail,
         action: null,
         sessionConfig: cachedConfig,
@@ -670,6 +719,27 @@ export async function createDaemonServer(
 
     if (url.pathname === '/api/system/pick-folder') {
       await handleSystemPickFolderRoute(daemonCtx, req, res, session);
+      return;
+    }
+
+    if (
+      await handleGlobalProviderRoutes(
+        {
+          providerRegistry,
+          acpMode,
+          auth,
+          cwd: getLaunchProject()?.root ?? process.cwd(),
+          onDefaultConfigUpdated: cfg => {
+            const launchProj = getLaunchProject();
+            if (launchProj) contexts.get(launchProj.id)?.setCachedAgentConfig(cfg);
+          },
+        },
+        req,
+        res,
+        url,
+        session,
+      )
+    ) {
       return;
     }
 

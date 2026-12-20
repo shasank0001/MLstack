@@ -17,7 +17,7 @@ export interface DaemonAgentSessionConfig {
 
 export interface DaemonAgentConnectionCheck {
   ok: boolean;
-  state: 'ready' | 'auth_required' | 'not_configured' | 'protocol_error' | 'timeout' | 'failed';
+  state: 'ready' | 'unverified' | 'auth_required' | 'not_configured' | 'protocol_error' | 'timeout' | 'failed';
   sessionConfig?: DaemonAgentSessionConfig | null;
 }
 
@@ -48,17 +48,25 @@ export type DaemonProviderKind = 'acp' | 'codex' | 'claude' | 'mock';
 
 export type DaemonProviderAuthState =
   | 'ready'
+  | 'unverified'
   | 'auth_required'
   | 'not_configured'
   | 'protocol_error'
   | 'timeout'
   | 'failed';
 
+export type DaemonProviderSignedInState = 'yes' | 'no' | 'unknown';
+
 export interface DaemonProviderSummary {
   id: string;
   label: string;
   kind: DaemonProviderKind;
   available: boolean;
+  installed?: boolean;
+  signedIn?: DaemonProviderSignedInState;
+  verified?: boolean;
+  checkedAt?: string | null;
+  signInCommand?: string | null;
   authState: DaemonProviderAuthState;
   detail: string;
   action: string | null;
@@ -69,6 +77,11 @@ export interface DaemonProviderCheckResult {
   providerId: string;
   ok: boolean;
   state: DaemonProviderAuthState;
+  installed?: boolean;
+  signedIn?: DaemonProviderSignedInState;
+  verified?: boolean;
+  checkedAt?: string | null;
+  signInCommand?: string | null;
   detail: string;
   action: string | null;
   sessionConfig: DaemonAgentSessionConfig | null;
@@ -81,6 +94,7 @@ export interface DaemonRegisteredProvider {
   available: boolean;
   detail: string;
   action: string | null;
+  signInCommand?: string | null;
   adapter: AgentAdapter | null;
   sessionConfig?: DaemonAgentSessionConfig | null;
 }

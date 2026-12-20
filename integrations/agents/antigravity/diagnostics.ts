@@ -1,3 +1,4 @@
+import { execFile } from 'node:child_process';
 import {
   inspectAntigravityAcpDiscovery,
   type AntigravityBinaryDiscoveryOptions,
@@ -203,7 +204,7 @@ export function classifyAcpFailure(
       code: 'auth_required',
       summary: `Antigravity ACP authentication is required before creating a session${suffix}.`,
       action:
-        'Run `agy` in your terminal to sign in to your Antigravity account, then retry. MLStack will not silently substitute another provider.',
+        'Run `agy login` in your terminal to sign in to your Antigravity account, then retry. MLStack will not silently substitute another provider.',
       authRequired: true,
     };
   }
@@ -251,6 +252,37 @@ export function classifyAcpFailure(
     action: 'Verify your local `agy acp` setup and retry, or launch with `--mock-acp` for offline mode.',
     authRequired: false,
   };
+}
+
+/**
+ * Non-billable `agy login --status` pre-check (exit 0 = signed in, exit 1 = not signed in).
+ * Invoked only for the real `agy` CLI running the `acp` subcommand — never on mock scripts.
+ */
+async function checkAntigravityCliLoginStatus(
+  executable: string,
+  env: NodeJS.ProcessEnv,
+  cwd: string,
+  timeoutMs: number,
+): Promise<'signed_in' | 'not_signed_in' | 'unknown'> {
+  return new Promise(resolveStatus => {
+    execFile(
+      executable,
+      ['login', '--status'],
+      { cwd, env, timeout: Math.min(3000, timeoutMs), maxBuffer: 16 * 1024 },
+      error => {
+        if (!error) {
+          resolveStatus('signed_in');
+          return;
+        }
+        const code = (error as { code?: number | string | null }).code;
+        if (code === 1) {
+          resolveStatus('not_signed_in');
+          return;
+        }
+        resolveStatus('unknown');
+      },
+    );
+  });
 }
 
 /**
@@ -305,6 +337,31 @@ export async function probeAntigravityAcp(
   const deadline = Date.now() + timeoutMs;
   const remainingMs = () => Math.max(100, deadline - Date.now());
 
+  if (
+    /(?:^|\/)agy$/i.test(discovery.resolution.executable) &&
+    discovery.resolution.args[0] === 'acp'
+  ) {
+    const loginStatus = await checkAntigravityCliLoginStatus(
+      discovery.resolution.executable,
+      options.env ?? process.env,
+      options.cwd ?? process.cwd(),
+      remainingMs(),
+    );
+    if (loginStatus === 'not_signed_in') {
+      return {
+        ok: false,
+        state: 'auth_required',
+        code: 'auth_required',
+        summary: 'Antigravity CLI is installed but not signed in.',
+        action:
+          'Run `agy login` in your terminal to sign in to your Antigravity account, then retry. MLStack will not silently substitute another provider.',
+        discovery,
+        initialization: { ...emptyInit, authRequired: true },
+        checkedAt,
+      };
+    }
+  }
+
   const client = new AcpStdioClient({
     executable: discovery.resolution.executable,
     args: discovery.resolution.args,
@@ -350,7 +407,7 @@ export async function probeAntigravityAcp(
         code: 'auth_required',
         summary: `Antigravity ACP initialized (v${initResult.protocolVersion}) but requires authentication${suffix}.`,
         action:
-          'Run `agy` in your terminal to sign in to your Antigravity account, then retry. MLStack will not silently substitute another provider.',
+          'Run `agy login` in your terminal to sign in to your Antigravity account, then retry. MLStack will not silently substitute another provider.',
         discovery,
         initialization: {
           attempted: true,

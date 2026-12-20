@@ -24,7 +24,7 @@ export interface ClaudeDiscoveryReport {
 }
 
 const CLAUDE_INSTALL_ACTION =
-  'Install Claude Code (`claude`) on PATH and run `claude login` with your Claude Pro/Max subscription, or set MLSTACK_CLAUDE_BIN.';
+  'Install Claude Code (`claude`) on PATH and run `claude auth login` with your Claude Pro/Max subscription, or set MLSTACK_CLAUDE_BIN.';
 
 function isRunnableFile(filePath: string): boolean {
   if (!existsSync(filePath)) return false;

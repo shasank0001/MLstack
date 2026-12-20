@@ -9,20 +9,31 @@ import {
   type AcpMcpServerConfig,
   type AcpProviderSpec,
   type AcpSessionConfigSummary,
-  type AntigravityConnectionState,
 } from './acp/index.js';
 import { AntigravityAcpAdapter, inspectAntigravityAcpDiscovery } from './antigravity/index.js';
 import { ClaudeAgentAdapter, DEFAULT_CLAUDE_SESSION_CONFIG, inspectClaudeDiscovery, type ClaudeSdkQueryFn } from './claude/index.js';
 import { CodexAppServerAdapter, inspectCodexDiscovery } from './codex/index.js';
+import {
+  deriveProviderStages,
+  resolveVerifiedSignInCommand,
+  type ProviderAuthState,
+  type ProviderKind,
+  type ProviderSignedInState,
+} from './readiness.js';
 
-export type AgentProviderKind = 'acp' | 'codex' | 'claude' | 'mock';
+export type AgentProviderKind = ProviderKind;
 
 export interface ProviderSummary {
   id: string;
   label: string;
   kind: AgentProviderKind;
   available: boolean;
-  authState: AntigravityConnectionState;
+  installed: boolean;
+  signedIn: ProviderSignedInState;
+  verified: boolean;
+  checkedAt: string | null;
+  signInCommand: string | null;
+  authState: ProviderAuthState;
   detail: string;
   action: string | null;
   sessionConfig: AcpSessionConfigSummary | null;
@@ -31,7 +42,12 @@ export interface ProviderSummary {
 export interface ProviderCheckResult {
   providerId: string;
   ok: boolean;
-  state: AntigravityConnectionState;
+  state: ProviderAuthState;
+  installed: boolean;
+  signedIn: ProviderSignedInState;
+  verified: boolean;
+  checkedAt: string;
+  signInCommand: string | null;
   detail: string;
   action: string | null;
   sessionConfig: AcpSessionConfigSummary | null;
@@ -44,8 +60,9 @@ export interface RegisteredAgentProvider {
   available: boolean;
   detail: string;
   action: string | null;
+  signInCommand?: string | null;
   adapter: AgentAdapter | null;
-  checkConnection?: (options: { cwd: string; verifySession?: boolean; timeoutMs?: number }) => Promise<ProviderCheckResult>;
+  checkConnection?: (options: { cwd: string; verifySession?: boolean; timeoutMs?: number }) => Promise<Omit<ProviderCheckResult, 'installed' | 'signedIn' | 'verified' | 'checkedAt' | 'signInCommand'> & Partial<Pick<ProviderCheckResult, 'installed' | 'signedIn' | 'verified' | 'checkedAt' | 'signInCommand'>>>;
   sessionConfig?: AcpSessionConfigSummary | null;
 }
 
@@ -65,17 +82,34 @@ export interface CreateDefaultProviderRegistryOptions {
  *
  * Non-negotiable invariant: `resolveProvider(id)` NEVER silently substitutes another provider
  * when the requested provider is unavailable or unauthenticated.
+ *
+ * Honest readiness invariant: installed non-mock providers start as `authState: 'unverified'`,
+ * `signedIn: 'unknown'`, `verified: false` until a non-billable connection check succeeds.
  */
 export class AgentProviderRegistry {
   private readonly providers = new Map<string, RegisteredAgentProvider>();
   private readonly defaultId: string;
-  private readonly authStates = new Map<string, AntigravityConnectionState>();
+  private readonly authStates = new Map<string, ProviderAuthState>();
+  private readonly verifiedFlags = new Map<string, boolean>();
+  private readonly checkedAtMap = new Map<string, string | null>();
+  private readonly latestDetails = new Map<string, string>();
+  private readonly latestActions = new Map<string, string | null>();
   private readonly cachedConfigs = new Map<string, AcpSessionConfigSummary | null>();
 
   constructor(entries: RegisteredAgentProvider[], defaultProviderId?: string) {
     for (const entry of entries) {
       this.providers.set(entry.id, entry);
-      this.authStates.set(entry.id, entry.available ? 'ready' : 'not_configured');
+      const isMock = entry.kind === 'mock';
+      const initialAuth: ProviderAuthState = !entry.available
+        ? 'not_configured'
+        : isMock
+          ? 'ready'
+          : 'unverified';
+      this.authStates.set(entry.id, initialAuth);
+      this.verifiedFlags.set(entry.id, isMock && entry.available);
+      this.checkedAtMap.set(entry.id, null);
+      this.latestDetails.set(entry.id, entry.detail);
+      this.latestActions.set(entry.id, entry.action);
       if (entry.sessionConfig !== undefined) {
         this.cachedConfigs.set(entry.id, entry.sessionConfig);
       }
@@ -95,16 +129,31 @@ export class AgentProviderRegistry {
   }
 
   listProviders(): ProviderSummary[] {
-    return [...this.providers.values()].map(p => ({
-      id: p.id,
-      label: p.label,
-      kind: p.kind,
-      available: p.available,
-      authState: this.authStates.get(p.id) ?? (p.available ? 'ready' : 'not_configured'),
-      detail: p.detail,
-      action: p.action,
-      sessionConfig: this.cachedConfigs.get(p.id) ?? p.sessionConfig ?? null,
-    }));
+    return [...this.providers.values()].map(p => {
+      const authState = this.authStates.get(p.id) ?? (p.available ? (p.kind === 'mock' ? 'ready' : 'unverified') : 'not_configured');
+      const verified = this.verifiedFlags.get(p.id) ?? (p.kind === 'mock' && p.available);
+      const stages = deriveProviderStages({
+        kind: p.kind,
+        installed: p.available,
+        authState,
+        verified,
+      });
+      return {
+        id: p.id,
+        label: p.label,
+        kind: p.kind,
+        available: p.available,
+        installed: stages.installed,
+        signedIn: stages.signedIn,
+        verified: stages.verified,
+        checkedAt: this.checkedAtMap.get(p.id) ?? null,
+        signInCommand: p.signInCommand ?? null,
+        authState,
+        detail: this.latestDetails.get(p.id) ?? p.detail,
+        action: this.latestActions.has(p.id) ? (this.latestActions.get(p.id) ?? null) : p.action,
+        sessionConfig: this.cachedConfigs.get(p.id) ?? p.sessionConfig ?? null,
+      };
+    });
   }
 
   /**
@@ -124,6 +173,7 @@ export class AgentProviderRegistry {
     providerId: string | null | undefined,
     options: { cwd: string; verifySession?: boolean; timeoutMs?: number },
   ): Promise<ProviderCheckResult> {
+    const checkedAt = new Date().toISOString();
     const targetId = providerId && providerId.trim() ? providerId.trim() : this.defaultId;
     const entry = this.providers.get(targetId);
     if (!entry) {
@@ -131,29 +181,78 @@ export class AgentProviderRegistry {
         providerId: targetId,
         ok: false,
         state: 'not_configured',
+        installed: false,
+        signedIn: 'no',
+        verified: false,
+        checkedAt,
+        signInCommand: null,
         detail: `Unknown provider "${targetId}". MLStack will not silently substitute another provider.`,
         action: null,
         sessionConfig: null,
       };
     }
+    const signInCommand = entry.signInCommand ?? null;
     if (!entry.checkConnection) {
-      const state: AntigravityConnectionState = entry.available ? 'ready' : 'not_configured';
+      const state: ProviderAuthState = !entry.available
+        ? 'not_configured'
+        : entry.kind === 'mock'
+          ? 'ready'
+          : 'unverified';
+      const verified = entry.kind === 'mock' && entry.available;
+      const stages = deriveProviderStages({
+        kind: entry.kind,
+        installed: entry.available,
+        authState: state,
+        verified,
+      });
       this.authStates.set(entry.id, state);
+      this.verifiedFlags.set(entry.id, stages.verified);
+      this.checkedAtMap.set(entry.id, checkedAt);
       return {
         providerId: entry.id,
-        ok: entry.available,
+        ok: entry.available && stages.verified,
         state,
-        detail: entry.detail,
-        action: entry.action,
+        installed: stages.installed,
+        signedIn: stages.signedIn,
+        verified: stages.verified,
+        checkedAt,
+        signInCommand,
+        detail: this.latestDetails.get(entry.id) ?? entry.detail,
+        action: this.latestActions.has(entry.id) ? (this.latestActions.get(entry.id) ?? null) : entry.action,
         sessionConfig: this.cachedConfigs.get(entry.id) ?? entry.sessionConfig ?? null,
       };
     }
     const res = await entry.checkConnection(options);
+    const verified = Boolean(res.ok && res.state === 'ready');
+    const stages = deriveProviderStages({
+      kind: entry.kind,
+      installed: res.installed ?? entry.available,
+      authState: res.state,
+      verified,
+    });
+    const finalCheckedAt = res.checkedAt ?? checkedAt;
+    const finalSignInCommand = res.signInCommand ?? signInCommand;
     this.authStates.set(entry.id, res.state);
+    this.verifiedFlags.set(entry.id, stages.verified);
+    this.checkedAtMap.set(entry.id, finalCheckedAt);
+    this.latestDetails.set(entry.id, res.detail);
+    this.latestActions.set(entry.id, res.action);
     if (res.sessionConfig !== undefined) {
       this.cachedConfigs.set(entry.id, res.sessionConfig);
     }
-    return res;
+    return {
+      providerId: entry.id,
+      ok: res.ok,
+      state: res.state,
+      installed: stages.installed,
+      signedIn: stages.signedIn,
+      verified: stages.verified,
+      checkedAt: finalCheckedAt,
+      signInCommand: finalSignInCommand,
+      detail: res.detail,
+      action: res.action,
+      sessionConfig: res.sessionConfig ?? this.cachedConfigs.get(entry.id) ?? null,
+    };
   }
 }
 
@@ -171,6 +270,7 @@ export function createDefaultProviderRegistry(
 
   // 1. Antigravity ACP
   const agyDiscovery = inspectAntigravityAcpDiscovery({ env, homeDir });
+  const agySignIn = resolveVerifiedSignInCommand('antigravity', agyDiscovery.resolution?.executable);
   const agyAdapter =
     agyDiscovery.found && agyDiscovery.resolution
       ? new AntigravityAcpAdapter({
@@ -185,9 +285,10 @@ export function createDefaultProviderRegistry(
     label: ANTIGRAVITY_ACP_PRESET.label,
     kind: 'acp',
     available: agyAdapter !== null,
+    signInCommand: agySignIn,
     detail:
       agyDiscovery.found && agyDiscovery.resolution
-        ? `CLI found via ${agyDiscovery.resolution.source}. Sign in with agy before use.`
+        ? `CLI found via ${agyDiscovery.resolution.source}. Not verified yet — click Verify or run \`${agySignIn}\`.`
         : agyDiscovery.error ?? 'Antigravity ACP CLI not found.',
     action: agyDiscovery.action,
     adapter: agyAdapter,
@@ -198,6 +299,8 @@ export function createDefaultProviderRegistry(
             providerId: 'antigravity',
             ok: r.ok,
             state: r.state,
+            checkedAt: r.checkedAt,
+            signInCommand: agySignIn,
             detail: r.summary,
             action: r.action,
             sessionConfig: r.sessionConfig ?? null,
@@ -208,6 +311,7 @@ export function createDefaultProviderRegistry(
 
   // 2. Codex app-server (ChatGPT Plus/Pro subscription)
   const codexDiscovery = inspectCodexDiscovery({ env, homeDir });
+  const codexSignIn = resolveVerifiedSignInCommand('codex', codexDiscovery.executable);
   const codexAdapter =
     codexDiscovery.found && codexDiscovery.executable
       ? new CodexAppServerAdapter({
@@ -222,9 +326,10 @@ export function createDefaultProviderRegistry(
     label: 'Codex (ChatGPT)',
     kind: 'codex',
     available: codexAdapter !== null,
+    signInCommand: codexSignIn,
     detail:
       codexDiscovery.found && codexDiscovery.source
-        ? `Codex CLI found via ${codexDiscovery.source}. Uses ChatGPT subscription (\`codex login\`).`
+        ? `Codex CLI found via ${codexDiscovery.source}. Not verified yet — uses ChatGPT subscription (\`${codexSignIn}\`).`
         : codexDiscovery.error ?? 'Codex CLI not found.',
     action: codexDiscovery.action,
     adapter: codexAdapter,
@@ -235,6 +340,8 @@ export function createDefaultProviderRegistry(
             providerId: 'codex',
             ok: r.ok,
             state: r.state,
+            checkedAt: r.checkedAt,
+            signInCommand: codexSignIn,
             detail: r.summary,
             action: r.action,
             sessionConfig: r.sessionConfig ?? null,
@@ -245,6 +352,7 @@ export function createDefaultProviderRegistry(
 
   // 3. Claude Code (Claude Pro/Max subscription)
   const claudeDiscovery = inspectClaudeDiscovery({ env, homeDir });
+  const claudeSignIn = resolveVerifiedSignInCommand('claude', claudeDiscovery.executable);
   const claudeAdapter =
     options.claudeSdkQuery || (claudeDiscovery.found && claudeDiscovery.executable)
       ? new ClaudeAgentAdapter({
@@ -261,10 +369,11 @@ export function createDefaultProviderRegistry(
     label: 'Claude Code',
     kind: 'claude',
     available: claudeAdapter !== null,
+    signInCommand: claudeSignIn,
     detail: options.claudeSdkQuery
-      ? 'Claude Agent SDK configured.'
+      ? 'Claude Agent SDK configured. Not verified yet.'
       : claudeDiscovery.found && claudeDiscovery.source
-        ? `Claude CLI found via ${claudeDiscovery.source}. Uses Claude subscription (\`claude login\`).`
+        ? `Claude CLI found via ${claudeDiscovery.source}. Not verified yet — uses Claude subscription (\`${claudeSignIn}\`).`
         : claudeDiscovery.error ?? 'Claude Code CLI not found.',
     action: claudeDiscovery.action,
     adapter: claudeAdapter,
@@ -276,6 +385,8 @@ export function createDefaultProviderRegistry(
             providerId: 'claude',
             ok: r.ok,
             state: r.state,
+            checkedAt: r.checkedAt,
+            signInCommand: claudeSignIn,
             detail: r.summary,
             action: r.action,
             sessionConfig: r.sessionConfig ?? DEFAULT_CLAUDE_SESSION_CONFIG,
@@ -296,6 +407,7 @@ export function createDefaultProviderRegistry(
     if (seenIds.has(spec.id)) continue;
     seenIds.add(spec.id);
     const disc = discoverAcpProviderBinary(spec, { env, homeDir });
+    const specSignIn = resolveVerifiedSignInCommand(spec.id, disc.executable, spec.signInCommand);
     const adapter =
       disc.found && disc.executable
         ? new GenericAcpAdapter({
@@ -317,9 +429,10 @@ export function createDefaultProviderRegistry(
       label: spec.label,
       kind: 'acp',
       available: adapter !== null,
+      signInCommand: specSignIn,
       detail:
         disc.found && disc.source
-          ? `${spec.label} ACP CLI found via ${disc.source}.`
+          ? `${spec.label} ACP CLI found via ${disc.source}. Not verified yet${specSignIn ? ` — run \`${specSignIn}\` if needed` : ''}.`
           : disc.error ?? `${spec.label} ACP CLI not found.`,
       action: disc.action,
       adapter,
@@ -330,6 +443,8 @@ export function createDefaultProviderRegistry(
               providerId: spec.id,
               ok: r.ok,
               state: r.state,
+              checkedAt: r.checkedAt,
+              signInCommand: specSignIn,
               detail: r.summary,
               action: r.action,
               sessionConfig: r.sessionConfig ?? null,

@@ -1,7 +1,127 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { DaemonAuthManager } from '../auth.js';
 import { decodeSegment, parseOptionalAgentConfigId, readJsonBody, sendJson } from '../http-utils.js';
-import type { AuthenticatedSession } from '../types.js';
+import type {
+  AuthenticatedSession,
+  DaemonAgentSessionConfig,
+  DaemonProviderCheckResult,
+  DaemonProviderRegistry,
+  DaemonProviderSignedInState,
+  DaemonProviderSummary,
+} from '../types.js';
 import type { ProjectRouteContext } from './context.js';
+
+export function normalizeProviderSummary(raw: DaemonProviderSummary): DaemonProviderSummary {
+  const installed = raw.installed ?? raw.available;
+  const verified = raw.verified ?? (raw.kind === 'mock' ? raw.available : installed && raw.authState === 'ready');
+  const signedIn: DaemonProviderSignedInState =
+    raw.signedIn ??
+    (!installed || raw.authState === 'not_configured' || raw.authState === 'auth_required'
+      ? 'no'
+      : verified && raw.authState === 'ready'
+        ? 'yes'
+        : 'unknown');
+  return {
+    ...raw,
+    installed,
+    signedIn,
+    verified,
+    checkedAt: raw.checkedAt ?? null,
+    signInCommand: raw.signInCommand ?? null,
+  };
+}
+
+function formatCheckPayload(
+  check: DaemonProviderCheckResult,
+  updated: DaemonProviderSummary | null,
+) {
+  const installed = check.installed ?? updated?.installed ?? check.state !== 'not_configured';
+  const verified = check.verified ?? updated?.verified ?? (check.ok && check.state === 'ready');
+  const signedIn: DaemonProviderSignedInState =
+    check.signedIn ??
+    updated?.signedIn ??
+    (!installed || check.state === 'not_configured' || check.state === 'auth_required'
+      ? 'no'
+      : verified && check.state === 'ready'
+        ? 'yes'
+        : 'unknown');
+  const checkedAt = check.checkedAt ?? updated?.checkedAt ?? new Date().toISOString();
+  const signInCommand = check.signInCommand ?? updated?.signInCommand ?? null;
+  return {
+    provider_id: check.providerId,
+    ok: check.ok,
+    state: check.state,
+    installed,
+    signed_in: signedIn,
+    verified,
+    checked_at: checkedAt,
+    sign_in_command: signInCommand,
+    detail: check.detail,
+    action: check.action,
+    config: check.sessionConfig,
+    provider: updated,
+  };
+}
+
+export interface GlobalProviderRouteContext {
+  providerRegistry: DaemonProviderRegistry;
+  acpMode: 'antigravity' | 'mock';
+  auth: DaemonAuthManager;
+  cwd: string;
+  onDefaultConfigUpdated?: (config: DaemonAgentSessionConfig | null) => void;
+}
+
+export async function handleGlobalProviderRoutes(
+  ctx: GlobalProviderRouteContext,
+  req: IncomingMessage,
+  res: ServerResponse,
+  urlObj: URL,
+  session: AuthenticatedSession | null,
+): Promise<boolean> {
+  const method = (req.method ?? 'GET').toUpperCase();
+  const pathname = urlObj.pathname;
+
+  if (method === 'GET' && pathname === '/api/providers') {
+    if (ctx.auth.requireAuthForReads || session) {
+      ctx.auth.requireScope(session, 'read');
+    }
+    sendJson(res, 200, {
+      default_provider: ctx.providerRegistry.defaultProviderId(),
+      acp_mode: ctx.acpMode,
+      providers: ctx.providerRegistry.listProviders().map(normalizeProviderSummary),
+    });
+    return true;
+  }
+
+  const checkMatch = /^\/api\/providers\/([^/]+)\/check$/.exec(pathname);
+  if (checkMatch && method === 'POST') {
+    ctx.auth.requireScope(session, 'write');
+    const providerId = decodeSegment(checkMatch[1]!);
+    if (!ctx.providerRegistry.hasProvider(providerId)) {
+      sendJson(res, 404, {
+        error: `Unknown provider "${providerId}". MLStack will not silently substitute another provider.`,
+      });
+      return true;
+    }
+    try {
+      const check = await ctx.providerRegistry.checkProvider(providerId, {
+        cwd: ctx.cwd,
+        verifySession: true,
+        timeoutMs: 8000,
+      });
+      if (providerId === ctx.providerRegistry.defaultProviderId() && check.ok) {
+        ctx.onDefaultConfigUpdated?.(check.sessionConfig ?? null);
+      }
+      const listed = ctx.providerRegistry.listProviders().find(p => p.id === providerId);
+      sendJson(res, 200, formatCheckPayload(check, listed ? normalizeProviderSummary(listed) : null));
+    } catch {
+      sendJson(res, 502, { error: `Could not check provider "${providerId}".` });
+    }
+    return true;
+  }
+
+  return false;
+}
 
 export async function handleProviderRoutes(
   ctx: ProjectRouteContext,
@@ -13,48 +133,21 @@ export async function handleProviderRoutes(
   const method = (req.method ?? 'GET').toUpperCase();
   const pathname = urlObj.pathname;
 
-  if (method === 'GET' && pathname === '/api/providers') {
-    if (ctx.auth.requireAuthForReads || session) {
-      ctx.requireScope(session, 'read');
-    }
-    sendJson(res, 200, {
-      default_provider: ctx.providerRegistry.defaultProviderId(),
-      acp_mode: ctx.acpMode,
-      providers: ctx.providerRegistry.listProviders(),
-    });
-    return true;
-  }
-
-  const checkMatch = /^\/api\/providers\/([^/]+)\/check$/.exec(pathname);
-  if (checkMatch && method === 'POST') {
-    ctx.requireScope(session, 'write');
-    const providerId = decodeSegment(checkMatch[1]!);
-    if (!ctx.providerRegistry.hasProvider(providerId)) {
-      sendJson(res, 404, {
-        error: `Unknown provider "${providerId}". MLStack will not silently substitute another provider.`,
-      });
-      return true;
-    }
-    try {
-      const check = await ctx.providerRegistry.checkProvider(providerId, {
+  if (
+    await handleGlobalProviderRoutes(
+      {
+        providerRegistry: ctx.providerRegistry,
+        acpMode: ctx.acpMode,
+        auth: ctx.auth,
         cwd: ctx.projectRoot,
-        verifySession: true,
-        timeoutMs: 8000,
-      });
-      if (providerId === ctx.providerRegistry.defaultProviderId() && check.ok) {
-        ctx.setCachedAgentConfig(check.sessionConfig ?? null);
-      }
-      sendJson(res, 200, {
-        provider_id: check.providerId,
-        ok: check.ok,
-        state: check.state,
-        detail: check.detail,
-        action: check.action,
-        config: check.sessionConfig,
-      });
-    } catch {
-      sendJson(res, 502, { error: `Could not check provider "${providerId}".` });
-    }
+        onDefaultConfigUpdated: cfg => ctx.setCachedAgentConfig(cfg),
+      },
+      req,
+      res,
+      urlObj,
+      session,
+    )
+  ) {
     return true;
   }
 

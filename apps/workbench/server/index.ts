@@ -66,7 +66,7 @@ export const resolveAntigravityDefaultAdapter: DaemonAdapterResolver = () => {
     return {
       adapter: new AntigravityAcpAdapter({ executablePath: found.executable, args: found.args }),
       acpMode: 'antigravity',
-      acpDetail: `CLI found via ${found.source}. Each turn opens a fresh ACP session. Sign in with agy before use.`,
+      acpDetail: `CLI found via ${found.source}. Each turn opens a fresh ACP session. Run \`agy login\` to sign in before use.`,
     };
   } catch {
     return {

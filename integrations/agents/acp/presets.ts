@@ -30,6 +30,8 @@ export interface AcpProviderSpec {
   args?: readonly string[];
   /** Extra environment variables merged into the subprocess env. */
   env?: NodeJS.ProcessEnv;
+  /** Exact verified CLI command users can copy to sign in. */
+  signInCommand?: string;
   /** Actionable sign-in instruction shown when authentication is required. */
   signInHint?: string;
   /** Actionable install instruction shown when the executable is missing. */
@@ -235,7 +237,8 @@ export const ANTIGRAVITY_ACP_PRESET: AcpProviderSpec = {
   id: 'antigravity',
   label: 'Antigravity',
   useAntigravityDiscovery: true,
-  signInHint: 'Run `agy` in your terminal to sign in to your Antigravity account, then retry.',
+  signInCommand: 'agy login',
+  signInHint: 'Run `agy login` in your terminal to sign in to your Antigravity account, then retry.',
   installHint:
     'Install the Antigravity CLI so `agy acp` is available on PATH, or set MLSTACK_ANTIGRAVITY_ACP_BIN.',
 };
@@ -254,7 +257,8 @@ export const MISTRAL_VIBE_ACP_PRESET: AcpProviderSpec = {
     { path: '~/.local/bin/vibe', args: ['--acp'] },
     { path: '/usr/local/bin/vibe-acp', args: [] },
   ],
-  signInHint: 'Run `vibe` in your terminal to authenticate your Mistral Vibe account, then retry.',
+  signInCommand: 'vibe --setup',
+  signInHint: 'Run `vibe --setup` in your terminal to authenticate your Mistral Vibe account, then retry.',
   installHint: 'Install Mistral Vibe CLI (`vibe-acp` or `vibe`) on PATH, or set MLSTACK_MISTRAL_VIBE_ACP_BIN.',
 };
 
@@ -268,6 +272,7 @@ export const GEMINI_CLI_ACP_PRESET: AcpProviderSpec = {
     { path: '/usr/local/bin/gemini', args: ['--experimental-acp'] },
     { path: '/usr/bin/gemini', args: ['--experimental-acp'] },
   ],
+  signInCommand: 'gemini',
   signInHint: 'Run `gemini` in your terminal to sign in with your Google account, then retry.',
   installHint: 'Install Gemini CLI (`gemini`) on PATH, or set MLSTACK_GEMINI_ACP_BIN.',
 };
@@ -288,6 +293,7 @@ export function createCustomAcpProviderSpec(input: {
   command: string;
   args?: readonly string[];
   env?: Record<string, string>;
+  signInCommand?: string;
   signInHint?: string;
   installHint?: string;
   mcpServers?: readonly AcpMcpServerConfig[];
@@ -315,6 +321,7 @@ export function createCustomAcpProviderSpec(input: {
     command,
     args,
     ...(input.env ? { env: { ...input.env } } : {}),
+    ...(input.signInCommand ? { signInCommand: input.signInCommand } : {}),
     ...(input.signInHint ? { signInHint: input.signInHint } : {}),
     ...(input.installHint ? { installHint: input.installHint } : {}),
     ...(input.mcpServers ? { mcpServers: [...input.mcpServers] } : {}),
@@ -350,6 +357,7 @@ export function parseCustomAcpProvidersEnv(env: NodeJS.ProcessEnv = process.env)
                 ),
               )
             : undefined,
+        signInCommand: typeof rec.signInCommand === 'string' ? rec.signInCommand : undefined,
         signInHint: typeof rec.signInHint === 'string' ? rec.signInHint : undefined,
       });
       if (seen.has(spec.id)) continue;
