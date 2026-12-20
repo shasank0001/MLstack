@@ -16,6 +16,7 @@ import {
   gitStatusEntries,
   parseNumstat,
   removeRunWorktree,
+  resolveSymlinkCacheSource,
   studyBaseRefName,
   validateRelativeWorktreePath,
 } from './worktree.js';
@@ -1371,7 +1372,7 @@ export function assertAutonomousRunMatchesStudy(study: Study, run: Run): void {
  * - Verifies `git status --porcelain=v1 -z -uall` has no untracked files outside allowed_output_paths/mutable_paths,
  *   no edits/renames outside mutable_paths (checking both old and new paths), and no symlinks in mutable/output paths.
  */
-export function verifyWorktreeLocks(study: Study, worktreePath: string): {
+export function verifyWorktreeLocks(study: Study, worktreePath: string, projectRoot?: string): {
   ok: true;
   immutable_digest: string;
   modified_mutable_files: string[];
@@ -1396,7 +1397,8 @@ export function verifyWorktreeLocks(study: Study, worktreePath: string): {
     if (!stat || !stat.isSymbolicLink()) {
       throw new Error(`Symlink cache was removed or replaced by non-symlink: ${cleanRel}`);
     }
-    if (!existsSync(hostSource) || realpathSync(dest) !== realpathSync(hostSource)) {
+    const resolvedSource = projectRoot ? resolveSymlinkCacheSource(projectRoot, hostSource) : hostSource;
+    if (!existsSync(resolvedSource) || realpathSync(dest) !== realpathSync(resolvedSource)) {
       throw new Error(`Symlink cache target no longer points to approved source: ${cleanRel}`);
     }
   }

@@ -162,6 +162,44 @@ export interface CreateWorktreeOptions {
   symlinkCaches?: Record<string, string>;
 }
 
+/** Resolve a study `symlink_caches` host source relative to `projectRoot` when not absolute. */
+export function resolveSymlinkCacheSource(projectRoot: string, hostSource: string): string {
+  return isAbsolute(hostSource) ? hostSource : resolve(projectRoot, hostSource);
+}
+
+/**
+ * Link declared `symlink_caches` into `wtPath` while rejecting escaping targets or collisions.
+ * Relative host sources resolve against `projectRoot` so daemon `process.cwd()` never matters.
+ */
+export function linkSymlinkCaches(
+  projectRoot: string,
+  wtPath: string,
+  symlinkCaches?: Record<string, string>,
+): Record<string, string> {
+  const symlinks: Record<string, string> = {};
+  if (!symlinkCaches) return symlinks;
+  for (const [relTarget, hostSource] of Object.entries(symlinkCaches)) {
+    const cleanRel = validateRelativeWorktreePath(relTarget);
+    const resolvedSource = resolveSymlinkCacheSource(projectRoot, hostSource);
+    if (!hostSource || !existsSync(resolvedSource)) {
+      throw new Error(`Symlink cache source does not exist: ${hostSource}`);
+    }
+    const realSource = realpathSync(resolvedSource);
+    const dest = resolve(wtPath, cleanRel);
+    const relCheck = relative(wtPath, dest);
+    if (relCheck.startsWith(`..${sep}`) || isAbsolute(relCheck)) {
+      throw new Error(`Symlink target escapes worktree: ${cleanRel}`);
+    }
+    if (existsSync(dest) || lstatSyncSafe(dest) !== null) {
+      throw new Error(`Symlink target already exists in worktree: ${cleanRel}`);
+    }
+    mkdirSync(dirname(dest), { recursive: true });
+    symlinkSync(realSource, dest);
+    symlinks[cleanRel] = realSource;
+  }
+  return symlinks;
+}
+
 /** Create an isolated git worktree at `.mlstack/worktrees/<RUN_ID>` on branch `mlstack/run-<RUN_ID>`. */
 export function createRunWorktree(store: Store, run: Run, options: CreateWorktreeOptions): {
   worktreePath: string;
@@ -191,27 +229,7 @@ export function createRunWorktree(store: Store, run: Run, options: CreateWorktre
   git(store.root, ['worktree', 'add', '-b', branch, wtPath, options.baseRef]);
 
   try {
-    const symlinks: Record<string, string> = {};
-    if (options.symlinkCaches) {
-      for (const [relTarget, hostSource] of Object.entries(options.symlinkCaches)) {
-        const cleanRel = validateRelativeWorktreePath(relTarget);
-        if (!hostSource || !existsSync(hostSource)) {
-          throw new Error(`Symlink cache source does not exist: ${hostSource}`);
-        }
-        const realSource = realpathSync(hostSource);
-        const dest = resolve(wtPath, cleanRel);
-        const relCheck = relative(wtPath, dest);
-        if (relCheck.startsWith(`..${sep}`) || isAbsolute(relCheck)) {
-          throw new Error(`Symlink target escapes worktree: ${cleanRel}`);
-        }
-        if (existsSync(dest) || lstatSyncSafe(dest) !== null) {
-          throw new Error(`Symlink target already exists in worktree: ${cleanRel}`);
-        }
-        mkdirSync(dirname(dest), { recursive: true });
-        symlinkSync(realSource, dest);
-        symlinks[cleanRel] = realSource;
-      }
-    }
+    const symlinks = linkSymlinkCaches(store.root, wtPath, options.symlinkCaches);
 
     const { outputsDir, checkpointsDir } = runOutputDirectories(store, run.id);
     return { worktreePath: wtPath, branch, outputsDir, checkpointsDir, symlinks };

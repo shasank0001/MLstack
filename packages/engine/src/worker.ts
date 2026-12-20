@@ -88,7 +88,7 @@ export async function runWorker(root: string, jobId: string): Promise<void> {
       const freshStudy = store.study(run.study_id);
       assertAutonomousStudyReady(store, freshStudy);
       assertAutonomousRunMatchesStudy(freshStudy, run);
-      verifyWorktreeLocks(freshStudy, execCwd);
+      verifyWorktreeLocks(freshStudy, execCwd, store.root);
     } else {
       assertApproval(store, run);
     }
@@ -192,7 +192,7 @@ export async function runWorker(root: string, jobId: string): Promise<void> {
         const freshStudy = store.study(run.study_id);
         assertAutonomousStudyReady(store, freshStudy);
         assertAutonomousRunMatchesStudy(freshStudy, run);
-        verifyWorktreeLocks(freshStudy, execCwd);
+        verifyWorktreeLocks(freshStudy, execCwd, store.root);
       }
       if (store.job(jobId).cancel_requested) {
         finalResult = { code: null, signal: null, stopReason: 'User requested cancellation', watchdogTrigger: null };

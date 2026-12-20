@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import {
@@ -9,6 +9,7 @@ import {
   createAutonomousStudy,
   evaluatePromotionGate,
   evaluateStudyReadiness,
+  finalPrimaryMetric,
   getRegisteredPromotionEvaluator,
   ingest,
   launch,
@@ -746,6 +747,104 @@ test('initial checkpoint recovery pages past >500 checkpoint_saved events withou
       store.close();
     }
   } finally {
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test('runAutoModeStudy links relative symlink_caches into isolated turn worktrees and still fails closed on tamper', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'mlstack-autonomy-symlink-'));
+  const savedCwd = process.cwd();
+  try {
+    mkdirSync(join(root, 'datasets'), { recursive: true });
+    writeFileSync(join(root, 'datasets', 'data.json'), JSON.stringify({ value: 0.42 }));
+    writeFileSync(join(root, '.gitignore'), 'datasets/\n.mlstack/\n');
+    writeFileSync(
+      join(root, 'train.mjs'),
+      `import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
+const data = JSON.parse(readFileSync('datasets/data.json', 'utf8'));
+const boost = 0.0;
+const out = process.env.MLSTACK_METRICS_PATH;
+mkdirSync(dirname(out), { recursive: true });
+writeFileSync(out, JSON.stringify({ schema_version: 1, metrics: [{ name: 'val_acc', value: data.value + boost, step: 1 }] }));
+`,
+    );
+    writeFileSync(join(root, 'eval.mjs'), 'export const LOCKED = 1;\n');
+    execFileSync('git', ['init', '-b', 'main'], { cwd: root, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.email', 'test@mlstack.local'], { cwd: root, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: root, stdio: 'ignore' });
+    execFileSync('git', ['add', '.'], { cwd: root, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: root, stdio: 'ignore' });
+
+    // Run from a different cwd than store.root to ensure relative symlink_caches resolve against store.root.
+    process.chdir(tmpdir());
+    const store = new Store(root);
+    try {
+      const study = createAutonomousStudy(store, {
+        title: 'Symlink Cache Turn Worktree',
+        hypothesis: 'Relative symlink_caches stay accessible inside isolated turn worktrees',
+        command_template: [process.execPath, 'train.mjs'],
+        metric: 'val_acc',
+        direction: 'maximize',
+        protocol: { dataset: 'ds-v1', split: 'val', evaluation: 'acc' },
+        immutable_paths: ['eval.mjs'],
+        mutable_paths: ['train.mjs'],
+        symlink_caches: { datasets: 'datasets' },
+        max_runs: 3,
+        max_wall_time_sec: 30,
+        max_total_wall_time_sec: 120,
+        sandbox: { mode: 'off' },
+        sinks: [],
+      });
+      approveAutonomousStudy(store, study.id);
+
+      let turnNum = 0;
+      const events: string[] = [];
+      const adapter: AgentAdapter = {
+        name: 'symlink-test-agent',
+        async runTurn(req) {
+          turnNum += 1;
+          const dsPath = join(req.worktreeDir, 'datasets');
+          assert.ok(lstatSync(dsPath).isSymbolicLink(), 'scratch worktree must link symlink_caches');
+          assert.equal(realpathSync(dsPath), realpathSync(join(root, 'datasets')));
+          if (turnNum === 1) {
+            const orig = readFileSync(join(req.worktreeDir, 'train.mjs'), 'utf8');
+            writeFileSync(join(req.worktreeDir, 'train.mjs'), orig.replace('const boost = 0.0;', 'const boost = 0.25;'));
+            return {
+              summary: 'edited train.mjs with datasets symlink intact',
+              status: 'proposed',
+              proposedRuns: [{ name: 'cand-symlink-ok', seed: 1 }],
+              transcriptRef: null,
+            };
+          }
+          // Turn 2 deliberately removes the datasets symlink — must be rejected fail-closed.
+          unlinkSync(dsPath);
+          return {
+            summary: 'removed symlink cache',
+            status: 'proposed',
+            proposedRuns: [{ name: 'cand-symlink-removed', seed: 2 }],
+            transcriptRef: null,
+          };
+        },
+      };
+
+      const res = await runAutoModeStudy(store, study.id, adapter, {
+        maxTurns: 2,
+        pollIntervalMs: 40,
+        onEvent(ev) {
+          if (ev.type === 'proposal_rejected') events.push(ev.error);
+        },
+      });
+      assert.equal(res.dispatched_runs.length, 1);
+      assert.equal(store.run(res.dispatched_runs[0]!.run_id).status, 'completed');
+      assert.equal(finalPrimaryMetric(store, store.run(res.dispatched_runs[0]!.run_id)), 0.42 + 0.25);
+      assert.equal(events.length, 1);
+      assert.match(events[0]!, /Symlink cache was removed/);
+    } finally {
+      store.close();
+    }
+  } finally {
+    process.chdir(savedCwd);
     rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });

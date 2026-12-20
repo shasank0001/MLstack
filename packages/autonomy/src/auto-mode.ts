@@ -11,6 +11,7 @@ import {
   hasPendingStudyUnlock,
   id,
   launch,
+  linkSymlinkCaches,
   prepareAutonomousRun,
   reconcile,
   Store,
@@ -193,14 +194,20 @@ function resolveTurnBaseRef(store: Store, studyId: string): string | null {
   return null;
 }
 
-function createTurnScratchWorktree(store: Store, baseRef: string): string {
+function createTurnScratchWorktree(store: Store, study: Study, baseRef: string): string {
   const wtDir = join(store.state, 'worktrees', `turn-${id('wt')}`);
   mkdirSync(join(store.state, 'worktrees'), { recursive: true, mode: 0o700 });
   execFileSync('git', ['worktree', 'add', '--detach', wtDir, baseRef], {
     cwd: store.root,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
-  return wtDir;
+  try {
+    linkSymlinkCaches(store.root, wtDir, study.config?.symlink_caches);
+    return wtDir;
+  } catch (error) {
+    removeTurnScratchWorktree(store.root, wtDir);
+    throw error;
+  }
 }
 
 function removeTurnScratchWorktree(repoRoot: string, wtDir: string): void {
@@ -218,7 +225,7 @@ function removeTurnScratchWorktree(repoRoot: string, wtDir: string): void {
 function captureVerifiedTurnPatch(store: Store, studyId: string, wtDir: string): string | null {
   const study = store.study(studyId);
   if (!study.config) return null;
-  const verified = verifyWorktreeLocks(study, wtDir);
+  const verified = verifyWorktreeLocks(study, wtDir, store.root);
   if (verified.modified_mutable_files.length === 0) return null;
   // Stage new untracked mutable files with intent-to-add so `git diff` includes them cleanly.
   execFileSync('git', ['add', '-N', '--', ...verified.modified_mutable_files], {
@@ -744,7 +751,7 @@ export async function runAutoModeStudy(
       const turnBaseRef = resolveTurnBaseRef(store, studyId);
       if (turnBaseRef) {
         options.verifyProject?.();
-        scratchWorktree = createTurnScratchWorktree(store, turnBaseRef);
+        scratchWorktree = createTurnScratchWorktree(store, store.study(studyId), turnBaseRef);
       }
     }
     const turnWorktreeDir = scratchWorktree ?? options.worktreeDir ?? store.root;

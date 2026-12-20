@@ -155,7 +155,7 @@ export function launch(store: Store, runId: string, options: LaunchOptions = {})
       }
       const wtPath = resolve(store.root, initialRun.worktree_path);
       if (!existsSync(wtPath)) throw new Error(`Run worktree is missing: ${initialRun.worktree_path}`);
-      const verified = verifyWorktreeLocks(initialStudy, wtPath);
+      const verified = verifyWorktreeLocks(initialStudy, wtPath, store.root);
       let parentRef = initialStudy.base_ref!;
       if (initialRun.parent_run_id) {
         const parent = store.run(initialRun.parent_run_id);
