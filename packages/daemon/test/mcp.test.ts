@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -78,6 +79,8 @@ test('mlstack-mcp exposes read/propose ML tools, blocks approvals/launches, and 
   mkdirSync(projectRoot, { recursive: true });
   writeFileSync(join(projectRoot, 'train.py'), 'print("train")\n');
   writeFileSync(join(projectRoot, 'data.csv'), 'x,y\n1,2\n3,4\n5,6\n');
+  writeFileSync(join(projectRoot, '.env'), 'SECRET_KEY=super-secret-value\n');
+  execFileSync('mkfifo', [join(projectRoot, 'pipe.csv')]);
 
   const store = new Store(projectRoot);
   let studyId: string;
@@ -226,6 +229,31 @@ test('mlstack-mcp exposes read/propose ML tools, blocks approvals/launches, and 
     });
     assert.equal((dsBlocked.json.result as { isError: boolean }).isError, true);
 
+    // P1 #3: .env secrets, non-dataset code files, FIFOs, and remote-monitor dataset reads all fail closed
+    const dsEnv = await callMcp(daemon.url, adminToken, {
+      jsonrpc: '2.0',
+      id: 60,
+      method: 'tools/call',
+      params: { name: 'mlstack_dataset_inspect', arguments: { path: '.env' } },
+    });
+    assert.equal((dsEnv.json.result as { isError: boolean }).isError, true);
+
+    const dsFifo = await callMcp(daemon.url, adminToken, {
+      jsonrpc: '2.0',
+      id: 61,
+      method: 'tools/call',
+      params: { name: 'mlstack_dataset_inspect', arguments: { path: 'pipe.csv' } },
+    });
+    assert.equal((dsFifo.json.result as { isError: boolean }).isError, true);
+
+    const dsRemote = await callMcp(daemon.url, remote.token, {
+      jsonrpc: '2.0',
+      id: 62,
+      method: 'tools/call',
+      params: { name: 'mlstack_dataset_inspect', arguments: { path: 'data.csv' } },
+    });
+    assert.equal(dsRemote.status, 403);
+
     // 4. Propose run creates proposed run only (never approved/launched)
     const proposeRes = await callMcp(daemon.url, adminToken, {
       jsonrpc: '2.0',
@@ -316,6 +344,33 @@ test('mlstack-mcp exposes read/propose ML tools, blocks approvals/launches, and 
       params: { name: 'delegate_task', arguments: { task: 'Nope', provider: 'codex' } },
     });
     assert.equal(remotePropose.status, 403);
+
+    // 7. P1 #7: Delegation concurrency limit (4 active max) fails closed on 5th concurrent task
+    const spawnedIds: string[] = [];
+    for (let i = 0; i < 4; i++) {
+      const r = await callMcp(daemon.url, adminToken, {
+        jsonrpc: '2.0',
+        id: 20 + i,
+        method: 'tools/call',
+        params: { name: 'delegate_task', arguments: { task: 'SLEEP_FOREVER', provider: 'codex', mode: 'async' } },
+      });
+      spawnedIds.push((r.json.result as { structuredContent: { task_id: string } }).structuredContent.task_id);
+    }
+    const fifth = await callMcp(daemon.url, adminToken, {
+      jsonrpc: '2.0',
+      id: 25,
+      method: 'tools/call',
+      params: { name: 'delegate_task', arguments: { task: 'SLEEP_FOREVER', provider: 'codex', mode: 'async' } },
+    });
+    assert.equal((fifth.json.result as { isError: boolean }).isError, true);
+    for (const id of spawnedIds) {
+      await callMcp(daemon.url, adminToken, {
+        jsonrpc: '2.0',
+        id: 30,
+        method: 'tools/call',
+        params: { name: 'task_cancel', arguments: { task_id: id } },
+      });
+    }
   } finally {
     await daemon.close();
     if (prevStateHome === undefined) delete process.env.XDG_STATE_HOME;

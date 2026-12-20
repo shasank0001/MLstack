@@ -219,7 +219,50 @@ test('daemon routes per-thread and per-study provider/model/effort selections wi
     assert.match(turnBody.result.summary, /gpt-5\.4\/high/);
     assert.deepEqual(seenTurns[0], { provider: 'codex', model: 'gpt-5.4', effort: 'high' });
 
-    // 4. Selecting unavailable Claude returns HTTP 503 — NEVER silently falls back to Antigravity or Codex
+    // 4. P1 #6: Explicit null provider clears saved thread provider (routes to default antigravity, drops codex model/effort)
+    const clearedTurn = await fetch(`${daemon.url}/api/projects/${projId}/chat/turn`, {
+      method: 'POST',
+      headers: { 'X-MLStack-Token': adminToken, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        thread_id: thread.id,
+        study_id: studyId,
+        client_id: 'tab-1',
+        turn_id: 'turn-default-2',
+        mode: 'discuss',
+        provider: null,
+        prompt: 'Use default provider',
+      }),
+    });
+    assert.equal(clearedTurn.status, 200);
+    const clearedBody = (await clearedTurn.json()) as { provider: string; adapter: string };
+    assert.equal(clearedBody.provider, 'antigravity');
+    assert.equal(clearedBody.adapter, 'antigravity-acp');
+    assert.deepEqual(seenTurns[1], { provider: 'antigravity', model: undefined, effort: undefined });
+
+    // P2 #6: Replaying an existing turn_id with a different provider must conflict (409)
+    const replayConflict = await fetch(`${daemon.url}/api/projects/${projId}/chat/turn`, {
+      method: 'POST',
+      headers: { 'X-MLStack-Token': adminToken, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        thread_id: thread.id,
+        study_id: studyId,
+        client_id: 'tab-1',
+        turn_id: 'turn-codex-1',
+        mode: 'discuss',
+        provider: 'antigravity',
+        prompt: 'Analyze study',
+      }),
+    });
+    assert.equal(replayConflict.status, 409);
+
+    // P2 #3: Read-only remote-monitor GET /api/chat/options returns cached metadata without launching active probes
+    const remoteTok = daemon.issueRemoteMonitorToken();
+    const roOpts = await fetch(`${daemon.url}/api/chat/options`, {
+      headers: { 'X-MLStack-Token': remoteTok.token },
+    });
+    assert.equal(roOpts.status, 200);
+
+    // 5. Selecting unavailable Claude returns HTTP 503 — NEVER silently falls back to Antigravity or Codex
     const unavailTurn = await fetch(`${daemon.url}/api/chat/turn`, {
       method: 'POST',
       headers: { 'X-MLStack-Token': adminToken, 'Content-Type': 'application/json' },
@@ -228,7 +271,7 @@ test('daemon routes per-thread and per-study provider/model/effort selections wi
     assert.equal(unavailTurn.status, 503);
     const unavailBody = (await unavailTurn.json()) as { error: string };
     assert.match(unavailBody.error, /not silently substitute/i);
-    assert.equal(seenTurns.length, 1);
+    assert.equal(seenTurns.length, 2);
 
     // 5. Auto Mode start with unavailable study provider fails closed (503)
     const unavailAuto = await fetch(`${daemon.url}/api/studies/${studyId}/auto-mode/start`, {

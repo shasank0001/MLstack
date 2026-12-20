@@ -68,6 +68,18 @@ test('TailscaleServeManager checks ownership, repairs dropped routes, and cleans
   const manager = manageTailscaleServe({ runner, httpsPort: 443 });
   await assert.rejects(() => manager.start(4173), /another local service/i);
 
+  // Fail closed when serve status returns malformed JSON or non-root handlers (P1 #4)
+  const badStatusManager = manageTailscaleServe({
+    httpsPort: 443,
+    runner: async args => {
+      if (args[0] === 'status') {
+        return { ok: true, stdout: JSON.stringify({ BackendState: 'Running', Self: { DNSName: 'mlbox.tail1234.ts.net.' } }), stderr: '', exitCode: 0 };
+      }
+      return { ok: true, stdout: '{not-valid-json', stderr: '', exitCode: 0 };
+    },
+  });
+  await assert.rejects(() => badStatusManager.start(4173), /malformed status JSON/i);
+
   // Clear unrelated service and start cleanly
   serveConfig = {};
   const started = await manager.start(4173);
@@ -141,32 +153,56 @@ test('QR pairing enforces desktop-admin issuance, single-use redemption, and str
   };
 
   const adminToken = 'd'.repeat(40);
-  const daemon = await createDaemonServer({
+  // First verify P0 #2: daemon with browserLocal: true MUST refuse Tailscale Serve (409)
+  // and reject browser-local tokens carrying reverse-proxy headers.
+  const unsafeDaemon = await createDaemonServer({
     projectRoot,
     port: 0,
     adminToken,
     browserLocal: true,
+    requireAuthForReads: false,
+    mockAcp: true,
+    publishRuntimeFile: false,
+    tailscaleRunner,
+  });
+  try {
+    const refusedTs = await fetch(`${unsafeDaemon.url}/api/remote/tailscale/start`, {
+      method: 'POST',
+      headers: { 'X-MLStack-Token': adminToken, 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+    assert.equal(refusedTs.status, 409);
+
+    const proxiedBrowser = await fetch(`${unsafeDaemon.url}/api/auth/session`, {
+      headers: { 'X-MLStack-Token': unsafeDaemon.token, 'X-Forwarded-For': '100.64.0.9' },
+    });
+    assert.equal(proxiedBrowser.status, 403);
+  } finally {
+    await unsafeDaemon.close();
+  }
+
+  // Standard Desktop configuration: browserLocal: false + requireAuthForReads: true
+  const daemon = await createDaemonServer({
+    projectRoot,
+    port: 0,
+    adminToken,
+    browserLocal: false,
+    requireAuthForReads: true,
     mockAcp: true,
     publishRuntimeFile: false,
     tailscaleRunner,
     pairingTtlMs: 60_000,
+    remoteSessionTtlMs: 60_000,
   });
 
   try {
-    // 1. browser-local and coordinator CANNOT start Tailscale Serve or issue pairing QR codes (403)
-    const browserTs = await fetch(`${daemon.url}/api/remote/tailscale/start`, {
+    // 1. coordinator CANNOT start Tailscale Serve or issue pairing QR codes (403)
+    const coordTs = await fetch(`${daemon.url}/api/remote/tailscale/start`, {
       method: 'POST',
-      headers: { 'X-MLStack-Token': daemon.token, 'Content-Type': 'application/json' },
+      headers: { 'X-MLStack-Token': daemon.coordinatorToken, 'Content-Type': 'application/json' },
       body: '{}',
     });
-    assert.equal(browserTs.status, 403);
-
-    const browserPair = await fetch(`${daemon.url}/api/remote/pairing`, {
-      method: 'POST',
-      headers: { 'X-MLStack-Token': daemon.token, 'Content-Type': 'application/json' },
-      body: '{}',
-    });
-    assert.equal(browserPair.status, 403);
+    assert.equal(coordTs.status, 403);
 
     const coordPair = await fetch(`${daemon.url}/api/remote/pairing`, {
       method: 'POST',
@@ -174,6 +210,14 @@ test('QR pairing enforces desktop-admin issuance, single-use redemption, and str
       body: '{}',
     });
     assert.equal(coordPair.status, 403);
+
+    // P2 #2: Loopback-only daemon refuses QR pairing until Tailscale Serve or LAN bind is active (409)
+    const loopbackPair = await fetch(`${daemon.url}/api/remote/pairing`, {
+      method: 'POST',
+      headers: { 'X-MLStack-Token': adminToken, 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+    assert.equal(loopbackPair.status, 409);
 
     // 2. desktop-admin starts Tailscale Serve and generates a single-use QR pairing grant
     const tsStart = await fetch(`${daemon.url}/api/remote/tailscale/start`, {
@@ -280,7 +324,7 @@ test('QR pairing enforces desktop-admin issuance, single-use redemption, and str
       assert.equal(blocked.status, 403, `Paired phone cookie must get 403 on ${path}`);
     }
 
-    // 7. Cross-site CSRF header on cookie session MUST fail closed (403)
+    // 7. Cross-site CSRF header AND missing-both-CSRF-headers on cookie mutation MUST fail closed (403)
     const crossSite = await fetch(`${daemon.url}/api/studies/${studyId}/pause`, {
       method: 'POST',
       headers: { Cookie: cookiePair, 'Content-Type': 'application/json', 'Sec-Fetch-Site': 'cross-site' },
@@ -288,7 +332,25 @@ test('QR pairing enforces desktop-admin issuance, single-use redemption, and str
     });
     assert.equal(crossSite.status, 403);
 
-    // 8. Desktop revokes all phone sessions -> cookie immediately rejected (403)
+    const missingCsrf = await fetch(`${daemon.url}/api/studies/${studyId}/pause`, {
+      method: 'POST',
+      headers: { Cookie: cookiePair, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reason: 'Missing Origin and Sec-Fetch-Site' }),
+    });
+    assert.equal(missingCsrf.status, 403);
+
+    // 8. Active remote-monitor SSE stream is immediately terminated when Desktop revokes sessions (P1 #5)
+    const sseController = new AbortController();
+    const sseRes = await fetch(`${daemon.url}/api/events/stream`, {
+      headers: { Cookie: cookiePair },
+      signal: sseController.signal,
+    });
+    assert.equal(sseRes.status, 200);
+    const reader = sseRes.body!.getReader();
+    const firstChunk = await reader.read();
+    assert.equal(firstChunk.done, false);
+
+    // Desktop revokes all phone sessions -> cookie immediately rejected (403) & SSE ends promptly
     const revokeRes = await fetch(`${daemon.url}/api/remote/sessions/revoke`, {
       method: 'POST',
       headers: { 'X-MLStack-Token': adminToken, 'Content-Type': 'application/json' },
@@ -298,12 +360,58 @@ test('QR pairing enforces desktop-admin issuance, single-use redemption, and str
     const revoked = (await revokeRes.json()) as { revoked_sessions: number };
     assert.equal(revoked.revoked_sessions, 1);
 
+    const sseEnd = await Promise.race([
+      reader.read(),
+      new Promise<{ done: boolean }>(resolve => setTimeout(() => resolve({ done: false }), 1500)),
+    ]);
+    assert.equal(sseEnd.done, true, 'Revoked remote-monitor SSE stream must close immediately');
+    sseController.abort();
+
     const afterRevoke = await fetch(`${daemon.url}/api/studies/${studyId}/pause`, {
       method: 'POST',
-      headers: { Cookie: cookiePair, 'Content-Type': 'application/json' },
+      headers: { Cookie: cookiePair, 'Content-Type': 'application/json', 'Sec-Fetch-Site': 'same-origin' },
       body: JSON.stringify({ reason: 'Should fail after revoke' }),
     });
     assert.equal(afterRevoke.status, 403);
+
+    // 9. Server-side remote session TTL expiry rejects expired credentials (P1 #5)
+    const shortDaemon = await createDaemonServer({
+      projectRoot,
+      port: 0,
+      adminToken,
+      browserLocal: false,
+      requireAuthForReads: true,
+      mockAcp: true,
+      publishRuntimeFile: false,
+      tailscaleRunner,
+      remoteSessionTtlMs: 1000,
+    });
+    try {
+      await fetch(`${shortDaemon.url}/api/remote/tailscale/start`, {
+        method: 'POST',
+        headers: { 'X-MLStack-Token': adminToken, 'Content-Type': 'application/json' },
+        body: '{}',
+      });
+      const p2 = await fetch(`${shortDaemon.url}/api/remote/pairing`, {
+        method: 'POST',
+        headers: { 'X-MLStack-Token': adminToken, 'Content-Type': 'application/json' },
+        body: '{}',
+      });
+      const code2 = ((await p2.json()) as { code: string }).code;
+      const r2 = await fetch(`${shortDaemon.url}/api/remote/pair/redeem`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: code2 }),
+      });
+      const cookie2 = (r2.headers.get('set-cookie') ?? '').split(';', 1)[0]!;
+      await new Promise(resolve => setTimeout(resolve, 1100));
+      const expired = await fetch(`${shortDaemon.url}/api/auth/session`, {
+        headers: { Cookie: cookie2 },
+      });
+      assert.equal(expired.status, 403, 'Expired remote-monitor cookie must be rejected server-side');
+    } finally {
+      await shortDaemon.close();
+    }
   } finally {
     await daemon.close();
     if (prevStateHome === undefined) delete process.env.XDG_STATE_HOME;

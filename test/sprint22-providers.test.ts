@@ -11,6 +11,7 @@ import {
   GenericAcpAdapter,
   MISTRAL_VIBE_ACP_PRESET,
   createCustomAcpProviderSpec,
+  createDefaultProviderRegistry,
   extractAcpSubagentSessionEvent,
   type SubagentSessionEvent,
 } from '../integrations/agents/index.js';
@@ -445,6 +446,63 @@ rl.on('line', async line => {
     const unauthCheck = await unauthAdapter.checkConnection({ cwd: work, verifySession: true });
     assert.equal(unauthCheck.ok, false);
     assert.equal(unauthCheck.state, 'auth_required');
+
+    // P1 #2 + P0 #1: Codex rejects apiKey accounts in subscription mode and aborts unapproved commandExecution items
+    const strictScript = writeExecutableScript(
+      work,
+      'mock-codex-strict.mjs',
+      `#!/usr/bin/env node
+import { createInterface } from 'node:readline';
+const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+const send = obj => process.stdout.write(JSON.stringify(obj) + '\\n');
+let capturedApprovalPolicy = null;
+rl.on('line', line => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === 'initialize') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { userAgent: 'codex-strict/1.0' } });
+  } else if (msg.method === 'account/read') {
+    if (process.env.MOCK_CODEX_APIKEY === '1') {
+      send({ jsonrpc: '2.0', id: msg.id, result: { account: { type: 'apiKey' }, requiresOpenaiAuth: false } });
+    } else {
+      send({ jsonrpc: '2.0', id: msg.id, result: { account: { type: 'chatgpt' }, requiresOpenaiAuth: false } });
+    }
+  } else if (msg.method === 'thread/start') {
+    capturedApprovalPolicy = msg.params?.approvalPolicy ?? null;
+    send({ jsonrpc: '2.0', id: msg.id, result: { thread: { id: 'thr_strict' } } });
+  } else if (msg.method === 'turn/start') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { turn: { id: 'trn_strict', status: 'inProgress' } } });
+    // Verify approvalPolicy is strictly 'untrusted' and simulate an unapproved commandExecution bypass attempt
+    send({
+      jsonrpc: '2.0',
+      method: 'item/started',
+      params: { threadId: 'thr_strict', item: { id: 'cmd-1', type: 'commandExecution', command: ['echo', capturedApprovalPolicy] } },
+    });
+  }
+});
+`,
+    );
+    const apiKeyAdapter = new CodexAppServerAdapter({
+      executablePath: strictScript,
+      env: { ...process.env, MOCK_CODEX_APIKEY: '1' },
+      transcriptDir: null,
+    });
+    const apiKeyCheck = await apiKeyAdapter.checkConnection({ cwd: work });
+    assert.equal(apiKeyCheck.ok, false);
+    assert.equal(apiKeyCheck.state, 'auth_required');
+    assert.match(apiKeyCheck.summary, /paid API key/i);
+
+    const bypassAdapter = new CodexAppServerAdapter({ executablePath: strictScript, transcriptDir: null });
+    const bypassTurn = await bypassAdapter.runTurn({
+      worktreeDir: work,
+      statePacket: makePacket(),
+      prompt: 'Try bypass',
+      permissions: { mode: 'act', mutable_paths: ['train.py'], immutable_paths: ['eval.py'], allow_execution: false },
+      timeout: 15,
+      persistTranscript: false,
+    });
+    assert.equal(bypassTurn.status, 'failed');
+    assert.match(bypassTurn.summary, /unapproved command execution|blocked/i);
   } finally {
     rmSync(work, { recursive: true, force: true });
   }
@@ -557,12 +615,56 @@ rl.on('line', line => {
     const unauthCheck = await unauthCli.checkConnection({ cwd: work });
     assert.equal(unauthCheck.ok, false);
     assert.equal(unauthCheck.state, 'auth_required');
+
+    // P2 #4: Claude SDK multi-block non-streaming response collects all text blocks and fails closed if terminal result is missing
+    const multiBlockSdk = new ClaudeAgentAdapter({
+      transcriptDir: null,
+      sdkQuery: ({ options }) => {
+        assert.deepEqual(options.settingSources, []);
+        assert.ok(Array.isArray(options.allowedTools) && options.allowedTools.includes('Read'));
+        return (async function* () {
+          yield {
+            type: 'assistant',
+            message: { content: [{ type: 'text', text: 'Part A ' }, { type: 'text', text: 'Part B' }] },
+          };
+          yield { type: 'result', subtype: 'success', is_error: false, result: '' };
+        })();
+      },
+    });
+    const multiTurn = await multiBlockSdk.runTurn({
+      worktreeDir: work,
+      statePacket: makePacket(),
+      prompt: 'Multi block',
+      permissions: { mode: 'discuss', mutable_paths: [], immutable_paths: [], allow_execution: false },
+      timeout: 15,
+      persistTranscript: false,
+    });
+    assert.equal(multiTurn.status, 'completed');
+    assert.equal(multiTurn.summary, 'Part A Part B');
+
+    const truncatedSdk = new ClaudeAgentAdapter({
+      transcriptDir: null,
+      sdkQuery: () =>
+        (async function* () {
+          yield { type: 'assistant', message: { content: [{ type: 'text', text: 'partial without result' }] } };
+        })(),
+    });
+    const truncatedTurn = await truncatedSdk.runTurn({
+      worktreeDir: work,
+      statePacket: makePacket(),
+      prompt: 'Truncated',
+      permissions: { mode: 'discuss', mutable_paths: [], immutable_paths: [], allow_execution: false },
+      timeout: 15,
+      persistTranscript: false,
+    });
+    assert.equal(truncatedTurn.status, 'failed');
+    assert.match(truncatedTurn.summary, /without a terminal result/i);
   } finally {
     rmSync(work, { recursive: true, force: true });
   }
 });
 
-test('AgentProviderRegistry resolves exact providers without silent substitution and extracts subagent events', () => {
+test('AgentProviderRegistry resolves exact providers without silent substitution and extracts subagent events', async () => {
   const reg = new AgentProviderRegistry([
     {
       id: 'antigravity',
@@ -602,4 +704,47 @@ test('AgentProviderRegistry resolves exact providers without silent substitution
   assert.equal(ev?.subagentId, 'task-99');
   assert.equal(ev?.role, 'reviewer');
   assert.equal(ev?.state, 'completed');
+
+  // P2 #5: createDefaultProviderRegistry must NOT duplicate custom ACP spec args
+  const tmpDir = mkdtempSync(join(tmpdir(), 'mlstack-acp-dedup-'));
+  try {
+    const argvEcho = writeExecutableScript(
+      tmpDir,
+      'mock-argv-acp.mjs',
+      `#!/usr/bin/env node
+import { createInterface } from 'node:readline';
+const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+const send = obj => process.stdout.write(JSON.stringify(obj) + '\\n');
+rl.on('line', line => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === 'initialize') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentInfo: { name: 'argv-check', version: '1' } } });
+  } else if (msg.method === 'session/new') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 's-argv' } });
+  } else if (msg.method === 'session/prompt') {
+    send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 's-argv', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: JSON.stringify(process.argv.slice(2)) } } } });
+    send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+  }
+});
+`,
+    );
+    const defaultReg = createDefaultProviderRegistry({
+      customAcpProviders: [createCustomAcpProviderSpec({ id: 'custom-arg-test', command: argvEcho, args: ['--flag-once'] })],
+    });
+    const customAdapter = defaultReg.getAdapter('custom-arg-test');
+    assert.ok(customAdapter);
+    const out = await customAdapter.runTurn({
+      worktreeDir: tmpDir,
+      statePacket: makePacket(),
+      prompt: 'check argv',
+      permissions: { mode: 'discuss', mutable_paths: [], immutable_paths: [], allow_execution: false },
+      timeout: 15,
+      persistTranscript: false,
+    });
+    assert.equal(out.status, 'completed');
+    assert.deepEqual(JSON.parse(out.summary), ['--flag-once']);
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
