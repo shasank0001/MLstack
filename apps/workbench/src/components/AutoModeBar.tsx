@@ -290,11 +290,13 @@ export const AutoModeBar: React.FC<AutoModeBarProps> = ({
               {slotPool.mode.toUpperCase()} Pool: {slotPool.effective_max_concurrent_runs - slotPool.free_slots}/
               {slotPool.effective_max_concurrent_runs} busy
             </span>
-            <span className="muted mono" style={{ fontSize: 12 }}>
-              free_slots={slotPool.free_slots}
+            <span className="muted" style={{ fontSize: 12 }}>
+              {slotPool.free_slots} free {slotPool.free_slots === 1 ? 'slot' : 'slots'}
               {slotPool.mode === 'gpu'
-                ? ` · gpus=[${slotPool.available_device_ids.join(',')}] · leased=[${slotPool.leased_device_ids.join(',')}] · free=[${slotPool.free_device_ids.join(',')}]`
-                : ' · CPU slot mode'}
+                ? ` · GPUs ${slotPool.available_device_ids.join(', ') || 'none'}${
+                    slotPool.leased_device_ids.length > 0 ? ` · leased ${slotPool.leased_device_ids.join(', ')}` : ''
+                  }${slotPool.free_device_ids.length > 0 ? ` · free ${slotPool.free_device_ids.join(', ')}` : ''}`
+                : ' · CPU pool'}
             </span>
           </div>
           {activeRunIds.length > 0 && (

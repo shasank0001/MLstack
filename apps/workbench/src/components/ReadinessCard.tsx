@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { Check, ChevronDown, ChevronRight, Copy as CopyIcon } from 'lucide-react';
 import { getDesktopBridge } from '../notifications.js';
 import { AsyncEpochGuard, shouldAcceptPreparedApproval } from '../state.js';
 import type {
@@ -15,6 +16,7 @@ export interface ReadinessCardProps {
   readiness: StudyReadinessReport | null;
   busy: boolean;
   compact?: boolean;
+  theme?: 'dark' | 'light';
   onOpenExperiments?: () => void;
   onPrepareApproveStudy: (studyId: string) => Promise<PreparedStudyApprovalResponse | null>;
   onApproveStudy: (studyId: string, prepared: PreparedStudyApprovalResponse) => Promise<void>;
@@ -192,12 +194,30 @@ export function formatUnlockApprovalDetails(prepared: PreparedUnlockApprovalResp
   return lines;
 }
 
+export function formatReadinessLabel(readiness: StudyReadinessReport['readiness']): string {
+  switch (readiness) {
+    case 'ready':
+      return 'Ready';
+    case 'partially_ready':
+      return 'Partially ready';
+    case 'blocked':
+      return 'Blocked';
+  }
+}
+
+export function buildDialogApprovalCommand(study: Pick<StudySummary, 'id' | 'pending_unlock'>): string {
+  return study.pending_unlock
+    ? `mlctl study approve-unlock ${study.id} --dialog`
+    : `mlctl study approve ${study.id} --dialog`;
+}
+
 export const ReadinessCard: React.FC<ReadinessCardProps> = ({
   projectId = null,
   study,
   readiness,
   busy,
   compact = false,
+  theme,
   onOpenExperiments,
   onPrepareApproveStudy,
   onApproveStudy,
@@ -216,6 +236,16 @@ export const ReadinessCard: React.FC<ReadinessCardProps> = ({
   const [contractOpen, setContractOpen] = useState(false);
   const [rejectReason, setRejectReason] = useState('');
   const [preparing, setPreparing] = useState(false);
+  const [copiedCommand, setCopiedCommand] = useState(false);
+
+  const shouldDefaultExpanded = Boolean(
+    !readiness?.approved ||
+      readiness.readiness !== 'ready' ||
+      study?.pending_unlock ||
+      study?.status === 'draft' ||
+      study?.status === 'paused_awaiting_approval',
+  );
+  const [expanded, setExpanded] = useState<boolean>(shouldDefaultExpanded);
 
   const studyIdRef = useRef<string | null>(study?.id ?? null);
   const projectIdRef = useRef<string | null>(projectId);
@@ -232,7 +262,14 @@ export const ReadinessCard: React.FC<ReadinessCardProps> = ({
     setContractOpen(false);
     setRejectReason('');
     setPreparing(false);
+    setCopiedCommand(false);
   }, [projectId, study?.id]);
+
+  // Auto-expand whenever the study becomes blocked/draft/unapproved or gains a pending unlock;
+  // auto-collapse once approved and ready with no pending unlock.
+  useEffect(() => {
+    setExpanded(shouldDefaultExpanded);
+  }, [study?.id, shouldDefaultExpanded]);
 
   if (!study || !readiness) {
     if (compact) return null;
@@ -258,9 +295,39 @@ export const ReadinessCard: React.FC<ReadinessCardProps> = ({
   const blockers = readiness.checks.filter(c => c.status === 'fail');
   const desktop = Boolean(getDesktopBridge()?.getBootstrap);
   const needsApproval = study.mode === 'autonomous' && !readiness.approved;
+  const dialogCommand = buildDialogApprovalCommand(study);
+  const copyDialogCommand = async () => {
+    try {
+      await navigator.clipboard.writeText(dialogCommand);
+      setCopiedCommand(true);
+      setTimeout(() => setCopiedCommand(false), 1500);
+    } catch {
+      setCopiedCommand(false);
+    }
+  };
   const reviewHint = !desktop && (needsApproval || study.pending_unlock) && (
-    <div className="muted">Review this {study.pending_unlock ? 'unlock' : 'study'} in MLStack Desktop or use mlctl with --dialog.</div>
+    <div className="readiness-cli-hint" style={{ marginTop: 6, marginBottom: compact ? 0 : 10 }}>
+      <span className="muted">
+        Review this {study.pending_unlock ? 'unlock' : 'study'} in MLStack Desktop or run with <code className="mono">--dialog</code>:
+      </span>
+      <div className="provider-cmd-row">
+        <code className="provider-cmd-code">{dialogCommand}</code>
+        <button
+          type="button"
+          className="btn-ghost btn-compact"
+          aria-label="Copy mlctl approval command"
+          onClick={() => void copyDialogCommand()}
+        >
+          {copiedCommand ? <Check size={12} aria-hidden="true" /> : <CopyIcon size={12} aria-hidden="true" />}
+          {copiedCommand ? 'Copied' : 'Copy'}
+        </button>
+      </div>
+    </div>
   );
+  const readinessLabel = formatReadinessLabel(readiness.readiness);
+  const approvalLabel = readiness.approved ? 'Approved' : 'Needs approval';
+  const autoModeLabel = readiness.can_start_auto_mode ? 'Auto Mode ready' : 'Auto Mode blocked';
+  const isCollapsible = !compact && readiness.approved && !study.pending_unlock && readiness.readiness === 'ready';
   const canApprove =
     needsApproval &&
     readiness.checks.filter(c => c.id !== 'study_approval' && c.status === 'fail').length === 0;
@@ -318,6 +385,7 @@ export const ReadinessCard: React.FC<ReadinessCardProps> = ({
     <>
       <ConfirmModal
         open={contractOpen}
+        theme={theme}
         title={`Study Contract — ${study.title}`}
         description="Read-only view of the current Study Contract, evaluation protocol, paths, limits, concurrency, sandbox and blockers. Reviewing or approving a contract never launches runs automatically."
         details={formatStudyContractDetails(study, readiness)}
@@ -328,6 +396,7 @@ export const ReadinessCard: React.FC<ReadinessCardProps> = ({
 
       <ConfirmModal
         open={Boolean(preparedStudyApproval)}
+        theme={theme}
         title="Approve Autonomous Study Contract"
         description={
           preparedStudyApproval
@@ -348,6 +417,7 @@ export const ReadinessCard: React.FC<ReadinessCardProps> = ({
 
       <ConfirmModal
         open={Boolean(preparedUnlockApproval)}
+        theme={theme}
         title="Review Immutable-Path Unlock"
         description={
           preparedUnlockApproval
@@ -418,12 +488,14 @@ export const ReadinessCard: React.FC<ReadinessCardProps> = ({
         <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
           <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
             <strong style={{ fontSize: 13 }}>Contract: {study.title}</strong>
-            <span className={`badge ${readinessClass}`}>{readiness.readiness}</span>
+            <span className={`badge ${readinessClass}`} data-readiness={readiness.readiness}>
+              {readinessLabel}
+            </span>
             <span className={`badge ${readiness.approved ? 'badge-ok' : 'badge-warn'}`}>
-              {readiness.approved ? 'approved' : 'unapproved'}
+              {approvalLabel}
             </span>
             <span className={`badge ${readiness.can_start_auto_mode ? 'badge-ok' : 'badge-danger'}`}>
-              {readiness.can_start_auto_mode ? 'can_start_auto_mode' : 'auto_mode_blocked'}
+              {autoModeLabel}
             </span>
             <span className="muted" style={{ fontSize: 12 }}>
               {readiness.summary.pass} pass · {readiness.summary.warn} warn · {readiness.summary.fail} fail
@@ -484,14 +556,29 @@ export const ReadinessCard: React.FC<ReadinessCardProps> = ({
   return (
     <div className="card">
       <div className="card-header">
-        <h2 className="card-title">Study Contract Readiness</h2>
+        <div className="row" style={{ gap: 6 }}>
+          <h2 className="card-title">Study Contract Readiness</h2>
+          {isCollapsible && (
+            <button
+              type="button"
+              className="btn-ghost btn-compact"
+              aria-expanded={expanded}
+              onClick={() => setExpanded(prev => !prev)}
+            >
+              {expanded ? <ChevronDown size={13} aria-hidden="true" /> : <ChevronRight size={13} aria-hidden="true" />}
+              {expanded ? 'Hide checks' : 'Show checks'}
+            </button>
+          )}
+        </div>
         <div className="row">
-          <span className={`badge ${readinessClass}`}>{readiness.readiness}</span>
+          <span className={`badge ${readinessClass}`} data-readiness={readiness.readiness}>
+            {readinessLabel}
+          </span>
           <span className={`badge ${readiness.approved ? 'badge-ok' : 'badge-warn'}`}>
-            {readiness.approved ? 'approved' : 'unapproved'}
+            {approvalLabel}
           </span>
           <span className={`badge ${readiness.can_start_auto_mode ? 'badge-ok' : 'badge-danger'}`}>
-            {readiness.can_start_auto_mode ? 'can_start_auto_mode' : 'auto_mode_blocked'}
+            {autoModeLabel}
           </span>
           <button type="button" onClick={() => setContractOpen(true)} disabled={busy || preparing}>
             Full Contract
@@ -499,7 +586,7 @@ export const ReadinessCard: React.FC<ReadinessCardProps> = ({
         </div>
       </div>
 
-      <div className="row" style={{ marginBottom: 10 }}>
+      <div className="row" style={{ marginBottom: expanded || reviewHint || study.pending_unlock ? 10 : 0 }}>
         <span className="muted">
           Checks: <strong>{readiness.summary.pass}</strong> pass · <strong>{readiness.summary.warn}</strong> warn ·{' '}
           <strong>{readiness.summary.fail}</strong> fail
@@ -545,29 +632,31 @@ export const ReadinessCard: React.FC<ReadinessCardProps> = ({
         </div>
       )}
 
-      <div className="check-list">
-        {readiness.checks.map(check => (
-          <div key={check.id} className="check-item">
-            <span
-              className={`badge ${
-                check.status === 'pass' ? 'badge-ok' : check.status === 'warn' ? 'badge-warn' : 'badge-danger'
-              }`}
-            >
-              {check.status}
-            </span>
-            <div style={{ flex: 1, minWidth: 0 }}>
-              <div>
-                <strong>{check.label}</strong>: {check.message}
-              </div>
-              {check.remediation && (
-                <div className="muted mono" style={{ fontSize: 11.5, marginTop: 2 }}>
-                  {check.remediation}
+      {expanded && (
+        <div className="check-list">
+          {readiness.checks.map(check => (
+            <div key={check.id} className="check-item">
+              <span
+                className={`badge ${
+                  check.status === 'pass' ? 'badge-ok' : check.status === 'warn' ? 'badge-warn' : 'badge-danger'
+                }`}
+              >
+                {check.status}
+              </span>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div>
+                  <strong>{check.label}</strong>: {check.message}
                 </div>
-              )}
+                {check.remediation && (
+                  <div className="muted mono" style={{ fontSize: 11.5, marginTop: 2 }}>
+                    {check.remediation}
+                  </div>
+                )}
+              </div>
             </div>
-          </div>
-        ))}
-      </div>
+          ))}
+        </div>
+      )}
 
       {desktop && needsApproval && (
         <div className="row" style={{ marginTop: 12, justifyContent: 'space-between' }}>

@@ -123,6 +123,7 @@ export const App = () => (
         access={props.access}
         temporary={props.temporary}
         initialized={props.initialized}
+        theme={props.dark ? 'dark' : 'light'}
         drafts={props.drafts}
         pending={props.pending}
         steeringDrafts={props.steeringDrafts}
@@ -155,6 +156,7 @@ export const App = () => (
         access={props.access}
         temporary={props.temporary}
         initialized={props.initialized}
+        theme={props.dark ? 'dark' : 'light'}
         steeringDrafts={props.steeringDrafts}
         steeringStatus={props.steeringStatus}
         notificationsEnabled={props.notificationsEnabled}
@@ -183,6 +185,7 @@ interface WorkspaceStageProps {
   access: string;
   temporary: boolean;
   initialized?: boolean;
+  theme?: 'dark' | 'light';
   drafts?: Conversation['drafts'];
   pending?: Conversation['pending'];
   steeringDrafts?: Map<string, string>;
@@ -213,6 +216,7 @@ function WorkspaceStage({
   access,
   temporary,
   initialized = true,
+  theme = 'dark',
   drafts,
   pending,
   steeringDrafts,
@@ -1647,6 +1651,7 @@ function WorkspaceStage({
           study={selectedStudy}
           readiness={readiness}
           busy={busy}
+          theme={theme}
           onPrepareApproveStudy={sid => handlePrepare(() => prepareApproveStudy(sid))}
           onApproveStudy={handleApproveStudy}
           onPrepareApproveUnlock={sid => handlePrepare(() => prepareApproveUnlock(sid))}
@@ -1723,6 +1728,7 @@ function WorkspaceStage({
           runLogsError={visibleRunEvidence.logsError}
           decision={decision}
           busy={busy}
+          theme={theme}
           onSelectRun={inspect}
           onInspectLatestRun={
             runs.length > 0 ? () => inspect(runs.at(-1)!.id) : undefined
@@ -1987,6 +1993,7 @@ function WorkspaceStage({
                 study={selectedStudy}
                 readiness={readiness}
                 busy={busy}
+                theme={theme}
                 onOpenExperiments={() => setPanel(true)}
                 onPrepareApproveStudy={sid => handlePrepare(() => prepareApproveStudy(sid))}
                 onApproveStudy={handleApproveStudy}

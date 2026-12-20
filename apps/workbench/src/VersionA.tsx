@@ -14,6 +14,7 @@ import {
   Sun,
 } from 'lucide-react';
 import { checkGlobalProvider, fetchGlobalProviders, pickFolder, request } from './api.js';
+import { DiffWorkerPoolProvider } from './components/DiffWorkerPoolProvider.js';
 import { OnboardingChecklist } from './components/OnboardingChecklist.js';
 import { OpenInIdeButton } from './components/OpenInIdeButton.js';
 import { PairPhoneModal } from './components/PairPhoneModal.js';
@@ -1131,7 +1132,8 @@ export function VersionA({
     </aside>
   );
 
-  return <div ref={rootRef} className={'version-a' + (dark ? ' dark' : '')} data-theme-pref={prefs.theme}>
+  return <DiffWorkerPoolProvider theme={dark ? 'dark' : 'light'}>
+    <div ref={rootRef} className={'version-a' + (dark ? ' dark' : '')} data-theme-pref={prefs.theme}>
     {isMobileViewport ? (
       <SheetDialog.Root open={!hidden} modal onOpenChange={open => setSidebarHidden(!open)}>
         <SheetDialog.Portal container={rootRef.current ?? undefined}>
@@ -1281,5 +1283,6 @@ export function VersionA({
     )}
     {dialog && <ActionForm key={dialog.action} dialog={dialog} overview={views.get(dialog.project?.id ?? '')} submit={submit} cancel={() => setDialog(undefined)}/>}
     {isDesktopApp && <PairPhoneModal open={pairModalOpen} onClose={() => setPairModalOpen(false)} />}
-  </div>;
+  </div>
+  </DiffWorkerPoolProvider>;
 }

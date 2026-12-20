@@ -1,5 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Check, Columns2, Copy as CopyIcon, FileCode2, Rows2 } from 'lucide-react';
+import {
+  buildPierreUnsafeCss,
+  resolveDiffThemeName,
+  useDiffWorkerPoolState,
+} from './DiffWorkerPoolProvider.js';
 import { ErrorBoundary } from './ui/ErrorBoundary.js';
 
 export interface DiffViewProps {
@@ -18,8 +23,10 @@ interface PierrePatchDiffProps {
   disableWorkerPool?: boolean;
   options?: {
     diffStyle?: 'unified' | 'split';
+    theme?: string;
     themeType?: 'dark' | 'light';
     overflow?: 'scroll' | 'wrap';
+    unsafeCSS?: string;
   };
 }
 
@@ -219,6 +226,7 @@ export const DiffView: React.FC<DiffViewProps> = ({
   );
   const isDiff = useMemo(() => isUnifiedDiffText(patch), [patch]);
   const resolvedTheme = theme ?? detectThemeFromDocument();
+  const { pool: workerPool, ready: workerReady } = useDiffWorkerPoolState();
 
   useEffect(() => {
     if (!isDiff || !supportsPierreDiffsBrowser() || cachedPierrePatchDiff !== undefined) return;
@@ -234,8 +242,10 @@ export const DiffView: React.FC<DiffViewProps> = ({
   const pierreOptions = useMemo(
     () => ({
       diffStyle: (mode === 'split' ? 'split' : 'unified') as 'unified' | 'split',
+      theme: resolveDiffThemeName(resolvedTheme),
       themeType: resolvedTheme,
       overflow: 'scroll' as const,
+      unsafeCSS: buildPierreUnsafeCss(resolvedTheme),
     }),
     [mode, resolvedTheme],
   );
@@ -294,10 +304,10 @@ export const DiffView: React.FC<DiffViewProps> = ({
           </button>
         </div>
       )}
-      {usePierre && PierreDiff ? (
+      {usePierre && PierreDiff && workerReady ? (
         <ErrorBoundary title="Syntax diff renderer" fallback={fallback} resetKey={`${mode}-${resolvedTheme}-${patch.length}`}>
-          <div className="diff-pierre-wrap" data-testid="diff-view-pierre" style={{ maxHeight }}>
-            <PierreDiff patch={patch} disableWorkerPool options={pierreOptions} />
+          <div className="diff-pierre-wrap" data-testid="diff-view-pierre" data-theme={resolvedTheme} style={{ maxHeight }}>
+            <PierreDiff patch={patch} disableWorkerPool={!workerPool} options={pierreOptions} />
           </div>
         </ErrorBoundary>
       ) : (

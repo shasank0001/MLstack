@@ -174,7 +174,7 @@ test('Sprint 16 UI (1): chat readiness checklist, full contract modal on approve
     Object.assign(dom.window, { mlstackDesktop: { getBootstrap: async () => ({ role: 'desktop-admin' }) } });
     await renderCard('proj-1');
     assert.match(host.textContent ?? '', /Contract: LR Sweep/);
-    assert.match(host.textContent ?? '', /partially_ready/);
+    assert.match(host.textContent ?? '', /Partially ready/);
 
     // Open Full Contract modal even though study is already approved
     await act(async () => { btn('View full contract')!.click(); });
