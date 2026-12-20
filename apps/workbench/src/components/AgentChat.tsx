@@ -14,6 +14,8 @@ import type {
 } from '../types.js';
 import { Copy, RichText } from './RichText.js';
 import { Disclosure } from './ui/Disclosure.js';
+import { EffortGlyph, resolveEffortGlyph } from './ui/EffortGlyph.js';
+import { useStopPhase } from './ui/useStopPhase.js';
 import { ProviderSetupPanel } from './ProviderSetupPanel.js';
 import { getChatSendBlockReason, providerModelKey } from '../provider-models.js';
 
@@ -117,20 +119,41 @@ export function toThreadMessage(message: ChatMessage): ThreadMessageLike {
   };
 }
 
+function formatHoverTimestamp(date: Date | undefined): string | null {
+  if (!date || Number.isNaN(date.getTime())) return null;
+  try {
+    return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  } catch {
+    return date.toISOString().slice(11, 19);
+  }
+}
+
+export const ActivityShimmerOverlay: React.FC<{ active: boolean; children: React.ReactNode }> = ({
+  active,
+  children,
+}) => (
+  <span className={active ? 'activity-shimmer' : undefined} data-shimmer={active ? 'true' : 'false'}>
+    {children}
+  </span>
+);
+
 function Message() {
   const message = useAuiState(s => s.message);
   const custom = message.metadata.custom;
   const user = message.role === 'user';
   const text = message.content.map(part => part.type === 'text' ? part.text : '').join('');
   const toolRows = message.content.flatMap(part => part.type === 'tool-call'
-    ? [{ kind: 'tool' as const, label: `${part.toolName} · ${part.result ?? (custom.status === 'running' ? 'Working…' : 'No result')}` }] : []);
+    ? [{ kind: 'tool' as const, running: !part.result && custom.status === 'running', label: `${part.toolName} · ${part.result ?? (custom.status === 'running' ? 'Working…' : 'No result')}` }] : []);
   const decisionRows = ((custom.decisions as Array<{ allowed: boolean; label: string } | string> | undefined) ?? []).map(item =>
     typeof item === 'string'
-      ? { kind: 'permission' as const, allowed: !item.startsWith('Denied'), label: item }
-      : { kind: 'permission' as const, allowed: item.allowed, label: item.label },
+      ? { kind: 'permission' as const, running: false, allowed: !item.startsWith('Denied'), label: item }
+      : { kind: 'permission' as const, running: false, allowed: item.allowed, label: item.label },
   );
   const activity = [...toolRows, ...decisionRows];
   const attachments = (custom.attachments as ChatAttachmentMeta[] | undefined) ?? [];
+  const createdAt = message.createdAt instanceof Date ? message.createdAt : undefined;
+  const hoverTime = formatHoverTimestamp(createdAt);
+  const isRunning = custom.status === 'running';
   if (user) {
     return <article className="question" data-mode={String(custom.mode)} title={`Mode: ${String(custom.mode)}`}>
       {attachments.length > 0 && (
@@ -144,11 +167,22 @@ function Message() {
         </div>
       )}
       <div className="question-text">{text}</div>
+      {hoverTime && (
+        <time className="msg-timestamp" dateTime={createdAt?.toISOString()}>
+          {hoverTime}
+        </time>
+      )}
     </article>;
   }
   return <article className="answer">
     {activity.length > 0 && (
-      <Disclosure label={`Tool activity (${activity.length})`}>
+      <Disclosure
+        label={
+          <ActivityShimmerOverlay active={isRunning}>
+            {`Tool activity (${activity.length})`}
+          </ActivityShimmerOverlay>
+        }
+      >
         <div className="activity-list">
           {activity.map((item, index) => (
             <div key={index} className="activity-item">
@@ -159,7 +193,9 @@ function Message() {
               ) : (
                 <ShieldAlert size={12} aria-hidden="true" />
               )}
-              <span>{item.label}</span>
+              <ActivityShimmerOverlay active={item.running}>
+                <span>{item.label}</span>
+              </ActivityShimmerOverlay>
             </div>
           ))}
         </div>
@@ -170,9 +206,18 @@ function Message() {
     </div>
     <div className="answer-meta">
       <span className="mode-tag">{String(custom.mode)}</span>
-      {custom.status === 'running' && <span role="status" className="turn-state">Generating…</span>}
+      {isRunning && (
+        <span role="status" className="turn-state">
+          <ActivityShimmerOverlay active>Generating…</ActivityShimmerOverlay>
+        </span>
+      )}
       {custom.status === 'paused' && <span role="status" className="turn-state">Response paused</span>}
-      {custom.status !== 'running' && <Copy text={text} />}
+      {hoverTime && (
+        <time className="msg-timestamp" dateTime={createdAt?.toISOString()}>
+          {hoverTime}
+        </time>
+      )}
+      {!isRunning && <Copy text={text} />}
     </div>
   </article>;
 }
@@ -310,8 +355,18 @@ export default function AgentChat(props: ChatPanelProps) {
     },
     onCancel: props.onCancel,
   });
+  const {
+    isStopPending,
+    isLandedGuarded,
+    requestStop,
+  } = useStopPhase({
+    runKey: turnId ?? (busy ? 'busy' : null),
+    canInterrupt: Boolean(busy && props.onCancel),
+    canOperate: !props.archived,
+    onInterrupt: () => runtime.thread.cancelRun(),
+  });
   const send = () => {
-    if (!draft.trim() || busy || !available) return;
+    if (!draft.trim() || busy || !available || isLandedGuarded) return;
     runtime.thread.append(draft.trim());
     onDraftChange('');
   };
@@ -580,31 +635,45 @@ export default function AgentChat(props: ChatPanelProps) {
                 ? cfg.efforts.filter(e => allowedForModel.includes(e.value))
                 : cfg.efforts;
               if (!visibleEfforts.length) return null;
+              const currentEffortVal = props.effort || cfg.currentEffort || '';
+              const glyph = resolveEffortGlyph(visibleEfforts, currentEffortVal);
               return (
-                <select
-                  aria-label="Effort level"
-                  className="mode-select"
-                  disabled={busy}
-                  value={props.effort ?? ''}
-                  onChange={event => props.onEffortChange?.(event.target.value)}
-                >
-                  <option value="">
-                    Effort · default{cfg.currentEffort ? ` (${cfg.efforts.find(e => e.value === cfg.currentEffort)?.name ?? cfg.currentEffort})` : ''}
-                  </option>
-                  {visibleEfforts.map(opt => (
-                    <option key={providerModelKey(activeProviderId, `effort:${opt.value}`)} value={opt.value}>{opt.name}</option>
-                  ))}
-                </select>
+                <span className="composer-pill composer-effort-pill">
+                  {glyph && <EffortGlyph count={glyph.count} filled={glyph.filled} size="xs" />}
+                  <select
+                    aria-label="Effort level"
+                    className="mode-select"
+                    disabled={busy}
+                    value={props.effort ?? ''}
+                    onChange={event => props.onEffortChange?.(event.target.value)}
+                  >
+                    <option value="">
+                      Effort · default{cfg.currentEffort ? ` (${cfg.efforts.find(e => e.value === cfg.currentEffort)?.name ?? cfg.currentEffort})` : ''}
+                    </option>
+                    {visibleEfforts.map(opt => (
+                      <option key={providerModelKey(activeProviderId, `effort:${opt.value}`)} value={opt.value}>{opt.name}</option>
+                    ))}
+                  </select>
+                </span>
               );
             })()}
 
-            {busy ? props.onCancel ? <button type="button" className="stop-btn push" onClick={() => runtime.thread.cancelRun()}>Stop</button> : <span className="responding-pill push">Responding…</span>
+            {busy ? props.onCancel ? (
+              <button
+                type="button"
+                className="stop-btn push"
+                disabled={isStopPending}
+                onClick={() => requestStop(true)}
+              >
+                {isStopPending ? 'Stopping…' : 'Stop'}
+              </button>
+            ) : <span className="responding-pill push">Responding…</span>
               : <button
                   type="button"
                   className="send-btn push"
                   aria-label="Send ↑"
-                  title={sendBlockReason ?? 'Send message (Enter)'}
-                  disabled={!effectiveAvailable || !draft.trim()}
+                  title={isLandedGuarded ? 'Stopped — wait a moment before sending again.' : (sendBlockReason ?? 'Send message (Enter)')}
+                  disabled={!effectiveAvailable || !draft.trim() || isLandedGuarded}
                   onClick={send}
                 >
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">

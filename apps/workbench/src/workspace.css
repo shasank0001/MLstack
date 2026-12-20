@@ -1337,3 +1337,127 @@
   margin: 0;
   font-size: 12.5px;
 }
+
+/* Sprint 24 Wave 3: Chart tooltips, EffortGlyph, Composer pills, Activity shimmer & Hover timestamps */
+.chart-wrap {
+  position: relative;
+  min-width: 0;
+}
+.chart-tooltip {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  max-width: calc(100% - 16px);
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  color: var(--text);
+  font-size: 11.5px;
+  line-height: 1.4;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.22);
+  pointer-events: none;
+  z-index: 4;
+}
+
+.readiness-cli-hint {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.composer-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+  color: var(--text-muted);
+  transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease;
+}
+.composer-pill:hover,
+.composer-pill:focus-within {
+  border-color: var(--accent);
+  color: var(--text);
+}
+.composer-pill select.mode-select {
+  border: 0;
+  background: transparent;
+  padding: 4px 4px;
+}
+.effort-glyph {
+  flex: none;
+  color: currentColor;
+}
+
+.version-a .compose select.mode-select {
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+  border-radius: 999px;
+  padding: 4px 10px;
+}
+.version-a .compose .composer-pill select.mode-select {
+  border: 0;
+  background: transparent;
+  padding: 4px 4px;
+}
+
+.msg-timestamp {
+  display: inline-block;
+  font-size: 11px;
+  color: var(--text-muted);
+  opacity: 0;
+  transition: opacity 140ms ease;
+  user-select: none;
+}
+.version-a .conversation article.question .msg-timestamp {
+  display: block;
+  text-align: right;
+  margin-top: 4px;
+}
+.version-a .conversation article:hover .msg-timestamp,
+.version-a .conversation article:focus-within .msg-timestamp {
+  opacity: 0.85;
+}
+
+.activity-shimmer {
+  display: inline-block;
+  background: linear-gradient(
+    90deg,
+    var(--text-muted) 0%,
+    var(--text) 45%,
+    var(--text-muted) 90%
+  );
+  background-size: 220% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: mlstack-shimmer 1.8s linear infinite;
+}
+
+@keyframes mlstack-shimmer {
+  0% { background-position: 100% 0; }
+  100% { background-position: -100% 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .activity-shimmer {
+    animation: none !important;
+    background: none !important;
+    -webkit-background-clip: border-box !important;
+    background-clip: border-box !important;
+    color: var(--text-muted) !important;
+  }
+  .sidebar-sheet-backdrop,
+  .sidebar-sheet-popup,
+  .version-a .conversation .activity-chevron,
+  .version-a .compose,
+  .version-a .compose .send-btn,
+  .onboarding-progress-fill,
+  .msg-timestamp {
+    transition: none !important;
+    animation: none !important;
+  }
+}

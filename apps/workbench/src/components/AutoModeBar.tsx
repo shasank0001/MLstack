@@ -12,6 +12,8 @@ import type {
   StudySummary,
 } from '../types.js';
 import { ConfirmModal } from './ConfirmModal.js';
+import { EffortGlyph, resolveEffortGlyph } from './ui/EffortGlyph.js';
+import { useStopPhase } from './ui/useStopPhase.js';
 
 export interface AutoModeBarProps {
   projectId?: string | null;
@@ -92,6 +94,16 @@ export const AutoModeBar: React.FC<AutoModeBarProps> = ({
   };
 
   const display = resolveAutoModeDisplay(study, readiness, autoMode);
+  const {
+    isStopPending: isAutoStopPending,
+    isLandedGuarded: isAutoStartGuarded,
+    requestStop: requestAutoStop,
+  } = useStopPhase({
+    runKey: autoMode?.started_at ?? (display.isLoopActive ? (study?.id ?? 'active') : null),
+    canInterrupt: display.isLoopActive && !display.isStopping,
+    canOperate: !busy,
+    onInterrupt: () => onStopAutoMode(),
+  });
   const budget = study?.budget_usage ?? null;
   const maxRuns = budget?.max_runs ?? study?.config?.max_runs ?? null;
   const maxTotalWallTimeSec = budget?.max_total_wall_time_sec ?? study?.config?.max_total_wall_time_sec ?? null;
@@ -138,9 +150,11 @@ export const AutoModeBar: React.FC<AutoModeBarProps> = ({
             <button
               type="button"
               className="btn-ok"
-              disabled={busy || temporary || !studyProviderReady || !display.canStart}
+              disabled={busy || temporary || !studyProviderReady || !display.canStart || isAutoStartGuarded}
               title={
-                temporary
+                isAutoStartGuarded
+                  ? 'Auto Mode just stopped — wait a moment before restarting'
+                  : temporary
                   ? 'Auto Mode unavailable in temporary session. Fix private storage and restart.'
                   : !studyProviderReady
                     ? `${selectedStudyProvider?.label ?? 'Agent'} unavailable. Check provider auth or install CLI.`
@@ -156,11 +170,11 @@ export const AutoModeBar: React.FC<AutoModeBarProps> = ({
             <button
               type="button"
               className="btn-danger"
-              disabled={busy || display.isStopping}
+              disabled={busy || display.isStopping || isAutoStopPending}
               title="Stops the Auto Mode coordinator loop; detached jobs continue running independently"
-              onClick={() => void onStopAutoMode()}
+              onClick={() => requestAutoStop(true)}
             >
-              {display.isStopping ? 'Stopping...' : 'Stop Auto Mode'}
+              {display.isStopping || isAutoStopPending ? 'Stopping...' : 'Stop Auto Mode'}
             </button>
           )}
           <button
@@ -245,22 +259,29 @@ export const AutoModeBar: React.FC<AutoModeBarProps> = ({
               </button>
             </span>
           ) : null}
-          {!studyProviderConfigLoading && studyVisibleEfforts.length > 0 && (
-            <select
-              aria-label="Study effort"
-              className="mode-select"
-              disabled={busy || display.isLoopActive}
-              value={studyAgentConfig?.effort ?? ''}
-              onChange={e => onStudyAgentConfigChange({ effort: e.target.value || null })}
-            >
-              <option value="">
-                Effort · default{studyProviderSessionConfig?.currentEffort ? ` (${studyVisibleEfforts.find(e => e.value === studyProviderSessionConfig.currentEffort)?.name ?? studyProviderSessionConfig.currentEffort})` : ''}
-              </option>
-              {studyVisibleEfforts.map(e => (
-                <option key={providerModelKey(selectedStudyProviderId, `effort:${e.value}`)} value={e.value}>{e.name}</option>
-              ))}
-            </select>
-          )}
+          {!studyProviderConfigLoading && studyVisibleEfforts.length > 0 && (() => {
+            const currentEffortVal = studyAgentConfig?.effort || studyProviderSessionConfig?.currentEffort || '';
+            const glyph = resolveEffortGlyph(studyVisibleEfforts, currentEffortVal);
+            return (
+              <span className="composer-pill composer-effort-pill">
+                {glyph && <EffortGlyph count={glyph.count} filled={glyph.filled} size="xs" />}
+                <select
+                  aria-label="Study effort"
+                  className="mode-select"
+                  disabled={busy || display.isLoopActive}
+                  value={studyAgentConfig?.effort ?? ''}
+                  onChange={e => onStudyAgentConfigChange({ effort: e.target.value || null })}
+                >
+                  <option value="">
+                    Effort · default{studyProviderSessionConfig?.currentEffort ? ` (${studyVisibleEfforts.find(e => e.value === studyProviderSessionConfig.currentEffort)?.name ?? studyProviderSessionConfig.currentEffort})` : ''}
+                  </option>
+                  {studyVisibleEfforts.map(e => (
+                    <option key={providerModelKey(selectedStudyProviderId, `effort:${e.value}`)} value={e.value}>{e.name}</option>
+                  ))}
+                </select>
+              </span>
+            );
+          })()}
           {selectedStudyProvider && !selectedStudyProvider.available && (
             <span className="badge badge-warn" title={selectedStudyProvider.action ?? selectedStudyProvider.detail}>
               {selectedStudyProvider.label}: unavailable
