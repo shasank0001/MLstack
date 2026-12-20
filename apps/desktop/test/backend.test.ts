@@ -18,11 +18,13 @@ function isPidAlive(pid: number): boolean {
   }
 }
 
-function withIsolatedRepo(t: { after: (fn: () => void) => void }) {
+function withIsolatedRepo(t: { after: (fn: () => void | Promise<void>) => void }) {
   const dir = mkdtempSync(join(tmpdir(), 'mlstack-desktop-backend-'));
   const prevState = process.env.XDG_STATE_HOME;
+  const prevPython = process.env.MLSTACK_PYTHON;
   const stateHome = join(dir, 'xdg-state');
   process.env.XDG_STATE_HOME = stateHome;
+  process.env.MLSTACK_PYTHON = '/nonexistent/mlstack-desktop-test-python';
   const repo = join(dir, 'repo');
   mkdirSync(repo, { recursive: true });
   writeFileSync(join(repo, '.gitignore'), '.mlstack/\nresults/\n');
@@ -46,16 +48,35 @@ function withIsolatedRepo(t: { after: (fn: () => void) => void }) {
   execFileSync('git', ['add', '-A'], { cwd: repo, stdio: 'pipe' });
   execFileSync('git', ['commit', '-m', 'init'], { cwd: repo, stdio: 'pipe' });
 
-  t.after(() => {
+  const cleanups: Array<() => void | Promise<void>> = [];
+  const onCleanup = (fn: () => void | Promise<void>) => {
+    cleanups.push(fn);
+  };
+  t.after(async () => {
+    let firstError: unknown;
+    for (let i = cleanups.length - 1; i >= 0; i -= 1) {
+      try {
+        await cleanups[i]!();
+      } catch (err) {
+        if (firstError === undefined) firstError = err;
+      }
+    }
     if (prevState === undefined) delete process.env.XDG_STATE_HOME;
     else process.env.XDG_STATE_HOME = prevState;
-    rmSync(dir, { recursive: true, force: true });
+    if (prevPython === undefined) delete process.env.MLSTACK_PYTHON;
+    else process.env.MLSTACK_PYTHON = prevPython;
+    try {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    } catch (err) {
+      if (firstError === undefined) firstError = err;
+    }
+    if (firstError !== undefined) throw firstError;
   });
-  return { dir, repo };
+  return { dir, repo, onCleanup };
 }
 
 test('startDesktopBackend isolates desktop-admin secret from argv/env/HTML and shuts down cleanly', async t => {
-  const { repo } = withIsolatedRepo(t);
+  const { repo, onCleanup } = withIsolatedRepo(t);
   const here = dirname(fileURLToPath(import.meta.url));
   const paths = resolveDesktopRuntimePaths({ startDir: here });
   const backend = await startDesktopBackend({
@@ -65,7 +86,7 @@ test('startDesktopBackend isolates desktop-admin secret from argv/env/HTML and s
     mockAcp: true,
     onUnexpectedExit: () => assert.fail('intentional shutdown must not report a backend crash'),
   });
-  t.after(() => backend.stop());
+  onCleanup(() => backend.stop());
 
   assert.equal(backend.token.length, 64);
   assert.ok(backend.url.startsWith('http://127.0.0.1:'));
@@ -97,7 +118,7 @@ test('startDesktopBackend isolates desktop-admin secret from argv/env/HTML and s
 });
 
 test('Desktop refuses health redirects and a live daemon when offline mode was requested', async t => {
-  const { dir } = withIsolatedRepo(t);
+  const { dir, onCleanup } = withIsolatedRepo(t);
   let redirected = false;
   let redirectHealth = true;
   let probes = 0;
@@ -112,7 +133,7 @@ test('Desktop refuses health redirects and a live daemon when offline mode was r
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
-  t.after(() => { server.close(); server.closeAllConnections(); });
+  onCleanup(() => { server.close(); server.closeAllConnections(); });
   const addr = server.address();
   assert.ok(addr && typeof addr === 'object');
   const daemonEntrypoint = join(dir, 'ready.mjs');
@@ -135,7 +156,7 @@ test('Desktop refuses health redirects and a live daemon when offline mode was r
 });
 
 test('startDesktopBackend reports a daemon exit after readiness', { timeout: 10_000 }, async t => {
-  withIsolatedRepo(t);
+  const { onCleanup } = withIsolatedRepo(t);
   const paths = resolveDesktopRuntimePaths({ startDir: dirname(fileURLToPath(import.meta.url)) });
   const events = new EventEmitter();
   const exited = once(events, 'exit');
@@ -144,7 +165,7 @@ test('startDesktopBackend reports a daemon exit after readiness', { timeout: 10_
     mockAcp: true,
     onUnexpectedExit: (code, signal) => events.emit('exit', code, signal),
   });
-  t.after(() => backend.stop());
+  onCleanup(() => backend.stop());
 
   const response = await fetch(`${backend.url}/api/projects`, { headers: { 'X-MLStack-Token': backend.token } });
   assert.equal(response.status, 200);
@@ -158,7 +179,7 @@ test('startDesktopBackend reports a daemon exit after readiness', { timeout: 10_
 });
 
 test('detached ML training worker spawned by mlstackd survives SIGTERM and completes across relaunch', async t => {
-  const { dir, repo } = withIsolatedRepo(t);
+  const { dir, repo, onCleanup } = withIsolatedRepo(t);
   const here = dirname(fileURLToPath(import.meta.url));
   const paths = resolveDesktopRuntimePaths({ startDir: here });
   const repoRoot = dirname(dirname(paths.daemonEntrypoint));
@@ -290,7 +311,7 @@ test('detached ML training worker spawned by mlstackd survives SIGTERM and compl
 
   let workerPid = 0;
   let survivedVerified = false;
-  t.after(() => {
+  onCleanup(() => {
     if (!survivedVerified && workerPid > 0 && isPidAlive(workerPid)) {
       try {
         process.kill(workerPid, 'SIGKILL');
@@ -307,7 +328,7 @@ test('detached ML training worker spawned by mlstackd survives SIGTERM and compl
     staticDir: paths.staticDir,
     mockAcp: false,
   });
-  t.after(() => backend1.stop());
+  onCleanup(() => backend1.stop());
 
   const startRes = await fetch(`${backend1.url}/api/studies/${encodeURIComponent(studyId)}/auto-mode/start`, {
     method: 'POST',
@@ -360,6 +381,12 @@ test('detached ML training worker spawned by mlstackd survives SIGTERM and compl
   assert.equal(finalStatus, 'completed');
   survivedVerified = true;
 
+  // Wait briefly for worker.js to finish finalization and close SQLite handles before teardown.
+  const workerExitDeadline = Date.now() + 5_000;
+  while (isPidAlive(workerPid) && Date.now() < workerExitDeadline) {
+    await new Promise(r => setTimeout(r, 50));
+  }
+
   // Relaunch production dist/mlstackd.js with a fresh secret and verify completed metrics over HTTP.
   const backend2 = await startDesktopBackend({
     projectRoot: repo,
@@ -367,7 +394,7 @@ test('detached ML training worker spawned by mlstackd survives SIGTERM and compl
     staticDir: paths.staticDir,
     mockAcp: true,
   });
-  t.after(() => backend2.stop());
+  onCleanup(() => backend2.stop());
   assert.notEqual(backend2.token, backend1.token, 'relaunch must generate a fresh per-launch token');
 
   const detailRes = await fetch(
@@ -383,10 +410,13 @@ test('detached ML training worker spawned by mlstackd survives SIGTERM and compl
   assert.equal(detail.run.ingestion, 'complete');
   assert.equal(detail.metrics[0]?.name, 'val_loss');
   assert.equal(detail.metrics[0]?.value, 0.25);
+
+  await backend2.stop();
+  assert.equal(isPidAlive(backend2.pid), false, 'backend2 mlstackd must exit on stop()');
 });
 
 test('startDesktopBackend aborts cleanly during startup and leaves no orphan mlstackd child', async t => {
-  const { dir, repo } = withIsolatedRepo(t);
+  const { dir, repo, onCleanup } = withIsolatedRepo(t);
   const here = dirname(fileURLToPath(import.meta.url));
   const paths = resolveDesktopRuntimePaths({ startDir: here });
   const slowDaemon = join(dir, 'slow-daemon.mjs');
@@ -400,7 +430,7 @@ test('startDesktopBackend aborts cleanly during startup and leaves no orphan mls
 
   const controller = new AbortController();
   let spawnedPid = 0;
-  t.after(() => {
+  onCleanup(() => {
     if (spawnedPid > 0 && isPidAlive(spawnedPid)) {
       try {
         process.kill(spawnedPid, 'SIGKILL');

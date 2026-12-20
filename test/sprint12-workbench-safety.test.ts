@@ -32,9 +32,26 @@ async function status(port: number, headers: string[]): Promise<number> {
 
 test('workbench checks exact loopback authorities and publishes valid IPv6 URLs', async t => {
   const projectRoot = mkdtempSync(join(tmpdir(), 'workbench-bind-'));
-  t.after(() => rmSync(projectRoot, { recursive: true, force: true }));
-  const ui = await createWorkbenchServer({ projectRoot, port: 0, mockAcp: true, host: 'localhost' });
-  t.after(() => ui.close());
+  let ui: Awaited<ReturnType<typeof createWorkbenchServer>> | undefined;
+  let v6: Awaited<ReturnType<typeof createWorkbenchServer>> | undefined;
+  t.after(async () => {
+    let firstError: unknown;
+    for (const server of [v6, ui]) {
+      if (!server) continue;
+      try {
+        await server.close();
+      } catch (err) {
+        if (firstError === undefined) firstError = err;
+      }
+    }
+    try {
+      rmSync(projectRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    } catch (err) {
+      if (firstError === undefined) firstError = err;
+    }
+    if (firstError !== undefined) throw firstError;
+  });
+  ui = await createWorkbenchServer({ projectRoot, port: 0, mockAcp: true, host: 'localhost' });
   assert.equal(ui.host, '127.0.0.1');
   for (const host of ['localhost', '127.0.0.1', '[::1]']) {
     assert.equal(await status(ui.port, [`Host: ${host}:${ui.port}`]), 200);
@@ -45,8 +62,7 @@ test('workbench checks exact loopback authorities and publishes valid IPv6 URLs'
   ]) {
     assert.ok([400, 403].includes(await status(ui.port, headers)), headers.join(', '));
   }
-  const v6 = await createWorkbenchServer({ projectRoot, port: 0, mockAcp: true, host: '::1' });
-  t.after(() => v6.close());
+  v6 = await createWorkbenchServer({ projectRoot, port: 0, mockAcp: true, host: '::1' });
   assert.equal(v6.url, `http://[::1]:${v6.port}`);
   assert.equal((await fetch(v6.url + '/api/health')).status, 200);
 });

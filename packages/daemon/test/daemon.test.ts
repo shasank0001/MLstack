@@ -24,17 +24,37 @@ import {
   type FolderPickerResult,
 } from '@mlstack/daemon';
 
-function withIsolatedState(t: { after: (fn: () => void) => void }): string {
+function withIsolatedState(t: { after: (fn: () => void | Promise<void>) => void }): {
+  dir: string;
+  onCleanup: (fn: () => void | Promise<void>) => void;
+} {
   const dir = mkdtempSync(join(tmpdir(), 'mlstack-daemon-test-'));
   const prev = process.env.XDG_STATE_HOME;
   const stateHome = join(dir, 'xdg-state');
   process.env.XDG_STATE_HOME = stateHome;
-  t.after(() => {
+  const cleanups: Array<() => void | Promise<void>> = [];
+  const onCleanup = (fn: () => void | Promise<void>) => {
+    cleanups.push(fn);
+  };
+  t.after(async () => {
+    let firstError: unknown;
+    for (let i = cleanups.length - 1; i >= 0; i -= 1) {
+      try {
+        await cleanups[i]!();
+      } catch (err) {
+        if (firstError === undefined) firstError = err;
+      }
+    }
     if (prev === undefined) delete process.env.XDG_STATE_HOME;
     else process.env.XDG_STATE_HOME = prev;
-    rmSync(dir, { recursive: true, force: true });
+    try {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    } catch (err) {
+      if (firstError === undefined) firstError = err;
+    }
+    if (firstError !== undefined) throw firstError;
   });
-  return dir;
+  return { dir, onCleanup };
 }
 
 function initSampleRepo(dir: string): string {
@@ -124,7 +144,7 @@ test('net filter accepts loopback and private CIDRs only and blocks DNS rebindin
 });
 
 test('readSecretFromFd reads FD secrets strictly and rejects short or whitespace secrets', t => {
-  const dir = withIsolatedState(t);
+  const { dir } = withIsolatedState(t);
   const goodPath = join(dir, 'secret.txt');
   const expected = randomBytes(24).toString('hex');
   writeFileSync(goodPath, `${expected}\n`, { mode: 0o600 });
@@ -146,7 +166,7 @@ test('readSecretFromFd reads FD secrets strictly and rejects short or whitespace
 });
 
 test('scoped auth enforces desktop-admin, browser-local CSRF, remote-monitor 403, and headless 404', async t => {
-  const dir = withIsolatedState(t);
+  const { dir, onCleanup } = withIsolatedState(t);
   const repo = initSampleRepo(dir);
   const staticDir = join(dir, 'static');
   execFileSync('mkdir', ['-p', staticDir]);
@@ -201,7 +221,7 @@ test('scoped auth enforces desktop-admin, browser-local CSRF, remote-monitor 403
     browserLocal: true,
     staticDir,
   });
-  t.after(() => handle.close());
+  onCleanup(() => handle.close());
 
   assert.equal(handle.headless, false);
   assert.equal(handle.authVersion, 1);
@@ -377,14 +397,14 @@ test('scoped auth enforces desktop-admin, browser-local CSRF, remote-monitor 403
     if (prevState === undefined) delete process.env.XDG_STATE_HOME;
     else process.env.XDG_STATE_HOME = prevState;
   }
-  t.after(() => headless.close());
+  onCleanup(() => headless.close());
   assert.equal(headless.headless, true);
   assert.equal((await fetch(`${headless.url}/`)).status, 404);
   assert.equal((await fetch(`${headless.url}/api/health`)).status, 200);
 });
 
 test('POST /api/system/pick-folder enforces scopes, uses injected picker, handles cancel/headless, and works offline', async t => {
-  const dir = withIsolatedState(t);
+  const { dir, onCleanup } = withIsolatedState(t);
   const repo = initSampleRepo(dir);
   const pickedDir = join(dir, 'other-repo');
   execFileSync('mkdir', ['-p', pickedDir]);
@@ -403,7 +423,7 @@ test('POST /api/system/pick-folder enforces scopes, uses injected picker, handle
       return nextResult;
     },
   });
-  t.after(() => handle.close());
+  onCleanup(() => handle.close());
 
   const remote = handle.issueRemoteMonitorToken();
 
@@ -481,7 +501,7 @@ test('POST /api/system/pick-folder enforces scopes, uses injected picker, handle
 });
 
 test('POST /api/chat/turn validates attachments, redacts secrets, avoids disk writes, and rejects spoofed/oversized files', async t => {
-  const dir = withIsolatedState(t);
+  const { dir, onCleanup } = withIsolatedState(t);
   const repo = initSampleRepo(dir);
   const seenRequests: AgentTurnRequest[] = [];
   const handle = await createDaemonServer({
@@ -496,7 +516,7 @@ test('POST /api/chat/turn validates attachments, redacts secrets, avoids disk wr
       },
     },
   });
-  t.after(() => handle.close());
+  onCleanup(() => handle.close());
 
   const headers = { 'Content-Type': 'application/json', 'X-MLStack-Token': handle.token };
   // Minimal valid 1x1 PNG bytes.
@@ -603,7 +623,7 @@ test('POST /api/chat/turn validates attachments, redacts secrets, avoids disk wr
 });
 
 test('mlstackd bin --no-browser-local suppresses HTML token injection and emits immediate --json ready line', async t => {
-  const dir = withIsolatedState(t);
+  const { dir, onCleanup } = withIsolatedState(t);
   const launchHome = join(dir, 'home');
   mkdirSync(launchHome);
   execFileSync('git', ['init', '-b', 'main'], { cwd: launchHome, stdio: 'pipe' });
@@ -660,7 +680,7 @@ test('mlstackd bin --no-browser-local suppresses HTML token injection and emits 
   // 1. With --no-browser-local and --require-auth-for-reads: zero browser-local token in HTML, strict auth on reads.
   const adminToken = randomBytes(32).toString('hex');
   const child = spawnCli(['--project', repo, '--no-browser-local', '--require-auth-for-reads'], adminToken);
-  t.after(() => {
+  onCleanup(() => {
     if (child.exitCode === null) child.kill('SIGKILL');
   });
   const ready = await readReadyLine(child, adminToken);
@@ -701,7 +721,7 @@ test('mlstackd bin --no-browser-local suppresses HTML token injection and emits 
   // 2. Backwards compatibility: omitting --no-browser-local with --static-dir still injects browser-local (never adminToken).
   const adminToken2 = randomBytes(32).toString('hex');
   const child2 = spawnCli([], adminToken2);
-  t.after(() => {
+  onCleanup(() => {
     if (child2.exitCode === null) child2.kill('SIGKILL');
   });
   const ready2 = await readReadyLine(child2, adminToken2);

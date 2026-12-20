@@ -87,7 +87,7 @@ test('v1.0.1: per-metric throughput, CUDA_VISIBLE_DEVICES filtering, maximize me
       assert.ok(diag.flags.includes('has_error_slices'));
       assert.equal(diag.error_slices?.worst_slices[0]?.slice, 'class_rare');
     } finally { store.close(); }
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  } finally { rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
 });
 
 test('v1.1: ledger v3 JSON indexes, events.seq wakeup cursor, and study lifecycle + mlctl commands', async () => {
@@ -137,7 +137,7 @@ test('v1.1: ledger v3 JSON indexes, events.seq wakeup cursor, and study lifecycl
 
     const recRes = await runMlctl(['--project', root, 'reconcile', '--json']);
     assert.equal(recRes.code, 0);
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  } finally { rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
 });
 
 test('v1.1: Linux bwrap sandbox enforces read-only immutable_paths and network isolation, and required mode fails closed when unavailable', async () => {
@@ -218,7 +218,7 @@ test('v1.1: Linux bwrap sandbox enforces read-only immutable_paths and network i
   } finally {
     if (prevPy === undefined) delete process.env.MLSTACK_PYTHON;
     else process.env.MLSTACK_PYTHON = prevPy;
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 
@@ -277,7 +277,7 @@ test('v1.2: config-driven Trackio sink publishes via python/trackio_helper.py', 
   } finally {
     if (prevPyPath === undefined) delete process.env.PYTHONPATH;
     else process.env.PYTHONPATH = prevPyPath;
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 
@@ -400,5 +400,5 @@ test('v1.2: rliable stats, promote_require_ci, wall-time ASHA-lite pruning, sear
       assert.equal(repRes.code, 0);
       assert.equal(existsSync(outHtml), true);
     } finally { store.close(); }
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  } finally { rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
 });
