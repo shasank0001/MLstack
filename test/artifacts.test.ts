@@ -96,7 +96,7 @@ test('managed Python execution saves its own interpreter probe before terminal a
     const done = await settled(f.store, run.id, 25000); assert.equal(done.status, 'completed');
     const environment = verifyCapture(f.store, done).environment;
     assert.equal(environment.status, 'captured'); assert.match(String(environment.python_version), /3\./);
-    assert.ok(!String(environment.interpreter).includes('MLstack-V1/.venv'), 'probe is not the isolated MLflow helper interpreter');
+    assert.ok(!String(environment.interpreter).startsWith(join(process.cwd(), '.venv')), 'probe is not the isolated MLflow helper interpreter');
     assert.ok(verifyCapture(f.store, done).files.some(file => file.role === 'source'), 'approved source bytes are part of the manifest');
   } finally { f.cleanup(); }
 });

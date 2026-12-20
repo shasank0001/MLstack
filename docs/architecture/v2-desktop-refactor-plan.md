@@ -2,7 +2,7 @@
 
 **Status:** Sprints 18–23 complete · 20 December 2026 (`2.0.0-rc.1`)
 **Target Window:** 1–3 months (final-year defense milestone first, continuing as an open-source product post-submission)
-**Repository Decision (Locked Sprint 23):** Stay in this repository (`MLstack-V1`) — do **not** create or migrate to a new GitHub repository.
+**Repository Decision (Locked Sprint 23):** Stay in this repository (renamed in-place from `MLstack-V1` to `MLstack`) — do **not** create or migrate to a new GitHub repository.
 
 ---
 

@@ -25,8 +25,8 @@ Counts use physical lines in the tagged sources. Every non-test TypeScript file 
 | [cli.ts](../../cli.ts) | 347 | CLI / Pi | Legacy dispatcher, terminal sessions and Pi autonomous loop. Keep the command adapter separate from session creation. |
 | [mlctl.ts](../../mlctl.ts) | 659 | CLI | Canonical parser, confirmation callbacks, JSON formatting and direct store reads. Extract handlers behind the same runMlctl entry. |
 | [demo.ts](../../demo.ts) | 62 | Benchmarks | End-to-end CPU example, notes and context recall. |
-| [scripts/agent-eval.ts](https://github.com/shasank0001/MLstack-V1/blob/v1.2.0/scripts/agent-eval.ts) | 167 | Benchmarks | Live agent and workflow checks. Keep provider access opt-in. |
-| [scripts/skill-eval.ts](https://github.com/shasank0001/MLstack-V1/blob/v1.2.0/scripts/skill-eval.ts) | 87 | Benchmarks | Live skill evaluation. Isolate provider setup from offline tests. |
+| [scripts/agent-eval.ts](https://github.com/shasank0001/MLstack/blob/v1.2.0/scripts/agent-eval.ts) | 167 | Benchmarks | Live agent and workflow checks. Keep provider access opt-in. |
+| [scripts/skill-eval.ts](https://github.com/shasank0001/MLstack/blob/v1.2.0/scripts/skill-eval.ts) | 87 | Benchmarks | Live skill evaluation. Isolate provider setup from offline tests. |
 | [src/agent.ts](../../src/agent.ts) | 387 | Pi integration | Model selection, SDK session, tool definitions, approval and mode checks, host context. Keep permissions in host code. |
 | [src/artifacts.ts](../../src/artifacts.ts) | 246 | Engine | Interpreter/environment probe, selection, capture manifest, frozen bytes and verification. |
 | [src/backend.ts](../../src/backend.ts) | 27 | Engine | ExecutionBackend interface, local node and device identification. Preserve the local implementation. |

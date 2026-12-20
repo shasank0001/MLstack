@@ -22,8 +22,8 @@ MLStack gives AI coding agents (**Antigravity**, **Mistral Vibe**, **Codex**, **
 Requires **Linux**, **Node.js 22.19+**, and **npm**. Your training project supplies its own ML Python environment; `.venv` is optional for MLflow / Trackio adapters.
 
 ```bash
-git clone https://github.com/shasank0001/MLstack-V1.git
-cd MLstack-V1
+git clone https://github.com/shasank0001/MLstack.git
+cd MLstack
 npm ci --ignore-scripts
 npm run build
 ```

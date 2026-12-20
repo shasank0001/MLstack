@@ -29,11 +29,11 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/shasank0001/MLstack-V1.git"
+    "url": "git+https://github.com/shasank0001/MLstack.git"
   },
   "bugs": {
-    "url": "https://github.com/shasank0001/MLstack-V1/issues"
+    "url": "https://github.com/shasank0001/MLstack/issues"
   },
-  "homepage": "https://github.com/shasank0001/MLstack-V1#readme",
+  "homepage": "https://github.com/shasank0001/MLstack#readme",
   "license": "Apache-2.0"
 }

@@ -18,8 +18,8 @@ Column entries use basenames under `src/`. The last column covers relationships 
 | [cli.ts](../../cli.ts) | agent, artifacts, compare, core, evidence, inspection, memory, mlflow, research, store, study, study-driver, supervisor, telemetry-sink, terminal-ui, workflows | types |
 | [mlctl.ts](../../mlctl.ts) | compare, core, dataset-inspect, evidence, profile, report, retention, store, study, study-driver, supervisor, telemetry-sink | types |
 | [demo.ts](../../demo.ts) | core, memory, process, research, store, supervisor | types |
-| [scripts/agent-eval.ts](https://github.com/shasank0001/MLstack-V1/blob/v1.2.0/scripts/agent-eval.ts) | agent, artifacts, core, evidence, memory, process, research, store, workflows | types |
-| [scripts/skill-eval.ts](https://github.com/shasank0001/MLstack-V1/blob/v1.2.0/scripts/skill-eval.ts) | agent, store | — |
+| [scripts/agent-eval.ts](https://github.com/shasank0001/MLstack/blob/v1.2.0/scripts/agent-eval.ts) | agent, artifacts, core, evidence, memory, process, research, store, workflows | types |
+| [scripts/skill-eval.ts](https://github.com/shasank0001/MLstack/blob/v1.2.0/scripts/skill-eval.ts) | agent, store | — |
 | [src/agent.ts](../../src/agent.ts) | core, inspection, memory, provenance, research, study, supervisor, workflows | store, types |
 | [src/artifacts.ts](../../src/artifacts.ts) | evidence, provenance, store, types | — |
 | [src/backend.ts](../../src/backend.ts) | — | store, types |
