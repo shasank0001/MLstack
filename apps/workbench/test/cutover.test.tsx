@@ -369,13 +369,25 @@ test('Sprint 17 UI (2): SSE disconnect/reconnect shows Reconnecting and reconcil
 
     const es = MockEventSource.instances.at(-1);
     assert.ok(es, 'EventSource must connect for active study thread');
+    const esCountAfterConnect = MockEventSource.instances.length;
 
-    // Initial connected state
+    // Initial connected state; waiting past the 250ms scheduleRefresh debounce must NOT trigger a reconnect storm
     await act(async () => {
       es.emit('connected', { project_id: 'proj-a' });
-      await new Promise(r => setTimeout(r, 40));
+      await new Promise(r => setTimeout(r, 320));
     });
+    assert.equal(
+      MockEventSource.instances.length,
+      esCountAfterConnect,
+      'connected -> scheduleRefresh -> refreshAll must hold the single EventSource open without reconnecting',
+    );
     assert.match(env.host.querySelector('.thread-bar')?.textContent ?? '', /Saved/);
+
+    // Advance ledger seq before disconnect so manual reconnect resumes with `since=7`
+    await act(async () => {
+      es.emit('mlstack', { project_id: 'proj-a', study_id: 'study-1', seq: 7, type: 'run.started', aggregate_id: 'run-1' });
+      await new Promise(r => setTimeout(r, 20));
+    });
 
     // Simulate SSE disconnect -> Reconnecting… + manual Reconnect now button
     await act(async () => {
@@ -400,6 +412,7 @@ test('Sprint 17 UI (2): SSE disconnect/reconnect shows Reconnecting and reconcil
     });
     const reconnectedEs = MockEventSource.instances.at(-1);
     assert.ok(reconnectedEs && reconnectedEs !== es, 'Reconnect now must open a fresh EventSource');
+    assert.match(reconnectedEs.url, /[?&]since=7(?:&|$)/, 'Reconnect must resume with since=<lastSequence>');
     await act(async () => {
       reconnectedEs.emit('connected', { project_id: 'proj-a' });
       await new Promise(r => setTimeout(r, 60));

@@ -764,6 +764,28 @@ test('Sprint 17 (5): ACP model & effort option parsing, /api/chat/options, and v
   assert.deepEqual(parsed.effortsByModel['gemini-4-carbon'], ['low']);
   assert.deepEqual(parsed.effortsByModel['gemini-pro-orchestrator-neon'], []);
 
+  // Fallback when configOptions omits `model` and only `models.availableModels` is returned
+  const fallbackParsed = parseAcpSessionConfig({
+    sessionId: 'sess-2',
+    models: {
+      currentModelId: 'mistral-vibe-2',
+      availableModels: [
+        { modelId: 'mistral-vibe-2', name: 'Mistral Vibe 2' },
+        { modelId: 'mistral-vibe-mini', displayName: 'Mistral Vibe Mini' },
+      ],
+    },
+    configOptions: [],
+  });
+  assert.ok(fallbackParsed);
+  assert.equal(fallbackParsed.currentModel, 'mistral-vibe-2');
+  assert.deepEqual(
+    fallbackParsed.models.map(m => [m.value, m.name]),
+    [
+      ['mistral-vibe-2', 'Mistral Vibe 2'],
+      ['mistral-vibe-mini', 'Mistral Vibe Mini'],
+    ],
+  );
+
   const dir = mkdtempSync(join(tmpdir(), 'mlstack-s17-model-'));
   const prevXdg = process.env.XDG_STATE_HOME;
   process.env.XDG_STATE_HOME = join(dir, 'state');
