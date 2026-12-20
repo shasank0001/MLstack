@@ -38,6 +38,8 @@ interface InternalDelegatedTask {
 }
 
 const MAX_RETAINED_TASKS = 64;
+const MAX_CONCURRENT_TASKS = 4;
+const MAX_RAW_EVENTS = 256;
 const MAX_WAIT_MS = 45_000;
 
 /**
@@ -48,9 +50,23 @@ const MAX_WAIT_MS = 45_000;
  *   `persistTranscript: false`) so child agents can never approve runs, mutate `.mlstack/`, or edit files.
  * - Providers are resolved explicitly by the caller (never silently substituted).
  * - Output is sanitized through `sanitizeInteractiveTurnResult` before exposure.
+ * - Enforces concurrency limits, manager-owned hard deadlines, and bounded event retention.
  */
 export class DelegatedTaskManager {
   private readonly tasks = new Map<string, InternalDelegatedTask>();
+  private readonly maxConcurrent: number;
+
+  constructor(options: { maxConcurrent?: number } = {}) {
+    this.maxConcurrent = Math.max(1, Math.min(16, Math.floor(options.maxConcurrent ?? MAX_CONCURRENT_TASKS)));
+  }
+
+  activeCount(): number {
+    let n = 0;
+    for (const entry of this.tasks.values()) {
+      if (entry.record.status === 'running') n++;
+    }
+    return n;
+  }
 
   private pruneOldTasks(): void {
     if (this.tasks.size <= MAX_RETAINED_TASKS) return;
@@ -74,9 +90,15 @@ export class DelegatedTaskManager {
     timeoutSec?: number;
   }): { record: DelegatedTaskRecord; promise: Promise<DelegatedTaskRecord> } {
     this.pruneOldTasks();
+    if (this.activeCount() >= this.maxConcurrent) {
+      throw new Error(
+        `Delegation concurrency limit reached (${this.maxConcurrent} active subagents). Wait for or cancel an existing task first.`,
+      );
+    }
     const taskId = `sub-${randomBytes(8).toString('hex')}`;
     const role = (options.role?.trim() || 'research').slice(0, 48);
-    const timeoutSec = Math.max(5, Math.min(300, Math.floor(options.timeoutSec ?? 90)));
+    const timeoutSec = Math.max(1, Math.min(300, Math.floor(options.timeoutSec ?? 90)));
+    const hardDeadlineMs = timeoutSec * 1000;
 
     let packet: StudyStatePacket = emptyOnboardingPacket();
     let immutablePaths: string[] = [];
@@ -112,8 +134,19 @@ export class DelegatedTaskManager {
     const prompt = `[Delegated ${role} subagent task]\n${options.task.trim()}`;
 
     const promise = (async (): Promise<DelegatedTaskRecord> => {
+      let timedOutByManager = false;
+      let deadlineTimer: ReturnType<typeof setTimeout> | null = null;
+      const deadlinePromise = new Promise<'__manager_timeout__'>(resolveTimeout => {
+        deadlineTimer = setTimeout(() => {
+          timedOutByManager = true;
+          controller.abort();
+          resolveTimeout('__manager_timeout__');
+        }, hardDeadlineMs);
+        deadlineTimer.unref?.();
+      });
+
       try {
-        const res = await options.adapter.runTurn({
+        const adapterPromise = options.adapter.runTurn({
           worktreeDir: options.projectRoot,
           statePacket: packet,
           prompt,
@@ -130,14 +163,29 @@ export class DelegatedTaskManager {
           persistTranscript: false,
           signal: controller.signal,
           onEvent: ev => {
-            rawEvents.push(ev);
+            if (controller.signal.aborted || record.status !== 'running') return;
+            if (rawEvents.length < MAX_RAW_EVENTS) {
+              rawEvents.push(ev);
+            }
             const safe = projectEvent(ev);
             if (safe && record.events.length < 64) {
               record.events.push(safe);
             }
           },
         });
-        const sanitized = sanitizeInteractiveTurnResult(res, rawEvents);
+        // Prevent unhandled rejection if adapter rejects after manager-owned deadline fires.
+        void adapterPromise.catch(() => {});
+
+        const raced = await Promise.race([adapterPromise, deadlinePromise]);
+        if (raced === '__manager_timeout__' || timedOutByManager) {
+          if (record.status === 'running') {
+            record.status = 'timeout';
+            record.summary = `Delegated task timed out after ${timeoutSec}s.`;
+            record.finished_at = new Date().toISOString();
+          }
+          return { ...record, events: [...record.events] };
+        }
+        const sanitized = sanitizeInteractiveTurnResult(raced, rawEvents);
         const mappedStatus: DelegatedTaskStatus =
           controller.signal.aborted || sanitized.result.status === 'cancelled'
             ? 'cancelled'
@@ -146,16 +194,24 @@ export class DelegatedTaskManager {
               : sanitized.result.status === 'failed'
                 ? 'failed'
                 : 'completed';
-        record.status = mappedStatus;
-        record.summary = sanitized.result.summary;
-        record.events = sanitized.events.slice(0, 64);
-        record.finished_at = new Date().toISOString();
+        if (record.status === 'running') {
+          record.status = mappedStatus;
+          record.summary = sanitized.result.summary;
+          record.events = sanitized.events.slice(0, 64);
+          record.finished_at = new Date().toISOString();
+        }
       } catch {
-        record.status = controller.signal.aborted ? 'cancelled' : 'failed';
-        record.summary = controller.signal.aborted
-          ? 'Delegated task cancelled.'
-          : sanitizePublicFailureMessage('chat_turn');
-        record.finished_at = new Date().toISOString();
+        if (record.status === 'running') {
+          record.status = timedOutByManager ? 'timeout' : controller.signal.aborted ? 'cancelled' : 'failed';
+          record.summary = timedOutByManager
+            ? `Delegated task timed out after ${timeoutSec}s.`
+            : controller.signal.aborted
+              ? 'Delegated task cancelled.'
+              : sanitizePublicFailureMessage('chat_turn');
+          record.finished_at = new Date().toISOString();
+        }
+      } finally {
+        if (deadlineTimer) clearTimeout(deadlineTimer);
       }
       return { ...record, events: [...record.events] };
     })();
@@ -207,7 +263,31 @@ export class DelegatedTaskManager {
     for (const entry of this.tasks.values()) {
       if (entry.record.status === 'running') {
         entry.controller.abort();
+        entry.record.status = 'cancelled';
+        entry.record.summary = 'Delegated task cancelled.';
+        entry.record.finished_at = new Date().toISOString();
       }
     }
+  }
+
+  async cancelAllAndWait(timeoutMs = 2000): Promise<void> {
+    const running: Promise<unknown>[] = [];
+    for (const entry of this.tasks.values()) {
+      if (entry.record.status === 'running') {
+        entry.controller.abort();
+        entry.record.status = 'cancelled';
+        entry.record.summary = 'Delegated task cancelled.';
+        entry.record.finished_at = new Date().toISOString();
+        running.push(entry.promise.catch(() => {}));
+      }
+    }
+    if (running.length === 0) return;
+    await Promise.race([
+      Promise.all(running),
+      new Promise<void>(resolveWait => {
+        const timer = setTimeout(resolveWait, Math.max(50, timeoutMs));
+        timer.unref?.();
+      }),
+    ]);
   }
 }

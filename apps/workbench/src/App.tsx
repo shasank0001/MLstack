@@ -1062,9 +1062,9 @@ function WorkspaceStage({
       const res = await sendChatTurn(prompt, chatMode, originStudyId, {
         clientId: tabClientIdRef.current,
         turnId,
-        provider: selectedProvider || undefined,
-        model: selectedModel || undefined,
-        effort: selectedEffort || undefined,
+        provider: selectedProvider || null,
+        model: selectedModel || null,
+        effort: selectedEffort || null,
         attachments,
         signal: controller.signal,
       });

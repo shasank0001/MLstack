@@ -1,6 +1,15 @@
 import { createHash } from 'node:crypto';
-import { lstatSync, openSync, closeSync, readSync, readdirSync, realpathSync, statSync } from 'node:fs';
-import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import {
+  closeSync,
+  constants as fsConstants,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readdirSync,
+  readSync,
+  realpathSync,
+} from 'node:fs';
+import { basename, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { validateSpec } from '@mlstack/contracts';
 import { evaluateStudyReadiness, Store } from '@mlstack/engine';
 import { compareRunsStatistical } from '@mlstack/autonomy';
@@ -118,7 +127,7 @@ export const MLSTACK_MCP_TOOLS: readonly McpToolDefinition[] = [
   {
     name: 'mlstack_dataset_inspect',
     description: 'Inspect a project-local dataset file or directory (size, format, columns/rows preview, SHA-256) strictly read-only.',
-    requiredScope: 'read',
+    requiredScope: 'write',
     inputSchema: {
       type: 'object',
       required: ['path'],
@@ -208,9 +217,42 @@ const TOOL_BY_NAME = new Map(MLSTACK_MCP_TOOLS.map(t => [t.name, t]));
 
 const FORBIDDEN_APPROVAL_TOOL_RE = /(?:approve|unlock|apply|launch|exec|shell|bash|delete|rm)/i;
 
+const AMBIGUOUS_PATH_RE = /[\x00-\x1F\x7F\u00A0\u061C\u2000-\u200F\u202A-\u202F\u205F\u2066-\u2069\u3000\uFEFF]/;
+
+const SECRET_FILE_RE =
+  /(?:^\.env(?:\.|$)|^\.npmrc$|^\.netrc$|^\.pypirc$|^id_(?:rsa|dsa|ecdsa|ed25519)(?:\.pub)?$|\.(?:pem|key|p12|pfx|jks|keystore)$|(?:secret|credential|password|passwd|private[_-]?key|oauth[_-]?creds?|api[_-]?key))/i;
+
+const ALLOWED_DATASET_EXTS = new Set([
+  '.csv',
+  '.tsv',
+  '.json',
+  '.jsonl',
+  '.ndjson',
+  '.txt',
+  '.parquet',
+  '.arrow',
+  '.feather',
+  '.npy',
+  '.npz',
+  '.h5',
+  '.hdf5',
+  '.pt',
+  '.bin',
+]);
+
+function isForbiddenDatasetSegment(segment: string): boolean {
+  if (!segment || segment === '.mlstack' || segment === '.git' || segment === '.ssh' || segment === '.aws') {
+    return true;
+  }
+  return SECRET_FILE_RE.test(segment);
+}
+
 function safeDatasetPath(projectRoot: string, rawPath: string): { abs: string; rel: string } {
   if (!rawPath || typeof rawPath !== 'string' || rawPath.includes('\0') || rawPath.includes('\\')) {
     throw new Error('Invalid dataset path');
+  }
+  if (rawPath !== rawPath.trim() || AMBIGUOUS_PATH_RE.test(rawPath) || rawPath !== rawPath.normalize('NFC')) {
+    throw new Error('Dataset path contains ambiguous Unicode or control characters');
   }
   const trimmed = rawPath.trim();
   if (!trimmed || trimmed.split('/').includes('..') || isAbsolute(trimmed)) {
@@ -223,16 +265,22 @@ function safeDatasetPath(projectRoot: string, rawPath: string): { abs: string; r
     throw new Error('Dataset path escapes project root');
   }
   const normRel = rel.replace(/\\/g, '/');
-  if (normRel === '.mlstack' || normRel.startsWith('.mlstack/') || normRel === '.git' || normRel.startsWith('.git/')) {
-    throw new Error('Protected internal directory cannot be inspected as a dataset');
+  const segments = normRel.split('/');
+  for (const part of segments) {
+    if (isForbiddenDatasetSegment(part)) {
+      throw new Error(`Protected or secret path cannot be inspected as a dataset: ${normRel}`);
+    }
   }
-  // Check every path segment for symlinks
+  // Walk every segment via lstatSync to reject symlinks and special device/FIFO parents.
   let cur = realRoot;
-  for (const part of normRel.split('/')) {
-    cur = join(cur, part);
+  for (let i = 0; i < segments.length; i++) {
+    cur = join(cur, segments[i]!);
     const st = lstatSync(cur);
     if (st.isSymbolicLink()) {
       throw new Error('Symlinks are forbidden in dataset inspection');
+    }
+    if (i < segments.length - 1 && !st.isDirectory()) {
+      throw new Error('Invalid parent path component in dataset inspection');
     }
   }
   const realTarget = realpathSync(candidate);
@@ -245,16 +293,30 @@ function safeDatasetPath(projectRoot: string, rawPath: string): { abs: string; r
 
 function inspectProjectDataset(projectRoot: string, rawPath: string, sampleRows = 5): Record<string, unknown> {
   const { abs, rel } = safeDatasetPath(projectRoot, rawPath);
-  const st = statSync(abs);
-  if (st.isDirectory()) {
+  const lst = lstatSync(abs);
+  if (lst.isSymbolicLink()) {
+    throw new Error('Symlinks are forbidden in dataset inspection');
+  }
+  if (lst.isDirectory()) {
     const entries = readdirSync(abs, { withFileTypes: true }).slice(0, 100);
-    const files = entries
-      .filter(e => e.isFile())
-      .map(e => {
-        const s = statSync(join(abs, e.name));
-        return { name: e.name, size_bytes: s.size };
-      });
-    const dirs = entries.filter(e => e.isDirectory()).map(e => e.name);
+    const files: Array<{ name: string; size_bytes: number }> = [];
+    const dirs: string[] = [];
+    for (const entry of entries) {
+      if (isForbiddenDatasetSegment(entry.name)) continue;
+      const childPath = join(abs, entry.name);
+      let childStat;
+      try {
+        childStat = lstatSync(childPath);
+      } catch {
+        continue;
+      }
+      if (childStat.isSymbolicLink()) continue;
+      if (childStat.isFile()) {
+        files.push({ name: entry.name, size_bytes: childStat.size });
+      } else if (childStat.isDirectory()) {
+        dirs.push(entry.name);
+      }
+    }
     return {
       path: rel,
       kind: 'directory',
@@ -266,38 +328,63 @@ function inspectProjectDataset(projectRoot: string, rawPath: string, sampleRows 
     };
   }
 
-  const maxRead = Math.min(st.size, 64 * 1024);
-  const buf = Buffer.alloc(maxRead);
-  const fd = openSync(abs, 'r');
+  if (!lst.isFile()) {
+    throw new Error('Dataset target must be a regular file or directory (special files/FIFOs are forbidden)');
+  }
+  const ext = extname(basename(abs)).toLowerCase();
+  if (!ALLOWED_DATASET_EXTS.has(ext)) {
+    throw new Error(
+      `Unsupported dataset file extension "${ext || '(none)'}". Allowed dataset formats: ${[...ALLOWED_DATASET_EXTS].join(', ')}`,
+    );
+  }
+
+  // Open non-blocking with O_NOFOLLOW and re-verify regular file on the open fd to prevent TOCTOU/FIFO hangs.
+  const openFlags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0);
+  const fd = openSync(abs, openFlags);
   let bytesRead = 0;
+  let fileSize = 0;
+  let buf: Buffer;
   try {
+    const fst = fstatSync(fd);
+    if (!fst.isFile()) {
+      throw new Error('Dataset target is not a regular file');
+    }
+    fileSize = fst.size;
+    const maxRead = Math.min(fileSize, 64 * 1024);
+    buf = Buffer.alloc(maxRead);
     bytesRead = maxRead > 0 ? readSync(fd, buf, 0, maxRead, 0) : 0;
   } finally {
     closeSync(fd);
   }
-  const slice = buf.subarray(0, bytesRead);
-  const ext = extname(abs).toLowerCase();
-  const text = slice.toString('utf8');
-  const lines = text.split(/\r?\n/).filter(l => l.length > 0);
-  const previewRows = Math.max(1, Math.min(20, Math.floor(sampleRows)));
 
-  let format = ext.replace(/^\./, '') || 'unknown';
+  const slice = buf.subarray(0, bytesRead);
+  const isTextFormat = ext === '.csv' || ext === '.tsv' || ext === '.json' || ext === '.jsonl' || ext === '.ndjson' || ext === '.txt';
+  const format = ext.replace(/^\./, '') || 'unknown';
   let columns: string[] | null = null;
-  if (ext === '.csv' || ext === '.tsv') {
-    const sepChar = ext === '.tsv' ? '\t' : ',';
-    if (lines[0]) {
-      columns = lines[0].split(sepChar).map(c => c.trim()).slice(0, 64);
-    }
-  } else if (ext === '.jsonl' || ext === '.ndjson') {
-    format = 'jsonl';
-    if (lines[0]) {
-      try {
-        const first = JSON.parse(lines[0]);
-        if (first && typeof first === 'object' && !Array.isArray(first)) {
-          columns = Object.keys(first as Record<string, unknown>).slice(0, 64);
+  let sampleLines: string[] = [];
+  let sampledLineCount = 0;
+
+  if (isTextFormat) {
+    const text = slice.toString('utf8');
+    const lines = text.split(/\r?\n/).filter(l => l.length > 0);
+    sampledLineCount = lines.length;
+    const previewRows = Math.max(1, Math.min(20, Math.floor(sampleRows)));
+    sampleLines = lines.slice(0, previewRows).map(l => l.slice(0, 240));
+    if (ext === '.csv' || ext === '.tsv') {
+      const sepChar = ext === '.tsv' ? '\t' : ',';
+      if (lines[0]) {
+        columns = lines[0].split(sepChar).map(c => c.trim()).slice(0, 64);
+      }
+    } else if (ext === '.jsonl' || ext === '.ndjson') {
+      if (lines[0]) {
+        try {
+          const first = JSON.parse(lines[0]);
+          if (first && typeof first === 'object' && !Array.isArray(first)) {
+            columns = Object.keys(first as Record<string, unknown>).slice(0, 64);
+          }
+        } catch {
+          /* ignore malformed preview row */
         }
-      } catch {
-        /* ignore malformed preview row */
       }
     }
   }
@@ -305,13 +392,13 @@ function inspectProjectDataset(projectRoot: string, rawPath: string, sampleRows 
   return {
     path: rel,
     kind: 'file',
-    format,
-    size_bytes: st.size,
-    truncated_preview: st.size > maxRead,
+    format: ext === '.ndjson' ? 'jsonl' : format,
+    size_bytes: fileSize,
+    truncated_preview: fileSize > 64 * 1024,
     prefix_sha256: createHash('sha256').update(slice).digest('hex'),
-    sampled_line_count: lines.length,
+    sampled_line_count: sampledLineCount,
     ...(columns ? { columns } : {}),
-    sample_lines: lines.slice(0, previewRows).map(l => l.slice(0, 240)),
+    ...(isTextFormat ? { sample_lines: sampleLines } : {}),
   };
 }
 

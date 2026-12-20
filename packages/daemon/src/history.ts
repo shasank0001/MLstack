@@ -13,6 +13,11 @@ export interface HistoryAttachmentMeta {
   size_bytes: number;
   sha256: string;
 }
+export interface HistoryAgentSelectionMeta {
+  provider: string | null;
+  model: string | null;
+  effort: string | null;
+}
 interface Thread {
   id: string; project_id: string; study_id: string | null; title: string;
   archived: number; draft: string; mode: string;
@@ -248,6 +253,7 @@ export class History {
     mode: string,
     runs: string[],
     attachments?: ReadonlyArray<HistoryAttachmentMeta>,
+    agentSelection?: HistoryAgentSelectionMeta,
   ) {
     if (this.clean(id) !== id) conflict('Invalid request ID');
     const rows = this.turns(t.id);
@@ -263,18 +269,31 @@ export class History {
           sha256: a.sha256,
         }))
       : [];
-    const digest = createHash('sha256')
-      .update(JSON.stringify(meta.length > 0 ? [client, mode, prompt, meta] : [client, mode, prompt]))
-      .digest('hex');
+    const normalizedAgent: HistoryAgentSelectionMeta | null = agentSelection
+      ? {
+          provider: agentSelection.provider ?? null,
+          model: agentSelection.model ?? null,
+          effort: agentSelection.effort ?? null,
+        }
+      : null;
+    const digestPayload: unknown[] = [client, mode, prompt];
+    if (meta.length > 0) digestPayload.push(meta);
+    if (normalizedAgent) digestPayload.push(normalizedAgent);
+    const digest = createHash('sha256').update(JSON.stringify(digestPayload)).digest('hex');
     const existing = rows.find(r => r.id === id);
     if (existing) {
       if (digest !== existing.digest) conflict('Conflicting request ID');
       return { existing };
     }
     if (t.archived || rows.some(r => r.status === 'running')) conflict('Thread archived or busy');
-    const initialEvidence = meta.length > 0
-      ? JSON.stringify({ runs: runs.slice(0, 8), attachments: meta })
-      : JSON.stringify(runs.slice(0, 8));
+    const initialEvidence =
+      meta.length > 0 || normalizedAgent
+        ? JSON.stringify({
+            runs: runs.slice(0, 8),
+            ...(meta.length > 0 ? { attachments: meta } : {}),
+            ...(normalizedAgent ? { agent: normalizedAgent } : {}),
+          })
+        : JSON.stringify(runs.slice(0, 8));
     const turn = { thread: t.id, id, digest, mode, prompt: this.clean(prompt), answer: '', status: 'running',
       timestamp: new Date().toISOString(), position: (rows.at(-1)?.position ?? -1) + 1, saved: 0, evidence: initialEvidence };
     if (mode !== 'discuss') {
@@ -301,7 +320,13 @@ export class History {
     const attachments = !Array.isArray(prev) && Array.isArray(prev.attachments) && prev.attachments.length > 0
       ? prev.attachments
       : undefined;
-    turn.evidence = JSON.stringify({ runs, tools, ...(attachments ? { attachments } : {}) });
+    const agent = !Array.isArray(prev) && prev.agent && typeof prev.agent === 'object' ? prev.agent : undefined;
+    turn.evidence = JSON.stringify({
+      runs,
+      tools,
+      ...(attachments ? { attachments } : {}),
+      ...(agent ? { agent } : {}),
+    });
     turn.answer = this.clean(answer);
     turn.status = status;
     if (turn.saved) this.persist(turn);

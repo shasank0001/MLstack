@@ -798,7 +798,7 @@ export async function createDaemonServer(
     for (const ctx of contexts.values()) {
       for (const active of ctx.activeChatTurns.values()) active.controller.abort();
       ctx.activeChatTurns.clear();
-      ctx.delegatedTasks.cancelAll();
+      await ctx.delegatedTasks.cancelAllAndWait();
       await ctx.autoMode.stopAll();
       for (const timer of ctx.sseTimers) clearInterval(timer);
       ctx.sseTimers.clear();

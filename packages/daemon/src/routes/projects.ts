@@ -203,7 +203,9 @@ export async function handleRegistryRoute(
     }
     const current = daemon.contexts.get(p.id);
     const isBusy = current
-      ? current.activeChatTurns.size > 0 || Object.values(current.autoMode.getAllStatuses()).some(s => s.loop_active)
+      ? current.activeChatTurns.size > 0 ||
+        current.delegatedTasks.activeCount() > 0 ||
+        Object.values(current.autoMode.getAllStatuses()).some(s => s.loop_active)
       : false;
     if (isBusy || (daemon.history.online(p) && daemon.jobs(p))) {
       conflict('Project has active work');
@@ -234,6 +236,7 @@ export async function handleRegistryRoute(
     if (current) {
       for (const active of current.activeChatTurns.values()) active.controller.abort();
       current.activeChatTurns.clear();
+      await current.delegatedTasks.cancelAllAndWait();
       await current.autoMode.stopAll();
       for (const timer of current.sseTimers) clearInterval(timer);
       current.sseTimers.clear();

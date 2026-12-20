@@ -206,6 +206,7 @@ export async function handleChatRoutes(
     if (ctx.auth.requireAuthForReads || session) {
       ctx.requireScope(session, 'read');
     }
+    const canActiveProbe = Boolean(session?.scopes.has('write'));
     const rawProvider = urlObj.searchParams.get('provider');
     const requestedProvider = rawProvider && rawProvider.trim() ? parseOptionalAgentConfigId(rawProvider, 'provider') : null;
     if (requestedProvider) {
@@ -219,8 +220,12 @@ export async function handleChatRoutes(
         return true;
       }
       const listed = ctx.providerRegistry.listProviders().find(p => p.id === entry.id);
-      if (listed?.sessionConfig) {
-        sendJson(res, 200, { available: true, provider: entry.id, config: listed.sessionConfig });
+      if (listed?.sessionConfig || !canActiveProbe) {
+        sendJson(res, 200, {
+          available: Boolean(listed?.sessionConfig),
+          provider: entry.id,
+          config: listed?.sessionConfig ?? null,
+        });
         return true;
       }
       try {
@@ -245,8 +250,12 @@ export async function handleChatRoutes(
       return true;
     }
     const cached = ctx.getCachedAgentConfig();
-    if (cached !== undefined) {
-      sendJson(res, 200, { available: cached !== null, provider: ctx.providerRegistry.defaultProviderId(), config: cached });
+    if (cached !== undefined || !canActiveProbe) {
+      sendJson(res, 200, {
+        available: cached !== null && cached !== undefined,
+        provider: ctx.providerRegistry.defaultProviderId(),
+        config: cached ?? null,
+      });
       return true;
     }
     try {
@@ -419,15 +428,21 @@ export async function handleChatRoutes(
     if (t && (t.study_id !== studyId || !clientId || body.turn_id !== turnId || !/^[a-zA-Z0-9_-]{1,128}$/.test(turnId))) {
       conflict('Missing or mismatched turn scope');
     }
-    const effectiveProvider = requestedProvider ?? t?.provider ?? null;
+    const hasExplicitProvider = Object.prototype.hasOwnProperty.call(body, 'provider');
+    const hasExplicitModel = Object.prototype.hasOwnProperty.call(body, 'model');
+    const hasExplicitEffort = Object.prototype.hasOwnProperty.call(body, 'effort');
+    const effectiveProvider = hasExplicitProvider ? requestedProvider : (t?.provider ?? null);
     const resolvedAdapter = ctx.resolveAdapterForProvider(effectiveProvider);
     if (!resolvedAdapter.adapter) {
       sendJson(res, resolvedAdapter.statusCode ?? 503, { error: resolvedAdapter.error ?? ctx.acpDetail });
       return true;
     }
     const activeAdapter = resolvedAdapter.adapter;
-    const effectiveModel = model ?? t?.model ?? null;
-    const effectiveEffort = effort ?? t?.effort ?? null;
+    // Never inherit saved thread model/effort when switching to a different provider than the thread's saved provider.
+    const savedProviderId = t?.provider ?? ctx.providerRegistry.defaultProviderId();
+    const providerMatchesSaved = resolvedAdapter.providerId === savedProviderId;
+    const effectiveModel = hasExplicitModel ? model : (providerMatchesSaved ? (t?.model ?? null) : null);
+    const effectiveEffort = hasExplicitEffort ? effort : (providerMatchesSaved ? (t?.effort ?? null) : null);
 
     const thread = t?.id ?? null;
     const key = JSON.stringify([thread, studyId, clientId, turnId]);
@@ -438,7 +453,18 @@ export async function handleChatRoutes(
         }))
       : [];
     const packet: StudyStatePacket = statePacket ?? emptyOnboardingPacket();
-    const record = t ? ctx.history.begin(t, turnId, clientId, prompt, mode, packet.active_run_ids, attachmentMeta) : null;
+    const record = t
+      ? ctx.history.begin(
+          t,
+          turnId,
+          clientId,
+          prompt,
+          mode,
+          packet.active_run_ids,
+          attachmentMeta,
+          { provider: resolvedAdapter.providerId, model: effectiveModel, effort: effectiveEffort },
+        )
+      : null;
     const envelope = {
       project_id: ctx.project.id,
       thread_id: thread,
