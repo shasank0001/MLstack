@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { resolve, join } from 'node:path';
@@ -5,6 +6,11 @@ import { Store } from '../src/store.js';
 import { createStudy } from '../src/core.js';
 import type { RunSpec } from '../src/types.js';
 import { alive } from '../src/process.js';
+
+/** Simulate the private Desktop session for tests that commit human decisions. */
+export function desktopSession() {
+  return { adminToken: randomBytes(32).toString('hex'), browserLocal: false };
+}
 
 export function commitGitFixture(root: string, message = 'init'): void {
   const git = (args: string[]) => execFileSync('git', args, { cwd: root, stdio: ['ignore', 'pipe', 'pipe'] });

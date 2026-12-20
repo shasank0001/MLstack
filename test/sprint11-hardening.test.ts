@@ -1,5 +1,5 @@
 import './workbench-state.js';
-import { settled } from './fixtures.js';
+import { desktopSession, settled } from './fixtures.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -550,7 +550,7 @@ test('Sprint 11.1 (3): decision GET and repeated refreshes are strictly read-onl
   const studyFilesDir = join(dir, '.mlstack', 'studies', study.id);
   assert.equal(existsSync(studyFilesDir), false, 'no decision patch dir should exist before GET');
 
-  const handle = await createWorkbenchServer({ projectRoot: dir, port: 0, mockAcp: true });
+  const handle = await createWorkbenchServer({ ...desktopSession(), projectRoot: dir, port: 0, mockAcp: true });
   try {
     // Verify full read-only workbench rendering pass (HTML + all read endpoints + prepare endpoints)
     // writes ZERO files under .mlstack/studies/ or .mlstack/transcripts/ and mutates ZERO ledger events.
@@ -665,6 +665,7 @@ test('Sprint 11.1 (4): bound study, unlock, and apply approvals reject stale, mi
   });
 
   const handle = await createWorkbenchServer({
+    ...desktopSession(),
     projectRoot: dir,
     port: 0,
     mockAcp: true,
@@ -863,6 +864,7 @@ test('Sprint 11.1 (4): bound study, unlock, and apply approvals reject stale, mi
 
   // Expired approval TTL check (short TTL server)
   const shortHandle = await createWorkbenchServer({
+    ...desktopSession(),
     projectRoot: dir,
     port: 0,
     mockAcp: true,

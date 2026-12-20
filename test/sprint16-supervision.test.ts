@@ -21,7 +21,7 @@ import {
 } from '@mlstack/engine';
 import { buildDecisionReportPreview } from '@mlstack/autonomy';
 import { createWorkbenchServer, type WorkbenchServerHandle } from '../apps/workbench/server/index.js';
-import { commitGitFixture, settled, spec } from './fixtures.js';
+import { desktopSession, commitGitFixture, settled, spec } from './fixtures.js';
 
 function makeApi(server: WorkbenchServerHandle, clientId = 'tab-1') {
   return async (path: string, body?: object, expected = 200) => {
@@ -103,7 +103,7 @@ test('Sprint 16 (1): readiness states match Engine; approval launches nothing; e
   store.close();
 
   // Short TTL (120ms) server to test expiration deterministically
-  server = await createWorkbenchServer({ projectRoot: repo, port: 0, mockAcp: true, approvalTtlMs: 120 });
+  server = await createWorkbenchServer({ ...desktopSession(), projectRoot: repo, port: 0, mockAcp: true, approvalTtlMs: 120 });
   const api = makeApi(server);
   const reg = await api('/projects');
   const pid = reg.launch as string;
@@ -220,7 +220,7 @@ test('Sprint 16 (2): bound immutable-path unlock approve and reject; delayed rej
   const proposal1 = studyWithU1.pending_unlock!;
   store.close();
 
-  server = await createWorkbenchServer({ projectRoot: repo, port: 0, mockAcp: true });
+  server = await createWorkbenchServer({ ...desktopSession(), projectRoot: repo, port: 0, mockAcp: true });
   const api = makeApi(server);
   const pid = (await api('/projects')).launch as string;
 
@@ -453,7 +453,7 @@ test('Sprint 16 (4): read-only morning summary matches decision report and safe 
   // Add an uncommitted working-tree file to verify apply leaves working files & index untouched
   writeFileSync(join(repo, 'NOTES.tmp'), 'keep-me-untouched\n');
 
-  server = await createWorkbenchServer({ projectRoot: repo, port: 0, mockAcp: true });
+  server = await createWorkbenchServer({ ...desktopSession(), projectRoot: repo, port: 0, mockAcp: true });
   const api = makeApi(server);
   const pid = (await api('/projects')).launch as string;
 

@@ -58,7 +58,7 @@ test('unsafe private storage uses temporary memory only', t => {
 import { cpSync, writeFileSync, renameSync, chmodSync, readdirSync } from 'node:fs';
 import { createWorkbenchServer, type WorkbenchServerHandle } from '../apps/workbench/server/index.js';
 import { approve, createAutonomousStudy, createStudy, launch, propose, runDirectory } from '@mlstack/engine';
-import { commitGitFixture, settled, spec, until } from './fixtures.js';
+import { desktopSession, commitGitFixture, settled, spec, until } from './fixtures.js';
 import type { AgentAdapter, AgentTurnRequest } from '@mlstack/autonomy';
 import { buildAcpTurnPrompt } from '../integrations/agents/antigravity/context.js';
 
@@ -150,7 +150,7 @@ test('identical ledgers isolate chat, SSE, cancellation, retry, evidence, approv
       await new Promise<void>(resolve => req.signal!.addEventListener('abort', () => resolve(), { once: true }));
     return { status: req.signal?.aborted ? 'cancelled' : 'completed', summary: 'done', transcriptRef: null };
   } };
-  let server = await createWorkbenchServer({ projectRoot: root, port: 0, adapter });
+  let server = await createWorkbenchServer({ ...desktopSession(), projectRoot: root, port: 0, adapter });
   try {
     let api = client(server);
     const registry = await api('/projects');

@@ -1,4 +1,5 @@
 import './workbench-state.js';
+import { desktopSession } from './fixtures.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -182,6 +183,7 @@ test('Sprint 11: full workbench lifecycle (readiness, Approve Study, Pause/Steer
   });
 
   const handle = await createWorkbenchServer({
+    ...desktopSession(),
     projectRoot: dir,
     port: 0,
     mockAcp: true,

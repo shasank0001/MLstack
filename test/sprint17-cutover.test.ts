@@ -31,7 +31,7 @@ import type { AgentAdapter } from '@mlstack/autonomy';
 import { createWorkbenchServer, type WorkbenchServerHandle } from '../apps/workbench/server/index.js';
 import { History } from '@mlstack/daemon';
 import { parseAcpSessionConfig } from '../integrations/agents/antigravity/protocol.js';
-import { commitGitFixture, settled, spec, until } from './fixtures.js';
+import { desktopSession, commitGitFixture, settled, spec, until } from './fixtures.js';
 
 function makeApi(server: WorkbenchServerHandle, clientId = 'tab-s17') {
   return async (path: string, body?: object, expected = 200) => {
@@ -229,7 +229,7 @@ test('Sprint 17 (1): E2E qualification across two disposable repos (--mock-acp, 
 
   // Restart workbench server and confirm private history + multi-project registry recover cleanly
   await server.close();
-  server = await createWorkbenchServer({ projectRoot: repoA, port: 0, mockAcp: true });
+  server = await createWorkbenchServer({ ...desktopSession(), projectRoot: repoA, port: 0, mockAcp: true });
   api = makeApi(server);
   const regAfterRestart = await api('/projects');
   assert.equal(regAfterRestart.projects.length, 2);
@@ -360,7 +360,7 @@ test('Sprint 17 (2): storage migration failure, newer schema, and in-repo XDG_ST
   seed.db.close();
   const beforeBytes = readFileSync(dbPath);
 
-  server = await createWorkbenchServer({ projectRoot: repo, port: 0, mockAcp: true });
+  server = await createWorkbenchServer({ ...desktopSession(), projectRoot: repo, port: 0, mockAcp: true });
   assert.match(server.storageWarning ?? '', /Temporary session/);
   assert.deepEqual(readFileSync(dbPath), beforeBytes, 'Failed migration must leave original DB untouched');
   const apiA = makeApi(server);

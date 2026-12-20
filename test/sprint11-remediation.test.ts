@@ -1,4 +1,5 @@
 import './workbench-state.js';
+import { desktopSession } from './fixtures.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -263,7 +264,7 @@ test('Sprint 11.1 Remediation (1): unlock binds complete pre-unlock config, prio
   );
   proposeStudyUnlock(store, study.id, 'unlock-bind.patch', 'Fix offset', 'tester');
 
-  const handle = await createWorkbenchServer({ projectRoot: dir, port: 0, mockAcp: true });
+  const handle = await createWorkbenchServer({ ...desktopSession(), projectRoot: dir, port: 0, mockAcp: true });
   const post = (path: string, body: Record<string, unknown>) =>
     fetch(`${handle.url}${path}`, {
       method: 'POST',
@@ -1112,7 +1113,7 @@ test('Sprint 11.1 Remediation (4, 7 & 8): ReadinessCard renders full commands/li
     sinks: ['mlflow'],
   });
 
-  const handle = await createWorkbenchServer({ projectRoot: dir, port: 0, mockAcp: true });
+  const handle = await createWorkbenchServer({ ...desktopSession(), projectRoot: dir, port: 0, mockAcp: true });
   const post = (path: string, body: Record<string, unknown>) =>
     fetch(`${handle.url}${path}`, {
       method: 'POST',

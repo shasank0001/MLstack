@@ -250,9 +250,10 @@ test('scoped auth enforces desktop-admin, browser-local CSRF, remote-monitor 403
     },
   });
   assert.equal(okSameOrigin.status, 200);
-  const okSession = (await okSameOrigin.json()) as { role: string; auth_version: number };
+  const okSession = (await okSameOrigin.json()) as { role: string; auth_version: number; scopes: string[] };
   assert.equal(okSession.role, 'browser-local');
   assert.equal(okSession.auth_version, 1);
+  assert.deepEqual(okSession.scopes.sort(), ['auto_start', 'pause', 'projects', 'read', 'resume', 'steer', 'stop', 'write']);
 
   // 4. remote-monitor scoped token: allowed on read/pause/steer/resume/stop, 403 on approve/unlock/apply/write/auto_start.
   const remote = handle.issueRemoteMonitorToken();
@@ -287,7 +288,7 @@ test('scoped auth enforces desktop-admin, browser-local CSRF, remote-monitor 403
     200,
   );
 
-  const forbiddenForRemote: Array<[string, object]> = [
+  const humanDecisions: Array<[string, object]> = [
     [`/api/studies/${draftStudy.id}/approve/prepare`, {}],
     [`/api/studies/${draftStudy.id}/approve`, { confirmed: true }],
     [`/api/studies/${unlockStudy.id}/approve-unlock/prepare`, {}],
@@ -295,6 +296,8 @@ test('scoped auth enforces desktop-admin, browser-local CSRF, remote-monitor 403
     [`/api/studies/${unlockStudy.id}/reject-unlock`, { confirmed: true }],
     [`/api/studies/${unlockStudy.id}/apply/prepare`, { run_id: imported.id }],
     [`/api/studies/${unlockStudy.id}/apply`, { confirmed: true, run_id: imported.id }],
+  ];
+  const forbiddenForRemote: Array<[string, object]> = [
     [`/api/studies/${draftStudy.id}/auto-mode/start`, { max_turns: 1 }],
     ['/api/studies', { title: 'Blocked', hypothesis: 'No write scope' }],
     ['/api/chat/turn', { prompt: 'hi', mode: 'discuss' }],
@@ -309,22 +312,27 @@ test('scoped auth enforces desktop-admin, browser-local CSRF, remote-monitor 403
     assert.equal(res.status, 403, `remote-monitor MUST receive 403 on ${path}`);
   }
 
-  // 5. coordinator token cannot approve, unlock, or apply either.
-  const coordHeaders = {
-    'Content-Type': 'application/json',
-    'X-MLStack-Token': handle.coordinatorToken,
+  // A caller can retrieve the browser credential from HTML and supply same-origin headers.
+  const browserToken = html.match(/name="mlstack-session-token" content="([^"]+)"/)?.[1];
+  assert.ok(browserToken);
+  const browserHeaders = {
+    'Content-Type': 'application/json', 'X-MLStack-Token': browserToken,
+    Origin: handle.url, 'Sec-Fetch-Site': 'same-origin',
   };
-  for (const [path, body] of [
-    [`/api/studies/${draftStudy.id}/approve/prepare`, {}],
-    [`/api/studies/${unlockStudy.id}/approve-unlock/prepare`, {}],
-    [`/api/studies/${unlockStudy.id}/apply/prepare`, { run_id: imported.id }],
-  ] as const) {
-    const res = await fetch(`${handle.url}${path}`, {
-      method: 'POST',
-      headers: coordHeaders,
-      body: JSON.stringify(body),
-    });
-    assert.equal(res.status, 403, `coordinator MUST receive 403 on ${path}`);
+  const registry = await fetch(handle.url + '/api/projects', { headers: browserHeaders });
+  assert.equal(registry.status, 200);
+  const { launch } = await registry.json() as { launch: string };
+  const unprivilegedTokens: string[] = [browserToken, handle.coordinatorToken, remote.token];
+  for (const [path, body] of humanDecisions) {
+    for (const prefix of ['/api', `/api/projects/${launch}`]) {
+      for (const token of unprivilegedTokens) {
+        const res = await fetch(handle.url + path.replace('/api', prefix), {
+          method: 'POST', headers: { ...browserHeaders, 'X-MLStack-Token': token }, body: JSON.stringify(body),
+        });
+        assert.equal(res.status, 403, `Only Desktop may call ${path}`);
+        if (token === browserToken) assert.match(await res.text(), /Desktop.*--dialog/);
+      }
+    }
   }
 
   // 6. desktop-admin token holds full scopes including approve/unlock/apply.
@@ -339,6 +347,12 @@ test('scoped auth enforces desktop-admin, browser-local CSRF, remote-monitor 403
   });
   assert.equal(prepAdmin.status, 200);
   const prepJson = (await prepAdmin.json()) as { approval_id: string };
+  // Even knowing an existing approval ID must not let the browser consume it.
+  const browserCommit = await fetch(`${handle.url}/api/studies/${draftStudy.id}/approve`, {
+    method: 'POST', headers: browserHeaders,
+    body: JSON.stringify({ confirmed: true, approval_id: prepJson.approval_id }),
+  });
+  assert.equal(browserCommit.status, 403);
   const commitAdmin = await fetch(`${handle.url}/api/studies/${draftStudy.id}/approve`, {
     method: 'POST',
     headers: adminHeaders,

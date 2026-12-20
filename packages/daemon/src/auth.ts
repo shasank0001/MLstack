@@ -22,7 +22,8 @@ export const ALL_DAEMON_SCOPES: readonly DaemonScope[] = [
 
 export const ROLE_SCOPES: Record<DaemonTokenRole, ReadonlySet<DaemonScope>> = {
   'desktop-admin': new Set<DaemonScope>(ALL_DAEMON_SCOPES),
-  'browser-local': new Set<DaemonScope>(ALL_DAEMON_SCOPES),
+  // Anyone on loopback can fetch the HTML token. Give it no human decision scopes.
+  'browser-local': new Set<DaemonScope>(['read', 'write', 'pause', 'steer', 'resume', 'stop', 'auto_start', 'projects']),
   'remote-monitor': new Set<DaemonScope>(['read', 'pause', 'steer', 'resume', 'stop']),
   coordinator: new Set<DaemonScope>(['read', 'pause', 'steer', 'resume', 'stop', 'auto_start', 'projects']),
 };
@@ -166,7 +167,7 @@ export interface DaemonAuthManagerOptions {
 /**
  * Versioned, scope-based daemon auth manager.
  * - `desktop-admin`: full scopes (`approve`, `unlock`, `apply`, etc.), never injected into HTML.
- * - `browser-local`: full scopes, strictly loopback-only + `Origin`/`Sec-Fetch-Site` CSRF enforcement.
+ * - `browser-local`: no human decision scopes, strictly loopback-only + `Origin`/`Sec-Fetch-Site` CSRF enforcement.
  * - `remote-monitor`: `read`, `pause`, `steer`, `resume`, `stop` only (`approve`/`unlock`/`apply` return 403).
  * - `coordinator`: `read`, `pause`, `steer`, `resume`, `stop`, `auto_start`, `projects` (no `approve`/`unlock`/`apply`).
  */
@@ -346,6 +347,9 @@ export class DaemonAuthManager {
       throw Object.assign(new Error('Missing or invalid session token (X-MLStack-Token)'), { statusCode: 403 });
     }
     if (!session.scopes.has(scope)) {
+      if (session.role === 'browser-local' && ['approve', 'unlock', 'apply'].includes(scope)) {
+        throw Object.assign(new Error('Use MLStack Desktop or mlctl with --dialog to review this action.'), { statusCode: 403 });
+      }
       throw Object.assign(
         new Error(`Forbidden: role "${session.role}" lacks required scope "${scope}"`),
         { statusCode: 403 },
