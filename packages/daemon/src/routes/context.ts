@@ -5,6 +5,7 @@ import type { ApprovalBindingStore } from '../approvals.js';
 import type { DaemonAuthManager } from '../auth.js';
 import type { AutoModeController } from '../auto-mode-controller.js';
 import type { History, Project } from '../history.js';
+import type { DelegatedTaskManager } from '../mcp/delegation.js';
 import type {
   AuthenticatedSession,
   DaemonAgentSessionConfig,
@@ -45,6 +46,7 @@ export interface ProjectRouteContext {
   acpMode: 'antigravity' | 'mock';
   acpDetail: string;
   autoMode: AutoModeController;
+  delegatedTasks: DelegatedTaskManager;
   reviews: Map<string, ApprovalBindingStore>;
   sseClients: Set<SseClient>;
   sseTimers: Set<ReturnType<typeof setInterval>>;

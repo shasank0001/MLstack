@@ -8,5 +8,6 @@ export * from './mock-acp.js';
 export * from './sanitize.js';
 export * from './runtime-file.js';
 export * from './server.js';
+export * from './mcp/index.js';
 export * from './client.js';
 export * from './bin.js';

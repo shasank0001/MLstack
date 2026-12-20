@@ -16,6 +16,8 @@ import { handleAutoModeRoutes } from './routes/auto-mode.js';
 import { handleChatRoutes } from './routes/chat.js';
 import type { ActiveChatTurn, DaemonRouteContext, ProjectRouteContext, SseClient } from './routes/context.js';
 import { handleEventRoutes } from './routes/events.js';
+import { handleMcpRoutes } from './routes/mcp.js';
+import { DelegatedTaskManager } from './mcp/delegation.js';
 import { handleProjectRoutes, handleRegistryRoute, handleSystemPickFolderRoute, pickLinuxFolderWithZenity } from './routes/projects.js';
 import { handleProviderRoutes } from './routes/providers.js';
 import { handleRunRoutes } from './routes/runs.js';
@@ -385,6 +387,7 @@ export async function createDaemonServer(
   function createProjectContext(project: Project): ProjectRouteContext {
     const projectRoot = project.root;
     const autoMode = new AutoModeController();
+    const delegatedTasks = new DelegatedTaskManager();
     const reviews = new Map<string, ApprovalBindingStore>();
     const sseClients = new Set<SseClient>();
     const sseTimers = new Set<ReturnType<typeof setInterval>>();
@@ -507,6 +510,7 @@ export async function createDaemonServer(
       acpMode,
       acpDetail,
       autoMode,
+      delegatedTasks,
       reviews,
       sseClients,
       sseTimers,
@@ -642,6 +646,7 @@ export async function createDaemonServer(
 
     if (await handleProjectRoutes(ctx, req, res, url, isScoped, tabKey, session)) return;
     if (await handleProviderRoutes(ctx, req, res, url, session)) return;
+    if (await handleMcpRoutes(ctx, req, res, url, session)) return;
     if (await handleEventRoutes(ctx, req, res, url, isScoped, session)) return;
     if (await handleApprovalRoutes(ctx, req, res, url, tabKey, session)) return;
     if (await handleAutoModeRoutes(ctx, req, res, url, session)) return;
@@ -722,6 +727,7 @@ export async function createDaemonServer(
     for (const ctx of contexts.values()) {
       for (const active of ctx.activeChatTurns.values()) active.controller.abort();
       ctx.activeChatTurns.clear();
+      ctx.delegatedTasks.cancelAll();
       await ctx.autoMode.stopAll();
       for (const timer of ctx.sseTimers) clearInterval(timer);
       ctx.sseTimers.clear();
