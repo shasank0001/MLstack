@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>MLStack Study Report — Char-LM RTX 5060 Multi-Seed</title>
+<style>
+  :root { color-scheme: dark; }
+  body { font-family: system-ui, -apple-system, sans-serif; background: #0b1120; color: #e2e8f0; margin: 0; padding: 24px; line-height: 1.5; }
+  .wrap { max-width: 1260px; margin: 0 auto; }
+  h1, h2 { margin: 0 0 8px; color: #f8fafc; }
+  .sub { color: #94a3b8; margin-bottom: 20px; }
+  .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin-bottom: 24px; }
+  .kpi { background: #111827; border: 1px solid #1e293b; border-radius: 10px; padding: 14px; }
+  .kpi .label { font-size: 12px; color: #94a3b8; text-transform: uppercase; letter-spacing: 0.04em; }
+  .kpi .val { font-size: 22px; font-weight: 700; color: #38bdf8; margin-top: 4px; }
+  .charts { display: grid; grid-template-columns: 1.3fr 1fr; gap: 16px; margin-bottom: 24px; }
+  @media (max-width: 900px) { .charts { grid-template-columns: 1fr; } }
+  .card { background: #111827; border: 1px solid #1e293b; border-radius: 10px; padding: 16px; margin-bottom: 20px; }
+  .chart { width: 100%; height: auto; display: block; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { padding: 8px 10px; border-bottom: 1px solid #1e293b; text-align: left; }
+  th { color: #94a3b8; font-weight: 600; background: #0f172a; }
+  td.num { text-align: right; font-variant-numeric: tabular-nums; }
+  .badge { font-size: 10px; padding: 2px 6px; border-radius: 999px; font-weight: 600; vertical-align: middle; }
+  .badge.root { background: #78350f; color: #fcd34d; }
+  .badge.pareto { background: #14532d; color: #86efac; }
+  .status { font-size: 11px; padding: 2px 7px; border-radius: 6px; font-weight: 600; }
+  .status.completed { background: #14532d; color: #86efac; }
+  .status.failed, .status.cancelled { background: #7f1d1d; color: #fca5a5; }
+  .status.active { background: #1e3a8a; color: #93c5fd; }
+  .flags { font-size: 11px; color: #cbd5e1; max-width: 240px; }
+  .muted { color: #94a3b8; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  @media (max-width: 800px) { .grid2 { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Char-LM RTX 5060 Multi-Seed</h1>
+  <div class="sub">Study <code>study-b9e9e554-50c</code> · Mode: <strong>autonomous</strong> · Status: <strong>active</strong> · Epoch: <strong>1</strong><br/>Hypothesis: Tuning LR, AdamW schedule, and Transformer capacity lowers val_loss with n=5 CI significance.</div>
+
+  <div class="kpis">
+    <div class="kpi"><div class="label">Best val_loss</div><div class="val">0.462336</div></div>
+    <div class="kpi"><div class="label">Runs</div><div class="val">10</div></div>
+    <div class="kpi"><div class="label">Total Wall Time</div><div class="val">65.2s</div></div>
+    <div class="kpi"><div class="label">Promoted Root</div><div class="val" style="font-size:15px"><code>run-2b33efb0-5b5</code></div></div>
+    <div class="kpi"><div class="label">Promotions</div><div class="val">3</div></div>
+    <div class="kpi"><div class="label">Stagnation Streak</div><div class="val">1</div></div>
+  </div>
+
+  <div class="charts" data-protocol-epoch="1">
+    <div class="card"><h2>Metric Trajectory</h2><svg viewBox="0 0 680 240" class="chart" role="img" aria-label="Metric trajectory">
+    <line x1="58" y1="204.0" x2="658" y2="204.0" stroke="#1e293b" stroke-dasharray="3,3"/><text x="50" y="208.0" text-anchor="end" fill="#94a3b8" font-size="11">0.25</text><line x1="58" y1="158.5" x2="658" y2="158.5" stroke="#1e293b" stroke-dasharray="3,3"/><text x="50" y="162.5" text-anchor="end" fill="#94a3b8" font-size="11">1.02</text><line x1="58" y1="113.0" x2="658" y2="113.0" stroke="#1e293b" stroke-dasharray="3,3"/><text x="50" y="117.0" text-anchor="end" fill="#94a3b8" font-size="11">1.789</text><line x1="58" y1="67.5" x2="658" y2="67.5" stroke="#1e293b" stroke-dasharray="3,3"/><text x="50" y="71.5" text-anchor="end" fill="#94a3b8" font-size="11">2.559</text><line x1="58" y1="22.0" x2="658" y2="22.0" stroke="#1e293b" stroke-dasharray="3,3"/><text x="50" y="26.0" text-anchor="end" fill="#94a3b8" font-size="11">3.328</text>
+    <polyline fill="none" stroke="#38bdf8" stroke-opacity="0.45" stroke-width="1.5" points="58.0,37.3 124.7,35.8 191.3,37.4 258.0,36.7 324.7,34.6 391.3,191.4 458.0,191.4 524.7,191.4 591.3,191.4 658.0,191.4"/>
+    <polyline fill="none" stroke="#22c55e" stroke-width="2.5" points="58.0,37.3 124.7,37.3 191.3,37.4 258.0,37.4 324.7,37.4 391.3,191.4 458.0,191.4 524.7,191.4 591.3,191.4 658.0,191.4"/>
+    <circle cx="58.0" cy="37.3" r="4" fill="#38bdf8"><title>#1 baseline-tiny-lm (run-0f54b9d9-494): val_loss=3.070283</title></circle><circle cx="124.7" cy="35.8" r="4" fill="#38bdf8"><title>#2 baseline-tiny-lm (run-1dda1939-0bf): val_loss=3.094549</title></circle><circle cx="191.3" cy="37.4" r="4" fill="#38bdf8"><title>#3 baseline-tiny-lm (run-7d60d4ca-b9e): val_loss=3.067944</title></circle><circle cx="258.0" cy="36.7" r="4" fill="#38bdf8"><title>#4 baseline-tiny-lm (run-c7b3454a-70c): val_loss=3.079095</title></circle><circle cx="324.7" cy="34.6" r="4" fill="#38bdf8"><title>#5 baseline-tiny-lm (run-eee2c981-3c6): val_loss=3.116075</title></circle><circle cx="391.3" cy="191.4" r="4" fill="#38bdf8"><title>#6 tuned-tf-embd64-l2-lr3e3-adamw-cosine (run-b30b3ab4-181): val_loss=0.4629</title></circle><circle cx="458.0" cy="191.4" r="4" fill="#38bdf8"><title>#7 tuned-tf-embd64-l2-lr3e3-adamw-cosine (run-45534052-d04): val_loss=0.463635</title></circle><circle cx="524.7" cy="191.4" r="4" fill="#38bdf8"><title>#8 tuned-tf-embd64-l2-lr3e3-adamw-cosine (run-f648c17b-1af): val_loss=0.463393</title></circle><circle cx="591.3" cy="191.4" r="4" fill="#38bdf8"><title>#9 tuned-tf-embd64-l2-lr3e3-adamw-cosine (run-5caf39b4-ad1): val_loss=0.462336</title></circle><circle cx="658.0" cy="191.4" r="4" fill="#38bdf8"><title>#10 tuned-tf-embd64-l2-lr3e3-adamw-cosine (run-2b33efb0-5b5): val_loss=0.463444</title></circle>
+    <text x="340" y="232" text-anchor="middle" fill="#94a3b8" font-size="11">Completed Run Index (val_loss, minimize)</text>
+  </svg></div>
+    <div class="card"><h2>Pareto Frontier (val_loss vs Wall Time)</h2><svg viewBox="0 0 520 240" class="chart" role="img" aria-label="Pareto frontier scatter">
+    <line x1="58" y1="204" x2="498" y2="204" stroke="#334155"/>
+    <line x1="58" y1="22" x2="58" y2="204" stroke="#334155"/>
+    <circle cx="467.7" cy="37.3" r="3.5" fill="#64748b" stroke="#0f172a" stroke-width="1"><title>baseline-tiny-lm (run-0f54b9d9-494): val_loss=3.070283, wall=22.6s</title></circle><circle cx="91.8" cy="35.8" r="3.5" fill="#64748b" stroke="#0f172a" stroke-width="1"><title>baseline-tiny-lm (run-1dda1939-0bf): val_loss=3.094549, wall=4s</title></circle><circle cx="91.2" cy="37.4" r="5" fill="#22c55e" stroke="#0f172a" stroke-width="1"><title>baseline-tiny-lm (run-7d60d4ca-b9e): val_loss=3.067944, wall=4s</title></circle><circle cx="88.3" cy="36.7" r="5" fill="#22c55e" stroke="#0f172a" stroke-width="1"><title>baseline-tiny-lm (run-c7b3454a-70c): val_loss=3.079095, wall=3.8s</title></circle><circle cx="89.8" cy="34.6" r="3.5" fill="#64748b" stroke="#0f172a" stroke-width="1"><title>baseline-tiny-lm (run-eee2c981-3c6): val_loss=3.116075, wall=3.9s</title></circle><circle cx="121.6" cy="191.4" r="3.5" fill="#64748b" stroke="#0f172a" stroke-width="1"><title>tuned-tf-embd64-l2-lr3e3-adamw-cosine (run-b30b3ab4-181): val_loss=0.4629, wall=5.5s</title></circle><circle cx="120.6" cy="191.4" r="5" fill="#22c55e" stroke="#0f172a" stroke-width="1"><title>tuned-tf-embd64-l2-lr3e3-adamw-cosine (run-45534052-d04): val_loss=0.463635, wall=5.4s</title></circle><circle cx="121.8" cy="191.4" r="3.5" fill="#64748b" stroke="#0f172a" stroke-width="1"><title>tuned-tf-embd64-l2-lr3e3-adamw-cosine (run-f648c17b-1af): val_loss=0.463393, wall=5.5s</title></circle><circle cx="121.4" cy="191.4" r="5" fill="#22c55e" stroke="#0f172a" stroke-width="1"><title>tuned-tf-embd64-l2-lr3e3-adamw-cosine (run-5caf39b4-ad1): val_loss=0.462336, wall=5.5s</title></circle><circle cx="120.8" cy="191.4" r="6" fill="#f59e0b" stroke="#0f172a" stroke-width="1"><title>tuned-tf-embd64-l2-lr3e3-adamw-cosine (run-2b33efb0-5b5): val_loss=0.463444, wall=5.4s</title></circle>
+    <text x="260" y="232" text-anchor="middle" fill="#94a3b8" font-size="11">Wall Time (sec) — green=Pareto, amber=promoted root</text>
+  </svg></div>
+  </div>
+
+  <div class="card">
+    <h2>Run Lineage &amp; Diagnostics</h2>
+    <div style="overflow-x:auto">
+      <table>
+        <thead><tr><th>Run ID</th><th>Name</th><th>Parent</th><th>Epoch</th><th>Status</th><th class="num">val_loss</th><th class="num">Delta</th><th class="num">Wall</th><th class="num">Peak VRAM (MiB)</th><th>Diff</th><th>Flags</th></tr></thead>
+        <tbody><tr>
+      <td><code>run-0f54b9d9-494</code></td>
+      <td>baseline-tiny-lm</td>
+      <td><code>—</code></td>
+      <td>1</td>
+      <td><span class="status completed">completed</span></td>
+      <td class="num">3.070283</td>
+      <td class="num">—</td>
+      <td class="num">22.6s</td>
+      <td class="num">15</td>
+      <td><code>+0/-0</code></td>
+      <td class="flags">loss_decreasing, has_error_slices</td>
+    </tr>
+<tr>
+      <td><code>run-1dda1939-0bf</code></td>
+      <td>baseline-tiny-lm</td>
+      <td><code>—</code></td>
+      <td>1</td>
+      <td><span class="status completed">completed</span></td>
+      <td class="num">3.094549</td>
+      <td class="num">—</td>
+      <td class="num">4s</td>
+      <td class="num">—</td>
+      <td><code>+0/-0</code></td>
+      <td class="flags">loss_decreasing, has_error_slices</td>
+    </tr>
+<tr>
+      <td><code>run-7d60d4ca-b9e</code> <span class="badge pareto">pareto</span></td>
+      <td>baseline-tiny-lm</td>
+      <td><code>—</code></td>
+      <td>1</td>
+      <td><span class="status completed">completed</span></td>
+      <td class="num">3.067944</td>
+      <td class="num">—</td>
+      <td class="num">4s</td>
+      <td class="num">—</td>
+      <td><code>+0/-0</code></td>
+      <td class="flags">loss_decreasing, has_error_slices</td>
+    </tr>
+<tr>
+      <td><code>run-c7b3454a-70c</code> <span class="badge pareto">pareto</span></td>
+      <td>baseline-tiny-lm</td>
+      <td><code>—</code></td>
+      <td>1</td>
+      <td><span class="status completed">completed</span></td>
+      <td class="num">3.079095</td>
+      <td class="num">—</td>
+      <td class="num">3.8s</td>
+      <td class="num">—</td>
+      <td><code>+0/-0</code></td>
+      <td class="flags">loss_decreasing, has_error_slices</td>
+    </tr>
+<tr>
+      <td><code>run-eee2c981-3c6</code></td>
+      <td>baseline-tiny-lm</td>
+      <td><code>—</code></td>
+      <td>1</td>
+      <td><span class="status completed">completed</span></td>
+      <td class="num">3.116075</td>
+      <td class="num">—</td>
+      <td class="num">3.9s</td>
+      <td class="num">—</td>
+      <td><code>+0/-0</code></td>
+      <td class="flags">loss_decreasing, has_error_slices</td>
+    </tr>
+<tr>
+      <td><code>run-b30b3ab4-181</code></td>
+      <td>tuned-tf-embd64-l2-lr3e3-adamw-cosine</td>
+      <td><code>run-7d60d4ca-b9e</code></td>
+      <td>1</td>
+      <td><span class="status completed">completed</span></td>
+      <td class="num">0.4629</td>
+      <td class="num">-2.605044</td>
+      <td class="num">5.5s</td>
+      <td class="num">273</td>
+      <td><code>+25/-9</code></td>
+      <td class="flags">loss_decreasing, has_error_slices</td>
+    </tr>
+<tr>
+      <td><code>run-45534052-d04</code> <span class="badge pareto">pareto</span></td>
+      <td>tuned-tf-embd64-l2-lr3e3-adamw-cosine</td>
+      <td><code>run-b30b3ab4-181</code></td>
+      <td>1</td>
+      <td><span class="status completed">completed</span></td>
+      <td class="num">0.463635</td>
+      <td class="num">+0.000735</td>
+      <td class="num">5.4s</td>
+      <td class="num">273</td>
+      <td><code>+0/-0</code></td>
+      <td class="flags">loss_decreasing, has_error_slices</td>
+    </tr>
+<tr>
+      <td><code>run-f648c17b-1af</code></td>
+      <td>tuned-tf-embd64-l2-lr3e3-adamw-cosine</td>
+      <td><code>run-b30b3ab4-181</code></td>
+      <td>1</td>
+      <td><span class="status completed">completed</span></td>
+      <td class="num">0.463393</td>
+      <td class="num">+0.000493</td>
+      <td class="num">5.5s</td>
+      <td class="num">273</td>
+      <td><code>+0/-0</code></td>
+      <td class="flags">loss_decreasing, has_error_slices</td>
+    </tr>
+<tr>
+      <td><code>run-5caf39b4-ad1</code> <span class="badge pareto">pareto</span></td>
+      <td>tuned-tf-embd64-l2-lr3e3-adamw-cosine</td>
+      <td><code>run-b30b3ab4-181</code></td>
+      <td>1</td>
+      <td><span class="status completed">completed</span></td>
+      <td class="num">0.462336</td>
+      <td class="num">-0.000564</td>
+      <td class="num">5.5s</td>
+      <td class="num">273</td>
+      <td><code>+0/-0</code></td>
+      <td class="flags">loss_decreasing, has_error_slices</td>
+    </tr>
+<tr>
+      <td><code>run-2b33efb0-5b5</code> <span class="badge root">root</span></td>
+      <td>tuned-tf-embd64-l2-lr3e3-adamw-cosine</td>
+      <td><code>run-b30b3ab4-181</code></td>
+      <td>1</td>
+      <td><span class="status completed">completed</span></td>
+      <td class="num">0.463444</td>
+      <td class="num">+0.000544</td>
+      <td class="num">5.4s</td>
+      <td class="num">273</td>
+      <td><code>+0/-0</code></td>
+      <td class="flags">loss_decreasing, has_error_slices</td>
+    </tr></tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="grid2">
+    <div class="card"><h2>Promotion History</h2><ul><li><code>run-7d60d4ca-b9e</code> (seeds=5/5, delta=n/a) at 2026-12-20T07:22:12.412Z</li><li><code>run-5caf39b4-ad1</code> (seeds=5/5, delta=-2.6224476) at 2026-12-20T07:24:29.989Z</li><li><code>run-2b33efb0-5b5</code> (seeds=5/5, delta=-2.6224476) at 2026-12-20T07:24:31.287Z</li></ul></div>
+    <div class="card"><h2>Evaluation Split Peeks</h2><ul><li><strong>synth-grammar-v1</strong> / validation: 10 peeks</li></ul></div>
+  </div>
+</div>
+</body>
+</html>

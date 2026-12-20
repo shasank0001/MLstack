@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>MLStack Study Report — Vision CNN Watchdog &amp; LAN Steer</title>
+<style>
+  :root { color-scheme: dark; }
+  body { font-family: system-ui, -apple-system, sans-serif; background: #0b1120; color: #e2e8f0; margin: 0; padding: 24px; line-height: 1.5; }
+  .wrap { max-width: 1260px; margin: 0 auto; }
+  h1, h2 { margin: 0 0 8px; color: #f8fafc; }
+  .sub { color: #94a3b8; margin-bottom: 20px; }
+  .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin-bottom: 24px; }
+  .kpi { background: #111827; border: 1px solid #1e293b; border-radius: 10px; padding: 14px; }
+  .kpi .label { font-size: 12px; color: #94a3b8; text-transform: uppercase; letter-spacing: 0.04em; }
+  .kpi .val { font-size: 22px; font-weight: 700; color: #38bdf8; margin-top: 4px; }
+  .charts { display: grid; grid-template-columns: 1.3fr 1fr; gap: 16px; margin-bottom: 24px; }
+  @media (max-width: 900px) { .charts { grid-template-columns: 1fr; } }
+  .card { background: #111827; border: 1px solid #1e293b; border-radius: 10px; padding: 16px; margin-bottom: 20px; }
+  .chart { width: 100%; height: auto; display: block; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { padding: 8px 10px; border-bottom: 1px solid #1e293b; text-align: left; }
+  th { color: #94a3b8; font-weight: 600; background: #0f172a; }
+  td.num { text-align: right; font-variant-numeric: tabular-nums; }
+  .badge { font-size: 10px; padding: 2px 6px; border-radius: 999px; font-weight: 600; vertical-align: middle; }
+  .badge.root { background: #78350f; color: #fcd34d; }
+  .badge.pareto { background: #14532d; color: #86efac; }
+  .status { font-size: 11px; padding: 2px 7px; border-radius: 6px; font-weight: 600; }
+  .status.completed { background: #14532d; color: #86efac; }
+  .status.failed, .status.cancelled { background: #7f1d1d; color: #fca5a5; }
+  .status.active { background: #1e3a8a; color: #93c5fd; }
+  .flags { font-size: 11px; color: #cbd5e1; max-width: 240px; }
+  .muted { color: #94a3b8; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  @media (max-width: 800px) { .grid2 { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Vision CNN Watchdog &amp; LAN Steer</h1>
+  <div class="sub">Study <code>study-19391bf6-71c</code> · Mode: <strong>autonomous</strong> · Status: <strong>active</strong> · Epoch: <strong>1</strong><br/>Hypothesis: Verify live Tier 1 nan_inf watchdog recovery and local LAN remote-monitor Pause-&gt;Steer-&gt;Resume.</div>
+
+  <div class="kpis">
+    <div class="kpi"><div class="label">Best val_acc</div><div class="val">1</div></div>
+    <div class="kpi"><div class="label">Runs</div><div class="val">3</div></div>
+    <div class="kpi"><div class="label">Total Wall Time</div><div class="val">6.2s</div></div>
+    <div class="kpi"><div class="label">Promoted Root</div><div class="val" style="font-size:15px"><code>run-a5948d6b-4ce</code></div></div>
+    <div class="kpi"><div class="label">Promotions</div><div class="val">0</div></div>
+    <div class="kpi"><div class="label">Stagnation Streak</div><div class="val">0</div></div>
+  </div>
+
+  <div class="charts" data-protocol-epoch="1">
+    <div class="card"><h2>Metric Trajectory</h2><svg viewBox="0 0 680 240" class="chart" role="img" aria-label="Metric trajectory">
+    <line x1="58" y1="204.0" x2="658" y2="204.0" stroke="#1e293b" stroke-dasharray="3,3"/><text x="50" y="208.0" text-anchor="end" fill="#94a3b8" font-size="11">0.089</text><line x1="58" y1="158.5" x2="658" y2="158.5" stroke="#1e293b" stroke-dasharray="3,3"/><text x="50" y="162.5" text-anchor="end" fill="#94a3b8" font-size="11">0.333</text><line x1="58" y1="113.0" x2="658" y2="113.0" stroke="#1e293b" stroke-dasharray="3,3"/><text x="50" y="117.0" text-anchor="end" fill="#94a3b8" font-size="11">0.578</text><line x1="58" y1="67.5" x2="658" y2="67.5" stroke="#1e293b" stroke-dasharray="3,3"/><text x="50" y="71.5" text-anchor="end" fill="#94a3b8" font-size="11">0.823</text><line x1="58" y1="22.0" x2="658" y2="22.0" stroke="#1e293b" stroke-dasharray="3,3"/><text x="50" y="26.0" text-anchor="end" fill="#94a3b8" font-size="11">1.067</text>
+    <polyline fill="none" stroke="#38bdf8" stroke-opacity="0.45" stroke-width="1.5" points="58.0,191.4 658.0,34.6"/>
+    <polyline fill="none" stroke="#22c55e" stroke-width="2.5" points="58.0,191.4 658.0,34.6"/>
+    <circle cx="58.0" cy="191.4" r="4" fill="#38bdf8"><title>#1 baseline-sgd-5e4 (run-a5948d6b-4ce): val_acc=0.15625</title></circle><circle cx="658.0" cy="34.6" r="4" fill="#38bdf8"><title>#2 recovered-adamw-bn (run-4ae10944-902): val_acc=1</title></circle>
+    <text x="340" y="232" text-anchor="middle" fill="#94a3b8" font-size="11">Completed Run Index (val_acc, maximize)</text>
+  </svg></div>
+    <div class="card"><h2>Pareto Frontier (val_acc vs Wall Time)</h2><svg viewBox="0 0 520 240" class="chart" role="img" aria-label="Pareto frontier scatter">
+    <line x1="58" y1="204" x2="498" y2="204" stroke="#334155"/>
+    <line x1="58" y1="22" x2="58" y2="204" stroke="#334155"/>
+    <circle cx="467.7" cy="191.4" r="6" fill="#f59e0b" stroke="#0f172a" stroke-width="1"><title>baseline-sgd-5e4 (run-a5948d6b-4ce): val_acc=0.15625, wall=10.5s</title></circle><circle cx="88.3" cy="34.6" r="5" fill="#22c55e" stroke="#0f172a" stroke-width="1"><title>recovered-adamw-bn (run-4ae10944-902): val_acc=1, wall=4.2s</title></circle>
+    <text x="260" y="232" text-anchor="middle" fill="#94a3b8" font-size="11">Wall Time (sec) — green=Pareto, amber=promoted root</text>
+  </svg></div>
+  </div>
+
+  <div class="card">
+    <h2>Run Lineage &amp; Diagnostics</h2>
+    <div style="overflow-x:auto">
+      <table>
+        <thead><tr><th>Run ID</th><th>Name</th><th>Parent</th><th>Epoch</th><th>Status</th><th class="num">val_acc</th><th class="num">Delta</th><th class="num">Wall</th><th class="num">Peak VRAM (MiB)</th><th>Diff</th><th>Flags</th></tr></thead>
+        <tbody><tr>
+      <td><code>run-a5948d6b-4ce</code> <span class="badge root">root</span></td>
+      <td>baseline-sgd-5e4</td>
+      <td><code>—</code></td>
+      <td>1</td>
+      <td><span class="status completed">completed</span></td>
+      <td class="num">0.15625</td>
+      <td class="num">—</td>
+      <td class="num">10.5s</td>
+      <td class="num">15</td>
+      <td><code>+0/-0</code></td>
+      <td class="flags">loss_decreasing, has_error_slices</td>
+    </tr>
+<tr>
+      <td><code>run-2a62e52a-951</code></td>
+      <td>stress-nan-lr1e20</td>
+      <td><code>run-a5948d6b-4ce</code></td>
+      <td>1</td>
+      <td><span class="status cancelled">cancelled</span></td>
+      <td class="num">—</td>
+      <td class="num">—</td>
+      <td class="num">2.1s</td>
+      <td class="num">329</td>
+      <td><code>+1/-1</code></td>
+      <td class="flags">watchdog:nan_inf</td>
+    </tr>
+<tr>
+      <td><code>run-4ae10944-902</code> <span class="badge pareto">pareto</span></td>
+      <td>recovered-adamw-bn</td>
+      <td><code>run-a5948d6b-4ce</code></td>
+      <td>1</td>
+      <td><span class="status completed">completed</span></td>
+      <td class="num">1</td>
+      <td class="num">+0.84375</td>
+      <td class="num">4.2s</td>
+      <td class="num">427</td>
+      <td><code>+7/-4</code></td>
+      <td class="flags">loss_decreasing, has_error_slices</td>
+    </tr></tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="grid2">
+    <div class="card"><h2>Promotion History</h2><p class="muted">No candidate promotions recorded yet.</p></div>
+    <div class="card"><h2>Evaluation Split Peeks</h2><ul><li><strong>synth-vision8-v1</strong> / validation: 2 peeks</li></ul></div>
+  </div>
+</div>
+</body>
+</html>

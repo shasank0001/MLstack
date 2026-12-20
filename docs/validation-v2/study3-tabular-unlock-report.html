@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>MLStack Study Report — Tabular Checkpoint, Tamper &amp; Epoch Unlock</title>
+<style>
+  :root { color-scheme: dark; }
+  body { font-family: system-ui, -apple-system, sans-serif; background: #0b1120; color: #e2e8f0; margin: 0; padding: 24px; line-height: 1.5; }
+  .wrap { max-width: 1260px; margin: 0 auto; }
+  h1, h2 { margin: 0 0 8px; color: #f8fafc; }
+  .sub { color: #94a3b8; margin-bottom: 20px; }
+  .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin-bottom: 24px; }
+  .kpi { background: #111827; border: 1px solid #1e293b; border-radius: 10px; padding: 14px; }
+  .kpi .label { font-size: 12px; color: #94a3b8; text-transform: uppercase; letter-spacing: 0.04em; }
+  .kpi .val { font-size: 22px; font-weight: 700; color: #38bdf8; margin-top: 4px; }
+  .charts { display: grid; grid-template-columns: 1.3fr 1fr; gap: 16px; margin-bottom: 24px; }
+  @media (max-width: 900px) { .charts { grid-template-columns: 1fr; } }
+  .card { background: #111827; border: 1px solid #1e293b; border-radius: 10px; padding: 16px; margin-bottom: 20px; }
+  .chart { width: 100%; height: auto; display: block; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { padding: 8px 10px; border-bottom: 1px solid #1e293b; text-align: left; }
+  th { color: #94a3b8; font-weight: 600; background: #0f172a; }
+  td.num { text-align: right; font-variant-numeric: tabular-nums; }
+  .badge { font-size: 10px; padding: 2px 6px; border-radius: 999px; font-weight: 600; vertical-align: middle; }
+  .badge.root { background: #78350f; color: #fcd34d; }
+  .badge.pareto { background: #14532d; color: #86efac; }
+  .status { font-size: 11px; padding: 2px 7px; border-radius: 6px; font-weight: 600; }
+  .status.completed { background: #14532d; color: #86efac; }
+  .status.failed, .status.cancelled { background: #7f1d1d; color: #fca5a5; }
+  .status.active { background: #1e3a8a; color: #93c5fd; }
+  .flags { font-size: 11px; color: #cbd5e1; max-width: 240px; }
+  .muted { color: #94a3b8; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  @media (max-width: 800px) { .grid2 { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Tabular Checkpoint, Tamper &amp; Epoch Unlock</h1>
+  <div class="sub">Study <code>study-3650b038-b06</code> · Mode: <strong>autonomous</strong> · Status: <strong>active</strong> · Epoch: <strong>2</strong><br/>Hypothesis: Verify mid-training checkpoint eval queueing, immutable_paths tamper block, and human unlock epoch 1-&gt;2.</div>
+
+  <div class="kpis">
+    <div class="kpi"><div class="label">Best val_loss</div><div class="val">0.013447</div></div>
+    <div class="kpi"><div class="label">Runs</div><div class="val">5</div></div>
+    <div class="kpi"><div class="label">Total Wall Time</div><div class="val">45.8s</div></div>
+    <div class="kpi"><div class="label">Promoted Root</div><div class="val" style="font-size:15px"><code>run-83e15722-9df</code></div></div>
+    <div class="kpi"><div class="label">Promotions</div><div class="val">0</div></div>
+    <div class="kpi"><div class="label">Stagnation Streak</div><div class="val">0</div></div>
+  </div>
+
+  <div class="charts" data-protocol-epoch="1">
+    <div class="card"><h2>Metric Trajectory — Protocol Epoch 1</h2><svg viewBox="0 0 680 240" class="chart" role="img" aria-label="Metric trajectory">
+    <line x1="58" y1="204.0" x2="658" y2="204.0" stroke="#1e293b" stroke-dasharray="3,3"/><text x="50" y="208.0" text-anchor="end" fill="#94a3b8" font-size="11">0.121</text><line x1="58" y1="158.5" x2="658" y2="158.5" stroke="#1e293b" stroke-dasharray="3,3"/><text x="50" y="162.5" text-anchor="end" fill="#94a3b8" font-size="11">0.133</text><line x1="58" y1="113.0" x2="658" y2="113.0" stroke="#1e293b" stroke-dasharray="3,3"/><text x="50" y="117.0" text-anchor="end" fill="#94a3b8" font-size="11">0.146</text><line x1="58" y1="67.5" x2="658" y2="67.5" stroke="#1e293b" stroke-dasharray="3,3"/><text x="50" y="71.5" text-anchor="end" fill="#94a3b8" font-size="11">0.159</text><line x1="58" y1="22.0" x2="658" y2="22.0" stroke="#1e293b" stroke-dasharray="3,3"/><text x="50" y="26.0" text-anchor="end" fill="#94a3b8" font-size="11">0.171</text>
+    <polyline fill="none" stroke="#38bdf8" stroke-opacity="0.45" stroke-width="1.5" points="58.0,191.4 358.0,107.8 658.0,34.6"/>
+    <polyline fill="none" stroke="#22c55e" stroke-width="2.5" points="58.0,191.4 358.0,191.4 658.0,191.4"/>
+    <circle cx="58.0" cy="191.4" r="4" fill="#38bdf8"><title>#1 epoch1-baseline (run-687a0c27-f48): val_loss=0.124147</title></circle><circle cx="358.0" cy="107.8" r="4" fill="#38bdf8"><title>#2 epoch1-train-ckpt (run-a3efe930-532): val_loss=0.147331</title></circle><circle cx="658.0" cy="34.6" r="4" fill="#38bdf8"><title>#3 eval-run-a3efe930-532-step-25 (run-e6ad81b1-9ba): val_loss=0.167654</title></circle>
+    <text x="340" y="232" text-anchor="middle" fill="#94a3b8" font-size="11">Completed Run Index (val_loss, minimize)</text>
+  </svg></div>
+    <div class="card"><h2>Pareto Frontier (val_loss vs Wall Time) — Protocol Epoch 1</h2><svg viewBox="0 0 520 240" class="chart" role="img" aria-label="Pareto frontier scatter">
+    <line x1="58" y1="204" x2="498" y2="204" stroke="#334155"/>
+    <line x1="58" y1="22" x2="58" y2="204" stroke="#334155"/>
+    <circle cx="467.7" cy="191.4" r="5" fill="#22c55e" stroke="#0f172a" stroke-width="1"><title>epoch1-baseline (run-687a0c27-f48): val_loss=0.124147, wall=19.9s</title></circle><circle cx="390.7" cy="107.8" r="5" fill="#22c55e" stroke="#0f172a" stroke-width="1"><title>epoch1-train-ckpt (run-a3efe930-532): val_loss=0.147331, wall=16.1s</title></circle><circle cx="88.3" cy="34.6" r="5" fill="#22c55e" stroke="#0f172a" stroke-width="1"><title>eval-run-a3efe930-532-step-25 (run-e6ad81b1-9ba): val_loss=0.167654, wall=1.5s</title></circle>
+    <text x="260" y="232" text-anchor="middle" fill="#94a3b8" font-size="11">Wall Time (sec) — green=Pareto, amber=promoted root</text>
+  </svg></div>
+  </div>
+  <div class="charts" data-protocol-epoch="2">
+    <div class="card"><h2>Metric Trajectory — Protocol Epoch 2</h2><svg viewBox="0 0 680 240" class="chart" role="img" aria-label="Metric trajectory">
+    <line x1="58" y1="204.0" x2="658" y2="204.0" stroke="#1e293b" stroke-dasharray="3,3"/><text x="50" y="208.0" text-anchor="end" fill="#94a3b8" font-size="11">0.013</text><line x1="58" y1="158.5" x2="658" y2="158.5" stroke="#1e293b" stroke-dasharray="3,3"/><text x="50" y="162.5" text-anchor="end" fill="#94a3b8" font-size="11">0.014</text><line x1="58" y1="113.0" x2="658" y2="113.0" stroke="#1e293b" stroke-dasharray="3,3"/><text x="50" y="117.0" text-anchor="end" fill="#94a3b8" font-size="11">0.014</text><line x1="58" y1="67.5" x2="658" y2="67.5" stroke="#1e293b" stroke-dasharray="3,3"/><text x="50" y="71.5" text-anchor="end" fill="#94a3b8" font-size="11">0.014</text><line x1="58" y1="22.0" x2="658" y2="22.0" stroke="#1e293b" stroke-dasharray="3,3"/><text x="50" y="26.0" text-anchor="end" fill="#94a3b8" font-size="11">0.015</text>
+    <polyline fill="none" stroke="#38bdf8" stroke-opacity="0.45" stroke-width="1.5" points="58.0,34.6 658.0,191.4"/>
+    <polyline fill="none" stroke="#22c55e" stroke-width="2.5" points="58.0,34.6 658.0,191.4"/>
+    <circle cx="58.0" cy="34.6" r="4" fill="#38bdf8"><title>#1 epoch2-baseline (run-83e15722-9df): val_loss=0.014733</title></circle><circle cx="658.0" cy="191.4" r="4" fill="#38bdf8"><title>#2 epoch2-vibe-tuned (run-bddb1f26-5eb): val_loss=0.013447</title></circle>
+    <text x="340" y="232" text-anchor="middle" fill="#94a3b8" font-size="11">Completed Run Index (val_loss, minimize)</text>
+  </svg></div>
+    <div class="card"><h2>Pareto Frontier (val_loss vs Wall Time) — Protocol Epoch 2</h2><svg viewBox="0 0 520 240" class="chart" role="img" aria-label="Pareto frontier scatter">
+    <line x1="58" y1="204" x2="498" y2="204" stroke="#334155"/>
+    <line x1="58" y1="22" x2="58" y2="204" stroke="#334155"/>
+    <circle cx="467.7" cy="34.6" r="6" fill="#f59e0b" stroke="#0f172a" stroke-width="1"><title>epoch2-baseline (run-83e15722-9df): val_loss=0.014733, wall=15.5s</title></circle><circle cx="88.3" cy="191.4" r="5" fill="#22c55e" stroke="#0f172a" stroke-width="1"><title>epoch2-vibe-tuned (run-bddb1f26-5eb): val_loss=0.013447, wall=8.4s</title></circle>
+    <text x="260" y="232" text-anchor="middle" fill="#94a3b8" font-size="11">Wall Time (sec) — green=Pareto, amber=promoted root</text>
+  </svg></div>
+  </div>
+
+  <div class="card">
+    <h2>Run Lineage &amp; Diagnostics</h2>
+    <div style="overflow-x:auto">
+      <table>
+        <thead><tr><th>Run ID</th><th>Name</th><th>Parent</th><th>Epoch</th><th>Status</th><th class="num">val_loss</th><th class="num">Delta</th><th class="num">Wall</th><th class="num">Peak VRAM (MiB)</th><th>Diff</th><th>Flags</th></tr></thead>
+        <tbody><tr>
+      <td><code>run-687a0c27-f48</code></td>
+      <td>epoch1-baseline</td>
+      <td><code>—</code></td>
+      <td>1</td>
+      <td><span class="status completed">completed</span></td>
+      <td class="num">0.124147</td>
+      <td class="num">—</td>
+      <td class="num">19.9s</td>
+      <td class="num">15</td>
+      <td><code>+0/-0</code></td>
+      <td class="flags">loss_decreasing, overfitting_gap</td>
+    </tr>
+<tr>
+      <td><code>run-a3efe930-532</code></td>
+      <td>epoch1-train-ckpt</td>
+      <td><code>run-687a0c27-f48</code></td>
+      <td>1</td>
+      <td><span class="status completed">completed</span></td>
+      <td class="num">0.147331</td>
+      <td class="num">+0.023184</td>
+      <td class="num">16.1s</td>
+      <td class="num">183</td>
+      <td><code>+0/-0</code></td>
+      <td class="flags">loss_decreasing, overfitting_gap</td>
+    </tr>
+<tr>
+      <td><code>run-e6ad81b1-9ba</code></td>
+      <td>eval-run-a3efe930-532-step-25</td>
+      <td><code>run-a3efe930-532</code></td>
+      <td>1</td>
+      <td><span class="status completed">completed</span></td>
+      <td class="num">0.167654</td>
+      <td class="num">+0.020323</td>
+      <td class="num">1.5s</td>
+      <td class="num">—</td>
+      <td><code>+0/-0</code></td>
+      <td class="flags">—</td>
+    </tr>
+<tr>
+      <td><code>run-83e15722-9df</code> <span class="badge root">root</span></td>
+      <td>epoch2-baseline</td>
+      <td><code>—</code></td>
+      <td>2</td>
+      <td><span class="status completed">completed</span></td>
+      <td class="num">0.014733</td>
+      <td class="num">—</td>
+      <td class="num">15.5s</td>
+      <td class="num">183</td>
+      <td><code>+0/-0</code></td>
+      <td class="flags">loss_decreasing</td>
+    </tr>
+<tr>
+      <td><code>run-bddb1f26-5eb</code> <span class="badge pareto">pareto</span></td>
+      <td>epoch2-vibe-tuned</td>
+      <td><code>run-83e15722-9df</code></td>
+      <td>2</td>
+      <td><span class="status completed">completed</span></td>
+      <td class="num">0.013447</td>
+      <td class="num">-0.001286</td>
+      <td class="num">8.4s</td>
+      <td class="num">183</td>
+      <td><code>+2/-2</code></td>
+      <td class="flags">loss_decreasing</td>
+    </tr></tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="grid2">
+    <div class="card"><h2>Promotion History</h2><p class="muted">No candidate promotions recorded yet.</p></div>
+    <div class="card"><h2>Evaluation Split Peeks</h2><ul><li><strong>synth-tabular24-v1</strong> / validation: 5 peeks</li></ul></div>
+  </div>
+</div>
+</body>
+</html>
