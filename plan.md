@@ -2,6 +2,14 @@
 
 **v2.0 Desktop Refactor Plan locked · 19 December 2026.** See [v2.0 Desktop Architecture & Refactor Plan](docs/architecture/v2-desktop-refactor-plan.md) for the complete blueprint, Reference & Port attribution table (MIT patterns from `pingdotgg/t3code`, `@pierre/diffs`, `@base-ui/react`), Two-Plane security model, and post-refactor new GitHub repository migration steps.
 
+### Sprints 18–21 review follow-up · 20 December 2026
+
+- CLI decisions require a complete review through `--dialog` and system Zenity. Only Desktop can submit human decisions to the daemon. Browser sessions retain monitoring, steering and normal workspace operations. See [human approval](docs/mlctl.md#human-approval).
+- Pending unlocks block execution across status changes. Auto Mode can recover an approved checkpoint evaluation at the run limit without reserving another run or exceeding the wall-time limit.
+- Daemon discovery authenticates health probes and enforces explicit offline mode. Failed detached launches clean up their own child. Desktop can start without a launch project and revokes renderer access on daemon failure.
+- Chat sends validated images only to ACP agents that advertise image support. History retains attachment metadata. The standalone [memory commands](docs/memory.md) work offline again.
+- `npm run check` passed. `npm test` passed **270/270** tests across the eight workspaces and root suite with zero skips, including local MLflow integration. Sandboxed Electron smoke tests under Xvfb with mock ACP verified projectless startup, normal quit and unexpected daemon loss. Vite still warns about the diff viewer chunk size. Live provider evaluation and Linux installer builds were outside this verification.
+
 ### Active v2.0 Refactor Roadmap (Sprints 18–23 · Post-Sprint 17)
 
 - [x] **Sprint 18 · Legacy Retirement & Clean Baseline:** Retire `integrations/pi/` (drop Pi 1.3.0 pin, `typebox`, `undici`/`zod` overrides) and Classic Web UI (`?ui=classic`, `ProjectPicker.tsx`, `ChatPanel.tsx`); preserve `mlctl --json`, offline HTML5 reports, `npm run demo`, and all non-Pi regression coverage.
