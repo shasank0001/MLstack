@@ -77,6 +77,7 @@ function client(server: WorkbenchServerHandle) {
 test('registry refuses aliases, replacements, unsafe sidecars and newer schema', async t => {
   const { root, dir } = fixture(t);
   const server = await createWorkbenchServer({ projectRoot: root, port: 0, mockAcp: true });
+  t.after(() => server.server.listening ? server.close() : undefined);
   const api = client(server);
   const { launch: id } = await api('/projects');
   const base = '/projects/' + id;
@@ -89,7 +90,8 @@ test('registry refuses aliases, replacements, unsafe sidecars and newer schema',
   renameSync(root, root + '-old');
   await api(base + '/threads', undefined, 409);
   mkdirSync(root);
-  await api('/health', undefined, 409);
+  assert.equal((await api('/health')).ok, true);
+  await api(base + '/health', undefined, 409);
   await api(base + '/relink', { confirmed: true, root: root + '-old' });
   assert.equal((await api(base + '/threads/' + thread.id)).id, thread.id);
   await server.close();
