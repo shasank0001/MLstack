@@ -448,7 +448,7 @@ test('CLI approval requires an explicit dialog and strips caller executable and 
 
   const fakeZenity = join(dir, 'zenity');
   const sentinel = join(dir, 'fake-zenity-ran');
-  writeFileSync(fakeZenity, `#!/bin/sh\ntouch "${sentinel}"\nexit 0\n`, { mode: 0o755 });
+  writeFileSync(fakeZenity, `#!/bin/sh\n: > "${sentinel}"\nexit 0\n`, { mode: 0o755 });
   const cliModule = import.meta.resolve('@mlstack/cli');
   const childSource = `
     import { requireHumanApproval } from ${JSON.stringify(cliModule)};
@@ -537,7 +537,7 @@ test('CLI unlock and apply confirmation receives the complete patch', async () =
     });
     assert.equal(applied.code, 0);
 
-    // Unlock: create >5000-byte unlock patch, decline then approve and verify full >4000-byte patch is visible.
+    // Unlock: create >5000-byte unlock patch, decline approval, review the full diff, then reject the proposal.
     const unlockPadding = Array.from({ length: 120 }, (_, i) => `+// unlock padding line ${i}: ${'y'.repeat(40)}`).join('\n');
     const bigUnlockPatch = [
       'diff --git a/eval.mjs b/eval.mjs',
@@ -570,6 +570,7 @@ test('CLI unlock and apply confirmation receives the complete patch', async () =
       /declined/i,
     );
     assert.ok(seenUnlockPrompt.length > 5000, 'unlock review must not truncate at 4000 chars');
+    assert.ok(seenUnlockPrompt.includes(bigUnlockPatch), 'review must include the entire frozen patch');
     assert.ok(seenUnlockPrompt.includes(tailMarker), 'unlock review must include tail beyond 4000 chars');
 
     await assert.rejects(runMlctl(['study', 'reject-unlock', studyId, '--project', repo]), /explicit --dialog/);

@@ -57,10 +57,10 @@ test('mlctl --json runs all core commands with daemon-independent WAL reads and 
       const created = mlctlCli(['study', 'create', '--project', root, '--title', 'Auto', '--hypothesis', 'LR tuning', '--mode', 'autonomous', '--config', cfgFile]) as { study: { id: string } };
       const studyId = created.study.id;
       // Non-interactive approval fails closed even with --yes and MLSTACK_ALLOW_NON_INTERACTIVE_APPROVAL=1.
-      assert.throws(() => mlctlCli(['study', 'approve', studyId, '--project', root, '--yes']), /interactive terminal|TTY/i);
+      assert.throws(() => mlctlCli(['study', 'approve', studyId, '--project', root, '--yes']), /--yes approval is disabled/i);
       assert.throws(
         () => mlctlCli(['study', 'approve', studyId, '--project', root, '--yes'], { MLSTACK_ALLOW_NON_INTERACTIVE_APPROVAL: '1' }),
-        /disabled for security|interactive terminal|TTY/i,
+        /--yes approval is disabled|explicit --dialog/i,
       );
       await runMlctl(['study', 'approve', studyId, '--project', root], { confirm: async () => true });
 
@@ -389,10 +389,27 @@ test('P0 security regression: MLSTACK_ALLOW_NON_INTERACTIVE_APPROVAL=1 and --yes
     for (const args of forgedCommands) {
       assert.throws(
         () => mlctlCli(args, forgeryEnv),
-        /disabled for security|interactive terminal|TTY/i,
+        /--yes approval is disabled|explicit --dialog/i,
         `expected forged command to fail closed: mlctl ${args.join(' ')}`,
       );
     }
+
+    // A process can provide a real terminal and type "yes" on behalf of the caller.
+    const ttyResult = execFileSync('python3', ['-c', `
+import os, pty, subprocess, sys
+master, slave = pty.openpty()
+assert os.isatty(slave)
+with subprocess.Popen(sys.argv[1:], stdin=slave, stdout=slave, stderr=slave) as child:
+    os.write(master, b"yes\\n")
+    try:
+        assert child.wait(timeout=5) != 0
+    finally:
+        if child.poll() is None:
+            child.kill()
+    print(os.read(master, 8192).decode())
+`, process.execPath, resolve('dist/mlctl.js'), 'study', 'approve', draftStudyId, '--project', root],
+    { encoding: 'utf8', env: { ...process.env, ...forgeryEnv } });
+    assert.match(ttyResult, /explicit --dialog/);
 
     // Verify durable state stayed strictly unapproved / unchanged.
     const verifyStore = new Store(root, { readOnly: true });

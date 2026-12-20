@@ -403,10 +403,10 @@ writeFileSync(process.env.MLSTACK_METRICS_PATH, JSON.stringify({
       assert.equal(decisionOut.report.apply_command, `mlctl study apply ${study.id} --run ${winningRunId} --dialog`);
       assert.match(readFileSync(join(root, decisionOut.patch_path), 'utf8'), /const LR = 0\.05;/);
 
-      // 4. Safe `mlctl study apply`: fails closed without TTY/confirm, rejects protected branch `main`
+      // 4. Safe `mlctl study apply`: fails closed without explicit confirmation, rejects protected branch `main`
       await assert.rejects(
         () => runMlctl(['study', 'apply', study.id, '--run', winningRunId, '--project', root]),
-        /Human approval requires an interactive terminal/,
+        /explicit --dialog/,
       );
       await assert.rejects(
         () =>

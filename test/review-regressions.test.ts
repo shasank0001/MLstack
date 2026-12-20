@@ -600,7 +600,7 @@ test('mlctl run approve, study approve-unlock TOCTOU binding, and cancel --orpha
     // 2. mlctl cancel --orphan fails closed on non-TTY without explicit approval (even with --yes).
     await assert.rejects(
       runMlctl(['cancel', run.id, '--orphan', '--yes', '--project', f.root]),
-      /interactive terminal|TTY/i,
+      /--yes approval is disabled/i,
     );
   } finally { f.cleanup(); }
 
