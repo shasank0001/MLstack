@@ -1,21 +1,51 @@
 .topbar a { color: var(--accent); }
 .version-a {
-  --bg: #ffffff;
-  --surface: #f8f8fa;
-  --surface-alt: #f2f2f6;
-  --bubble: #efeff3;
-  --compose-bg: #f6f6f9;
-  --compose-border: #dfdfe6;
-  --compose-focus: #b4b4c2;
-  --border: #e5e5ea;
-  --wash: #ececf1;
-  --text: #18181b;
-  --muted: #6e6e77;
-  --accent: #2563eb;
-  --send-bg: #2563eb;
-  --send-hover: #1d4ed8;
-  --code-bg: #f1f1f5;
   color-scheme: light;
+  --canvas: light-dark(#ffffff, #0c0c0e);
+  --bg: var(--canvas);
+  --surface: light-dark(#f8f8fa, #111113);
+  --surface-raised: light-dark(#ffffff, #18181d);
+  --surface-alt: light-dark(#f1f2f6, #17171c);
+  --bubble: light-dark(#efeff3, #1e1e23);
+  --compose-bg: light-dark(#f6f6f9, #151518);
+  --compose-border: light-dark(#d8dae2, #26262c);
+  --compose-focus: light-dark(#64748b, #4b5563);
+  --border: light-dark(#d5d7e0, #282830);
+  --wash: light-dark(#e8e9f0, #1e1e24);
+  --text: light-dark(#18181b, #ededef);
+  --text-muted: light-dark(#52525b, #9ca3af);
+  --muted: var(--text-muted);
+  --accent: light-dark(#1d4ed8, #4f7cff);
+  --accent-fg: #ffffff;
+  --btn-primary-bg: light-dark(#0369a1, #0369a1);
+  --btn-primary-hover: light-dark(#075985, #0284c7);
+  --btn-primary-border: light-dark(#075985, #38bdf8);
+  --btn-primary-fg: #ffffff;
+  --ok: light-dark(#15803d, #22c55e);
+  --ok-bg: light-dark(#15803d, #15803d);
+  --ok-hover: light-dark(#166534, #16a34a);
+  --ok-border: light-dark(#166534, #22c55e);
+  --ok-fg: #ffffff;
+  --ok-tint: light-dark(rgba(21, 128, 61, 0.12), rgba(34, 197, 94, 0.14));
+  --ok-text: light-dark(#14532d, #86efac);
+  --warn: light-dark(#b45309, #f59e0b);
+  --warn-bg: light-dark(#b45309, #b45309);
+  --warn-hover: light-dark(#92400e, #d97706);
+  --warn-border: light-dark(#92400e, #f59e0b);
+  --warn-fg: #ffffff;
+  --warn-tint: light-dark(rgba(180, 83, 9, 0.12), rgba(245, 158, 11, 0.14));
+  --warn-text: light-dark(#78350f, #fde68a);
+  --danger: light-dark(#b91c1c, #ef4444);
+  --danger-bg: light-dark(#b91c1c, #b91c1c);
+  --danger-hover: light-dark(#991b1b, #dc2626);
+  --danger-border: light-dark(#991b1b, #ef4444);
+  --danger-fg: #ffffff;
+  --danger-tint: light-dark(rgba(185, 28, 28, 0.12), rgba(239, 68, 68, 0.16));
+  --danger-text: light-dark(#7f1d1d, #fca5a5);
+  --focus: light-dark(#1d4ed8, #60a5fa);
+  --send-bg: light-dark(#1d4ed8, #2563eb);
+  --send-hover: light-dark(#1e40af, #3b82f6);
+  --code-bg: light-dark(#f1f1f5, #18181d);
   display: flex;
   height: 100dvh;
   overflow: hidden;
@@ -26,31 +56,16 @@
 }
 .version-a.dark {
   color-scheme: dark;
-  --bg: #0c0c0e;
-  --surface: #111113;
-  --surface-alt: #16161a;
-  --bubble: #1e1e23;
-  --compose-bg: #151518;
-  --compose-border: #26262c;
-  --compose-focus: #3d3d48;
-  --border: #222227;
-  --wash: #1c1c21;
-  --text: #ededef;
-  --muted: #8e8e98;
-  --accent: #4f7cff;
-  --send-bg: #4f7cff;
-  --send-hover: #648dff;
-  --code-bg: #18181d;
 }
 .version-a :is(small, .thread-bar > span, summary, .search) { color: var(--muted); }
-.version-a :focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-.version-a .bar, .version-a summary, .version-a button:not(.experiments *) {
+.version-a :focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.version-a .bar, .version-a summary, .version-a :where(button:not(.experiments *):not(.study-dashboard *):not([class*="btn-"])) {
   display: flex;
   align-items: center;
   gap: 9px;
 }
 .version-a .bar { min-height: 56px; flex-shrink: 0; }
-.version-a button:not(.experiments *), .version-a summary, .version-a aside a {
+.version-a :where(button:not(.experiments *):not(.study-dashboard *):not([class*="btn-"])), .version-a summary, .version-a aside a {
   font: inherit;
   font-weight: 500;
   letter-spacing: inherit;
@@ -97,7 +112,7 @@
 .version-a .entry span, .version-a .thread-bar :is(b, span) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .version-a .entry small { margin-left: auto; font-size: .8em; }
 .version-a aside .entry-new { font-size: .87em; }
-.version-a :is(button:not(.experiments *):hover:not(:disabled), summary:hover, aside .entry[aria-current=true]) {
+.version-a :where(button:not(.experiments *):not(.study-dashboard *):not([class*="btn-"]):hover:not(:disabled)), .version-a :is(summary:hover, aside .entry[aria-current=true]) {
   background: var(--wash); color: var(--text);
 }
 .version-a .stage, .version-a .app-shell, .version-a .main-grid {
@@ -435,8 +450,8 @@
 .version-a dialog :is(input, select, textarea) { display: block; background: var(--surface-alt); border: 1px solid var(--border); padding: 10px; border-radius: 8px; margin-top: 5px; }
 .version-a dialog h2 { margin: 0; font-size: 1.25em; }
 .version-a dialog footer { display: flex; justify-content: end; gap: 10px; }
-.version-a [role=alert], .version-a .banner { color: var(--text); background: var(--wash); padding: 10px; }
-.version-a [role=alert] { border-left: 3px solid #d97724; }
+.version-a [role=alert], .version-a :where(.banner) { color: var(--text); background: var(--wash); padding: 10px; }
+.version-a [role=alert] { border-left: 3px solid var(--warn); }
 .version-a:not(.dark) .conversation .hljs-keyword { color: #6247a3; }
 .version-a:not(.dark) .conversation :is(.hljs-string, .hljs-number) { color: #17604b; }
 @media (max-width: 1020px) {

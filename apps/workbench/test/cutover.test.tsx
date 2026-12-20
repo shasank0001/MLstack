@@ -377,11 +377,15 @@ test('Sprint 17 UI (2): SSE disconnect/reconnect shows Reconnecting and reconcil
     });
     assert.match(env.host.querySelector('.thread-bar')?.textContent ?? '', /Saved/);
 
-    // Simulate SSE disconnect -> Reconnecting…
+    // Simulate SSE disconnect -> Reconnecting… + manual Reconnect now button
     await act(async () => {
       es.onerror?.();
     });
     assert.match(env.host.querySelector('.thread-bar')?.textContent ?? '', /Reconnecting…/);
+    const reconnectBtn = [...env.host.querySelectorAll<HTMLButtonElement>('.thread-bar button')].find(b =>
+      b.textContent?.includes('Reconnect now'),
+    );
+    assert.ok(reconnectBtn, 'Reconnect now button must appear while reconnecting');
 
     // Server produces a new message while disconnected; reconnect reconciles canonical thread
     const fetchesBeforeReconnect = threadFetches;
@@ -391,7 +395,13 @@ test('Sprint 17 UI (2): SSE disconnect/reconnect shows Reconnecting and reconcil
       { id: 'a-2', role: 'assistant', mode: 'plan', status: 'completed', text: 'Reconciled answer after SSE drop', timestamp: '2026-12-17T00:01:02Z' },
     ];
     await act(async () => {
-      es.emit('connected', { project_id: 'proj-a' });
+      reconnectBtn.click();
+      await new Promise(r => setTimeout(r, 20));
+    });
+    const reconnectedEs = MockEventSource.instances.at(-1);
+    assert.ok(reconnectedEs && reconnectedEs !== es, 'Reconnect now must open a fresh EventSource');
+    await act(async () => {
+      reconnectedEs.emit('connected', { project_id: 'proj-a' });
       await new Promise(r => setTimeout(r, 60));
     });
     assert.ok(threadFetches > fetchesBeforeReconnect, 'SSE reconnect must trigger canonical thread reconciliation');

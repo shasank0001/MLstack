@@ -20,7 +20,7 @@ function phaseLabel(phase: ConnectionPhase, retryInSec: number | null, connected
       return 'Connecting…';
     case 'reconnecting':
       return retryInSec !== null && retryInSec > 0
-        ? `Reconnecting in ${retryInSec}s…`
+        ? `Reconnecting… (${retryInSec}s)`
         : 'Reconnecting…';
     case 'error':
       return retryInSec !== null && retryInSec > 0
