@@ -177,29 +177,27 @@ All ported patterns derive from MIT-licensed `pingdotgg/t3code` or permissive np
 - [x] **Tailscale Serve + QR Mobile Supervision (`packages/daemon/src/remote/` + `routes/remote.ts` + `PairPhoneModal.tsx`):**
   - Ported `manageTailscaleServe` (`tailscale serve --bg --https=443 http://127.0.0.1:PORT`, 30s health repair, route ownership check).
   - Added SQLite single-use 5-min `PairingGrantStore`, zero-dep SVG QR encoder, `GET /pair` redemption page, and Desktop-only `PairPhoneModal` → port-scoped `HttpOnly; SameSite=Lax` cookie session with **monitor/steer scopes only** (`read`, `pause`, `steer`, `resume`, `stop`), rejecting `approve`/`unlock`/`apply`/`chat`/`auto-mode/start`/`pairing` with HTTP 403. (`ddb9f40`)
-- [x] **Gate:** Offline mock-driver tests passed for Generic ACP, Codex `app-server`, Claude SDK/CLI, `mlstack-mcp` delegation, per-thread/per-study provider routing, schema v2→v3 migration, `PairPhoneModal`, and Tailscale/QR scoped-auth 403 rejection. Full verification: `npm run check`, **282/282 tests** (`9` contracts + `10` engine + `7` evaluate + `8` autonomy + `8` cli + `12` daemon + `28` workbench + `11` desktop + `189` root; `0` failures, `0` skips, `0` cycles), `npm run demo`, and `git diff --check` clean.
+- [x] **Gate & Astra Review Remediation (`8683aef`, `ebae80a`, `f9a0be1`, `7be285b`):** Offline mock-driver tests passed for Generic ACP, Codex `app-server`, Claude SDK/CLI, `mlstack-mcp` delegation, per-thread/per-study provider routing, schema v2→v3 migration, `PairPhoneModal`, Tailscale/QR scoped-auth 403 rejection, and all 15 Astra Sprint 22 review fixes (2 P0, 7 P1, 6 P2). Full verification: `npm run check`, **282/282 tests** (`9` contracts + `10` engine + `7` evaluate + `8` autonomy + `8` cli + `12` daemon + `28` workbench + `11` desktop + `189` root; `0` failures, `0` skips, `0` cycles), `npm run demo`, and `git diff --check` clean.
 
 ---
 
-### Sprint 23 · Live RTX GPU Validation & New Git Repository Migration (~1 week)
-**Goal:** Prove MLStack v2.0 end-to-end on real hardware with real subscription providers, complete licensing/cleanliness hygiene, and migrate to the new GitHub repository.
+### Sprint 23 · Live RTX GPU Validation & v2.0 Pre-Release Hygiene (~1 week)
+**Goal:** Prove MLStack v2.0 end-to-end on real hardware with Mistral Vibe, complete Apache-2.0 licensing and cleanliness hygiene, and prepare a pre-release (`2.0.0-beta.1` / `2.0.0-rc.1`) in this existing repository (no new GitHub repository migration).
 
-- [ ] **Live RTX GPU Overnight Validation (Defense Evidence):**
-  - Run **2–3 real live Auto Mode studies** on the local RTX GPU using real **Antigravity ACP**, **Codex**, and **Mistral Vibe** providers on real ML repos (e.g., char-level nanoGPT + vision/tabular benchmark).
+- [ ] **Live RTX GPU Validation (Defense Evidence):**
+  - Run **2–3 real live Auto Mode studies** on the local RTX GPU using **Mistral Vibe** (`vibe` / `vibe-acp`) on self-contained local benchmark repos created under `work/` (e.g., char-level nanoGPT + vision/tabular benchmark).
   - Explicitly exercise and record:
     1. Multi-seed statistically verified candidate improvement (`bootstrap_ci`, `P(improve)`, `paired_permutation_p_value`) + Morning Decision Report + branch-only Apply (`main` untouched).
-    2. Live watchdog termination recovery (`nan_inf` / divergence / OOM) + Pause → Steer → Resume (tested from a paired phone over Tailscale/LAN!).
+    2. Live watchdog termination recovery (`nan_inf` / divergence / OOM) + Pause → Steer → Resume validated over **local LAN** with a paired mobile session.
     3. Deliberate reward-hacking / immutable-path tamper block + human-confirmed Unlock bumping `protocol_epoch` (`1 → 2`).
     4. Mid-training standalone checkpoint evaluation on a live training run.
   - Archive reproducible evidence bundles & offline HTML5 reports under `docs/validation-v2.md`.
-- [ ] **Pre-Migration Repo Hygiene:**
-  - Choose and add an explicit open-source `LICENSE` file (e.g., MIT or Apache-2.0) and `THIRD_PARTY_NOTICES.md` (crediting MIT `pingdotgg/t3code` ported patterns, `@pierre/diffs`, `@base-ui/react`, `lucide-react`).
+- [ ] **Repo Hygiene & Pre-Release (Staying in this repository):**
+  - Add **Apache-2.0** `LICENSE` file (update root `package.json` `"license": "Apache-2.0"`) and `THIRD_PARTY_NOTICES.md` (crediting MIT `pingdotgg/t3code` ported patterns, `@pierre/diffs`, `@base-ui/react`, `lucide-react`).
   - Run full clean-checkout verification (`git archive` → `npm ci --ignore-scripts` → `npm run check` → `npm test` → `npm run demo` → `apps/desktop` AppImage build).
   - Run secret/credential scan across all tracked files (ensure zero `.mlstack/`, `work/`, auth tokens, or personal paths are tracked).
   - Refresh `README.md`, `CONTRIBUTING.md`, `AGENTS.md`, and `docs/` for v2.0.
-- [ ] **Create & Push New GitHub Repository:**
-  - Create the new GitHub repository via `gh repo create` (confirm repository name, visibility, and whether to start with a clean v2.0 initial commit or push full refactored history).
-  - Push `main`, tag `v2.0.0`, verify GitHub Actions CI passes green on the new repository.
+  - Bump version to **`2.0.0-beta.1`** (or **`2.0.0-rc.1`** after GPU validation passes — keeping monotonic SemVer above existing `v1.2.0` tag without claiming final stable `2.0.0` prematurely), push `main` and tag (with explicit approval), and verify GitHub Actions CI passes green in this repository.
 
 ---
 
