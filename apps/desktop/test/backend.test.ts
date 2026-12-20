@@ -1,13 +1,24 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { execFileSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { EventEmitter, once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { resolveDesktopRuntimePaths, startDesktopBackend } from '../src/backend.js';
+import {
+  readDesktopRecoveryRecord,
+  readLinuxBootId,
+  readProcessStartTimeTicks,
+  readTrustedMode600File,
+  recoverOrphanDesktopBackend,
+  resolveDesktopRuntimePaths,
+  startDesktopBackend,
+  writeDesktopRecoveryRecord,
+  writeTrustedMode600File,
+} from '../src/backend.js';
 
 function isPidAlive(pid: number): boolean {
   try {
@@ -457,4 +468,171 @@ test('startDesktopBackend aborts cleanly during startup and leaves no orphan mls
   );
   assert.ok(spawnedPid > 0, 'onSpawned must expose spawned child pid immediately');
   assert.equal(isPidAlive(spawnedPid), false, 'aborted startup must terminate mlstackd child');
+});
+
+test('desktop recovery record enforces mode 0600, O_NOFOLLOW, nlink === 1, and rejects stale bootId or startTimeTicks', async t => {
+  const { dir, onCleanup } = withIsolatedRepo(t);
+  const stateDir = join(dir, 'state');
+  mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+
+  const regular = join(stateDir, 'record.json');
+  assert.equal(writeTrustedMode600File(regular, '{"ok":true}'), true);
+  assert.equal(readTrustedMode600File(regular), '{"ok":true}');
+
+  // Symlink rejected (O_NOFOLLOW)
+  const sym = join(stateDir, 'sym.json');
+  symlinkSync(regular, sym);
+  assert.equal(readTrustedMode600File(sym), null);
+  assert.equal(writeTrustedMode600File(sym, '{}'), false);
+
+  // Hardlink rejected (nlink > 1)
+  const hard = join(stateDir, 'hard.json');
+  linkSync(regular, hard);
+  assert.equal(readTrustedMode600File(regular), null);
+  assert.equal(writeTrustedMode600File(regular, '{}'), false);
+  rmSync(hard, { force: true });
+
+  // Wrong mode (0644) rejected
+  const loose = join(stateDir, 'loose.json');
+  writeFileSync(loose, '{"ok":true}');
+  chmodSync(loose, 0o644);
+  assert.equal(readTrustedMode600File(loose), null);
+  assert.equal(writeTrustedMode600File(loose, '{}'), false);
+
+  // Spawn an unrelated live process and confirm stale bootId / mismatched startTimeTicks NEVER kills it.
+  const bystander = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+  onCleanup(() => {
+    try {
+      bystander.kill('SIGKILL');
+    } catch {
+      /* ignore */
+    }
+  });
+  assert.ok(bystander.pid);
+  const liveTicks = readProcessStartTimeTicks(bystander.pid!);
+  assert.ok(liveTicks);
+
+  const staleBootPath = join(stateDir, 'stale-boot.json');
+  assert.equal(
+    writeDesktopRecoveryRecord(staleBootPath, {
+      version: 1,
+      pid: bystander.pid!,
+      startTimeTicks: liveTicks,
+      bootId: '00000000-0000-0000-0000-000000000000',
+      daemonEntrypoint: 'mlstackd.js',
+      startedAt: new Date().toISOString(),
+    }),
+    true,
+  );
+  const bootRes = await recoverOrphanDesktopBackend(staleBootPath, {
+    currentBootId: readLinuxBootId() ?? '11111111-1111-1111-1111-111111111111',
+  });
+  assert.equal(bootRes.reason, 'stale_boot_id');
+  assert.equal(isPidAlive(bystander.pid!), true);
+  assert.equal(readDesktopRecoveryRecord(staleBootPath), null);
+
+  const badTicksPath = join(stateDir, 'bad-ticks.json');
+  writeDesktopRecoveryRecord(badTicksPath, {
+    version: 1,
+    pid: bystander.pid!,
+    startTimeTicks: '9999999999',
+    bootId: readLinuxBootId(),
+    daemonEntrypoint: 'mlstackd.js',
+    startedAt: new Date().toISOString(),
+  });
+  const ticksRes = await recoverOrphanDesktopBackend(badTicksPath);
+  assert.equal(ticksRes.reason, 'start_time_mismatch');
+  assert.equal(isPidAlive(bystander.pid!), true);
+  assert.equal(readDesktopRecoveryRecord(badTicksPath), null);
+});
+
+test('startDesktopBackend recovers orphan mlstackd holding workbench.sqlite lock via PID-only SIGTERM', async t => {
+  const { repo, onCleanup } = withIsolatedRepo(t);
+  const here = dirname(fileURLToPath(import.meta.url));
+  const paths = resolveDesktopRuntimePaths({ startDir: here });
+  const stateDir = join(process.env.XDG_STATE_HOME!, 'mlstack');
+  mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+
+  // Spawn an orphan mlstackd process holding the exclusive workbench.sqlite lock.
+  const orphan = spawn(
+    process.execPath,
+    [
+      paths.daemonEntrypoint,
+      '--project',
+      repo,
+      '--host',
+      '127.0.0.1',
+      '--port',
+      '0',
+      '--static-dir',
+      paths.staticDir,
+      '--admin-token-stdin',
+      '--no-browser-local',
+      '--require-auth-for-reads',
+      '--json',
+      '--mock-acp',
+    ],
+    { stdio: ['pipe', 'pipe', 'pipe'] },
+  );
+  onCleanup(() => {
+    if (orphan.pid && isPidAlive(orphan.pid)) {
+      try {
+        process.kill(orphan.pid, 'SIGKILL');
+      } catch {
+        /* ignore */
+      }
+    }
+  });
+  orphan.stdin?.end(`${'o'.repeat(64)}\n`, 'utf8');
+
+  await new Promise<void>((resolveReady, rejectReady) => {
+    const timer = setTimeout(() => rejectReady(new Error('Orphan daemon startup timeout')), 8000);
+    let buf = '';
+    orphan.stdout?.setEncoding('utf8');
+    orphan.stdout?.on('data', chunk => {
+      buf += chunk;
+      if (buf.includes('"url"')) {
+        clearTimeout(timer);
+        resolveReady();
+      }
+    });
+    orphan.once('exit', code => {
+      clearTimeout(timer);
+      rejectReady(new Error(`Orphan exited early: ${String(code)}`));
+    });
+  });
+
+  assert.ok(orphan.pid && isPidAlive(orphan.pid));
+  const recoveryPath = join(stateDir, 'desktop-backend-recovery.json');
+  assert.equal(
+    writeDesktopRecoveryRecord(recoveryPath, {
+      version: 1,
+      pid: orphan.pid!,
+      startTimeTicks: readProcessStartTimeTicks(orphan.pid!),
+      bootId: readLinuxBootId(),
+      daemonEntrypoint: paths.daemonEntrypoint,
+      startedAt: new Date().toISOString(),
+    }),
+    true,
+  );
+
+  // New backend must terminate the orphan, release the SQLite lock, and start in persistent mode.
+  const fresh = await startDesktopBackend({
+    projectRoot: repo,
+    daemonEntrypoint: paths.daemonEntrypoint,
+    staticDir: paths.staticDir,
+    mockAcp: true,
+    stateDir,
+  });
+  onCleanup(() => fresh.stop());
+
+  assert.equal(isPidAlive(orphan.pid!), false, 'orphan mlstackd must be terminated before spawn');
+  const regRes = await fetch(`${fresh.url}/api/projects`, {
+    headers: { 'X-MLStack-Token': fresh.token },
+  });
+  assert.equal(regRes.status, 200);
+  const reg = (await regRes.json()) as { storage_status?: { mode: string } };
+  assert.equal(reg.storage_status?.mode, 'persistent');
+
+  await fresh.stop();
 });

@@ -425,8 +425,8 @@ export const EvidenceAndDecision: React.FC<EvidenceAndDecisionProps> = ({
             </p>
           ) : runDiffError ? (
             <EmptyState
-              title={`Failed to load diff for ${selectedRunId}`}
-              description={runDiffError}
+              title={`Failed to load diff for ${selectedRunId}: ${runDiffError}`}
+              description="Check the daemon connection and retry loading the diff patch."
               action={
                 onRefreshEvidence ? (
                   <button type="button" className="btn-primary btn-compact" onClick={onRefreshEvidence}>
@@ -500,8 +500,8 @@ export const EvidenceAndDecision: React.FC<EvidenceAndDecisionProps> = ({
             </p>
           ) : runLogsError ? (
             <EmptyState
-              title={`Failed to load logs for ${selectedRunId}`}
-              description={runLogsError}
+              title={`Failed to load logs for ${selectedRunId}: ${runLogsError}`}
+              description="Check the daemon connection and retry loading stdout/stderr logs."
               action={
                 onRefreshEvidence ? (
                   <button type="button" className="btn-primary btn-compact" onClick={onRefreshEvidence}>
