@@ -15,6 +15,8 @@ import type {
   PreparedStudyApprovalResponse,
   PreparedUnlockApprovalResponse,
   ProvidersResponse,
+  ProviderSignedInState,
+  ProviderSummary,
   ReportDataResponse,
   RunDetailResponse,
   RunDiffResponse,
@@ -470,9 +472,15 @@ export function projectApi(project: string, tab: string, thread: string | null, 
       provider_id: string;
       ok: boolean;
       state: string;
+      installed?: boolean;
+      signed_in?: ProviderSignedInState;
+      verified?: boolean;
+      checked_at?: string | null;
+      sign_in_command?: string | null;
       detail: string;
       action: string | null;
       config: AgentSessionConfig | null;
+      provider?: ProviderSummary | null;
     }>(`/api/providers/${encodeURIComponent(providerId)}/check`, { method: 'POST', body: '{}' });
 
   const fetchStudyAgentConfig = (studyId: string) =>
@@ -495,7 +503,19 @@ export function projectApi(project: string, tab: string, thread: string | null, 
     );
 
   const checkAgent = (provider?: string) =>
-    apiFetch<{ state: string; detail: string; action?: string | null; config?: AgentSessionConfig | null }>(
+    apiFetch<{
+      ok?: boolean;
+      state: string;
+      installed?: boolean;
+      signed_in?: ProviderSignedInState;
+      verified?: boolean;
+      checked_at?: string | null;
+      sign_in_command?: string | null;
+      detail: string;
+      action?: string | null;
+      config?: AgentSessionConfig | null;
+      provider?: ProviderSummary | null;
+    }>(
       provider ? `/api/providers/${encodeURIComponent(provider)}/check` : '/api/chat/check',
       { method: 'POST', body: '{}' },
     );
@@ -598,8 +618,41 @@ export const revokeMobileSessions = () =>
     { method: 'POST', body: '{}' },
   );
 
+export const fetchGlobalProviders = () => request<ProvidersResponse>('/api/providers');
+
+export const checkGlobalProvider = (providerId: string) =>
+  request<{
+    provider_id: string;
+    ok: boolean;
+    state: string;
+    installed?: boolean;
+    signed_in?: ProviderSignedInState;
+    verified?: boolean;
+    checked_at?: string | null;
+    sign_in_command?: string | null;
+    detail: string;
+    action: string | null;
+    config: AgentSessionConfig | null;
+    provider?: ProviderSummary | null;
+  }>(`/api/providers/${encodeURIComponent(providerId)}/check`, {
+    method: 'POST',
+    body: '{}',
+  });
+
 export const checkAgent = (provider?: string) =>
-  request<{ state?: string; detail: string; action?: string | null; config?: AgentSessionConfig | null }>(
+  request<{
+    ok?: boolean;
+    state?: string;
+    installed?: boolean;
+    signed_in?: ProviderSignedInState;
+    verified?: boolean;
+    checked_at?: string | null;
+    sign_in_command?: string | null;
+    detail: string;
+    action?: string | null;
+    config?: AgentSessionConfig | null;
+    provider?: ProviderSummary | null;
+  }>(
     provider ? `/api/providers/${encodeURIComponent(provider)}/check` : '/api/chat/check',
     { method: 'POST', body: '{}' },
   );

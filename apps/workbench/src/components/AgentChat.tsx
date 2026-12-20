@@ -14,6 +14,7 @@ import type {
 } from '../types.js';
 import { Copy, RichText } from './RichText.js';
 import { Disclosure } from './ui/Disclosure.js';
+import { ProviderSetupPanel } from './ProviderSetupPanel.js';
 import { getChatSendBlockReason, providerModelKey } from '../provider-models.js';
 
 export const MAX_CHAT_ATTACHMENTS = 4;
@@ -181,6 +182,7 @@ export default function AgentChat(props: ChatPanelProps) {
   const { messages, busy, turnId, liveEvents, mode, onSend, draft, onDraftChange, available, acpMode } = props;
   const [checking, setChecking] = useState(false);
   const [diagnostic, setDiagnostic] = useState('');
+  const [showProviderSetup, setShowProviderSetup] = useState(false);
   const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
   const [attachError, setAttachError] = useState('');
   const attachmentsRef = useRef<PendingAttachment[]>([]);
@@ -320,6 +322,48 @@ export default function AgentChat(props: ChatPanelProps) {
   const effectiveAvailable = activeProvider ? Boolean(activeProvider.available && available) : Boolean(available);
   const effectiveDetail = activeProvider ? activeProvider.detail : props.acpDetail;
   const providerLabel = activeProvider ? activeProvider.label : 'Antigravity';
+  const idleStatusSuffix = (() => {
+    if (!activeProvider) return 'idle';
+    if (activeProvider.authState === 'auth_required') return 'sign in required';
+    if (activeProvider.authState === 'unverified' || activeProvider.verified === false) return 'not verified';
+    if (
+      activeProvider.authState === 'failed' ||
+      activeProvider.authState === 'timeout' ||
+      activeProvider.authState === 'protocol_error'
+    ) {
+      return 'check failed';
+    }
+    return activeProvider.verified === true ? 'verified' : 'idle';
+  })();
+  const authRequiredAlertText = (() => {
+    if (activeProvider?.signInCommand) {
+      return `Sign in to ${providerLabel} with \`${activeProvider.signInCommand}\` in your terminal, then verify the connection. `;
+    }
+    if (activeProvider?.action) {
+      return `${activeProvider.action} `;
+    }
+    return `Sign in to ${providerLabel} in your terminal and verify the connection. `;
+  })();
+  const runVerifyConnection = async (targetProviderId?: string) => {
+    const target = targetProviderId ?? (activeProviderId || undefined);
+    setChecking(true);
+    try {
+      if (target && props.onVerifyProvider) {
+        const res = await props.onVerifyProvider(target);
+        if (res) {
+          setDiagnostic(res.action ? `${res.detail} ${res.action}` : res.detail);
+        }
+        return;
+      }
+      const res = await (props.checkConnection ?? checkAgent)(target);
+      setDiagnostic(res.action ? `${res.detail} ${res.action}` : res.detail);
+      if (res.config !== undefined) props.onAgentConfigUpdate?.(res.config ?? null, target);
+    } catch {
+      setDiagnostic('Could not check provider connection. Verify the workbench connection.');
+    } finally {
+      setChecking(false);
+    }
+  };
   const sendBlockReason = getChatSendBlockReason({
     archived: props.archived,
     available: effectiveAvailable,
@@ -338,24 +382,41 @@ export default function AgentChat(props: ChatPanelProps) {
           title={effectiveDetail}
         >
           {acpMode === 'mock' ? 'Offline mock' : !effectiveAvailable ? `${providerLabel} · ${activeProvider?.authState === 'auth_required' ? 'sign in required' : 'offline'}`
-            : connected ? `${providerLabel} · active` : busy ? 'Connecting…' : `${providerLabel} · ${activeProvider?.authState === 'auth_required' ? 'sign in required' : 'idle'}`}
+            : connected ? `${providerLabel} · active` : busy ? 'Connecting…' : `${providerLabel} · ${idleStatusSuffix}`}
         </span>
       </div>
-      {(!props.workspace || acpMode !== 'mock') && <small className="acp-detail">{effectiveDetail} {acpMode !== 'mock' &&
-        <button disabled={busy || checking} onClick={async () => {
-          setChecking(true);
-          try {
-            const res = await (props.checkConnection ?? checkAgent)(activeProviderId || undefined);
-            setDiagnostic(res.action ? `${res.detail} ${res.action}` : res.detail);
-            if (res.config !== undefined) props.onAgentConfigUpdate?.(res.config ?? null, activeProviderId || undefined);
-          } catch {
-            setDiagnostic('Could not check provider connection. Verify the workbench connection.');
-          } finally {
-            setChecking(false);
-          }
-        }}>{checking ? 'Checking…' : 'Check connection'}</button>}
+      {(!props.workspace || acpMode !== 'mock') && <small className="acp-detail">{effectiveDetail} {acpMode !== 'mock' && <>
+        <button type="button" disabled={busy || checking} onClick={() => void runVerifyConnection()}>
+          {checking ? 'Verifying…' : activeProvider?.verified ? 'Re-verify' : 'Verify connection'}
+        </button>
+        {props.providers && props.providers.length > 0 && (
+          <button
+            type="button"
+            aria-expanded={showProviderSetup}
+            onClick={() => setShowProviderSetup(prev => !prev)}
+          >
+            {showProviderSetup ? 'Hide setup' : 'Provider setup'}
+          </button>
+        )}
+      </>}
       </small>}
       {diagnostic && <small role="status" className="acp-detail">{diagnostic}</small>}
+      {showProviderSetup && props.providers && props.providers.length > 0 && (
+        <ProviderSetupPanel
+          compact
+          providers={props.providers}
+          defaultProvider={props.defaultProvider}
+          selectedProviderId={activeProviderId || null}
+          acpMode={acpMode}
+          onSelectProvider={props.onProviderChange ? id => {
+            setDiagnostic('');
+            props.onProviderChange?.(id);
+          } : undefined}
+          onVerifyProvider={async id => {
+            await runVerifyConnection(id);
+          }}
+        />
+      )}
       <ThreadPrimitive.Viewport className="conversation-feed">
         {!messages.length && <div className="intro">
           {props.workspace && props.onboarding ? <>
@@ -375,9 +436,14 @@ export default function AgentChat(props: ChatPanelProps) {
         </ThreadPrimitive.ScrollToBottom>
         {previous?.role === 'user' && last?.role === 'assistant' &&
           (last.status === 'failed' || last.status === 'timeout' || last.status === 'cancelled') &&
-          <div role="alert" className="chat-alert">{last.events?.some(event => event.state === 'auth_required') ? 'Sign in with agy and check the connection. '
+          <div role="alert" className="chat-alert">{last.events?.some(event => event.state === 'auth_required') ? authRequiredAlertText
               : last.status === 'timeout' ? 'Check the connection or try a shorter prompt. '
               : last.status === 'failed' ? 'Check the agent connection before resending. ' : 'Generation stopped. '}{last.mode !== 'discuss' && 'Check for partial changes.'}
+            {last.events?.some(event => event.state === 'auth_required') && acpMode !== 'mock' && (
+              <button type="button" disabled={busy || checking} onClick={() => void runVerifyConnection()}>
+                {checking ? 'Verifying…' : 'Verify connection'}
+              </button>
+            )}
             <button disabled={!!draft} onClick={() => onDraftChange(previous.text)}>Restore prompt</button>
             {last.mode === 'discuss' && mode === 'discuss' && last.status !== 'cancelled' &&
               <button disabled={!available} onClick={() => runtime.thread.append(previous.text)}>Retry</button>}

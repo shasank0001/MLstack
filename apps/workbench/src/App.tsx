@@ -231,6 +231,7 @@ function WorkspaceStage({
     approveUnlock,
     cancelChatTurn,
     cancelRun,
+    checkProvider,
     fetchCompare,
     fetchDecisionReport,
     fetchHealth,
@@ -647,6 +648,58 @@ function WorkspaceStage({
   const handleRefreshStudyAgentOptions = useCallback(() => {
     setStudyOptionsRefreshNonce(n => n + 1);
   }, []);
+
+  const handleVerifyProvider = useCallback(
+    async (providerId: string) => {
+      try {
+        const res = await checkProvider(providerId);
+        const targetId = res.provider_id || providerId;
+        const nextConfig = res.config ?? null;
+        setProviders(prev =>
+          prev.map(p => {
+            if (p.id !== targetId) return p;
+            if (res.provider) return res.provider;
+            return {
+              ...p,
+              installed: res.installed ?? p.installed ?? p.available,
+              signedIn: res.signed_in ?? p.signedIn,
+              verified: res.verified ?? (res.ok && res.state === 'ready'),
+              checkedAt: res.checked_at ?? new Date().toISOString(),
+              signInCommand: res.sign_in_command ?? p.signInCommand ?? null,
+              authState: res.state as ProviderSummary['authState'],
+              detail: res.detail,
+              action: res.action,
+              sessionConfig: nextConfig ?? p.sessionConfig,
+            };
+          }),
+        );
+        const activeChatKey = providerMemoryKey(selectedProviderRef.current, defaultProviderRef.current);
+        const incomingKey = providerMemoryKey(targetId, defaultProviderRef.current);
+        if (incomingKey === activeChatKey) {
+          setAgentConfig(nextConfig);
+          setAgentConfigLoading(false);
+        }
+        const activeStudyKey = providerMemoryKey(studyAgentConfig.provider, defaultProviderRef.current);
+        if (incomingKey === activeStudyKey) {
+          setStudyProviderSessionConfig(nextConfig);
+          setStudyProviderConfigLoading(false);
+        }
+        void fetchHealth().then(setHealth).catch(() => {});
+        return {
+          ok: res.ok,
+          detail: res.detail,
+          action: res.action,
+          config: nextConfig,
+          provider: res.provider ?? null,
+        };
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        setNotice({ kind: 'error', text: `Could not verify provider "${providerId}": ${message}` });
+        return null;
+      }
+    },
+    [checkProvider, fetchHealth, studyAgentConfig.provider],
+  );
 
   const handleStudyAgentConfigChange = useCallback(
     (patch: Partial<StudyAgentConfig>) => {
@@ -1849,6 +1902,7 @@ function WorkspaceStage({
                 workspace
                 archived={Boolean(thread?.archived)}
                 checkConnection={api.checkAgent}
+                onVerifyProvider={handleVerifyProvider}
                 providers={providers}
                 defaultProvider={defaultProvider}
                 provider={selectedProvider}

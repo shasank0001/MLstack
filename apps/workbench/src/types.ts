@@ -16,17 +16,25 @@ export interface AgentSessionConfig {
 
 export type ProviderAuthState =
   | 'ready'
+  | 'unverified'
   | 'auth_required'
   | 'not_configured'
   | 'protocol_error'
   | 'timeout'
   | 'failed';
 
+export type ProviderSignedInState = 'yes' | 'no' | 'unknown';
+
 export interface ProviderSummary {
   id: string;
   label: string;
   kind: 'acp' | 'codex' | 'claude' | 'mock';
   available: boolean;
+  installed?: boolean;
+  signedIn?: ProviderSignedInState;
+  verified?: boolean;
+  checkedAt?: string | null;
+  signInCommand?: string | null;
   authState: ProviderAuthState;
   detail: string;
   action: string | null;
@@ -956,7 +964,22 @@ export interface ChatPanelProps {
   onboarding?: boolean;
   workspace?: boolean;
   archived?: boolean;
-  checkConnection?: (provider?: string) => Promise<{ state?: string; detail: string; action?: string | null; config?: AgentSessionConfig | null }>;
+  checkConnection?: (provider?: string) => Promise<{
+    ok?: boolean;
+    state?: string;
+    detail: string;
+    action?: string | null;
+    sign_in_command?: string | null;
+    config?: AgentSessionConfig | null;
+    provider?: ProviderSummary | null;
+  }>;
+  onVerifyProvider?: (providerId: string) => Promise<{
+    ok: boolean;
+    detail: string;
+    action?: string | null;
+    config?: AgentSessionConfig | null;
+    provider?: ProviderSummary | null;
+  } | null>;
   providers?: ProviderSummary[];
   defaultProvider?: string;
   provider?: string;
