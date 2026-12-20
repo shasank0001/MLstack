@@ -1,0 +1,290 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import type { AgentTurnRequest } from '@mlstack/autonomy';
+import { createStudy, Store } from '@mlstack/engine';
+import { opInit } from '@mlstack/cli';
+import {
+  createDaemonServer,
+  History,
+  type DaemonProviderRegistry,
+  type DaemonRegisteredProvider,
+} from '@mlstack/daemon';
+
+function makeMultiProviderRegistry(
+  providers: DaemonRegisteredProvider[],
+  defaultId = providers[0]!.id,
+): DaemonProviderRegistry {
+  return {
+    defaultProviderId: () => defaultId,
+    hasProvider: id => providers.some(p => p.id === id),
+    listProviders: () =>
+      providers.map(p => ({
+        id: p.id,
+        label: p.label,
+        kind: p.kind,
+        available: p.available,
+        authState: p.available ? 'ready' : 'auth_required',
+        detail: p.detail,
+        action: p.action,
+        sessionConfig: p.sessionConfig ?? null,
+      })),
+    resolveProvider: id => {
+      const target = id && id.trim() ? id.trim() : defaultId;
+      return providers.find(p => p.id === target) ?? null;
+    },
+    getAdapter: id => {
+      const target = id && id.trim() ? id.trim() : defaultId;
+      return providers.find(p => p.id === target)?.adapter ?? null;
+    },
+    checkProvider: async id => {
+      const target = id && id.trim() ? id.trim() : defaultId;
+      const p = providers.find(x => x.id === target);
+      return {
+        providerId: target,
+        ok: Boolean(p?.available),
+        state: p?.available ? 'ready' : 'auth_required',
+        detail: p?.detail ?? 'Unknown provider',
+        action: p?.action ?? null,
+        sessionConfig: p?.sessionConfig ?? null,
+      };
+    },
+  };
+}
+
+test('daemon routes per-thread and per-study provider/model/effort selections without silent substitution', async () => {
+  const work = mkdtempSync(join(tmpdir(), 'mlstack-providers-daemon-'));
+  const prevStateHome = process.env.XDG_STATE_HOME;
+  const stateHome = join(work, 'xdg-state');
+  mkdirSync(stateHome, { recursive: true, mode: 0o700 });
+  process.env.XDG_STATE_HOME = stateHome;
+
+  const projectRoot = join(work, 'repo');
+  mkdirSync(projectRoot, { recursive: true });
+  const store = new Store(projectRoot);
+  let studyId: string;
+  try {
+    opInit(store);
+    studyId = createStudy(store, 'Provider Routing Study', 'Test explicit provider routing').id;
+  } finally {
+    store.close();
+  }
+
+  const seenTurns: Array<{ provider: string; model?: string | null; effort?: string | null }> = [];
+  const registry = makeMultiProviderRegistry([
+    {
+      id: 'antigravity',
+      label: 'Antigravity',
+      kind: 'acp',
+      available: true,
+      detail: 'Antigravity ready',
+      action: null,
+      adapter: {
+        name: 'antigravity-acp',
+        async runTurn(req: AgentTurnRequest) {
+          seenTurns.push({ provider: 'antigravity', model: req.model, effort: req.effort });
+          return { summary: 'from antigravity', status: 'completed', transcriptRef: null };
+        },
+      },
+    },
+    {
+      id: 'codex',
+      label: 'Codex',
+      kind: 'codex',
+      available: true,
+      detail: 'Codex ready',
+      action: null,
+      sessionConfig: {
+        currentModel: 'gpt-5.4',
+        models: [{ value: 'gpt-5.4', name: 'GPT-5.4' }],
+        currentEffort: 'medium',
+        effortConfigId: 'effort',
+        efforts: [{ value: 'medium', name: 'Medium' }, { value: 'high', name: 'High' }],
+        effortsByModel: { 'gpt-5.4': ['medium', 'high'] },
+      },
+      adapter: {
+        name: 'codex-app-server',
+        async runTurn(req: AgentTurnRequest) {
+          seenTurns.push({ provider: 'codex', model: req.model, effort: req.effort });
+          return { summary: `from codex (${req.model}/${req.effort})`, status: 'completed', transcriptRef: null };
+        },
+      },
+    },
+    {
+      id: 'claude',
+      label: 'Claude Code',
+      kind: 'claude',
+      available: false,
+      detail: 'Sign in with claude login',
+      action: 'Run `claude login`',
+      adapter: null,
+    },
+  ]);
+
+  const adminToken = 'p'.repeat(40);
+  const daemon = await createDaemonServer({
+    projectRoot,
+    port: 0,
+    adminToken,
+    browserLocal: false,
+    providerRegistry: registry,
+    publishRuntimeFile: false,
+  });
+
+  try {
+    // 1. List providers & check specific provider
+    const listRes = await fetch(`${daemon.url}/api/providers`, {
+      headers: { 'X-MLStack-Token': adminToken },
+    });
+    assert.equal(listRes.status, 200);
+    const listData = (await listRes.json()) as { default_provider: string; providers: Array<{ id: string; available: boolean }> };
+    assert.equal(listData.default_provider, 'antigravity');
+    assert.deepEqual(listData.providers.map(p => p.id), ['antigravity', 'codex', 'claude']);
+
+    const checkClaude = await fetch(`${daemon.url}/api/providers/claude/check`, {
+      method: 'POST',
+      headers: { 'X-MLStack-Token': adminToken, 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+    assert.equal(checkClaude.status, 200);
+    const checkData = (await checkClaude.json()) as { ok: boolean; state: string };
+    assert.equal(checkData.ok, false);
+    assert.equal(checkData.state, 'auth_required');
+
+    // 2. Persist per-study provider/model/effort config
+    const saveStudyCfg = await fetch(`${daemon.url}/api/studies/${studyId}/agent-config`, {
+      method: 'POST',
+      headers: { 'X-MLStack-Token': adminToken, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ provider: 'codex', model: 'gpt-5.4', effort: 'high' }),
+    });
+    assert.equal(saveStudyCfg.status, 200);
+
+    const readStudyCfg = await fetch(`${daemon.url}/api/studies/${studyId}/agent-config`, {
+      headers: { 'X-MLStack-Token': adminToken },
+    });
+    assert.equal(readStudyCfg.status, 200);
+    const studyCfg = (await readStudyCfg.json()) as { config: { provider: string; model: string; effort: string } };
+    assert.deepEqual(studyCfg.config, { provider: 'codex', model: 'gpt-5.4', effort: 'high' });
+
+    // Unknown provider fails closed (400)
+    const badStudyCfg = await fetch(`${daemon.url}/api/studies/${studyId}/agent-config`, {
+      method: 'POST',
+      headers: { 'X-MLStack-Token': adminToken, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ provider: 'unknown-provider' }),
+    });
+    assert.equal(badStudyCfg.status, 400);
+
+    // 3. Per-thread saved provider/model/effort routes chat turn to Codex (not default Antigravity)
+    const projRes = await fetch(`${daemon.url}/api/projects`, {
+      headers: { 'X-MLStack-Token': adminToken },
+    });
+    const projId = ((await projRes.json()) as { launch: string }).launch;
+    const threadRes = await fetch(`${daemon.url}/api/projects/${projId}/threads`, {
+      method: 'POST',
+      headers: { 'X-MLStack-Token': adminToken, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ study_id: studyId, title: 'Codex Thread' }),
+    });
+    const thread = (await threadRes.json()) as { id: string };
+
+    const saveThread = await fetch(`${daemon.url}/api/projects/${projId}/threads/${thread.id}/save`, {
+      method: 'POST',
+      headers: { 'X-MLStack-Token': adminToken, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ draft: '', mode: 'discuss', provider: 'codex', model: 'gpt-5.4', effort: 'high' }),
+    });
+    assert.equal(saveThread.status, 200);
+    const savedThread = (await saveThread.json()) as { provider: string; model: string; effort: string };
+    assert.equal(savedThread.provider, 'codex');
+    assert.equal(savedThread.model, 'gpt-5.4');
+    assert.equal(savedThread.effort, 'high');
+
+    const turnRes = await fetch(`${daemon.url}/api/projects/${projId}/chat/turn`, {
+      method: 'POST',
+      headers: { 'X-MLStack-Token': adminToken, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        thread_id: thread.id,
+        study_id: studyId,
+        client_id: 'tab-1',
+        turn_id: 'turn-codex-1',
+        mode: 'discuss',
+        prompt: 'Analyze study',
+      }),
+    });
+    assert.equal(turnRes.status, 200);
+    const turnBody = (await turnRes.json()) as { provider: string; adapter: string; result: { summary: string } };
+    assert.equal(turnBody.provider, 'codex');
+    assert.equal(turnBody.adapter, 'codex-app-server');
+    assert.match(turnBody.result.summary, /gpt-5\.4\/high/);
+    assert.deepEqual(seenTurns[0], { provider: 'codex', model: 'gpt-5.4', effort: 'high' });
+
+    // 4. Selecting unavailable Claude returns HTTP 503 — NEVER silently falls back to Antigravity or Codex
+    const unavailTurn = await fetch(`${daemon.url}/api/chat/turn`, {
+      method: 'POST',
+      headers: { 'X-MLStack-Token': adminToken, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ provider: 'claude', mode: 'discuss', prompt: 'Hello' }),
+    });
+    assert.equal(unavailTurn.status, 503);
+    const unavailBody = (await unavailTurn.json()) as { error: string };
+    assert.match(unavailBody.error, /not silently substitute/i);
+    assert.equal(seenTurns.length, 1);
+
+    // 5. Auto Mode start with unavailable study provider fails closed (503)
+    const unavailAuto = await fetch(`${daemon.url}/api/studies/${studyId}/auto-mode/start`, {
+      method: 'POST',
+      headers: { 'X-MLStack-Token': adminToken, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ provider: 'claude' }),
+    });
+    assert.equal(unavailAuto.status, 503);
+  } finally {
+    await daemon.close();
+    if (prevStateHome === undefined) delete process.env.XDG_STATE_HOME;
+    else process.env.XDG_STATE_HOME = prevStateHome;
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test('History safely backs up and migrates workbench.sqlite from schema v2 to v3', () => {
+  const work = mkdtempSync(join(tmpdir(), 'mlstack-history-v2-v3-'));
+  const prevStateHome = process.env.XDG_STATE_HOME;
+  const stateHome = join(work, 'xdg-state');
+  const mlstackStateDir = join(stateHome, 'mlstack');
+  mkdirSync(mlstackStateDir, { recursive: true, mode: 0o700 });
+  process.env.XDG_STATE_HOME = stateHome;
+
+  const dbPath = join(mlstackStateDir, 'workbench.sqlite');
+  const legacyDb = new DatabaseSync(dbPath);
+  legacyDb.exec(`
+    CREATE TABLE projects(id TEXT PRIMARY KEY, root TEXT UNIQUE, identity TEXT UNIQUE, last_thread TEXT);
+    CREATE TABLE threads(id TEXT PRIMARY KEY, project_id TEXT REFERENCES projects ON DELETE CASCADE,
+      study_id TEXT, title TEXT, archived INTEGER DEFAULT 0, draft TEXT DEFAULT '', mode TEXT DEFAULT 'discuss',
+      created TEXT DEFAULT CURRENT_TIMESTAMP, updated TEXT DEFAULT CURRENT_TIMESTAMP);
+    CREATE TABLE turns(thread TEXT REFERENCES threads ON DELETE CASCADE, id TEXT, digest TEXT,
+      mode TEXT, prompt TEXT, answer TEXT, status TEXT, timestamp TEXT, evidence TEXT, position INTEGER,
+      PRIMARY KEY(thread,id));
+    CREATE TABLE cleared(thread TEXT REFERENCES threads ON DELETE CASCADE, id TEXT, PRIMARY KEY(thread,id));
+    PRAGMA user_version=2;
+  `);
+  legacyDb.close();
+  chmodSync(dbPath, 0o600);
+  const repoDir = join(work, 'repo');
+  mkdirSync(repoDir, { recursive: true });
+
+  try {
+    const history = new History(repoDir, 't'.repeat(32));
+    try {
+      assert.equal(history.warning, undefined);
+      const ver = Number(history.db.prepare('PRAGMA user_version').get()!.user_version);
+      assert.equal(ver, 3);
+      const backups = readdirSync(mlstackStateDir).filter(f => f.includes('.v2-') && f.endsWith('.bak'));
+      assert.equal(backups.length, 1, 'v2 -> v3 migration must create a .v2-*.bak backup');
+    } finally {
+      history.db.close();
+    }
+  } finally {
+    if (prevStateHome === undefined) delete process.env.XDG_STATE_HOME;
+    else process.env.XDG_STATE_HOME = prevStateHome;
+    rmSync(work, { recursive: true, force: true });
+  }
+});

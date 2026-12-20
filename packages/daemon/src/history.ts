@@ -101,27 +101,33 @@ function open(file: string) {
       ALTER TABLE projects ADD COLUMN last_thread TEXT;
       CREATE TABLE cleared(thread TEXT REFERENCES threads ON DELETE CASCADE, id TEXT, PRIMARY KEY(thread,id));
       PRAGMA user_version=2;`);
-    if (version < 3) db.exec(`
-      ALTER TABLE threads ADD COLUMN provider TEXT;
-      ALTER TABLE threads ADD COLUMN model TEXT;
-      ALTER TABLE threads ADD COLUMN effort TEXT;
-      CREATE TABLE study_agent_config(
-        project_id TEXT REFERENCES projects ON DELETE CASCADE,
-        study_id TEXT NOT NULL,
-        provider TEXT,
-        model TEXT,
-        effort TEXT,
-        updated TEXT DEFAULT CURRENT_TIMESTAMP,
-        PRIMARY KEY(project_id, study_id)
+    if (version < 3) {
+      const threadCols = new Set(
+        (db.prepare('PRAGMA table_info(threads)').all() as Array<{ name?: string }>).map(c => c.name),
       );
-      CREATE TABLE remote_pairing_grants(
-        code_hash TEXT PRIMARY KEY,
-        created_at TEXT NOT NULL,
-        expires_at TEXT NOT NULL,
-        redeemed_at TEXT,
-        created_by TEXT NOT NULL
-      );
-      PRAGMA user_version=3;`);
+      if (!threadCols.has('provider')) db.exec('ALTER TABLE threads ADD COLUMN provider TEXT;');
+      if (!threadCols.has('model')) db.exec('ALTER TABLE threads ADD COLUMN model TEXT;');
+      if (!threadCols.has('effort')) db.exec('ALTER TABLE threads ADD COLUMN effort TEXT;');
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS study_agent_config(
+          project_id TEXT REFERENCES projects ON DELETE CASCADE,
+          study_id TEXT NOT NULL,
+          provider TEXT,
+          model TEXT,
+          effort TEXT,
+          updated TEXT DEFAULT CURRENT_TIMESTAMP,
+          PRIMARY KEY(project_id, study_id)
+        );
+        CREATE TABLE IF NOT EXISTS remote_pairing_grants(
+          code_hash TEXT PRIMARY KEY,
+          created_at TEXT NOT NULL,
+          expires_at TEXT NOT NULL,
+          redeemed_at TEXT,
+          created_by TEXT NOT NULL
+        );
+        PRAGMA user_version=3;
+      `);
+    }
     db.exec("UPDATE turns SET status='interrupted',answer='Interrupted by restart.' WHERE status='running'; COMMIT");
     return db;
   } catch (error) {
