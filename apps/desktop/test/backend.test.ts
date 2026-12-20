@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { createServer } from 'node:http';
 import { EventEmitter, once } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -93,6 +94,44 @@ test('startDesktopBackend isolates desktop-admin secret from argv/env/HTML and s
 
   await backend.stop();
   assert.equal(isPidAlive(backend.pid), false, 'mlstackd must exit on backend.stop()');
+});
+
+test('Desktop refuses health redirects and a live daemon when offline mode was requested', async t => {
+  const { dir } = withIsolatedRepo(t);
+  let redirected = false;
+  let redirectHealth = true;
+  let probes = 0;
+  const server = createServer((req, res) => {
+    if (req.url !== '/api/health') redirected = true;
+    else if (redirectHealth) {
+      probes++;
+      res.writeHead(307, { Location: '/other' }).end();
+      return;
+    }
+    res.end(JSON.stringify({ ok: true, acp_mode: 'antigravity' }));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  const addr = server.address();
+  assert.ok(addr && typeof addr === 'object');
+  const daemonEntrypoint = join(dir, 'ready.mjs');
+  writeFileSync(daemonEntrypoint, `
+    console.log(JSON.stringify({ url: 'http://127.0.0.1:${addr.port}' }));
+    setInterval(() => {}, 1000);
+  `);
+  let pid = 0;
+  const start = () => startDesktopBackend({
+    daemonEntrypoint, staticDir: dir, mockAcp: true, startupTimeoutMs: 1500,
+    onSpawned: (_, childPid) => { pid = childPid; },
+  });
+  await assert.rejects(start, /Timed out polling/);
+  assert.ok(probes > 0);
+  assert.equal(redirected, false);
+  assert.equal(isPidAlive(pid), false);
+  redirectHealth = false;
+  await assert.rejects(start, /--mock-acp/);
+  assert.equal(isPidAlive(pid), false);
 });
 
 test('startDesktopBackend reports a daemon exit after readiness', { timeout: 10_000 }, async t => {

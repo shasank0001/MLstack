@@ -379,6 +379,7 @@ export async function startDesktopBackend(options: DesktopBackendOptions): Promi
         const res = await fetch(`${readyInfo.url}/api/health`, {
           headers: { 'X-MLStack-Token': token },
           signal: fetchSignal,
+          redirect: 'error',
         });
         if (res.ok) {
           const json = (await res.json()) as { ok?: boolean; version?: string; acp_mode?: 'antigravity' | 'mock' };
@@ -410,6 +411,9 @@ export async function startDesktopBackend(options: DesktopBackendOptions): Promi
 
     if (!healthy) {
       throw new Error(`Timed out polling /api/health on ${readyInfo.url}. ${stderrBuf.trim()}`);
+    }
+    if (options.mockAcp && acpMode !== 'mock') {
+      throw new Error('Requested --mock-acp but mlstackd did not confirm mock mode.');
     }
     if (options.signal?.aborted) throw new Error('Desktop backend startup aborted.');
     if (child.exitCode !== null || child.signalCode !== null) {

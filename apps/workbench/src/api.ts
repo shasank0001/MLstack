@@ -81,7 +81,8 @@ export function getResolvedApiBaseUrl(): string {
 }
 
 function buildRequestUrl(path: string, bootstrap: DesktopBootstrap | null): string {
-  if (bootstrap?.apiBaseUrl && path.startsWith('/')) {
+  if (!path.startsWith('/api/')) throw new Error('Expected a local /api/ path');
+  if (bootstrap?.apiBaseUrl) {
     return `${bootstrap.apiBaseUrl.replace(/\/+$/, '')}${path}`;
   }
   return path;
@@ -104,7 +105,7 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
     headers.set('Content-Type', 'application/json');
 
   }
-  const res = await fetch(buildRequestUrl(path, bootstrap), { ...init, headers });
+  const res = await fetch(buildRequestUrl(path, bootstrap), { ...init, headers, redirect: 'error' });
   const text = await res.text();
   let parsed: unknown = null;
   try {
@@ -147,6 +148,7 @@ export async function pickFolder(initialPath?: string): Promise<FolderPickerResp
   const res = await fetch(buildRequestUrl('/api/system/pick-folder', bootstrap), {
     method: 'POST',
     headers,
+    redirect: 'error',
     body: JSON.stringify(initialPath ? { initial_path: initialPath } : {}),
   });
   const text = await res.text();

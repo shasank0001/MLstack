@@ -82,12 +82,15 @@ test('Sprint 21 (1): api.ts caches window.mlstackDesktop.getBootstrap() in memor
     (env.dom.window as { mlstackDesktop?: MlstackDesktopBridge }).mlstackDesktop = bridge;
     globalThis.fetch = (async (input: string | URL, init?: RequestInit) => {
       const headers = new Headers(init?.headers ?? {});
+      assert.equal(init?.redirect, 'error');
       seen.push({ url: String(input), token: headers.get('X-MLStack-Token') });
       return Response.json({ ok: true });
     }) as typeof fetch;
 
     await Promise.all([request('/api/health'), request('/api/projects')]);
-    await request('/api/status');
+    await request('/api/status', { redirect: 'follow' });
+    await assert.rejects(request('https://example.invalid/api/status'), /local/);
+    await assert.rejects(request('//example.invalid/api/status'), /local/);
 
     assert.equal(bootstrapCalls, 1, 'getBootstrap must be called once and cached in memory');
     assert.equal(getResolvedApiBaseUrl(), 'http://127.0.0.1:44444');
