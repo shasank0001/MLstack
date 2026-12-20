@@ -9,8 +9,15 @@ import { EvidenceAndDecision } from './components/EvidenceAndDecision.js';
 import { ExperimentInspector } from './components/ExperimentInspector.js';
 import { ReadinessCard } from './components/ReadinessCard.js';
 import { ErrorBoundary } from './components/ui/ErrorBoundary.js';
+import { ConnectionStatusDot } from './components/ui/ConnectionStatusDot.js';
 import { NotificationToasts } from './components/ui/NotificationToasts.js';
 import { LoadingState } from './components/ui/PanelState.js';
+import {
+  buildSseStreamUrl,
+  connectionReducer,
+  createInitialConnectionState,
+  type ConnectionState,
+} from './connection.js';
 import {
   classifyAutoModeSseNotification,
   classifyLedgerSseNotification,
@@ -285,7 +292,13 @@ function WorkspaceStage({
   );
   const inspectorVisible = isStudyFirst || panel;
 
-  const [sseConnected, setSseConnected] = useState(false);
+  const [connectionState, setConnectionState] = useState<ConnectionState>(createInitialConnectionState);
+  const connectionStateRef = useRef<ConnectionState>(connectionState);
+  connectionStateRef.current = connectionState;
+  const manualReconnectRef = useRef<(() => void) | null>(null);
+  const handleReconnectNow = useCallback(() => {
+    manualReconnectRef.current?.();
+  }, []);
   const [modes, setModes] = useState<Record<string, AgentMode>>(() => ({
     [scope]: local?.mode ?? thread?.mode ?? 'discuss',
   }));
@@ -310,6 +323,10 @@ function WorkspaceStage({
   const [notice, setNotice] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
 
   const tabClientIdRef = useRef<string>(tab);
+  const syncRef = useRef<() => Promise<void>>(async () => {});
+  const scheduleRefreshRef = useRef<() => void>(() => {});
+  const pushNotificationRef = useRef<(note: WorkbenchNotification | null) => void>(() => {});
+  const triggerAutoRunDetailRefreshRef = useRef<(eventType?: string) => void>(() => {});
   const selectedStudyIdRef = useRef<string | null>(null);
   const selectedRunIdRef = useRef<string | null>(null);
   const inspectorVisibleRef = useRef(inspectorVisible);
@@ -421,8 +438,8 @@ function WorkspaceStage({
       } else {
         epochGuardRef.current.invalidate('studyDetails');
         setReadiness(null);
-        setTree([]);
-        setRuns([]);
+        setTree(prev => (prev.length === 0 ? prev : []));
+        setRuns(prev => (prev.length === 0 ? prev : []));
         setRunsError(null);
         setReportData(null);
         setDecision(null);
@@ -935,69 +952,156 @@ function WorkspaceStage({
     return () => clearInterval(timer);
   }, [sync, remoteBusy, thread]);
 
+  syncRef.current = sync;
+  scheduleRefreshRef.current = scheduleRefresh;
+  pushNotificationRef.current = pushNotification;
+  triggerAutoRunDetailRefreshRef.current = triggerAutoRunDetailRefresh;
+
   // Live SSE subscription scoped by this tab's client_id, active study, and optional thread_id.
+  // Callbacks are read through refs so re-renders never tear down and reopen the EventSource.
   useEffect(() => {
     const tabClientId = tabClientIdRef.current;
-    const studyQuery = selectedStudyId ?? '__none__';
-    const threadQuery = thread ? `&thread_id=${encodeURIComponent(thread.id)}` : '';
-    const url = `${getResolvedApiBaseUrl()}${api.prefix}/events/stream?access=${access}${threadQuery}&client_id=${encodeURIComponent(tabClientId)}&study=${encodeURIComponent(studyQuery)}`;
-    setSseConnected(false);
-    const es = new EventSource(url);
-    es.addEventListener('connected', () => {
-      setSseConnected(true);
-      scheduleRefresh();
-      if (thread) void sync().catch(() => {});
-      triggerAutoRunDetailRefresh();
-    });
-    let lastSequence = 0;
-    es.addEventListener('mlstack', (ev: MessageEvent) => {
-      try {
-        const parsed = JSON.parse(ev.data) as LedgerEvent;
-        if (parsed.project_id !== projectId || parsed.study_id !== selectedStudyId || parsed.seq <= lastSequence) return;
-        lastSequence = parsed.seq;
-        pushNotification(classifyLedgerSseNotification(parsed, studyTitleRef.current));
-        const activeRunId = selectedRunIdRef.current;
-        if (activeRunId && (parsed.run_id === activeRunId || parsed.aggregate_id === activeRunId)) {
-          triggerAutoRunDetailRefresh(parsed.type);
-        }
-      } catch {
-        /* ignore */
+    const threadId = thread?.id ?? null;
+    let disposed = false;
+    let activeEs: EventSource | null = null;
+    let retryTimer: number | null = null;
+
+    const dispatchConn = (action: Parameters<typeof connectionReducer>[1]): ConnectionState => {
+      const next = connectionReducer(connectionStateRef.current, action);
+      connectionStateRef.current = next;
+      setConnectionState(next);
+      return next;
+    };
+
+    const clearRetryTimer = () => {
+      if (retryTimer !== null) {
+        window.clearTimeout(retryTimer);
+        retryTimer = null;
       }
-      scheduleRefresh();
-    });
-    es.addEventListener('auto_mode_event', (ev: MessageEvent) => {
-      try {
-        const parsed = JSON.parse(ev.data) as {
-          study_id?: string;
-          event?: { type?: string; reason?: string; timestamp?: string };
-        };
-        if (parsed.study_id && parsed.study_id !== selectedStudyIdRef.current) return;
-        pushNotification(classifyAutoModeSseNotification(parsed, studyTitleRef.current));
-      } catch {
-        /* ignore */
+    };
+
+    const closeEs = () => {
+      if (activeEs) {
+        activeEs.close();
+        activeEs = null;
       }
-      scheduleRefresh();
-    });
-    if (thread) {
-      es.addEventListener('chat_event', (ev: MessageEvent) => {
+    };
+
+    const openStream = (state: ConnectionState) => {
+      if (disposed) return;
+      clearRetryTimer();
+      closeEs();
+
+      const gen = state.generation;
+      const url = buildSseStreamUrl({
+        baseUrl: getResolvedApiBaseUrl(),
+        apiPrefix: api.prefix,
+        access,
+        clientId: tabClientId,
+        studyId: selectedStudyId,
+        threadId,
+        sinceSeq: state.lastSequence,
+      });
+
+      const es = new EventSource(url);
+      activeEs = es;
+
+      es.addEventListener('connected', () => {
+        if (disposed || connectionStateRef.current.generation !== gen) return;
+        dispatchConn({ type: 'connected', generation: gen, now: Date.now() });
+        scheduleRefreshRef.current();
+        if (threadId) void syncRef.current().catch(() => {});
+        triggerAutoRunDetailRefreshRef.current();
+      });
+
+      es.addEventListener('mlstack', (ev: MessageEvent) => {
+        if (disposed || connectionStateRef.current.generation !== gen) return;
         try {
-          const parsed = JSON.parse(ev.data) as ChatSsePayload;
-          if (parsed.project_id !== projectId || parsed.thread_id !== thread.id) return;
-          setChatState(prev => acceptScopedChatSseEvent(prev, parsed, tabClientId));
+          const parsed = JSON.parse(ev.data) as LedgerEvent;
+          if (
+            parsed.project_id !== projectId ||
+            parsed.study_id !== selectedStudyIdRef.current ||
+            parsed.seq <= connectionStateRef.current.lastSequence
+          ) {
+            return;
+          }
+          dispatchConn({ type: 'event_seq', generation: gen, seq: parsed.seq });
+          pushNotificationRef.current(classifyLedgerSseNotification(parsed, studyTitleRef.current));
+          const activeRunId = selectedRunIdRef.current;
+          if (activeRunId && (parsed.run_id === activeRunId || parsed.aggregate_id === activeRunId)) {
+            triggerAutoRunDetailRefreshRef.current(parsed.type);
+          }
         } catch {
           /* ignore */
         }
+        scheduleRefreshRef.current();
       });
-    }
-    es.onerror = () => setSseConnected(false);
+
+      es.addEventListener('auto_mode_event', (ev: MessageEvent) => {
+        if (disposed || connectionStateRef.current.generation !== gen) return;
+        try {
+          const parsed = JSON.parse(ev.data) as {
+            study_id?: string;
+            event?: { type?: string; reason?: string; timestamp?: string };
+          };
+          if (parsed.study_id && parsed.study_id !== selectedStudyIdRef.current) return;
+          pushNotificationRef.current(classifyAutoModeSseNotification(parsed, studyTitleRef.current));
+        } catch {
+          /* ignore */
+        }
+        scheduleRefreshRef.current();
+      });
+
+      if (threadId) {
+        es.addEventListener('chat_event', (ev: MessageEvent) => {
+          if (disposed || connectionStateRef.current.generation !== gen) return;
+          try {
+            const parsed = JSON.parse(ev.data) as ChatSsePayload;
+            if (parsed.project_id !== projectId || parsed.thread_id !== threadId) return;
+            setChatState(prev => acceptScopedChatSseEvent(prev, parsed, tabClientId));
+          } catch {
+            /* ignore */
+          }
+        });
+      }
+
+      es.onerror = () => {
+        if (disposed || connectionStateRef.current.generation !== gen) return;
+        // Close immediately so the browser does not compete with our equal-jitter backoff & `since` resume.
+        closeEs();
+        const now = Date.now();
+        const next = dispatchConn({ type: 'failed', generation: gen, now, error: 'Stream interrupted' });
+        const delayMs = next.retryAt !== null ? Math.max(250, next.retryAt - now) : 1_000;
+        clearRetryTimer();
+        retryTimer = window.setTimeout(() => {
+          retryTimer = null;
+          if (disposed) return;
+          const reconnectState = dispatchConn({ type: 'connect', now: Date.now() });
+          openStream(reconnectState);
+        }, delayMs);
+      };
+    };
+
+    manualReconnectRef.current = () => {
+      if (disposed) return;
+      const next = dispatchConn({ type: 'manual_reconnect', now: Date.now() });
+      openStream(next);
+    };
+
+    const initial = dispatchConn({ type: 'reset' });
+    openStream(initial);
+
     return () => {
-      es.close();
+      disposed = true;
+      manualReconnectRef.current = null;
+      clearRetryTimer();
+      closeEs();
       if (refreshTimerRef.current !== null) {
         clearTimeout(refreshTimerRef.current);
         refreshTimerRef.current = null;
       }
     };
-  }, [api.prefix, access, projectId, selectedStudyId, thread?.id, scheduleRefresh, pushNotification, sync, triggerAutoRunDetailRefresh]);
+  }, [api.prefix, access, projectId, selectedStudyId, thread?.id]);
 
   const runAction = async <T = void,>(
     label: string | ((result: T) => string),
@@ -1462,7 +1566,13 @@ function WorkspaceStage({
           <b>{studyTitle}</b>
           <span className="badge">{selectedStudy?.mode ?? studyOverview?.mode ?? 'study'}</span>
           {selectedStudy && <span className="badge">{selectedStudy.status} · ep {selectedStudy.protocol_epoch ?? 1}</span>}
-          <small className="push">{sseConnected ? 'Live' : 'Reconnecting…'}</small>
+          <span className="push">
+            <ConnectionStatusDot
+              state={connectionState}
+              onReconnectNow={handleReconnectNow}
+              connectedLabel="Live"
+            />
+          </span>
           <OpenInIdeButton
             projectRoot={resolvedProjectRoot}
             editors={editors}
@@ -1553,7 +1663,13 @@ function WorkspaceStage({
       <header className="bar thread-bar">
         <span title={health?.project}>{health?.project.split('/').at(-1)} /</span>
         <b title={selectedStudy?.title ?? 'Onboarding'}>{thread?.title ?? 'Workspace'}</b>
-        <small className="push">{!sseConnected ? 'Reconnecting…' : thread?.archived ? 'Archived' : temporary ? 'Temporary' : unsaved ? 'Unsaved' : 'Saved'}</small>
+        <span className="push">
+          <ConnectionStatusDot
+            state={connectionState}
+            onReconnectNow={handleReconnectNow}
+            connectedLabel={thread?.archived ? 'Archived' : temporary ? 'Temporary' : unsaved ? 'Unsaved' : 'Saved'}
+          />
+        </span>
         <OpenInIdeButton
           projectRoot={resolvedProjectRoot}
           editors={editors}

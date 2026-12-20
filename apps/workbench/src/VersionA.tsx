@@ -642,6 +642,10 @@ export function VersionA({
 
   const availableThread =
     activeThread && view?.threads.find(t => t.id === activeThread.id && t.study_id === activeThread.study_id);
+  const resolvedThread = useMemo(
+    () => (activeThread && availableThread ? { ...activeThread, archived: availableThread.archived } : null),
+    [activeThread, availableThread?.archived],
+  );
   const availableStudy =
     activeView?.kind === 'study' ? view?.studies.find(s => s.id === activeView.studyId) : undefined;
 
@@ -814,9 +818,9 @@ export function VersionA({
             if (current) create(current, targetStudy);
           },
         })
-      ) : activeThread && registry && current?.online && availableThread ? (
+      ) : resolvedThread && registry && current?.online ? (
         render({
-          thread: { ...activeThread, archived: availableThread.archived },
+          thread: resolvedThread,
           projectRoot: current.root,
           editors: desktopEditors,
           tab,
@@ -835,7 +839,7 @@ export function VersionA({
           onOpenStudyDashboard: renderStudy ? sid => selectStudy(current.id, sid) : undefined,
           onOpenPalette: () => setPaletteOpen(true),
           onRegisterPaletteActions: setWorkspacePalette,
-          linkedThreads: linkedThreadsForStudy(activeThread.study_id),
+          linkedThreads: linkedThreadsForStudy(resolvedThread.study_id),
           onSelectThread: tid => void select(current.id, view, tid),
           onNewStudyThread: sid => {
             const targetStudy = view?.studies.find(s => s.id === sid);
