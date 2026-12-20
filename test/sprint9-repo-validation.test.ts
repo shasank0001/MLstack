@@ -389,6 +389,8 @@ if structured and os.environ.get('MLSTACK_METRICS_JSONL_PATH'):
 
 test('Repo 3 (Messy Existing Repo archetype): LoRA adapter fine-tuning — reported import blocked -> fresh managed baseline -> readiness -> compare', async () => {
   const root = mkdtempSync(join(tmpdir(), 'mlstack-s9-lora-'));
+  const prevGpuIds = process.env.MLSTACK_GPU_IDS;
+  process.env.MLSTACK_GPU_IDS = '0';
   try {
     writeFileSync(join(root, '.gitignore'), '.mlstack/\n__pycache__/\n');
     writeFileSync(join(root, 'notes.txt'), 'old_exp.py got maybe 0.08 val_mse last Tuesday? lost the script flags.\n');
@@ -586,6 +588,8 @@ if os.environ.get('MLSTACK_METRICS_JSONL_PATH'):
       store.close();
     }
   } finally {
+    if (prevGpuIds === undefined) delete process.env.MLSTACK_GPU_IDS;
+    else process.env.MLSTACK_GPU_IDS = prevGpuIds;
     rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
