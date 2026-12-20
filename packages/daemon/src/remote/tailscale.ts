@@ -55,33 +55,48 @@ function cleanDnsName(raw: unknown): string | null {
   return trimmed;
 }
 
-function inspectServeOwner(serveJsonRaw: string, httpsPort: number, expectedTarget: string): 'none' | 'ours' | 'other' {
+function inspectServeOwner(
+  serveJsonRaw: string,
+  httpsPort: number,
+  expectedTarget: string,
+): 'none' | 'ours' | 'other' | 'invalid' {
   if (!serveJsonRaw.trim()) return 'none';
+  let parsed: unknown;
   try {
-    const parsed = JSON.parse(serveJsonRaw) as Record<string, unknown>;
-    const web = parsed.Web && typeof parsed.Web === 'object' ? (parsed.Web as Record<string, unknown>) : null;
-    if (!web) return 'none';
-    const portSuffix = `:${httpsPort}`;
-    for (const [hostPort, cfg] of Object.entries(web)) {
-      if (!hostPort.endsWith(portSuffix)) continue;
-      if (!cfg || typeof cfg !== 'object') continue;
-      const handlers = (cfg as Record<string, unknown>).Handlers;
-      if (!handlers || typeof handlers !== 'object') continue;
-      const rootHandler = (handlers as Record<string, unknown>)['/'];
-      if (!rootHandler || typeof rootHandler !== 'object') continue;
-      const proxy = (rootHandler as Record<string, unknown>).Proxy;
-      if (typeof proxy === 'string' && proxy.trim()) {
-        const normalizedProxy = proxy.trim().replace(/\/+$/, '');
-        if (normalizedProxy === expectedTarget || normalizedProxy === expectedTarget.replace('127.0.0.1', 'localhost')) {
-          return 'ours';
-        }
+    parsed = JSON.parse(serveJsonRaw);
+  } catch {
+    return 'invalid';
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return 'invalid';
+  const rec = parsed as Record<string, unknown>;
+  const web = rec.Web;
+  if (web === undefined || web === null) return 'none';
+  if (typeof web !== 'object' || Array.isArray(web)) return 'invalid';
+
+  const portSuffix = `:${httpsPort}`;
+  let matchedOurs = false;
+  for (const [hostPort, cfg] of Object.entries(web as Record<string, unknown>)) {
+    if (!hostPort.endsWith(portSuffix)) continue;
+    if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) return 'invalid';
+    const handlers = (cfg as Record<string, unknown>).Handlers;
+    if (!handlers || typeof handlers !== 'object' || Array.isArray(handlers)) return 'other';
+    const entries = Object.entries(handlers as Record<string, unknown>);
+    if (entries.length === 0) continue;
+    // Any handler other than our exact `/` proxy target belongs to another service.
+    for (const [routePath, handlerCfg] of entries) {
+      if (routePath !== '/') return 'other';
+      if (!handlerCfg || typeof handlerCfg !== 'object' || Array.isArray(handlerCfg)) return 'other';
+      const proxy = (handlerCfg as Record<string, unknown>).Proxy;
+      if (typeof proxy !== 'string' || !proxy.trim()) return 'other';
+      const normalizedProxy = proxy.trim().replace(/\/+$/, '');
+      if (normalizedProxy === expectedTarget || normalizedProxy === expectedTarget.replace('127.0.0.1', 'localhost')) {
+        matchedOurs = true;
+      } else {
         return 'other';
       }
     }
-    return 'none';
-  } catch {
-    return 'none';
   }
+  return matchedOurs ? 'ours' : 'none';
 }
 
 /**
@@ -102,11 +117,21 @@ export class TailscaleServeManager {
   private lastCheckedAt: string | null = null;
   private lastError: string | null = null;
   private healthTimer: ReturnType<typeof setInterval> | null = null;
+  private opQueue: Promise<void> = Promise.resolve();
 
   constructor(options: TailscaleServeOptions = {}) {
     this.runner = options.runner ?? defaultTailscaleRunner;
     this.httpsPort = options.httpsPort ?? 443;
     this.healthIntervalMs = Math.max(1000, options.healthIntervalMs ?? 30_000);
+  }
+
+  private serialize<T>(fn: () => Promise<T>): Promise<T> {
+    const next = this.opQueue.then(fn, fn);
+    this.opQueue = next.then(
+      () => {},
+      () => {},
+    );
+    return next;
   }
 
   getAllowedHost(): string | null {
@@ -158,103 +183,126 @@ export class TailscaleServeManager {
     return this.getStatus();
   }
 
-  async start(localPort: number): Promise<TailscaleServeStatus> {
-    if (!Number.isInteger(localPort) || localPort <= 0 || localPort > 65535) {
-      throw new Error(`Invalid local port for Tailscale Serve: ${String(localPort)}`);
-    }
-    const probed = await this.probe();
-    if (!probed.available || probed.tailscale_state !== 'Running' || !probed.dns_host) {
-      throw new Error(
-        probed.last_error ??
-          'Tailscale must be installed, signed in, and Running with MagicDNS enabled before starting Tailscale Serve.',
-      );
-    }
+  start(localPort: number): Promise<TailscaleServeStatus> {
+    return this.serialize(async () => {
+      if (!Number.isInteger(localPort) || localPort <= 0 || localPort > 65535) {
+        throw new Error(`Invalid local port for Tailscale Serve: ${String(localPort)}`);
+      }
+      const probed = await this.probe();
+      if (!probed.available || probed.tailscale_state !== 'Running' || !probed.dns_host) {
+        throw new Error(
+          probed.last_error ??
+            'Tailscale must be installed, signed in, and Running with MagicDNS enabled before starting Tailscale Serve.',
+        );
+      }
 
-    const target = `http://127.0.0.1:${localPort}`;
-    const serveStatus = await this.runner(['serve', 'status', '--json']);
-    if (serveStatus.ok) {
+      const target = `http://127.0.0.1:${localPort}`;
+      const serveStatus = await this.runner(['serve', 'status', '--json']);
+      if (!serveStatus.ok) {
+        this.lastError = serveStatus.stderr.trim().slice(0, 180) || 'Failed to inspect Tailscale Serve status';
+        throw new Error(`Refusing to modify Tailscale Serve: ${this.lastError}`);
+      }
       const owner = inspectServeOwner(serveStatus.stdout, this.httpsPort, target);
       if (owner === 'other') {
         throw new Error(
           `Tailscale Serve port ${this.httpsPort} is already configured for another local service. Refusing to overwrite an unowned route.`,
         );
       }
-    }
+      if (owner === 'invalid') {
+        throw new Error('Tailscale Serve returned malformed status JSON. Refusing to overwrite route fail-closed.');
+      }
 
-    const apply = await this.runner(['serve', '--bg', `--https=${this.httpsPort}`, target]);
-    if (!apply.ok) {
-      this.lastError = apply.stderr.trim().slice(0, 180) || 'Failed to configure Tailscale Serve';
-      throw new Error(this.lastError);
-    }
+      const apply = await this.runner(['serve', '--bg', `--https=${this.httpsPort}`, target]);
+      if (!apply.ok) {
+        this.lastError = apply.stderr.trim().slice(0, 180) || 'Failed to configure Tailscale Serve';
+        throw new Error(this.lastError);
+      }
 
-    this.localPort = localPort;
-    this.ownedByMlstack = true;
-    this.running = true;
-    this.lastError = null;
-    this.lastCheckedAt = new Date().toISOString();
+      this.localPort = localPort;
+      this.ownedByMlstack = true;
+      this.running = true;
+      this.lastError = null;
+      this.lastCheckedAt = new Date().toISOString();
 
-    if (!this.healthTimer) {
-      this.healthTimer = setInterval(() => {
-        void this.checkAndRepair().catch(() => {});
-      }, this.healthIntervalMs);
-      this.healthTimer.unref?.();
-    }
+      if (!this.healthTimer) {
+        this.healthTimer = setInterval(() => {
+          void this.checkAndRepair().catch(() => {});
+        }, this.healthIntervalMs);
+        this.healthTimer.unref?.();
+      }
 
-    return this.getStatus();
+      return this.getStatus();
+    });
   }
 
-  async checkAndRepair(): Promise<TailscaleServeStatus> {
-    if (!this.running || !this.ownedByMlstack || !this.localPort) return this.getStatus();
-    this.lastCheckedAt = new Date().toISOString();
-    const target = `http://127.0.0.1:${this.localPort}`;
-    const serveStatus = await this.runner(['serve', 'status', '--json']);
-    if (!serveStatus.ok) {
-      this.lastError = serveStatus.stderr.trim().slice(0, 180) || 'Tailscale Serve health check failed';
+  checkAndRepair(): Promise<TailscaleServeStatus> {
+    return this.serialize(async () => {
+      if (!this.running || !this.ownedByMlstack || !this.localPort) return this.getStatus();
+      this.lastCheckedAt = new Date().toISOString();
+      const target = `http://127.0.0.1:${this.localPort}`;
+      const serveStatus = await this.runner(['serve', 'status', '--json']);
+      if (!serveStatus.ok) {
+        this.lastError = serveStatus.stderr.trim().slice(0, 180) || 'Tailscale Serve health check failed';
+        return this.getStatus();
+      }
+      const owner = inspectServeOwner(serveStatus.stdout, this.httpsPort, target);
+      if (owner === 'ours') {
+        this.lastError = null;
+        return this.getStatus();
+      }
+      if (owner === 'other' || owner === 'invalid') {
+        this.running = false;
+        this.ownedByMlstack = false;
+        this.lastError =
+          owner === 'invalid'
+            ? 'Tailscale Serve returned malformed status JSON; stopping repair fail-closed.'
+            : `Tailscale Serve port ${this.httpsPort} was reassigned to another service; stopping repair.`;
+        if (this.healthTimer) {
+          clearInterval(this.healthTimer);
+          this.healthTimer = null;
+        }
+        return this.getStatus();
+      }
+      // Route vanished; re-apply cleanly
+      const repair = await this.runner(['serve', '--bg', `--https=${this.httpsPort}`, target]);
+      if (!repair.ok) {
+        this.lastError = repair.stderr.trim().slice(0, 180) || 'Tailscale Serve repair failed';
+      } else {
+        this.lastError = null;
+      }
       return this.getStatus();
-    }
-    const owner = inspectServeOwner(serveStatus.stdout, this.httpsPort, target);
-    if (owner === 'ours') {
-      this.lastError = null;
-      return this.getStatus();
-    }
-    if (owner === 'other') {
-      this.running = false;
-      this.ownedByMlstack = false;
-      this.lastError = `Tailscale Serve port ${this.httpsPort} was reassigned to another service; stopping repair.`;
+    });
+  }
+
+  stop(): Promise<TailscaleServeStatus> {
+    return this.serialize(async () => {
       if (this.healthTimer) {
         clearInterval(this.healthTimer);
         this.healthTimer = null;
       }
-      return this.getStatus();
-    }
-    // Route vanished; re-apply cleanly
-    const repair = await this.runner(['serve', '--bg', `--https=${this.httpsPort}`, target]);
-    if (!repair.ok) {
-      this.lastError = repair.stderr.trim().slice(0, 180) || 'Tailscale Serve repair failed';
-    } else {
-      this.lastError = null;
-    }
-    return this.getStatus();
-  }
-
-  async stop(): Promise<TailscaleServeStatus> {
-    if (this.healthTimer) {
-      clearInterval(this.healthTimer);
-      this.healthTimer = null;
-    }
-    if (this.ownedByMlstack && this.localPort !== null) {
-      const target = `http://127.0.0.1:${this.localPort}`;
-      const serveStatus = await this.runner(['serve', 'status', '--json']);
-      const owner = serveStatus.ok ? inspectServeOwner(serveStatus.stdout, this.httpsPort, target) : 'ours';
-      if (owner === 'ours') {
-        await this.runner(['serve', `--https=${this.httpsPort}`, 'off']).catch(() => {});
+      if (this.ownedByMlstack && this.localPort !== null) {
+        const target = `http://127.0.0.1:${this.localPort}`;
+        const serveStatus = await this.runner(['serve', 'status', '--json']);
+        if (!serveStatus.ok) {
+          this.lastError = serveStatus.stderr.trim().slice(0, 180) || 'Failed to verify Tailscale Serve ownership on stop';
+        } else {
+          const owner = inspectServeOwner(serveStatus.stdout, this.httpsPort, target);
+          if (owner === 'ours') {
+            const off = await this.runner(['serve', `--https=${this.httpsPort}`, 'off']);
+            if (!off.ok) {
+              this.lastError = off.stderr.trim().slice(0, 180) || 'Failed to turn off Tailscale Serve route';
+            } else {
+              this.lastError = null;
+            }
+          }
+        }
       }
-    }
-    this.running = false;
-    this.ownedByMlstack = false;
-    this.localPort = null;
-    this.lastCheckedAt = new Date().toISOString();
-    return this.getStatus();
+      this.running = false;
+      this.ownedByMlstack = false;
+      this.localPort = null;
+      this.lastCheckedAt = new Date().toISOString();
+      return this.getStatus();
+    });
   }
 }
 

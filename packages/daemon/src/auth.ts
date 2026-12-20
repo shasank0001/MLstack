@@ -5,6 +5,7 @@ import { isLoopbackAddress } from './net.js';
 import type { AuthenticatedSession, DaemonScope, DaemonTokenRole } from './types.js';
 
 export const DAEMON_AUTH_VERSION = 1 as const;
+export const DEFAULT_REMOTE_SESSION_TTL_MS = 12 * 60 * 60 * 1000;
 
 export const ALL_DAEMON_SCOPES: readonly DaemonScope[] = [
   'read',
@@ -119,21 +120,54 @@ export function extractRemoteMonitorCookie(req: IncomingMessage, expectedPort: n
   return matched;
 }
 
+export function hasReverseProxyHeaders(req: IncomingMessage): boolean {
+  return Boolean(
+    req.headers['x-forwarded-for'] !== undefined ||
+    req.headers['x-forwarded-host'] !== undefined ||
+    req.headers['x-forwarded-proto'] !== undefined ||
+    req.headers.forwarded !== undefined ||
+    req.headers['tailscale-user-login'] !== undefined,
+  );
+}
+
+export function isLoopbackHostHeader(req: IncomingMessage): boolean {
+  const hosts = req.headersDistinct.host;
+  if (!hosts || hosts.length !== 1) return false;
+  const raw = hosts[0]!.trim().toLowerCase();
+  if (raw.startsWith('[')) {
+    const close = raw.indexOf(']');
+    if (close === -1) return false;
+    return raw.slice(1, close) === '::1';
+  }
+  const hostOnly = raw.split(':', 1)[0] ?? '';
+  return hostOnly === '127.0.0.1' || hostOnly === 'localhost';
+}
+
 export function validateRemoteCookieCsrfHeaders(
   req: IncomingMessage,
 ): { ok: true } | { ok: false; reason: string } {
+  const method = (req.method ?? 'GET').toUpperCase();
+  const isMutation = method !== 'GET' && method !== 'HEAD';
+
   const fetchSites = req.headersDistinct['sec-fetch-site'];
+  let verifiedSameOriginFetchSite = false;
   if (fetchSites && fetchSites.length > 0) {
     if (fetchSites.length !== 1) {
       return { ok: false, reason: 'Duplicate Sec-Fetch-Site header rejected' };
     }
     const site = fetchSites[0]!.trim().toLowerCase();
-    if (site !== 'same-origin' && site !== 'none') {
+    if (isMutation) {
+      if (site !== 'same-origin') {
+        return { ok: false, reason: `Cross-site remote mutation blocked (Sec-Fetch-Site: ${site})` };
+      }
+      verifiedSameOriginFetchSite = true;
+    } else if (site !== 'same-origin' && site !== 'none') {
       return { ok: false, reason: `Cross-site remote request blocked (Sec-Fetch-Site: ${site})` };
     }
   }
 
   const origins = req.headersDistinct.origin;
+  let verifiedMatchingOrigin = false;
   if (origins && origins.length > 0) {
     if (origins.length !== 1) {
       return { ok: false, reason: 'Duplicate Origin header rejected' };
@@ -160,6 +194,15 @@ export function validateRemoteCookieCsrfHeaders(
     if (!reqHost || normalizedOriginHost !== normalizedReqHost) {
       return { ok: false, reason: `Origin host mismatch (expected ${reqHost}, received ${originHost})` };
     }
+    verifiedMatchingOrigin = true;
+  }
+
+  // Positive CSRF verification on cookie-authenticated mutations: do not allow omitting both headers.
+  if (isMutation && !verifiedSameOriginFetchSite && !verifiedMatchingOrigin) {
+    return {
+      ok: false,
+      reason: 'Cookie-authenticated mutations require Origin or Sec-Fetch-Site: same-origin',
+    };
   }
 
   return { ok: true };
@@ -220,6 +263,7 @@ export function validateBrowserCsrfHeaders(
 interface RegisteredCredential {
   secret: string;
   session: AuthenticatedSession;
+  expiresAtMs?: number;
 }
 
 export type AuthResult =
@@ -232,6 +276,7 @@ export interface DaemonAuthManagerOptions {
   remoteMonitorTokens?: string[];
   coordinatorToken?: string;
   requireAuthForReads?: boolean;
+  onRemoteSessionsRevoked?: () => void;
 }
 
 /**
@@ -248,10 +293,14 @@ export class DaemonAuthManager {
   readonly coordinatorToken: string;
   readonly requireAuthForReads: boolean;
   private readonly credentials: RegisteredCredential[] = [];
-  private readonly streamKeyToSession = new Map<string, AuthenticatedSession>();
+  private readonly streamKeyToCred = new Map<string, RegisteredCredential>();
+  private readonly revokeListeners = new Set<() => void>();
 
   constructor(options: DaemonAuthManagerOptions = {}) {
     this.requireAuthForReads = Boolean(options.requireAuthForReads);
+    if (options.onRemoteSessionsRevoked) {
+      this.revokeListeners.add(options.onRemoteSessionsRevoked);
+    }
 
     this.adminToken = options.adminToken ? validateSecretString(options.adminToken, 'adminToken') : null;
     if (this.adminToken) {
@@ -276,54 +325,92 @@ export class DaemonAuthManager {
     }
   }
 
-  private registerToken(role: DaemonTokenRole, secret: string): AuthenticatedSession {
+  onRemoteSessionsRevoked(listener: () => void): () => void {
+    this.revokeListeners.add(listener);
+    return () => this.revokeListeners.delete(listener);
+  }
+
+  private pruneExpiredCredentials(nowMs = Date.now()): void {
+    for (let i = this.credentials.length - 1; i >= 0; i--) {
+      const cred = this.credentials[i]!;
+      if (cred.expiresAtMs !== undefined && nowMs >= cred.expiresAtMs) {
+        this.streamKeyToCred.delete(cred.session.streamKey);
+        this.credentials.splice(i, 1);
+      }
+    }
+  }
+
+  private registerToken(role: DaemonTokenRole, secret: string, ttlMs?: number): AuthenticatedSession {
+    this.pruneExpiredCredentials();
     const existing = this.credentials.find(c => tokensMatch(c.secret, secret));
     if (existing) {
       throw new Error(`Duplicate daemon auth token registered (conflicts with role ${existing.session.role})`);
     }
     const streamKey = randomBytes(32).toString('hex');
+    const expiresAtMs = ttlMs !== undefined ? Date.now() + Math.max(1000, Math.floor(ttlMs)) : undefined;
     const session: AuthenticatedSession = {
       authVersion: DAEMON_AUTH_VERSION,
       role,
       scopes: ROLE_SCOPES[role],
       tokenId: tokenId(secret),
       streamKey,
+      ...(expiresAtMs !== undefined ? { expiresAt: new Date(expiresAtMs).toISOString() } : {}),
     };
-    this.credentials.push({ secret, session });
-    this.streamKeyToSession.set(streamKey, session);
+    const cred: RegisteredCredential = { secret, session, expiresAtMs };
+    this.credentials.push(cred);
+    this.streamKeyToCred.set(streamKey, cred);
     return session;
   }
 
-  issueRemoteMonitorToken(explicitToken?: string): {
+  issueRemoteMonitorToken(
+    explicitToken?: string,
+    options: { ttlMs?: number } = {},
+  ): {
     token: string;
     streamKey: string;
     role: 'remote-monitor';
     scopes: DaemonScope[];
+    expiresAt?: string;
   } {
     const token = explicitToken
       ? validateSecretString(explicitToken, 'remoteMonitorToken')
       : randomBytes(32).toString('hex');
-    const session = this.registerToken('remote-monitor', token);
+    const session = this.registerToken('remote-monitor', token, options.ttlMs);
     return {
       token,
       streamKey: session.streamKey,
       role: 'remote-monitor',
       scopes: [...session.scopes],
+      ...(session.expiresAt ? { expiresAt: session.expiresAt } : {}),
     };
   }
 
   activeRemoteMonitorCount(): number {
+    this.pruneExpiredCredentials();
     return this.credentials.filter(c => c.session.role === 'remote-monitor').length;
   }
 
+  isSessionActive(id: string): boolean {
+    this.pruneExpiredCredentials();
+    return this.credentials.some(c => c.session.tokenId === id);
+  }
+
   revokeRemoteMonitorSessions(): number {
+    this.pruneExpiredCredentials();
     let removed = 0;
     for (let i = this.credentials.length - 1; i >= 0; i--) {
       const cred = this.credentials[i]!;
       if (cred.session.role === 'remote-monitor') {
-        this.streamKeyToSession.delete(cred.session.streamKey);
+        this.streamKeyToCred.delete(cred.session.streamKey);
         this.credentials.splice(i, 1);
         removed++;
+      }
+    }
+    for (const listener of this.revokeListeners) {
+      try {
+        listener();
+      } catch {
+        /* ignore listener errors */
       }
     }
     return removed;
@@ -352,6 +439,7 @@ export class DaemonAuthManager {
 
   matchToken(raw: string | undefined): AuthenticatedSession | null {
     if (!raw) return null;
+    this.pruneExpiredCredentials();
     for (const cred of this.credentials) {
       if (tokensMatch(cred.secret, raw)) return cred.session;
     }
@@ -360,8 +448,9 @@ export class DaemonAuthManager {
 
   matchStreamKey(raw: string | undefined): AuthenticatedSession | null {
     if (!raw) return null;
-    for (const [key, session] of this.streamKeyToSession.entries()) {
-      if (tokensMatch(key, raw)) return session;
+    this.pruneExpiredCredentials();
+    for (const [key, cred] of this.streamKeyToCred.entries()) {
+      if (tokensMatch(key, raw)) return cred.session;
     }
     return null;
   }
@@ -376,6 +465,8 @@ export class DaemonAuthManager {
     options: { expectedPort: number; allowStreamAccessParam?: string | null },
   ): AuthResult {
     const loopback = isLoopbackAddress(req.socket.remoteAddress);
+    const proxied = hasReverseProxyHeaders(req);
+    const loopbackHost = isLoopbackHostHeader(req);
     const { token, conflict } = extractRequestToken(req);
     if (conflict) {
       return { ok: false, statusCode: 403, error: 'Conflicting or malformed authorization headers' };
@@ -387,8 +478,8 @@ export class DaemonAuthManager {
         return { ok: false, statusCode: 403, error: 'Missing or invalid session token (X-MLStack-Token)' };
       }
       if (session.role === 'browser-local') {
-        if (!loopback) {
-          return { ok: false, statusCode: 403, error: 'browser-local session tokens are restricted to loopback connections' };
+        if (!loopback || proxied || !loopbackHost) {
+          return { ok: false, statusCode: 403, error: 'browser-local session tokens are restricted to direct loopback connections' };
         }
         const csrf = validateBrowserCsrfHeaders(req, options.expectedPort);
         if (!csrf.ok) {
@@ -416,8 +507,8 @@ export class DaemonAuthManager {
       if (!streamSession) {
         return { ok: false, statusCode: 403, error: 'Invalid stream access key' };
       }
-      if (streamSession.role === 'browser-local' && !loopback) {
-        return { ok: false, statusCode: 403, error: 'browser-local stream access is restricted to loopback connections' };
+      if (streamSession.role === 'browser-local' && (!loopback || proxied || !loopbackHost)) {
+        return { ok: false, statusCode: 403, error: 'browser-local stream access is restricted to direct loopback connections' };
       }
       return {
         ok: true,
@@ -428,8 +519,8 @@ export class DaemonAuthManager {
       };
     }
 
-    if (!loopback) {
-      return { ok: false, statusCode: 403, error: 'Authentication required for non-loopback requests' };
+    if (!loopback || proxied || !loopbackHost) {
+      return { ok: false, statusCode: 403, error: 'Authentication required for non-loopback or proxied requests' };
     }
 
     // Even unauthenticated loopback requests must fail closed on cross-site browser headers.

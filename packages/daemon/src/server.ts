@@ -5,12 +5,12 @@ import { extname, join, normalize, resolve, sep } from 'node:path';
 import { alive, Store, type Job } from '@mlstack/engine';
 import { workbenchBindAddress } from '@mlstack/cli';
 import { ApprovalBindingStore } from './approvals.js';
-import { DaemonAuthManager } from './auth.js';
+import { DaemonAuthManager, hasReverseProxyHeaders, isLoopbackHostHeader } from './auth.js';
 import { AutoModeController } from './auto-mode-controller.js';
 import { History, conflict, type Project } from './history.js';
 import { sendJson } from './http-utils.js';
 import { MOCK_ACP_SESSION_CONFIG, MockAntigravityAcpAdapter } from './mock-acp.js';
-import { acceptsPrivateNetworkConnection, isAllowedHostHeader, isPrivateIpAddress } from './net.js';
+import { acceptsPrivateNetworkConnection, isAllowedHostHeader, isLoopbackAddress, isPrivateIpAddress } from './net.js';
 import { handleApprovalRoutes } from './routes/approvals.js';
 import { handleAutoModeRoutes } from './routes/auto-mode.js';
 import { handleChatRoutes } from './routes/chat.js';
@@ -298,7 +298,7 @@ export async function createDaemonServer(
   const { resolved: resolvedDefault, providerRegistry } = resolveProviders(options, launchRoot);
   const { adapter, acpMode, acpDetail } = resolvedDefault;
 
-  const serveStatic = (pathname: string, res: ServerResponse): void => {
+  const serveStatic = (req: IncomingMessage, pathname: string, res: ServerResponse): void => {
     if (!staticDir) {
       sendJson(res, 404, { error: 'Headless mlstackd serves /api/* endpoints only' });
       return;
@@ -331,8 +331,15 @@ export async function createDaemonServer(
 
     if (filePath === join(staticDir, 'index.html')) {
       const html = readFileSync(filePath, 'utf8');
-      // NEVER inject `desktop-admin` or `coordinator` tokens into static HTML; only `browser-local`.
-      const injected = auth.browserLocalToken
+      // NEVER inject `desktop-admin` or `coordinator` tokens into static HTML;
+      // only inject `browser-local` on direct loopback connections when Tailscale Serve is inactive.
+      const allowInjectBrowserLocal =
+        Boolean(auth.browserLocalToken) &&
+        !tailscale.getStatus().running &&
+        isLoopbackAddress(req.socket.remoteAddress) &&
+        !hasReverseProxyHeaders(req) &&
+        isLoopbackHostHeader(req);
+      const injected = allowInjectBrowserLocal
         ? (() => {
             const metaTag = `<meta name="mlstack-session-token" content="${auth.browserLocalToken}" />`;
             return html.includes('</head>')
@@ -378,6 +385,25 @@ export async function createDaemonServer(
     launchId ? (history.projects().find(p => p.id === launchId) ?? null) : null;
 
   const contexts = new Map<string, ProjectRouteContext>();
+
+  auth.onRemoteSessionsRevoked(() => {
+    for (const ctx of contexts.values()) {
+      for (const client of [...ctx.sseClients]) {
+        if (client.role === 'remote-monitor') {
+          if (client.close) {
+            client.close();
+          } else {
+            ctx.sseClients.delete(client);
+            try {
+              client.res.end();
+            } catch {
+              /* ignore */
+            }
+          }
+        }
+      }
+    }
+  });
 
   function jobs(p: Project, gpuOnly = false): boolean {
     if (!history.online(p)) return true;
@@ -576,6 +602,8 @@ export async function createDaemonServer(
     tailscale,
     pairingGrants,
     pairingTtlMs: options.pairingTtlMs,
+    remoteSessionTtlMs: options.remoteSessionTtlMs,
+    isLanReachable: () => allowPrivateNetwork && !isLoopbackAddress(host),
     getPort: () => actualPort,
     getBaseUrl: () => actualBaseUrl,
   };
@@ -709,7 +737,7 @@ export async function createDaemonServer(
           });
           res.end(renderPairingLandingHtml());
         } else {
-          serveStatic(urlObj.pathname, res);
+          serveStatic(req, urlObj.pathname, res);
         }
       } catch (error) {
         const statusCode =

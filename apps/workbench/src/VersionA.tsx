@@ -53,6 +53,21 @@ const base = (id: string) => '/api/projects/' + encodeURIComponent(id);
 const name = (p: Project) => p.root.split('/').at(-1)!;
 const short = (p: Project) => name(p).split(/[-_ ]+/).map(part => part[0]).join('').slice(0, 2).toUpperCase() || 'ML';
 
+function createClientTabId(): string {
+  if (typeof crypto !== 'undefined') {
+    if (typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+    if (typeof crypto.getRandomValues === 'function') {
+      const bytes = new Uint8Array(16);
+      crypto.getRandomValues(bytes);
+      bytes[6] = (bytes[6]! & 0x0f) | 0x40;
+      bytes[8] = (bytes[8]! & 0x3f) | 0x80;
+      const hex = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+      return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+    }
+  }
+  return `tab-${Date.now().toString(16)}-${Math.random().toString(16).slice(2, 14)}`;
+}
+
 export function Icon({ kind }: { kind: 'panel' | 'search' | 'add' | 'edit' | 'study' | 'moon' | 'chart' }) {
   switch (kind) {
     case 'panel': return <PanelLeft size={17} aria-hidden="true" />;
@@ -203,7 +218,7 @@ export function VersionA({
   const [hidden, setHidden] = useState<boolean>(() =>
     initialPrefs.sidebarHidden !== null ? initialPrefs.sidebarHidden : window.innerWidth < 760,
   );
-  const [tab] = useState(() => crypto.randomUUID());
+  const [tab] = useState(createClientTabId);
 
   const drafts = useRef<Conversation['drafts']>(new Map()).current;
   const pending = useRef<Conversation['pending']>(new Map()).current;

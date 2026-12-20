@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { remoteMonitorCookieName } from '../auth.js';
+import { DEFAULT_REMOTE_SESSION_TTL_MS, remoteMonitorCookieName } from '../auth.js';
 import { readJsonBody, sendJson } from '../http-utils.js';
 import { renderQrSvg } from '../remote/qr.js';
 import type { AuthenticatedSession } from '../types.js';
@@ -126,6 +126,15 @@ export async function handleRemoteRoutes(
 
   if (pathname === '/api/remote/tailscale/start' && method === 'POST') {
     requireDesktopAdmin(session);
+    // Tailscale Serve proxies external peers over loopback; refuse unless browser-local HTML
+    // token injection is disabled and read authentication is enforced.
+    if (daemon.auth.browserLocalToken !== null || !daemon.auth.requireAuthForReads) {
+      sendJson(res, 409, {
+        error:
+          'Tailscale Serve requires `--no-browser-local` and `--require-auth-for-reads` (standard MLStack Desktop mode) so remote peers cannot obtain browser-local privileges over loopback.',
+      });
+      return true;
+    }
     const port = daemon.getPort();
     try {
       const status = await daemon.tailscale.start(port);
@@ -148,14 +157,21 @@ export async function handleRemoteRoutes(
 
   if (pathname === '/api/remote/pairing' && method === 'POST') {
     const admin = requireDesktopAdmin(session);
+    const tsStatus = daemon.tailscale.getStatus();
+    const hasHttpsServe = tsStatus.running && Boolean(tsStatus.https_url);
+    const hasLanEndpoint = daemon.isLanReachable();
+    if (!hasHttpsServe && !hasLanEndpoint) {
+      sendJson(res, 409, {
+        error:
+          'Cannot issue a phone pairing QR code on a loopback-only listener (127.0.0.1). Start Tailscale Serve or bind mlstackd to a local LAN IP with --allow-private-network first.',
+      });
+      return true;
+    }
     const grant = daemon.pairingGrants.createGrant({
       createdBy: admin.tokenId,
       ttlMs: daemon.pairingTtlMs,
     });
-    const tsStatus = daemon.tailscale.getStatus();
-    const baseUrl = tsStatus.running && tsStatus.https_url
-      ? tsStatus.https_url
-      : daemon.getBaseUrl();
+    const baseUrl = hasHttpsServe ? tsStatus.https_url! : daemon.getBaseUrl();
     const pairingUrl = `${baseUrl.replace(/\/+$/, '')}/pair?code=${encodeURIComponent(grant.code)}`;
     const qrSvg = renderQrSvg(pairingUrl);
 
@@ -194,16 +210,19 @@ export async function handleRemoteRoutes(
       sendJson(res, 403, { error: redeemed.reason ?? 'Invalid or expired pairing code.' });
       return true;
     }
-    const issued = daemon.auth.issueRemoteMonitorToken();
+    const sessionTtlMs = daemon.remoteSessionTtlMs ?? DEFAULT_REMOTE_SESSION_TTL_MS;
+    const issued = daemon.auth.issueRemoteMonitorToken(undefined, { ttlMs: sessionTtlMs });
     const port = daemon.getPort();
     const cookieName = remoteMonitorCookieName(port);
+    const maxAgeSec = Math.max(1, Math.floor(sessionTtlMs / 1000));
     const secureFlag = isHttpsRequest(req, daemon.tailscale.getStatus().running) ? '; Secure' : '';
-    const cookieHeader = `${cookieName}=${issued.token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=43200${secureFlag}`;
+    const cookieHeader = `${cookieName}=${issued.token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSec}${secureFlag}`;
     res.setHeader('Set-Cookie', cookieHeader);
     sendJson(res, 200, {
       paired: true,
       role: issued.role,
       scopes: issued.scopes,
+      expires_at: issued.expiresAt,
       cookie_name: cookieName,
       desktop_only_scopes: ['approve', 'unlock', 'apply'],
     });

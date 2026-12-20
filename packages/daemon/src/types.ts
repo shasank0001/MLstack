@@ -133,6 +133,7 @@ export interface AuthenticatedSession {
   scopes: ReadonlySet<DaemonScope>;
   tokenId: string;
   streamKey: string;
+  expiresAt?: string;
 }
 
 export interface FolderPickerResult {
@@ -206,6 +207,8 @@ export interface DaemonServerOptions {
   tailscaleHttpsPort?: number;
   /** Optional pairing grant TTL override in ms (default 5 minutes). */
   pairingTtlMs?: number;
+  /** Optional server-side TTL in ms for paired `remote-monitor` sessions (default 12 hours). */
+  remoteSessionTtlMs?: number;
 }
 
 export interface DaemonServerHandle {

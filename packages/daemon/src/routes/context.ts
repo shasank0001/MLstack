@@ -30,6 +30,9 @@ export interface SseClient {
   clientId: string | null;
   studyId: string | null;
   onboardingOnly: boolean;
+  tokenId: string | null;
+  role: string | null;
+  close?: () => void;
 }
 
 export interface ProjectRouteContext {
@@ -86,6 +89,8 @@ export interface DaemonRouteContext {
   tailscale: TailscaleServeManager;
   pairingGrants: PairingGrantStore;
   pairingTtlMs?: number;
+  remoteSessionTtlMs?: number;
+  isLanReachable: () => boolean;
   getPort: () => number;
   getBaseUrl: () => string;
 }

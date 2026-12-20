@@ -11,6 +11,7 @@ function handleSseStream(
   req: IncomingMessage,
   res: ServerResponse,
   urlObj: URL,
+  session: AuthenticatedSession | null,
 ): void {
   const sinceParam = req.headers['last-event-id'] ?? urlObj.searchParams.get('since');
   let lastSeq = 0;
@@ -28,7 +29,15 @@ function handleSseStream(
   if (thread && (!clientId || !rawStudy || ctx.history.thread(ctx.project, thread).study_id !== studyFilter)) {
     conflict('Wrong thread study');
   }
-  const client: SseClient = { thread, res, clientId, studyId: studyFilter, onboardingOnly };
+  const client: SseClient = {
+    thread,
+    res,
+    clientId,
+    studyId: studyFilter,
+    onboardingOnly,
+    tokenId: session?.tokenId ?? null,
+    role: session?.role ?? null,
+  };
 
   res.writeHead(200, {
     'Content-Type': 'text/event-stream; charset=utf-8',
@@ -99,7 +108,7 @@ function handleSseStream(
   pollOnce();
   let ticks = 0;
   const timer = setInterval(() => {
-    if (!ctx.history.online(ctx.project)) {
+    if (!ctx.history.online(ctx.project) || (client.tokenId && !ctx.auth.isSessionActive(client.tokenId))) {
       res.end();
       cleanup();
       return;
@@ -120,6 +129,14 @@ function handleSseStream(
     clearInterval(timer);
     ctx.sseTimers.delete(timer);
     ctx.sseClients.delete(client);
+  };
+  client.close = () => {
+    cleanup();
+    try {
+      res.end();
+    } catch {
+      /* ignore */
+    }
   };
 
   req.on('close', cleanup);
@@ -145,7 +162,7 @@ export async function handleEventRoutes(
       sendJson(res, 403, { error: 'Private streams require a scoped session' });
       return true;
     }
-    handleSseStream(ctx, req, res, urlObj);
+    handleSseStream(ctx, req, res, urlObj, session);
     return true;
   }
 
