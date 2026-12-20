@@ -10,6 +10,7 @@ import type {
 } from '../types.js';
 import { ConfirmModal } from './ConfirmModal.js';
 import { DiffView } from './DiffView.js';
+import { EmptyState } from './ui/PanelState.js';
 
 export interface AppliedBranchResult {
   branch: string;
@@ -20,6 +21,7 @@ export interface EvidenceAndDecisionProps {
   projectId?: string | null;
   studyId: string | null;
   selectedRunId: string | null;
+  availableRunCount?: number;
   runDiff: RunDiffResponse | null;
   runLogs: RunLogsResponse | null;
   runEvidenceLoading?: boolean;
@@ -28,6 +30,9 @@ export interface EvidenceAndDecisionProps {
   decision: DecisionReportResponse | null;
   busy: boolean;
   onSelectRun?: (runId: string) => void;
+  onInspectLatestRun?: () => void;
+  onRefreshEvidence?: () => void;
+  onRefreshDecision?: () => void;
   onCompareRuns?: (baselineId: string, candidateId: string) => void;
   onPrepareApplyRun: (studyId: string, runId: string) => Promise<PreparedApplyApprovalResponse | null>;
   onApplyRun: (studyId: string, prepared: PreparedApplyApprovalResponse) => Promise<AppliedBranchResult | null | void>;
@@ -62,6 +67,7 @@ export const EvidenceAndDecision: React.FC<EvidenceAndDecisionProps> = ({
   projectId = null,
   studyId,
   selectedRunId,
+  availableRunCount = 0,
   runDiff,
   runLogs,
   runEvidenceLoading = false,
@@ -70,6 +76,9 @@ export const EvidenceAndDecision: React.FC<EvidenceAndDecisionProps> = ({
   decision,
   busy,
   onSelectRun,
+  onInspectLatestRun,
+  onRefreshEvidence,
+  onRefreshDecision,
   onCompareRuns,
   onPrepareApplyRun,
   onApplyRun,
@@ -188,9 +197,17 @@ export const EvidenceAndDecision: React.FC<EvidenceAndDecisionProps> = ({
       {tab === 'decision' && (
         <div>
           {!decision || !report ? (
-            <p className="muted" style={{ margin: 0 }}>
-              No decision report available yet for this study.
-            </p>
+            <EmptyState
+              title="No decision report available yet"
+              description="Complete at least one baseline and candidate run in this study to generate a Morning Summary and reviewable patch."
+              action={
+                onRefreshDecision ? (
+                  <button type="button" className="btn-ghost btn-compact" onClick={onRefreshDecision}>
+                    Refresh summary
+                  </button>
+                ) : undefined
+              }
+            />
           ) : (
             <>
               <div className="row" style={{ marginBottom: 8, flexWrap: 'wrap' }}>
@@ -386,21 +403,50 @@ export const EvidenceAndDecision: React.FC<EvidenceAndDecisionProps> = ({
       {tab === 'diff' && (
         <div>
           {!selectedRunId ? (
-            <p className="muted" style={{ margin: 0 }}>
-              Select a run in the lineage tree to inspect its immutable evidence diff.
-            </p>
+            <EmptyState
+              title="No run selected for diff"
+              description="Select a run in the Experiment Inspector or lineage tree to view its immutable patch."
+              action={
+                <div className="row" style={{ gap: 6 }}>
+                  {availableRunCount > 0 && onInspectLatestRun && (
+                    <button type="button" className="btn-primary btn-compact" onClick={onInspectLatestRun}>
+                      Inspect latest run
+                    </button>
+                  )}
+                  <button type="button" className="btn-ghost btn-compact" onClick={() => setTab('decision')}>
+                    View Morning Summary
+                  </button>
+                </div>
+              }
+            />
           ) : runEvidenceLoading ? (
             <p className="muted" style={{ margin: 0 }}>
               Loading evidence diff for {selectedRunId}...
             </p>
           ) : runDiffError ? (
-            <p className="muted" style={{ margin: 0, color: '#fca5a5' }}>
-              Failed to load diff for {selectedRunId}: {runDiffError}
-            </p>
+            <EmptyState
+              title={`Failed to load diff for ${selectedRunId}`}
+              description={runDiffError}
+              action={
+                onRefreshEvidence ? (
+                  <button type="button" className="btn-primary btn-compact" onClick={onRefreshEvidence}>
+                    Retry diff
+                  </button>
+                ) : undefined
+              }
+            />
           ) : !matchedRunDiff ? (
-            <p className="muted" style={{ margin: 0 }}>
-              No diff evidence available for {selectedRunId}.
-            </p>
+            <EmptyState
+              title={`No diff evidence available for ${selectedRunId}`}
+              description="This run may be external, baseline-only, or still initializing its worktree diff."
+              action={
+                onRefreshEvidence ? (
+                  <button type="button" className="btn-ghost btn-compact" onClick={onRefreshEvidence}>
+                    Refresh diff
+                  </button>
+                ) : undefined
+              }
+            />
           ) : (
             <>
               <div className="row" style={{ marginBottom: 8 }}>
@@ -432,21 +478,50 @@ export const EvidenceAndDecision: React.FC<EvidenceAndDecisionProps> = ({
       {tab === 'logs' && (
         <div>
           {!selectedRunId ? (
-            <p className="muted" style={{ margin: 0 }}>
-              Select a run to inspect stdout/stderr logs.
-            </p>
+            <EmptyState
+              title="No run selected for logs"
+              description="Select a run to inspect its captured stdout, stderr, and supervisor logs."
+              action={
+                <div className="row" style={{ gap: 6 }}>
+                  {availableRunCount > 0 && onInspectLatestRun && (
+                    <button type="button" className="btn-primary btn-compact" onClick={onInspectLatestRun}>
+                      Inspect latest run
+                    </button>
+                  )}
+                  <button type="button" className="btn-ghost btn-compact" onClick={() => setTab('decision')}>
+                    View Morning Summary
+                  </button>
+                </div>
+              }
+            />
           ) : runEvidenceLoading ? (
             <p className="muted" style={{ margin: 0 }}>
               Loading logs for {selectedRunId}...
             </p>
           ) : runLogsError ? (
-            <p className="muted" style={{ margin: 0, color: '#fca5a5' }}>
-              Failed to load logs for {selectedRunId}: {runLogsError}
-            </p>
+            <EmptyState
+              title={`Failed to load logs for ${selectedRunId}`}
+              description={runLogsError}
+              action={
+                onRefreshEvidence ? (
+                  <button type="button" className="btn-primary btn-compact" onClick={onRefreshEvidence}>
+                    Retry logs
+                  </button>
+                ) : undefined
+              }
+            />
           ) : !matchedRunLogs ? (
-            <p className="muted" style={{ margin: 0 }}>
-              No logs available for {selectedRunId}.
-            </p>
+            <EmptyState
+              title={`No logs available for ${selectedRunId}`}
+              description="Logs appear once the detached worker starts writing output."
+              action={
+                onRefreshEvidence ? (
+                  <button type="button" className="btn-ghost btn-compact" onClick={onRefreshEvidence}>
+                    Refresh logs
+                  </button>
+                ) : undefined
+              }
+            />
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
               <div>

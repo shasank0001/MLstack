@@ -8,6 +8,7 @@ import type {
   RunListItem,
 } from '../types.js';
 import { ConfirmModal } from './ConfirmModal.js';
+import { EmptyState } from './ui/PanelState.js';
 
 export interface ExperimentInspectorProps {
   projectId?: string | null;
@@ -28,6 +29,7 @@ export interface ExperimentInspectorProps {
   onSelectRun: (runId: string) => void;
   onRefreshRun: () => void;
   onRetryRuns?: () => void;
+  onOpenNewThread?: () => void;
   onCancelRun?: (runId: string) => Promise<void>;
   onCompareBaselineChange: (runId: string) => void;
   onCompareCandidateChange: (runId: string) => void;
@@ -273,10 +275,22 @@ const RunDetailView: React.FC<{
       </div>
 
       {error && (
-        <div className="banner banner-warn" role="status" style={{ marginBottom: 8, borderRadius: 6 }}>
-          {pollingPaused
-            ? `Live refresh paused after repeated errors: ${error}`
-            : `Transient refresh error (retrying): ${error}`}
+        <div className="banner banner-warn banner-with-actions" role="status" style={{ marginBottom: 8, borderRadius: 6 }}>
+          <span>
+            {pollingPaused
+              ? `Live refresh paused after repeated errors: ${error}`
+              : `Transient refresh error (retrying): ${error}`}
+          </span>
+          {pollingPaused && (
+            <button
+              type="button"
+              className="btn-primary btn-compact"
+              onClick={onRefreshRun}
+              disabled={refreshing}
+            >
+              Resume live refresh
+            </button>
+          )}
         </div>
       )}
 
@@ -593,6 +607,7 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
   onSelectRun,
   onRefreshRun,
   onRetryRuns,
+  onOpenNewThread,
   onCancelRun,
   onCompareBaselineChange,
   onCompareCandidateChange,
@@ -638,9 +653,24 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
           </div>
         )}
         {runs.length === 0 && !runsError ? (
-          <p className="muted" style={{ margin: 0 }}>
-            No runs recorded in this study yet.
-          </p>
+          <EmptyState
+            title="No runs recorded in this study yet"
+            description="Start a study thread to propose and run a baseline, or refresh if a run was started from mlctl."
+            action={
+              <div className="row" style={{ gap: 6 }}>
+                {onOpenNewThread && (
+                  <button type="button" className="btn-primary btn-compact" onClick={onOpenNewThread}>
+                    Open study thread
+                  </button>
+                )}
+                {onRetryRuns && (
+                  <button type="button" className="btn-ghost btn-compact" onClick={onRetryRuns}>
+                    Refresh runs
+                  </button>
+                )}
+              </div>
+            }
+          />
         ) : runs.length > 0 ? (
           <div className="run-list" role="list" aria-label="Study runs">
             {runs.map(run => {
@@ -714,9 +744,28 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
       {/* Selected Run Detail */}
       <div className="inspector-section">
         {!selectedRunId ? (
-          <p className="muted" style={{ margin: 0 }}>
-            Select a run from the list, lineage tree, or Pareto chart to inspect its live measurements and evidence.
-          </p>
+          <EmptyState
+            title="Select a run to inspect"
+            description="Choose a run from the list, lineage tree, or Pareto chart to inspect live measurements, resources, and evidence."
+            action={
+              runs.length > 0 ? (
+                <div className="row" style={{ gap: 6 }}>
+                  {baselineRunId && runs.some(r => r.id === baselineRunId) && (
+                    <button type="button" className="btn-ghost btn-compact" onClick={() => onSelectRun(baselineRunId)}>
+                      Inspect baseline
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="btn-primary btn-compact"
+                    onClick={() => onSelectRun(runs.at(-1)!.id)}
+                  >
+                    Inspect latest run
+                  </button>
+                </div>
+              ) : undefined
+            }
+          />
         ) : runDetailState.loading && !runDetailState.detail ? (
           <p className="muted" style={{ margin: 0 }}>
             Loading run detail for {selectedRunId}…
@@ -831,9 +880,20 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
         )}
 
         {comparisonState.error && (
-          <div className="check-item" style={{ marginTop: 8 }} role="alert">
-            <span className="badge badge-danger">Comparison error</span>
-            <span>{comparisonState.error}</span>
+          <div className="check-item" style={{ marginTop: 8, justifyContent: 'space-between', flexWrap: 'wrap' }} role="alert">
+            <div className="row" style={{ gap: 6 }}>
+              <span className="badge badge-danger">Comparison error</span>
+              <span>{comparisonState.error}</span>
+            </div>
+            {canCompare && (
+              <button
+                type="button"
+                className="btn-ghost btn-compact"
+                onClick={() => onRunCompare([compareBaselineId], [compareCandidateId], compareAggregation)}
+              >
+                Retry comparison
+              </button>
+            )}
           </div>
         )}
 

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Bell, BellOff, LayoutDashboard, Plus, RefreshCw } from 'lucide-react';
+import { Bell, BellOff, GitBranch, LayoutDashboard, Plus, RefreshCw } from 'lucide-react';
 import { VersionA, Icon } from './VersionA.js';
 import { getResolvedApiBaseUrl, projectApi, request } from './api.js';
 import { OpenInIdeButton } from './components/OpenInIdeButton.js';
@@ -11,7 +11,7 @@ import { ReadinessCard } from './components/ReadinessCard.js';
 import { ErrorBoundary } from './components/ui/ErrorBoundary.js';
 import { ConnectionStatusDot } from './components/ui/ConnectionStatusDot.js';
 import { NotificationToasts } from './components/ui/NotificationToasts.js';
-import { LoadingState } from './components/ui/PanelState.js';
+import { LoadingState, PageEmptyState, PageEmptyTile, PageEmptyTiles } from './components/ui/PanelState.js';
 import {
   buildSseStreamUrl,
   connectionReducer,
@@ -134,6 +134,9 @@ export const App = () => (
         onOpenPalette={props.onOpenPalette}
         onRegisterPaletteActions={props.onRegisterPaletteActions}
         linkedThreads={props.linkedThreads}
+        projectStudies={props.projectStudies}
+        onCreateStudy={props.onCreateStudy}
+        onSetupProject={props.onSetupProject}
         onSelectThread={props.onSelectThread}
         onNewStudyThread={props.onNewStudyThread}
       />
@@ -158,6 +161,9 @@ export const App = () => (
         onOpenPalette={props.onOpenPalette}
         onRegisterPaletteActions={props.onRegisterPaletteActions}
         linkedThreads={props.linkedThreads}
+        projectStudies={props.projectStudies}
+        onCreateStudy={props.onCreateStudy}
+        onSetupProject={props.onSetupProject}
         onSelectThread={props.onSelectThread}
         onNewStudyThread={props.onNewStudyThread}
       />
@@ -188,6 +194,9 @@ interface WorkspaceStageProps {
   onOpenPalette?: () => void;
   onRegisterPaletteActions?: (contribution: WorkspacePaletteContribution | null) => void;
   linkedThreads?: Array<{ id: string; title: string; archived: number; responding: boolean }>;
+  projectStudies?: StudyOverviewItem[];
+  onCreateStudy?: () => void;
+  onSetupProject?: () => void;
   onSelectThread?: (threadId: string) => void;
   onNewStudyThread?: (studyId: string) => void;
 }
@@ -215,6 +224,9 @@ function WorkspaceStage({
   onOpenPalette,
   onRegisterPaletteActions,
   linkedThreads = [],
+  projectStudies = [],
+  onCreateStudy,
+  onSetupProject,
   onSelectThread,
   onNewStudyThread,
 }: WorkspaceStageProps) {
@@ -1680,6 +1692,11 @@ function WorkspaceStage({
           onRetryRuns={() => {
             if (selectedStudyId) void refreshStudyDetails(selectedStudyId);
           }}
+          onOpenNewThread={
+            selectedStudyId && onNewStudyThread
+              ? () => onNewStudyThread(selectedStudyId)
+              : undefined
+          }
           onCancelRun={handleCancelIndividualRun}
           onCompareBaselineChange={handleCompareBaselineChange}
           onCompareCandidateChange={handleCompareCandidateChange}
@@ -1697,6 +1714,7 @@ function WorkspaceStage({
           onTabChange={setEvidenceTab}
           studyId={selectedStudyId}
           selectedRunId={selectedRunId}
+          availableRunCount={runs.length}
           runDiff={visibleRunEvidence.diff}
           runLogs={visibleRunEvidence.logs}
           runEvidenceLoading={visibleRunEvidence.loading}
@@ -1705,6 +1723,15 @@ function WorkspaceStage({
           decision={decision}
           busy={busy}
           onSelectRun={inspect}
+          onInspectLatestRun={
+            runs.length > 0 ? () => inspect(runs.at(-1)!.id) : undefined
+          }
+          onRefreshEvidence={
+            selectedRunId ? () => loadRunEvidence(selectedRunId) : undefined
+          }
+          onRefreshDecision={
+            selectedStudyId ? () => void refreshStudyDetails(selectedStudyId) : undefined
+          }
           onCompareRuns={(baseId, candId) => {
             setCompareBaselineId(baseId);
             setCompareCandidateId(candId);
@@ -1726,7 +1753,54 @@ function WorkspaceStage({
     </>
     )
   ) : (
-    <p>Open a study thread or select a study to inspect runs and evidence.</p>
+    <PageEmptyState
+      icon={<GitBranch size={18} />}
+      title={initialized ? 'Select or create a study' : 'Set up this project first'}
+      description={
+        initialized
+          ? 'A study pins your evaluation protocol, immutable files, mutable files, and budget so every run stays comparable and auditable.'
+          : 'Initialize the local .mlstack directory and SQLite ledger before creating studies or tracking runs. No training will start.'
+      }
+      action={
+        !initialized ? (
+          onSetupProject ? (
+            <button type="button" className="btn-primary" onClick={onSetupProject}>
+              Set up project
+            </button>
+          ) : undefined
+        ) : onCreateStudy ? (
+          <button type="button" className="btn-primary" onClick={onCreateStudy}>
+            <Plus size={14} aria-hidden="true" />
+            Create a study
+          </button>
+        ) : undefined
+      }
+    >
+      {initialized && projectStudies.length > 0 && (
+        <PageEmptyTiles label="Studies in this project">
+          {projectStudies.map(item => (
+            <PageEmptyTile
+              key={item.id}
+              title={item.title}
+              description={`${item.mode ?? 'study'} · ${item.baseline ? `baseline ${item.baseline}` : 'no baseline yet'}`}
+              badge={
+                item.review ? (
+                  <span className="badge badge-warn">{item.review}</span>
+                ) : item.active ? (
+                  <span className="badge badge-ok">Running</span>
+                ) : item.coordinator ? (
+                  <span className="badge badge-accent">{item.coordinator}</span>
+                ) : (
+                  <span className="badge">{item.mode ?? 'study'}</span>
+                )
+              }
+              actionLabel="Open study"
+              onAction={() => onOpenStudyDashboard?.(item.id)}
+            />
+          ))}
+        </PageEmptyTiles>
+      )}
+    </PageEmptyState>
   );
 
   if (isStudyFirst && selectedStudyId) {

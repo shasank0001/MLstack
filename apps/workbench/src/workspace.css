@@ -1142,3 +1142,127 @@
   padding: 4px 0;
   color: var(--text-muted);
 }
+
+/* Sprint 24 Wave 2: Actionable Empty States (MIT pingdotgg/t3code PageEmptyState/PageEmptyTile) */
+.banner-with-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.empty-copy {
+  flex: 1;
+  min-width: 160px;
+}
+.empty-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.empty-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 12px;
+  padding: 20px 16px;
+  border: 1px dashed var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--text);
+}
+.empty-media {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+}
+.empty-media-front {
+  position: relative;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-raised);
+  color: var(--accent);
+}
+.empty-media-stacked .empty-media-layer {
+  position: absolute;
+  width: 36px;
+  height: 36px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+}
+.empty-media-stacked .empty-media-layer-mid {
+  transform: translate(-5px, -3px) rotate(-6deg);
+  z-index: 1;
+}
+.empty-media-stacked .empty-media-layer-back {
+  transform: translate(5px, -3px) rotate(6deg);
+  z-index: 0;
+}
+.page-empty-header {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-width: 480px;
+}
+.page-empty-header p {
+  margin: 0;
+}
+.page-empty-primary-action {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+.page-empty-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 10px;
+  width: 100%;
+  text-align: left;
+  margin-top: 6px;
+}
+.page-empty-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-raised);
+  min-width: 0;
+}
+.page-empty-tile-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+.page-empty-tile-head strong {
+  overflow-wrap: anywhere;
+}
+.page-empty-tile-badge {
+  flex: none;
+}
+.page-empty-tile-desc {
+  margin: 0;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.page-empty-tile-footer {
+  margin-top: auto;
+  padding-top: 6px;
+  display: flex;
+  justify-content: flex-start;
+}
