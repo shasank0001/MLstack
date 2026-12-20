@@ -12,10 +12,18 @@ import {
   SquarePen,
   Sun,
 } from 'lucide-react';
-import { pickFolder, request } from './api.js';
+import { checkGlobalProvider, fetchGlobalProviders, pickFolder, request } from './api.js';
+import { OnboardingChecklist } from './components/OnboardingChecklist.js';
 import { OpenInIdeButton } from './components/OpenInIdeButton.js';
 import { PairPhoneModal } from './components/PairPhoneModal.js';
 import { CommandPalette, type CommandPaletteItem } from './components/ui/CommandPalette.js';
+import {
+  buildAutonomousConfigFromForm,
+  DEFAULT_STRUCTURED_STUDY_DRAFT,
+  hydrateStructuredDraftFromConfig,
+  parseAdvancedStudyConfigJson,
+  type StructuredStudyFormDraft,
+} from './onboarding-logic.js';
 import { getDesktopBridge } from './notifications.js';
 import {
   applyDocumentTheme,
@@ -31,6 +39,7 @@ import { conversationKey } from './state.js';
 import type {
   Conversation,
   DesktopEditorInfo,
+  ProviderSummary,
   Registry,
   StudyOverviewItem,
   StudyWorkspaceProps,
@@ -91,6 +100,13 @@ function ActionForm({ dialog, overview, submit, cancel }: {
   const [error, setError] = useState('');
   const [runs, setRuns] = useState<Run[]>();
   const [auto, setAuto] = useState(false);
+  const [advancedJson, setAdvancedJson] = useState(false);
+  const [studyDraft, setStudyDraft] = useState<StructuredStudyFormDraft>(DEFAULT_STRUCTURED_STUDY_DRAFT);
+  const [studyExtraFields, setStudyExtraFields] = useState<Record<string, unknown>>({});
+  const [configJson, setConfigJson] = useState(() => {
+    const built = buildAutonomousConfigFromForm(DEFAULT_STRUCTURED_STUDY_DRAFT);
+    return built.ok ? JSON.stringify(built.config, null, 2) : '{}';
+  });
   const [rootPath, setRootPath] = useState(project?.root ?? '');
 
   useEffect(() => {
@@ -102,6 +118,27 @@ function ActionForm({ dialog, overview, submit, cancel }: {
     }
     return () => el.close();
   }, [action, project]);
+
+  const handleToggleAdvancedJson = () => {
+    setError('');
+    if (!advancedJson) {
+      const built = buildAutonomousConfigFromForm(studyDraft, studyExtraFields);
+      if (built.ok) {
+        setConfigJson(JSON.stringify(built.config, null, 2));
+      }
+      setAdvancedJson(true);
+      return;
+    }
+    const parsed = parseAdvancedStudyConfigJson(configJson);
+    if (!parsed.ok) {
+      setError(parsed.error);
+      return;
+    }
+    const hydrated = hydrateStructuredDraftFromConfig(parsed.config);
+    setStudyDraft(hydrated.draft);
+    setStudyExtraFields(hydrated.extraFields);
+    setAdvancedJson(false);
+  };
 
   const handleBrowse = async () => {
     if (picking || busy) return;
@@ -121,12 +158,43 @@ function ActionForm({ dialog, overview, submit, cancel }: {
     }
   };
 
-  return <dialog ref={ref} aria-label={action} onCancel={e => { e.preventDefault(); if (!busy) cancel(); }}>
+  const setDraftField = <K extends keyof StructuredStudyFormDraft>(
+    field: K,
+    value: StructuredStudyFormDraft[K],
+  ) => {
+    setStudyDraft(prev => ({ ...prev, [field]: value }));
+  };
+
+  return <dialog
+    ref={ref}
+    aria-label={action}
+    className={action === 'New study' && auto ? 'dialog-wide' : undefined}
+    onCancel={e => { e.preventDefault(); if (!busy) cancel(); }}
+  >
     <form onSubmit={async event => {
       event.preventDefault();
       if (busy) return;
+      setError('');
+      const formData = new FormData(event.currentTarget);
+      if (action === 'New study' && auto) {
+        if (advancedJson) {
+          const parsed = parseAdvancedStudyConfigJson(configJson);
+          if (!parsed.ok) {
+            setError(parsed.error);
+            return;
+          }
+          formData.set('config', JSON.stringify(parsed.config));
+        } else {
+          const built = buildAutonomousConfigFromForm(studyDraft, studyExtraFields);
+          if (!built.ok) {
+            setError(built.errors.join(' '));
+            return;
+          }
+          formData.set('config', JSON.stringify(built.config));
+        }
+      }
       setBusy(true);
-      try { await submit(new FormData(event.currentTarget)); }
+      try { await submit(formData); }
       catch (e) { setError(String(e)); setBusy(false); }
     }}>
       <h2>{action}</h2>
@@ -168,11 +236,205 @@ function ActionForm({ dialog, overview, submit, cancel }: {
         <label>Title<input required pattern=".*\S.*" maxLength={160} name="title" defaultValue={thread?.title} /></label>}
       {action === 'New study' && <>
         <label>Hypothesis<textarea name="hypothesis" rows={3} required /></label>
-        <label>Study type<select onChange={e => setAuto(e.target.value === 'auto')}>
-          <option>Interactive</option><option value="auto">Autonomous draft</option>
+        <label>Study type<select value={auto ? 'auto' : 'interactive'} onChange={e => setAuto(e.target.value === 'auto')}>
+          <option value="interactive">Interactive</option><option value="auto">Autonomous draft</option>
         </select></label>
-        {auto && <label>Study contract JSON<textarea name="config" rows={6} required /></label>}
-        <small>Creating a study does not approve it or launch runs.</small>
+        {auto && (
+          <div className="structured-study-form">
+            <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+              <strong style={{ fontSize: 13 }}>Study contract</strong>
+              <button
+                type="button"
+                className="btn-ghost btn-compact"
+                aria-pressed={advancedJson}
+                onClick={handleToggleAdvancedJson}
+              >
+                {advancedJson ? 'Structured form' : 'Advanced JSON'}
+              </button>
+            </div>
+            {advancedJson ? (
+              <label>Study contract JSON
+                <textarea
+                  name="config"
+                  rows={9}
+                  value={configJson}
+                  onChange={e => setConfigJson(e.target.value)}
+                  className="mono"
+                  required
+                />
+              </label>
+            ) : (
+              <>
+                <label>Training command
+                  <input
+                    type="text"
+                    value={studyDraft.commandTemplate}
+                    onChange={e => setDraftField('commandTemplate', e.target.value)}
+                    placeholder="python3 train.py"
+                    required
+                  />
+                </label>
+                <label>Eval command (optional)
+                  <input
+                    type="text"
+                    value={studyDraft.evalCommandTemplate}
+                    onChange={e => setDraftField('evalCommandTemplate', e.target.value)}
+                    placeholder="python3 eval.py"
+                  />
+                </label>
+                <div className="form-grid-2">
+                  <label>Primary metric
+                    <input
+                      type="text"
+                      value={studyDraft.metric}
+                      onChange={e => setDraftField('metric', e.target.value)}
+                      placeholder="val_loss"
+                    />
+                  </label>
+                  <label>Direction
+                    <select
+                      value={studyDraft.direction}
+                      onChange={e => setDraftField('direction', e.target.value as 'minimize' | 'maximize')}
+                    >
+                      <option value="minimize">Minimize</option>
+                      <option value="maximize">Maximize</option>
+                    </select>
+                  </label>
+                </div>
+                <div className="form-grid-2">
+                  <label>Immutable paths (comma-separated)
+                    <input
+                      type="text"
+                      value={studyDraft.immutablePaths}
+                      onChange={e => setDraftField('immutablePaths', e.target.value)}
+                      placeholder="eval.py, data/splits.json"
+                      required
+                    />
+                  </label>
+                  <label>Mutable paths (comma-separated)
+                    <input
+                      type="text"
+                      value={studyDraft.mutablePaths}
+                      onChange={e => setDraftField('mutablePaths', e.target.value)}
+                      placeholder="train.py, model.py"
+                      required
+                    />
+                  </label>
+                </div>
+                <label>Allowed output paths (optional, comma-separated)
+                  <input
+                    type="text"
+                    value={studyDraft.allowedOutputPaths}
+                    onChange={e => setDraftField('allowedOutputPaths', e.target.value)}
+                    placeholder="results, checkpoints"
+                  />
+                </label>
+                <div className="form-grid-3">
+                  <label>Max runs
+                    <input
+                      type="number"
+                      min={1}
+                      step={1}
+                      value={studyDraft.maxRuns}
+                      onChange={e => setDraftField('maxRuns', e.target.value)}
+                      required
+                    />
+                  </label>
+                  <label>Max sec / run
+                    <input
+                      type="number"
+                      min={1}
+                      step={1}
+                      value={studyDraft.maxWallTimeSec}
+                      onChange={e => setDraftField('maxWallTimeSec', e.target.value)}
+                      required
+                    />
+                  </label>
+                  <label>Total wall sec
+                    <input
+                      type="number"
+                      min={1}
+                      step={1}
+                      value={studyDraft.maxTotalWallTimeSec}
+                      onChange={e => setDraftField('maxTotalWallTimeSec', e.target.value)}
+                      required
+                    />
+                  </label>
+                </div>
+                <div className="form-grid-3">
+                  <label>Max concurrent
+                    <input
+                      type="number"
+                      min={1}
+                      step={1}
+                      value={studyDraft.maxConcurrentRuns}
+                      onChange={e => setDraftField('maxConcurrentRuns', e.target.value)}
+                      required
+                    />
+                  </label>
+                  <label>Promote seeds
+                    <input
+                      type="number"
+                      min={1}
+                      step={1}
+                      value={studyDraft.promoteAfterSeeds}
+                      onChange={e => setDraftField('promoteAfterSeeds', e.target.value)}
+                      required
+                    />
+                  </label>
+                  <label>Sandbox
+                    <select
+                      value={studyDraft.sandboxMode}
+                      onChange={e => setDraftField('sandboxMode', e.target.value as 'auto' | 'required' | 'off')}
+                    >
+                      <option value="auto">Auto</option>
+                      <option value="required">Required</option>
+                      <option value="off">Off</option>
+                    </select>
+                  </label>
+                </div>
+                <label className="checkbox-row">
+                  <input
+                    type="checkbox"
+                    checked={studyDraft.promoteRequireCi}
+                    onChange={e => setDraftField('promoteRequireCi', e.target.checked)}
+                  />
+                  <span>Require 95% bootstrap CI (requires at least 5 seeds)</span>
+                </label>
+                <details className="form-details">
+                  <summary>Evaluation protocol (optional — fill all 3)</summary>
+                  <div className="form-grid-3">
+                    <label>Dataset
+                      <input
+                        type="text"
+                        value={studyDraft.dataset}
+                        onChange={e => setDraftField('dataset', e.target.value)}
+                        placeholder="cifar10"
+                      />
+                    </label>
+                    <label>Split
+                      <input
+                        type="text"
+                        value={studyDraft.split}
+                        onChange={e => setDraftField('split', e.target.value)}
+                        placeholder="val"
+                      />
+                    </label>
+                    <label>Evaluation
+                      <input
+                        type="text"
+                        value={studyDraft.evaluation}
+                        onChange={e => setDraftField('evaluation', e.target.value)}
+                        placeholder="top1"
+                      />
+                    </label>
+                  </div>
+                </details>
+              </>
+            )}
+          </div>
+        )}
+        <small>Creating a study saves an unapproved draft; it does not approve it or launch runs.</small>
       </>}
       {action === 'Adopt baseline' && <>
         <strong>{study?.title} · {study?.id}</strong>
@@ -212,6 +474,10 @@ export function VersionA({
   const [pairModalOpen, setPairModalOpen] = useState(false);
   const [workspacePalette, setWorkspacePalette] = useState<WorkspacePaletteContribution | null>(null);
   const [desktopEditors, setDesktopEditors] = useState<DesktopEditorInfo[]>([]);
+  const [globalProviders, setGlobalProviders] = useState<ProviderSummary[]>([]);
+  const [globalDefaultProvider, setGlobalDefaultProvider] = useState('');
+  const [globalAcpMode, setGlobalAcpMode] = useState<'antigravity' | 'mock'>('antigravity');
+  const [approvalReviewed, setApprovalReviewed] = useState(false);
   const isDesktopApp = Boolean(getDesktopBridge());
   const [prefs, setPrefs] = useState<WorkbenchPreferences>(initialPrefs);
   const [systemDark, setSystemDark] = useState<boolean>(readSystemDark);
@@ -648,6 +914,56 @@ export function VersionA({
   );
   const availableStudy =
     activeView?.kind === 'study' ? view?.studies.find(s => s.id === activeView.studyId) : undefined;
+  const showingWelcome = !resolvedThread && !(activeView?.kind === 'study' && renderStudy && current?.online && availableStudy);
+
+  // Only probe global providers when the Welcome / Onboarding stage is visible so thread-first
+  // mounts and legacy fetch mocks do not receive unexpected /api/providers requests.
+  useEffect(() => {
+    if (!registry || !showingWelcome) return;
+    let active = true;
+    void fetchGlobalProviders()
+      .then(res => {
+        if (!active || !res || !Array.isArray(res.providers)) return;
+        setGlobalProviders(res.providers);
+        setGlobalDefaultProvider(typeof res.default_provider === 'string' ? res.default_provider : '');
+        if (res.acp_mode === 'mock' || res.acp_mode === 'antigravity') {
+          setGlobalAcpMode(res.acp_mode);
+        }
+      })
+      .catch(() => {
+        /* Optional on older servers. */
+      });
+    return () => {
+      active = false;
+    };
+  }, [registry, showingWelcome]);
+
+  const handleVerifyGlobalProvider = useCallback(async (providerId: string) => {
+    try {
+      const res = await checkGlobalProvider(providerId);
+      const targetId = res.provider_id || providerId;
+      setGlobalProviders(prev =>
+        prev.map(p => {
+          if (p.id !== targetId) return p;
+          if (res.provider) return res.provider;
+          return {
+            ...p,
+            installed: res.installed ?? p.installed ?? p.available,
+            signedIn: res.signed_in ?? p.signedIn,
+            verified: res.verified ?? (res.ok && res.state === 'ready'),
+            checkedAt: res.checked_at ?? new Date().toISOString(),
+            signInCommand: res.sign_in_command ?? p.signInCommand ?? null,
+            authState: res.state as ProviderSummary['authState'],
+            detail: res.detail,
+            action: res.action,
+            sessionConfig: res.config ?? p.sessionConfig,
+          };
+        }),
+      );
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  }, []);
 
   const query = search.trim().toLowerCase();
   const matches = (t: Item) => t.title.toLowerCase().includes(query);
@@ -812,6 +1128,9 @@ export function VersionA({
           onOpenPalette: () => setPaletteOpen(true),
           onRegisterPaletteActions: setWorkspacePalette,
           linkedThreads: linkedThreadsForStudy(availableStudy.id),
+          projectStudies: view?.studies ?? [],
+          onCreateStudy: () => current && setDialog({ project: current, action: view?.initialized ? 'New study' : 'Set up project' }),
+          onSetupProject: () => current && setDialog({ project: current, action: 'Set up project' }),
           onSelectThread: tid => void select(current.id, view, tid),
           onNewStudyThread: sid => {
             const targetStudy = view?.studies.find(s => s.id === sid);
@@ -840,6 +1159,9 @@ export function VersionA({
           onOpenPalette: () => setPaletteOpen(true),
           onRegisterPaletteActions: setWorkspacePalette,
           linkedThreads: linkedThreadsForStudy(resolvedThread.study_id),
+          projectStudies: view?.studies ?? [],
+          onCreateStudy: () => current && setDialog({ project: current, action: view?.initialized ? 'New study' : 'Set up project' }),
+          onSetupProject: () => current && setDialog({ project: current, action: 'Set up project' }),
           onSelectThread: tid => void select(current.id, view, tid),
           onNewStudyThread: sid => {
             const targetStudy = view?.studies.find(s => s.id === sid);
@@ -849,14 +1171,58 @@ export function VersionA({
       ) : (
         <div className="welcome">
           <Icon kind="study"/><h1>{current ? name(current) : 'MLStack'}</h1><small>{current?.root}</small>
-          {!registry ? <p>Opening workspace…</p> : !current ? <button type="button" onClick={() => setDialog({ action: 'Add project' })}>Add project</button> :
-            !current.online ? <button type="button" onClick={() => setDialog({ project: current, action: 'Relink' })}>Offline · Relink project</button> :
+          {!registry ? <p>Opening workspace…</p> : !current ? (
+            <>
+              <button type="button" onClick={() => setDialog({ action: 'Add project' })}>Add project</button>
+              <OnboardingChecklist
+                hasProject={false}
+                projectOnline={false}
+                initialized={false}
+                acpMode={globalAcpMode}
+                defaultProvider={globalDefaultProvider}
+                providers={globalProviders}
+                studies={[]}
+                approvalReviewed={approvalReviewed}
+                onAddProject={() => setDialog({ action: 'Add project' })}
+                onRelinkProject={() => {}}
+                onSetupProject={() => {}}
+                onVerifyProvider={handleVerifyGlobalProvider}
+                onCreateStudy={() => {}}
+                onStartOnboardingChat={() => {}}
+                onAdoptBaseline={() => {}}
+                onAcknowledgeApproval={() => setApprovalReviewed(true)}
+              />
+            </>
+          ) : !current.online ? <button type="button" onClick={() => setDialog({ project: current, action: 'Relink' })}>Offline · Relink project</button> :
             !view ? <button type="button" onClick={() => void load(project)}>Project unavailable · Retry</button> :
-            <><p>Open a study dashboard directly or start a conversation about your repository.</p>
-              <button type="button" className="primary" onClick={() => create(current)}>Start onboarding</button>
-              <button type="button" onClick={() => setDialog({ project: current, action: view.initialized ? 'New study' : 'Set up project' })}>
-                {view.initialized ? 'New study' : 'Set up project'}</button>
-              <OpenInIdeButton projectRoot={current.root} editors={desktopEditors} onError={setError} /></>}
+            <>
+              <p>Open a study dashboard directly or follow the setup checklist below to get started.</p>
+              <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+                <button type="button" className="primary" onClick={() => create(current)}>Start onboarding</button>
+                <button type="button" onClick={() => setDialog({ project: current, action: view.initialized ? 'New study' : 'Set up project' })}>
+                  {view.initialized ? 'New study' : 'Set up project'}</button>
+                <OpenInIdeButton projectRoot={current.root} editors={desktopEditors} onError={setError} />
+              </div>
+              <OnboardingChecklist
+                hasProject={true}
+                projectOnline={current.online}
+                initialized={view.initialized}
+                acpMode={globalAcpMode}
+                defaultProvider={globalDefaultProvider}
+                providers={globalProviders}
+                studies={view.studies}
+                approvalReviewed={approvalReviewed}
+                onAddProject={() => setDialog({ action: 'Add project' })}
+                onRelinkProject={() => setDialog({ project: current, action: 'Relink' })}
+                onSetupProject={() => setDialog({ project: current, action: 'Set up project' })}
+                onVerifyProvider={handleVerifyGlobalProvider}
+                onCreateStudy={() => setDialog({ project: current, action: view.initialized ? 'New study' : 'Set up project' })}
+                onStartOnboardingChat={() => create(current)}
+                onAdoptBaseline={s => setDialog({ project: current, study: s, action: 'Adopt baseline' })}
+                onOpenStudy={renderStudy ? sid => selectStudy(current.id, sid) : undefined}
+                onAcknowledgeApproval={() => setApprovalReviewed(true)}
+              />
+            </>}
         </div>
       )}
     </div>

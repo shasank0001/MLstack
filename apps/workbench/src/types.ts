@@ -932,6 +932,9 @@ export interface Conversation {
   onOpenPalette?: () => void;
   onRegisterPaletteActions?: (contribution: WorkspacePaletteContribution | null) => void;
   linkedThreads?: Array<{ id: string; title: string; archived: number; responding: boolean }>;
+  projectStudies?: StudyOverviewItem[];
+  onCreateStudy?: () => void;
+  onSetupProject?: () => void;
   onSelectThread?: (threadId: string) => void;
   onNewStudyThread?: (studyId: string) => void;
   projectRoot?: string;
@@ -956,6 +959,9 @@ export interface StudyWorkspaceProps {
   onOpenPalette?: () => void;
   onRegisterPaletteActions?: (contribution: WorkspacePaletteContribution | null) => void;
   linkedThreads: Array<{ id: string; title: string; archived: number; responding: boolean }>;
+  projectStudies?: StudyOverviewItem[];
+  onCreateStudy?: () => void;
+  onSetupProject?: () => void;
   onSelectThread: (threadId: string) => void;
   onNewStudyThread: (studyId: string) => void;
 }

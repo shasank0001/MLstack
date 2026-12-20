@@ -1013,3 +1013,132 @@
   background: transparent;
   padding: 0 2px;
 }
+
+/* Sprint 24 Wave 2: 6-step Guided Onboarding Checklist & Structured Study Form */
+.version-a .welcome {
+  max-width: 780px;
+  width: 100%;
+  overflow-y: auto;
+  max-height: 100%;
+}
+.onboarding-checklist {
+  width: 100%;
+  margin-top: 8px;
+}
+.onboarding-progress {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--surface-alt);
+  overflow: hidden;
+  margin-bottom: 12px;
+}
+.onboarding-progress-fill {
+  height: 100%;
+  background: var(--accent);
+  transition: width 180ms ease;
+}
+.onboarding-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.onboarding-step {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-raised);
+}
+.onboarding-step-current {
+  border-color: var(--accent);
+}
+.onboarding-step-done {
+  opacity: 0.92;
+}
+.onboarding-step-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.onboarding-step-icon {
+  margin-top: 2px;
+  flex: none;
+  color: var(--text-muted);
+}
+.onboarding-step-done .onboarding-step-icon {
+  color: var(--ok);
+}
+.onboarding-step-current .onboarding-step-icon {
+  color: var(--accent);
+}
+.onboarding-step-copy {
+  flex: 1;
+  min-width: 180px;
+}
+.onboarding-step-action {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+.onboarding-step-drawer {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.version-a dialog.dialog-wide {
+  width: min(640px, 96vw);
+  max-height: 92dvh;
+  overflow-y: auto;
+}
+.structured-study-form {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+}
+.form-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.form-grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+@media (max-width: 600px) {
+  .form-grid-2,
+  .form-grid-3 {
+    grid-template-columns: 1fr;
+  }
+}
+.version-a dialog .checkbox-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: auto;
+  font-size: 13px;
+}
+.version-a dialog .checkbox-row input[type="checkbox"] {
+  width: auto;
+  display: inline-block;
+  margin-top: 0;
+}
+.form-details {
+  width: 100%;
+  font-size: 13px;
+}
+.form-details summary {
+  padding: 4px 0;
+  color: var(--text-muted);
+}
