@@ -240,7 +240,7 @@ export const ReadinessCard: React.FC<ReadinessCardProps> = ({
 
   const shouldDefaultExpanded = Boolean(
     !readiness?.approved ||
-      readiness.readiness !== 'ready' ||
+      readiness.readiness === 'blocked' ||
       study?.pending_unlock ||
       study?.status === 'draft' ||
       study?.status === 'paused_awaiting_approval',
@@ -327,7 +327,13 @@ export const ReadinessCard: React.FC<ReadinessCardProps> = ({
   const readinessLabel = formatReadinessLabel(readiness.readiness);
   const approvalLabel = readiness.approved ? 'Approved' : 'Needs approval';
   const autoModeLabel = readiness.can_start_auto_mode ? 'Auto Mode ready' : 'Auto Mode blocked';
-  const isCollapsible = !compact && readiness.approved && !study.pending_unlock && readiness.readiness === 'ready';
+  const isCollapsible =
+    !compact &&
+    readiness.approved &&
+    !study.pending_unlock &&
+    readiness.readiness !== 'blocked' &&
+    study.status !== 'draft' &&
+    study.status !== 'paused_awaiting_approval';
   const canApprove =
     needsApproval &&
     readiness.checks.filter(c => c.id !== 'study_approval' && c.status === 'fail').length === 0;

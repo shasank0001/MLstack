@@ -486,6 +486,7 @@ test('Sprint 24 Wave 3 (4): DiffWorkerPoolProvider, ChartsAndTree axes/tooltips,
     buildPierreUnsafeCss,
     readableOnLightCode,
     resolveDiffThemeName,
+    withReadableDiffsLightTheme,
   } = await import('../src/components/DiffWorkerPoolProvider.js');
   const { ChartsAndTree } = await import('../src/components/ChartsAndTree.js');
   const { EffortGlyph, resolveEffortGlyph } = await import('../src/components/ui/EffortGlyph.js');
@@ -500,6 +501,23 @@ test('Sprint 24 Wave 3 (4): DiffWorkerPoolProvider, ChartsAndTree axes/tooltips,
   const darkened = readableOnLightCode('#a8d8f0');
   assert.notEqual(darkened, '#a8d8f0', 'Low-contrast light syntax color must be darkened');
   assert.match(darkened, /^#[0-9a-f]{6}$/);
+
+  const transformed = withReadableDiffsLightTheme({
+    name: 'pierre-light',
+    type: 'light',
+    fg: '#8899aa',
+    bg: '#ffffff',
+    textmate: {
+      name: 'pierre-light',
+      type: 'light',
+      fg: '#8899aa',
+      bg: '#ffffff',
+      settings: [],
+      tokenColors: [{ scope: 'string', settings: { foreground: '#a8d8f0' } }],
+    },
+  });
+  assert.equal(transformed.name, READABLE_LIGHT_THEME_NAME);
+  assert.notEqual(transformed.textmate?.tokenColors?.[0]?.settings?.foreground, '#a8d8f0');
 
   const lightCss = buildPierreUnsafeCss('light');
   const darkCss = buildPierreUnsafeCss('dark');

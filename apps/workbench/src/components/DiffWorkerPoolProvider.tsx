@@ -58,8 +58,9 @@ function readableSyntaxColor(color: string): string {
 }
 
 type ZedTheme = NonNullable<DiffsTheme['zed']>;
+type TextmateTheme = NonNullable<DiffsTheme['textmate']>;
 
-function withReadableSyntax(theme: ZedTheme): ZedTheme {
+function withReadableZedSyntax(theme: ZedTheme): ZedTheme {
   const syntax = Object.fromEntries(
     Object.entries(theme.style.syntax ?? {}).map(([scope, style]) => [
       scope,
@@ -71,6 +72,37 @@ function withReadableSyntax(theme: ZedTheme): ZedTheme {
     ]),
   );
   return { ...theme, name: READABLE_LIGHT_THEME_NAME, style: { ...theme.style, syntax } };
+}
+
+function withReadableTextmateSyntax(theme: TextmateTheme): TextmateTheme {
+  const tokenColors = (theme.tokenColors ?? []).map(rule => {
+    const fg = rule.settings?.foreground;
+    if (typeof fg !== 'string') return rule;
+    return {
+      ...rule,
+      settings: {
+        ...rule.settings,
+        foreground: readableSyntaxColor(fg),
+      },
+    };
+  });
+  return {
+    ...theme,
+    name: READABLE_LIGHT_THEME_NAME,
+    fg: typeof theme.fg === 'string' ? readableSyntaxColor(theme.fg) : theme.fg,
+    tokenColors,
+  };
+}
+
+export function withReadableDiffsLightTheme(base: DiffsTheme): DiffsTheme {
+  return {
+    ...base,
+    name: READABLE_LIGHT_THEME_NAME,
+    type: 'light',
+    fg: readableSyntaxColor(base.fg),
+    ...(base.textmate ? { textmate: withReadableTextmateSyntax(base.textmate) } : {}),
+    ...(base.zed ? { zed: withReadableZedSyntax(base.zed) } : {}),
+  };
 }
 
 export function resolveDiffThemeName(theme: 'dark' | 'light'): string {
@@ -148,11 +180,17 @@ function ensureReadableLightThemeRegistered(mods: PierreRuntimeModules): void {
     mods.registerCustomTheme(
       READABLE_LIGHT_THEME_NAME,
       async () => {
-        const base = await mods.getResolvedOrResolveTheme('pierre-light', 'highlights');
-        if (!base.zed) throw new Error('pierre-light has no Highlights palette');
-        return withReadableSyntax(base.zed);
+        const shikiBase = await Promise.resolve(mods.getResolvedOrResolveTheme('pierre-light'));
+        const highlightsBase = await Promise.resolve(
+          mods.getResolvedOrResolveTheme('pierre-light', 'highlights'),
+        ).catch(() => null);
+        const merged: DiffsTheme = {
+          ...shikiBase,
+          ...(highlightsBase?.zed ? { zed: highlightsBase.zed } : {}),
+        };
+        return withReadableDiffsLightTheme(merged);
       },
-      'zed',
+      'diffs',
     );
   } catch {
     /* Already registered. */
