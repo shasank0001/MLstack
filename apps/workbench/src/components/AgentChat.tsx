@@ -14,6 +14,7 @@ import type {
 } from '../types.js';
 import { Copy, RichText } from './RichText.js';
 import { Disclosure } from './ui/Disclosure.js';
+import { getChatSendBlockReason, providerModelKey } from '../provider-models.js';
 
 export const MAX_CHAT_ATTACHMENTS = 4;
 export const MAX_ATTACHMENT_BYTES = 256 * 1024;
@@ -319,6 +320,14 @@ export default function AgentChat(props: ChatPanelProps) {
   const effectiveAvailable = activeProvider ? Boolean(activeProvider.available && available) : Boolean(available);
   const effectiveDetail = activeProvider ? activeProvider.detail : props.acpDetail;
   const providerLabel = activeProvider ? activeProvider.label : 'Antigravity';
+  const sendBlockReason = getChatSendBlockReason({
+    archived: props.archived,
+    available: effectiveAvailable,
+    activeProvider,
+    providerLabel,
+    draft,
+    busy,
+  });
   return <AssistantRuntimeProvider runtime={runtime}>
     <ThreadPrimitive.Root className="card conversation">
       <div className="byline conversation-header">
@@ -460,26 +469,43 @@ export default function AgentChat(props: ChatPanelProps) {
               </select>
             )}
 
-            {props.agentConfig && props.agentConfig.models.length > 0 && props.onModelChange && (
-              <select
-                aria-label="Model"
-                className="mode-select"
-                disabled={busy}
-                value={props.model ?? ''}
-                onChange={event => props.onModelChange?.(event.target.value)}
-              >
-                <option value="">
-                  Model · default{props.agentConfig.currentModel ? ` (${props.agentConfig.models.find(m => m.value === props.agentConfig?.currentModel)?.name ?? props.agentConfig.currentModel})` : ''}
-                </option>
-                {props.agentConfig.models.map(opt => (
-                  <option key={opt.value} value={opt.value}>{opt.name}</option>
-                ))}
-              </select>
+            {props.onModelChange && (
+              props.agentConfigLoading ? (
+                <span className="muted model-status" role="status">Loading models…</span>
+              ) : props.agentConfig && props.agentConfig.models.length > 0 ? (
+                <select
+                  aria-label="Model"
+                  className="mode-select"
+                  disabled={busy}
+                  value={props.model ?? ''}
+                  onChange={event => props.onModelChange?.(event.target.value)}
+                >
+                  <option value="">
+                    Model · default{props.agentConfig.currentModel ? ` (${props.agentConfig.models.find(m => m.value === props.agentConfig?.currentModel)?.name ?? props.agentConfig.currentModel})` : ''}
+                  </option>
+                  {props.agentConfig.models.map(opt => (
+                    <option key={providerModelKey(activeProviderId, opt.value)} value={opt.value}>{opt.name}</option>
+                  ))}
+                </select>
+              ) : acpMode !== 'mock' && props.onRefreshModels ? (
+                <span className="muted model-status">
+                  No model list reported by {providerLabel} (using provider default)
+                  {' · '}
+                  <button
+                    type="button"
+                    className="btn-ghost btn-compact"
+                    disabled={busy}
+                    onClick={() => props.onRefreshModels?.()}
+                  >
+                    Refresh
+                  </button>
+                </span>
+              ) : null
             )}
 
             {(() => {
               const cfg = props.agentConfig;
-              if (!cfg || !cfg.efforts.length || !props.onEffortChange) return null;
+              if (props.agentConfigLoading || !cfg || !cfg.efforts.length || !props.onEffortChange) return null;
               const effectiveModel = props.model || cfg.currentModel || '';
               const allowedForModel = effectiveModel && Object.prototype.hasOwnProperty.call(cfg.effortsByModel, effectiveModel)
                 ? cfg.effortsByModel[effectiveModel]
@@ -500,14 +526,21 @@ export default function AgentChat(props: ChatPanelProps) {
                     Effort · default{cfg.currentEffort ? ` (${cfg.efforts.find(e => e.value === cfg.currentEffort)?.name ?? cfg.currentEffort})` : ''}
                   </option>
                   {visibleEfforts.map(opt => (
-                    <option key={opt.value} value={opt.value}>{opt.name}</option>
+                    <option key={providerModelKey(activeProviderId, `effort:${opt.value}`)} value={opt.value}>{opt.name}</option>
                   ))}
                 </select>
               );
             })()}
 
             {busy ? props.onCancel ? <button type="button" className="stop-btn push" onClick={() => runtime.thread.cancelRun()}>Stop</button> : <span className="responding-pill push">Responding…</span>
-              : <button type="button" className="send-btn push" aria-label="Send ↑" title="Send message (Enter)" disabled={!effectiveAvailable || !draft.trim()} onClick={send}>
+              : <button
+                  type="button"
+                  className="send-btn push"
+                  aria-label="Send ↑"
+                  title={sendBlockReason ?? 'Send message (Enter)'}
+                  disabled={!effectiveAvailable || !draft.trim()}
+                  onClick={send}
+                >
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                     <path d="M12 19V5M5 12l7-7 7 7" />
                   </svg>

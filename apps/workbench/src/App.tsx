@@ -19,6 +19,13 @@ import {
   type ConnectionState,
 } from './connection.js';
 import {
+  providerMemoryKey,
+  recallProviderPick,
+  rememberProviderPick,
+  sanitizePickForConfig,
+  type ProviderModelMemory,
+} from './provider-models.js';
+import {
   classifyAutoModeSseNotification,
   classifyLedgerSseNotification,
   dispatchBrowserNotification,
@@ -264,10 +271,26 @@ function WorkspaceStage({
   const [defaultProvider, setDefaultProvider] = useState<string>('');
   const [selectedProvider, setSelectedProvider] = useState<string>(() => thread?.provider ?? '');
   const [agentConfig, setAgentConfig] = useState<AgentSessionConfig | null>(null);
+  const [agentConfigLoading, setAgentConfigLoading] = useState(false);
+  const [agentOptionsRefreshNonce, setAgentOptionsRefreshNonce] = useState(0);
   const [selectedModel, setSelectedModel] = useState<string>(() => thread?.model ?? '');
   const [selectedEffort, setSelectedEffort] = useState<string>(() => thread?.effort ?? '');
+  const modelMemoryRef = useRef<ProviderModelMemory>(
+    thread?.model || thread?.effort
+      ? rememberProviderPick({}, thread?.provider ?? '', '', {
+          model: thread?.model ?? '',
+          effort: thread?.effort ?? '',
+        })
+      : {},
+  );
   const [studyAgentConfig, setStudyAgentConfig] = useState<StudyAgentConfig>({ provider: null, model: null, effort: null });
   const [studyProviderSessionConfig, setStudyProviderSessionConfig] = useState<AgentSessionConfig | null>(null);
+  const [studyProviderConfigLoading, setStudyProviderConfigLoading] = useState(false);
+  const [studyOptionsRefreshNonce, setStudyOptionsRefreshNonce] = useState(0);
+  const selectedProviderRef = useRef(selectedProvider);
+  const defaultProviderRef = useRef(defaultProvider);
+  selectedProviderRef.current = selectedProvider;
+  defaultProviderRef.current = defaultProvider;
   const [status, setStatus] = useState<StatusResponse | null>(null);
   const [readiness, setReadiness] = useState<StudyReadinessReport | null>(null);
   const [tree, setTree] = useState<RunTreeNode[]>([]);
@@ -493,23 +516,51 @@ function WorkspaceStage({
   }, [fetchProviders]);
 
   useEffect(() => {
-    let active = true;
-    void fetchAgentOptions(selectedProvider || undefined)
+    const targetProvider = selectedProvider || undefined;
+    const req = epochGuardRef.current.begin('agentOptions');
+    // Immediately clear stale catalog from any previous provider so it never bleeds across switches.
+    setAgentConfig(null);
+    setAgentConfigLoading(true);
+    void fetchAgentOptions(targetProvider)
       .then(res => {
-        if (active) setAgentConfig(res?.config ?? null);
+        if (!req.isCurrent() || (selectedProviderRef.current || undefined) !== targetProvider) return;
+        const cfg = res?.config ?? null;
+        setAgentConfig(cfg);
+        setAgentConfigLoading(false);
+        if (cfg) {
+          const currentPick = recallProviderPick(
+            modelMemoryRef.current,
+            selectedProviderRef.current,
+            defaultProviderRef.current,
+          );
+          const sanitized = sanitizePickForConfig(currentPick, cfg);
+          if (sanitized.model !== currentPick.model || sanitized.effort !== currentPick.effort) {
+            modelMemoryRef.current = rememberProviderPick(
+              modelMemoryRef.current,
+              selectedProviderRef.current,
+              defaultProviderRef.current,
+              sanitized,
+            );
+            setSelectedModel(sanitized.model);
+            setSelectedEffort(sanitized.effort);
+          }
+        }
       })
       .catch(() => {
-        if (active) setAgentConfig(null);
+        if (!req.isCurrent() || (selectedProviderRef.current || undefined) !== targetProvider) return;
+        setAgentConfig(null);
+        setAgentConfigLoading(false);
       });
     return () => {
-      active = false;
+      epochGuardRef.current.invalidate('agentOptions');
     };
-  }, [fetchAgentOptions, selectedProvider]);
+  }, [fetchAgentOptions, selectedProvider, agentOptionsRefreshNonce]);
 
   useEffect(() => {
     if (!selectedStudyId) {
       setStudyAgentConfig({ provider: null, model: null, effort: null });
       setStudyProviderSessionConfig(null);
+      setStudyProviderConfigLoading(false);
       return;
     }
     let active = true;
@@ -536,36 +587,71 @@ function WorkspaceStage({
 
   useEffect(() => {
     if (!selectedStudyId) return;
-    let active = true;
+    const req = epochGuardRef.current.begin('studyAgentOptions');
     const effProvider = studyAgentConfig.provider || defaultProvider || undefined;
-    const fromList = providers.find(p => p.id === effProvider)?.sessionConfig ?? null;
+    // Immediately clear stale study provider catalog before probing or switching.
+    setStudyProviderSessionConfig(null);
+    const fromList =
+      studyOptionsRefreshNonce === 0
+        ? (providers.find(p => p.id === effProvider)?.sessionConfig ?? null)
+        : null;
     if (fromList) {
       setStudyProviderSessionConfig(fromList);
+      setStudyProviderConfigLoading(false);
       return;
     }
+    setStudyProviderConfigLoading(true);
     void fetchAgentOptions(effProvider)
       .then(res => {
-        if (active) setStudyProviderSessionConfig(res.config ?? null);
+        if (!req.isCurrent() || selectedStudyIdRef.current !== selectedStudyId) return;
+        setStudyProviderSessionConfig(res?.config ?? null);
+        setStudyProviderConfigLoading(false);
       })
       .catch(() => {
-        if (active) setStudyProviderSessionConfig(null);
+        if (!req.isCurrent() || selectedStudyIdRef.current !== selectedStudyId) return;
+        setStudyProviderSessionConfig(null);
+        setStudyProviderConfigLoading(false);
       });
     return () => {
-      active = false;
+      epochGuardRef.current.invalidate('studyAgentOptions');
     };
-  }, [fetchAgentOptions, selectedStudyId, studyAgentConfig.provider, defaultProvider, providers]);
+  }, [fetchAgentOptions, selectedStudyId, studyAgentConfig.provider, defaultProvider, providers, studyOptionsRefreshNonce]);
 
-  const handleProviderChange = useCallback((nextProvider: string) => {
-    setSelectedProvider(nextProvider);
-    setSelectedModel('');
-    setSelectedEffort('');
-    setUnsaved(true);
+  const handleProviderChange = useCallback(
+    (nextProvider: string) => {
+      // Save current provider's model/effort before switching.
+      modelMemoryRef.current = rememberProviderPick(
+        modelMemoryRef.current,
+        selectedProviderRef.current,
+        defaultProviderRef.current,
+        { model: selectedModel, effort: selectedEffort },
+      );
+      const recalled = recallProviderPick(modelMemoryRef.current, nextProvider, defaultProviderRef.current);
+      setAgentConfig(null);
+      setAgentConfigLoading(true);
+      setSelectedProvider(nextProvider);
+      setSelectedModel(recalled.model);
+      setSelectedEffort(recalled.effort);
+      setUnsaved(true);
+    },
+    [selectedModel, selectedEffort],
+  );
+
+  const handleRefreshAgentOptions = useCallback(() => {
+    setAgentOptionsRefreshNonce(n => n + 1);
+  }, []);
+
+  const handleRefreshStudyAgentOptions = useCallback(() => {
+    setStudyOptionsRefreshNonce(n => n + 1);
   }, []);
 
   const handleStudyAgentConfigChange = useCallback(
     (patch: Partial<StudyAgentConfig>) => {
       const targetId = selectedStudyIdRef.current;
       if (!targetId) return;
+      if (patch.provider !== undefined) {
+        setStudyProviderSessionConfig(null);
+      }
       setStudyAgentConfig(prev => {
         const next: StudyAgentConfig = {
           provider: patch.provider !== undefined ? patch.provider : prev.provider,
@@ -583,19 +669,41 @@ function WorkspaceStage({
 
   const handleModelChange = useCallback(
     (nextModel: string) => {
-      setSelectedModel(nextModel);
-      setUnsaved(true);
-      if (selectedEffort && agentConfig) {
+      let nextEffort = selectedEffort;
+      if (nextEffort && agentConfig) {
         const effModel = nextModel || agentConfig.currentModel || '';
         const allowed = effModel && Object.prototype.hasOwnProperty.call(agentConfig.effortsByModel, effModel)
           ? agentConfig.effortsByModel[effModel]
           : null;
-        if (allowed && !allowed.includes(selectedEffort)) {
-          setSelectedEffort('');
+        if (allowed && !allowed.includes(nextEffort)) {
+          nextEffort = '';
         }
       }
+      setSelectedModel(nextModel);
+      setSelectedEffort(nextEffort);
+      modelMemoryRef.current = rememberProviderPick(
+        modelMemoryRef.current,
+        selectedProviderRef.current,
+        defaultProviderRef.current,
+        { model: nextModel, effort: nextEffort },
+      );
+      setUnsaved(true);
     },
     [agentConfig, selectedEffort],
+  );
+
+  const handleEffortChange = useCallback(
+    (nextEffort: string) => {
+      setSelectedEffort(nextEffort);
+      modelMemoryRef.current = rememberProviderPick(
+        modelMemoryRef.current,
+        selectedProviderRef.current,
+        defaultProviderRef.current,
+        { model: selectedModel, effort: nextEffort },
+      );
+      setUnsaved(true);
+    },
+    [selectedModel],
   );
 
   const loadRunEvidence = useCallback((targetRunId: string) => {
@@ -1419,6 +1527,8 @@ function WorkspaceStage({
           defaultProvider={defaultProvider}
           studyAgentConfig={studyAgentConfig}
           studyProviderSessionConfig={studyProviderSessionConfig}
+          studyProviderConfigLoading={studyProviderConfigLoading}
+          onRefreshStudyModels={handleRefreshStudyAgentOptions}
           onStudyAgentConfigChange={handleStudyAgentConfigChange}
           onStartAutoMode={async () => {
             const targetId = selectedStudyIdRef.current;
@@ -1728,21 +1838,28 @@ function WorkspaceStage({
                 key={currentScope}
                 onboarding={!selectedStudyId}
                 workspace
+                archived={Boolean(thread?.archived)}
                 checkConnection={api.checkAgent}
                 providers={providers}
                 defaultProvider={defaultProvider}
                 provider={selectedProvider}
                 onProviderChange={handleProviderChange}
                 agentConfig={agentConfig}
+                agentConfigLoading={agentConfigLoading}
+                onRefreshModels={handleRefreshAgentOptions}
                 model={selectedModel}
                 effort={selectedEffort}
                 onModelChange={handleModelChange}
-                onEffortChange={next => {
-                  setSelectedEffort(next);
-                  setUnsaved(true);
-                }}
+                onEffortChange={handleEffortChange}
                 onAgentConfigUpdate={(cfg, providerId) => {
-                  setAgentConfig(cfg);
+                  const activeKey = providerMemoryKey(selectedProviderRef.current, defaultProviderRef.current);
+                  const incomingKey = providerId
+                    ? providerMemoryKey(providerId, defaultProviderRef.current)
+                    : activeKey;
+                  if (incomingKey === activeKey) {
+                    setAgentConfig(cfg);
+                    setAgentConfigLoading(false);
+                  }
                   if (providerId) {
                     setProviders(prev =>
                       prev.map(p => (p.id === providerId ? { ...p, sessionConfig: cfg } : p)),

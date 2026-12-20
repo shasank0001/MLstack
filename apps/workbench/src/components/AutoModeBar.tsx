@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { resolveAutoModeDisplay, type SteeringSubmitStatus } from '../state.js';
+import { providerModelKey } from '../provider-models.js';
 import type {
   AgentSessionConfig,
   JobSummary,
@@ -30,6 +31,8 @@ export interface AutoModeBarProps {
   defaultProvider?: string;
   studyAgentConfig?: StudyAgentConfig;
   studyProviderSessionConfig?: AgentSessionConfig | null;
+  studyProviderConfigLoading?: boolean;
+  onRefreshStudyModels?: () => void;
   onStudyAgentConfigChange?: (patch: Partial<StudyAgentConfig>) => void;
   onStartAutoMode: () => Promise<void>;
   onStopAutoMode: () => Promise<void>;
@@ -65,6 +68,8 @@ export const AutoModeBar: React.FC<AutoModeBarProps> = ({
   defaultProvider = '',
   studyAgentConfig,
   studyProviderSessionConfig = null,
+  studyProviderConfigLoading = false,
+  onRefreshStudyModels,
   onStudyAgentConfigChange,
   onStartAutoMode,
   onStopAutoMode,
@@ -207,7 +212,9 @@ export const AutoModeBar: React.FC<AutoModeBarProps> = ({
               </option>
             ))}
           </select>
-          {studyProviderSessionConfig && studyProviderSessionConfig.models.length > 0 && (
+          {studyProviderConfigLoading ? (
+            <span className="muted model-status" role="status">Loading models…</span>
+          ) : studyProviderSessionConfig && studyProviderSessionConfig.models.length > 0 ? (
             <select
               aria-label="Study model"
               className="mode-select"
@@ -219,11 +226,24 @@ export const AutoModeBar: React.FC<AutoModeBarProps> = ({
                 Model · default{studyProviderSessionConfig.currentModel ? ` (${studyProviderSessionConfig.models.find(m => m.value === studyProviderSessionConfig.currentModel)?.name ?? studyProviderSessionConfig.currentModel})` : ''}
               </option>
               {studyProviderSessionConfig.models.map(m => (
-                <option key={m.value} value={m.value}>{m.name}</option>
+                <option key={providerModelKey(selectedStudyProviderId, m.value)} value={m.value}>{m.name}</option>
               ))}
             </select>
-          )}
-          {studyVisibleEfforts.length > 0 && (
+          ) : onRefreshStudyModels ? (
+            <span className="muted model-status">
+              No model list reported by {selectedStudyProvider?.label ?? (selectedStudyProviderId || 'default provider')} (using provider default)
+              {' · '}
+              <button
+                type="button"
+                className="btn-ghost btn-compact"
+                disabled={busy || display.isLoopActive}
+                onClick={onRefreshStudyModels}
+              >
+                Refresh
+              </button>
+            </span>
+          ) : null}
+          {!studyProviderConfigLoading && studyVisibleEfforts.length > 0 && (
             <select
               aria-label="Study effort"
               className="mode-select"
@@ -235,7 +255,7 @@ export const AutoModeBar: React.FC<AutoModeBarProps> = ({
                 Effort · default{studyProviderSessionConfig?.currentEffort ? ` (${studyVisibleEfforts.find(e => e.value === studyProviderSessionConfig.currentEffort)?.name ?? studyProviderSessionConfig.currentEffort})` : ''}
               </option>
               {studyVisibleEfforts.map(e => (
-                <option key={e.value} value={e.value}>{e.name}</option>
+                <option key={providerModelKey(selectedStudyProviderId, `effort:${e.value}`)} value={e.value}>{e.name}</option>
               ))}
             </select>
           )}

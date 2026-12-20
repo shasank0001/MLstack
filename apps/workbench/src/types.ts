@@ -945,12 +945,15 @@ export interface StudyWorkspaceProps {
 export interface ChatPanelProps {
   onboarding?: boolean;
   workspace?: boolean;
+  archived?: boolean;
   checkConnection?: (provider?: string) => Promise<{ state?: string; detail: string; action?: string | null; config?: AgentSessionConfig | null }>;
   providers?: ProviderSummary[];
   defaultProvider?: string;
   provider?: string;
   onProviderChange?: (provider: string) => void;
   agentConfig?: AgentSessionConfig | null;
+  agentConfigLoading?: boolean;
+  onRefreshModels?: () => void;
   model?: string;
   effort?: string;
   onModelChange?: (model: string) => void;

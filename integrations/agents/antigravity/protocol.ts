@@ -104,13 +104,41 @@ export function parseAcpSessionConfig(raw: unknown): AcpSessionConfigSummary | n
     }
   }
 
-  // Derive per-model allowed effort levels from `models.availableModels` when present (e.g. `gemini-4-carbon-low`).
+  // Derive per-model allowed effort levels (and fallback model list) from `models.availableModels` when present.
   const effortsByModel: Record<string, string[]> = {};
   const rawModelsBlock =
     obj.models && typeof obj.models === 'object' && !Array.isArray(obj.models)
       ? (obj.models as Record<string, unknown>)
       : null;
   const availableModels = Array.isArray(rawModelsBlock?.availableModels) ? rawModelsBlock.availableModels : [];
+
+  if (models.length === 0 && availableModels.length > 0) {
+    const seen = new Set<string>();
+    for (const entry of availableModels.slice(0, 64)) {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+      const rec = entry as Record<string, unknown>;
+      const rawId =
+        typeof rec.modelId === 'string'
+          ? rec.modelId.trim()
+          : typeof rec.id === 'string'
+            ? rec.id.trim()
+            : '';
+      if (!rawId || !SAFE_CONFIG_ID_RE.test(rawId) || seen.has(rawId)) continue;
+      seen.add(rawId);
+      const name = cleanShortString(rec.name ?? rec.displayName, 80) ?? rawId;
+      models.push({ value: rawId, name });
+    }
+    if (!currentModel && rawModelsBlock) {
+      const curRaw =
+        typeof rawModelsBlock.currentModelId === 'string'
+          ? rawModelsBlock.currentModelId.trim()
+          : typeof rawModelsBlock.currentModel === 'string'
+            ? rawModelsBlock.currentModel.trim()
+            : '';
+      if (curRaw && SAFE_CONFIG_ID_RE.test(curRaw)) currentModel = curRaw;
+    }
+  }
+
   if (models.length > 0 && efforts.length > 0 && availableModels.length > 0) {
     const effortValues = efforts.map(e => e.value);
     const availableIds = new Set<string>();
