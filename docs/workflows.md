@@ -90,23 +90,23 @@ Diagnostic training uses the managed runner too. Short approved checks use `proj
 
 Preferences/context persist in scoped SQLite outside the project; research persists in `research/**/*.md`; execution records and captured artifacts persist under `.mlstack`. Before every user prompt, the host refreshes a small preference/context snapshot and bounded research index. Relevant document text is read on demand. `/ml resume` reconstructs useful context from these sources and experiment evidence; it does not recover an unsaved transcript. Workbench chat remains in memory during the application session, and `/new` clears it. Managed jobs continue after exit. See [memory and research](memory.md) for scopes, corrections, omission limits and legacy export.
 
-Only the reviewed bundled `ml-research` skill (and its manifest-listed references) plus the three bundled declarative profiles (`researcher`, `perf-optimizer`, `data-curator`) are enabled. External Pi skills, prompt templates, extensions and MCP connections are not automatically loaded. Project context files remain available. Source pages informed original local guidance; the application does not install or execute their instruction bundles.
+Only the reviewed bundled skills (`skills/ml-research/` and modular `ml-onboard`, `ml-design`, `ml-debug`, `ml-evaluate`, `ml-review`) plus the three bundled declarative profiles (`researcher`, `perf-optimizer`, `data-curator`) are enabled by default. External ambient prompt templates and unreviewed extensions are not automatically loaded. Project context files remain available. Source pages informed original local guidance; the application does not install or execute their instruction bundles.
 
 The workflows add no automatic package installation, dataset publishing, credential setup, cloud training or uploads. Hugging Face and MLflow guidance applies only to a relevant user task, existing configuration and authorized access. For Autonomous Study Mode, MLStack additionally supports kernel-enforced Linux sandboxing (`sandbox.mode: "auto" | "required"`) via `bubblewrap` and `systemd-run --user --scope` cgroups v2 (see [mlctl reference](mlctl.md)).
 
-For SDK integrations, `createWorkbenchAgent` without an explicit access policy keeps the historical act default and native Pi session handling. The interactive workbench supplies its own policy and starts in discuss. Embedders should provide a host-owned `WorkflowAccess` policy when they need the mode restrictions described here.
+Embedders invoking `@mlstack/autonomy` directly should supply a host-owned `AgentAdapterPermissions` policy (`allow_execution: false`) matching the active mode (`discuss` / `plan` / `act`). The Workbench and Desktop app enforce these policies on every call.
 
 ## Validation and limits
 
-Use `npm run check` and `npm test` for the current deterministic suite; see [the validation record](validation.md) for recorded results and environments. Validation has four different scopes:
+Use `npm run check` and `npm test` for the current deterministic suite; see [v2.0 live RTX GPU validation](validation-v2.md) and [legacy release records](validation.md) for observed results and environments. Validation has four different scopes:
 
 - Runtime tests establish whether forbidden tool operations are rejected and existing approval/process rules still hold.
 - Bundle checks establish that routes, skill metadata, manifest-listed references and resource loading agree.
 - Live agent checks establish what a specified model actually read, called and reported on the tested tasks.
 - Matched baseline/adapted comparisons can assess whether guidance changes behavior or quality. A few tasks or one sample per condition cannot establish a general causal improvement.
 
-The historical Pi evaluations below used separate provider models. Workbench tests use mock ACP and make no live quality claims.
+Workbench tests use mock ACP and make no live quality claims.
 
-Historically, the v0.3 nine-phase workflow passed its assertions; this is not a v0.4 result. A separate single matched evaluation pair detected preprocessing leakage and a simultaneous hyperparameter change in both conditions, with no execution or file edits. The skill condition produced more words/tool calls and unsupported directional/causal reasoning. It demonstrated no added benefit in that pair; it does not establish a general effect. Detailed results and prose limitations belong in [the validation record](validation.md).
+Historical v0.2–v0.4 Pi evaluations documented in [validation.md](validation.md) used retired integrations and separate provider models. Current v2.0 live RTX 5060 validation with Mistral Vibe is recorded in [validation-v2.md](validation-v2.md).
 
 The source review alone proves none of those behavioral outcomes. One successful run does not establish repeatability, and an intact artifact does not establish that a scientific claim follows from it. Provider quota, local dependencies, missing prediction artifacts and unknown evaluation identities can limit what a workflow can conclude. See [the source decisions](skill-source-review.md) for why each adaptation was retained or excluded.

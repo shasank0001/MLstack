@@ -1,6 +1,6 @@
 # `mlctl` Control Plane & Autonomous Study Reference
 
-`mlctl` (`node dist/mlctl.js`) is MLStack's canonical, agent-agnostic CLI with zero LLM or Pi dependencies. All read-only commands read `.mlstack/ledger.db` directly in SQLite WAL mode.
+`mlctl` (`node dist/mlctl.js`) is MLStack's canonical, agent-agnostic CLI with zero LLM dependencies. All read-only commands read `.mlstack/ledger.db` directly in SQLite WAL mode.
 
 ## Command Summary
 
@@ -12,6 +12,7 @@
 | **Autonomous Loop** | `mlctl study auto <id> [--max-turns <n>] [--detach\|--show-status\|--stop] [--daemon-url <url>] [--host <addr>] [--port <n>] [--model <m>] [--effort <e>] [--wait-on-pause] [--mock-acp]`, `mlctl study step <id> [--prompt]`, `study candidates <id>`, `study promote <id> --runs <ids> [--baseline <ids>] [--dry-run]`, `study prune <id> [--keep-top-k <k>] [--dry-run]`, `study report <id> [--out <file.html>]` |
 | **Unlock Escape Hatch** | `mlctl study propose-unlock <id> --patch <file> --reason <text> [--by <author>]`, `study approve-unlock <id> --dialog`, `study reject-unlock <id> --dialog [--reason <text>]` |
 | **Runs & Evidence** | `mlctl run propose --study <id> (--spec <file> \| --spec-json <json> \| --name <n> [--parent <id>] [--seed <int>] [--timeout <sec>] [--artifacts <a,b>])`, `run approve <id> --dialog`, `run launch <id>`, `run wait <id> [--timeout <sec>]`, `run show <id>`, `runs [--study <id>] [--status <s>]`, `runs tree [--study <id>]`, `diff <id>`, `logs <id> [--tail <bytes>]`, `cancel <id> [--orphan --dialog]` |
+| **Checkpoints** | `mlctl checkpoint save <run_id> --step <int> --file <path>` (records immutable `0o400` SHA-256 `CheckpointRef` and emits `checkpoint_saved` for standalone `job_kind: "eval"` runs) |
 | **Comparison** | `mlctl compare <base> <cand> [--aggregation final\|best\|mean] [--seed <int>]`, `mlctl compare --baseline <ids> --candidate <ids>` |
 | **Data & Profiles** | `mlctl dataset inspect <path> [--label <col>] [--no-cache]` (alias: `mlctl inspect`), `mlctl profile list`, `mlctl profile show [name]` |
 | **Telemetry Sinks** | `mlctl sink list`, `mlctl sink status [<run_id>]`, `mlctl sink retry <run_id> [--sink <name>]` |
@@ -39,7 +40,7 @@ See [Local projects and private conversations](workbench-history.md) for registr
 
 The server listens on `127.0.0.1` by default. It maps `localhost` to that address and also accepts `::1` or `[::1]` for IPv6. Wildcard and external addresses are rejected before launch. Every request needs one valid loopback Host header. Mutations also require the current session token.
 
-Use `--mock-acp` for offline testing. For a real agent, configure the Antigravity CLI and sign in before starting the workbench. The optional chat panel at `?chat=assistant` provides a connection check. It opens and closes a session without submitting a prompt.
+Use `--mock-acp` for offline testing. For real agents, configure any supported subscription provider (Antigravity, Mistral Vibe, Codex, Claude Code, Gemini CLI, or custom ACP entries); see [provider configuration](configuration.md). The `mlstackd` daemon additionally supports `--admin-token-stdin` / `--admin-token-fd <fd>`, `--no-browser-local`, `--require-auth-for-reads`, `--allow-private-network`, `--allowed-host <host>`, `--no-project`, and `--json` readiness output. For LAN or Tailscale Serve mobile supervision, paired `remote-monitor` cookies hold only `read`, `pause`, `steer`, `resume`, and `stop` scopes — `approve`, `unlock`, `apply`, `auto-mode/start`, and pairing management return HTTP `403`.
 
 Study approval binds the Engine to the study contract. ACP command requests are denied even in Act mode. A managed agent can propose runs, and the Engine validates and dispatches eligible proposals. A refused or incomplete ACP turn retains its steering notes and cannot launch its proposed runs.
 

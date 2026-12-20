@@ -1,82 +1,48 @@
-# Agent configuration
+# Provider and environment configuration
 
-## Workbench
+MLStack v2.0 drives your existing **subscription-backed coding agents** through a unified `AgentProviderRegistry` (`integrations/agents/registry.ts`). It never silently substitutes an unavailable provider/model and never falls back from a subscription CLI to a paid API key.
 
-Live chat uses Antigravity over ACP. MLStack can launch `agy acp` from your PATH. For a standalone ACP stdio executable, set `MLSTACK_ANTIGRAVITY_ACP_BIN` to its path. The desktop IDE launcher cannot serve as the ACP executable. Use **Check connection** to verify session creation without sending a prompt.
+For offline testing, pass `--mock-acp` to `mlstackd`, `mlctl ui`, or `mlctl study auto`.
 
-The workbench needs no OpenRouter key or Pi model selection. For offline testing, pass `--mock-acp` to `mlctl ui`.
+## Supported coding-agent providers
 
-## Optional Pi terminal
+| Provider ID | Adapter | Discovery / override | Sign-in / auth notes |
+| --- | --- | --- | --- |
+| `antigravity` | Antigravity ACP (`integrations/agents/antigravity/`) | `agy acp` on `PATH`, or `MLSTACK_ANTIGRAVITY_ACP_BIN` | Run `agy` in your terminal to sign in. The desktop IDE launcher cannot serve as the ACP stdio executable. |
+| `mistral-vibe` | Generic stdio ACP (`integrations/agents/acp/`) | `vibe-acp`, `mistral-vibe-acp`, or `vibe --acp` on `PATH`, standard install locations, or `MLSTACK_MISTRAL_VIBE_ACP_BIN` / `MISTRAL_VIBE_ACP_BIN` | Run `vibe` to authenticate your Mistral Vibe account. |
+| `codex` | Codex `app-server` (`integrations/agents/codex/`) | `codex` on `PATH` | Uses your ChatGPT Plus/Pro subscription (`codex login`). Strips `OPENAI_API_KEY` by default. |
+| `claude` | Claude Agent SDK / CLI (`integrations/agents/claude/`) | `claude` on `PATH` (or injected SDK query driver) | Uses your Claude Pro/Max subscription (`claude login`). Strips `ANTHROPIC_API_KEY` by default. |
+| `gemini-cli` | Generic stdio ACP (`integrations/agents/acp/`) | `gemini --experimental-acp` on `PATH`, or `MLSTACK_GEMINI_ACP_BIN` / `GEMINI_ACP_BIN` | Run `gemini` to sign in with your Google account. |
+| Custom ACP Registry | Generic stdio ACP (`integrations/agents/acp/`) | `MLSTACK_ACP_PROVIDERS_JSON` (JSON array of `{ id, label?, command, args?, env?, signInHint? }`) | Supports direct binaries, `npx`, or `uvx` without shell interpolation (up to 16 entries). |
 
-`mlstack chat` reuses Pi's provider configuration. It does not bundle a key or pick a replacement model when your selection is unavailable. Deterministic project commands work without a provider.
+Select providers, models, and reasoning/thinking effort levels per thread or per study directly in the Workbench UI (`POST /api/providers/:id/check`, `GET/POST /api/studies/:id/agent-config`). Selections persist in private `workbench.sqlite` (schema v3).
 
-Run the following from the MLStack checkout after `npm ci --ignore-scripts` and `npm run build`.
+Use **Check connection** in the UI to verify session initialization and advertised models/efforts without sending a generation prompt.
 
-### Existing Pi setup
-
-If Pi already has a working provider and default model:
-
-```bash
-npm start -- --project ./examples/pytorch-project chat
-```
-
-Configuration normally lives under `~/.pi/agent/`. Set `PI_CODING_AGENT_DIR` to use a different directory. Project settings are read from the selected project's `.pi/settings.json`.
-
-### New OpenRouter setup
-
-In Bash, enter your own key without writing it in shell history:
+### Example custom ACP Registry entry
 
 ```bash
-read -r -s -p "OpenRouter API key: " OPENROUTER_API_KEY
-printf '\n'
-export OPENROUTER_API_KEY
+export MLSTACK_ACP_PROVIDERS_JSON='[
+  {
+    "id": "custom-acp",
+    "label": "Custom ACP",
+    "command": "npx",
+    "args": ["-y", "example-acp-agent"],
+    "signInHint": "Authenticate example-acp-agent in your terminal, then retry."
+  }
+]'
 ```
-
-The variable applies to this shell and its child processes. For persistent credentials, use Pi's credential store or your normal secret manager. Do not put a real key in project files or commit it to Git.
-
-List configured and cached free model choices:
-
-```bash
-npm start -- --project ./examples/pytorch-project models
-```
-
-Copy a full `provider/model-id` from the output and pass it explicitly:
-
-```text
-npm start -- --project ./examples/pytorch-project chat --model PROVIDER/MODEL_ID
-```
-
-`PROVIDER/MODEL_ID` is a placeholder. For OpenRouter, the provider prefix is `openrouter/`; the remaining model ID may itself contain a slash. A zero-price catalog entry is not a guarantee of availability, remaining quota or tool support. Verify the exact model in the provider's live catalog if a request fails.
-
-To save a default, merge these fields into Pi's existing `~/.pi/agent/settings.json`, using the actual ID you selected:
-
-```json
-{
-  "defaultProvider": "openrouter",
-  "defaultModel": "MODEL_ID_WITHOUT_THE_OPENROUTER_PROVIDER_PREFIX"
-}
-```
-
-For a full selection `openrouter/vendor/model:free`, `defaultModel` is `vendor/model:free`. Preserve other settings already in the file. Once the interface opens, Pi's `/model` and `/login` menus remain available; `/models` is MLStack's catalog listing.
-
-### A model is absent from Pi's catalog
-
-An explicitly requested missing model triggers one provider-scoped refresh with a 15-second limit, unless `PI_OFFLINE` is set. No replacement is selected. A saved default that cannot be resolved is reported at startup.
-
-If the provider lists the exact model but the installed Pi catalog does not, add a reviewed custom model entry in your private `~/.pi/agent/models.json`, following the installed guide at `node_modules/@earendil-works/pi-coding-agent/docs/models.md` or [upstream documentation](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/models.md). Use the provider's published API, supported inputs and token limits. Merge with existing entries; keep credentials out of model metadata committed to a repository.
-
-The bundled guide is available after dependency installation and is not part of the source checkout. Current upstream documentation may describe a later Pi release; MLStack pins Pi 1.3.0.
 
 ### Troubleshooting
 
 | Symptom | Action |
 | --- | --- |
-| `Configured model ... is unavailable` | List choices with the standalone `models` command, then supply an available exact `--model` selection. Check provider-prefixed versus model-only settings as described above. |
-| Authentication fails | Check the selected provider, the environment variable in the current shell and Pi's credential store. Do not paste the key into an issue. |
-| Free quota exhausted or rate limited | Wait for the provider's reset or explicitly choose another available model. MLStack does not silently switch to a paid model. |
+| `Unknown provider ... MLStack will not silently substitute` | Pick an installed provider ID from `/api/providers` or the UI picker. |
+| Authentication required | Run the provider's terminal sign-in command listed above, then re-run **Check connection**. |
+| Rate limited or quota exhausted | Wait for reset or explicitly choose another configured provider/model. MLStack never silently switches to a paid API key. |
 | `ENOENT` for `/path/to/...` | Replace the placeholder with a real project directory, or use `./examples/pytorch-project`. |
-| `SQLite is an experimental feature` | This is a Node.js warning. It does not prevent startup. |
-| Interactive mode needs a terminal | Use a real terminal for chat; use deterministic CLI commands in scripts. |
+| `SQLite is an experimental feature` | Informational Node.js warning for built-in `node:sqlite`. It does not affect behavior. |
+| `Auto Mode requires a private project registry` | Ensure `XDG_STATE_HOME` (default `~/.local/state`) is outside any Git repository and mode `0700` for `mlstack/`. |
 
 ## Python environments
 

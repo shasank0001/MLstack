@@ -30,7 +30,7 @@ Optional flags/environment variables:
 ## Packaging (Linux Only — No Snap or Flatpak)
 
 ```bash
-npm -w @mlstack/desktop run dist:appimage   # dist/release/MLStack-0.1.0-x86_64.AppImage
+npm -w @mlstack/desktop run dist:appimage   # dist/release/MLStack-2.0.0-rc.1-x86_64.AppImage
 npm -w @mlstack/desktop run dist:deb        # Debian/Ubuntu .deb package
 npm -w @mlstack/desktop run dist:linux      # Both AppImage and .deb
 ```

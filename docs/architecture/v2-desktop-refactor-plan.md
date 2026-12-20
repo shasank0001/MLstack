@@ -1,8 +1,8 @@
 # MLStack v2.0 — Desktop Architecture & Refactor Plan
 
-**Status:** Locked · 19 December 2026  
-**Target Window:** 1–3 months (final-year defense milestone first, continuing as an open-source product post-submission)  
-**Migration Target:** Complete the refactor cleanly in this workspace, verify end-to-end (including real local GPU runs), then create and push to a clean new GitHub repository.
+**Status:** Sprints 18–23 complete · 20 December 2026 (`2.0.0-rc.1`)
+**Target Window:** 1–3 months (final-year defense milestone first, continuing as an open-source product post-submission)
+**Repository Decision (Locked Sprint 23):** Stay in this repository (`MLstack-V1`) — do **not** create or migrate to a new GitHub repository.
 
 ---
 
@@ -184,20 +184,17 @@ All ported patterns derive from MIT-licensed `pingdotgg/t3code` or permissive np
 ### Sprint 23 · Live RTX GPU Validation & v2.0 Pre-Release Hygiene (~1 week)
 **Goal:** Prove MLStack v2.0 end-to-end on real hardware with Mistral Vibe, complete Apache-2.0 licensing and cleanliness hygiene, and prepare a pre-release (`2.0.0-beta.1` / `2.0.0-rc.1`) in this existing repository (no new GitHub repository migration).
 
-- [ ] **Live RTX GPU Validation (Defense Evidence):**
-  - Run **2–3 real live Auto Mode studies** on the local RTX GPU using **Mistral Vibe** (`vibe` / `vibe-acp`) on self-contained local benchmark repos created under `work/` (e.g., char-level nanoGPT + vision/tabular benchmark).
-  - Explicitly exercise and record:
-    1. Multi-seed statistically verified candidate improvement (`bootstrap_ci`, `P(improve)`, `paired_permutation_p_value`) + Morning Decision Report + branch-only Apply (`main` untouched).
-    2. Live watchdog termination recovery (`nan_inf` / divergence / OOM) + Pause → Steer → Resume validated over **local LAN** with a paired mobile session.
-    3. Deliberate reward-hacking / immutable-path tamper block + human-confirmed Unlock bumping `protocol_epoch` (`1 → 2`).
-    4. Mid-training standalone checkpoint evaluation on a live training run.
-  - Archive reproducible evidence bundles & offline HTML5 reports under `docs/validation-v2.md`.
-- [ ] **Repo Hygiene & Pre-Release (Staying in this repository):**
-  - Add **Apache-2.0** `LICENSE` file (update root `package.json` `"license": "Apache-2.0"`) and `THIRD_PARTY_NOTICES.md` (crediting MIT `pingdotgg/t3code` ported patterns, `@pierre/diffs`, `@base-ui/react`, `lucide-react`).
-  - Run full clean-checkout verification (`git archive` → `npm ci --ignore-scripts` → `npm run check` → `npm test` → `npm run demo` → `apps/desktop` AppImage build).
-  - Run secret/credential scan across all tracked files (ensure zero `.mlstack/`, `work/`, auth tokens, or personal paths are tracked).
-  - Refresh `README.md`, `CONTRIBUTING.md`, `AGENTS.md`, and `docs/` for v2.0.
-  - Bump version to **`2.0.0-beta.1`** (or **`2.0.0-rc.1`** after GPU validation passes — keeping monotonic SemVer above existing `v1.2.0` tag without claiming final stable `2.0.0` prematurely), push `main` and tag (with explicit approval), and verify GitHub Actions CI passes green in this repository.
+- [x] **Live RTX GPU Validation (Defense Evidence):**
+  - Executed **3 real live Auto Mode studies** on RTX 5060 Laptop GPU using **Mistral Vibe** (`@mistralai/mistral-vibe 3.2.4`, `mistral-5-0-flash`) on self-contained local benchmark repos under ignored `work/sprint23-validation/` (fixed `symlink_caches` linking/resolution in isolated Auto Mode turn worktrees in `c0b9f1c`).
+  - Explicitly exercised and recorded in [`docs/validation-v2.md`](../validation-v2.md) + 3 offline HTML5 reports:
+    1. Multi-seed statistically verified candidate improvement (`val_loss` `3.085589 → 0.463142`, `delta=-2.622448`, 95% bootstrap CI `[-2.638672, -2.608125]`, `P(improve)=1.0`, paired permutation `p=0.0625`, `label_matched_budget_differs` step warning `180 vs 600`) + Morning Decision Report + branch-only Apply (`mlstack/apply-run-2b33efb0-5b5`, `main` untouched).
+    2. Live Tier 1 `nan_inf` watchdog termination recovery (`stress-nan-lr1e20` killed, recovered to `val_acc=1.0` vs baseline `0.15625`) + Pause → Steer → Resume over **local LAN** with paired `remote-monitor` cookie (all 8 admin endpoints returned HTTP `403`, Pause/Steer/Resume HTTP `200`, steering retained across turn timeout).
+    3. Deliberate `immutable_paths` tamper block (Mistral Vibe refused edit, `bwrap` `EROFS`, Engine `verifyWorktreeLocks` failed closed) + human-confirmed Unlock bumping `protocol_epoch` (`1 → 2`, `0.147331 → 0.014733` baseline / `0.013447` Vibe, cross-epoch `mlctl compare` refused).
+    4. Mid-training standalone checkpoint evaluation (`step 25` saved while training `active`, queued and auto-dispatched as `job_kind: "eval"` returning `0.167654` vs final `0.147331`, excluded from candidates).
+- [x] **Repo Hygiene & Pre-Release (Staying in this repository):**
+  - Added verbatim **Apache-2.0** `LICENSE` (`07895ba`, updated `"license": "Apache-2.0"` across all 9 manifests) and `THIRD_PARTY_NOTICES.md` (crediting MIT `pingdotgg/t3code` patterns, `@pierre/diffs`, `@base-ui/react`, `lucide-react`, and direct deps).
+  - Bumped version to **`2.0.0-rc.1`** (`f7ed979`) and refreshed `README.md`, `CONTRIBUTING.md`, `AGENTS.md`, `apps/desktop/README.md`, and `docs/`.
+  - Clean-checkout verification (`git archive` → `npm ci --ignore-scripts` → `npm run check` → `npm test` → `npm run demo` → `apps/desktop` AppImage build) and tracked-file secret/path scan run before asking user for push/tag approval.
 
 ---
 
