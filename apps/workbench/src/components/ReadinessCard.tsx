@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { getDesktopBridge } from '../notifications.js';
 import { AsyncEpochGuard, shouldAcceptPreparedApproval } from '../state.js';
 import type {
   PreparedStudyApprovalResponse,
@@ -255,9 +256,13 @@ export const ReadinessCard: React.FC<ReadinessCardProps> = ({
         : 'badge-danger';
 
   const blockers = readiness.checks.filter(c => c.status === 'fail');
+  const desktop = Boolean(getDesktopBridge()?.getBootstrap);
+  const needsApproval = study.mode === 'autonomous' && !readiness.approved;
+  const reviewHint = !desktop && (needsApproval || study.pending_unlock) && (
+    <div className="muted">Review this {study.pending_unlock ? 'unlock' : 'study'} in MLStack Desktop or use mlctl with --dialog.</div>
+  );
   const canApprove =
-    study.mode === 'autonomous' &&
-    !readiness.approved &&
+    needsApproval &&
     readiness.checks.filter(c => c.id !== 'study_approval' && c.status === 'fail').length === 0;
 
   const handleOpenApproveStudy = async () => {
@@ -428,7 +433,7 @@ export const ReadinessCard: React.FC<ReadinessCardProps> = ({
             <button type="button" onClick={() => setContractOpen(true)} disabled={busy || preparing}>
               View full contract
             </button>
-            {study.pending_unlock && (
+            {desktop && study.pending_unlock && (
               <button
                 type="button"
                 className="btn-warn"
@@ -438,7 +443,7 @@ export const ReadinessCard: React.FC<ReadinessCardProps> = ({
                 Review Unlock
               </button>
             )}
-            {study.mode === 'autonomous' && !readiness.approved && (
+            {desktop && needsApproval && (
               <button
                 type="button"
                 className="btn-ok"
@@ -455,6 +460,7 @@ export const ReadinessCard: React.FC<ReadinessCardProps> = ({
             )}
           </div>
         </div>
+        {reviewHint}
         {blockers.length > 0 && (
           <div className="muted" style={{ fontSize: 12, marginTop: 6 }}>
             <strong>Blockers:</strong>{' '}
@@ -508,6 +514,7 @@ export const ReadinessCard: React.FC<ReadinessCardProps> = ({
         )}
       </div>
 
+      {reviewHint}
       {study.pending_unlock && (
         <div
           className="check-item"
@@ -525,7 +532,7 @@ export const ReadinessCard: React.FC<ReadinessCardProps> = ({
               patch: {study.pending_unlock.patch_path} ({study.pending_unlock.patch_sha256.slice(0, 12)})
             </div>
           </div>
-          <div className="row">
+          {desktop && (
             <button
               type="button"
               className="btn-warn"
@@ -534,7 +541,7 @@ export const ReadinessCard: React.FC<ReadinessCardProps> = ({
             >
               Review Unlock
             </button>
-          </div>
+          )}
         </div>
       )}
 
@@ -562,7 +569,7 @@ export const ReadinessCard: React.FC<ReadinessCardProps> = ({
         ))}
       </div>
 
-      {study.mode === 'autonomous' && !readiness.approved && (
+      {desktop && needsApproval && (
         <div className="row" style={{ marginTop: 12, justifyContent: 'space-between' }}>
           <span className="muted">
             Human approval locks immutable paths and authorizes Auto Mode within the study budget. Approval alone launches nothing.

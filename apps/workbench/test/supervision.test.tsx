@@ -159,6 +159,11 @@ test('Sprint 16 UI (1): chat readiness checklist, full contract modal on approve
 
   try {
     await renderCard('proj-1');
+    assert.equal(btn('Review Unlock'), undefined);
+    assert.match(host.textContent ?? '', /Desktop.*--dialog/);
+    assert.ok(btn('View full contract'));
+    Object.assign(dom.window, { mlstackDesktop: { getBootstrap: async () => ({ role: 'desktop-admin' }) } });
+    await renderCard('proj-1');
     assert.match(host.textContent ?? '', /Contract: LR Sweep/);
     assert.match(host.textContent ?? '', /partially_ready/);
 
@@ -465,7 +470,7 @@ test('Sprint 16 UI (4): morning summary renders full metrics/caveats/honest miss
     assert.equal([...host.querySelectorAll('button')].some(b => b.textContent?.includes('Apply Change')), false);
 
     // 2. Full recommendation distinguishes inspected vs recommended, links comparison, shows pinned candidate commit, and reports actual returned branch & commit
-    await act(async () => {
+    const renderRecommendation = () => act(async () => {
       root.render(
         <EvidenceAndDecision
           projectId="proj-1"
@@ -484,6 +489,12 @@ test('Sprint 16 UI (4): morning summary renders full metrics/caveats/honest miss
         />,
       );
     });
+
+    await renderRecommendation();
+    assert.doesNotMatch(host.textContent ?? '', /Apply Change/);
+    assert.match(host.textContent ?? '', /Desktop.*--dialog/);
+    Object.assign(dom.window, { mlstackDesktop: { getBootstrap: async () => ({ role: 'desktop-admin' }) } });
+    await renderRecommendation();
 
     const text = host.textContent ?? '';
     assert.match(text, /2 completed/);

@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { getDesktopBridge } from '../notifications.js';
 import { AsyncEpochGuard, shouldAcceptPreparedApproval } from '../state.js';
 import type {
   BootstrapCiSummary,
@@ -138,7 +139,7 @@ export const EvidenceAndDecision: React.FC<EvidenceAndDecisionProps> = ({
     <div className="card">
       <div className="card-header">
         <h2 className="card-title">Evidence Inspector &amp; Morning Summary</h2>
-        {recommended && studyId && (
+        {recommended && studyId && (getDesktopBridge()?.getBootstrap ? (
           <button
             type="button"
             className="btn-ok"
@@ -147,7 +148,9 @@ export const EvidenceAndDecision: React.FC<EvidenceAndDecisionProps> = ({
           >
             Apply Change ({recommended.id})
           </button>
-        )}
+        ) : (
+          <span className="muted">Apply this change in MLStack Desktop or use mlctl with --dialog.</span>
+        ))}
       </div>
 
       {lastApplied && (
