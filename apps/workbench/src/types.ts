@@ -14,6 +14,37 @@ export interface AgentSessionConfig {
   effortsByModel: Record<string, string[]>;
 }
 
+export type ProviderAuthState =
+  | 'ready'
+  | 'auth_required'
+  | 'not_configured'
+  | 'protocol_error'
+  | 'timeout'
+  | 'failed';
+
+export interface ProviderSummary {
+  id: string;
+  label: string;
+  kind: 'acp' | 'codex' | 'claude' | 'mock';
+  available: boolean;
+  authState: ProviderAuthState;
+  detail: string;
+  action: string | null;
+  sessionConfig: AgentSessionConfig | null;
+}
+
+export interface ProvidersResponse {
+  default_provider: string;
+  acp_mode: 'antigravity' | 'mock';
+  providers: ProviderSummary[];
+}
+
+export interface StudyAgentConfig {
+  provider: string | null;
+  model: string | null;
+  effort: string | null;
+}
+
 export type AutoModeState = 'idle' | 'running' | 'paused' | 'stopping' | 'stopped';
 
 export interface HealthResponse {
@@ -805,6 +836,9 @@ export interface Thread {
   archived: number;
   draft: string;
   mode: AgentMode;
+  provider?: string | null;
+  model?: string | null;
+  effort?: string | null;
   messages: ChatMessage[];
   unsaved: boolean;
 }
@@ -911,13 +945,17 @@ export interface StudyWorkspaceProps {
 export interface ChatPanelProps {
   onboarding?: boolean;
   workspace?: boolean;
-  checkConnection?: () => Promise<{ detail: string; config?: AgentSessionConfig | null }>;
+  checkConnection?: (provider?: string) => Promise<{ state?: string; detail: string; action?: string | null; config?: AgentSessionConfig | null }>;
+  providers?: ProviderSummary[];
+  defaultProvider?: string;
+  provider?: string;
+  onProviderChange?: (provider: string) => void;
   agentConfig?: AgentSessionConfig | null;
   model?: string;
   effort?: string;
   onModelChange?: (model: string) => void;
   onEffortChange?: (effort: string) => void;
-  onAgentConfigUpdate?: (config: AgentSessionConfig | null) => void;
+  onAgentConfigUpdate?: (config: AgentSessionConfig | null, providerId?: string) => void;
   acpMode: 'antigravity' | 'mock';
   acpDetail: string;
   available?: boolean;

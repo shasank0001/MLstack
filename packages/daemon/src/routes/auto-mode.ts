@@ -44,20 +44,23 @@ export async function handleAutoModeRoutes(
   const sub = actionMatch[2]!;
   if (sub === 'start') {
     ctx.requireScope(session, 'auto_start');
-    if (!ctx.adapter) {
-      sendJson(res, 503, { error: ctx.acpDetail });
-      return true;
-    }
     const body = await readJsonBody(req);
     const maxTurns = typeof body.max_turns === 'number' && Number.isInteger(body.max_turns) ? body.max_turns : undefined;
     const waitOnPause = typeof body.wait_on_pause === 'boolean' ? body.wait_on_pause : true;
-    const model = parseOptionalAgentConfigId(body.model, 'model');
-    const effort = parseOptionalAgentConfigId(body.effort, 'effort');
+    const savedConfig = ctx.history.getStudyAgentConfig(ctx.project, studyId);
+    const requestedProvider = parseOptionalAgentConfigId(body.provider, 'provider') ?? savedConfig.provider;
+    const model = parseOptionalAgentConfigId(body.model, 'model') ?? savedConfig.model;
+    const effort = parseOptionalAgentConfigId(body.effort, 'effort') ?? savedConfig.effort;
+    const resolvedAdapter = ctx.resolveAdapterForProvider(requestedProvider);
+    if (!resolvedAdapter.adapter) {
+      sendJson(res, resolvedAdapter.statusCode ?? 503, { error: resolvedAdapter.error ?? ctx.acpDetail });
+      return true;
+    }
     ctx.verify();
     if (ctx.history.warning) conflict('Auto Mode requires a private project registry');
     let autoTurn: string | null = null;
     let sequence = 0;
-    const status = ctx.autoMode.start(ctx.projectRoot, studyId, ctx.adapter, {
+    const status = ctx.autoMode.start(ctx.projectRoot, studyId, resolvedAdapter.adapter, {
       verify: ctx.verify,
       canSchedule: detectAvailableGpuIds().length ? ctx.canSchedule : undefined,
       maxTurns,

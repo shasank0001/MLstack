@@ -1,6 +1,15 @@
 import React, { useEffect, useState } from 'react';
 import { resolveAutoModeDisplay, type SteeringSubmitStatus } from '../state.js';
-import type { JobSummary, LiveAutoModeStatus, SlotPoolStatus, StudyReadinessReport, StudySummary } from '../types.js';
+import type {
+  AgentSessionConfig,
+  JobSummary,
+  LiveAutoModeStatus,
+  ProviderSummary,
+  SlotPoolStatus,
+  StudyAgentConfig,
+  StudyReadinessReport,
+  StudySummary,
+} from '../types.js';
 import { ConfirmModal } from './ConfirmModal.js';
 
 export interface AutoModeBarProps {
@@ -17,6 +26,11 @@ export interface AutoModeBarProps {
   onSteeringDraftChange: (note: string) => void;
   busy: boolean;
   agentAvailable: boolean;
+  providers?: ProviderSummary[];
+  defaultProvider?: string;
+  studyAgentConfig?: StudyAgentConfig;
+  studyProviderSessionConfig?: AgentSessionConfig | null;
+  onStudyAgentConfigChange?: (patch: Partial<StudyAgentConfig>) => void;
   onStartAutoMode: () => Promise<void>;
   onStopAutoMode: () => Promise<void>;
   onPause: () => Promise<void>;
@@ -47,6 +61,11 @@ export const AutoModeBar: React.FC<AutoModeBarProps> = ({
   onSteeringDraftChange,
   busy,
   agentAvailable,
+  providers = [],
+  defaultProvider = '',
+  studyAgentConfig,
+  studyProviderSessionConfig = null,
+  onStudyAgentConfigChange,
   onStartAutoMode,
   onStopAutoMode,
   onPause,
@@ -72,6 +91,21 @@ export const AutoModeBar: React.FC<AutoModeBarProps> = ({
   const activeRunIds = slotPool?.active_run_ids ?? [];
   const jobByRunId = new Map(jobs.map(j => [j.run_id, j]));
   const steeringPending = steeringStatus?.state === 'pending';
+  const selectedStudyProviderId = studyAgentConfig?.provider || defaultProvider || '';
+  const selectedStudyProvider = providers.find(p => p.id === selectedStudyProviderId) ?? null;
+  const studyProviderReady = selectedStudyProvider ? selectedStudyProvider.available : agentAvailable;
+  const studyEffModel = studyAgentConfig?.model || studyProviderSessionConfig?.currentModel || '';
+  const studyAllowedEfforts =
+    studyProviderSessionConfig &&
+    studyEffModel &&
+    Object.prototype.hasOwnProperty.call(studyProviderSessionConfig.effortsByModel, studyEffModel)
+      ? studyProviderSessionConfig.effortsByModel[studyEffModel]
+      : null;
+  const studyVisibleEfforts = studyProviderSessionConfig
+    ? studyAllowedEfforts
+      ? studyProviderSessionConfig.efforts.filter(e => studyAllowedEfforts.includes(e.value))
+      : studyProviderSessionConfig.efforts
+    : [];
 
   return (
     <div className="card">
@@ -97,12 +131,12 @@ export const AutoModeBar: React.FC<AutoModeBarProps> = ({
             <button
               type="button"
               className="btn-ok"
-              disabled={busy || temporary || !agentAvailable || !display.canStart}
+              disabled={busy || temporary || !studyProviderReady || !display.canStart}
               title={
                 temporary
                   ? 'Auto Mode unavailable in temporary session. Fix private storage and restart.'
-                  : !agentAvailable
-                    ? 'Agent unavailable. Check ACP setup or launch with --mock-acp.'
+                  : !studyProviderReady
+                    ? `${selectedStudyProvider?.label ?? 'Agent'} unavailable. Check provider auth or install CLI.`
                     : display.canStart
                       ? 'Start single-agent multi-GPU Auto Mode'
                       : 'Study must be approved, active, and ready'
@@ -151,6 +185,65 @@ export const AutoModeBar: React.FC<AutoModeBarProps> = ({
       {autoMode?.last_error && (
         <div className="banner banner-error" style={{ marginBottom: 8 }}>
           <strong>Coordinator error:</strong> {autoMode.last_error}
+        </div>
+      )}
+
+      {study && providers.length > 0 && onStudyAgentConfigChange && (
+        <div className="row" style={{ marginBottom: 8, gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+          <small className="muted">Study agent:</small>
+          <select
+            aria-label="Study provider"
+            className="mode-select"
+            disabled={busy || display.isLoopActive}
+            value={studyAgentConfig?.provider ?? ''}
+            onChange={e => onStudyAgentConfigChange({ provider: e.target.value || null, model: null, effort: null })}
+          >
+            <option value="">
+              Provider · default{defaultProvider ? ` (${providers.find(p => p.id === defaultProvider)?.label ?? defaultProvider})` : ''}
+            </option>
+            {providers.map(p => (
+              <option key={p.id} value={p.id}>
+                {p.label}{!p.available ? ' (unavailable)' : p.authState === 'auth_required' ? ' (sign in)' : ''}
+              </option>
+            ))}
+          </select>
+          {studyProviderSessionConfig && studyProviderSessionConfig.models.length > 0 && (
+            <select
+              aria-label="Study model"
+              className="mode-select"
+              disabled={busy || display.isLoopActive}
+              value={studyAgentConfig?.model ?? ''}
+              onChange={e => onStudyAgentConfigChange({ model: e.target.value || null })}
+            >
+              <option value="">
+                Model · default{studyProviderSessionConfig.currentModel ? ` (${studyProviderSessionConfig.models.find(m => m.value === studyProviderSessionConfig.currentModel)?.name ?? studyProviderSessionConfig.currentModel})` : ''}
+              </option>
+              {studyProviderSessionConfig.models.map(m => (
+                <option key={m.value} value={m.value}>{m.name}</option>
+              ))}
+            </select>
+          )}
+          {studyVisibleEfforts.length > 0 && (
+            <select
+              aria-label="Study effort"
+              className="mode-select"
+              disabled={busy || display.isLoopActive}
+              value={studyAgentConfig?.effort ?? ''}
+              onChange={e => onStudyAgentConfigChange({ effort: e.target.value || null })}
+            >
+              <option value="">
+                Effort · default{studyProviderSessionConfig?.currentEffort ? ` (${studyVisibleEfforts.find(e => e.value === studyProviderSessionConfig.currentEffort)?.name ?? studyProviderSessionConfig.currentEffort})` : ''}
+              </option>
+              {studyVisibleEfforts.map(e => (
+                <option key={e.value} value={e.value}>{e.name}</option>
+              ))}
+            </select>
+          )}
+          {selectedStudyProvider && !selectedStudyProvider.available && (
+            <span className="badge badge-warn" title={selectedStudyProvider.action ?? selectedStudyProvider.detail}>
+              {selectedStudyProvider.label}: unavailable
+            </span>
+          )}
         </div>
       )}
 

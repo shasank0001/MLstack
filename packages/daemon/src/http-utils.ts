@@ -61,7 +61,7 @@ export async function readJsonBody(req: IncomingMessage): Promise<Record<string,
   }
 }
 
-export function parseOptionalAgentConfigId(raw: unknown, field: 'model' | 'effort'): string | null {
+export function parseOptionalAgentConfigId(raw: unknown, field: 'provider' | 'model' | 'effort'): string | null {
   if (raw === undefined || raw === null || raw === '') return null;
   if (typeof raw !== 'string') {
     throw Object.assign(new Error(`Invalid ${field}: must be a string`), { statusCode: 400 });

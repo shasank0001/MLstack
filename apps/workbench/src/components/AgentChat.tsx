@@ -314,28 +314,33 @@ export default function AgentChat(props: ChatPanelProps) {
   };
   const previous = messages.at(-2);
   const connected = liveEvents.some(event => event.type === 'status' && event.state === 'session_started');
+  const activeProviderId = props.provider || props.defaultProvider || '';
+  const activeProvider = props.providers?.find(p => p.id === activeProviderId) ?? null;
+  const effectiveAvailable = activeProvider ? Boolean(activeProvider.available && available) : Boolean(available);
+  const effectiveDetail = activeProvider ? activeProvider.detail : props.acpDetail;
+  const providerLabel = activeProvider ? activeProvider.label : 'Antigravity';
   return <AssistantRuntimeProvider runtime={runtime}>
     <ThreadPrimitive.Root className="card conversation">
       <div className="byline conversation-header">
         <strong>{props.workspace ? props.onboarding ? 'Onboarding' : 'Study conversation' : 'Conversation'}</strong>
         <span
           role="status"
-          className={`agent-pill ${acpMode === 'mock' ? 'mock' : !available ? 'offline' : connected ? 'active' : 'idle'}`}
-          title={props.acpDetail}
+          className={`agent-pill ${acpMode === 'mock' ? 'mock' : !effectiveAvailable ? 'offline' : connected ? 'active' : 'idle'}`}
+          title={effectiveDetail}
         >
-          {acpMode === 'mock' ? 'Offline mock' : !available ? 'ACP offline'
-            : connected ? 'ACP session active' : busy ? 'Connecting…' : 'Antigravity · idle'}
+          {acpMode === 'mock' ? 'Offline mock' : !effectiveAvailable ? `${providerLabel} · ${activeProvider?.authState === 'auth_required' ? 'sign in required' : 'offline'}`
+            : connected ? `${providerLabel} · active` : busy ? 'Connecting…' : `${providerLabel} · ${activeProvider?.authState === 'auth_required' ? 'sign in required' : 'idle'}`}
         </span>
       </div>
-      {(!props.workspace || acpMode !== 'mock') && <small className="acp-detail">{props.acpDetail} {available && acpMode === 'antigravity' &&
+      {(!props.workspace || acpMode !== 'mock') && <small className="acp-detail">{effectiveDetail} {acpMode !== 'mock' &&
         <button disabled={busy || checking} onClick={async () => {
           setChecking(true);
           try {
-            const res = await (props.checkConnection ?? checkAgent)();
-            setDiagnostic(res.detail);
-            if (res.config !== undefined) props.onAgentConfigUpdate?.(res.config ?? null);
+            const res = await (props.checkConnection ?? checkAgent)(activeProviderId || undefined);
+            setDiagnostic(res.action ? `${res.detail} ${res.action}` : res.detail);
+            if (res.config !== undefined) props.onAgentConfigUpdate?.(res.config ?? null, activeProviderId || undefined);
           } catch {
-            setDiagnostic('Could not check ACP. Verify the workbench connection.');
+            setDiagnostic('Could not check provider connection. Verify the workbench connection.');
           } finally {
             setChecking(false);
           }
@@ -433,6 +438,28 @@ export default function AgentChat(props: ChatPanelProps) {
               <option value="act">Act · runs need approval</option>
             </select>
 
+            {props.providers && props.providers.length > 0 && props.onProviderChange && (
+              <select
+                aria-label="Provider"
+                className="mode-select"
+                disabled={busy}
+                value={props.provider ?? ''}
+                onChange={event => {
+                  setDiagnostic('');
+                  props.onProviderChange?.(event.target.value);
+                }}
+              >
+                <option value="">
+                  Provider · default{props.defaultProvider ? ` (${props.providers.find(p => p.id === props.defaultProvider)?.label ?? props.defaultProvider})` : ''}
+                </option>
+                {props.providers.map(p => (
+                  <option key={p.id} value={p.id}>
+                    {p.label}{!p.available ? ' (unavailable)' : p.authState === 'auth_required' ? ' (sign in)' : ''}
+                  </option>
+                ))}
+              </select>
+            )}
+
             {props.agentConfig && props.agentConfig.models.length > 0 && props.onModelChange && (
               <select
                 aria-label="Model"
@@ -480,7 +507,7 @@ export default function AgentChat(props: ChatPanelProps) {
             })()}
 
             {busy ? props.onCancel ? <button type="button" className="stop-btn push" onClick={() => runtime.thread.cancelRun()}>Stop</button> : <span className="responding-pill push">Responding…</span>
-              : <button type="button" className="send-btn push" aria-label="Send ↑" title="Send message (Enter)" disabled={!available || !draft.trim()} onClick={send}>
+              : <button type="button" className="send-btn push" aria-label="Send ↑" title="Send message (Enter)" disabled={!effectiveAvailable || !draft.trim()} onClick={send}>
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                     <path d="M12 19V5M5 12l7-7 7 7" />
                   </svg>

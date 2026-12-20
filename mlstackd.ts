@@ -6,10 +6,15 @@
  */
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { registerDaemonAdapterResolver, runDaemonCli } from '@mlstack/daemon';
+import {
+  registerDaemonAdapterResolver,
+  registerDaemonProviderRegistryResolver,
+  runDaemonCli,
+} from '@mlstack/daemon';
 import './src/supervisor.js';
 import './src/telemetry-sink.js';
 import { AntigravityAcpAdapter, discoverAntigravityAcpBinary } from './integrations/agents/antigravity/index.js';
+import { createDefaultProviderRegistry } from './integrations/agents/registry.js';
 
 export function resolveAntigravityDaemonAdapter() {
   try {
@@ -29,6 +34,7 @@ export function resolveAntigravityDaemonAdapter() {
 }
 
 registerDaemonAdapterResolver(resolveAntigravityDaemonAdapter);
+registerDaemonProviderRegistryResolver(() => createDefaultProviderRegistry());
 
 const isEntrypoint = (() => {
   if (!process.argv[1]) return false;

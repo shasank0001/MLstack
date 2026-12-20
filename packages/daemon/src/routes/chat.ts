@@ -206,17 +206,47 @@ export async function handleChatRoutes(
     if (ctx.auth.requireAuthForReads || session) {
       ctx.requireScope(session, 'read');
     }
+    const rawProvider = urlObj.searchParams.get('provider');
+    const requestedProvider = rawProvider && rawProvider.trim() ? parseOptionalAgentConfigId(rawProvider, 'provider') : null;
+    if (requestedProvider) {
+      const entry = ctx.providerRegistry.resolveProvider(requestedProvider);
+      if (!entry) {
+        sendJson(res, 404, { error: `Unknown provider "${requestedProvider}".` });
+        return true;
+      }
+      if (!entry.available || !entry.adapter) {
+        sendJson(res, 200, { available: false, provider: entry.id, config: entry.sessionConfig ?? null });
+        return true;
+      }
+      const listed = ctx.providerRegistry.listProviders().find(p => p.id === entry.id);
+      if (listed?.sessionConfig) {
+        sendJson(res, 200, { available: true, provider: entry.id, config: listed.sessionConfig });
+        return true;
+      }
+      try {
+        const check = await ctx.providerRegistry.checkProvider(entry.id, {
+          cwd: ctx.projectRoot,
+          verifySession: true,
+          timeoutMs: 8000,
+        });
+        sendJson(res, 200, { available: check.ok && check.sessionConfig !== null, provider: entry.id, config: check.sessionConfig });
+      } catch {
+        sendJson(res, 200, { available: false, provider: entry.id, config: null });
+      }
+      return true;
+    }
     if (ctx.acpMode === 'mock') {
-      sendJson(res, 200, { available: true, config: MOCK_ACP_SESSION_CONFIG });
+      sendJson(res, 200, { available: true, provider: ctx.providerRegistry.defaultProviderId(), config: MOCK_ACP_SESSION_CONFIG });
       return true;
     }
     if (!isCheckableAgentAdapter(ctx.adapter)) {
-      sendJson(res, 200, { available: false, config: null });
+      const def = ctx.providerRegistry.listProviders().find(p => p.id === ctx.providerRegistry.defaultProviderId());
+      sendJson(res, 200, { available: Boolean(def?.sessionConfig), provider: ctx.providerRegistry.defaultProviderId(), config: def?.sessionConfig ?? null });
       return true;
     }
     const cached = ctx.getCachedAgentConfig();
     if (cached !== undefined) {
-      sendJson(res, 200, { available: cached !== null, config: cached });
+      sendJson(res, 200, { available: cached !== null, provider: ctx.providerRegistry.defaultProviderId(), config: cached });
       return true;
     }
     try {
@@ -227,15 +257,44 @@ export async function handleChatRoutes(
       });
       const next = check.ok ? (check.sessionConfig ?? null) : null;
       ctx.setCachedAgentConfig(next);
-      sendJson(res, 200, { available: check.ok && next !== null, config: next });
+      sendJson(res, 200, { available: check.ok && next !== null, provider: ctx.providerRegistry.defaultProviderId(), config: next });
     } catch {
-      sendJson(res, 200, { available: false, config: null });
+      sendJson(res, 200, { available: false, provider: ctx.providerRegistry.defaultProviderId(), config: null });
     }
     return true;
   }
 
   if (method === 'POST' && pathname === '/api/chat/check') {
     ctx.requireScope(session, 'write');
+    let body: Record<string, unknown> = {};
+    try {
+      body = await readJsonBody(req);
+    } catch {
+      body = {};
+    }
+    const requestedProvider = parseOptionalAgentConfigId(body.provider, 'provider');
+    if (requestedProvider && requestedProvider !== ctx.providerRegistry.defaultProviderId()) {
+      if (!ctx.providerRegistry.hasProvider(requestedProvider)) {
+        sendJson(res, 404, { error: `Unknown provider "${requestedProvider}".` });
+        return true;
+      }
+      try {
+        const check = await ctx.providerRegistry.checkProvider(requestedProvider, {
+          cwd: ctx.projectRoot,
+          verifySession: true,
+        });
+        sendJson(res, 200, {
+          provider_id: check.providerId,
+          state: check.state,
+          detail: check.detail,
+          action: check.action,
+          config: check.sessionConfig,
+        });
+      } catch {
+        sendJson(res, 502, { error: `Could not check provider "${requestedProvider}".` });
+      }
+      return true;
+    }
     if (!isCheckableAgentAdapter(ctx.adapter) || ctx.acpMode === 'mock') {
       sendJson(res, 409, { error: 'No local ACP launch configuration to check.' });
       return true;
@@ -297,11 +356,8 @@ export async function handleChatRoutes(
 
   if (method === 'POST' && pathname === '/api/chat/turn') {
     ctx.requireScope(session, 'write');
-    if (!ctx.adapter) {
-      sendJson(res, 503, { error: ctx.acpDetail });
-      return true;
-    }
     const body = await readJsonBody(req);
+    const requestedProvider = parseOptionalAgentConfigId(body.provider, 'provider');
     const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
     if (!prompt) {
       sendJson(res, 400, { error: 'prompt is required' });
@@ -363,6 +419,16 @@ export async function handleChatRoutes(
     if (t && (t.study_id !== studyId || !clientId || body.turn_id !== turnId || !/^[a-zA-Z0-9_-]{1,128}$/.test(turnId))) {
       conflict('Missing or mismatched turn scope');
     }
+    const effectiveProvider = requestedProvider ?? t?.provider ?? null;
+    const resolvedAdapter = ctx.resolveAdapterForProvider(effectiveProvider);
+    if (!resolvedAdapter.adapter) {
+      sendJson(res, resolvedAdapter.statusCode ?? 503, { error: resolvedAdapter.error ?? ctx.acpDetail });
+      return true;
+    }
+    const activeAdapter = resolvedAdapter.adapter;
+    const effectiveModel = model ?? t?.model ?? null;
+    const effectiveEffort = effort ?? t?.effort ?? null;
+
     const thread = t?.id ?? null;
     const key = JSON.stringify([thread, studyId, clientId, turnId]);
     const priorMessages = t
@@ -376,7 +442,8 @@ export async function handleChatRoutes(
     const envelope = {
       project_id: ctx.project.id,
       thread_id: thread,
-      adapter: ctx.adapter.name,
+      provider: resolvedAdapter.providerId,
+      adapter: activeAdapter.name,
       acp_mode: ctx.acpMode,
       mode,
       study_id: studyId,
@@ -405,14 +472,14 @@ export async function handleChatRoutes(
     const turnEvents: AgentTurnEvent[] = [];
     let result: Awaited<ReturnType<AgentAdapter['runTurn']>>;
     try {
-      result = await ctx.adapter.runTurn({
+      result = await activeAdapter.runTurn({
         worktreeDir: ctx.projectRoot,
         statePacket: packet,
         priorMessages,
         prompt: adapterPrompt,
         ...(attachments.length > 0 ? { attachments } : {}),
-        ...(model ? { model } : {}),
-        ...(effort ? { effort } : {}),
+        ...(effectiveModel ? { model: effectiveModel } : {}),
+        ...(effectiveEffort ? { effort: effectiveEffort } : {}),
         permissions: {
           mode,
           // Interactive chat turns never auto-execute commands; execution remains gated.

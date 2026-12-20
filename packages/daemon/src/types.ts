@@ -44,6 +44,70 @@ export type DaemonAdapterResolver = (options: {
   mockAcp?: boolean;
 }) => ResolvedDaemonAdapter;
 
+export type DaemonProviderKind = 'acp' | 'codex' | 'claude' | 'mock';
+
+export type DaemonProviderAuthState =
+  | 'ready'
+  | 'auth_required'
+  | 'not_configured'
+  | 'protocol_error'
+  | 'timeout'
+  | 'failed';
+
+export interface DaemonProviderSummary {
+  id: string;
+  label: string;
+  kind: DaemonProviderKind;
+  available: boolean;
+  authState: DaemonProviderAuthState;
+  detail: string;
+  action: string | null;
+  sessionConfig: DaemonAgentSessionConfig | null;
+}
+
+export interface DaemonProviderCheckResult {
+  providerId: string;
+  ok: boolean;
+  state: DaemonProviderAuthState;
+  detail: string;
+  action: string | null;
+  sessionConfig: DaemonAgentSessionConfig | null;
+}
+
+export interface DaemonRegisteredProvider {
+  id: string;
+  label: string;
+  kind: DaemonProviderKind;
+  available: boolean;
+  detail: string;
+  action: string | null;
+  adapter: AgentAdapter | null;
+  sessionConfig?: DaemonAgentSessionConfig | null;
+}
+
+export interface DaemonProviderRegistry {
+  defaultProviderId(): string;
+  hasProvider(id: string): boolean;
+  listProviders(): DaemonProviderSummary[];
+  resolveProvider(providerId?: string | null): DaemonRegisteredProvider | null;
+  getAdapter(providerId?: string | null): AgentAdapter | null;
+  checkProvider(
+    providerId: string | null | undefined,
+    options: { cwd: string; verifySession?: boolean; timeoutMs?: number },
+  ): Promise<DaemonProviderCheckResult>;
+}
+
+export type DaemonProviderRegistryResolver = (options: {
+  projectRoot: string | null;
+  mockAcp?: boolean;
+}) => DaemonProviderRegistry;
+
+export interface AgentSelectionConfig {
+  provider: string | null;
+  model: string | null;
+  effort: string | null;
+}
+
 export type DaemonScope =
   | 'read'
   | 'write'
@@ -94,6 +158,10 @@ export interface DaemonServerOptions {
   adapter?: AgentAdapter;
   /** Optional default adapter resolver (e.g. Antigravity ACP discovery). */
   resolveDefaultAdapter?: DaemonAdapterResolver;
+  /** Optional multi-provider registry override (for Antigravity, Codex, Claude, Mistral Vibe, Gemini CLI, etc.). */
+  providerRegistry?: DaemonProviderRegistry;
+  /** Optional multi-provider registry resolver registered by the daemon entrypoint. */
+  resolveProviderRegistry?: DaemonProviderRegistryResolver;
   /**
    * Optional explicit path to a built static web directory.
    * When omitted, `mlstackd` runs strictly headless (non-API routes return 404).

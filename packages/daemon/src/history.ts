@@ -16,6 +16,7 @@ export interface HistoryAttachmentMeta {
 interface Thread {
   id: string; project_id: string; study_id: string | null; title: string;
   archived: number; draft: string; mode: string;
+  provider?: string | null; model?: string | null; effort?: string | null;
 }
 interface Turn {
   id: string; thread: string; digest: string; mode: string; prompt: string;
@@ -78,16 +79,16 @@ function open(file: string) {
   try {
     // Only one server may recover pending turns or own scheduling for this registry.
     db.exec('PRAGMA foreign_keys=ON; PRAGMA locking_mode=EXCLUSIVE; PRAGMA secure_delete=ON');
-    const version = db.prepare('PRAGMA user_version').get()!.user_version;
-    if (version !== 2 && version !== 1 && version !== 0) conflict('Unsupported workbench schema');
+    const version = Number(db.prepare('PRAGMA user_version').get()!.user_version);
+    if (version !== 3 && version !== 2 && version !== 1 && version !== 0) conflict('Unsupported workbench schema');
     if (!version && db.prepare('SELECT 1 FROM sqlite_master').get()) conflict('Unrecognized private database');
-    if (version === 1) {
-      const backup = file + '.v1-' + randomUUID() + '.bak';
+    if ((version === 1 || version === 2) && file !== ':memory:') {
+      const backup = file + `.v${version}-` + randomUUID() + '.bak';
       closeSync(openSync(backup, 'wx', 0o600));
       db.prepare('VACUUM INTO ?').run(backup);
     }
     db.exec('BEGIN EXCLUSIVE');
-    if (!version) db.exec(`
+    if (version === 0) db.exec(`
       CREATE TABLE projects(id TEXT PRIMARY KEY, root TEXT UNIQUE, identity TEXT UNIQUE);
       CREATE TABLE threads(id TEXT PRIMARY KEY, project_id TEXT REFERENCES projects ON DELETE CASCADE,
         study_id TEXT, title TEXT, archived INTEGER DEFAULT 0, draft TEXT DEFAULT '', mode TEXT DEFAULT 'discuss',
@@ -96,10 +97,31 @@ function open(file: string) {
         mode TEXT, prompt TEXT, answer TEXT, status TEXT, timestamp TEXT, evidence TEXT, position INTEGER,
         PRIMARY KEY(thread,id));
       PRAGMA user_version=1;`);
-    if (version !== 2) db.exec(`
+    if (version < 2) db.exec(`
       ALTER TABLE projects ADD COLUMN last_thread TEXT;
       CREATE TABLE cleared(thread TEXT REFERENCES threads ON DELETE CASCADE, id TEXT, PRIMARY KEY(thread,id));
       PRAGMA user_version=2;`);
+    if (version < 3) db.exec(`
+      ALTER TABLE threads ADD COLUMN provider TEXT;
+      ALTER TABLE threads ADD COLUMN model TEXT;
+      ALTER TABLE threads ADD COLUMN effort TEXT;
+      CREATE TABLE study_agent_config(
+        project_id TEXT REFERENCES projects ON DELETE CASCADE,
+        study_id TEXT NOT NULL,
+        provider TEXT,
+        model TEXT,
+        effort TEXT,
+        updated TEXT DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY(project_id, study_id)
+      );
+      CREATE TABLE remote_pairing_grants(
+        code_hash TEXT PRIMARY KEY,
+        created_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        redeemed_at TEXT,
+        created_by TEXT NOT NULL
+      );
+      PRAGMA user_version=3;`);
     db.exec("UPDATE turns SET status='interrupted',answer='Interrupted by restart.' WHERE status='running'; COMMIT");
     return db;
   } catch (error) {
@@ -282,16 +304,30 @@ export class History {
   edit(t: Thread, action: string, body: Record<string, unknown>) {
     const rows = this.turns(t.id);
     if (rows.some(r => r.status === 'running')) conflict('Thread busy');
+    const cleanOpt = (raw: unknown, prev: string | null | undefined): string | null => {
+      if (raw === undefined) return prev ?? null;
+      if (raw === null || raw === '') return null;
+      if (typeof raw !== 'string') conflict('Invalid agent selection value');
+      const trimmed = raw.trim();
+      if (!trimmed) return null;
+      if (!/^[A-Za-z0-9._:/-]{1,96}$/.test(trimmed)) conflict('Invalid agent selection identifier');
+      return trimmed;
+    };
     if (action === 'save') {
       const draft = typeof body.draft === 'string' ? this.clean(body.draft) : t.draft;
       const mode = body.mode ?? t.mode;
       if (mode !== 'plan' && mode !== 'act' && mode !== 'discuss') conflict('Invalid mode');
+      const provider = cleanOpt(body.provider, t.provider);
+      const model = cleanOpt(body.model, t.model);
+      const effort = cleanOpt(body.effort, t.effort);
       const pending = rows.filter(r => !r.saved);
       this.db.exec('BEGIN');
       try {
         this.remember(t.id);
         for (const row of pending) this.persist(row);
-        this.db.prepare('UPDATE threads SET draft=?,mode=?,updated=CURRENT_TIMESTAMP WHERE id=?').run(draft, mode, t.id);
+        this.db
+          .prepare('UPDATE threads SET draft=?,mode=?,provider=?,model=?,effort=?,updated=CURRENT_TIMESTAMP WHERE id=?')
+          .run(draft, mode, provider, model, effort, t.id);
         this.db.exec('COMMIT');
       } catch (error) {
         this.db.exec('ROLLBACK');
@@ -313,6 +349,48 @@ export class History {
     } else if (action === 'archive') {
       this.db.prepare('UPDATE threads SET archived=? WHERE id=?').run(body.archived === false ? 0 : 1, t.id);
     } else conflict('Invalid action or missing confirmation');
+  }
+
+  getStudyAgentConfig(
+    p: Project,
+    studyId: string,
+  ): { provider: string | null; model: string | null; effort: string | null } {
+    const row = this.db
+      .prepare('SELECT provider, model, effort FROM study_agent_config WHERE project_id=? AND study_id=?')
+      .get(p.id, studyId) as { provider?: string | null; model?: string | null; effort?: string | null } | undefined;
+    return {
+      provider: row?.provider ?? null,
+      model: row?.model ?? null,
+      effort: row?.effort ?? null,
+    };
+  }
+
+  setStudyAgentConfig(
+    p: Project,
+    studyId: string,
+    config: { provider?: string | null; model?: string | null; effort?: string | null },
+  ): { provider: string | null; model: string | null; effort: string | null } {
+    const clean = (raw: unknown): string | null => {
+      if (raw === undefined || raw === null || raw === '') return null;
+      if (typeof raw !== 'string') conflict('Invalid study agent selection');
+      const trimmed = raw.trim();
+      if (!trimmed) return null;
+      if (!/^[A-Za-z0-9._:/-]{1,96}$/.test(trimmed)) conflict('Invalid study agent identifier');
+      return trimmed;
+    };
+    const prev = this.getStudyAgentConfig(p, studyId);
+    const provider = config.provider !== undefined ? clean(config.provider) : prev.provider;
+    const model = config.model !== undefined ? clean(config.model) : prev.model;
+    const effort = config.effort !== undefined ? clean(config.effort) : prev.effort;
+    this.db
+      .prepare(
+        `INSERT INTO study_agent_config(project_id, study_id, provider, model, effort, updated)
+         VALUES(?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+         ON CONFLICT(project_id, study_id) DO UPDATE
+         SET provider=excluded.provider, model=excluded.model, effort=excluded.effort, updated=CURRENT_TIMESTAMP`,
+      )
+      .run(p.id, studyId, provider, model, effort);
+    return { provider, model, effort };
   }
 
   forget(p: Project) {

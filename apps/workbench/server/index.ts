@@ -45,6 +45,7 @@ import {
   AntigravityAcpAdapter,
   discoverAntigravityAcpBinary,
 } from '../../../integrations/agents/antigravity/index.js';
+import { createDefaultProviderRegistry } from '../../../integrations/agents/registry.js';
 
 export type WorkbenchServerOptions = DaemonServerOptions;
 export type WorkbenchServerHandle = DaemonServerHandle;
@@ -85,7 +86,10 @@ export async function createWorkbenchServer(
   return createDaemonServer({
     ...options,
     staticDir: options.staticDir ?? defaultStaticDir(),
-    resolveDefaultAdapter: options.resolveDefaultAdapter ?? resolveAntigravityDefaultAdapter,
+    resolveDefaultAdapter: options.resolveDefaultAdapter,
+    resolveProviderRegistry:
+      options.resolveProviderRegistry ??
+      (options.resolveDefaultAdapter ? undefined : () => createDefaultProviderRegistry()),
     browserLocal: options.browserLocal ?? true,
   });
 }
@@ -105,7 +109,10 @@ export async function startWorkbenchUi(options: StartWorkbenchUiOptions): Promis
   const info = await startDaemonServer({
     ...options,
     staticDir: options.staticDir ?? defaultStaticDir(),
-    resolveDefaultAdapter: options.resolveDefaultAdapter ?? resolveAntigravityDefaultAdapter,
+    resolveDefaultAdapter: options.resolveDefaultAdapter,
+    resolveProviderRegistry:
+      options.resolveProviderRegistry ??
+      (options.resolveDefaultAdapter ? undefined : () => createDefaultProviderRegistry()),
     browserLocal: options.browserLocal ?? true,
   });
   return {

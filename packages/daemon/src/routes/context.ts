@@ -8,6 +8,7 @@ import type { History, Project } from '../history.js';
 import type {
   AuthenticatedSession,
   DaemonAgentSessionConfig,
+  DaemonProviderRegistry,
   DaemonScope,
   FolderPickerRunner,
 } from '../types.js';
@@ -34,6 +35,13 @@ export interface ProjectRouteContext {
   history: History;
   auth: DaemonAuthManager;
   adapter: AgentAdapter | null;
+  providerRegistry: DaemonProviderRegistry;
+  resolveAdapterForProvider: (providerId?: string | null) => {
+    providerId: string;
+    adapter: AgentAdapter | null;
+    error?: string;
+    statusCode?: number;
+  };
   acpMode: 'antigravity' | 'mock';
   acpDetail: string;
   autoMode: AutoModeController;

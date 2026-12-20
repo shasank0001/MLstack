@@ -14,6 +14,7 @@ import type {
   PreparedApplyApprovalResponse,
   PreparedStudyApprovalResponse,
   PreparedUnlockApprovalResponse,
+  ProvidersResponse,
   ReportDataResponse,
   RunDetailResponse,
   RunDiffResponse,
@@ -21,6 +22,7 @@ import type {
   RunLogsResponse,
   RunTreeNode,
   StatusResponse,
+  StudyAgentConfig,
   StudyReadinessReport,
 } from './types.js';
 
@@ -354,7 +356,9 @@ export function projectApi(project: string, tab: string, thread: string | null, 
 
   const startAutoMode = (
     studyId: string,
-    maxTurnsOrOptions: number | { maxTurns?: number; model?: string | null; effort?: string | null } = 10,
+    maxTurnsOrOptions:
+      | number
+      | { maxTurns?: number; provider?: string | null; model?: string | null; effort?: string | null } = 10,
   ) => {
     const opts = typeof maxTurnsOrOptions === 'number' ? { maxTurns: maxTurnsOrOptions } : maxTurnsOrOptions;
     return apiFetch<{ auto_mode: unknown }>(`/api/studies/${encodeURIComponent(studyId)}/auto-mode/start`, {
@@ -362,6 +366,7 @@ export function projectApi(project: string, tab: string, thread: string | null, 
       body: JSON.stringify({
         max_turns: opts.maxTurns ?? 10,
         wait_on_pause: true,
+        ...(opts.provider ? { provider: opts.provider } : {}),
         ...(opts.model ? { model: opts.model } : {}),
         ...(opts.effort ? { effort: opts.effort } : {}),
       }),
@@ -418,6 +423,7 @@ export function projectApi(project: string, tab: string, thread: string | null, 
     options: {
       clientId?: string;
       turnId?: string;
+      provider?: string | null;
       model?: string | null;
       effort?: string | null;
       attachments?: ChatAttachmentInput[];
@@ -434,6 +440,7 @@ export function projectApi(project: string, tab: string, thread: string | null, 
         ...(options.clientId ? { client_id: options.clientId } : {}),
         ...(thread ? { thread_id: thread } : {}),
         ...(options.turnId ? { turn_id: options.turnId } : {}),
+        ...(options.provider ? { provider: options.provider } : {}),
         ...(options.model ? { model: options.model } : {}),
         ...(options.effort ? { effort: options.effort } : {}),
         ...(options.attachments && options.attachments.length > 0 ? { attachments: options.attachments } : {}),
@@ -451,12 +458,83 @@ export function projectApi(project: string, tab: string, thread: string | null, 
       }),
     });
 
-  const fetchAgentOptions = () =>
-    apiFetch<{ available: boolean; config: AgentSessionConfig | null }>('/api/chat/options');
+  const fetchProviders = () => apiFetch<ProvidersResponse>('/api/providers');
 
-  const checkAgent = () =>
-    apiFetch<{ state: string; detail: string; config?: AgentSessionConfig | null }>('/api/chat/check', { method: 'POST', body: '{}' });
-  return { prefix, invalidate, fetchHealth, fetchStatus, fetchReadiness, fetchRunTree, fetchReportData, fetchDecisionReport, fetchRuns, fetchRunDetail, fetchCompare, fetchRunDiff, fetchRunLogs, prepareApproveStudy, approveStudy, prepareApproveUnlock, approveUnlock, rejectUnlock, pauseStudy, steerStudy, resumeStudy, stopStudy, startAutoMode, stopAutoMode, prepareApplyStudyRun, applyStudyRun, cancelRun, sendChatTurn, cancelChatTurn, fetchAgentOptions, checkAgent };
+  const checkProvider = (providerId: string) =>
+    apiFetch<{
+      provider_id: string;
+      ok: boolean;
+      state: string;
+      detail: string;
+      action: string | null;
+      config: AgentSessionConfig | null;
+    }>(`/api/providers/${encodeURIComponent(providerId)}/check`, { method: 'POST', body: '{}' });
+
+  const fetchStudyAgentConfig = (studyId: string) =>
+    apiFetch<{ study_id: string; config: StudyAgentConfig; default_provider: string }>(
+      `/api/studies/${encodeURIComponent(studyId)}/agent-config`,
+    );
+
+  const saveStudyAgentConfig = (studyId: string, config: Partial<StudyAgentConfig>) =>
+    apiFetch<{ study_id: string; config: StudyAgentConfig }>(
+      `/api/studies/${encodeURIComponent(studyId)}/agent-config`,
+      {
+        method: 'POST',
+        body: JSON.stringify(config),
+      },
+    );
+
+  const fetchAgentOptions = (provider?: string | null) =>
+    apiFetch<{ available: boolean; provider?: string; config: AgentSessionConfig | null }>(
+      provider ? `/api/chat/options?provider=${encodeURIComponent(provider)}` : '/api/chat/options',
+    );
+
+  const checkAgent = (provider?: string) =>
+    apiFetch<{ state: string; detail: string; action?: string | null; config?: AgentSessionConfig | null }>(
+      provider ? `/api/providers/${encodeURIComponent(provider)}/check` : '/api/chat/check',
+      { method: 'POST', body: '{}' },
+    );
+  return {
+    prefix,
+    invalidate,
+    fetchHealth,
+    fetchStatus,
+    fetchReadiness,
+    fetchRunTree,
+    fetchReportData,
+    fetchDecisionReport,
+    fetchRuns,
+    fetchRunDetail,
+    fetchCompare,
+    fetchRunDiff,
+    fetchRunLogs,
+    prepareApproveStudy,
+    approveStudy,
+    prepareApproveUnlock,
+    approveUnlock,
+    rejectUnlock,
+    pauseStudy,
+    steerStudy,
+    resumeStudy,
+    stopStudy,
+    startAutoMode,
+    stopAutoMode,
+    prepareApplyStudyRun,
+    applyStudyRun,
+    cancelRun,
+    sendChatTurn,
+    cancelChatTurn,
+    fetchProviders,
+    checkProvider,
+    fetchStudyAgentConfig,
+    saveStudyAgentConfig,
+    fetchAgentOptions,
+    checkAgent,
+  };
 }
 
-export const checkAgent = () => request<{ detail: string; config?: AgentSessionConfig | null }>('/api/chat/check', { method: 'POST' });
+export const checkAgent = (provider?: string) =>
+  request<{ state?: string; detail: string; action?: string | null; config?: AgentSessionConfig | null }>(
+    provider ? `/api/providers/${encodeURIComponent(provider)}/check` : '/api/chat/check',
+    { method: 'POST', body: '{}' },
+  );

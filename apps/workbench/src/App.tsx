@@ -71,11 +71,13 @@ import type {
   PreparedApplyApprovalResponse,
   PreparedStudyApprovalResponse,
   PreparedUnlockApprovalResponse,
+  ProviderSummary,
   ReportDataResponse,
   RunListItem,
   RunTreeNode,
   StatusResponse,
   SteeringSubmitStatus,
+  StudyAgentConfig,
   StudyOverviewItem,
   StudyReadinessReport,
   StudyWorkspaceProps,
@@ -227,6 +229,9 @@ function WorkspaceStage({
     fetchRunTree,
     fetchStatus,
     fetchAgentOptions,
+    fetchProviders,
+    fetchStudyAgentConfig,
+    saveStudyAgentConfig,
     pauseStudy,
     prepareApplyStudyRun,
     prepareApproveStudy,
@@ -248,9 +253,14 @@ function WorkspaceStage({
   useEffect(() => () => { void api.invalidate().catch(() => {}); }, [api]);
 
   const [health, setHealth] = useState<HealthResponse | null>(null);
+  const [providers, setProviders] = useState<ProviderSummary[]>([]);
+  const [defaultProvider, setDefaultProvider] = useState<string>('');
+  const [selectedProvider, setSelectedProvider] = useState<string>(() => thread?.provider ?? '');
   const [agentConfig, setAgentConfig] = useState<AgentSessionConfig | null>(null);
-  const [selectedModel, setSelectedModel] = useState<string>('');
-  const [selectedEffort, setSelectedEffort] = useState<string>('');
+  const [selectedModel, setSelectedModel] = useState<string>(() => thread?.model ?? '');
+  const [selectedEffort, setSelectedEffort] = useState<string>(() => thread?.effort ?? '');
+  const [studyAgentConfig, setStudyAgentConfig] = useState<StudyAgentConfig>({ provider: null, model: null, effort: null });
+  const [studyProviderSessionConfig, setStudyProviderSessionConfig] = useState<AgentSessionConfig | null>(null);
   const [status, setStatus] = useState<StatusResponse | null>(null);
   const [readiness, setReadiness] = useState<StudyReadinessReport | null>(null);
   const [tree, setTree] = useState<RunTreeNode[]>([]);
@@ -451,21 +461,113 @@ function WorkspaceStage({
 
   useEffect(() => {
     let active = true;
-    void fetchAgentOptions()
+    void fetchProviders()
       .then(res => {
-        if (active && res.config) setAgentConfig(res.config);
+        if (!active || !res || !Array.isArray(res.providers)) return;
+        setProviders(res.providers);
+        setDefaultProvider(typeof res.default_provider === 'string' ? res.default_provider : '');
       })
       .catch(() => {
-        /* Model/effort options are optional; fall back to ACP defaults cleanly. */
+        /* Multi-provider list is optional for older servers. */
       });
     return () => {
       active = false;
     };
-  }, [fetchAgentOptions]);
+  }, [fetchProviders]);
+
+  useEffect(() => {
+    let active = true;
+    void fetchAgentOptions(selectedProvider || undefined)
+      .then(res => {
+        if (active) setAgentConfig(res?.config ?? null);
+      })
+      .catch(() => {
+        if (active) setAgentConfig(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [fetchAgentOptions, selectedProvider]);
+
+  useEffect(() => {
+    if (!selectedStudyId) {
+      setStudyAgentConfig({ provider: null, model: null, effort: null });
+      setStudyProviderSessionConfig(null);
+      return;
+    }
+    let active = true;
+    void fetchStudyAgentConfig(selectedStudyId)
+      .then(res => {
+        if (!active) return;
+        if (res?.config && typeof res.config === 'object') {
+          setStudyAgentConfig({
+            provider: res.config.provider ?? null,
+            model: res.config.model ?? null,
+            effort: res.config.effort ?? null,
+          });
+        } else {
+          setStudyAgentConfig({ provider: null, model: null, effort: null });
+        }
+      })
+      .catch(() => {
+        if (active) setStudyAgentConfig({ provider: null, model: null, effort: null });
+      });
+    return () => {
+      active = false;
+    };
+  }, [fetchStudyAgentConfig, selectedStudyId]);
+
+  useEffect(() => {
+    if (!selectedStudyId) return;
+    let active = true;
+    const effProvider = studyAgentConfig.provider || defaultProvider || undefined;
+    const fromList = providers.find(p => p.id === effProvider)?.sessionConfig ?? null;
+    if (fromList) {
+      setStudyProviderSessionConfig(fromList);
+      return;
+    }
+    void fetchAgentOptions(effProvider)
+      .then(res => {
+        if (active) setStudyProviderSessionConfig(res.config ?? null);
+      })
+      .catch(() => {
+        if (active) setStudyProviderSessionConfig(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [fetchAgentOptions, selectedStudyId, studyAgentConfig.provider, defaultProvider, providers]);
+
+  const handleProviderChange = useCallback((nextProvider: string) => {
+    setSelectedProvider(nextProvider);
+    setSelectedModel('');
+    setSelectedEffort('');
+    setUnsaved(true);
+  }, []);
+
+  const handleStudyAgentConfigChange = useCallback(
+    (patch: Partial<StudyAgentConfig>) => {
+      const targetId = selectedStudyIdRef.current;
+      if (!targetId) return;
+      setStudyAgentConfig(prev => {
+        const next: StudyAgentConfig = {
+          provider: patch.provider !== undefined ? patch.provider : prev.provider,
+          model: patch.model !== undefined ? patch.model : prev.model,
+          effort: patch.effort !== undefined ? patch.effort : prev.effort,
+        };
+        void saveStudyAgentConfig(targetId, next).catch(err => {
+          setNotice({ kind: 'error', text: err instanceof Error ? err.message : String(err) });
+        });
+        return next;
+      });
+    },
+    [saveStudyAgentConfig],
+  );
 
   const handleModelChange = useCallback(
     (nextModel: string) => {
       setSelectedModel(nextModel);
+      setUnsaved(true);
       if (selectedEffort && agentConfig) {
         const effModel = nextModel || agentConfig.currentModel || '';
         const allowed = effModel && Object.prototype.hasOwnProperty.call(agentConfig.effortsByModel, effModel)
@@ -960,6 +1062,7 @@ function WorkspaceStage({
       const res = await sendChatTurn(prompt, chatMode, originStudyId, {
         clientId: tabClientIdRef.current,
         turnId,
+        provider: selectedProvider || undefined,
         model: selectedModel || undefined,
         effort: selectedEffort || undefined,
         attachments,
@@ -1208,13 +1311,19 @@ function WorkspaceStage({
             setSteeringState(prev => setScopedSteeringDraft(prev, currentSteeringScope, note));
           }}
           busy={busy}
+          providers={providers}
+          defaultProvider={defaultProvider}
+          studyAgentConfig={studyAgentConfig}
+          studyProviderSessionConfig={studyProviderSessionConfig}
+          onStudyAgentConfigChange={handleStudyAgentConfigChange}
           onStartAutoMode={async () => {
             const targetId = selectedStudyIdRef.current;
             if (!targetId) return;
             await runAction('Auto Mode request accepted.', async () => {
               await startAutoMode(targetId, {
-                model: selectedModel || undefined,
-                effort: selectedEffort || undefined,
+                provider: studyAgentConfig.provider || undefined,
+                model: studyAgentConfig.model || undefined,
+                effort: studyAgentConfig.effort || undefined,
               });
             });
           }}
@@ -1421,7 +1530,13 @@ function WorkspaceStage({
       onClick={() => void runAction('Conversation saved.', async () => {
         await request(api.prefix + '/threads/' + thread.id + '/save', {
           method: 'POST',
-          body: JSON.stringify({ draft: currentChatDraft, mode: chatMode }),
+          body: JSON.stringify({
+            draft: currentChatDraft,
+            mode: chatMode,
+            provider: selectedProvider || null,
+            model: selectedModel || null,
+            effort: selectedEffort || null,
+          }),
         });
         const latest = drafts?.get(key);
         if (!latest || (latest.draft === currentChatDraft && latest.mode === chatMode)) drafts?.delete(key);
@@ -1498,12 +1613,26 @@ function WorkspaceStage({
                 onboarding={!selectedStudyId}
                 workspace
                 checkConnection={api.checkAgent}
+                providers={providers}
+                defaultProvider={defaultProvider}
+                provider={selectedProvider}
+                onProviderChange={handleProviderChange}
                 agentConfig={agentConfig}
                 model={selectedModel}
                 effort={selectedEffort}
                 onModelChange={handleModelChange}
-                onEffortChange={setSelectedEffort}
-                onAgentConfigUpdate={setAgentConfig}
+                onEffortChange={next => {
+                  setSelectedEffort(next);
+                  setUnsaved(true);
+                }}
+                onAgentConfigUpdate={(cfg, providerId) => {
+                  setAgentConfig(cfg);
+                  if (providerId) {
+                    setProviders(prev =>
+                      prev.map(p => (p.id === providerId ? { ...p, sessionConfig: cfg } : p)),
+                    );
+                  }
+                }}
                 available={!thread?.archived && (health?.acp_available ?? false)}
                 turnId={chatState.activeTurnByScope[currentScope]}
                 acpMode={health?.acp_mode ?? 'antigravity'}

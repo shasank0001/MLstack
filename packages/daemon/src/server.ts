@@ -9,30 +9,29 @@ import { DaemonAuthManager } from './auth.js';
 import { AutoModeController } from './auto-mode-controller.js';
 import { History, conflict, type Project } from './history.js';
 import { sendJson } from './http-utils.js';
-import { MockAntigravityAcpAdapter } from './mock-acp.js';
+import { MOCK_ACP_SESSION_CONFIG, MockAntigravityAcpAdapter } from './mock-acp.js';
 import { acceptsPrivateNetworkConnection, isAllowedHostHeader, isPrivateIpAddress } from './net.js';
 import { handleApprovalRoutes } from './routes/approvals.js';
 import { handleAutoModeRoutes } from './routes/auto-mode.js';
 import { handleChatRoutes } from './routes/chat.js';
 import type { ActiveChatTurn, DaemonRouteContext, ProjectRouteContext, SseClient } from './routes/context.js';
 import { handleEventRoutes } from './routes/events.js';
-import {
-  handleProjectRoutes,
-  handleRegistryRoute,
-  handleSystemPickFolderRoute,
-  pickLinuxFolderWithZenity,
-} from './routes/projects.js';
+import { handleProjectRoutes, handleRegistryRoute, handleSystemPickFolderRoute, pickLinuxFolderWithZenity } from './routes/projects.js';
+import { handleProviderRoutes } from './routes/providers.js';
 import { handleRunRoutes } from './routes/runs.js';
 import { handleStudyRoutes } from './routes/studies.js';
 import { removeDaemonRuntimeMetadata, writeDaemonRuntimeMetadata } from './runtime-file.js';
-import type {
-  DaemonAdapterResolver,
-  DaemonAgentSessionConfig,
-  DaemonServerHandle,
-  DaemonServerOptions,
-  DaemonStartInfo,
-  ResolvedDaemonAdapter,
-  StartDaemonOptions,
+import {
+  isCheckableAgentAdapter,
+  type DaemonAdapterResolver,
+  type DaemonAgentSessionConfig,
+  type DaemonProviderRegistry,
+  type DaemonProviderRegistryResolver,
+  type DaemonServerHandle,
+  type DaemonServerOptions,
+  type DaemonStartInfo,
+  type ResolvedDaemonAdapter,
+  type StartDaemonOptions,
 } from './types.js';
 
 const MIME_TYPES: Record<string, string> = {
@@ -48,6 +47,7 @@ const MIME_TYPES: Record<string, string> = {
 };
 
 let registeredDefaultAdapterResolver: DaemonAdapterResolver | null = null;
+let registeredProviderRegistryResolver: DaemonProviderRegistryResolver | null = null;
 
 /**
  * Register a default agent adapter resolver (e.g. Antigravity ACP discovery)
@@ -57,29 +57,188 @@ export function registerDaemonAdapterResolver(resolver: DaemonAdapterResolver | 
   registeredDefaultAdapterResolver = resolver;
 }
 
-function resolveAdapter(options: DaemonServerOptions, launchRoot: string | null): ResolvedDaemonAdapter {
-  if (options.adapter) {
+/**
+ * Register a multi-provider registry resolver (Antigravity, Codex, Claude, Mistral Vibe, Gemini CLI)
+ * without coupling `@mlstack/daemon` directly to `integrations/`.
+ */
+export function registerDaemonProviderRegistryResolver(
+  resolver: DaemonProviderRegistryResolver | null,
+): void {
+  registeredProviderRegistryResolver = resolver;
+}
+
+function wrapSingleAdapterAsRegistry(
+  resolved: ResolvedDaemonAdapter,
+  id: string,
+  label: string,
+  kind: 'acp' | 'mock',
+  defaultSessionConfig: DaemonAgentSessionConfig | null = null,
+): DaemonProviderRegistry {
+  let cachedConfig: DaemonAgentSessionConfig | null = defaultSessionConfig;
+  let authState: 'ready' | 'auth_required' | 'not_configured' | 'protocol_error' | 'timeout' | 'failed' =
+    resolved.adapter ? 'ready' : 'not_configured';
+  return {
+    defaultProviderId: () => id,
+    hasProvider: target => target === id,
+    listProviders: () => [
+      {
+        id,
+        label,
+        kind,
+        available: resolved.adapter !== null,
+        authState,
+        detail: resolved.acpDetail,
+        action: null,
+        sessionConfig: cachedConfig,
+      },
+    ],
+    resolveProvider: target => {
+      const want = target && target.trim() ? target.trim() : id;
+      if (want !== id) return null;
+      return {
+        id,
+        label,
+        kind,
+        available: resolved.adapter !== null,
+        detail: resolved.acpDetail,
+        action: null,
+        adapter: resolved.adapter,
+        sessionConfig: cachedConfig,
+      };
+    },
+    getAdapter: target => {
+      const want = target && target.trim() ? target.trim() : id;
+      return want === id ? resolved.adapter : null;
+    },
+    checkProvider: async (target, opts) => {
+      const want = target && target.trim() ? target.trim() : id;
+      if (want !== id) {
+        return {
+          providerId: want,
+          ok: false,
+          state: 'not_configured',
+          detail: `Unknown provider "${want}". MLStack will not silently substitute another provider.`,
+          action: null,
+          sessionConfig: null,
+        };
+      }
+      if (!resolved.adapter) {
+        authState = 'not_configured';
+        return { providerId: id, ok: false, state: 'not_configured', detail: resolved.acpDetail, action: null, sessionConfig: null };
+      }
+      if (isCheckableAgentAdapter(resolved.adapter)) {
+        const res = await resolved.adapter.checkConnection(opts);
+        authState = res.state;
+        if (res.sessionConfig !== undefined) cachedConfig = res.sessionConfig ?? null;
+        return {
+          providerId: id,
+          ok: res.ok,
+          state: res.state,
+          detail: res.ok ? `${label} connected.` : `${label} check returned ${res.state}.`,
+          action: null,
+          sessionConfig: cachedConfig,
+        };
+      }
+      authState = 'ready';
+      return {
+        providerId: id,
+        ok: true,
+        state: 'ready',
+        detail: resolved.acpDetail,
+        action: null,
+        sessionConfig: cachedConfig,
+      };
+    },
+  };
+}
+
+function resolveProviders(
+  options: DaemonServerOptions,
+  launchRoot: string | null,
+): { resolved: ResolvedDaemonAdapter; providerRegistry: DaemonProviderRegistry } {
+  if (options.providerRegistry) {
+    const reg = options.providerRegistry;
+    const def = reg.resolveProvider(reg.defaultProviderId());
+    const anyAvailable = reg.listProviders().find(p => p.available);
+    const active = def?.adapter ? def : anyAvailable ? reg.resolveProvider(anyAvailable.id) : def;
     return {
+      resolved: {
+        adapter: active?.adapter ?? null,
+        acpMode: options.mockAcp || active?.kind === 'mock' ? 'mock' : 'antigravity',
+        acpDetail: active?.detail ?? 'No providers available.',
+      },
+      providerRegistry: reg,
+    };
+  }
+  if (options.adapter) {
+    const resolved: ResolvedDaemonAdapter = {
       adapter: options.adapter,
       acpMode: options.mockAcp ? 'mock' : 'antigravity',
       acpDetail: `Custom adapter (${options.adapter.name})`,
     };
+    return {
+      resolved,
+      providerRegistry: wrapSingleAdapterAsRegistry(
+        resolved,
+        options.mockAcp ? 'mock' : 'antigravity',
+        options.adapter.name,
+        options.mockAcp ? 'mock' : 'acp',
+        options.mockAcp ? MOCK_ACP_SESSION_CONFIG : null,
+      ),
+    };
   }
   if (options.mockAcp) {
-    return {
+    const resolved: ResolvedDaemonAdapter = {
       adapter: new MockAntigravityAcpAdapter({ delayMs: 75 }),
       acpMode: 'mock',
       acpDetail: 'Offline mock ACP mode (--mock-acp)',
     };
+    return {
+      resolved,
+      providerRegistry: wrapSingleAdapterAsRegistry(
+        resolved,
+        'antigravity',
+        'Offline Mock ACP',
+        'mock',
+        MOCK_ACP_SESSION_CONFIG,
+      ),
+    };
+  }
+  const regResolver = options.resolveProviderRegistry ?? registeredProviderRegistryResolver;
+  if (regResolver && !options.resolveDefaultAdapter) {
+    const reg = regResolver({ projectRoot: launchRoot, mockAcp: options.mockAcp });
+    const def = reg.resolveProvider(reg.defaultProviderId());
+    return {
+      resolved: {
+        adapter: def?.adapter ?? null,
+        acpMode: 'antigravity',
+        acpDetail: def?.detail ?? 'No provider configured.',
+      },
+      providerRegistry: reg,
+    };
   }
   const resolver = options.resolveDefaultAdapter ?? registeredDefaultAdapterResolver;
   if (resolver) {
-    return resolver({ projectRoot: launchRoot, mockAcp: options.mockAcp });
+    const resolved = resolver({ projectRoot: launchRoot, mockAcp: options.mockAcp });
+    return {
+      resolved,
+      providerRegistry: wrapSingleAdapterAsRegistry(
+        resolved,
+        resolved.acpMode === 'mock' ? 'mock' : 'antigravity',
+        resolved.acpMode === 'mock' ? 'Offline Mock ACP' : 'Antigravity',
+        resolved.acpMode === 'mock' ? 'mock' : 'acp',
+        resolved.acpMode === 'mock' ? MOCK_ACP_SESSION_CONFIG : null,
+      ),
+    };
   }
-  return {
+  const resolved: ResolvedDaemonAdapter = {
     adapter: null,
     acpMode: 'antigravity',
     acpDetail: 'No ACP adapter resolver registered. Launch with --mock-acp or register an adapter.',
+  };
+  return {
+    resolved,
+    providerRegistry: wrapSingleAdapterAsRegistry(resolved, 'antigravity', 'Antigravity', 'acp'),
   };
 }
 
@@ -131,7 +290,8 @@ export async function createDaemonServer(
     requireAuthForReads: options.requireAuthForReads,
   });
 
-  const { adapter, acpMode, acpDetail } = resolveAdapter(options, launchRoot);
+  const { resolved: resolvedDefault, providerRegistry } = resolveProviders(options, launchRoot);
+  const { adapter, acpMode, acpDetail } = resolvedDefault;
 
   const serveStatic = (pathname: string, res: ServerResponse): void => {
     if (!staticDir) {
@@ -322,6 +482,28 @@ export async function createDaemonServer(
       history,
       auth,
       adapter,
+      providerRegistry,
+      resolveAdapterForProvider: (providerId?: string | null) => {
+        const targetId = providerId && providerId.trim() ? providerId.trim() : providerRegistry.defaultProviderId();
+        const entry = providerRegistry.resolveProvider(targetId);
+        if (!entry) {
+          return {
+            providerId: targetId,
+            adapter: null,
+            statusCode: 400,
+            error: `Unknown provider "${targetId}". MLStack will not silently substitute another provider.`,
+          };
+        }
+        if (!entry.available || !entry.adapter) {
+          return {
+            providerId: entry.id,
+            adapter: null,
+            statusCode: 503,
+            error: `${entry.label} is unavailable: ${entry.detail}${entry.action ? ` ${entry.action}` : ''} MLStack will not silently substitute another provider.`,
+          };
+        }
+        return { providerId: entry.id, adapter: entry.adapter };
+      },
       acpMode,
       acpDetail,
       autoMode,
@@ -459,6 +641,7 @@ export async function createDaemonServer(
     ctx.verify();
 
     if (await handleProjectRoutes(ctx, req, res, url, isScoped, tabKey, session)) return;
+    if (await handleProviderRoutes(ctx, req, res, url, session)) return;
     if (await handleEventRoutes(ctx, req, res, url, isScoped, session)) return;
     if (await handleApprovalRoutes(ctx, req, res, url, tabKey, session)) return;
     if (await handleAutoModeRoutes(ctx, req, res, url, session)) return;
