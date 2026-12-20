@@ -652,7 +652,7 @@ export async function createDaemonServer(
         acp_detail: acpDetail,
         acp_available: adapter !== null,
         auth_version: auth.authVersion,
-        version: '1.2.0',
+        version: '2.0.0-rc.1',
       });
       return;
     }

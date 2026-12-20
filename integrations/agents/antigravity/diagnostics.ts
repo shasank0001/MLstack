@@ -335,7 +335,7 @@ export async function probeAntigravityAcp(
       {
         protocolVersion: SUPPORTED_ACP_PROTOCOL_VERSION,
         clientCapabilities: DEFAULT_ACP_CLIENT_CAPABILITIES,
-        clientInfo: options.clientInfo ?? { name: 'mlstack', version: '1.2.0' },
+        clientInfo: options.clientInfo ?? { name: 'mlstack', version: '2.0.0-rc.1' },
       },
       remainingMs(),
     );

@@ -434,7 +434,7 @@ export class AntigravityAcpAdapter implements AgentAdapter {
           protocolVersion: SUPPORTED_ACP_PROTOCOL_VERSION,
           // Advertise only client capabilities actually implemented by onServerRequest.
           clientCapabilities: DEFAULT_ACP_CLIENT_CAPABILITIES,
-          clientInfo: this.options.clientInfo ?? { name: 'mlstack', version: '1.2.0' },
+          clientInfo: this.options.clientInfo ?? { name: 'mlstack', version: '2.0.0-rc.1' },
         },
         remainingMs(15_000),
       );

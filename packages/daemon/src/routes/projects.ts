@@ -364,7 +364,7 @@ export async function handleProjectRoutes(
       acp_detail: ctx.acpDetail,
       acp_available: ctx.adapter !== null,
       auth_version: ctx.auth.authVersion,
-      version: '1.2.0',
+      version: '2.0.0-rc.1',
     });
     return true;
   }
