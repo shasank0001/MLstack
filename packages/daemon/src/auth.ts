@@ -95,6 +95,76 @@ export function extractRequestToken(
   return { token: xTok ?? bearerTok, conflict: false };
 }
 
+export function remoteMonitorCookieName(port: number): string {
+  return `mlstack_remote_${port}`;
+}
+
+export function extractRemoteMonitorCookie(req: IncomingMessage, expectedPort: number): string | undefined {
+  if (!Number.isInteger(expectedPort) || expectedPort <= 0) return undefined;
+  const rawCookies = req.headersDistinct.cookie;
+  if (!rawCookies || rawCookies.length === 0) return undefined;
+  const targetName = remoteMonitorCookieName(expectedPort);
+  let matched: string | undefined;
+  for (const header of rawCookies) {
+    for (const part of header.split(';')) {
+      const eq = part.indexOf('=');
+      if (eq === -1) continue;
+      const name = part.slice(0, eq).trim();
+      if (name !== targetName) continue;
+      const val = part.slice(eq + 1).trim();
+      if (matched !== undefined && matched !== val) return undefined;
+      if (val) matched = val;
+    }
+  }
+  return matched;
+}
+
+export function validateRemoteCookieCsrfHeaders(
+  req: IncomingMessage,
+): { ok: true } | { ok: false; reason: string } {
+  const fetchSites = req.headersDistinct['sec-fetch-site'];
+  if (fetchSites && fetchSites.length > 0) {
+    if (fetchSites.length !== 1) {
+      return { ok: false, reason: 'Duplicate Sec-Fetch-Site header rejected' };
+    }
+    const site = fetchSites[0]!.trim().toLowerCase();
+    if (site !== 'same-origin' && site !== 'none') {
+      return { ok: false, reason: `Cross-site remote request blocked (Sec-Fetch-Site: ${site})` };
+    }
+  }
+
+  const origins = req.headersDistinct.origin;
+  if (origins && origins.length > 0) {
+    if (origins.length !== 1) {
+      return { ok: false, reason: 'Duplicate Origin header rejected' };
+    }
+    const rawOrigin = origins[0]!.trim();
+    if (!rawOrigin || rawOrigin.toLowerCase() === 'null') {
+      return { ok: false, reason: 'Opaque Origin: null rejected' };
+    }
+    let parsed: URL;
+    try {
+      parsed = new URL(rawOrigin);
+    } catch {
+      return { ok: false, reason: 'Malformed Origin header rejected' };
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return { ok: false, reason: 'Origin protocol must be http: or https:' };
+    }
+    const hosts = req.headersDistinct.host;
+    const reqHost = hosts?.length === 1 ? hosts[0]!.trim().toLowerCase() : '';
+    const originHost = parsed.host.toLowerCase();
+    const originDefaultPort = parsed.protocol === 'https:' ? '443' : '80';
+    const normalizedReqHost = reqHost.includes(':') ? reqHost : `${reqHost}:${originDefaultPort}`;
+    const normalizedOriginHost = originHost.includes(':') ? originHost : `${originHost}:${originDefaultPort}`;
+    if (!reqHost || normalizedOriginHost !== normalizedReqHost) {
+      return { ok: false, reason: `Origin host mismatch (expected ${reqHost}, received ${originHost})` };
+    }
+  }
+
+  return { ok: true };
+}
+
 /**
  * Validate browser CSRF headers (`Sec-Fetch-Site` and `Origin`) on loopback browser requests.
  * Rejects cross-site/same-site requests, `Origin: null`, non-http origins, non-loopback hosts, and mismatched ports.
@@ -242,6 +312,23 @@ export class DaemonAuthManager {
     };
   }
 
+  activeRemoteMonitorCount(): number {
+    return this.credentials.filter(c => c.session.role === 'remote-monitor').length;
+  }
+
+  revokeRemoteMonitorSessions(): number {
+    let removed = 0;
+    for (let i = this.credentials.length - 1; i >= 0; i--) {
+      const cred = this.credentials[i]!;
+      if (cred.session.role === 'remote-monitor') {
+        this.streamKeyToSession.delete(cred.session.streamKey);
+        this.credentials.splice(i, 1);
+        removed++;
+      }
+    }
+    return removed;
+  }
+
   /** Primary token returned by `DaemonServerHandle.token` (browser-local first for UI compatibility). */
   primaryToken(): string {
     return this.browserLocalToken ?? this.adminToken ?? this.coordinatorToken;
@@ -309,6 +396,19 @@ export class DaemonAuthManager {
         }
       }
       return { ok: true, session };
+    }
+
+    // Check port-scoped HttpOnly cookie STRICTLY for paired `remote-monitor` sessions.
+    const cookieToken = extractRemoteMonitorCookie(req, options.expectedPort);
+    if (cookieToken !== undefined) {
+      const cookieSession = this.matchToken(cookieToken);
+      if (cookieSession && cookieSession.role === 'remote-monitor') {
+        const csrf = validateRemoteCookieCsrfHeaders(req);
+        if (!csrf.ok) {
+          return { ok: false, statusCode: 403, error: csrf.reason };
+        }
+        return { ok: true, session: cookieSession };
+      }
     }
 
     if (options.allowStreamAccessParam) {

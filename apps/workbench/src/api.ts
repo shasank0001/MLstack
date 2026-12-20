@@ -107,7 +107,12 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
     headers.set('Content-Type', 'application/json');
 
   }
-  const res = await fetch(buildRequestUrl(path, bootstrap), { ...init, headers, redirect: 'error' });
+  const res = await fetch(buildRequestUrl(path, bootstrap), {
+    credentials: 'same-origin',
+    ...init,
+    headers,
+    redirect: 'error',
+  });
   const text = await res.text();
   let parsed: unknown = null;
   try {
@@ -532,6 +537,66 @@ export function projectApi(project: string, tab: string, thread: string | null, 
     checkAgent,
   };
 }
+
+export interface RemoteSupervisionStatus {
+  tailscale: {
+    available: boolean;
+    running: boolean;
+    tailscale_state: string | null;
+    dns_host: string | null;
+    https_url: string | null;
+    local_port: number | null;
+    https_port: number;
+    owned_by_mlstack: boolean;
+    last_checked_at: string | null;
+    last_error: string | null;
+  };
+  active_remote_sessions: number;
+  pending_pairing_grants: number;
+  can_manage: boolean;
+  remote_scopes: string[];
+  desktop_only_scopes: string[];
+}
+
+export interface IssuedPairingResponse {
+  pairing_url: string;
+  code: string;
+  qr_svg: string;
+  created_at: string;
+  expires_at: string;
+  ttl_seconds: number;
+  tailscale_active: boolean;
+  scopes: string[];
+  desktop_only_scopes: string[];
+  active_remote_sessions: number;
+}
+
+export const fetchRemoteStatus = (probe = false) =>
+  request<RemoteSupervisionStatus>(probe ? '/api/remote/status?probe=1' : '/api/remote/status');
+
+export const startTailscaleServe = () =>
+  request<{ tailscale: RemoteSupervisionStatus['tailscale'] }>('/api/remote/tailscale/start', {
+    method: 'POST',
+    body: '{}',
+  });
+
+export const stopTailscaleServe = () =>
+  request<{ tailscale: RemoteSupervisionStatus['tailscale'] }>('/api/remote/tailscale/stop', {
+    method: 'POST',
+    body: '{}',
+  });
+
+export const createMobilePairing = () =>
+  request<IssuedPairingResponse>('/api/remote/pairing', {
+    method: 'POST',
+    body: '{}',
+  });
+
+export const revokeMobileSessions = () =>
+  request<{ revoked_sessions: number; revoked_grants: number; active_remote_sessions: number }>(
+    '/api/remote/sessions/revoke',
+    { method: 'POST', body: '{}' },
+  );
 
 export const checkAgent = (provider?: string) =>
   request<{ state?: string; detail: string; action?: string | null; config?: AgentSessionConfig | null }>(

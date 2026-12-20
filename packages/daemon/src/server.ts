@@ -18,8 +18,11 @@ import type { ActiveChatTurn, DaemonRouteContext, ProjectRouteContext, SseClient
 import { handleEventRoutes } from './routes/events.js';
 import { handleMcpRoutes } from './routes/mcp.js';
 import { DelegatedTaskManager } from './mcp/delegation.js';
+import { PairingGrantStore } from './remote/pairing.js';
+import { TailscaleServeManager } from './remote/tailscale.js';
 import { handleProjectRoutes, handleRegistryRoute, handleSystemPickFolderRoute, pickLinuxFolderWithZenity } from './routes/projects.js';
 import { handleProviderRoutes } from './routes/providers.js';
+import { handleRemoteRoutes, renderPairingLandingHtml } from './routes/remote.js';
 import { handleRunRoutes } from './routes/runs.js';
 import { handleStudyRoutes } from './routes/studies.js';
 import { removeDaemonRuntimeMetadata, writeDaemonRuntimeMetadata } from './runtime-file.js';
@@ -356,6 +359,11 @@ export async function createDaemonServer(
   };
 
   const history = new History(launchRoot ?? '', () => auth.allSecrets());
+  const pairingGrants = new PairingGrantStore(history.db);
+  const tailscale = new TailscaleServeManager({
+    runner: options.tailscaleRunner,
+    httpsPort: options.tailscaleHttpsPort,
+  });
   let launchId: string | null = null;
   if (launchRoot !== null) {
     try {
@@ -552,6 +560,9 @@ export async function createDaemonServer(
     return created;
   };
 
+  let actualPort = requestedPort;
+  let actualBaseUrl = `http://${host === '::1' ? '[::1]' : host}:${requestedPort}`;
+
   const daemonCtx: DaemonRouteContext = {
     get launch() {
       return getLaunchProject();
@@ -562,15 +573,25 @@ export async function createDaemonServer(
     getOrCreateContext,
     jobs,
     folderPicker: options.folderPicker ?? pickLinuxFolderWithZenity,
+    tailscale,
+    pairingGrants,
+    pairingTtlMs: options.pairingTtlMs,
+    getPort: () => actualPort,
+    getBaseUrl: () => actualBaseUrl,
   };
-
-  let actualPort = requestedPort;
 
   const dispatchApi = async (req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> => {
     res.setHeader('X-MLStack-Auth-Version', String(auth.authVersion));
 
     const match = /^\/api\/projects(?:\/([^/]+)(\/.*)?)?$/.exec(url.pathname);
     const method = (req.method ?? 'GET').toUpperCase();
+
+    // Single-use pairing code redemption authenticates via the code itself (not an existing session).
+    if (url.pathname === '/api/remote/pair/redeem' && method === 'POST') {
+      await handleRemoteRoutes(daemonCtx, req, res, url, null);
+      return;
+    }
+
     const streamAccessParam =
       match && method === 'GET' && match[2] === '/events/stream'
         ? url.searchParams.get('access')
@@ -585,6 +606,10 @@ export async function createDaemonServer(
       return;
     }
     const session = authResult.session;
+
+    if (url.pathname.startsWith('/api/remote/')) {
+      if (await handleRemoteRoutes(daemonCtx, req, res, url, session)) return;
+    }
 
     // Daemon-level endpoints must remain available regardless of whether a launch project
     // was configured, went offline, or changed identity on disk.
@@ -660,13 +685,29 @@ export async function createDaemonServer(
   const server = createServer((req, res) => {
     void (async () => {
       try {
-        if (!isAllowedHostHeader(req, { allowPrivateNetwork, allowedHosts: options.allowedHosts })) {
+        const tsHost = tailscale.getAllowedHost();
+        const effectiveAllowedHosts = tsHost
+          ? [...(options.allowedHosts ?? []), tsHost]
+          : options.allowedHosts;
+        if (
+          !isAllowedHostHeader(req, {
+            allowPrivateNetwork: allowPrivateNetwork || Boolean(tsHost),
+            allowedHosts: effectiveAllowedHosts,
+          })
+        ) {
           sendJson(res, 403, { error: 'Forbidden Host header (localhost only)' });
           return;
         }
         const urlObj = new URL(req.url ?? '/', 'http://localhost');
         if (urlObj.pathname.startsWith('/api/')) {
           await dispatchApi(req, res, urlObj);
+        } else if (urlObj.pathname === '/pair' && (req.method ?? 'GET').toUpperCase() === 'GET') {
+          res.writeHead(200, {
+            'Content-Type': 'text/html; charset=utf-8',
+            'Cache-Control': 'no-store',
+            'X-Content-Type-Options': 'nosniff',
+          });
+          res.end(renderPairingLandingHtml());
         } else {
           serveStatic(urlObj.pathname, res);
         }
@@ -705,6 +746,7 @@ export async function createDaemonServer(
   const addr = server.address();
   actualPort = typeof addr === 'object' && addr ? addr.port : requestedPort;
   const url = `http://${host === '::1' ? '[::1]' : host}:${actualPort}`;
+  actualBaseUrl = url;
   const instanceId = randomUUID();
   const shouldPublishRuntime = options.publishRuntimeFile ?? Boolean(history.file);
   const runtimeFile =
@@ -724,6 +766,7 @@ export async function createDaemonServer(
       : undefined;
 
   const close = async () => {
+    await tailscale.stop().catch(() => {});
     for (const ctx of contexts.values()) {
       for (const active of ctx.activeChatTurns.values()) active.controller.abort();
       ctx.activeChatTurns.clear();

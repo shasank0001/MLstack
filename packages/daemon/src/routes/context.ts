@@ -6,6 +6,8 @@ import type { DaemonAuthManager } from '../auth.js';
 import type { AutoModeController } from '../auto-mode-controller.js';
 import type { History, Project } from '../history.js';
 import type { DelegatedTaskManager } from '../mcp/delegation.js';
+import type { PairingGrantStore } from '../remote/pairing.js';
+import type { TailscaleServeManager } from '../remote/tailscale.js';
 import type {
   AuthenticatedSession,
   DaemonAgentSessionConfig,
@@ -81,4 +83,9 @@ export interface DaemonRouteContext {
   getOrCreateContext: (project: Project) => ProjectRouteContext;
   jobs: (project: Project, gpuOnly?: boolean) => boolean;
   folderPicker: FolderPickerRunner;
+  tailscale: TailscaleServeManager;
+  pairingGrants: PairingGrantStore;
+  pairingTtlMs?: number;
+  getPort: () => number;
+  getBaseUrl: () => string;
 }

@@ -197,6 +197,15 @@ export interface DaemonServerOptions {
   publishRuntimeFile?: boolean;
   /** Optional injectable OS folder picker runner (defaults to Linux `zenity`). */
   folderPicker?: FolderPickerRunner;
+  /** Optional injectable Tailscale CLI runner for offline Tailscale Serve tests. */
+  tailscaleRunner?: (
+    args: string[],
+    timeoutMs?: number,
+  ) => Promise<{ ok: boolean; stdout: string; stderr: string; exitCode: number | null }>;
+  /** Optional HTTPS port for Tailscale Serve (default 443). */
+  tailscaleHttpsPort?: number;
+  /** Optional pairing grant TTL override in ms (default 5 minutes). */
+  pairingTtlMs?: number;
 }
 
 export interface DaemonServerHandle {

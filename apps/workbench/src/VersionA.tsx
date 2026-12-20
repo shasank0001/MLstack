@@ -8,11 +8,13 @@ import {
   PanelLeft,
   Plus,
   Search,
+  Smartphone,
   SquarePen,
   Sun,
 } from 'lucide-react';
 import { pickFolder, request } from './api.js';
 import { OpenInIdeButton } from './components/OpenInIdeButton.js';
+import { PairPhoneModal } from './components/PairPhoneModal.js';
 import { CommandPalette, type CommandPaletteItem } from './components/ui/CommandPalette.js';
 import { getDesktopBridge } from './notifications.js';
 import {
@@ -192,8 +194,10 @@ export function VersionA({
   const [error, setError] = useState('');
   const [search, setSearch] = useState('');
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [pairModalOpen, setPairModalOpen] = useState(false);
   const [workspacePalette, setWorkspacePalette] = useState<WorkspacePaletteContribution | null>(null);
   const [desktopEditors, setDesktopEditors] = useState<DesktopEditorInfo[]>([]);
+  const isDesktopApp = Boolean(getDesktopBridge());
   const [prefs, setPrefs] = useState<WorkbenchPreferences>(initialPrefs);
   const [systemDark, setSystemDark] = useState<boolean>(readSystemDark);
   const [hidden, setHidden] = useState<boolean>(() =>
@@ -749,6 +753,12 @@ export function VersionA({
         {query && ![...views.values()].some(v => v.threads.some(matches)) && <p>No matching threads</p>}
       </div>
       <button type="button" onClick={() => setDialog({ action: 'Add project' })}><Icon kind="add"/>Add project</button>
+      {isDesktopApp && (
+        <button type="button" onClick={() => setPairModalOpen(true)}>
+          <Smartphone size={16} aria-hidden="true" />
+          Pair Phone
+        </button>
+      )}
       {current && <>
         {view && <button type="button" onClick={() => setDialog({ project: current, action: view.initialized ? 'New study' : 'Set up project' })}>
           <Icon kind="study"/>{view.initialized ? 'New study' : 'Set up project'}</button>}
@@ -840,5 +850,6 @@ export function VersionA({
       />
     )}
     {dialog && <ActionForm key={dialog.action} dialog={dialog} overview={views.get(dialog.project?.id ?? '')} submit={submit} cancel={() => setDialog(undefined)}/>}
+    {isDesktopApp && <PairPhoneModal open={pairModalOpen} onClose={() => setPairModalOpen(false)} />}
   </div>;
 }
