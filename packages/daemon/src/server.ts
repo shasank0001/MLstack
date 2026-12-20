@@ -701,6 +701,7 @@ export async function createDaemonServer(
         acp_detail: acpDetail,
         acp_available: adapter !== null,
         auth_version: auth.authVersion,
+        storage_status: history.storageStatus,
         version: '2.0.0-rc.1',
       });
       return;
@@ -903,6 +904,7 @@ export async function createDaemonServer(
     acpDetail,
     headless: staticDir === null,
     storageWarning: history.warning,
+    storageStatus: history.storageStatus,
     ...(runtimeFile ? { runtimeFile } : {}),
     issueRemoteMonitorToken: explicit => auth.issueRemoteMonitorToken(explicit),
     close,

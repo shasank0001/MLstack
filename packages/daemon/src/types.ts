@@ -1,5 +1,6 @@
 import type { Server } from 'node:http';
 import type { AgentAdapter } from '@mlstack/autonomy';
+import type { StorageStatus } from './history.js';
 
 export interface DaemonSelectOption {
   value: string;
@@ -242,6 +243,7 @@ export interface DaemonServerHandle {
   acpDetail: string;
   headless: boolean;
   storageWarning?: string;
+  storageStatus?: StorageStatus;
   runtimeFile?: string;
   issueRemoteMonitorToken(explicitToken?: string): {
     token: string;

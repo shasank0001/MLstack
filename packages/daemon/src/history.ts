@@ -4,6 +4,58 @@ import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { publicText, type SafeUiTurnEvent } from './sanitize.js';
+import { isProcessAlive, readDaemonRuntimeFile } from './runtime-file.js';
+
+export type StorageStatusReason = 'database_locked' | 'permissions' | 'schema';
+
+export interface StorageStatus {
+  mode: 'persistent' | 'temporary';
+  reason: StorageStatusReason | null;
+  file_path: string | null;
+  detail: string | null;
+  lock_holder_pid?: number | null;
+}
+
+/**
+ * Classify a workbench SQLite open/validation/migration error into a structured,
+ * sanitized `StorageStatus` for honest recovery UI.
+ */
+export function classifyStorageFailure(
+  error: unknown,
+  filePath: string | null,
+  lockHolderPid: number | null = null,
+): StorageStatus {
+  const errObj = error && typeof error === 'object' ? (error as { code?: unknown; errstr?: unknown; message?: unknown }) : null;
+  const rawMessage = error instanceof Error ? error.message : String(error ?? 'Storage unavailable');
+  const code = typeof errObj?.code === 'string' ? errObj.code : '';
+  const errstr = typeof errObj?.errstr === 'string' ? errObj.errstr : '';
+  const combined = `${code} ${errstr} ${rawMessage}`;
+
+  let reason: StorageStatusReason = 'schema';
+  if (/\b(?:SQLITE_BUSY|SQLITE_LOCKED|EBUSY|database(?:\s+table)?\s+is\s+locked)\b/i.test(combined)) {
+    reason = 'database_locked';
+  } else if (
+    /\b(?:EACCES|EPERM|EROFS|permission\s+denied|readonly\s+database|SQLITE_READONLY|Unsafe\s+state\s+location|owner-only\s*\(0700\)|Unsafe\s+SQLite\s+file|0600\s+required|unambiguous\s+absolute\s+path)\b/i.test(
+      combined,
+    )
+  ) {
+    reason = 'permissions';
+  } else if (
+    /\b(?:Unsupported\s+workbench\s+schema|Unrecognized\s+private\s+database|duplicate\s+column|no\s+such\s+(?:table|column)|SQLITE_CORRUPT|SQLITE_NOTADB|malformed)\b/i.test(
+      combined,
+    )
+  ) {
+    reason = 'schema';
+  }
+
+  return {
+    mode: 'temporary',
+    reason,
+    file_path: filePath,
+    detail: publicText(rawMessage).slice(0, 320),
+    ...(reason === 'database_locked' && lockHolderPid !== null ? { lock_holder_pid: lockHolderPid } : {}),
+  };
+}
 
 export interface Project { id: string; root: string; identity: string }
 export interface HistoryAttachmentMeta {
@@ -145,6 +197,7 @@ export class History {
   readonly db: DatabaseSync;
   readonly warning?: string;
   readonly file?: string;
+  readonly storageStatus: StorageStatus;
   private cache = new Map<string, Turn[]>();
   private readonly getSecrets: () => readonly string[];
 
@@ -155,11 +208,29 @@ export class History {
       const fixed = streamKey ? [tokenOrSecrets, streamKey] : [tokenOrSecrets];
       this.getSecrets = () => fixed;
     }
+    const candidateFile = join(process.env.XDG_STATE_HOME || join(homedir(), '.local/state'), 'mlstack', 'workbench.sqlite');
+    let resolvedFile = candidateFile;
     try {
       const path = privateFile(root);
+      resolvedFile = path;
       this.db = open(path);
       this.file = path;
+      this.storageStatus = {
+        mode: 'persistent',
+        reason: null,
+        file_path: path,
+        detail: null,
+      };
     } catch (error) {
+      let lockHolderPid: number | null = null;
+      const previewStatus = classifyStorageFailure(error, resolvedFile, null);
+      if (previewStatus.reason === 'database_locked') {
+        const meta = readDaemonRuntimeFile();
+        if (meta && meta.pid !== process.pid && isProcessAlive(meta.pid)) {
+          lockHolderPid = meta.pid;
+        }
+      }
+      this.storageStatus = classifyStorageFailure(error, resolvedFile, lockHolderPid);
       this.warning = 'Temporary session. Private history unavailable. ' + String(error);
       this.db = open(':memory:');
     }

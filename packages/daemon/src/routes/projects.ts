@@ -167,6 +167,7 @@ export async function handleRegistryRoute(
         access: session!.streamKey,
         auth_version: daemon.auth.authVersion,
         warning: daemon.history.warning,
+        storage_status: daemon.history.storageStatus,
         projects: daemon.history.projects().map(p => ({
           id: p.id,
           root: p.root,
@@ -364,6 +365,7 @@ export async function handleProjectRoutes(
       acp_detail: ctx.acpDetail,
       acp_available: ctx.adapter !== null,
       auth_version: ctx.auth.authVersion,
+      storage_status: ctx.history.storageStatus,
       version: '2.0.0-rc.1',
     });
     return true;

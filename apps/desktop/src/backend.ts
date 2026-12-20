@@ -1,6 +1,19 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { randomBytes, randomUUID } from 'node:crypto';
+import {
+  closeSync,
+  constants,
+  existsSync,
+  fstatSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -25,9 +38,39 @@ export interface DesktopBackendOptions {
   nodeBin?: string;
   startupTimeoutMs?: number;
   shutdownTimeoutMs?: number;
+  orphanShutdownTimeoutMs?: number;
+  stateDir?: string;
   signal?: AbortSignal;
   onSpawned?: (stop: () => Promise<void>, pid: number) => void;
   onUnexpectedExit?: (code: number | null, signal: NodeJS.Signals | null) => void;
+}
+
+export interface DesktopBackendRecoveryRecord {
+  version: 1;
+  pid: number;
+  startTimeTicks: string | null;
+  bootId: string | null;
+  daemonEntrypoint: string;
+  startedAt: string;
+}
+
+export interface DesktopStartupLockRecord {
+  version: 1;
+  pid: number;
+  bootId: string | null;
+  startedAt: string;
+}
+
+export interface DesktopStartupLockHandle {
+  lockPath: string;
+  release: () => void;
+}
+
+export interface OrphanRecoveryResult {
+  attempted: boolean;
+  recovered: boolean;
+  pid: number | null;
+  reason: string;
 }
 
 export interface DesktopBackendHandle {
@@ -45,6 +88,337 @@ const MAX_STDERR_BYTES = 8 * 1024;
 const MAX_STDOUT_BYTES = 64 * 1024;
 const MIN_NODE_MAJOR = 22;
 const MIN_NODE_MINOR = 19;
+const MAX_TRUSTED_RECORD_BYTES = 16 * 1024;
+
+export function readLinuxBootId(): string | null {
+  try {
+    const raw = readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
+    return /^[a-f0-9-]{8,64}$/i.test(raw) ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+export function readProcessStartTimeTicks(pid: number): string | null {
+  if (!Number.isInteger(pid) || pid <= 0) return null;
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+    const closeIdx = stat.lastIndexOf(')');
+    if (closeIdx < 0) return null;
+    const fields = stat.slice(closeIdx + 1).trim().split(/\s+/);
+    // Field 22 in /proc/<pid>/stat is index 19 after comm (field 2).
+    const ticks = fields[19];
+    return ticks && /^\d+$/.test(ticks) ? ticks : null;
+  } catch {
+    return null;
+  }
+}
+
+export function readProcessCmdline(pid: number): string | null {
+  if (!Number.isInteger(pid) || pid <= 0) return null;
+  try {
+    const raw = readFileSync(`/proc/${pid}/cmdline`, 'utf8');
+    return raw.replaceAll('\0', ' ').trim();
+  } catch {
+    return null;
+  }
+}
+
+function isPidAliveForRecovery(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+export function resolveDesktopStateDir(override?: string): string | null {
+  const base = override?.trim() || join(process.env.XDG_STATE_HOME || join(homedir(), '.local/state'), 'mlstack');
+  if (!base || base === '/' || resolve(base) !== base || /[\p{Cc}\p{Cf}\p{Cs}\uFFFD]/u.test(base)) {
+    return null;
+  }
+  try {
+    for (let dir = base; dir !== '/'; dir = dirname(dir)) {
+      const st = lstatSync(dir, { throwIfNoEntry: false });
+      if (
+        st &&
+        (!st.isDirectory() ||
+          st.isSymbolicLink() ||
+          (st.uid !== 0 && st.uid !== process.getuid!()) ||
+          ((st.mode & 0o022) !== 0 && (st.mode & 0o1000) === 0))
+      ) {
+        return null;
+      }
+    }
+    mkdirSync(base, { recursive: true, mode: 0o700 });
+    const st = lstatSync(base);
+    if (!st.isDirectory() || st.isSymbolicLink() || st.uid !== process.getuid!() || (st.mode & 0o777) !== 0o700) {
+      return null;
+    }
+    return base;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Strictly read an owner-only mode-0600 regular file with `O_NOFOLLOW` and `nlink === 1`.
+ */
+export function readTrustedMode600File(filePath: string): string | null {
+  let fd: number | null = null;
+  try {
+    fd = openSync(filePath, constants.O_RDONLY | constants.O_NOFOLLOW);
+    const st = fstatSync(fd);
+    if (
+      !st.isFile() ||
+      st.nlink !== 1 ||
+      st.uid !== process.getuid!() ||
+      (st.mode & 0o777) !== 0o600 ||
+      st.size > MAX_TRUSTED_RECORD_BYTES
+    ) {
+      return null;
+    }
+    return readFileSync(fd, 'utf8');
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null) {
+      try {
+        closeSync(fd);
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+}
+
+/**
+ * Atomically write an owner-only mode-0600 regular file, refusing symlinks or hardlinks.
+ */
+export function writeTrustedMode600File(filePath: string, content: string): boolean {
+  let tmpPath: string | null = null;
+  try {
+    const existing = lstatSync(filePath, { throwIfNoEntry: false });
+    if (
+      existing &&
+      (!existing.isFile() ||
+        existing.isSymbolicLink() ||
+        existing.nlink !== 1 ||
+        existing.uid !== process.getuid!() ||
+        (existing.mode & 0o777) !== 0o600)
+    ) {
+      return false;
+    }
+    tmpPath = join(dirname(filePath), `.tmp-${randomUUID()}`);
+    const fd = openSync(
+      tmpPath,
+      constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW | constants.O_WRONLY,
+      0o600,
+    );
+    try {
+      writeFileSync(fd, content, 'utf8');
+    } finally {
+      closeSync(fd);
+    }
+    renameSync(tmpPath, filePath);
+    tmpPath = null;
+    return true;
+  } catch {
+    if (tmpPath) {
+      try {
+        rmSync(tmpPath, { force: true });
+      } catch {
+        /* ignore */
+      }
+    }
+    return false;
+  }
+}
+
+/**
+ * Acquire a mode-0600 PID/bootId lockfile using `O_CREAT | O_EXCL | O_NOFOLLOW`.
+ * Recovers stale locks when the recorded PID is dead or from a previous OS boot.
+ */
+export function acquireDesktopStartupLock(
+  lockPath: string,
+  options: { bootId?: string | null; selfPid?: number } = {},
+): DesktopStartupLockHandle | null {
+  const bootId = options.bootId !== undefined ? options.bootId : readLinuxBootId();
+  const selfPid = options.selfPid ?? process.pid;
+  const payload: DesktopStartupLockRecord = {
+    version: 1,
+    pid: selfPid,
+    bootId,
+    startedAt: new Date().toISOString(),
+  };
+
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const fd = openSync(
+        lockPath,
+        constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW | constants.O_WRONLY,
+        0o600,
+      );
+      try {
+        writeFileSync(fd, JSON.stringify(payload), 'utf8');
+      } finally {
+        closeSync(fd);
+      }
+      let released = false;
+      return {
+        lockPath,
+        release: () => {
+          if (released) return;
+          released = true;
+          const raw = readTrustedMode600File(lockPath);
+          if (!raw) return;
+          try {
+            const parsed = JSON.parse(raw) as Partial<DesktopStartupLockRecord>;
+            if (parsed.pid === selfPid && parsed.startedAt === payload.startedAt) {
+              rmSync(lockPath, { force: true });
+            }
+          } catch {
+            /* Do not delete an unreadable replacement lock. */
+          }
+        },
+      };
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') {
+        return null;
+      }
+      const existingRaw = readTrustedMode600File(lockPath);
+      if (!existingRaw) {
+        // Untrusted lock file (symlink/hardlink/wrong mode/owner) — refuse to clobber or trust.
+        return null;
+      }
+      try {
+        const parsed = JSON.parse(existingRaw) as Partial<DesktopStartupLockRecord>;
+        const staleBoot = Boolean(bootId && parsed.bootId && parsed.bootId !== bootId);
+        const deadPid = typeof parsed.pid !== 'number' || !Number.isInteger(parsed.pid) || parsed.pid <= 1 || !isPidAliveForRecovery(parsed.pid);
+        if (staleBoot || deadPid) {
+          rmSync(lockPath, { force: true });
+          continue;
+        }
+        return null;
+      } catch {
+        rmSync(lockPath, { force: true });
+      }
+    }
+  }
+  return null;
+}
+
+export function readDesktopRecoveryRecord(recordPath: string): DesktopBackendRecoveryRecord | null {
+  const raw = readTrustedMode600File(recordPath);
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<DesktopBackendRecoveryRecord>;
+    if (
+      parsed.version !== 1 ||
+      typeof parsed.pid !== 'number' ||
+      !Number.isInteger(parsed.pid) ||
+      parsed.pid <= 1 ||
+      (typeof parsed.startTimeTicks !== 'string' && parsed.startTimeTicks !== null) ||
+      (typeof parsed.bootId !== 'string' && parsed.bootId !== null) ||
+      typeof parsed.daemonEntrypoint !== 'string' ||
+      !parsed.daemonEntrypoint.trim() ||
+      typeof parsed.startedAt !== 'string'
+    ) {
+      return null;
+    }
+    return parsed as DesktopBackendRecoveryRecord;
+  } catch {
+    return null;
+  }
+}
+
+export function writeDesktopRecoveryRecord(recordPath: string, record: DesktopBackendRecoveryRecord): boolean {
+  return writeTrustedMode600File(recordPath, JSON.stringify(record));
+}
+
+export function clearDesktopRecoveryRecord(recordPath: string, expectedPid?: number): void {
+  const existing = readDesktopRecoveryRecord(recordPath);
+  if (!existing) return;
+  if (expectedPid !== undefined && existing.pid !== expectedPid) return;
+  try {
+    rmSync(recordPath, { force: true });
+  } catch {
+    /* ignore */
+  }
+}
+
+/**
+ * Recover a crashed Desktop-owned `mlstackd` orphan identified by a verified
+ * mode-0600 recovery record (matching `bootId`, `startTimeTicks`, and `daemonEntrypoint` in cmdline).
+ * Always uses PID-only SIGTERM/SIGKILL (never `-pid` process group) so detached ML workers survive.
+ */
+export async function recoverOrphanDesktopBackend(
+  recordPath: string,
+  options: { shutdownTimeoutMs?: number; currentBootId?: string | null; expectedEntrypoint?: string } = {},
+): Promise<OrphanRecoveryResult> {
+  if (!existsSync(recordPath)) {
+    return { attempted: false, recovered: false, pid: null, reason: 'no_record' };
+  }
+  const record = readDesktopRecoveryRecord(recordPath);
+  if (!record) {
+    return { attempted: false, recovered: false, pid: null, reason: 'untrusted_or_invalid_record' };
+  }
+  const currentBoot = options.currentBootId !== undefined ? options.currentBootId : readLinuxBootId();
+  if (currentBoot && record.bootId && record.bootId !== currentBoot) {
+    clearDesktopRecoveryRecord(recordPath, record.pid);
+    return { attempted: true, recovered: false, pid: record.pid, reason: 'stale_boot_id' };
+  }
+  if (record.pid === process.pid || !isPidAliveForRecovery(record.pid)) {
+    clearDesktopRecoveryRecord(recordPath, record.pid);
+    return { attempted: true, recovered: false, pid: record.pid, reason: 'pid_not_alive' };
+  }
+  if (options.expectedEntrypoint && resolve(record.daemonEntrypoint) !== resolve(options.expectedEntrypoint)) {
+    return { attempted: true, recovered: false, pid: record.pid, reason: 'entrypoint_mismatch' };
+  }
+  const liveTicks = readProcessStartTimeTicks(record.pid);
+  if (!record.startTimeTicks || !liveTicks || liveTicks !== record.startTimeTicks) {
+    clearDesktopRecoveryRecord(recordPath, record.pid);
+    return { attempted: true, recovered: false, pid: record.pid, reason: 'start_time_mismatch' };
+  }
+  const cmdline = readProcessCmdline(record.pid);
+  if (!cmdline || !cmdline.includes(record.daemonEntrypoint)) {
+    return { attempted: true, recovered: false, pid: record.pid, reason: 'cmdline_mismatch' };
+  }
+
+  // PID-only SIGTERM (never -pid) so detached training workers survive orphan daemon cleanup.
+  try {
+    process.kill(record.pid, 'SIGTERM');
+  } catch {
+    clearDesktopRecoveryRecord(recordPath, record.pid);
+    return { attempted: true, recovered: true, pid: record.pid, reason: 'already_exited' };
+  }
+
+  const deadline = Date.now() + Math.max(200, options.shutdownTimeoutMs ?? 2_000);
+  while (Date.now() < deadline && isPidAliveForRecovery(record.pid)) {
+    await new Promise(r => setTimeout(r, 50));
+  }
+  if (isPidAliveForRecovery(record.pid)) {
+    // Re-verify process start ticks before escalating to SIGKILL.
+    if (readProcessStartTimeTicks(record.pid) === record.startTimeTicks) {
+      try {
+        process.kill(record.pid, 'SIGKILL');
+      } catch {
+        /* ignore */
+      }
+      const killDeadline = Date.now() + 1_000;
+      while (Date.now() < killDeadline && isPidAliveForRecovery(record.pid)) {
+        await new Promise(r => setTimeout(r, 30));
+      }
+    }
+  }
+  const recovered = !isPidAliveForRecovery(record.pid);
+  if (recovered) {
+    clearDesktopRecoveryRecord(recordPath, record.pid);
+  }
+  return { attempted: true, recovered, pid: record.pid, reason: recovered ? 'terminated' : 'still_alive' };
+}
 
 function parseSemverTuple(raw: string): [number, number, number] | null {
   const match = /^v?(\d+)\.(\d+)\.(\d+)/.exec(raw.trim());
@@ -211,6 +585,7 @@ export async function startDesktopBackend(options: DesktopBackendOptions): Promi
   const port = options.port ?? 0;
   const startupTimeoutMs = Math.max(1000, options.startupTimeoutMs ?? 15_000);
   const shutdownTimeoutMs = Math.max(200, options.shutdownTimeoutMs ?? 5_000);
+  const orphanShutdownTimeoutMs = Math.max(200, options.orphanShutdownTimeoutMs ?? 2_000);
 
   if (!existsSync(daemonEntrypoint)) {
     throw new Error(`mlstackd entrypoint not found: ${daemonEntrypoint}`);
@@ -222,6 +597,18 @@ export async function startDesktopBackend(options: DesktopBackendOptions): Promi
   if (options.signal?.aborted) {
     throw new Error('Desktop backend startup aborted.');
   }
+
+  const stateDir = resolveDesktopStateDir(options.stateDir);
+  const lockPath = stateDir ? join(stateDir, 'desktop-backend.lock') : null;
+  const recoveryPath = stateDir ? join(stateDir, 'desktop-backend-recovery.json') : null;
+  const startupLock = lockPath ? acquireDesktopStartupLock(lockPath) : null;
+
+  try {
+    if (recoveryPath && startupLock) {
+      await recoverOrphanDesktopBackend(recoveryPath, {
+        shutdownTimeoutMs: orphanShutdownTimeoutMs,
+      });
+    }
 
   const runtime = await resolveNodeRuntime(options.nodeBin);
   if (options.signal?.aborted) {
@@ -260,6 +647,17 @@ export async function startDesktopBackend(options: DesktopBackendOptions): Promi
   }
   const pid = child.pid;
 
+  if (recoveryPath && startupLock) {
+    writeDesktopRecoveryRecord(recoveryPath, {
+      version: 1,
+      pid,
+      startTimeTicks: readProcessStartTimeTicks(pid),
+      bootId: readLinuxBootId(),
+      daemonEntrypoint,
+      startedAt: new Date().toISOString(),
+    });
+  }
+
   let stderrBuf = '';
   let stdoutBuf = '';
   let stopped = false;
@@ -269,11 +667,16 @@ export async function startDesktopBackend(options: DesktopBackendOptions): Promi
     if (stopped) return Promise.resolve();
     if (!stopPromise) {
       stopPromise = stopDaemonChild(child, shutdownTimeoutMs).finally(() => {
+        if (recoveryPath) clearDesktopRecoveryRecord(recoveryPath, pid);
         stopped = true;
       });
     }
     return stopPromise;
   };
+
+  child.once('exit', () => {
+    if (recoveryPath) clearDesktopRecoveryRecord(recoveryPath, pid);
+  });
 
   options.onSpawned?.(stop, pid);
   if (options.signal?.aborted) {
@@ -436,5 +839,8 @@ export async function startDesktopBackend(options: DesktopBackendOptions): Promi
   } catch (error) {
     await stop();
     throw error;
+  }
+  } finally {
+    startupLock?.release();
   }
 }

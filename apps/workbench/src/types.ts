@@ -55,12 +55,23 @@ export interface StudyAgentConfig {
 
 export type AutoModeState = 'idle' | 'running' | 'paused' | 'stopping' | 'stopped';
 
+export type StorageStatusReason = 'database_locked' | 'permissions' | 'schema';
+
+export interface StorageStatus {
+  mode: 'persistent' | 'temporary';
+  reason: StorageStatusReason | null;
+  file_path: string | null;
+  detail: string | null;
+  lock_holder_pid?: number | null;
+}
+
 export interface HealthResponse {
   ok: boolean;
   project: string;
   acp_mode: 'antigravity' | 'mock';
   acp_detail: string;
   acp_available: boolean;
+  storage_status?: StorageStatus;
   version: string;
 }
 
@@ -843,6 +854,7 @@ export interface Registry {
   launch: string | null;
   access: string;
   warning?: string;
+  storage_status?: StorageStatus;
   projects: { id: string; root: string; online: boolean }[];
 }
 

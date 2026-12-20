@@ -16,6 +16,7 @@ import { checkGlobalProvider, fetchGlobalProviders, pickFolder, request } from '
 import { OnboardingChecklist } from './components/OnboardingChecklist.js';
 import { OpenInIdeButton } from './components/OpenInIdeButton.js';
 import { PairPhoneModal } from './components/PairPhoneModal.js';
+import { RecoveryBanner } from './components/RecoveryBanner.js';
 import { CommandPalette, type CommandPaletteItem } from './components/ui/CommandPalette.js';
 import {
   buildAutonomousConfigFromForm,
@@ -1107,8 +1108,13 @@ export function VersionA({
     </aside>}
     <div className="stage">
       {hidden && <button type="button" className="reveal" aria-label="Show sidebar" onClick={() => setSidebarHidden(false)}><Icon kind="panel"/></button>}
-      {registry?.warning && <div role="alert">{registry.warning}</div>}
-      {error && <div role="alert">{error} <button type="button" onClick={() => void load(project)}>Retry</button></div>}
+      <RecoveryBanner
+        storageStatus={registry?.storage_status}
+        warning={registry?.warning}
+        fetchError={error || null}
+        onRetryStorage={() => void load(project)}
+        onDismissError={() => setError('')}
+      />
       {activeView?.kind === 'study' && renderStudy && registry && current?.online && availableStudy ? (
         renderStudy({
           projectId: current.id,

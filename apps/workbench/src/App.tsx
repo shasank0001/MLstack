@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Bell, BellOff, GitBranch, LayoutDashboard, Plus, RefreshCw } from 'lucide-react';
+import { Bell, BellOff, GitBranch, LayoutDashboard, Plus, RefreshCw, X } from 'lucide-react';
 import { VersionA, Icon } from './VersionA.js';
 import { getResolvedApiBaseUrl, projectApi, request } from './api.js';
 import { OpenInIdeButton } from './components/OpenInIdeButton.js';
@@ -8,6 +8,7 @@ import { ChartsAndTree } from './components/ChartsAndTree.js';
 import { EvidenceAndDecision } from './components/EvidenceAndDecision.js';
 import { ExperimentInspector } from './components/ExperimentInspector.js';
 import { ReadinessCard } from './components/ReadinessCard.js';
+import { RecoveryBanner } from './components/RecoveryBanner.js';
 import { ErrorBoundary } from './components/ui/ErrorBoundary.js';
 import { ConnectionStatusDot } from './components/ui/ConnectionStatusDot.js';
 import { NotificationToasts } from './components/ui/NotificationToasts.js';
@@ -1847,9 +1848,23 @@ function WorkspaceStage({
           )}
         </header>
 
+        <RecoveryBanner
+          connectionState={connectionState}
+          onReconnectNow={handleReconnectNow}
+        />
+
         {notice && (
-          <div className={`banner ${notice.kind === 'ok' ? 'banner-ok' : 'banner-error'}`}>
-            {notice.text}
+          <div className={`banner banner-with-actions ${notice.kind === 'ok' ? 'banner-ok' : 'banner-error'}`}>
+            <span>{notice.text}</span>
+            <button
+              type="button"
+              className="btn-ghost btn-compact"
+              aria-label="Dismiss notice"
+              onClick={() => setNotice(null)}
+            >
+              <X size={13} aria-hidden="true" />
+              Dismiss
+            </button>
           </div>
         )}
 
@@ -1942,9 +1957,23 @@ function WorkspaceStage({
         </button>
       </header>
 
+      <RecoveryBanner
+        connectionState={connectionState}
+        onReconnectNow={handleReconnectNow}
+      />
+
       {notice && (
-        <div className={`banner ${notice.kind === 'ok' ? 'banner-ok' : 'banner-error'}`}>
-          {notice.text}
+        <div className={`banner banner-with-actions ${notice.kind === 'ok' ? 'banner-ok' : 'banner-error'}`}>
+          <span>{notice.text}</span>
+          <button
+            type="button"
+            className="btn-ghost btn-compact"
+            aria-label="Dismiss notice"
+            onClick={() => setNotice(null)}
+          >
+            <X size={13} aria-hidden="true" />
+            Dismiss
+          </button>
         </div>
       )}
 
