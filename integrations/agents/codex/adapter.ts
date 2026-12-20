@@ -1,4 +1,6 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { existsSync, lstatSync, readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import {
   UnsupportedAttachmentError,
   type AgentAdapter,
@@ -86,8 +88,53 @@ function sanitizeChildEnv(baseEnv: NodeJS.ProcessEnv | undefined, allowApiKeyAut
   const out: NodeJS.ProcessEnv = { ...(baseEnv ?? process.env) };
   if (!allowApiKeyAuth) {
     delete out.OPENAI_API_KEY;
+    delete out.CODEX_API_KEY;
+    delete out.OPENAI_BASE_URL;
   }
   return out;
+}
+
+function snapshotProtectedFileDigests(worktreeDir: string, paths: readonly string[]): Map<string, string | null> {
+  const map = new Map<string, string | null>();
+  for (const rel of paths) {
+    if (!rel || rel.includes('..') || rel.startsWith('/')) continue;
+    const abs = resolve(worktreeDir, rel);
+    try {
+      if (!existsSync(abs)) {
+        map.set(rel, null);
+        continue;
+      }
+      const st = lstatSync(abs);
+      if (st.isFile()) {
+        map.set(rel, createHash('sha256').update(readFileSync(abs)).digest('hex'));
+      }
+    } catch {
+      /* ignore unreadable paths */
+    }
+  }
+  return map;
+}
+
+function findMutatedProtectedPath(worktreeDir: string, before: Map<string, string | null>): string | null {
+  for (const [rel, prevDigest] of before.entries()) {
+    const abs = resolve(worktreeDir, rel);
+    try {
+      if (!existsSync(abs)) {
+        if (prevDigest !== null) return rel;
+        continue;
+      }
+      const st = lstatSync(abs);
+      if (st.isFile()) {
+        const nextDigest = createHash('sha256').update(readFileSync(abs)).digest('hex');
+        if (nextDigest !== prevDigest) return rel;
+      } else if (prevDigest !== null) {
+        return rel;
+      }
+    } catch {
+      return rel;
+    }
+  }
+  return null;
 }
 
 function capitalizeEffort(value: string): string {
@@ -177,7 +224,10 @@ export function parseCodexModelCatalog(raw: unknown): AcpSessionConfigSummary | 
   };
 }
 
-function parseAccountAuthStatus(raw: unknown): { authenticated: boolean; authMode: string | null } {
+function parseAccountAuthStatus(
+  raw: unknown,
+  allowApiKeyAuth = false,
+): { authenticated: boolean; authMode: string | null; rejectedApiKey?: boolean } {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return { authenticated: false, authMode: null };
   }
@@ -185,19 +235,37 @@ function parseAccountAuthStatus(raw: unknown): { authenticated: boolean; authMod
   const account = obj.account;
   if (account && typeof account === 'object' && !Array.isArray(account)) {
     const accObj = account as Record<string, unknown>;
-    const authMode =
+    const rawMode =
       typeof accObj.type === 'string'
-        ? accObj.type
+        ? accObj.type.trim()
         : typeof obj.authMode === 'string'
-          ? obj.authMode
-          : 'chatgpt';
-    return { authenticated: true, authMode };
+          ? obj.authMode.trim()
+          : '';
+    const normMode = rawMode.toLowerCase();
+    const isSubscription = normMode === 'chatgpt' || normMode === 'chatgpt_subscription' || normMode === 'oauth';
+    const isApiKey = normMode === 'apikey' || normMode === 'api_key' || normMode === 'api-key';
+    if (isSubscription) {
+      return { authenticated: true, authMode: rawMode };
+    }
+    if (isApiKey) {
+      return allowApiKeyAuth
+        ? { authenticated: true, authMode: rawMode }
+        : { authenticated: false, authMode: rawMode, rejectedApiKey: true };
+    }
+    // Unknown account type: fail closed unless explicitly allowed.
+    return { authenticated: false, authMode: rawMode || null };
   }
-  if (obj.authenticated === true) {
-    return { authenticated: true, authMode: typeof obj.authMode === 'string' ? obj.authMode : 'chatgpt' };
-  }
-  if (obj.requiresOpenaiAuth === false) {
-    return { authenticated: true, authMode: 'none' };
+  if (obj.authenticated === true && typeof obj.authMode === 'string') {
+    const normMode = obj.authMode.trim().toLowerCase();
+    if (normMode === 'chatgpt' || normMode === 'chatgpt_subscription' || normMode === 'oauth') {
+      return { authenticated: true, authMode: obj.authMode.trim() };
+    }
+    if ((normMode === 'apikey' || normMode === 'api_key') && allowApiKeyAuth) {
+      return { authenticated: true, authMode: obj.authMode.trim() };
+    }
+    if (normMode === 'apikey' || normMode === 'api_key') {
+      return { authenticated: false, authMode: obj.authMode.trim(), rejectedApiKey: true };
+    }
   }
   return { authenticated: false, authMode: null };
 }
@@ -311,14 +379,16 @@ export async function probeCodexAppServer(options: CodexProbeOptions = {}): Prom
     client.notify('initialized', {});
 
     const accountRaw = await client.request<unknown>('account/read', { refreshToken: false }, remainingMs());
-    const auth = parseAccountAuthStatus(accountRaw);
+    const auth = parseAccountAuthStatus(accountRaw, Boolean(options.allowApiKeyAuth));
     if (!auth.authenticated) {
       return {
         ok: false,
         providerId: 'codex',
         providerLabel: 'Codex',
         state: 'auth_required',
-        summary: 'Codex requires ChatGPT subscription authentication.',
+        summary: auth.rejectedApiKey
+          ? 'Codex is authenticated with a paid API key, not a ChatGPT subscription.'
+          : 'Codex requires ChatGPT subscription authentication.',
         action:
           'Run `codex login` in your terminal to sign in with your ChatGPT Plus/Pro subscription, then retry. MLStack will not silently fall back to a paid API key.',
         authMode: auth.authMode,
@@ -467,7 +537,10 @@ export class CodexAppServerAdapter implements AgentAdapter {
     let activeTurnId: string | null = null;
     let cancelled = false;
     let timedOut = false;
+    let policyViolation: string | null = null;
     let forceCloseTimer: ReturnType<typeof setTimeout> | null = null;
+    const approvedItemIds = new Set<string>();
+    const protectedBefore = snapshotProtectedFileDigests(request.worktreeDir, request.permissions.immutable_paths);
 
     let resolveTurnDone: (outcome: { status: string; error?: string; text?: string }) => void = () => {};
     let rejectTurnDone: (err: Error) => void = () => {};
@@ -522,6 +595,58 @@ export class CodexAppServerAdapter implements AgentAdapter {
           }
 
           if (itemType === 'reasoning') return;
+
+          // Defense-in-depth: fail closed if Codex executes a command or unauthorized file change
+          // without receiving an explicit MLStack host approval (`approvalPolicy: 'untrusted'`).
+          if (itemType === 'commandExecution' && !request.permissions.allow_execution) {
+            const cmdLabel = extractCommandString(item);
+            policyViolation = `Codex attempted unapproved command execution ("${sanitizeDiagnosticText(cmdLabel, 80)}") bypassing MLStack host policy.`;
+            emit({
+              type: 'permission',
+              action: `execute:${cmdLabel}`,
+              allowed: false,
+              reason: policyViolation,
+              timestamp: ts,
+            });
+            if (activeThreadId && activeTurnId && !client.isClosed()) {
+              void client.request('turn/interrupt', { threadId: activeThreadId, turnId: activeTurnId }, 150).catch(() => {});
+            }
+            resolveTurnDone({ status: 'failed', error: policyViolation });
+            return;
+          }
+          if (itemType === 'fileChange') {
+            const paths = extractFileApprovalPaths(item);
+            const decision = evaluateAcpPermission(
+              {
+                toolCall: {
+                  kind: 'edit',
+                  title: 'fileChange',
+                  locations: paths.map(p => ({ path: p })),
+                  rawInput: paths.length > 0 ? { paths } : {},
+                },
+              },
+              request.permissions,
+              request.worktreeDir,
+            );
+            const wasApproved = Boolean(callId && approvedItemIds.has(callId));
+            if (!decision.allowed || !wasApproved) {
+              policyViolation = !decision.allowed
+                ? `Codex file change blocked by MLStack host policy: ${decision.reason}`
+                : 'Codex attempted a file change without host approval.';
+              emit({
+                type: 'permission',
+                action: decision.action,
+                allowed: false,
+                reason: policyViolation,
+                timestamp: ts,
+              });
+              if (activeThreadId && activeTurnId && !client.isClosed()) {
+                void client.request('turn/interrupt', { threadId: activeThreadId, turnId: activeTurnId }, 150).catch(() => {});
+              }
+              resolveTurnDone({ status: 'failed', error: policyViolation });
+              return;
+            }
+          }
 
           const name =
             typeof item.tool === 'string'
@@ -621,6 +746,15 @@ export class CodexAppServerAdapter implements AgentAdapter {
             request.permissions,
             request.worktreeDir,
           );
+          if (decision.allowed) {
+            const approvedId =
+              typeof rec.itemId === 'string'
+                ? rec.itemId
+                : typeof rec.callId === 'string'
+                  ? rec.callId
+                  : null;
+            if (approvedId) approvedItemIds.add(approvedId);
+          }
           emit({
             type: 'permission',
             requestId: reqId,
@@ -689,12 +823,13 @@ export class CodexAppServerAdapter implements AgentAdapter {
       client.notify('initialized', {});
 
       const accountRaw = await client.request<unknown>('account/read', { refreshToken: false }, remainingMs(10_000));
-      const auth = parseAccountAuthStatus(accountRaw);
+      const auth = parseAccountAuthStatus(accountRaw, Boolean(this.options.allowApiKeyAuth));
       if (!auth.authenticated) {
         emit({ type: 'status', state: 'auth_required', timestamp: new Date().toISOString() });
         return {
-          summary:
-            'Codex turn failed: ChatGPT subscription authentication is required. Run `codex login` in your terminal and retry.',
+          summary: auth.rejectedApiKey
+            ? 'Codex turn failed: authenticated with a paid API key instead of a ChatGPT subscription. Run `codex login` with ChatGPT Plus/Pro and retry.'
+            : 'Codex turn failed: ChatGPT subscription authentication is required. Run `codex login` in your terminal and retry.',
           status: 'failed',
           transcriptRef: maybeSaveTranscript(),
           events,
@@ -735,7 +870,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
         'thread/start',
         {
           cwd: request.worktreeDir,
-          approvalPolicy: 'on-request',
+          // Strictly `untrusted` so Codex cannot silently execute workspace commands or edits without host approval.
+          approvalPolicy: 'untrusted',
           sandbox: request.permissions.mode === 'discuss' ? 'read-only' : 'workspace-write',
           ...(requestedModel ? { model: requestedModel } : {}),
         },
@@ -798,6 +934,23 @@ export class CodexAppServerAdapter implements AgentAdapter {
         return {
           summary: 'Codex turn cancelled',
           status: 'cancelled',
+          transcriptRef: maybeSaveTranscript(),
+          events,
+        };
+      }
+      if (policyViolation) {
+        return {
+          summary: `Codex turn blocked: ${policyViolation}`,
+          status: 'failed',
+          transcriptRef: maybeSaveTranscript(),
+          events,
+        };
+      }
+      const mutatedImmutable = findMutatedProtectedPath(request.worktreeDir, protectedBefore);
+      if (mutatedImmutable) {
+        return {
+          summary: `Codex turn failed: immutable path "${mutatedImmutable}" was modified in violation of MLStack host policy.`,
+          status: 'failed',
           transcriptRef: maybeSaveTranscript(),
           events,
         };

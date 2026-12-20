@@ -37,7 +37,9 @@ export interface ClaudeSdkQueryInput {
     model?: string;
     effort?: string;
     permissionMode?: string;
+    allowedTools?: string[];
     disallowedTools?: string[];
+    settingSources?: string[];
     mcpServers?: Record<string, unknown>;
     abortController?: AbortController;
     env?: NodeJS.ProcessEnv;
@@ -121,8 +123,40 @@ function sanitizeClaudeEnv(baseEnv: NodeJS.ProcessEnv | undefined, allowApiKeyAu
   const out: NodeJS.ProcessEnv = { ...(baseEnv ?? process.env) };
   if (!allowApiKeyAuth) {
     delete out.ANTHROPIC_API_KEY;
+    delete out.ANTHROPIC_AUTH_TOKEN;
+    delete out.ANTHROPIC_BASE_URL;
+    delete out.CLAUDE_CODE_USE_BEDROCK;
+    delete out.CLAUDE_CODE_USE_VERTEX;
+    delete out.CLAUDE_CODE_USE_FOUNDRY;
   }
   return out;
+}
+
+function isSubscriptionAuthMethod(authMethod: unknown): boolean {
+  if (typeof authMethod !== 'string') return false;
+  const norm = authMethod.trim().toLowerCase();
+  return (
+    norm === 'claude.ai' ||
+    norm === 'claudeai' ||
+    norm === 'oauth' ||
+    norm === 'subscription' ||
+    norm === 'pro' ||
+    norm === 'max'
+  );
+}
+
+function isNonSubscriptionAuthMethod(authMethod: unknown): boolean {
+  if (typeof authMethod !== 'string') return false;
+  const norm = authMethod.trim().toLowerCase();
+  return (
+    norm === 'api_key' ||
+    norm === 'apikey' ||
+    norm === 'api-key' ||
+    norm === 'console' ||
+    norm === 'bedrock' ||
+    norm === 'vertex' ||
+    norm === 'foundry'
+  );
 }
 
 function classifyClaudeToolKind(toolName: string): 'read' | 'edit' | 'execute' {
@@ -190,14 +224,35 @@ function buildClaudeMcpConfigObject(servers: readonly AcpMcpServerConfig[] | und
   return Object.keys(mcpServers).length > 0 ? mcpServers : null;
 }
 
+const CLAUDE_READ_ONLY_TOOLS = ['Read', 'Glob', 'Grep', 'LS'] as const;
+const CLAUDE_EDIT_TOOLS = ['Edit', 'Write', 'MultiEdit'] as const;
+const CLAUDE_ALL_RESTRICTED_TOOLS = [
+  'Bash',
+  'Edit',
+  'Write',
+  'MultiEdit',
+  'NotebookEdit',
+  'WebFetch',
+  'WebSearch',
+  'Agent',
+  'Task',
+] as const;
+
+function allowedToolsForMode(permissions: AgentAdapterPermissions): string[] {
+  if (permissions.mode === 'discuss') {
+    return [...CLAUDE_READ_ONLY_TOOLS];
+  }
+  return [...CLAUDE_READ_ONLY_TOOLS, ...CLAUDE_EDIT_TOOLS];
+}
+
 function disallowedToolsForMode(permissions: AgentAdapterPermissions): string[] {
   if (permissions.mode === 'discuss') {
-    return ['Bash', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit'];
+    return [...CLAUDE_ALL_RESTRICTED_TOOLS];
   }
   if (!permissions.allow_execution) {
-    return ['Bash'];
+    return ['Bash', 'NotebookEdit', 'WebFetch', 'WebSearch', 'Agent', 'Task'];
   }
-  return [];
+  return ['NotebookEdit', 'WebFetch', 'WebSearch'];
 }
 
 function validateModelAndEffort(
@@ -279,7 +334,8 @@ export async function probeClaudeAgent(options: ClaudeProbeOptions = {}): Promis
   }
 
   const timeoutMs = Math.max(250, Math.floor(options.timeoutMs ?? 5000));
-  const checkAuth = await new Promise<{ ok: boolean; authRequired: boolean; timedOut: boolean; detail: string }>(
+  const allowApiKey = Boolean(options.allowApiKeyAuth);
+  const checkAuth = await new Promise<{ ok: boolean; authRequired: boolean; rejectedApiKey: boolean; timedOut: boolean; detail: string }>(
     resolveCheck => {
       execFile(
         discovery.executable!,
@@ -291,29 +347,70 @@ export async function probeClaudeAgent(options: ClaudeProbeOptions = {}): Promis
             try {
               const parsed = JSON.parse(combined) as Record<string, unknown>;
               if (parsed.loggedIn === false || parsed.authenticated === false) {
-                resolveCheck({ ok: false, authRequired: true, timedOut: false, detail: 'Not logged in' });
+                resolveCheck({ ok: false, authRequired: true, rejectedApiKey: false, timedOut: false, detail: 'Not logged in' });
                 return;
               }
+              const method = parsed.authMethod ?? parsed.auth_method ?? parsed.method;
+              if (!allowApiKey) {
+                if (isNonSubscriptionAuthMethod(method)) {
+                  resolveCheck({
+                    ok: false,
+                    authRequired: true,
+                    rejectedApiKey: true,
+                    timedOut: false,
+                    detail: `Non-subscription auth method (${String(method)}) rejected`,
+                  });
+                  return;
+                }
+                if (method !== undefined && !isSubscriptionAuthMethod(method)) {
+                  resolveCheck({
+                    ok: false,
+                    authRequired: true,
+                    rejectedApiKey: false,
+                    timedOut: false,
+                    detail: `Unverified Claude auth method (${String(method)})`,
+                  });
+                  return;
+                }
+                if (parsed.loggedIn !== true && parsed.authenticated !== true) {
+                  resolveCheck({
+                    ok: false,
+                    authRequired: true,
+                    rejectedApiKey: false,
+                    timedOut: false,
+                    detail: 'Claude auth status did not confirm subscription login',
+                  });
+                  return;
+                }
+              }
+              resolveCheck({ ok: true, authRequired: false, rejectedApiKey: false, timedOut: false, detail: combined });
+              return;
             } catch {
               if (/\bnot\s+(?:logged|signed)\s+in\b/i.test(combined)) {
-                resolveCheck({ ok: false, authRequired: true, timedOut: false, detail: combined });
+                resolveCheck({ ok: false, authRequired: true, rejectedApiKey: false, timedOut: false, detail: combined });
                 return;
               }
+              // Non-JSON text output without explicit logged-in confirmation fails closed for subscription check.
+              resolveCheck({
+                ok: false,
+                authRequired: true,
+                rejectedApiKey: false,
+                timedOut: false,
+                detail: 'Could not verify Claude subscription auth status',
+              });
+              return;
             }
-            resolveCheck({ ok: true, authRequired: false, timedOut: false, detail: combined });
-            return;
           }
           const errObj = error as { killed?: boolean; signal?: string; code?: string | number };
           if (errObj.killed || errObj.signal === 'SIGTERM') {
-            resolveCheck({ ok: false, authRequired: false, timedOut: true, detail: 'timeout' });
+            resolveCheck({ ok: false, authRequired: false, rejectedApiKey: false, timedOut: true, detail: 'timeout' });
             return;
           }
           if (isAuthFailureSignal(error, [combined])) {
-            resolveCheck({ ok: false, authRequired: true, timedOut: false, detail: combined });
+            resolveCheck({ ok: false, authRequired: true, rejectedApiKey: false, timedOut: false, detail: combined });
             return;
           }
-          // Older mock scripts or CLIs that do not implement `auth status` fall through cleanly only if JSON says loggedIn.
-          resolveCheck({ ok: false, authRequired: false, timedOut: false, detail: combined || error.message });
+          resolveCheck({ ok: false, authRequired: false, rejectedApiKey: false, timedOut: false, detail: combined || error.message });
         },
       );
     },
@@ -337,7 +434,9 @@ export async function probeClaudeAgent(options: ClaudeProbeOptions = {}): Promis
       providerId: 'claude',
       providerLabel: 'Claude Code',
       state: 'auth_required',
-      summary: 'Claude Code requires Claude Pro/Max subscription authentication.',
+      summary: checkAuth.rejectedApiKey
+        ? 'Claude Code is authenticated via API key/cloud billing instead of a Claude Pro/Max subscription.'
+        : 'Claude Code requires Claude Pro/Max subscription authentication.',
       action:
         'Run `claude login` in your terminal to sign in with your Claude subscription, then retry. MLStack will not silently fall back to an API key.',
       discovery,
@@ -448,7 +547,9 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       maxContextChars: this.options.maxInteractiveContextChars,
     });
     const mcpServersObj = buildClaudeMcpConfigObject(this.options.mcpServers);
+    const allowedTools = allowedToolsForMode(request.permissions);
     const disallowedTools = disallowedToolsForMode(request.permissions);
+    let sawStreamTextDelta = false;
 
     const handleParsedMessage = (msg: Record<string, unknown>): { done?: boolean; isError?: boolean; resultText?: string; authRequired?: boolean } => {
       const ts = new Date().toISOString();
@@ -466,6 +567,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
         const delta = ev.delta && typeof ev.delta === 'object' ? (ev.delta as Record<string, unknown>) : null;
         if (ev.type === 'content_block_delta' && delta) {
           if (delta.type === 'text_delta' && typeof delta.text === 'string' && delta.text) {
+            sawStreamTextDelta = true;
             messageChunks.push(delta.text);
             emit({ type: 'message', text: delta.text, timestamp: ts });
           } else if (delta.type === 'thinking_delta' && typeof delta.thinking === 'string' && delta.thinking) {
@@ -480,7 +582,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
         for (const block of content) {
           if (!block || typeof block !== 'object') continue;
           const b = block as Record<string, unknown>;
-          if (b.type === 'text' && typeof b.text === 'string' && b.text && messageChunks.length === 0) {
+          if (b.type === 'text' && typeof b.text === 'string' && b.text && !sawStreamTextDelta) {
             messageChunks.push(b.text);
             emit({ type: 'message', text: b.text, timestamp: ts });
           } else if (b.type === 'thinking' && typeof b.thinking === 'string' && b.thinking) {
@@ -597,7 +699,9 @@ export class ClaudeAgentAdapter implements AgentAdapter {
             ...(requestedModel ? { model: requestedModel } : {}),
             ...(requestedEffort ? { effort: requestedEffort } : {}),
             permissionMode: request.permissions.mode === 'act' ? 'default' : 'plan',
+            allowedTools,
             disallowedTools,
+            settingSources: [],
             ...(mcpServersObj ? { mcpServers: mcpServersObj } : {}),
             abortController: controller,
             env,
@@ -620,10 +724,12 @@ export class ClaudeAgentAdapter implements AgentAdapter {
         let finalResultText = '';
         let finalIsError = false;
         let finalAuthRequired = false;
+        let sawSdkResult = false;
         for await (const msg of stream) {
           if (controller.signal.aborted) break;
           const res = handleParsedMessage(msg);
           if (res.done) {
+            sawSdkResult = true;
             finalResultText = res.resultText ?? '';
             finalIsError = Boolean(res.isError);
             finalAuthRequired = Boolean(res.authRequired);
@@ -652,16 +758,41 @@ export class ClaudeAgentAdapter implements AgentAdapter {
             events,
           };
         }
+        if (!sawSdkResult) {
+          return {
+            summary: 'Claude turn failed: stream ended without a terminal result event.',
+            status: 'failed',
+            transcriptRef: maybeSaveTranscript(),
+            events,
+          };
+        }
         return finalizeSuccess(finalResultText);
       }
 
       // Path 2: Local `claude` CLI over `stream-json` stdio control protocol
-      const discovery = inspectClaudeDiscovery({
+      // Verify subscription authentication before spawning a turn (never silently fall back to API key).
+      const preflight = await probeClaudeAgent({
         executablePath: this.options.executablePath,
         args: this.options.args,
         env,
         homeDir: this.options.homeDir,
+        cwd: request.worktreeDir,
+        timeoutMs: Math.min(5000, timeoutMs),
+        allowApiKeyAuth: this.options.allowApiKeyAuth,
       });
+      if (!preflight.ok) {
+        if (preflight.state === 'auth_required') {
+          emit({ type: 'status', state: 'auth_required', timestamp: new Date().toISOString() });
+        }
+        return {
+          summary: `Claude turn failed: ${preflight.summary}${preflight.action ? ` ${preflight.action}` : ''}`,
+          status: 'failed',
+          transcriptRef: maybeSaveTranscript(),
+          events,
+        };
+      }
+
+      const discovery = preflight.discovery;
       if (!discovery.found || !discovery.executable) {
         throw new Error(discovery.error ?? 'Claude Code CLI not found');
       }
@@ -679,6 +810,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
         'host',
         '--permission-mode',
         request.permissions.mode === 'act' ? 'default' : 'plan',
+        ...(allowedTools.length > 0 ? ['--allowedTools', ...allowedTools] : []),
         ...(disallowedTools.length > 0 ? ['--disallowedTools', ...disallowedTools] : []),
         ...(requestedModel ? ['--model', requestedModel] : []),
         ...(requestedEffort ? ['--effort', requestedEffort] : []),
@@ -847,8 +979,11 @@ export class ClaudeAgentAdapter implements AgentAdapter {
           events,
         };
       }
-      if (finalIsError || (!sawResult && exitInfo.code !== 0)) {
-        const errDetail = finalResultText || stderrLines.slice(-3).join(' | ') || `exit code ${exitInfo.code}`;
+      if (finalIsError || !sawResult || exitInfo.code !== 0) {
+        const errDetail =
+          finalResultText ||
+          stderrLines.slice(-3).join(' | ') ||
+          (!sawResult ? 'stream ended without a terminal result event' : `exit code ${exitInfo.code}`);
         return {
           summary: `Claude turn failed: ${sanitizeDiagnosticText(errDetail, 200)}`,
           status: 'failed',

@@ -299,9 +299,14 @@ export function createDefaultProviderRegistry(
     const adapter =
       disc.found && disc.executable
         ? new GenericAcpAdapter({
-            provider: spec,
+            provider: {
+              ...spec,
+              command: disc.executable,
+              args: disc.args,
+              pathCandidates: undefined,
+              knownPaths: undefined,
+            },
             executablePath: disc.executable,
-            args: disc.args,
             env,
             homeDir,
             mcpServers,
