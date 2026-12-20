@@ -219,11 +219,21 @@ export interface RunTreeNode {
   status: string;
   protocol_epoch: number;
   metric: string;
-  direction: 'maximize' | 'minimize';
-  value: number | null;
+  direction?: 'maximize' | 'minimize';
+  final_value?: number | null;
+  value?: number | null;
+  delta_vs_parent?: number | null;
   parent_run_id: string | null;
   worktree_branch?: string | null;
   diagnostics_flags?: string[];
+  diagnostics_summary?: {
+    flags?: string[];
+    wall_time_sec?: number | null;
+    peak_vram_mib?: number | null;
+    steps_per_sec?: number | null;
+    loss_slope_overall?: number | null;
+    train_val_gap?: number | null;
+  } | null;
   children: RunTreeNode[];
 }
 

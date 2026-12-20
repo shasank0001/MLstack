@@ -93,6 +93,8 @@ export const AutoModeBar: React.FC<AutoModeBarProps> = ({
 
   const display = resolveAutoModeDisplay(study, readiness, autoMode);
   const budget = study?.budget_usage ?? null;
+  const maxRuns = budget?.max_runs ?? study?.config?.max_runs ?? null;
+  const maxTotalWallTimeSec = budget?.max_total_wall_time_sec ?? study?.config?.max_total_wall_time_sec ?? null;
   const activeRunIds = slotPool?.active_run_ids ?? [];
   const jobByRunId = new Map(jobs.map(j => [j.run_id, j]));
   const steeringPending = steeringStatus?.state === 'pending';
@@ -270,11 +272,13 @@ export const AutoModeBar: React.FC<AutoModeBarProps> = ({
       {budget && (
         <div className="row" style={{ marginBottom: 8 }}>
           <span className="badge">
-            Budget runs: {budget.runs_used}/{budget.max_runs ?? '∞'}
+            Budget runs: {budget.runs_used}/{typeof maxRuns === 'number' && Number.isFinite(maxRuns) && maxRuns > 0 ? maxRuns : '∞'}
           </span>
           <span className="badge">
             Wall time: {formatWallSec(budget.total_wall_time_sec)}/
-            {budget.max_total_wall_time_sec !== null ? formatWallSec(budget.max_total_wall_time_sec) : '∞'}
+            {typeof maxTotalWallTimeSec === 'number' && Number.isFinite(maxTotalWallTimeSec) && maxTotalWallTimeSec > 0
+              ? formatWallSec(maxTotalWallTimeSec)
+              : '∞'}
           </span>
         </div>
       )}

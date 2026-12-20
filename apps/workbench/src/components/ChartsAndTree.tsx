@@ -218,6 +218,8 @@ const TreeBranch: React.FC<{
         : node.status === 'failed'
           ? 'badge-danger'
           : 'badge-warn';
+  const metricValue = node.final_value !== undefined ? node.final_value : (node.value ?? null);
+  const diagnosticFlags = node.diagnostics_summary?.flags ?? node.diagnostics_flags ?? [];
 
   return (
     <div className="tree-node">
@@ -240,14 +242,14 @@ const TreeBranch: React.FC<{
             {node.id}
           </span>
           <span className="badge">ep {node.protocol_epoch}</span>
-          {node.diagnostics_flags?.map(flag => (
+          {diagnosticFlags.map(flag => (
             <span key={flag} className="badge badge-warn">
               {flag}
             </span>
           ))}
         </div>
         <span className="mono" style={{ fontSize: 12.5 }}>
-          {node.metric}={fmtNum(node.value, 5)}
+          {node.metric}={fmtNum(metricValue, 5)}
         </span>
       </div>
       {node.children.map(child => (

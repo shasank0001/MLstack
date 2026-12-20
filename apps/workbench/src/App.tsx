@@ -292,6 +292,7 @@ function WorkspaceStage({
   selectedProviderRef.current = selectedProvider;
   defaultProviderRef.current = defaultProvider;
   const [status, setStatus] = useState<StatusResponse | null>(null);
+  const [loadedStudyId, setLoadedStudyId] = useState<string | null>(null);
   const [readiness, setReadiness] = useState<StudyReadinessReport | null>(null);
   const [tree, setTree] = useState<RunTreeNode[]>([]);
   const [runs, setRuns] = useState<RunListItem[]>([]);
@@ -438,6 +439,7 @@ function WorkspaceStage({
     } else {
       setRunsError(runListResult.error);
     }
+    setLoadedStudyId(targetStudyId);
   }, [fetchReadiness, fetchRunTree, fetchReportData, fetchDecisionReport, fetchRuns]);
 
   const refreshAll = useCallback(async () => {
@@ -460,6 +462,7 @@ function WorkspaceStage({
         await refreshStudyDetails(activeId);
       } else {
         epochGuardRef.current.invalidate('studyDetails');
+        setLoadedStudyId(null);
         setReadiness(null);
         setTree(prev => (prev.length === 0 ? prev : []));
         setRuns(prev => (prev.length === 0 ? prev : []));
@@ -1502,7 +1505,12 @@ function WorkspaceStage({
     return outcome.ok;
   };
 
+  const studyDetailsLoading = Boolean(selectedStudyId) && loadedStudyId !== selectedStudyId;
+
   const experimentPanels = selectedStudyId ? (
+    studyDetailsLoading ? (
+      <LoadingState label="Loading study details…" />
+    ) : (
     <>
       <ErrorBoundary title="Auto Mode & Slot Pool" resetKey={selectedStudyId}>
         <AutoModeBar
@@ -1663,6 +1671,7 @@ function WorkspaceStage({
         />
       </ErrorBoundary>
     </>
+    )
   ) : (
     <p>Open a study thread or select a study to inspect runs and evidence.</p>
   );
