@@ -2,7 +2,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import React, { act } from 'react';
 import { JSDOM } from 'jsdom';
-import { AutoModeBar } from '../src/components/AutoModeBar.js';
 import type { StudyReadinessReport, StudySummary } from '../src/types.js';
 
 function installDom(url: string) {
@@ -131,6 +130,7 @@ function makeReadiness(): StudyReadinessReport {
 test('Sprint 17 UI (1): temporary session disables Start Auto Mode and shows storage warning; offline mock and ACP failure UI are labeled honestly', async () => {
   const env = installDom('http://127.0.0.1:4173/');
   const { createRoot } = await import('react-dom/client');
+  const { AutoModeBar } = await import('../src/components/AutoModeBar.js');
   const { default: AgentChat } = await import('../src/components/AgentChat.js');
   const root = createRoot(env.host);
   try {

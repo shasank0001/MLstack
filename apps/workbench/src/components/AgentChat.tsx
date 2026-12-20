@@ -417,7 +417,7 @@ export default function AgentChat(props: ChatPanelProps) {
           }}
         />
       )}
-      <ThreadPrimitive.Viewport className="conversation-feed">
+      <ThreadPrimitive.Viewport className="conversation-feed" aria-live="polite" aria-relevant="additions text">
         {!messages.length && <div className="intro">
           {props.workspace && props.onboarding ? <>
             <strong>Explore this repository</strong>

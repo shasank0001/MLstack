@@ -206,6 +206,11 @@ button:hover:not(:disabled) {
   border-color: var(--accent);
 }
 
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
 button:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 2px;
@@ -470,6 +475,13 @@ select, input[type='text'], textarea {
   margin-top: 4px;
 }
 
+.modal-scrim {
+  position: fixed;
+  inset: 0;
+  background: rgba(2, 6, 23, 0.72);
+  z-index: 100;
+}
+
 .modal-backdrop {
   position: fixed;
   inset: 0;
@@ -477,9 +489,38 @@ select, input[type='text'], textarea {
   display: flex;
   align-items: center;
   justify-content: center;
-  z-index: 100;
+  z-index: 101;
   padding: 16px;
   overflow-y: auto;
+}
+
+.modal-scrim + .modal-backdrop {
+  background: transparent;
+}
+
+.modal-description {
+  color: var(--text-muted);
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }
 
 .modal-card {

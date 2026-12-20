@@ -9,9 +9,6 @@ import {
   setScopedSteeringDraft,
   steeringScopeKey,
 } from '../src/state.js';
-import { AutoModeBar } from '../src/components/AutoModeBar.js';
-import { EvidenceAndDecision } from '../src/components/EvidenceAndDecision.js';
-import { ReadinessCard } from '../src/components/ReadinessCard.js';
 import type {
   DecisionReportResponse,
   PreparedApplyApprovalResponse,
@@ -25,17 +22,29 @@ function setupDom() {
   Object.assign(globalThis, {
     window: dom.window,
     document: dom.window.document,
+    Node: dom.window.Node,
+    Element: dom.window.Element,
     HTMLElement: dom.window.HTMLElement,
+    HTMLButtonElement: dom.window.HTMLButtonElement,
+    HTMLInputElement: dom.window.HTMLInputElement,
+    MutationObserver: dom.window.MutationObserver,
+    ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
+    getComputedStyle: dom.window.getComputedStyle,
     Event: dom.window.Event,
+    MouseEvent: dom.window.MouseEvent,
     KeyboardEvent: dom.window.KeyboardEvent,
+    requestAnimationFrame: (cb: FrameRequestCallback) => setTimeout(() => cb(Date.now()), 0),
+    cancelAnimationFrame: (id: number) => clearTimeout(id),
     IS_REACT_ACT_ENVIRONMENT: true,
   });
+  Object.defineProperty(globalThis, 'navigator', { value: dom.window.navigator, configurable: true });
   return { dom, host: dom.window.document.querySelector('main')! };
 }
 
 test('Sprint 16 UI (1): chat readiness checklist, full contract modal on approved study, bound unlock reject, and navigation dismissal', async () => {
   const { dom, host } = setupDom();
   const { createRoot } = await import('react-dom/client');
+  const { ReadinessCard } = await import('../src/components/ReadinessCard.js');
   const root = createRoot(host);
 
   const study: StudySummary = {
@@ -231,6 +240,7 @@ test('Sprint 16 UI (2): scoped steering across two projects with identical study
 test('Sprint 16 UI (3): AutoModeBar displays budget, occupancy, steering status, and per-run cancel identity modal', async () => {
   const { dom, host } = setupDom();
   const { createRoot } = await import('react-dom/client');
+  const { AutoModeBar } = await import('../src/components/AutoModeBar.js');
   const root = createRoot(host);
   let cancelledId: string | null = null;
 
@@ -347,6 +357,7 @@ test('Sprint 16 UI (3): AutoModeBar displays budget, occupancy, steering status,
 test('Sprint 16 UI (4): morning summary renders full metrics/caveats/honest missing state and apply reports actual returned branch and commit', async () => {
   const { dom, host } = setupDom();
   const { createRoot } = await import('react-dom/client');
+  const { EvidenceAndDecision } = await import('../src/components/EvidenceAndDecision.js');
   const root = createRoot(host);
 
   const missingDecision: DecisionReportResponse = {

@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
-import { Code2 } from 'lucide-react';
+import { useRef, useState } from 'react';
+import { Menu } from '@base-ui/react/menu';
+import { ChevronDown, Code2 } from 'lucide-react';
 import { getDesktopBridge } from '../notifications.js';
 import type { DesktopEditorInfo } from '../types.js';
 
@@ -20,24 +21,6 @@ export function OpenInIdeButton({ projectRoot, editors, onError }: OpenInIdeButt
 
   const bridge = getDesktopBridge();
   const available = editors.filter(editor => editor.available);
-
-  useEffect(() => {
-    if (!open) return;
-    const onPointerDown = (event: MouseEvent) => {
-      if (wrapRef.current && !wrapRef.current.contains(event.target as Node)) {
-        setOpen(false);
-      }
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setOpen(false);
-    };
-    document.addEventListener('mousedown', onPointerDown);
-    window.addEventListener('keydown', onKeyDown);
-    return () => {
-      document.removeEventListener('mousedown', onPointerDown);
-      window.removeEventListener('keydown', onKeyDown);
-    };
-  }, [open]);
 
   if (!bridge?.openInEditor || !projectRoot || available.length === 0) {
     return null;
@@ -77,33 +60,33 @@ export function OpenInIdeButton({ projectRoot, editors, onError }: OpenInIdeButt
 
   return (
     <div ref={wrapRef} className="ide-menu-wrap">
-      <button
-        type="button"
-        className="ide-trigger"
-        disabled={busyId !== null}
-        aria-haspopup="menu"
-        aria-expanded={open}
-        onClick={() => setOpen(prev => !prev)}
-      >
-        <Code2 size={14} aria-hidden="true" />
-        <span>{busyId ? 'Opening…' : 'Open in IDE'}</span>
-      </button>
-      {open && (
-        <div role="menu" aria-label="Open project in IDE" className="ide-menu">
-          {available.map(editor => (
-            <button
-              key={editor.id}
-              type="button"
-              role="menuitem"
-              className="ide-menu-item"
-              onClick={() => void launch(editor)}
-            >
-              <span>{editor.label}</span>
-              <small>{editor.executable}</small>
-            </button>
-          ))}
-        </div>
-      )}
+      <Menu.Root open={open} onOpenChange={setOpen}>
+        <Menu.Trigger
+          className="ide-trigger"
+          disabled={busyId !== null}
+          aria-label="Open project in IDE"
+        >
+          <Code2 size={14} aria-hidden="true" />
+          <span>{busyId ? 'Opening…' : 'Open in IDE'}</span>
+          <ChevronDown size={13} aria-hidden="true" />
+        </Menu.Trigger>
+        <Menu.Portal container={wrapRef}>
+          <Menu.Positioner align="end" sideOffset={4} className="ide-menu-positioner">
+            <Menu.Popup aria-label="Open project in IDE" className="ide-menu">
+              {available.map(editor => (
+                <Menu.Item
+                  key={editor.id}
+                  className="ide-menu-item"
+                  onClick={() => void launch(editor)}
+                >
+                  <span>{editor.label}</span>
+                  <small>{editor.executable}</small>
+                </Menu.Item>
+              ))}
+            </Menu.Popup>
+          </Menu.Positioner>
+        </Menu.Portal>
+      </Menu.Root>
     </div>
   );
 }

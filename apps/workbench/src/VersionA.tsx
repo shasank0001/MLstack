@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Dialog as SheetDialog } from '@base-ui/react/dialog';
 import {
   BarChart3,
   FolderOpen,
@@ -482,6 +483,9 @@ export function VersionA({
   const isDesktopApp = Boolean(getDesktopBridge());
   const [prefs, setPrefs] = useState<WorkbenchPreferences>(initialPrefs);
   const [systemDark, setSystemDark] = useState<boolean>(readSystemDark);
+  const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 760 : false,
+  );
   const [hidden, setHidden] = useState<boolean>(() =>
     initialPrefs.sidebarHidden !== null ? initialPrefs.sidebarHidden : window.innerWidth < 760,
   );
@@ -509,6 +513,24 @@ export function VersionA({
     const onChange = (event: MediaQueryListEvent) => setSystemDark(event.matches);
     mq.addEventListener('change', onChange);
     return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const updateMobile = () => setIsMobileViewport(window.innerWidth < 760);
+    updateMobile();
+    const mq = window.matchMedia?.('(max-width: 759px)');
+    if (mq && typeof mq.addEventListener === 'function') {
+      const onMqChange = (event: MediaQueryListEvent) => setIsMobileViewport(event.matches);
+      mq.addEventListener('change', onMqChange);
+      window.addEventListener('resize', updateMobile);
+      return () => {
+        mq.removeEventListener('change', onMqChange);
+        window.removeEventListener('resize', updateMobile);
+      };
+    }
+    window.addEventListener('resize', updateMobile);
+    return () => window.removeEventListener('resize', updateMobile);
   }, []);
 
   const updatePrefs = useCallback((patch: Partial<WorkbenchPreferences>) => {
@@ -976,8 +998,8 @@ export function VersionA({
   const linkedThreadsForStudy = (studyId: string | null) =>
     (view?.threads ?? []).filter(t => t.study_id === studyId);
 
-  return <div ref={rootRef} className={'version-a' + (dark ? ' dark' : '')} data-theme-pref={prefs.theme}>
-    {!hidden && <aside aria-label="Workspace sidebar">
+  const sidebarContent = (
+    <aside aria-label="Workspace sidebar">
       <div className="bar">
         <button type="button" aria-label="Hide sidebar" onClick={() => setSidebarHidden(true)}><Icon kind="panel"/></button>
         <b>ML<span>Stack</span></b>
@@ -1106,7 +1128,23 @@ export function VersionA({
           <button type="button" onClick={() => setDialog({ action: 'Forget project', project: current })}>Forget project</button>
         </details>
       </>}
-    </aside>}
+    </aside>
+  );
+
+  return <div ref={rootRef} className={'version-a' + (dark ? ' dark' : '')} data-theme-pref={prefs.theme}>
+    {isMobileViewport ? (
+      <SheetDialog.Root open={!hidden} modal onOpenChange={open => setSidebarHidden(!open)}>
+        <SheetDialog.Portal container={rootRef.current ?? undefined}>
+          <SheetDialog.Backdrop className="sidebar-sheet-backdrop" data-testid="sidebar-sheet-backdrop" />
+          <SheetDialog.Popup className="sidebar-sheet-popup" aria-label="Workspace navigation">
+            <SheetDialog.Title className="sr-only">Workspace navigation</SheetDialog.Title>
+            {sidebarContent}
+          </SheetDialog.Popup>
+        </SheetDialog.Portal>
+      </SheetDialog.Root>
+    ) : (
+      !hidden && sidebarContent
+    )}
     <div className="stage">
       {hidden && <button type="button" className="reveal" aria-label="Show sidebar" onClick={() => setSidebarHidden(false)}><Icon kind="panel"/></button>}
       <RecoveryBanner

@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { Tabs } from '@base-ui/react/tabs';
 import { getDesktopBridge } from '../notifications.js';
 import { AsyncEpochGuard, shouldAcceptPreparedApproval } from '../state.js';
 import type {
@@ -29,6 +30,7 @@ export interface EvidenceAndDecisionProps {
   runLogsError?: string | null;
   decision: DecisionReportResponse | null;
   busy: boolean;
+  theme?: 'dark' | 'light';
   onSelectRun?: (runId: string) => void;
   onInspectLatestRun?: () => void;
   onRefreshEvidence?: () => void;
@@ -75,6 +77,7 @@ export const EvidenceAndDecision: React.FC<EvidenceAndDecisionProps> = ({
   runLogsError = null,
   decision,
   busy,
+  theme,
   onSelectRun,
   onInspectLatestRun,
   onRefreshEvidence,
@@ -170,32 +173,36 @@ export const EvidenceAndDecision: React.FC<EvidenceAndDecisionProps> = ({
         </div>
       )}
 
-      <div className="tabs">
-        <button
-          type="button"
-          className={`tab-btn ${tab === 'decision' ? 'active' : ''}`}
-          onClick={() => setTab('decision')}
-        >
-          Morning Summary
-        </button>
-        <button
-          type="button"
-          className={`tab-btn ${tab === 'diff' ? 'active' : ''}`}
-          onClick={() => setTab('diff')}
-        >
-          Run Diff {selectedRunId ? `(${selectedRunId})` : ''}
-        </button>
-        <button
-          type="button"
-          className={`tab-btn ${tab === 'logs' ? 'active' : ''}`}
-          onClick={() => setTab('logs')}
-        >
-          Run Logs
-        </button>
-      </div>
+      <Tabs.Root
+        value={tab}
+        onValueChange={next => {
+          if (next === 'decision' || next === 'diff' || next === 'logs') {
+            setTab(next);
+          }
+        }}
+      >
+        <Tabs.List className="tabs" aria-label="Evidence views">
+          <Tabs.Tab
+            value="decision"
+            className={`tab-btn ${tab === 'decision' ? 'active' : ''}`}
+          >
+            Morning Summary
+          </Tabs.Tab>
+          <Tabs.Tab
+            value="diff"
+            className={`tab-btn ${tab === 'diff' ? 'active' : ''}`}
+          >
+            Run Diff {selectedRunId ? `(${selectedRunId})` : ''}
+          </Tabs.Tab>
+          <Tabs.Tab
+            value="logs"
+            className={`tab-btn ${tab === 'logs' ? 'active' : ''}`}
+          >
+            Run Logs
+          </Tabs.Tab>
+        </Tabs.List>
 
-      {tab === 'decision' && (
-        <div>
+        <Tabs.Panel value="decision">
           {!decision || !report ? (
             <EmptyState
               title="No decision report available yet"
@@ -391,17 +398,15 @@ export const EvidenceAndDecision: React.FC<EvidenceAndDecisionProps> = ({
               )}
 
               {decision.patch ? (
-                <DiffView patch={decision.patch} label="Candidate decision patch" />
+                <DiffView patch={decision.patch} theme={theme} label="Candidate decision patch" />
               ) : (
                 <pre className="diff-box">{report.markdown}</pre>
               )}
             </>
           )}
-        </div>
-      )}
+        </Tabs.Panel>
 
-      {tab === 'diff' && (
-        <div>
+        <Tabs.Panel value="diff">
           {!selectedRunId ? (
             <EmptyState
               title="No run selected for diff"
@@ -462,7 +467,7 @@ export const EvidenceAndDecision: React.FC<EvidenceAndDecisionProps> = ({
                 )}
               </div>
               {matchedRunDiff.patch ? (
-                <DiffView patch={matchedRunDiff.patch} label={`Diff for ${matchedRunDiff.run_id}`} />
+                <DiffView patch={matchedRunDiff.patch} theme={theme} label={`Diff for ${matchedRunDiff.run_id}`} />
               ) : (
                 <pre className="diff-box">
                   {(matchedRunDiff.mutable_diff?.files_changed ?? matchedRunDiff.diff_stats?.files_changed ?? 0) > 0
@@ -472,11 +477,9 @@ export const EvidenceAndDecision: React.FC<EvidenceAndDecisionProps> = ({
               )}
             </>
           )}
-        </div>
-      )}
+        </Tabs.Panel>
 
-      {tab === 'logs' && (
-        <div>
+        <Tabs.Panel value="logs">
           {!selectedRunId ? (
             <EmptyState
               title="No run selected for logs"
@@ -570,11 +573,12 @@ export const EvidenceAndDecision: React.FC<EvidenceAndDecisionProps> = ({
               )}
             </div>
           )}
-        </div>
-      )}
+        </Tabs.Panel>
+      </Tabs.Root>
 
       <ConfirmModal
         open={Boolean(preparedApply)}
+        theme={theme}
         title="Apply Candidate Change to Review Branch"
         description="This applies the exact reviewed candidate patch below onto a new isolated Git review branch while leaving your current checkout, index, working files, and main branch untouched."
         details={
