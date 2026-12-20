@@ -67,5 +67,6 @@
     "build": "tsc -p tsconfig.json",
     "check": "tsc -p tsconfig.json --noEmit",
     "test": "npm run build && tsc -p tsconfig.test.json && node --test dist/test/*.test.js"
-  }
+  },
+  "license": "Apache-2.0"
 }
