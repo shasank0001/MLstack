@@ -1,0 +1,605 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { AgentTurnEvent, StudyStatePacket } from '@mlstack/autonomy';
+import {
+  AgentProviderRegistry,
+  ClaudeAgentAdapter,
+  CodexAppServerAdapter,
+  GenericAcpAdapter,
+  MISTRAL_VIBE_ACP_PRESET,
+  createCustomAcpProviderSpec,
+  extractAcpSubagentSessionEvent,
+  type SubagentSessionEvent,
+} from '../integrations/agents/index.js';
+
+function makePacket(studyId = 'study_s22'): StudyStatePacket {
+  return {
+    schema_version: 1,
+    iteration: 1,
+    can_continue: true,
+    next_action: 'ready_for_iteration',
+    next_action_reason: 'Ready',
+    study: {
+      id: studyId,
+      title: 'Sprint 22 Multi-Provider Study',
+      hypothesis: 'Test provider adapters',
+      mode: 'autonomous',
+      status: 'active',
+      protocol_epoch: 1,
+      root_run_id: null,
+      base_ref: 'mlstack/s22-base',
+    },
+    locks_and_budget: {
+      command_template: ['python3', 'train.py'],
+      eval_command_template: null,
+      immutable_paths: ['eval.py'],
+      mutable_paths: ['train.py'],
+      max_runs: 4,
+      runs_used: 0,
+      runs_remaining: 4,
+      max_wall_time_sec: 30,
+      max_total_wall_time_sec: 120,
+      wall_time_used_sec: 0,
+      wall_time_remaining_sec: 120,
+      promote_after_seeds: 1,
+      max_concurrent_runs: 1,
+      effective_max_concurrent_runs: 1,
+    },
+    active_run_ids: [],
+    best_run: null,
+    latest_run: null,
+    total_runs_in_study: 0,
+    runs_tree_truncated: false,
+    runs_tree: [],
+    promotable_candidates: [],
+    search_guidance: {
+      stagnation_count: 0,
+      pareto_frontier: [],
+      dead_branches: [],
+      recent_sibling_attempts: [],
+      eval_peeks_warning: null,
+      duplicate_digest_warning: null,
+    },
+    eval_peeks: [],
+    research_summary: null,
+    prompt: 'Propose next experiment',
+  };
+}
+
+function writeExecutableScript(dir: string, filename: string, content: string): string {
+  const filePath = join(dir, filename);
+  writeFileSync(filePath, content, { mode: 0o755 });
+  chmodSync(filePath, 0o755);
+  return filePath;
+}
+
+test('GenericAcpAdapter supports custom ACP providers, effort/model selection, MCP servers, and fail-closed permissions', async () => {
+  const work = mkdtempSync(join(tmpdir(), 'mlstack-s22-acp-'));
+  try {
+    const script = writeExecutableScript(
+      work,
+      'mock-generic-acp.mjs',
+      `#!/usr/bin/env node
+import { createInterface } from 'node:readline';
+const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+const send = obj => process.stdout.write(JSON.stringify(obj) + '\\n');
+let permId = 100;
+const pending = new Map();
+let chosenModel = 'vibe-large';
+let chosenEffort = 'medium';
+let receivedMcp = [];
+
+function askPerm(sessionId, toolCall) {
+  const id = permId++;
+  return new Promise(resolve => {
+    pending.set(id, resolve);
+    send({
+      jsonrpc: '2.0',
+      id,
+      method: 'session/request_permission',
+      params: {
+        sessionId,
+        toolCall,
+        options: [
+          { optionId: 'allow_once', name: 'Allow', kind: 'allow_once' },
+          { optionId: 'reject_once', name: 'Reject', kind: 'reject_once' },
+        ],
+      },
+    });
+  });
+}
+
+rl.on('line', async line => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.id !== undefined && !msg.method) {
+    pending.get(msg.id)?.(msg.result);
+    pending.delete(msg.id);
+    return;
+  }
+  if (msg.method === 'initialize') {
+    send({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: {
+        protocolVersion: 1,
+        agentInfo: { name: 'mock-vibe', version: '1.0.0' },
+        agentCapabilities: { loadSession: false, mcpCapabilities: { http: true, sse: false }, promptCapabilities: { image: false } },
+      },
+    });
+    return;
+  }
+  if (msg.method === 'session/new') {
+    receivedMcp = msg.params?.mcpServers ?? [];
+    send({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: {
+        sessionId: 'sess-generic-1',
+        configOptions: [
+          { id: 'model', currentValue: chosenModel, options: [{ value: 'vibe-large', name: 'Vibe Large' }, { value: 'vibe-flash', name: 'Vibe Flash' }] },
+          { id: 'effort', currentValue: chosenEffort, options: [{ value: 'low', name: 'Low' }, { value: 'medium', name: 'Medium' }, { value: 'high', name: 'High' }] },
+        ],
+      },
+    });
+    return;
+  }
+  if (msg.method === 'session/set_config_option') {
+    if (msg.params.configId === 'model') {
+      if (msg.params.value === 'silent-swap') {
+        chosenModel = 'vibe-large';
+      } else {
+        chosenModel = msg.params.value;
+      }
+    }
+    if (msg.params.configId === 'effort') chosenEffort = msg.params.value;
+    send({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: {
+        configOptions: [
+          { id: 'model', currentValue: chosenModel, options: [{ value: 'vibe-large', name: 'Vibe Large' }, { value: 'vibe-flash', name: 'Vibe Flash' }] },
+          { id: 'effort', currentValue: chosenEffort, options: [{ value: 'low', name: 'Low' }, { value: 'medium', name: 'Medium' }, { value: 'high', name: 'High' }] },
+        ],
+      },
+    });
+    return;
+  }
+  if (msg.method === 'session/prompt') {
+    const sid = msg.params.sessionId;
+    // Emit a subagent delegation tool call update
+    send({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: sid,
+        update: {
+          sessionUpdate: 'tool_call',
+          toolCallId: 'call-sub-1',
+          title: 'delegate_task',
+          status: 'in_progress',
+          rawInput: { role: 'log-summarizer', provider: 'mistral-vibe' },
+        },
+      },
+    });
+    // Attempt an immutable file edit (must be denied by host policy!)
+    const denied = await askPerm(sid, { kind: 'edit', title: 'edit eval.py', rawInput: { path: 'eval.py' } });
+    // Attempt an allowed mutable edit
+    const allowed = await askPerm(sid, { kind: 'edit', title: 'edit train.py', rawInput: { path: 'train.py' } });
+    send({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: sid,
+        update: {
+          sessionUpdate: 'agent_message_chunk',
+          content: {
+            type: 'text',
+            text: JSON.stringify({
+              model: chosenModel,
+              effort: chosenEffort,
+              mcpCount: receivedMcp.length,
+              deniedOption: denied?.outcome?.optionId,
+              allowedOption: allowed?.outcome?.optionId,
+            }),
+          },
+        },
+      },
+    });
+    send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+  }
+});
+`,
+    );
+
+    const subagentEvents: SubagentSessionEvent[] = [];
+    const customSpec = createCustomAcpProviderSpec({
+      id: 'mistral-vibe',
+      label: MISTRAL_VIBE_ACP_PRESET.label,
+      command: script,
+      mcpServers: [{ name: 'mlstack', transport: 'http', url: 'http://127.0.0.1:4173/api/mcp' }],
+    });
+    const adapter = new GenericAcpAdapter({
+      provider: customSpec,
+      transcriptDir: null,
+      onSubagentEvent: ev => subagentEvents.push(ev),
+    });
+
+    const probe = await adapter.checkConnection({ cwd: work, verifySession: true });
+    assert.equal(probe.ok, true);
+    assert.equal(probe.state, 'ready');
+    assert.equal(probe.sessionConfig?.models.length, 2);
+    assert.equal(probe.sessionConfig?.effortConfigId, 'effort');
+
+    const events: AgentTurnEvent[] = [];
+    const res = await adapter.runTurn({
+      worktreeDir: work,
+      statePacket: makePacket(),
+      prompt: 'Tune learning rate',
+      model: 'vibe-flash',
+      effort: 'high',
+      permissions: { mode: 'act', mutable_paths: ['train.py'], immutable_paths: ['eval.py'], allow_execution: false },
+      timeout: 15,
+      persistTranscript: false,
+      onEvent: ev => events.push(ev),
+    });
+
+    assert.equal(res.status, 'completed');
+    const parsed = JSON.parse(res.summary) as {
+      model: string;
+      effort: string;
+      mcpCount: number;
+      deniedOption: string;
+      allowedOption: string;
+    };
+    assert.equal(parsed.model, 'vibe-flash');
+    assert.equal(parsed.effort, 'high');
+    assert.equal(parsed.mcpCount, 1);
+    assert.equal(parsed.deniedOption, 'reject_once');
+    assert.equal(parsed.allowedOption, 'allow_once');
+    assert.ok(subagentEvents.some(e => e.role === 'log-summarizer' && e.subagentId === 'call-sub-1'));
+
+    // Silent model substitution must fail closed
+    const swapped = await adapter.runTurn({
+      worktreeDir: work,
+      statePacket: makePacket(),
+      prompt: 'Test silent swap rejection',
+      model: 'silent-swap',
+      permissions: { mode: 'discuss', mutable_paths: [], immutable_paths: [], allow_execution: false },
+      timeout: 15,
+      persistTranscript: false,
+    });
+    assert.equal(swapped.status, 'failed');
+    assert.match(swapped.summary, /protocol incompatibility|failed/i);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test('CodexAppServerAdapter enforces ChatGPT subscription auth, model catalog, no API-key fallback, and host approvals', async () => {
+  const work = mkdtempSync(join(tmpdir(), 'mlstack-s22-codex-'));
+  try {
+    const script = writeExecutableScript(
+      work,
+      'mock-codex-app-server.mjs',
+      `#!/usr/bin/env node
+import { createInterface } from 'node:readline';
+const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+const send = obj => process.stdout.write(JSON.stringify(obj) + '\\n');
+let reqId = 200;
+const pending = new Map();
+const requireAuth = process.env.MOCK_CODEX_UNAUTH === '1';
+
+function serverReq(method, params) {
+  const id = reqId++;
+  return new Promise(resolve => {
+    pending.set(id, resolve);
+    send({ jsonrpc: '2.0', id, method, params });
+  });
+}
+
+rl.on('line', async line => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.id !== undefined && !msg.method) {
+    pending.get(msg.id)?.(msg.result);
+    pending.delete(msg.id);
+    return;
+  }
+  if (msg.method === 'initialize') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { userAgent: 'codex-mock/1.0' } });
+    return;
+  }
+  if (msg.method === 'account/read') {
+    if (requireAuth) {
+      send({ jsonrpc: '2.0', id: msg.id, result: { account: null, requiresOpenaiAuth: true } });
+    } else {
+      send({ jsonrpc: '2.0', id: msg.id, result: { account: { type: 'chatgpt', email: 'user@example.com' }, requiresOpenaiAuth: false } });
+    }
+    return;
+  }
+  if (msg.method === 'model/list') {
+    send({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: {
+        data: [
+          {
+            id: 'gpt-5.4',
+            model: 'gpt-5.4',
+            displayName: 'GPT-5.4',
+            isDefault: true,
+            defaultReasoningEffort: 'medium',
+            supportedReasoningEfforts: [
+              { reasoningEffort: 'low' },
+              { reasoningEffort: 'medium' },
+              { reasoningEffort: 'high' },
+              { reasoningEffort: 'xhigh' },
+            ],
+          },
+          {
+            id: 'gpt-5.3-codex',
+            model: 'gpt-5.3-codex',
+            displayName: 'GPT-5.3 Codex',
+            supportedReasoningEfforts: [{ reasoningEffort: 'low' }, { reasoningEffort: 'high' }],
+          },
+        ],
+      },
+    });
+    return;
+  }
+  if (msg.method === 'thread/start') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { thread: { id: 'thr_codex_1' } } });
+    return;
+  }
+  if (msg.method === 'turn/start') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { turn: { id: 'trn_codex_1', status: 'inProgress' } } });
+    const tid = msg.params.threadId;
+    const cmdApproval = await serverReq('item/commandExecution/requestApproval', { threadId: tid, command: ['rm', '-rf', '/'] });
+    const fileDeny = await serverReq('item/fileChange/requestApproval', { threadId: tid, changes: { 'eval.py': 'diff' } });
+    const fileAllow = await serverReq('item/fileChange/requestApproval', { threadId: tid, changes: { 'train.py': 'diff' } });
+
+    send({ jsonrpc: '2.0', method: 'item/reasoning/summaryTextDelta', params: { threadId: tid, delta: 'Analyzing training loop' } });
+    send({
+      jsonrpc: '2.0',
+      method: 'item/agentMessage/delta',
+      params: {
+        threadId: tid,
+        delta: JSON.stringify({
+          sawApiKey: Boolean(process.env.OPENAI_API_KEY),
+          model: msg.params.model,
+          effort: msg.params.effort,
+          cmdDecision: cmdApproval?.decision,
+          fileDenyDecision: fileDeny?.decision,
+          fileAllowDecision: fileAllow?.decision,
+        }),
+      },
+    });
+    send({ jsonrpc: '2.0', method: 'turn/completed', params: { threadId: tid, turn: { id: 'trn_codex_1', status: 'completed' } } });
+  }
+});
+`,
+    );
+
+    const adapter = new CodexAppServerAdapter({
+      executablePath: script,
+      env: { ...process.env, OPENAI_API_KEY: 'sk-should-be-stripped-in-sub-mode' },
+      transcriptDir: null,
+    });
+
+    const check = await adapter.checkConnection({ cwd: work, verifySession: true });
+    assert.equal(check.ok, true);
+    assert.equal(check.state, 'ready');
+    assert.equal(check.authMode, 'chatgpt');
+    assert.deepEqual(check.sessionConfig?.models.map(m => m.value), ['gpt-5.4', 'gpt-5.3-codex']);
+    assert.deepEqual(check.sessionConfig?.effortsByModel['gpt-5.3-codex'], ['low', 'high']);
+
+    const turn = await adapter.runTurn({
+      worktreeDir: work,
+      statePacket: makePacket(),
+      prompt: 'Optimize train.py',
+      model: 'gpt-5.3-codex',
+      effort: 'high',
+      permissions: { mode: 'act', mutable_paths: ['train.py'], immutable_paths: ['eval.py'], allow_execution: false },
+      timeout: 15,
+      persistTranscript: false,
+    });
+    assert.equal(turn.status, 'completed');
+    const payload = JSON.parse(turn.summary) as {
+      sawApiKey: boolean;
+      model: string;
+      effort: string;
+      cmdDecision: string;
+      fileDenyDecision: string;
+      fileAllowDecision: string;
+    };
+    assert.equal(payload.sawApiKey, false, 'OPENAI_API_KEY must be stripped in subscription mode');
+    assert.equal(payload.model, 'gpt-5.3-codex');
+    assert.equal(payload.effort, 'high');
+    assert.equal(payload.cmdDecision, 'decline');
+    assert.equal(payload.fileDenyDecision, 'decline');
+    assert.equal(payload.fileAllowDecision, 'accept');
+
+    // Unavailable model must fail closed (never silently substitute)
+    const badModel = await adapter.runTurn({
+      worktreeDir: work,
+      statePacket: makePacket(),
+      prompt: 'Use missing model',
+      model: 'nonexistent-model',
+      permissions: { mode: 'discuss', mutable_paths: [], immutable_paths: [], allow_execution: false },
+      timeout: 15,
+      persistTranscript: false,
+    });
+    assert.equal(badModel.status, 'failed');
+    assert.match(badModel.summary, /not available/i);
+
+    // Unauthenticated state must surface auth_required cleanly
+    const unauthAdapter = new CodexAppServerAdapter({
+      executablePath: script,
+      env: { ...process.env, MOCK_CODEX_UNAUTH: '1' },
+      transcriptDir: null,
+    });
+    const unauthCheck = await unauthAdapter.checkConnection({ cwd: work, verifySession: true });
+    assert.equal(unauthCheck.ok, false);
+    assert.equal(unauthCheck.state, 'auth_required');
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test('ClaudeAgentAdapter enforces subscription-first auth, host tool permissions, and SDK + CLI stream-json modes', async () => {
+  const work = mkdtempSync(join(tmpdir(), 'mlstack-s22-claude-'));
+  try {
+    // 1. SDK query driver mode
+    const permDecisions: Array<{ tool: string; allowed: boolean }> = [];
+    const subagentEvents: SubagentSessionEvent[] = [];
+    const sdkAdapter = new ClaudeAgentAdapter({
+      transcriptDir: null,
+      env: { ...process.env, ANTHROPIC_API_KEY: 'sk-ant-must-not-leak' },
+      onSubagentEvent: ev => subagentEvents.push(ev),
+      sdkQuery: ({ options }) =>
+        (async function* () {
+          assert.equal(options.env?.ANTHROPIC_API_KEY, undefined, 'ANTHROPIC_API_KEY must be stripped in subscription mode');
+          yield { type: 'system', subtype: 'init', session_id: 'claude-sdk-1' };
+          const denyImmutable = await options.canUseTool!('Edit', { file_path: 'eval.py' });
+          permDecisions.push({ tool: 'Edit:eval.py', allowed: denyImmutable.behavior === 'allow' });
+          const denyBash = await options.canUseTool!('Bash', { command: 'echo hi' });
+          permDecisions.push({ tool: 'Bash', allowed: denyBash.behavior === 'allow' });
+          const allowMutable = await options.canUseTool!('Edit', { file_path: 'train.py' });
+          permDecisions.push({ tool: 'Edit:train.py', allowed: allowMutable.behavior === 'allow' });
+          yield { type: 'assistant', parent_tool_use_id: 'sub-claude-9', message: { content: [{ type: 'text', text: '' }] } };
+          yield { type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Proposed lr sweep\n```mlstack-proposal\n{"name":"lr-1e-3","seed":42}\n```' } } };
+          yield { type: 'result', subtype: 'success', is_error: false, result: 'done' };
+        })(),
+    });
+
+    const sdkTurn = await sdkAdapter.runTurn({
+      worktreeDir: work,
+      statePacket: makePacket(),
+      prompt: 'Propose next run',
+      model: 'claude-sonnet-4-6',
+      effort: 'high',
+      permissions: { mode: 'act', mutable_paths: ['train.py'], immutable_paths: ['eval.py'], allow_execution: false },
+      timeout: 15,
+      persistTranscript: false,
+    });
+    assert.equal(sdkTurn.status, 'proposed');
+    assert.equal(sdkTurn.proposedRunSpec?.name, 'lr-1e-3');
+    assert.equal(sdkTurn.proposedRunSpec?.seed, 42);
+    assert.deepEqual(permDecisions, [
+      { tool: 'Edit:eval.py', allowed: false },
+      { tool: 'Bash', allowed: false },
+      { tool: 'Edit:train.py', allowed: true },
+    ]);
+    assert.ok(subagentEvents.some(e => e.provider === 'claude' && e.subagentId === 'sub-claude-9'));
+
+    // 2. CLI stream-json stdio mode (auth probe + permission control_request)
+    const mockClaude = writeExecutableScript(
+      work,
+      'mock-claude.mjs',
+      `#!/usr/bin/env node
+import { createInterface } from 'node:readline';
+if (process.argv[2] === 'auth' && process.argv[3] === 'status') {
+  if (process.env.MOCK_CLAUDE_UNAUTH === '1') {
+    process.stdout.write(JSON.stringify({ loggedIn: false }) + '\\n');
+  } else {
+    process.stdout.write(JSON.stringify({ loggedIn: true, authMethod: 'claude.ai' }) + '\\n');
+  }
+  process.exit(0);
+}
+const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+const send = obj => process.stdout.write(JSON.stringify(obj) + '\\n');
+let asked = false;
+rl.on('line', line => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.type === 'user' && !asked) {
+    asked = true;
+    send({ type: 'system', subtype: 'init', session_id: 'cli-sess-1' });
+    send({
+      type: 'control_request',
+      request_id: 'req-1',
+      request: { subtype: 'can_use_tool', tool_name: 'Write', input: { file_path: '.mlstack/ledger.db' } },
+    });
+  } else if (msg.type === 'control_response') {
+    const behavior = msg.response?.response?.behavior;
+    send({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'ledger_write=' + behavior } } });
+    send({ type: 'result', subtype: 'success', is_error: false, result: 'ledger_write=' + behavior });
+  }
+});
+`,
+    );
+
+    const cliAdapter = new ClaudeAgentAdapter({ executablePath: mockClaude, transcriptDir: null });
+    const check = await cliAdapter.checkConnection({ cwd: work });
+    assert.equal(check.ok, true);
+    assert.equal(check.state, 'ready');
+
+    const cliTurn = await cliAdapter.runTurn({
+      worktreeDir: work,
+      statePacket: makePacket(),
+      prompt: 'Check ledger protection',
+      permissions: { mode: 'act', mutable_paths: ['train.py'], immutable_paths: ['eval.py'], allow_execution: false },
+      timeout: 15,
+      persistTranscript: false,
+    });
+    assert.equal(cliTurn.status, 'completed');
+    assert.equal(cliTurn.summary, 'ledger_write=deny');
+
+    const unauthCli = new ClaudeAgentAdapter({
+      executablePath: mockClaude,
+      env: { ...process.env, MOCK_CLAUDE_UNAUTH: '1' },
+      transcriptDir: null,
+    });
+    const unauthCheck = await unauthCli.checkConnection({ cwd: work });
+    assert.equal(unauthCheck.ok, false);
+    assert.equal(unauthCheck.state, 'auth_required');
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test('AgentProviderRegistry resolves exact providers without silent substitution and extracts subagent events', () => {
+  const reg = new AgentProviderRegistry([
+    {
+      id: 'antigravity',
+      label: 'Antigravity',
+      kind: 'acp',
+      available: true,
+      detail: 'ready',
+      action: null,
+      adapter: { name: 'antigravity-acp', runTurn: async () => ({ summary: 'ok', status: 'completed', transcriptRef: null }) },
+    },
+    {
+      id: 'codex',
+      label: 'Codex',
+      kind: 'codex',
+      available: false,
+      detail: 'not installed',
+      action: 'Install codex',
+      adapter: null,
+    },
+  ]);
+
+  assert.equal(reg.resolveProvider('antigravity')?.id, 'antigravity');
+  assert.equal(reg.getAdapter('antigravity')?.name, 'antigravity-acp');
+  assert.equal(reg.getAdapter('codex'), null, 'Unavailable provider must never silently fall back to antigravity');
+  assert.equal(reg.getAdapter('nonexistent'), null, 'Unknown provider must return null');
+
+  const ev = extractAcpSubagentSessionEvent({
+    update: {
+      sessionUpdate: 'tool_call',
+      toolCallId: 'tc-42',
+      title: 'delegate_task',
+      status: 'completed',
+      rawInput: { role: 'reviewer' },
+      rawOutput: { taskId: 'task-99', summary: 'Looks clean' },
+    },
+  });
+  assert.equal(ev?.subagentId, 'task-99');
+  assert.equal(ev?.role, 'reviewer');
+  assert.equal(ev?.state, 'completed');
+});

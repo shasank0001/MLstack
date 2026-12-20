@@ -1,0 +1,101 @@
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { join, relative, resolve } from 'node:path';
+import {
+  UnsupportedAttachmentError,
+  type AgentTurnAttachment,
+  type AgentTurnEvent,
+  type AgentTurnRequest,
+  type ProposedRunSpecInput,
+} from '@mlstack/autonomy';
+import { AcpProtocolError } from '../antigravity/protocol.js';
+
+export const SUPPORTED_IMAGE_MIME_TYPES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'image/gif',
+]);
+
+export function isProposedRunSpec(value: unknown): value is ProposedRunSpecInput {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const { name, seed } = value as Record<string, unknown>;
+  if (name !== undefined && (typeof name !== 'string' || !name.trim())) return false;
+  if (seed !== undefined && !Number.isSafeInteger(seed)) return false;
+  return name !== undefined || seed !== undefined;
+}
+
+/**
+ * Extract fenced ```mlstack-proposal JSON blocks from an agent's final response text.
+ * Throws `AcpProtocolError('invalid_response', ...)` if a proposal block is malformed.
+ */
+export function extractProposedRunsFromText(text: string): ProposedRunSpecInput[] {
+  if (!/```mlstack-proposal\b/i.test(text)) return [];
+  const match = /```mlstack-proposal\s*\n([\s\S]*?)```/i.exec(text);
+  const invalid = new AcpProtocolError('invalid_response', 'Invalid proposal block');
+  if (!match?.[1]) throw invalid;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(match[1]);
+  } catch {
+    throw invalid;
+  }
+  const runs = Array.isArray(parsed)
+    ? parsed
+    : parsed && typeof parsed === 'object' && 'runs' in parsed
+      ? (parsed as { runs: unknown }).runs
+      : [parsed];
+  if (!Array.isArray(runs) || !runs.every(isProposedRunSpec)) throw invalid;
+  return runs;
+}
+
+/**
+ * Validate in-memory image attachments against MIME allowlist, non-empty byte buffer,
+ * declared byte length, and SHA-256 digest before forwarding to any provider.
+ */
+export function extractValidatedImageAttachments(
+  request: Pick<AgentTurnRequest, 'attachments'>,
+): AgentTurnAttachment[] {
+  const images = (request.attachments ?? []).filter(att => att.kind === 'image');
+  for (const att of images) {
+    if (
+      !SUPPORTED_IMAGE_MIME_TYPES.has(att.mime_type) ||
+      !(att.image_bytes instanceof Uint8Array) ||
+      att.image_bytes.byteLength === 0 ||
+      att.image_bytes.byteLength !== att.size_bytes ||
+      createHash('sha256').update(att.image_bytes).digest('hex') !== att.sha256
+    ) {
+      throw new UnsupportedAttachmentError(
+        'Image attachment is missing validated image bytes or failed integrity validation.',
+      );
+    }
+  }
+  return images;
+}
+
+/**
+ * Save turn events as owner-only JSONL when transcript persistence is enabled.
+ * Never writes in `discuss` mode or when `transcriptDirOption === null`.
+ */
+export function saveTurnTranscript(
+  worktreeDir: string,
+  transcriptDirOption: string | null | undefined,
+  turnId: string,
+  events: AgentTurnEvent[],
+): string | null {
+  if (transcriptDirOption === null) return null;
+  const targetDir = transcriptDirOption
+    ? resolve(transcriptDirOption)
+    : existsSync(join(worktreeDir, '.mlstack'))
+      ? join(worktreeDir, '.mlstack', 'transcripts')
+      : null;
+  if (!targetDir) return null;
+  try {
+    mkdirSync(targetDir, { recursive: true, mode: 0o700 });
+    const filePath = join(targetDir, `${turnId}.jsonl`);
+    writeFileSync(filePath, `${events.map(e => JSON.stringify(e)).join('\n')}\n`, { mode: 0o600 });
+    return relative(worktreeDir, filePath).startsWith('..') ? filePath : relative(worktreeDir, filePath);
+  } catch {
+    return null;
+  }
+}
