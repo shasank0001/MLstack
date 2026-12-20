@@ -56,6 +56,11 @@ export function OnboardingChecklist({
     approvalReviewed,
   });
 
+  const handleVerifyAndKeepOpen = async (providerId: string) => {
+    setShowProviders(true);
+    await onVerifyProvider(providerId);
+  };
+
   const firstStudy = studies[0] ?? null;
 
   return (
@@ -145,10 +150,10 @@ export function OnboardingChecklist({
                       <button
                         type="button"
                         className={isDone ? 'btn-ghost btn-compact' : 'btn-primary btn-compact'}
-                        aria-expanded={showProviders}
+                        aria-expanded={showProviders || isCurrent}
                         onClick={() => setShowProviders(prev => !prev)}
                       >
-                        {showProviders ? 'Hide providers' : isDone ? 'Manage providers' : 'Verify provider'}
+                        {showProviders || isCurrent ? 'Hide providers' : isDone ? 'Manage providers' : 'Verify provider'}
                       </button>
                     )}
                     {step.id === 'study' && projectOnline && initialized && !isDone && (
@@ -199,7 +204,7 @@ export function OnboardingChecklist({
                       providers={providers}
                       defaultProvider={defaultProvider}
                       acpMode={acpMode}
-                      onVerifyProvider={onVerifyProvider}
+                      onVerifyProvider={handleVerifyAndKeepOpen}
                     />
                   </div>
                 )}

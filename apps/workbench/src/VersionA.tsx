@@ -917,10 +917,11 @@ export function VersionA({
     activeView?.kind === 'study' ? view?.studies.find(s => s.id === activeView.studyId) : undefined;
   const showingWelcome = !resolvedThread && !(activeView?.kind === 'study' && renderStudy && current?.online && availableStudy);
 
+  const hasRegistry = Boolean(registry);
   // Only probe global providers when the Welcome / Onboarding stage is visible so thread-first
   // mounts and legacy fetch mocks do not receive unexpected /api/providers requests.
   useEffect(() => {
-    if (!registry || !showingWelcome) return;
+    if (!hasRegistry || !showingWelcome) return;
     let active = true;
     void fetchGlobalProviders()
       .then(res => {
@@ -937,7 +938,7 @@ export function VersionA({
     return () => {
       active = false;
     };
-  }, [registry, showingWelcome]);
+  }, [hasRegistry, showingWelcome]);
 
   const handleVerifyGlobalProvider = useCallback(async (providerId: string) => {
     try {
