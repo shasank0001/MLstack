@@ -1,4 +1,4 @@
-import type { RunListItem } from './types.js';
+import type { LiveAutoModeStatus, RunListItem } from './types.js';
 
 const ACTIVE_RUN_STATUSES: ReadonlySet<string> = new Set([
   'active',
@@ -69,4 +69,31 @@ export function runDestination(
   }
 
   return finished.every((run) => run.status === 'completed') ? 'Review' : 'Runs';
+}
+
+export function automationHandoff(auto: LiveAutoModeStatus, runs: readonly RunListItem[]) {
+  if (auto.loop_active || auto.state !== 'stopped') return null;
+  if (auto.last_error || ['error', 'paused', 'paused_awaiting_unlock', 'needs_approval', 'aborted'].includes(auto.last_stopped_reason ?? '')) {
+    return 'Automation';
+  }
+  const training = runs.filter(run => isTrackableStudyRun(run, auto.study_id));
+  if (training.some(run => isActiveStatus(run.status))) return 'Runs';
+  return training.some(run => run.status === 'completed') ? 'Review' : 'Runs';
+}
+
+export function studyDestination(
+  previous: readonly RunListItem[] | null,
+  current: readonly RunListItem[],
+  studyId: string,
+  priorAuto?: LiveAutoModeStatus | null,
+  auto?: LiveAutoModeStatus | null,
+) {
+  if (!previous) return null;
+  const next = runDestination(previous, current, studyId);
+  if (!auto || auto.study_id !== studyId) return next;
+  if (auto.loop_active) return next === 'Review' ? null : next;
+  if (priorAuto?.study_id === studyId && priorAuto.loop_active && priorAuto.started_at === auto.started_at) {
+    return automationHandoff(auto, current) ?? next;
+  }
+  return next;
 }

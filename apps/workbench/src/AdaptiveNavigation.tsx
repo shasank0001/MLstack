@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Activity, FileCheck2, MessageSquare, SlidersHorizontal } from 'lucide-react';
-import { runDestination } from './adaptive.js';
-import type { RunListItem } from './types.js';
+import { studyDestination } from './adaptive.js';
+import type { LiveAutoModeStatus, RunListItem } from './types.js';
 
 export type Destination = 'Chat' | 'Runs' | 'Charts' | 'Review' | 'Automation';
 
@@ -12,15 +12,16 @@ export function useAdaptiveNavigation(options: {
   hasThread: boolean;
   snapshot: RunListItem[] | null;
   occupied: boolean;
+  auto?: LiveAutoModeStatus | null;
 }) {
-  const { enabled, studyId, projectId, hasThread, snapshot, occupied } = options;
+  const { enabled, studyId, projectId, hasThread, snapshot, occupied, auto } = options;
   const [page, setPage] = useState<Destination>(hasThread ? 'Chat' : 'Runs');
   const [pending, setPending] = useState<Destination | null>(null);
   const preference = JSON.stringify(['mlstack.follow', projectId, studyId]);
   const [follow, setFollow] = useState(() => {
     try { return sessionStorage.getItem(preference) !== 'off'; } catch { return true; }
   });
-  const previous = useRef<RunListItem[] | null>(null);
+  const previous = useRef<{ scope: string; runs: RunListItem[]; auto?: LiveAutoModeStatus | null } | null>(null);
   const open = useCallback((destination: Destination) => {
     setPending(null);
     setPage(destination);
@@ -31,9 +32,12 @@ export function useAdaptiveNavigation(options: {
       setPending(null);
       return;
     }
-    if (!snapshot || previous.current === snapshot) return;
-    const next = runDestination(previous.current, snapshot, studyId);
-    previous.current = snapshot;
+    // Status arrives before the run list. Wait for the matching refresh before navigating.
+    if (!snapshot || previous.current?.runs === snapshot) return;
+    const prior = previous.current?.scope === preference ? previous.current : null;
+    const next = studyDestination(prior?.runs ?? null, snapshot, studyId, prior?.auto, auto);
+    previous.current = { scope: preference, runs: snapshot, auto };
+    if (!prior || auto?.loop_active && pending === 'Review') setPending(null);
     if (!next) return;
     if (next === page) {
       setPending(null);
@@ -45,7 +49,7 @@ export function useAdaptiveNavigation(options: {
         (page !== 'Chat' && page !== 'Runs') || document.querySelector('.adaptive-content')?.scrollTop) {
       setPending(next);
     } else open(next);
-  }, [enabled, studyId, snapshot, occupied, page, follow, open]);
+  }, [enabled, studyId, snapshot, occupied, page, follow, open, auto, preference, pending]);
 
   function toggleFollow() {
     setFollow(!follow);
@@ -71,7 +75,7 @@ export function AdaptiveNavigation({ navigation, onChat, status }: {
       </nav>
       <div className="adaptive-status">
         <small role="status">{status}</small>
-        {pending && <button onClick={() => open(pending)}>Open {pending === 'Runs' ? 'Monitor' : 'Review'}</button>}
+        {pending && <button onClick={() => open(pending)}>Open {pending === 'Runs' ? 'Monitor' : pending === 'Automation' ? 'Auto Mode' : 'Review'}</button>}
         <label><input type="checkbox" checked={follow} onChange={toggleFollow}/>Follow run</label>
       </div>
       {monitor && <nav className="adaptive-sub" aria-label="Monitor views">

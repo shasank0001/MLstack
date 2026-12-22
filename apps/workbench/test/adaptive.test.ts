@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { runDestination } from '../src/adaptive.js';
-import type { RunListItem } from '../src/types.js';
+import { runDestination, studyDestination } from '../src/adaptive.js';
+import type { LiveAutoModeStatus, RunListItem } from '../src/types.js';
 
 function makeRun(
   overrides: Partial<RunListItem> & Pick<RunListItem, 'id' | 'status'>,
@@ -310,4 +310,33 @@ test('ignores runs from other studies', () => {
     ),
     'Review',
   );
+});
+
+
+const loop = {
+  study_id: 'study-1', state: 'running', loop_active: true, running: true, paused: false,
+  stopping: false, adapter_name: null, started_at: 'a', finished_at: null,
+  last_stopped_reason: null, last_error: null, turns_executed: 1,
+} satisfies LiveAutoModeStatus;
+const stopped = {
+  ...loop, state: 'stopped', running: false, loop_active: false, last_stopped_reason: 'budget_exhausted',
+} satisfies LiveAutoModeStatus;
+const running = [makeRun({ id: 'r', status: 'running' })];
+const completed = [makeRun({ id: 'r', status: 'completed' })];
+
+test('Auto Mode waits between iterations, hands off once after stopping, and ignores historical stops', () => {
+  assert.equal(studyDestination(running, completed, 'study-1', loop, loop), null);
+  assert.equal(studyDestination(completed, completed, 'study-1', loop, stopped), 'Review');
+  assert.equal(studyDestination(completed, completed, 'study-1', stopped, stopped), null);
+  assert.equal(studyDestination(null, completed, 'study-1', null, stopped), null);
+  assert.equal(studyDestination(completed, completed, 'study-1', loop, { ...stopped, started_at: 'b' }), null);
+  assert.equal(studyDestination(completed, completed, 'study-1', loop, { ...stopped, study_id: 'other' }), null);
+});
+
+test('Auto Mode errors and approval gates lead to controls, active or missing training leads to Monitor', () => {
+  for (const reason of ['needs_approval', 'paused_awaiting_unlock', 'error', 'aborted']) {
+    assert.equal(studyDestination(running, completed, 'study-1', loop, { ...stopped, last_stopped_reason: reason }), 'Automation');
+  }
+  assert.equal(studyDestination(running, running, 'study-1', loop, stopped), 'Runs');
+  assert.equal(studyDestination([], [makeRun({ id: 'e', status: 'completed', job_kind: 'eval' })], 'study-1', loop, stopped), 'Runs');
 });

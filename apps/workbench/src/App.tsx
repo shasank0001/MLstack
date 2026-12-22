@@ -384,7 +384,9 @@ function WorkspaceStage({
   const [notice, setNotice] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
 
   const adaptive = adaptiveLayout && Boolean(selectedStudyId);
+  const activeAutoMode = selectedStudyId ? (status?.auto_mode[selectedStudyId] ?? null) : null;
   const navigation = useAdaptiveNavigation({
+    auto: activeAutoMode,
     enabled: adaptive, studyId: selectedStudyId, projectId, hasThread: Boolean(thread),
     snapshot: loadedStudyId === selectedStudyId && !runsError ? runs : null,
     occupied: Boolean(busy || remoteBusy || chatState.activeTurnByScope[scope] ||
@@ -1442,7 +1444,6 @@ function WorkspaceStage({
 
   const selectedStudy = status?.studies.find(s => s.id === selectedStudyId) ?? null;
   studyTitleRef.current = selectedStudy?.title ?? studyOverview?.title ?? selectedStudyId ?? null;
-  const activeAutoMode = selectedStudyId ? (status?.auto_mode[selectedStudyId] ?? null) : null;
   const visibleRunEvidence = resolveRunEvidenceForSelection(runEvidence, selectedStudyId, selectedRunId);
   const visibleRunDetail = resolveRunDetailForSelection(runDetailState, projectId, selectedStudyId, selectedRunId);
   const currentCompareOwner: ComparisonOwner | null =
@@ -1618,6 +1619,22 @@ function WorkspaceStage({
       <LoadingState label="Loading study details…" />
     ) : (
     <>
+      {adaptive && (page === 'Automation' || page === 'Review') && activeAutoMode?.state === 'stopped' &&
+        !activeAutoMode.loop_active && activeAutoMode.study_id === selectedStudyId && (
+        <section className="card auto-outcome" aria-label="Auto Mode outcome">
+          <div>
+            <strong>Auto Mode stopped · {activeAutoMode.turns_executed} turns</strong>
+            <div className="muted">{activeAutoMode.last_error ||
+              activeAutoMode.last_stopped_reason?.replaceAll('_', ' ') || 'No reason reported'}</div>
+          </div>
+          {page === 'Review' && <button onClick={() => open('Automation')}>Coordinator details</button>}
+          <button onClick={() => open('Runs')}>Inspect runs</button>
+          {page === 'Automation' && <button onClick={() => {
+            setEvidenceTab('decision');
+            open('Review');
+          }}>Review evidence</button>}
+        </section>
+      )}
       {(!adaptive || page === 'Automation') && (
       <ErrorBoundary title="Auto Mode & Slot Pool" resetKey={selectedStudyId}>
         <AutoModeBar
@@ -1865,6 +1882,7 @@ function WorkspaceStage({
       navigation={navigation}
       status={selectedStudy?.pending_unlock ? 'Unlock review needed' : activeRuns.length ? activeRuns.length + ' active or queued' :
         activeAutoMode?.loop_active ? 'Auto Mode · ' + activeAutoMode.state :
+        activeAutoMode?.last_error ? 'Auto Mode error' :
         readiness && !readiness.approved && selectedStudy?.mode === 'autonomous' ? 'Contract needs approval' :
         studyDetailsLoading ? 'Loading study…' : runsError ? 'Runs unavailable' : runs.length + ' runs'}
       onChat={() => {

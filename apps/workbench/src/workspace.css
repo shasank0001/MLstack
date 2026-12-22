@@ -1557,3 +1557,13 @@
   border: 1px solid var(--border);
   border-radius: 8px;
 }
+
+.version-a .auto-outcome {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  border-inline-start: 3px solid var(--accent);
+}
+.auto-outcome > div { flex: 1 1 200px; overflow-wrap: anywhere; }
+.auto-outcome .muted { margin-top: 4px; }
