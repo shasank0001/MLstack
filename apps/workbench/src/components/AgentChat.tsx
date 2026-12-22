@@ -565,6 +565,7 @@ export default function AgentChat(props: ChatPanelProps) {
           )}
           {attachments.length > 0 && (
             <div className="attachment-strip" aria-label="Pending attachments">
+              <small>Reattach files after switching conversations or reloading.</small>
               {attachments.map(att => (
                 <div key={att.id} className="attachment-chip">
                   {att.previewUrl ? (

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
-import { WorkspaceDrafts, appendActivity } from '../src/workspace-tools.js';
+import { RecentConversations, WorkspaceDrafts, appendActivity } from '../src/workspace-tools.js';
 import { classifyLedgerSseNotification } from '../src/notifications.js';
 import { conversationKey } from '../src/state.js';
 import type { Thread } from '../src/types.js';
@@ -45,4 +45,20 @@ test('activity deduplicates within scope and never infers a successful run from 
   assert.equal(appendActivity(items, { ...item, projectId: 'two' }).length, 2);
   assert.equal(appendActivity(items, { ...item, studyId: 'other' }).length, 2);
   assert.equal(appendActivity(Array(50).fill(item), { ...item, dedupeKey: 'next' }).length, 50);
+});
+
+test('Chat resumes the last available conversation in the same project and study', () => {
+  const recent = new RecentConversations();
+  const other = { ...thread, id: 'second' };
+  const list = [thread, other, { ...thread, id: 'third', study_id: 'elsewhere' }];
+  const first = (project = 'one') => recent.forStudy(project, 's', list)[0]?.id;
+  recent.visit(other);
+  assert.equal(first(), other.id);
+  assert.equal(first('two'), thread.id);
+  assert.equal(list[0]?.id, thread.id);
+  other.archived = 1;
+  assert.equal(first(), thread.id);
+  other.archived = 0;
+  recent.forget('one');
+  assert.equal(first(), thread.id);
 });

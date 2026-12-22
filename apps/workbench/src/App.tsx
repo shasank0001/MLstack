@@ -306,18 +306,15 @@ function WorkspaceStage({
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [providers, setProviders] = useState<ProviderSummary[]>([]);
   const [defaultProvider, setDefaultProvider] = useState<string>('');
-  const [selectedProvider, setSelectedProvider] = useState<string>(() => thread?.provider ?? '');
+  const [selectedProvider, setSelectedProvider] = useState<string>(() => local?.pick?.provider ?? thread?.provider ?? '');
   const [agentConfig, setAgentConfig] = useState<AgentSessionConfig | null>(null);
   const [agentConfigLoading, setAgentConfigLoading] = useState(false);
   const [agentOptionsRefreshNonce, setAgentOptionsRefreshNonce] = useState(0);
-  const [selectedModel, setSelectedModel] = useState<string>(() => thread?.model ?? '');
-  const [selectedEffort, setSelectedEffort] = useState<string>(() => thread?.effort ?? '');
+  const [selectedModel, setSelectedModel] = useState<string>(() => local?.pick?.model ?? thread?.model ?? '');
+  const [selectedEffort, setSelectedEffort] = useState<string>(() => local?.pick?.effort ?? thread?.effort ?? '');
   const modelMemoryRef = useRef<ProviderModelMemory>(
-    thread?.model || thread?.effort
-      ? rememberProviderPick({}, thread?.provider ?? '', '', {
-          model: thread?.model ?? '',
-          effort: thread?.effort ?? '',
-        })
+    selectedModel || selectedEffort
+      ? rememberProviderPick({}, selectedProvider, '', { model: selectedModel, effort: selectedEffort })
       : {},
   );
   const [studyAgentConfig, setStudyAgentConfig] = useState<StudyAgentConfig>({ provider: null, model: null, effort: null });
@@ -670,6 +667,12 @@ function WorkspaceStage({
     };
   }, [fetchAgentOptions, selectedStudyId, studyAgentConfig.provider, defaultProvider, providers, studyOptionsRefreshNonce]);
 
+  const rememberConversationPick = useCallback((provider: string, model: string, effort: string) => {
+    if (!drafts || !thread) return;
+    const current = drafts.get(key) ?? { draft: thread.draft, mode: thread.mode };
+    drafts.set(key, { ...current, pick: { provider, model, effort } });
+  }, [drafts, key, thread]);
+
   const handleProviderChange = useCallback(
     (nextProvider: string) => {
       // Save current provider's model/effort before switching.
@@ -682,12 +685,13 @@ function WorkspaceStage({
       const recalled = recallProviderPick(modelMemoryRef.current, nextProvider, defaultProviderRef.current);
       setAgentConfig(null);
       setAgentConfigLoading(true);
+      rememberConversationPick(nextProvider, recalled.model, recalled.effort);
       setSelectedProvider(nextProvider);
       setSelectedModel(recalled.model);
       setSelectedEffort(recalled.effort);
       setUnsaved(true);
     },
-    [selectedModel, selectedEffort],
+    [selectedModel, selectedEffort, rememberConversationPick],
   );
 
   const handleRefreshAgentOptions = useCallback(() => {
@@ -784,6 +788,7 @@ function WorkspaceStage({
           nextEffort = '';
         }
       }
+      rememberConversationPick(selectedProviderRef.current, nextModel, nextEffort);
       setSelectedModel(nextModel);
       setSelectedEffort(nextEffort);
       modelMemoryRef.current = rememberProviderPick(
@@ -794,11 +799,12 @@ function WorkspaceStage({
       );
       setUnsaved(true);
     },
-    [agentConfig, selectedEffort],
+    [agentConfig, selectedEffort, rememberConversationPick],
   );
 
   const handleEffortChange = useCallback(
     (nextEffort: string) => {
+      rememberConversationPick(selectedProviderRef.current, selectedModel, nextEffort);
       setSelectedEffort(nextEffort);
       modelMemoryRef.current = rememberProviderPick(
         modelMemoryRef.current,
@@ -808,7 +814,7 @@ function WorkspaceStage({
       );
       setUnsaved(true);
     },
-    [selectedModel],
+    [selectedModel, rememberConversationPick],
   );
 
   const loadRunEvidence = useCallback((targetRunId: string) => {
@@ -1995,6 +2001,7 @@ function WorkspaceStage({
       type="button"
       disabled={temporary || currentChatBusy || remoteBusy || busy}
       onClick={() => void runAction('Conversation saved.', async () => {
+        const saving = drafts?.get(key);
         await request(api.prefix + '/threads/' + thread.id + '/save', {
           method: 'POST',
           body: JSON.stringify({
@@ -2005,8 +2012,7 @@ function WorkspaceStage({
             effort: selectedEffort || null,
           }),
         });
-        const latest = drafts?.get(key);
-        if (!latest || (latest.draft === currentChatDraft && latest.mode === chatMode)) drafts?.delete(key);
+        if (drafts?.get(key) === saving) drafts?.delete(key);
         await sync();
       })}
     >
@@ -2019,7 +2025,18 @@ function WorkspaceStage({
     <div className="app-shell" ref={shell}>
       <header className="bar thread-bar">
         <span title={health?.project}>{health?.project.split('/').at(-1)} /</span>
-        <b title={selectedStudy?.title ?? 'Onboarding'}>{thread?.title ?? 'Workspace'}</b>
+        {adaptive && thread && selectedStudyId ? (
+          <div className="conversation-switcher">
+            <select aria-label="Study conversation" title={selectedStudy?.title ?? selectedStudyId}
+              value={thread.id} onChange={event => onSelectThread?.(event.target.value)}>
+              {linkedThreads.map(item => <option key={item.id} value={item.id}>
+                {item.title}{item.archived ? ' · Archived' : item.responding ? ' · Responding' : ''}
+              </option>)}
+            </select>
+            <button type="button" aria-label="New study conversation" title="New study conversation"
+              onClick={() => onNewStudyThread?.(selectedStudyId)}><Plus size={16}/></button>
+          </div>
+        ) : <b title={selectedStudy?.title ?? 'Onboarding'}>{thread?.title ?? 'Workspace'}</b>}
         <span className="push">
           <ConnectionStatusDot
             state={connectionState}
@@ -2143,7 +2160,7 @@ function WorkspaceStage({
                 acpDetail={health?.acp_detail ?? 'Connecting...'}
                 mode={chatMode}
                 onModeChange={mode => {
-                  drafts?.set(key, { draft: currentChatDraft, mode });
+                  drafts?.set(key, { ...drafts.get(key), draft: currentChatDraft, mode });
                   setUnsaved(true);
                   setModes(prev => ({ ...prev, [currentScope]: mode }));
                 }}
@@ -2151,7 +2168,7 @@ function WorkspaceStage({
                 liveEvents={currentLiveChatEvents}
                 draft={currentChatDraft}
                 onDraftChange={text => {
-                  drafts?.set(key, { draft: text, mode: chatMode });
+                  drafts?.set(key, { ...drafts.get(key), draft: text, mode: chatMode });
                   setUnsaved(true);
                   setChatState(prev => setScopedChatDraft(prev, currentScope, text));
                 }}

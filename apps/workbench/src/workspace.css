@@ -1572,3 +1572,14 @@
 .workspace-tools .onboarding-checklist { margin: 0; min-width: 0; }
 .workspace-tools .onboarding-step-action { max-width: 100%; }
 .workspace-tools .onboarding-step-action .row { flex-wrap: wrap; }
+
+.version-a .conversation-switcher { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.version-a .conversation-switcher select {
+  min-width: 0;
+  max-width: min(38vw, 360px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 570;
+}
+.version-a aside .archive-toggle { font-size: .86em; color: var(--muted); }
+.version-a aside .archive-toggle[aria-pressed=true] { background: var(--wash); }

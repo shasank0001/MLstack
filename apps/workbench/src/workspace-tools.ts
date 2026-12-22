@@ -1,6 +1,6 @@
 import { createContext } from 'react';
 import type { WorkbenchNotification } from './notifications.js';
-import type { AgentMode, Thread } from './types.js';
+import type { ConversationDraft as Draft, Thread } from './types.js';
 import { conversationKey } from './state.js';
 import { clearDrafts, loadDrafts, storeDrafts } from './draft-session.js';
 
@@ -17,8 +17,6 @@ const optIn = 'mlstack.restoreDrafts.v1';
 function session() {
   try { return window.sessionStorage; } catch { return null; }
 }
-
-type Draft = { draft: string; mode: AgentMode };
 
 // Keep the live map authoritative. Persistent copies never select a permission mode.
 export class WorkspaceDrafts extends Map<string, Draft> {
@@ -84,5 +82,27 @@ export class WorkspaceDrafts extends Map<string, Draft> {
     for (const key of this.keys()) if (key.startsWith(prefix)) super.delete(key);
     for (const key of this.copies.keys()) if (key.startsWith(prefix)) this.copies.delete(key);
     this.flush();
+  }
+}
+
+// Page-local navigation history. Only return IDs still in the current project overview.
+export class RecentConversations {
+  private readonly projects = new Map<string, Map<string, string>>();
+
+  visit(thread: Thread) {
+    if (!thread.study_id || thread.archived) return;
+    let studies = this.projects.get(thread.project_id);
+    if (!studies) this.projects.set(thread.project_id, studies = new Map());
+    studies.set(thread.study_id, thread.id);
+  }
+
+  forget(projectId: string) {
+    this.projects.delete(projectId);
+  }
+
+  forStudy<T extends Pick<Thread, 'id' | 'study_id' | 'archived'>>(projectId: string, studyId: string, threads: T[]) {
+    const recent = this.projects.get(projectId)?.get(studyId);
+    const rank = (t: T) => t.archived ? 2 : t.id === recent ? 0 : 1;
+    return threads.filter(t => t.study_id === studyId).sort((a, b) => rank(a) - rank(b));
   }
 }

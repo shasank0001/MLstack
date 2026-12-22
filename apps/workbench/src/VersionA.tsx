@@ -1,4 +1,4 @@
-import { ActivityContext, WorkspaceDrafts, appendActivity, type Activity } from './workspace-tools.js';
+import { ActivityContext, RecentConversations, WorkspaceDrafts, appendActivity, type Activity } from './workspace-tools.js';
 import { WorkspaceTools } from './components/WorkspaceTools.js';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Dialog as SheetDialog } from '@base-ui/react/dialog';
@@ -498,6 +498,8 @@ export function VersionA({
   const [tab] = useState(createClientTabId);
 
   const [drafts] = useState(() => new WorkspaceDrafts(setError));
+  const [recent] = useState(() => new RecentConversations());
+  const [showArchived, setShowArchived] = useState(false);
   const [restored, setRestored] = useState(false);
   const [recover, setRecover] = useState(drafts.enabled);
   const [tool, setTool] = useState<'Settings' | 'Inbox' | 'Setup guide' | null>(null);
@@ -661,6 +663,7 @@ export function VersionA({
         if (next.project_id !== id || next.id !== item.id || next.study_id !== item.study_id) {
           throw new Error('Thread changed. Refresh the project.');
         }
+        recent.visit(next);
         setRestored(drafts.recover(next));
         lastSelection.set(id, { kind: 'thread', threadId: next.id });
         setActiveView({ kind: 'thread', thread: next });
@@ -669,7 +672,7 @@ export function VersionA({
         if (ticket === navigation.current) setError(String(e));
       }
     },
-    [lastSelection, supportsStudies, drafts],
+    [lastSelection, supportsStudies, drafts, recent],
   );
 
   const load = useCallback(
@@ -805,6 +808,7 @@ export function VersionA({
       if (operation === 'forget') {
         const forgotten = id;
         drafts.forget(forgotten);
+        recent.forget(forgotten);
         setEvents(items => items.filter(item => item.projectId !== forgotten));
         for (const key of [...steeringDrafts.keys()]) {
           if (key.startsWith(`["${id}",`)) {
@@ -1018,7 +1022,8 @@ export function VersionA({
   const themeTitle = `Theme: ${prefs.theme} (click to cycle)`;
 
   const linkedThreadsForStudy = (studyId: string | null) =>
-    (view?.threads ?? []).filter(t => t.study_id === studyId);
+    adaptive && studyId ? recent.forStudy(project, studyId, view?.threads ?? []) :
+      (view?.threads ?? []).filter(t => t.study_id === studyId);
 
   const guideDialog = (action: Action, target?: Study) => {
     setTool(null);
@@ -1075,6 +1080,9 @@ export function VersionA({
         }}/>
         <button type="button" aria-label="New thread" disabled={!current?.online || !view} onClick={() => current && create(current, study)}><Icon kind="edit"/></button>
       </div>
+      {adaptive && projects.some(p => views.get(p.id)?.threads.some(t => t.archived)) && !query &&
+        <button type="button" className="archive-toggle" aria-pressed={showArchived}
+          onClick={() => setShowArchived(!showArchived)}>{showArchived ? 'Hide' : 'Show'} archived conversations</button>}
       <div className="projects" onKeyDown={e => {
         if (!(e.target instanceof HTMLButtonElement) || !['ArrowUp', 'ArrowDown'].includes(e.key)) return;
         e.preventDefault();
@@ -1083,7 +1091,9 @@ export function VersionA({
       }}>
         {projects.map(p => {
           const v = views.get(p.id);
-          const items = v?.threads.filter(matches) ?? [];
+          const items = v?.threads.filter(t => matches(t) && (
+            !adaptive || !t.archived || showArchived || query || (activeThread?.id === t.id && project === p.id)
+          )) ?? [];
           if (query && !items.length && !v?.studies.some(matches)) return null;
           const active = p.id === project;
           const duplicate = projects.some(other => other !== p && name(other) === name(p));

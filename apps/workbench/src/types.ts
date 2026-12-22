@@ -925,6 +925,12 @@ export interface WorkspacePaletteContribution {
   actions: PaletteWorkspaceAction[];
 }
 
+export type ConversationDraft = {
+  draft: string;
+  mode: AgentMode;
+  pick?: { provider: string; model: string; effort: string };
+};
+
 export interface Conversation {
   tab: string;
   access: string;
@@ -932,7 +938,7 @@ export interface Conversation {
   temporary: boolean;
   initialized?: boolean;
   pending: Map<string, { turnId: string; controller: AbortController }>;
-  drafts: Map<string, { draft: string; mode: AgentMode }>;
+  drafts: Map<string, ConversationDraft>;
   steeringDrafts?: Map<string, string>;
   steeringStatus?: Map<string, SteeringSubmitStatus>;
   dark?: boolean;
