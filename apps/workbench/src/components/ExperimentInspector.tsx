@@ -25,6 +25,7 @@ export interface ExperimentInspectorProps {
   recommendedRunId: string | null;
   runDetailState: ScopedRunDetailState;
   comparisonState: ScopedComparisonState;
+  comparisonMetrics?: React.ReactNode;
   compareBaselineId: string;
   compareCandidateId: string;
   compareAggregation: AggregationPoint;
@@ -604,6 +605,7 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
   recommendedRunId,
   runDetailState,
   comparisonState,
+  comparisonMetrics,
   compareBaselineId,
   compareCandidateId,
   compareAggregation,
@@ -637,12 +639,15 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
     compareBaselineId !== compareCandidateId;
 
   const comparisonPanel = React.useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (adaptive && comparisonState.loading) comparisonPanel.current?.scrollIntoView?.({ block: 'start' });
+  }, [adaptive, comparisonState.loading]);
+
   function compareToBaseline(candidate: string) {
     if (!baselineInStudy || !baselineRunId || candidate === baselineRunId) return;
     onCompareBaselineChange(baselineRunId);
     onCompareCandidateChange(candidate);
     onRunCompare([baselineRunId], [candidate], compareAggregation);
-    comparisonPanel.current?.scrollIntoView?.({ block: 'start' });
   }
   const cmp = comparisonState.result;
 
@@ -796,7 +801,7 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
                   <button
                     type="button"
                     className="btn-primary btn-compact"
-                    onClick={() => onSelectRun(runs.at(-1)!.id)}
+                    onClick={() => onSelectRun(runs[0]!.id)}
                   >
                     Inspect latest run
                   </button>
@@ -999,6 +1004,7 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
                 ))}
               </div>
             )}
+            {comparisonMetrics}
           </div>
         )}
       </div>

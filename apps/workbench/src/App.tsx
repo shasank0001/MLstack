@@ -9,6 +9,7 @@ import { AutoModeBar } from './components/AutoModeBar.js';
 import { ChartsAndTree } from './components/ChartsAndTree.js';
 import { EvidenceAndDecision } from './components/EvidenceAndDecision.js';
 import { ReplicationPlan } from './components/ReplicationPlan.js';
+import { ComparisonMetrics } from './components/ComparisonMetrics.js';
 import { ExperimentInspector } from './components/ExperimentInspector.js';
 import { ReadinessCard } from './components/ReadinessCard.js';
 import { RecoveryBanner } from './components/RecoveryBanner.js';
@@ -1759,6 +1760,10 @@ function WorkspaceStage({
           recommendedRunId={recommendedRunId}
           runDetailState={visibleRunDetail}
           comparisonState={visibleComparison}
+          comparisonMetrics={adaptive && visibleComparison.result && currentCompareOwner && (
+            <ComparisonMetrics key={JSON.stringify(currentCompareOwner)} load={fetchRunDetail}
+              studyId={selectedStudyId} baselineId={compareBaselineId} candidateId={compareCandidateId}/>
+          )}
           compareBaselineId={compareBaselineId}
           compareCandidateId={compareCandidateId}
           compareAggregation={compareAggregation}
@@ -1815,7 +1820,7 @@ function WorkspaceStage({
           theme={theme}
           onSelectRun={adaptive ? handleSelectRun : inspect}
           onInspectLatestRun={
-            runs.length > 0 ? () => (adaptive ? handleSelectRun : inspect)(runs.at(-1)!.id) : undefined
+            runs.length > 0 ? () => (adaptive ? handleSelectRun : inspect)(runs[0]!.id) : undefined
           }
           onRefreshEvidence={
             selectedRunId ? () => loadRunEvidence(selectedRunId) : undefined
