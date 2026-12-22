@@ -1,5 +1,6 @@
-import React, { useId, useRef } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import { Dialog } from '@base-ui/react/dialog';
+import { reviewIssue, type ApprovalReview } from '../approval-review.js';
 import { DiffView } from './DiffView.js';
 
 export interface ConfirmModalAction {
@@ -16,6 +17,7 @@ export interface ConfirmModalProps {
   details?: string[];
   codePreview?: string | null;
   codePreviewKind?: 'diff' | 'plain';
+  review?: ApprovalReview;
   confirmLabel?: string;
   confirmDisabled?: boolean;
   cancelLabel?: string;
@@ -46,6 +48,7 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
   details,
   codePreview,
   codePreviewKind = 'diff',
+  review,
   confirmLabel,
   confirmDisabled = false,
   cancelLabel = 'Cancel',
@@ -61,7 +64,23 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
   const titleId = useId();
   const cancelRef = useRef<HTMLButtonElement>(null);
 
+  const [, refresh] = useState(0);
+  const expiresAt = open && review ? Date.parse(review.prepared.expires_at) : NaN;
+  useEffect(() => {
+    if (!Number.isFinite(expiresAt)) return;
+    const delay = expiresAt - Date.now();
+    if (delay <= 0) { refresh(n => n + 1); return; }
+    const timer = setTimeout(() => refresh(n => n + 1), delay + 1);
+    return () => clearTimeout(timer);
+  }, [expiresAt]);
+
   if (!open) return null;
+  const issue = review && reviewIssue(review);
+  function decide(action: () => void) {
+    // Recheck at click time even when a background tab throttled the timer.
+    if (review && reviewIssue(review)) { refresh(n => n + 1); return; }
+    if (!busy) action();
+  }
 
   const bodyAndActions = (
     <>
@@ -91,6 +110,9 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
           )
         )}
       </div>
+      {review && (issue
+        ? <div role="alert" className="banner banner-warn">{issue} Close and reopen to review the latest details.</div>
+        : <small className="muted">Review expires at {new Date(expiresAt).toLocaleTimeString()} local time.</small>)}
       <div className="row modal-actions">
         <button ref={cancelRef} type="button" onClick={onCancel} disabled={busy}>
           {cancelLabel}
@@ -99,8 +121,8 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
           <button
             type="button"
             className={`btn-${secondaryAction.variant ?? 'danger'}`}
-            onClick={secondaryAction.onClick}
-            disabled={busy || secondaryAction.disabled}
+            onClick={() => decide(secondaryAction.onClick)}
+            disabled={busy || Boolean(issue) || secondaryAction.disabled}
           >
             {busy ? 'Working...' : secondaryAction.label}
           </button>
@@ -109,8 +131,8 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
           <button
             type="button"
             className={`btn-${variant}`}
-            onClick={onConfirm}
-            disabled={busy || confirmDisabled}
+            onClick={() => decide(onConfirm)}
+            disabled={busy || Boolean(issue) || confirmDisabled}
           >
             {busy ? 'Working...' : confirmLabel}
           </button>

@@ -20,6 +20,7 @@ export interface AppliedBranchResult {
 
 export interface EvidenceAndDecisionProps {
   projectId?: string | null;
+  projectRoot?: string | null;
   studyId: string | null;
   selectedRunId: string | null;
   availableRunCount?: number;
@@ -67,6 +68,7 @@ function fmtWallSec(sec: number): string {
 
 export const EvidenceAndDecision: React.FC<EvidenceAndDecisionProps> = ({
   projectId = null,
+  projectRoot,
   studyId,
   selectedRunId,
   availableRunCount = 0,
@@ -113,10 +115,11 @@ export const EvidenceAndDecision: React.FC<EvidenceAndDecisionProps> = ({
     setPreparing(false);
   }, [projectId, studyId]);
 
-  const report = decision?.report ?? null;
+  const report = decision?.report?.study_id === studyId ? decision.report : null;
   const baseline = report?.baseline_run ?? null;
   const recommended = report?.recommended_run ?? null;
   const comparison = report?.comparison ?? null;
+  const candidateId = report?.apply_command ? recommended?.id : undefined;
   // Defense-in-depth owner guard: never render diff or logs belonging to a different run than selectedRunId.
   const matchedRunDiff = selectedRunId && runDiff && runDiff.run_id === selectedRunId ? runDiff : null;
   const matchedRunLogs = selectedRunId && runLogs && runLogs.run_id === selectedRunId ? runLogs : null;
@@ -151,14 +154,17 @@ export const EvidenceAndDecision: React.FC<EvidenceAndDecisionProps> = ({
     <div className="card">
       <div className="card-header">
         <h2 className="card-title">Evidence Inspector &amp; Morning Summary</h2>
-        {recommended && studyId && (getDesktopBridge()?.getBootstrap ? (
+        {recommended && studyId && !candidateId && (
+          <span className="muted">No branch application suggested. Review the evidence and caveats below.</span>
+        )}
+        {candidateId && studyId && (getDesktopBridge()?.getBootstrap ? (
           <button
             type="button"
             className="btn-ok"
             disabled={busy || preparing}
-            onClick={() => void handleOpenApply(recommended.id)}
+            onClick={() => void handleOpenApply(candidateId)}
           >
-            Apply Change ({recommended.id})
+            Review Change ({candidateId})
           </button>
         ) : (
           <span className="muted">Apply this change in MLStack Desktop or use mlctl with --dialog.</span>
@@ -578,6 +584,8 @@ export const EvidenceAndDecision: React.FC<EvidenceAndDecisionProps> = ({
 
       <ConfirmModal
         open={Boolean(preparedApply)}
+        review={preparedApply ? { kind: 'apply_run', prepared: preparedApply, projectRoot, studyId,
+          epoch: report?.protocol_epoch, candidateId } : undefined}
         theme={theme}
         title="Apply Candidate Change to Review Branch"
         description="This applies the exact reviewed candidate patch below onto a new isolated Git review branch while leaving your current checkout, index, working files, and main branch untouched."

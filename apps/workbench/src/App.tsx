@@ -1716,6 +1716,7 @@ function WorkspaceStage({
       {(!adaptive || page === 'Automation') && (
       <ErrorBoundary title="Study Readiness" resetKey={selectedStudyId}>
         <ReadinessCard
+          projectRoot={resolvedProjectRoot}
           projectId={projectId}
           study={selectedStudy}
           readiness={readiness}
@@ -1802,6 +1803,7 @@ function WorkspaceStage({
       )}
       <ErrorBoundary title="Evidence & Decision Report" resetKey={`${selectedStudyId}:${selectedRunId ?? ''}`}>
         <EvidenceAndDecision
+          projectRoot={resolvedProjectRoot}
           key={selectedRunId}
           projectId={projectId}
           initialTab={selectedRunId ? 'diff' : 'decision'}
@@ -2117,6 +2119,7 @@ function WorkspaceStage({
           {!adaptive && selectedStudy && readiness && (
             <ErrorBoundary title="Study readiness" resetKey={selectedStudyId}>
               <ReadinessCard
+                projectRoot={resolvedProjectRoot}
                 compact
                 projectId={projectId}
                 study={selectedStudy}

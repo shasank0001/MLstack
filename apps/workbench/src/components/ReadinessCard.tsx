@@ -12,6 +12,7 @@ import { ConfirmModal } from './ConfirmModal.js';
 
 export interface ReadinessCardProps {
   projectId?: string | null;
+  projectRoot?: string | null;
   study: StudySummary | null;
   readiness: StudyReadinessReport | null;
   busy: boolean;
@@ -213,6 +214,7 @@ export function buildDialogApprovalCommand(study: Pick<StudySummary, 'id' | 'pen
 
 export const ReadinessCard: React.FC<ReadinessCardProps> = ({
   projectId = null,
+  projectRoot,
   study,
   readiness,
   busy,
@@ -271,7 +273,7 @@ export const ReadinessCard: React.FC<ReadinessCardProps> = ({
     setExpanded(shouldDefaultExpanded);
   }, [study?.id, shouldDefaultExpanded]);
 
-  if (!study || !readiness) {
+  if (!study || !readiness || readiness.study_id !== study.id) {
     if (compact) return null;
     return (
       <div className="card">
@@ -335,7 +337,7 @@ export const ReadinessCard: React.FC<ReadinessCardProps> = ({
     study.status !== 'draft' &&
     study.status !== 'paused_awaiting_approval';
   const canApprove =
-    needsApproval &&
+    needsApproval && !study.pending_unlock &&
     readiness.checks.filter(c => c.id !== 'study_approval' && c.status === 'fail').length === 0;
 
   const handleOpenApproveStudy = async () => {
@@ -402,6 +404,8 @@ export const ReadinessCard: React.FC<ReadinessCardProps> = ({
 
       <ConfirmModal
         open={Boolean(preparedStudyApproval)}
+        review={preparedStudyApproval ? { kind: 'approve_study', prepared: preparedStudyApproval, projectRoot,
+          studyId: study.id, epoch: study.protocol_epoch, study, eligible: canApprove } : undefined}
         theme={theme}
         title="Approve Autonomous Study Contract"
         description={
@@ -423,6 +427,8 @@ export const ReadinessCard: React.FC<ReadinessCardProps> = ({
 
       <ConfirmModal
         open={Boolean(preparedUnlockApproval)}
+        review={preparedUnlockApproval ? { kind: 'approve_unlock', prepared: preparedUnlockApproval, projectRoot,
+          studyId: study.id, epoch: study.protocol_epoch, proposal: study.pending_unlock } : undefined}
         theme={theme}
         title="Review Immutable-Path Unlock"
         description={

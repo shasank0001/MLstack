@@ -1,0 +1,43 @@
+import type {
+  PreparedApplyApprovalResponse, PreparedStudyApprovalResponse, PreparedUnlockApprovalResponse, StudySummary,
+} from './types.js';
+
+type Owner = { projectRoot?: string | null; studyId: string | null; epoch?: number };
+export type ApprovalReview = Owner & (
+  | { kind: 'approve_study'; prepared: PreparedStudyApprovalResponse; study: StudySummary; eligible: boolean }
+  | { kind: 'approve_unlock'; prepared: PreparedUnlockApprovalResponse; proposal: StudySummary['pending_unlock'] }
+  | { kind: 'apply_run'; prepared: PreparedApplyApprovalResponse; candidateId?: string }
+);
+
+// The registry and ledger have independent project IDs. Compare canonical roots here.
+// The daemon independently consumes the single-use binding and checks source digests.
+export function reviewIssue(review: ApprovalReview, now = Date.now()): string | null {
+  const { prepared, projectRoot, studyId, epoch } = review;
+  const binding = prepared.binding;
+  const expires = Date.parse(prepared.expires_at);
+  if (!prepared.approval_id || !Number.isFinite(expires) || now >= expires) return 'This review has expired.';
+  if (review.kind !== binding.kind || !studyId || studyId !== binding.study_id ||
+      (projectRoot && projectRoot !== binding.project_root) || (epoch ?? 1) !== binding.protocol_epoch) {
+    return 'The project, study or protocol no longer matches this review.';
+  }
+  switch (review.kind) {
+    case 'approve_study': {
+      const { study, eligible, prepared: { binding: contract } } = review;
+      if (!eligible || study.pending_unlock || study.status !== contract.study_status ||
+          (study.root_run_id ?? null) !== contract.root_run_id || study.base_ref !== contract.base_ref) {
+        return 'The study contract or its readiness changed.';
+      }
+      break;
+    }
+    case 'approve_unlock': {
+      const { proposal, prepared: { binding: unlock } } = review;
+      if (!proposal || proposal.id !== unlock.unlock_id || proposal.patch_sha256 !== unlock.patch_sha256 ||
+          proposal.patch_path !== unlock.patch_path) return 'The pending unlock changed.';
+      break;
+    }
+    case 'apply_run':
+      if (!review.candidateId || review.candidateId !== review.prepared.binding.run_id ||
+          !review.prepared.patch?.trim()) return 'The recommended candidate changed or its patch is missing.';
+  }
+  return null;
+}

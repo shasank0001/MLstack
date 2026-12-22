@@ -113,7 +113,7 @@ test('Sprint 16 UI (1): chat readiness checklist, full contract modal on approve
   const preparedUnlock: PreparedUnlockApprovalResponse = {
     approval_id: 'appr-unlock-42',
     created_at: '2026-12-17T00:00:00Z',
-    expires_at: '2026-12-17T00:10:00Z',
+    expires_at: new Date(Date.now() + 600_000).toISOString(),
     binding: {
       kind: 'approve_unlock',
       project_id: 'proj-1',
@@ -191,6 +191,14 @@ test('Sprint 16 UI (1): chat readiness checklist, full contract modal on approve
     assert.match(host.textContent ?? '', /Protocol epoch: 1 -> 2/);
     assert.match(host.textContent ?? '', /unlock-42/);
     assert.match(host.textContent ?? '', /\+new/);
+
+    const proposal = study.pending_unlock!;
+    study.pending_unlock = { ...proposal, patch_sha256: 'f'.repeat(64) };
+    await renderCard('proj-1');
+    assert.ok(btn('Confirm & Reject Unlock')!.disabled);
+    assert.ok(btn('Confirm & Approve Unlock')!.disabled);
+    assert.match(host.textContent!, /pending unlock changed/i);
+    study.pending_unlock = proposal;
 
     // Switching projects dismisses the open modal immediately
     await renderCard('proj-2');
@@ -432,7 +440,7 @@ test('Sprint 16 UI (4): morning summary renders full metrics/caveats/honest miss
   const preparedApply: PreparedApplyApprovalResponse = {
     approval_id: 'appr-apply-1',
     created_at: '2026-12-17T00:00:00Z',
-    expires_at: '2026-12-17T00:10:00Z',
+    expires_at: new Date(Date.now() + 600_000).toISOString(),
     binding: {
       kind: 'apply_run',
       project_id: 'proj-1',
@@ -478,7 +486,7 @@ test('Sprint 16 UI (4): morning summary renders full metrics/caveats/honest miss
     });
     assert.match(host.textContent ?? '', /No recommendation yet/);
     assert.match(host.textContent ?? '', /1 failed/);
-    assert.equal([...host.querySelectorAll('button')].some(b => b.textContent?.includes('Apply Change')), false);
+    assert.equal([...host.querySelectorAll('button')].some(b => b.textContent?.includes('Review Change')), false);
 
     // 2. Full recommendation distinguishes inspected vs recommended, links comparison, shows pinned candidate commit, and reports actual returned branch & commit
     const renderRecommendation = () => act(async () => {
@@ -502,7 +510,7 @@ test('Sprint 16 UI (4): morning summary renders full metrics/caveats/honest miss
     });
 
     await renderRecommendation();
-    assert.doesNotMatch(host.textContent ?? '', /Apply Change/);
+    assert.doesNotMatch(host.textContent ?? '', /Review Change/);
     assert.match(host.textContent ?? '', /Desktop.*--dialog/);
     Object.assign(dom.window, { mlstackDesktop: { getBootstrap: async () => ({ role: 'desktop-admin' }) } });
     await renderRecommendation();
@@ -520,7 +528,20 @@ test('Sprint 16 UI (4): morning summary renders full metrics/caveats/honest miss
     await act(async () => { btn('Compare baseline vs recommended').click(); });
     assert.deepEqual(comparedPair, ['run-base', 'run-win']);
 
-    await act(async () => { btn('Apply Change (run-win)').click(); });
+    const command = fullDecision.report.apply_command;
+    fullDecision.report.apply_command = null;
+    await renderRecommendation();
+    assert.equal(btn('Review Change (run-win)'), undefined);
+    fullDecision.report.apply_command = command;
+    await renderRecommendation();
+    const validUntil = preparedApply.expires_at;
+    preparedApply.expires_at = new Date(Date.now() - 1000).toISOString();
+    await act(async () => { btn('Review Change (run-win)').click(); });
+    assert.ok(btn('Confirm & Apply to Branch').disabled);
+    assert.match(host.textContent!, /review has expired/);
+    await act(async () => { btn('Cancel').click(); });
+    preparedApply.expires_at = validUntil;
+    await act(async () => { btn('Review Change (run-win)').click(); });
     const modalText = host.querySelector('[role="dialog"]')?.textContent ?? '';
     assert.match(modalText, /Destination Branch: mlstack\/apply-run-win/);
     assert.match(modalText, new RegExp('Pinned Candidate Commit: mlstack/run-run-win \\(' + 'b'.repeat(40) + '\\)'));
