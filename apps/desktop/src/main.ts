@@ -6,7 +6,7 @@ import { resolveDesktopRuntimePaths, startDesktopBackend, type DesktopBackendHan
 import { openInEditor, probeEditors } from './editors.js';
 import { registerDesktopIpcHandlers, unregisterDesktopIpcHandlers } from './ipc.js';
 import { showDesktopNotification } from './notifications.js';
-import { loadWindowState, resolveWindowStatePath, saveWindowState } from './window-state.js';
+import { loadWindowState, resolveWindowStatePath, saveWindowState, type PersistedWindowState } from './window-state.js';
 
 interface LaunchOptions {
   projectRoot: string | null;
@@ -42,7 +42,7 @@ function captureWindowState(win: BrowserWindow, statePath: string): void {
     const isMaximized = win.isMaximized();
     const bounds = isMaximized ? win.getNormalBounds() : win.getBounds();
     saveWindowState(
-      { width: bounds.width, height: bounds.height, x: bounds.x, y: bounds.y, isMaximized },
+      { width: bounds.width, height: bounds.height, x: bounds.x, y: bounds.y, isMaximized, layout },
       statePath,
     );
   } catch {
@@ -57,6 +57,7 @@ if (!gotSingleInstanceLock) {
 }
 
 let mainWindow: BrowserWindow | null = null;
+let layout: PersistedWindowState['layout'];
 let backend: DesktopBackendHandle | null = null;
 let activeStop: (() => Promise<void>) | null = null;
 let startupPromise: Promise<void> | null = null;
@@ -196,6 +197,7 @@ async function bootstrap(): Promise<void> {
 
   const displayAreas = screen.getAllDisplays().map(d => d.workArea);
   const initialState = loadWindowState(statePath, displayAreas);
+  layout = initialState.layout;
   const preloadPath = resolvePreloadPath();
 
   const win = new BrowserWindow({
@@ -244,6 +246,17 @@ async function bootstrap(): Promise<void> {
       captureWindowState(win, statePath);
     }, 300);
   };
+  // The loopback port changes between launches. Persist just the explicit layout
+  // from the Workbench's history.replaceState, never the page URL or credentials.
+  win.webContents.on('did-navigate-in-page', (_event, url, isMainFrame) => {
+    if (!isMainFrame) return;
+    const target = URL.parse(url);
+    if (!target || target.origin !== activeBackend.origin) return;
+    const next = target.searchParams.get('ui');
+    if (next !== 'adaptive' && next !== 'classic') return;
+    layout = next;
+    scheduleSave();
+  });
   win.on('resize', scheduleSave);
   win.on('move', scheduleSave);
   win.on('close', () => captureWindowState(win, statePath));
@@ -259,7 +272,9 @@ async function bootstrap(): Promise<void> {
     console.log(`MLStack Desktop ready (${activeBackend.url}, acp=${activeBackend.acpMode})`);
   });
 
-  await win.loadURL(activeBackend.url);
+  const startUrl = new URL(activeBackend.url);
+  if (layout) startUrl.searchParams.set('ui', layout);
+  await win.loadURL(startUrl.href);
 }
 
 startupPromise = app.whenReady().then(bootstrap).catch(error => {

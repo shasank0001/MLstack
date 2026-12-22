@@ -15,6 +15,11 @@ export interface PersistedWindowState {
   x?: number;
   y?: number;
   isMaximized: boolean;
+  layout?: 'adaptive' | 'classic';
+}
+
+function layoutPreference(value: unknown): Pick<PersistedWindowState, 'layout'> {
+  return value === 'adaptive' || value === 'classic' ? { layout: value } : {};
 }
 
 const DEFAULT_WIDTH = 1400;
@@ -70,7 +75,7 @@ export function loadWindowState(
       typeof parsed.height === 'number' && Number.isFinite(parsed.height)
         ? clampInt(parsed.height, MIN_HEIGHT, MAX_HEIGHT)
         : DEFAULT_HEIGHT;
-    const isMaximized = Boolean(parsed.isMaximized);
+    const state = { width, height, isMaximized: Boolean(parsed.isMaximized), ...layoutPreference(parsed.layout) };
 
     const hasCoords =
       typeof parsed.x === 'number' &&
@@ -81,10 +86,10 @@ export function loadWindowState(
       const x = Math.round(parsed.x!);
       const y = Math.round(parsed.y!);
       if (intersectsAnyDisplay(x, y, width, height, visibleDisplays)) {
-        return { width, height, x, y, isMaximized };
+        return { ...state, x, y };
       }
     }
-    return { width, height, isMaximized };
+    return state;
   } catch {
     return fallback;
   }
@@ -100,6 +105,7 @@ export function saveWindowState(
     ...(typeof state.x === 'number' && Number.isFinite(state.x) ? { x: Math.round(state.x) } : {}),
     ...(typeof state.y === 'number' && Number.isFinite(state.y) ? { y: Math.round(state.y) } : {}),
     isMaximized: Boolean(state.isMaximized),
+    ...layoutPreference(state.layout),
   };
 
   const dir = dirname(filePath);

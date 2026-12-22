@@ -170,6 +170,14 @@ test('window-state persists mode 0600, clamps bounds, filters offscreen coords, 
     { width: 1200, height: 800, isMaximized: false },
   );
 
+  for (const layout of ['adaptive', 'classic'] as const) {
+    saveWindowState({ ...loadWindowState(filePath), layout }, filePath);
+    assert.equal(loadWindowState(filePath).layout, layout);
+    assert.equal(statSync(filePath).mode & 0o777, 0o600);
+  }
+  writeFileSync(filePath, JSON.stringify({ layout: 'unknown' }));
+  assert.equal(loadWindowState(filePath).layout, undefined);
+
   // Corrupt JSON recovers safely.
   writeFileSync(filePath, '{corrupt json', 'utf8');
   assert.deepEqual(loadWindowState(filePath), { width: 1400, height: 900, isMaximized: false });
