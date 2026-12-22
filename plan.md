@@ -18,6 +18,12 @@ Verified with `npm run check` and `npm test` including the production Vite build
 
 Conversation selection, unsaved agent choices and checklist acknowledgement are page-local. Shared metric curves use a comparison-time snapshot. Version C remains opt-in pending further parity checks for paired mobile use, real-provider failures, live execution and Desktop approval/apply workflows.
 
+The fourth production slice adds a supervision-only layout for paired phones, retry after temporary registry and project overview failures, and Desktop checks for expired or changed study, unlock and candidate reviews. The daemon remains authoritative. Monitor fetches the metric history and lineage tree when their panel opens. Patch highlighting now loads on demand and shares workers among open patch views.
+
+In a fresh Chromium page on the same isolated mock ACP study, Monitor loaded 655,399 decoded JavaScript bytes across two scripts, down from 12,784,671 bytes across twelve scripts. It started zero diff workers and made no chart requests. Opening Review rendered the patch, bringing the page total to 2,140,669 decoded JavaScript bytes. These are resource sizes for one fixture. Vite still warns about chunks over 500 kB.
+
+Verified with `npm run check`, the production Vite build and `npm test`. All 349 tests passed, including 88 Workbench tests, with zero skips. All 12 standalone prototype tests also passed. Chromium checks covered blocked syntax downloads, chart retry, a staged attachment and draft across an HTTP 503 and recovery, archive and reopen, and comparison with simulated metrics. At 390 px, a local daemon with a simulated Tailscale runner exercised pairing, pause, steering, resume and revocation. Sandboxed Electron under Xvfb covered layout switching, study setup, comparison and approval preparation, cancellation and navigation invalidation. Version C remains opt-in for local use pending physical phone and network checks, live provider and execution checks, and a human-approved Desktop apply walkthrough.
+
 ### Sprints 18–21 review follow-up · 20 December 2026
 
 - CLI decisions require a complete review through `--dialog` and system Zenity. Only Desktop can submit human decisions to the daemon. Browser sessions retain monitoring, steering and normal workspace operations. See [human approval](docs/mlctl.md#human-approval).

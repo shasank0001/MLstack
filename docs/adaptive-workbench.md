@@ -12,6 +12,18 @@ Choose **Try adaptive layout** in the Workbench sidebar, or open the Workbench U
 - **Auto Mode** keeps intermediate completions from opening Review while the coordinator is working. After an observed stop, Follow run can open Review when training has completed, point to Monitor for outstanding runs, or point to Auto Mode for errors and approval gates. While inspecting details, editing or using another tool, follow the offered link when ready. The stop reason and navigation remain available in Auto Mode and Review.
 - **Review → Morning Summary → Plan replication** appears with a completed training baseline and candidate in the current study. Select the candidate, then copy the request or draft it in an open, writable conversation with an empty composer. Review the text before sending. The request leaves the current mode and baseline unchanged. Branch preparation, approval and apply remain separate.
 
+### Approvals and paired sessions
+
+On Desktop, review the study contract or unlock in **Auto Mode**. For an eligible recommendation, choose **Review Change** in **Review** to inspect the candidate, pinned source, patch and destination branch. Applying requires a separate confirmation. If a review expires or the current study, protocol or proposal changes, close the dialog and prepare a fresh review. Switching destinations dismisses the review and requests invalidation of its single-use approval. The daemon still checks permissions, source digests and the exact binding when you confirm.
+
+A phone paired through Desktop opens the adaptive study monitor, even when the project has saved conversations. Use **Monitor** and **Review** to check progress and evidence. The paired role can pause, steer, resume and stop within the daemon's allowed scope. Use Desktop for chat, setup, starting Auto Mode and approving or applying changes. If **Pairing ended** appears, pair again using a fresh QR code from Desktop.
+
+### Loading and recovery
+
+- If a project overview temporarily fails, the Workbench retries and keeps the current conversation mounted. The last visible details may be stale until recovery. Keep the tab open to preserve unsent attachments.
+- **Monitor → Charts & lineage** loads the full study metrics and run tree on demand. If one request fails, the other panel remains available. Choose **Retry charts** to reload both.
+- A patch first appears in the built-in viewer. Syntax highlighting and its worker pool load on demand for unified or split patches in supported browsers. **Raw** remains available if highlighting fails. Workers are shared and released after two minutes without a consumer.
+
 ## Prototype product behavior
 
 The current project, study and selected conversation remain in place while users move between Chat, Monitor and Review. Keep these three destinations stable. Auto Mode is an action on a study. Discuss, Plan and Act remain permissions for a conversation. Switching views never expands them.
