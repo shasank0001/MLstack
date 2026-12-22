@@ -639,6 +639,7 @@ export async function createDaemonServer(
   let actualBaseUrl = `http://${host === '::1' ? '[::1]' : host}:${requestedPort}`;
 
   const daemonCtx: DaemonRouteContext = {
+    acpMode,
     get launch() {
       return getLaunchProject();
     },

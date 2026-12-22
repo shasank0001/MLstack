@@ -166,6 +166,7 @@ export async function handleRegistryRoute(
         launch: daemon.launch?.id ?? null,
         access: session!.streamKey,
         session_role: session!.role,
+        acp_mode: daemon.acpMode,
         auth_version: daemon.auth.authVersion,
         warning: daemon.history.warning,
         storage_status: daemon.history.storageStatus,

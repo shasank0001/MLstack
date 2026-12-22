@@ -79,6 +79,7 @@ export interface ProjectRouteContext {
 }
 
 export interface DaemonRouteContext {
+  readonly acpMode: 'antigravity' | 'mock';
   readonly launch: Project | null;
   history: History;
   auth: DaemonAuthManager;
