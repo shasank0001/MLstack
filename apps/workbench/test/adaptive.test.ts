@@ -340,3 +340,98 @@ test('Auto Mode errors and approval gates lead to controls, active or missing tr
   assert.equal(studyDestination(running, running, 'study-1', loop, stopped), 'Runs');
   assert.equal(studyDestination([], [makeRun({ id: 'e', status: 'completed', job_kind: 'eval' })], 'study-1', loop, stopped), 'Runs');
 });
+
+test('concurrent run failure targets Monitor without re-triggering, then Review when remaining run completes', () => {
+  assert.equal(
+    runDestination(
+      [makeRun({ id: 'r1', status: 'running' }), makeRun({ id: 'r2', status: 'running' })],
+      [makeRun({ id: 'r1', status: 'failed' }), makeRun({ id: 'r2', status: 'running' })],
+      'study-1',
+    ),
+    'Runs',
+  );
+  assert.equal(
+    runDestination(
+      [makeRun({ id: 'r1', status: 'failed' }), makeRun({ id: 'r2', status: 'running' })],
+      [makeRun({ id: 'r1', status: 'failed' }), makeRun({ id: 'r2', status: 'running' })],
+      'study-1',
+    ),
+    null,
+  );
+  assert.equal(
+    runDestination(
+      [makeRun({ id: 'r1', status: 'failed' }), makeRun({ id: 'r2', status: 'running' })],
+      [makeRun({ id: 'r1', status: 'failed' }), makeRun({ id: 'r2', status: 'completed' })],
+      'study-1',
+    ),
+    'Review',
+  );
+  // Failing eval run while training runs continue does not trigger Monitor
+  assert.equal(
+    runDestination(
+      [
+        makeRun({ id: 'r1', status: 'running', job_kind: 'train' }),
+        makeRun({ id: 'e1', status: 'running', job_kind: 'eval' }),
+      ],
+      [
+        makeRun({ id: 'r1', status: 'running', job_kind: 'train' }),
+        makeRun({ id: 'e1', status: 'failed', job_kind: 'eval' }),
+      ],
+      'study-1',
+    ),
+    null,
+  );
+});
+
+test('Auto Mode routes concurrent failures to Monitor, honors daemon-reconciled paused stops, and ignores empty studyId', () => {
+  assert.equal(
+    studyDestination(
+      [makeRun({ id: 'r1', status: 'running' }), makeRun({ id: 'r2', status: 'running' })],
+      [makeRun({ id: 'r1', status: 'failed' }), makeRun({ id: 'r2', status: 'running' })],
+      'study-1',
+      loop,
+      loop,
+    ),
+    'Runs',
+  );
+  assert.equal(
+    studyDestination(
+      completed,
+      completed,
+      'study-1',
+      loop,
+      { ...stopped, state: 'paused', paused: true, last_stopped_reason: 'paused_awaiting_unlock' },
+    ),
+    'Automation',
+  );
+  assert.equal(
+    studyDestination(
+      completed,
+      completed,
+      'study-1',
+      loop,
+      { ...loop, state: 'paused', running: false, paused: true, loop_active: true },
+    ),
+    null,
+  );
+  assert.equal(
+    studyDestination(
+      completed,
+      completed,
+      'study-1',
+      loop,
+      { ...stopped, state: 'paused', paused: true, last_stopped_reason: null },
+    ),
+    null,
+  );
+  assert.equal(
+    studyDestination(
+      completed,
+      completed,
+      '',
+      { ...loop, study_id: '' },
+      { ...stopped, study_id: '' },
+    ),
+    null,
+  );
+});

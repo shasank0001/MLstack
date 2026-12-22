@@ -48,31 +48,30 @@ export function runDestination(
     }
   }
 
-  if (hasNewlyActive) {
-    return 'Runs';
-  }
-
-  if (hasCurrentActive) {
-    return null;
-  }
-
   const finished: RunListItem[] = [];
   for (const id of prevActiveIds) {
     const currRun = currById.get(id);
-    if (currRun) {
+    if (currRun && !isActiveStatus(currRun.status)) {
       finished.push(currRun);
     }
   }
 
-  if (finished.length === 0) {
+  if (hasNewlyActive || finished.some((run) => run.status !== 'completed')) {
+    return 'Runs';
+  }
+
+  if (hasCurrentActive || finished.length === 0) {
     return null;
   }
 
-  return finished.every((run) => run.status === 'completed') ? 'Review' : 'Runs';
+  return 'Review';
 }
 
 export function automationHandoff(auto: LiveAutoModeStatus, runs: readonly RunListItem[]) {
-  if (auto.loop_active || auto.state !== 'stopped') return null;
+  if (auto.loop_active) return null;
+  if (auto.state !== 'stopped' && !(auto.state === 'paused' && (auto.last_stopped_reason || auto.last_error))) {
+    return null;
+  }
   if (auto.last_error || ['error', 'paused', 'paused_awaiting_unlock', 'needs_approval', 'aborted'].includes(auto.last_stopped_reason ?? '')) {
     return 'Automation';
   }
@@ -88,6 +87,7 @@ export function studyDestination(
   priorAuto?: LiveAutoModeStatus | null,
   auto?: LiveAutoModeStatus | null,
 ) {
+  if (!studyId) return null;
   const next = runDestination(previous, current, studyId);
   if (!auto || auto.study_id !== studyId) return next;
   if (auto.loop_active) return next === 'Review' ? null : next;
