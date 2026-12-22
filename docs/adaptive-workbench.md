@@ -1,0 +1,44 @@
+# Adaptive Workbench · Version C
+
+Design proposal for v2.1. Open [the offline walkthrough](../prototypes/adaptive.html) directly in a browser. The [three-layout comparison](../prototypes/workbench.html) remains available. No build or account is required.
+
+## Product behavior
+
+The current project, study and selected conversation remain in place while users move between Chat, Monitor and Review. Keep these three destinations stable. Auto Mode is an action on a study. Discuss, Plan and Act remain permissions for a conversation. Switching views never expands them.
+
+| Destination | Primary task | Controls revealed on demand |
+| --- | --- | --- |
+| Chat | Ask about a study, inspect activity and propose the next experiment | Run references, attachments, provider verification, effort, permission mode |
+| Monitor | Compare runs against a reference, inspect a failure and supervise a live trial | Accuracy or loss, lineage, logs, files, resource use, pause, steering and resume |
+| Review | Decide whether evidence warrants a change | Protocol and provenance, diff, replication plan, branch preparation and explicit apply |
+
+Use one compact status strip for training and an inbox for events that happen elsewhere. At 940 CSS pixels or below, the sidebar becomes an overlay. Search with Ctrl K or the magnifier. Show the active model and permission mode beside the composer even with the sidebar closed.
+
+## Walkthrough for design review
+
+1. In Settings choose Set up project. Loading the sample replaces the current demo. Choose imported history, inspect the sample and try Auto Mode. Establish the managed reference before reviewing the contract.
+2. Open the model picker and select an unverified provider. Simulate sign-in and verify. Start a new conversation, add a sample file and a run reference, then switch away and return. Check draft restoration before sending.
+3. Review the objective, budget and protected files. Approve the demo plan, then start separately. Pause, save a steering note and resume. The note concerns a future turn and does not change a running job.
+4. Simulate an out-of-memory failure. Review the proposed smaller batch and retry. Check the comparability warning in Review. The changed batch prevents attributing the full gain to the learning-rate schedule.
+5. During training, open Chat and type without sending. Wait for completion. The draft should keep focus and the status strip should offer Review. With Follow run disabled, every automatic destination is offered instead of selected.
+6. Inspect the proposed change, plan a replication or prepare a demo branch. Try the last option from a Remote session and then Desktop. Approval and apply are separate steps. Reset between decision paths.
+
+## Navigation contract
+
+| Event | Default destination | Interruption rule |
+| --- | --- | --- |
+| Start or retry | Monitor, trial selected | Keep current view when follow is off or work is in progress |
+| Pause, steer, resume | Current view | Preserve scroll, selected run and draft |
+| Failure | Monitor with diagnostics | Offer a jump when interrupted |
+| Trial complete | Review | Preserve focused input, drafts, open dialogs, other runs and detailed inspection |
+| Manual navigation | Requested destination | Clear the pending jump without changing run state |
+
+Production should key follow preferences and pending destinations by project and study. Background studies must never steal focus. Persist drafts separately from saved chat history, respecting read-only Discuss mode. Treat unavailable attachment bytes explicitly and never send a partial retry silently. Desktop preferences need storage independent of the daemon port.
+
+## Scope and release criteria
+
+This is a single-study simulation. It uses seeded CIFAR-10 records, scripted replies, sample filenames, synthetic curves, a 20-epoch timer and tab-session storage where available. Budgets and commands are illustrative. There is no actual filesystem access, authentication, provider call, training, permission enforcement, branch creation or pairing. The session selector previews decision boundaries only. Real authorization must stay in the daemon.
+
+For production, connect read-only project, thread and study navigation first. Then connect the conversation, event stream and run inspector. Wire approvals and apply last, preserving exact source and command bindings, immutable evidence, protocol checks and Desktop-only authority. Keep the current Workbench available until existing features pass parity checks, including multiple projects, concurrent activity, provider errors, offline recovery, keyboard navigation, real desktop and paired mobile supervision.
+
+Run `node --test prototypes/adaptive.test.cjs` for transition coverage. Browser walkthroughs used 1366, 728 and 390 CSS pixel widths. These checks validate interaction behavior only.

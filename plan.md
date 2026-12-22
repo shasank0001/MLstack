@@ -2,6 +2,10 @@
 
 **v2.0 Desktop Refactor Plan locked · 19 December 2026.** See [v2.0 Desktop Architecture & Refactor Plan](docs/architecture/v2-desktop-refactor-plan.md) for the complete blueprint, Reference & Port attribution table (MIT patterns from `pingdotgg/t3code`, `@pierre/diffs`, `@base-ui/react`), Two-Plane security model, and post-refactor new GitHub repository migration steps.
 
+### Adaptive Workbench · design review · 22 December 2026
+
+Version C is the preferred direction. The [standalone prototype](prototypes/adaptive.html) and [product specification](docs/adaptive-workbench.md) are ready for review. Twelve navigation tests passed and simulated Chromium walkthroughs passed at 1366, 728 and 390 px. Production migration remains pending.
+
 ### Sprints 18–21 review follow-up · 20 December 2026
 
 - CLI decisions require a complete review through `--dialog` and system Zenity. Only Desktop can submit human decisions to the daemon. Browser sessions retain monitoring, steering and normal workspace operations. See [human approval](docs/mlctl.md#human-approval).
