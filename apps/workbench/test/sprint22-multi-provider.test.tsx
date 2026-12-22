@@ -263,3 +263,44 @@ test('Sprint 22 UI (2): PairPhoneModal loads remote status and renders generated
     dom.window.close();
   }
 });
+
+test('catalog changes keep unavailable choices visible and block Send and Retry until resolved', async () => {
+  const dom = setupDom();
+  const host = dom.window.document.getElementById('root')!;
+  const root = createRoot(host);
+  const config = SAMPLE_PROVIDERS.find(p => p.id === 'codex')!.sessionConfig!;
+  const timestamp = new Date().toISOString();
+  const render = (provider: string, model: string, effort: string) => act(async () => {
+    root.render(<AgentChat acpMode="antigravity" acpDetail="Ready" available
+      provider={provider} providers={SAMPLE_PROVIDERS} model={model} effort={effort}
+      onProviderChange={() => {}} onModelChange={() => {}} onEffortChange={() => {}}
+      agentConfig={config} mode="discuss" onModeChange={() => {}}
+      draft="unsent text" onDraftChange={() => {}} busy={false}
+      messages={[
+        { id: 'u', role: 'user', mode: 'discuss', timestamp, text: 'previous' },
+        { id: 'a', role: 'assistant', mode: 'discuss', timestamp, text: 'offline', status: 'failed' },
+      ]} liveEvents={[]} onSend={async () => { assert.fail('unexpected provider call'); }} />);
+  });
+  const send = () => host.querySelector<HTMLButtonElement>('.send-btn')!;
+  const retry = () => Array.from(host.querySelectorAll('button')).find(b => b.textContent === 'Retry')!;
+  try {
+    for (const [provider, model, effort, picker] of [
+      ['removed', '', '', 'Provider'],
+      ['codex', 'removed', '', 'Model'],
+      ['codex', 'gpt-5.4', 'removed', 'Effort level'],
+    ] as const) {
+      await render(provider, model, effort);
+      assert.equal(host.querySelector<HTMLSelectElement>(`select[aria-label="${picker}"]`)?.value, 'removed');
+      assert.match(host.textContent!, /removed.*unavailable/);
+      assert.ok(send().disabled);
+      assert.ok(retry().disabled);
+    }
+    await render('codex', 'gpt-5.4', 'low');
+    assert.equal(send().disabled, false);
+    assert.equal(retry().disabled, false);
+    assert.equal(host.querySelector('textarea')?.value, 'unsent text');
+  } finally {
+    await act(async () => root.unmount());
+    dom.window.close();
+  }
+});

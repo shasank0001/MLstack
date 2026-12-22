@@ -75,6 +75,27 @@ export function sanitizePickForConfig(
   return { model, effort };
 }
 
+// Only a populated catalog can tell us that a previously selected ID disappeared.
+// Providers without discovery still receive the original explicit selection.
+export function unavailableChoice(
+  selection: { provider?: string | null; model?: string | null; effort?: string | null },
+  providers: ProviderSummary[] | undefined,
+  config: AgentSessionConfig | null | undefined,
+) {
+  const { provider, model, effort } = selection;
+  if (provider && providers?.length && !providers.some(p => p.id === provider)) {
+    return { field: 'provider', message: `Provider “${provider}” is unavailable. Choose a provider to continue.` };
+  }
+  const valid = sanitizePickForConfig({ model: model ?? '', effort: effort ?? '' }, config ?? null);
+  if (model && !valid.model) {
+    return { field: 'model', message: `Model “${model}” is unavailable. Choose a model to continue.` };
+  }
+  if (effort && !valid.effort) {
+    return { field: 'effort', message: `Effort “${effort}” is unavailable. Choose an effort level to continue.` };
+  }
+  return null;
+}
+
 export function getChatSendBlockReason(params: {
   archived?: boolean;
   available: boolean;

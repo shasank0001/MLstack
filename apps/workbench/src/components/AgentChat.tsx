@@ -17,7 +17,7 @@ import { Disclosure } from './ui/Disclosure.js';
 import { EffortGlyph, resolveEffortGlyph } from './ui/EffortGlyph.js';
 import { useStopPhase } from './ui/useStopPhase.js';
 import { ProviderSetupPanel } from './ProviderSetupPanel.js';
-import { getChatSendBlockReason, providerModelKey } from '../provider-models.js';
+import { getChatSendBlockReason, providerModelKey, unavailableChoice } from '../provider-models.js';
 
 export const MAX_CHAT_ATTACHMENTS = 4;
 export const MAX_ATTACHMENT_BYTES = 256 * 1024;
@@ -361,11 +361,22 @@ export default function AgentChat(props: ChatPanelProps) {
       text: liveEvents.map(e => e.type === 'message' ? e.text : '').join(''),
     }];
   }, [messages, turnId, last, liveEvents]);
+  const activeProviderId = props.provider || props.defaultProvider || '';
+  const activeProvider = props.providers?.find(p => p.id === activeProviderId) ?? null;
+  const effectiveAvailable = activeProvider ? Boolean(activeProvider.available && available) : Boolean(available);
+  const effectiveDetail = activeProvider ? activeProvider.detail : props.acpDetail;
+  const providerLabel = activeProvider?.label || activeProviderId || 'Antigravity';
+  const missing = unavailableChoice(props, props.providers, props.agentConfig);
+  const blockedFor = (text: string) => missing?.message ??
+    (props.agentConfigLoading && (props.model || props.effort) ? 'Checking model availability…' : null) ??
+    getChatSendBlockReason({ archived: props.archived, available: effectiveAvailable,
+      activeProvider, providerLabel, draft: text, busy });
+  const sendBlockReason = blockedFor(draft);
   const runtime = useExternalStoreRuntime({
     messages: thread, convertMessage: toThreadMessage, isRunning: busy,
     onNew: async message => {
       const part = message.content[0];
-      if (part?.type === 'text' && available && !busy) {
+      if (part?.type === 'text' && !blockedFor(part.text)) {
         const queued = attachmentsRef.current;
         if (queued.length > 0) {
           const payload: ChatAttachmentInput[] = queued.map(({ name, mime_type, kind, content, size_bytes }) => ({
@@ -405,11 +416,6 @@ export default function AgentChat(props: ChatPanelProps) {
   };
   const previous = messages.at(-2);
   const connected = liveEvents.some(event => event.type === 'status' && event.state === 'session_started');
-  const activeProviderId = props.provider || props.defaultProvider || '';
-  const activeProvider = props.providers?.find(p => p.id === activeProviderId) ?? null;
-  const effectiveAvailable = activeProvider ? Boolean(activeProvider.available && available) : Boolean(available);
-  const effectiveDetail = activeProvider ? activeProvider.detail : props.acpDetail;
-  const providerLabel = activeProvider ? activeProvider.label : 'Antigravity';
   const idleStatusSuffix = (() => {
     if (!activeProvider) return 'idle';
     if (activeProvider.authState === 'auth_required') return 'sign in required';
@@ -452,14 +458,6 @@ export default function AgentChat(props: ChatPanelProps) {
       setChecking(false);
     }
   };
-  const sendBlockReason = getChatSendBlockReason({
-    archived: props.archived,
-    available: effectiveAvailable,
-    activeProvider,
-    providerLabel,
-    draft,
-    busy,
-  });
   return <AssistantRuntimeProvider runtime={runtime}>
     <ThreadPrimitive.Root className="card conversation">
       <div className="byline conversation-header">
@@ -522,6 +520,7 @@ export default function AgentChat(props: ChatPanelProps) {
         <ThreadPrimitive.ScrollToBottom className="scroll-to-end" aria-label="Scroll to end">
           ⌄ Scroll to end
         </ThreadPrimitive.ScrollToBottom>
+        {missing && <div className="chat-alert" role="alert">{missing.message}</div>}
         {interrupted && <div className="chat-alert" role="alert">
           Send interrupted. Check for partial changes before resending.
           <button disabled={!!draft || !!attachments.length || busy || reading} onClick={() => {
@@ -543,7 +542,7 @@ export default function AgentChat(props: ChatPanelProps) {
             )}
             <button disabled={!!draft} onClick={() => onDraftChange(previous.text)}>Restore prompt</button>
             {!previous.attachments?.length && !attachments.length && !reading && last.mode === 'discuss' && mode === 'discuss' && last.status !== 'cancelled' &&
-              <button disabled={!effectiveAvailable || busy} onClick={() => runtime.thread.append(previous.text)}>Retry</button>}
+              <button disabled={Boolean(blockedFor(previous.text))} onClick={() => runtime.thread.append(previous.text)}>Retry</button>}
           </div>}
         <div className="compose"
           onDragOver={event => { if (event.dataTransfer.types.includes('Files')) event.preventDefault(); }}
@@ -637,6 +636,7 @@ export default function AgentChat(props: ChatPanelProps) {
                 <option value="">
                   Provider · default{props.defaultProvider ? ` (${props.providers.find(p => p.id === props.defaultProvider)?.label ?? props.defaultProvider})` : ''}
                 </option>
+                {missing?.field === 'provider' && <option disabled value={props.provider}>{props.provider} (unavailable)</option>}
                 {props.providers.map(p => (
                   <option key={p.id} value={p.id}>
                     {p.label}{!p.available ? ' (unavailable)' : p.authState === 'auth_required' ? ' (sign in)' : ''}
@@ -659,13 +659,14 @@ export default function AgentChat(props: ChatPanelProps) {
                   <option value="">
                     Model · default{props.agentConfig.currentModel ? ` (${props.agentConfig.models.find(m => m.value === props.agentConfig?.currentModel)?.name ?? props.agentConfig.currentModel})` : ''}
                   </option>
+                  {missing?.field === 'model' && <option disabled value={props.model}>{props.model} (unavailable)</option>}
                   {props.agentConfig.models.map(opt => (
                     <option key={providerModelKey(activeProviderId, opt.value)} value={opt.value}>{opt.name}</option>
                   ))}
                 </select>
               ) : acpMode !== 'mock' && props.onRefreshModels ? (
                 <span className="muted model-status">
-                  No model list reported by {providerLabel} (using provider default)
+                  No model list reported by {providerLabel} ({props.model || 'using provider default'})
                   {' · '}
                   <button
                     type="button"
@@ -681,7 +682,7 @@ export default function AgentChat(props: ChatPanelProps) {
 
             {(() => {
               const cfg = props.agentConfig;
-              if (props.agentConfigLoading || !cfg || !cfg.efforts.length || !props.onEffortChange) return null;
+              if (props.agentConfigLoading || !cfg || !props.onEffortChange) return null;
               const effectiveModel = props.model || cfg.currentModel || '';
               const allowedForModel = effectiveModel && Object.prototype.hasOwnProperty.call(cfg.effortsByModel, effectiveModel)
                 ? cfg.effortsByModel[effectiveModel]
@@ -689,7 +690,7 @@ export default function AgentChat(props: ChatPanelProps) {
               const visibleEfforts = allowedForModel
                 ? cfg.efforts.filter(e => allowedForModel.includes(e.value))
                 : cfg.efforts;
-              if (!visibleEfforts.length) return null;
+              if (!visibleEfforts.length && missing?.field !== 'effort') return null;
               const currentEffortVal = props.effort || cfg.currentEffort || '';
               const glyph = resolveEffortGlyph(visibleEfforts, currentEffortVal);
               return (
@@ -705,6 +706,7 @@ export default function AgentChat(props: ChatPanelProps) {
                     <option value="">
                       Effort · default{cfg.currentEffort ? ` (${cfg.efforts.find(e => e.value === cfg.currentEffort)?.name ?? cfg.currentEffort})` : ''}
                     </option>
+                    {missing?.field === 'effort' && <option disabled value={props.effort}>{props.effort} (unavailable)</option>}
                     {visibleEfforts.map(opt => (
                       <option key={providerModelKey(activeProviderId, `effort:${opt.value}`)} value={opt.value}>{opt.name}</option>
                     ))}

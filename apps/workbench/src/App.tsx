@@ -26,7 +26,6 @@ import {
   providerMemoryKey,
   recallProviderPick,
   rememberProviderPick,
-  sanitizePickForConfig,
   type ProviderModelMemory,
 } from './provider-models.js';
 import {
@@ -566,27 +565,9 @@ function WorkspaceStage({
     void fetchAgentOptions(targetProvider)
       .then(res => {
         if (!req.isCurrent() || (selectedProviderRef.current || undefined) !== targetProvider) return;
-        const cfg = res?.config ?? null;
-        setAgentConfig(cfg);
+        // A catalog refresh must never replace an explicit choice with a default.
+        setAgentConfig(res?.config ?? null);
         setAgentConfigLoading(false);
-        if (cfg) {
-          const currentPick = recallProviderPick(
-            modelMemoryRef.current,
-            selectedProviderRef.current,
-            defaultProviderRef.current,
-          );
-          const sanitized = sanitizePickForConfig(currentPick, cfg);
-          if (sanitized.model !== currentPick.model || sanitized.effort !== currentPick.effort) {
-            modelMemoryRef.current = rememberProviderPick(
-              modelMemoryRef.current,
-              selectedProviderRef.current,
-              defaultProviderRef.current,
-              sanitized,
-            );
-            setSelectedModel(sanitized.model);
-            setSelectedEffort(sanitized.effort);
-          }
-        }
       })
       .catch(() => {
         if (!req.isCurrent() || (selectedProviderRef.current || undefined) !== targetProvider) return;

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { resolveAutoModeDisplay, type SteeringSubmitStatus } from '../state.js';
-import { providerModelKey } from '../provider-models.js';
+import { providerModelKey, unavailableChoice } from '../provider-models.js';
 import type {
   AgentSessionConfig,
   JobSummary,
@@ -112,7 +112,10 @@ export const AutoModeBar: React.FC<AutoModeBarProps> = ({
   const steeringPending = steeringStatus?.state === 'pending';
   const selectedStudyProviderId = studyAgentConfig?.provider || defaultProvider || '';
   const selectedStudyProvider = providers.find(p => p.id === selectedStudyProviderId) ?? null;
-  const studyProviderReady = selectedStudyProvider ? selectedStudyProvider.available : agentAvailable;
+  const missing = unavailableChoice(studyAgentConfig ?? {}, providers, studyProviderSessionConfig);
+  const studyProviderReady = !missing && selectedStudyProvider?.authState !== 'auth_required' &&
+    !(studyProviderConfigLoading && (studyAgentConfig?.model || studyAgentConfig?.effort)) &&
+    (selectedStudyProvider ? selectedStudyProvider.available : agentAvailable);
   const studyEffModel = studyAgentConfig?.model || studyProviderSessionConfig?.currentModel || '';
   const studyAllowedEfforts =
     studyProviderSessionConfig &&
@@ -212,6 +215,7 @@ export const AutoModeBar: React.FC<AutoModeBarProps> = ({
       {study && providers.length > 0 && onStudyAgentConfigChange && (
         <div className="row" style={{ marginBottom: 8, gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
           <small className="muted">Study agent:</small>
+          {missing && <span role="alert">{missing.message}</span>}
           <select
             aria-label="Study provider"
             className="mode-select"
@@ -222,6 +226,7 @@ export const AutoModeBar: React.FC<AutoModeBarProps> = ({
             <option value="">
               Provider · default{defaultProvider ? ` (${providers.find(p => p.id === defaultProvider)?.label ?? defaultProvider})` : ''}
             </option>
+            {missing?.field === 'provider' && <option disabled value={selectedStudyProviderId}>{selectedStudyProviderId} (unavailable)</option>}
             {providers.map(p => (
               <option key={p.id} value={p.id}>
                 {p.label}{!p.available ? ' (unavailable)' : p.authState === 'auth_required' ? ' (sign in)' : ''}
@@ -241,13 +246,14 @@ export const AutoModeBar: React.FC<AutoModeBarProps> = ({
               <option value="">
                 Model · default{studyProviderSessionConfig.currentModel ? ` (${studyProviderSessionConfig.models.find(m => m.value === studyProviderSessionConfig.currentModel)?.name ?? studyProviderSessionConfig.currentModel})` : ''}
               </option>
+              {missing?.field === 'model' && <option disabled value={studyEffModel}>{studyEffModel} (unavailable)</option>}
               {studyProviderSessionConfig.models.map(m => (
                 <option key={providerModelKey(selectedStudyProviderId, m.value)} value={m.value}>{m.name}</option>
               ))}
             </select>
           ) : onRefreshStudyModels ? (
             <span className="muted model-status">
-              No model list reported by {selectedStudyProvider?.label ?? (selectedStudyProviderId || 'default provider')} (using provider default)
+              No model list reported by {selectedStudyProvider?.label ?? (selectedStudyProviderId || 'default provider')} ({studyAgentConfig?.model || 'using provider default'})
               {' · '}
               <button
                 type="button"
@@ -259,7 +265,7 @@ export const AutoModeBar: React.FC<AutoModeBarProps> = ({
               </button>
             </span>
           ) : null}
-          {!studyProviderConfigLoading && studyVisibleEfforts.length > 0 && (() => {
+          {!studyProviderConfigLoading && (studyVisibleEfforts.length > 0 || missing?.field === 'effort') && (() => {
             const currentEffortVal = studyAgentConfig?.effort || studyProviderSessionConfig?.currentEffort || '';
             const glyph = resolveEffortGlyph(studyVisibleEfforts, currentEffortVal);
             return (
@@ -275,6 +281,7 @@ export const AutoModeBar: React.FC<AutoModeBarProps> = ({
                   <option value="">
                     Effort · default{studyProviderSessionConfig?.currentEffort ? ` (${studyVisibleEfforts.find(e => e.value === studyProviderSessionConfig.currentEffort)?.name ?? studyProviderSessionConfig.currentEffort})` : ''}
                   </option>
+                  {missing?.field === 'effort' && <option disabled value={currentEffortVal}>{currentEffortVal} (unavailable)</option>}
                   {studyVisibleEfforts.map(e => (
                     <option key={providerModelKey(selectedStudyProviderId, `effort:${e.value}`)} value={e.value}>{e.name}</option>
                   ))}
