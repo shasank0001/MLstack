@@ -1171,7 +1171,8 @@ test('Sprint 11.1 Remediation (4, 7 & 8): ReadinessCard renders full commands/li
     const studyModalHtml = decodeHtmlEntities(
       renderToStaticMarkup(
         React.createElement(ReadinessCard, {
-          study: mockStudySummary,
+          projectRoot: dir,
+          study: { ...mockStudySummary, base_ref: study.base_ref },
           readiness: mockReadiness,
           busy: false,
           onPrepareApproveStudy: async () => null,
@@ -1231,10 +1232,13 @@ test('Sprint 11.1 Remediation (4, 7 & 8): ReadinessCard renders full commands/li
     assert.ok(unlockPrep.patch_preview.includes(tailMarker), 'entire patch tail beyond 65536 must be returned');
     assert.ok(!unlockPrep.patch_preview.includes('[truncated]'));
 
+    const pendingStudy = store.study(study.id);
+    assert.ok(pendingStudy.pending_unlock);
     const unlockModalHtml = decodeHtmlEntities(
       renderToStaticMarkup(
         React.createElement(ReadinessCard, {
-          study: { ...mockStudySummary, status: 'paused_awaiting_approval' },
+          projectRoot: dir,
+          study: pendingStudy,
           readiness: mockReadiness,
           busy: false,
           onPrepareApproveStudy: async () => null,
@@ -1256,7 +1260,8 @@ test('Sprint 11.1 Remediation (4, 7 & 8): ReadinessCard renders full commands/li
     const truncatedModalHtml = decodeHtmlEntities(
       renderToStaticMarkup(
         React.createElement(ReadinessCard, {
-          study: { ...mockStudySummary, status: 'paused_awaiting_approval' },
+          projectRoot: dir,
+          study: pendingStudy,
           readiness: mockReadiness,
           busy: false,
           onPrepareApproveStudy: async () => null,
