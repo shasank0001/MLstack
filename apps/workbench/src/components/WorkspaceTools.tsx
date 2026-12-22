@@ -8,7 +8,8 @@ import type { StudyOverviewItem } from '../types.js';
 type Props = {
   container: HTMLElement | null;
   close: () => void;
-  tool: 'Settings' | 'Inbox';
+  tool: 'Settings' | 'Inbox' | 'Setup guide';
+  guide?: React.ReactNode;
   theme: ThemePreference;
   setTheme: (theme: ThemePreference) => void;
   notifications: boolean;
@@ -35,7 +36,7 @@ export function WorkspaceTools(props: Props) {
           <Dialog.Close aria-label="Close"><X size={17}/></Dialog.Close>
         </header>
         <div className="tools-body">
-          {props.tool === 'Settings' ? <>
+          {props.tool === 'Setup guide' ? props.guide : props.tool === 'Settings' ? <>
             <label>Appearance
               <select value={props.theme} onChange={e => props.setTheme(e.target.value as ThemePreference)}>
                 <option value="system">System</option><option value="dark">Dark</option><option value="light">Light</option>

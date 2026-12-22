@@ -72,9 +72,7 @@ export function deriveOnboardingChecklist(
   const providerDone = isAnyProviderVerified(input.providers, input.acpMode);
   const studyDone = setupDone && input.studies.length > 0;
   const baselineDone = studyDone && input.studies.some(s => Boolean(s.baseline));
-  const approvalDone =
-    Boolean(input.approvalReviewed) ||
-    input.studies.some(s => s.mode === 'autonomous' && s.review !== 'Draft contract');
+  const approvalDone = Boolean(input.approvalReviewed);
 
   const raw: Array<{
     id: OnboardingStepId;

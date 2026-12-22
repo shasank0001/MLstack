@@ -1567,3 +1567,8 @@
 }
 .auto-outcome > div { flex: 1 1 200px; overflow-wrap: anywhere; }
 .auto-outcome .muted { margin-top: 4px; }
+
+.workspace-tools:has(.onboarding-checklist) { width: min(730px, calc(100vw - 24px)); }
+.workspace-tools .onboarding-checklist { margin: 0; min-width: 0; }
+.workspace-tools .onboarding-step-action { max-width: 100%; }
+.workspace-tools .onboarding-step-action .row { flex-wrap: wrap; }

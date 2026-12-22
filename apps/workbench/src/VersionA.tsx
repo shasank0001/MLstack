@@ -3,7 +3,7 @@ import { WorkspaceTools } from './components/WorkspaceTools.js';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Dialog as SheetDialog } from '@base-ui/react/dialog';
 import {
-  BarChart3, Inbox, Settings,
+  BarChart3, Inbox, ListChecks, Settings,
   FolderOpen,
   GitBranch,
   Monitor,
@@ -485,7 +485,7 @@ export function VersionA({
   const [globalProviders, setGlobalProviders] = useState<ProviderSummary[]>([]);
   const [globalDefaultProvider, setGlobalDefaultProvider] = useState('');
   const [globalAcpMode, setGlobalAcpMode] = useState<'antigravity' | 'mock'>('antigravity');
-  const [approvalReviewed, setApprovalReviewed] = useState(false);
+  const [reviewedProjects, setReviewedProjects] = useState(new Set<string>());
   const isDesktopApp = Boolean(getDesktopBridge());
   const [prefs, setPrefs] = useState<WorkbenchPreferences>(initialPrefs);
   const [systemDark, setSystemDark] = useState<boolean>(readSystemDark);
@@ -500,12 +500,12 @@ export function VersionA({
   const [drafts] = useState(() => new WorkspaceDrafts(setError));
   const [restored, setRestored] = useState(false);
   const [recover, setRecover] = useState(drafts.enabled);
-  const [tool, setTool] = useState<'Settings' | 'Inbox' | null>(null);
+  const [tool, setTool] = useState<'Settings' | 'Inbox' | 'Setup guide' | null>(null);
   const [events, setEvents] = useState<Activity[]>([]);
   const recordActivity = useCallback((item: Activity) => {
     setEvents(prev => appendActivity(prev, item));
   }, []);
-  const openTool = (target: 'Settings' | 'Inbox') => {
+  const openTool = (target: 'Settings' | 'Inbox' | 'Setup guide') => {
     if (isMobileViewport) setSidebarHidden(true);
     setTool(target);
   };
@@ -962,7 +962,7 @@ export function VersionA({
   const showingWelcome = !resolvedThread && !(activeView?.kind === 'study' && renderStudy && current?.online && availableStudy);
 
   const hasRegistry = Boolean(registry);
-  const showProviders = showingWelcome || tool === 'Settings';
+  const showProviders = showingWelcome || tool === 'Settings' || tool === 'Setup guide';
   useEffect(() => {
     if (!hasRegistry || !showProviders) return;
     let active = true;
@@ -1019,6 +1019,34 @@ export function VersionA({
 
   const linkedThreadsForStudy = (studyId: string | null) =>
     (view?.threads ?? []).filter(t => t.study_id === studyId);
+
+  const guideDialog = (action: Action, target?: Study) => {
+    setTool(null);
+    setDialog({ action, project: current, study: target });
+  };
+  const guideStudy = study ?? view?.studies[0];
+  const guide = current?.online && !view
+    ? <button onClick={() => void load()}>Project unavailable · Retry</button>
+    : <OnboardingChecklist
+        key={JSON.stringify([project, guideStudy?.id])}
+        hasProject={Boolean(current)}
+        projectOnline={Boolean(current?.online)}
+        initialized={view?.initialized ?? false}
+        acpMode={globalAcpMode}
+        defaultProvider={globalDefaultProvider}
+        providers={globalProviders}
+        studies={study ? [study] : view?.studies ?? []}
+        approvalReviewed={reviewedProjects.has(project)}
+        onAddProject={() => guideDialog('Add project')}
+        onRelinkProject={() => guideDialog('Relink')}
+        onSetupProject={() => guideDialog('Set up project')}
+        onVerifyProvider={handleVerifyGlobalProvider}
+        onCreateStudy={() => guideDialog('New study')}
+        onStartOnboardingChat={() => guideDialog('New thread', guideStudy)}
+        onAdoptBaseline={s => guideDialog('Adopt baseline', s)}
+        onOpenStudy={renderStudy ? sid => { setTool(null); selectStudy(project, sid); } : undefined}
+        onAcknowledgeApproval={() => setReviewedProjects(prev => new Set(prev).add(project))}
+      />;
 
   const sidebarContent = (
     <aside aria-label="Workspace sidebar">
@@ -1138,6 +1166,7 @@ export function VersionA({
         <button type="button" onClick={() => openTool('Inbox')}><Inbox size={15}/>Inbox</button>
         <button type="button" onClick={() => openTool('Settings')}><Settings size={15}/>Settings</button>
       </div>}
+      {adaptive && <button type="button" onClick={() => openTool('Setup guide')}><ListChecks size={15}/>Setup guide</button>}
       {onToggleAdaptive && (
         <button type="button" aria-pressed={adaptive} onClick={onToggleAdaptive}>
           <Icon kind="panel" />{adaptive ? 'Use classic layout' : 'Try adaptive layout'}
@@ -1257,24 +1286,7 @@ export function VersionA({
           {!registry ? <p>Opening workspace…</p> : !current ? (
             <>
               <button type="button" onClick={() => setDialog({ action: 'Add project' })}>Add project</button>
-              <OnboardingChecklist
-                hasProject={false}
-                projectOnline={false}
-                initialized={false}
-                acpMode={globalAcpMode}
-                defaultProvider={globalDefaultProvider}
-                providers={globalProviders}
-                studies={[]}
-                approvalReviewed={approvalReviewed}
-                onAddProject={() => setDialog({ action: 'Add project' })}
-                onRelinkProject={() => {}}
-                onSetupProject={() => {}}
-                onVerifyProvider={handleVerifyGlobalProvider}
-                onCreateStudy={() => {}}
-                onStartOnboardingChat={() => {}}
-                onAdoptBaseline={() => {}}
-                onAcknowledgeApproval={() => setApprovalReviewed(true)}
-              />
+              {guide}
             </>
           ) : !current.online ? <button type="button" onClick={() => setDialog({ project: current, action: 'Relink' })}>Offline · Relink project</button> :
             !view ? <button type="button" onClick={() => void load(project)}>Project unavailable · Retry</button> :
@@ -1286,31 +1298,17 @@ export function VersionA({
                   {view.initialized ? 'New study' : 'Set up project'}</button>
                 <OpenInIdeButton projectRoot={current.root} editors={desktopEditors} onError={setError} />
               </div>
-              <OnboardingChecklist
-                hasProject={true}
-                projectOnline={current.online}
-                initialized={view.initialized}
-                acpMode={globalAcpMode}
-                defaultProvider={globalDefaultProvider}
-                providers={globalProviders}
-                studies={view.studies}
-                approvalReviewed={approvalReviewed}
-                onAddProject={() => setDialog({ action: 'Add project' })}
-                onRelinkProject={() => setDialog({ project: current, action: 'Relink' })}
-                onSetupProject={() => setDialog({ project: current, action: 'Set up project' })}
-                onVerifyProvider={handleVerifyGlobalProvider}
-                onCreateStudy={() => setDialog({ project: current, action: view.initialized ? 'New study' : 'Set up project' })}
-                onStartOnboardingChat={() => create(current)}
-                onAdoptBaseline={s => setDialog({ project: current, study: s, action: 'Adopt baseline' })}
-                onOpenStudy={renderStudy ? sid => selectStudy(current.id, sid) : undefined}
-                onAcknowledgeApproval={() => setApprovalReviewed(true)}
-              />
+              {guide}
             </>}
         </div>
       )}
     </div>
     </ActivityContext.Provider>
-    {tool && <WorkspaceTools tool={tool} container={rootRef.current} close={() => setTool(null)}
+    {tool && <WorkspaceTools tool={tool}
+      guide={<>
+        <strong>{current ? name(current) : 'MLStack'}{guideStudy && ' / ' + guideStudy.title}</strong>
+        {guide}
+      </>} container={rootRef.current} close={() => setTool(null)}
       theme={prefs.theme} setTheme={setTheme} notifications={prefs.notificationsEnabled}
       toggleNotifications={() => {
         if (!prefs.notificationsEnabled) void requestBrowserNotificationPermission();

@@ -44,7 +44,7 @@ export function OnboardingChecklist({
   onAcknowledgeApproval,
 }: OnboardingChecklistProps) {
   const [collapsed, setCollapsed] = useState(false);
-  const [showProviders, setShowProviders] = useState(false);
+  const [providerExpanded, setShowProviders] = useState<boolean>();
 
   const state = deriveOnboardingChecklist({
     hasProject,
@@ -103,6 +103,7 @@ export function OnboardingChecklist({
           {state.steps.map(step => {
             const isDone = step.status === 'done';
             const isCurrent = step.status === 'current';
+            const showProviders = providerExpanded ?? isCurrent;
             return (
               <li
                 key={step.id}
@@ -150,10 +151,10 @@ export function OnboardingChecklist({
                       <button
                         type="button"
                         className={isDone ? 'btn-ghost btn-compact' : 'btn-primary btn-compact'}
-                        aria-expanded={showProviders || isCurrent}
-                        onClick={() => setShowProviders(prev => !prev)}
+                        aria-expanded={showProviders}
+                        onClick={() => setShowProviders(!showProviders)}
                       >
-                        {showProviders || isCurrent ? 'Hide providers' : isDone ? 'Manage providers' : 'Verify provider'}
+                        {showProviders ? 'Hide providers' : isDone ? 'Manage providers' : 'Verify provider'}
                       </button>
                     )}
                     {step.id === 'study' && projectOnline && initialized && !isDone && (
@@ -175,7 +176,7 @@ export function OnboardingChecklist({
                         </button>
                       </div>
                     )}
-                    {step.id === 'approval' && !isDone && (
+                    {step.id === 'approval' && projectOnline && !isDone && (
                       <div className="row" style={{ gap: 6 }}>
                         {firstStudy && onOpenStudy && (
                           <button
@@ -183,7 +184,7 @@ export function OnboardingChecklist({
                             className="btn-ghost btn-compact"
                             onClick={() => onOpenStudy(firstStudy.id)}
                           >
-                            Open study readiness
+                            Open study
                           </button>
                         )}
                         <button
@@ -197,7 +198,7 @@ export function OnboardingChecklist({
                     )}
                   </div>
                 </div>
-                {step.id === 'provider' && (showProviders || isCurrent) && (
+                {step.id === 'provider' && showProviders && (
                   <div className="onboarding-step-drawer">
                     <ProviderSetupPanel
                       compact
