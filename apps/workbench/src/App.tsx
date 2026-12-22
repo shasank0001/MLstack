@@ -1473,11 +1473,31 @@ function WorkspaceStage({
     requestAnimationFrame(() => evidenceAnchor.current?.scrollIntoView?.({ block: 'start' }));
   }, [handleSelectRun, isStudyFirst, adaptive, open]);
 
+  // Keep the palette action stable as project overviews refresh in the sidebar.
+  const openChat = useRef<() => void>(() => {});
+  openChat.current = () => {
+    if (remoteMonitor || !selectedStudyId) return;
+    if (thread) return open('Chat');
+    const linked = linkedThreads.find(item => !item.archived);
+    if (linked) onSelectThread?.(linked.id);
+    else onNewStudyThread?.(selectedStudyId);
+  };
+
   // Register safe read/navigation actions into the Cmd+K Command Palette (never approve/unlock/apply).
   useEffect(() => {
     if (!onRegisterPaletteActions) return;
     const actions: PaletteWorkspaceAction[] = [];
     if (selectedStudyId) {
+      if (adaptive) {
+        if (!remoteMonitor) actions.push({ id: 'ws:chat', category: 'Navigation', title: 'Open Chat',
+          onSelect: () => openChat.current() });
+        for (const [destination, title] of [
+          ['Runs', 'Open Monitor'], ['Charts', 'Open Charts & lineage'],
+          ['Review', 'Open Review'], ['Automation', 'Open Auto Mode'],
+        ] as const) {
+          actions.push({ id: 'ws:' + destination, category: 'Navigation', title, onSelect: () => open(destination) });
+        }
+      }
       actions.push(
         {
           id: 'ws:refresh',
@@ -1536,7 +1556,7 @@ function WorkspaceStage({
     }
     onRegisterPaletteActions({ actions });
     return () => onRegisterPaletteActions(null);
-  }, [onRegisterPaletteActions, selectedStudyId, runs, isStudyFirst, inspect, refreshAll, adaptive, open]);
+  }, [onRegisterPaletteActions, selectedStudyId, runs, isStudyFirst, inspect, refreshAll, adaptive, open, remoteMonitor]);
 
   const shell = useRef<HTMLDivElement>(null);
   function closePanel() {
@@ -1904,14 +1924,7 @@ function WorkspaceStage({
         activeAutoMode?.last_error ? 'Auto Mode error' :
         readiness && !readiness.approved && selectedStudy?.mode === 'autonomous' ? 'Contract needs approval' :
         studyDetailsLoading ? 'Loading study…' : runsError ? 'Runs unavailable' : runs.length + ' runs'}
-      onChat={remoteMonitor ? undefined : () => {
-        if (thread) open('Chat');
-        else {
-          const linked = linkedThreads.find(item => !item.archived);
-          if (linked) onSelectThread?.(linked.id);
-          else onNewStudyThread?.(selectedStudyId);
-        }
-      }}
+      onChat={remoteMonitor ? undefined : openChat.current}
     />
   );
   const studyContent = (

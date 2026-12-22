@@ -517,10 +517,6 @@ export function VersionA({
   const recordActivity = useCallback((item: Activity) => {
     setEvents(prev => appendActivity(prev, item));
   }, []);
-  const openTool = (target: 'Settings' | 'Inbox' | 'Setup guide') => {
-    if (isMobileViewport) setSidebarHidden(true);
-    setTool(target);
-  };
   const pending = useRef<Conversation['pending']>(new Map()).current;
   const steeringDrafts = useRef<NonNullable<Conversation['steeringDrafts']>>(new Map()).current;
   const steeringStatus = useRef<NonNullable<Conversation['steeringStatus']>>(new Map()).current;
@@ -587,6 +583,11 @@ export function VersionA({
     },
     [updatePrefs],
   );
+
+  const openTool = useCallback((target: 'Settings' | 'Inbox' | 'Setup guide') => {
+    if (isMobileViewport) setSidebarHidden(true);
+    setTool(target);
+  }, [isMobileViewport, setSidebarHidden]);
 
   const cycleTheme = useCallback(() => {
     updatePrefs({ theme: nextThemePreference(prefs.theme) });
@@ -779,7 +780,9 @@ export function VersionA({
 
   useEffect(() => {
     function key(e: KeyboardEvent) {
-      if (dialog || tool || !(e.ctrlKey || e.metaKey)) return;
+      if (dialog || tool || pairModalOpen || !(e.ctrlKey || e.metaKey)) return;
+      // Leave a review or confirmation in control of the keyboard.
+      if (document.querySelector('.modal-card, dialog[open]')) return;
       const lowered = e.key.toLowerCase();
       if (lowered === 'k' && !e.shiftKey) {
         e.preventDefault();
@@ -795,7 +798,7 @@ export function VersionA({
     }
     window.addEventListener('keydown', key);
     return () => window.removeEventListener('keydown', key);
-  }, [dialog, tool, setSidebarHidden]);
+  }, [dialog, tool, pairModalOpen, setSidebarHidden]);
 
   async function submit(data: FormData) {
     if (!dialog) return;
@@ -916,6 +919,13 @@ export function VersionA({
         onSelect: () => setSidebarHidden(prev => !prev),
       },
     );
+    if (adaptive) {
+      const tools = remoteMonitor ? ['Inbox'] as const : ['Inbox', 'Settings', 'Setup guide'] as const;
+      for (const target of tools) {
+        items.push({ id: 'nav:' + target, category: 'Navigation', title: 'Open ' + target,
+          onSelect: () => openTool(target) });
+      }
+    }
     if (!remoteMonitor) items.push(
       {
         id: 'appearance:layout',
@@ -997,7 +1007,7 @@ export function VersionA({
       },
     );
     return items;
-  }, [remoteMonitor, layoutAction, toggleLayout, projects, views, workspacePalette, hidden, current, view, study, prefs.theme, desktopEditors, select, selectStudy, renderStudy, setSidebarHidden, setTheme]);
+  }, [adaptive, openTool, remoteMonitor, layoutAction, toggleLayout, projects, views, workspacePalette, hidden, current, view, study, prefs.theme, desktopEditors, select, selectStudy, renderStudy, setSidebarHidden, setTheme]);
 
   const availableThread =
     activeThread && view?.threads.find(t => t.id === activeThread.id && t.study_id === activeThread.study_id);
