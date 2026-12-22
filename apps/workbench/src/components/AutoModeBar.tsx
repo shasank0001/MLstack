@@ -32,6 +32,8 @@ export interface AutoModeBarProps {
   providers?: ProviderSummary[];
   defaultProvider?: string;
   studyAgentConfig?: StudyAgentConfig;
+  configStatus?: 'loading' | 'saving' | 'ready' | 'failed';
+  onReloadConfig?: () => void;
   studyProviderSessionConfig?: AgentSessionConfig | null;
   studyProviderConfigLoading?: boolean;
   onRefreshStudyModels?: () => void;
@@ -69,6 +71,8 @@ export const AutoModeBar: React.FC<AutoModeBarProps> = ({
   providers = [],
   defaultProvider = '',
   studyAgentConfig,
+  configStatus = 'ready',
+  onReloadConfig,
   studyProviderSessionConfig = null,
   studyProviderConfigLoading = false,
   onRefreshStudyModels,
@@ -113,7 +117,7 @@ export const AutoModeBar: React.FC<AutoModeBarProps> = ({
   const selectedStudyProviderId = studyAgentConfig?.provider || defaultProvider || '';
   const selectedStudyProvider = providers.find(p => p.id === selectedStudyProviderId) ?? null;
   const missing = unavailableChoice(studyAgentConfig ?? {}, providers, studyProviderSessionConfig);
-  const studyProviderReady = !missing && selectedStudyProvider?.authState !== 'auth_required' &&
+  const studyProviderReady = configStatus === 'ready' && !missing && selectedStudyProvider?.authState !== 'auth_required' &&
     !(studyProviderConfigLoading && (studyAgentConfig?.model || studyAgentConfig?.effort)) &&
     (selectedStudyProvider ? selectedStudyProvider.available : agentAvailable);
   const studyEffModel = studyAgentConfig?.model || studyProviderSessionConfig?.currentModel || '';
@@ -212,14 +216,20 @@ export const AutoModeBar: React.FC<AutoModeBarProps> = ({
         </div>
       )}
 
-      {study && providers.length > 0 && onStudyAgentConfigChange && (
+      {configStatus === 'failed' && <div role="alert" className="banner banner-warn">
+        Could not confirm the saved study agent. Reload its settings before starting Auto Mode.
+        <button type="button" onClick={onReloadConfig}>Reload study agent</button>
+      </div>}
+      {configStatus === 'loading' && <small role="status">Loading study agent…</small>}
+      {configStatus === 'saving' && <small role="status">Saving study agent…</small>}
+      {study && configStatus !== 'failed' && configStatus !== 'loading' && providers.length > 0 && onStudyAgentConfigChange && (
         <div className="row" style={{ marginBottom: 8, gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
           <small className="muted">Study agent:</small>
           {missing && <span role="alert">{missing.message}</span>}
           <select
             aria-label="Study provider"
             className="mode-select"
-            disabled={busy || display.isLoopActive}
+            disabled={busy || display.isLoopActive || configStatus === 'saving'}
             value={studyAgentConfig?.provider ?? ''}
             onChange={e => onStudyAgentConfigChange({ provider: e.target.value || null, model: null, effort: null })}
           >
@@ -239,7 +249,7 @@ export const AutoModeBar: React.FC<AutoModeBarProps> = ({
             <select
               aria-label="Study model"
               className="mode-select"
-              disabled={busy || display.isLoopActive}
+              disabled={busy || display.isLoopActive || configStatus === 'saving'}
               value={studyAgentConfig?.model ?? ''}
               onChange={e => onStudyAgentConfigChange({ model: e.target.value || null })}
             >
@@ -258,7 +268,7 @@ export const AutoModeBar: React.FC<AutoModeBarProps> = ({
               <button
                 type="button"
                 className="btn-ghost btn-compact"
-                disabled={busy || display.isLoopActive}
+                disabled={busy || display.isLoopActive || configStatus === 'saving'}
                 onClick={onRefreshStudyModels}
               >
                 Refresh
@@ -274,7 +284,7 @@ export const AutoModeBar: React.FC<AutoModeBarProps> = ({
                 <select
                   aria-label="Study effort"
                   className="mode-select"
-                  disabled={busy || display.isLoopActive}
+                  disabled={busy || display.isLoopActive || configStatus === 'saving'}
                   value={studyAgentConfig?.effort ?? ''}
                   onChange={e => onStudyAgentConfigChange({ effort: e.target.value || null })}
                 >

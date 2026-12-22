@@ -304,3 +304,43 @@ test('catalog changes keep unavailable choices visible and block Send and Retry 
     dom.window.close();
   }
 });
+
+test('Auto Mode requires confirmed agent settings while supervision stays available', async () => {
+  const dom = setupDom();
+  const host = dom.window.document.getElementById('root')!;
+  const root = createRoot(host);
+  let reloads = 0;
+  const render = (status: 'ready' | 'loading' | 'saving' | 'failed', model = 'gpt-5.4') =>
+    act(async () => root.render(<AutoModeBar
+      study={{ id: 's', title: 'Study', hypothesis: 'Example', status: 'active', mode: 'autonomous' }}
+      readiness={{ study_id: 's', title: 'Study', mode: 'autonomous', study_status: 'active',
+        readiness: 'ready', approved: true, ready_for_auto_mode: true, can_start_auto_mode: true,
+        summary: { pass: 1, warn: 0, fail: 0 }, configured_max_concurrent_runs: 1,
+        effective_max_concurrent_runs: 1, checks: [], next_steps: [] }}
+      slotPool={null} autoMode={null} steeringDraft="" onSteeringDraftChange={() => {}} busy={false}
+      agentAvailable providers={SAMPLE_PROVIDERS} defaultProvider="antigravity"
+      configStatus={status} onReloadConfig={() => reloads++}
+      studyAgentConfig={{ provider: 'codex', model, effort: 'low' }}
+      studyProviderSessionConfig={SAMPLE_PROVIDERS[1]!.sessionConfig}
+      onStudyAgentConfigChange={() => {}} onStartAutoMode={async () => { assert.fail('Unexpected start'); }}
+      onStopAutoMode={async () => {}} onPause={async () => {}} onResume={async () => {}}
+      onSteer={async () => true} />));
+  const button = (label: string) => Array.from(host.querySelectorAll('button')).find(b => b.textContent === label)!;
+  try {
+    await render('ready');
+    assert.equal(button('Start Auto Mode').disabled, false);
+    await render('ready', 'retired');
+    assert.ok(button('Start Auto Mode').disabled);
+    assert.match(host.textContent!, /retired.*unavailable/);
+    for (const status of ['loading', 'saving', 'failed'] as const) {
+      await render(status);
+      assert.ok(button('Start Auto Mode').disabled);
+      assert.equal(button('Pause').disabled, false);
+    }
+    await act(async () => button('Reload study agent').click());
+    assert.equal(reloads, 1);
+  } finally {
+    await act(async () => root.unmount());
+    dom.window.close();
+  }
+});

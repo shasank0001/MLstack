@@ -307,6 +307,8 @@ function WorkspaceStage({
       : {},
   );
   const [studyAgentConfig, setStudyAgentConfig] = useState<StudyAgentConfig>({ provider: null, model: null, effort: null });
+  const [configStatus, setConfigStatus] = useState<'loading' | 'saving' | 'ready' | 'failed'>('loading');
+  const [configRetry, setConfigRetry] = useState(0);
   const [studyProviderSessionConfig, setStudyProviderSessionConfig] = useState<AgentSessionConfig | null>(null);
   const [studyProviderConfigLoading, setStudyProviderConfigLoading] = useState(false);
   const [studyOptionsRefreshNonce, setStudyOptionsRefreshNonce] = useState(0);
@@ -587,26 +589,22 @@ function WorkspaceStage({
       return;
     }
     let active = true;
+    setConfigStatus('loading');
     void fetchStudyAgentConfig(selectedStudyId)
       .then(res => {
         if (!active) return;
-        if (res?.config && typeof res.config === 'object') {
-          setStudyAgentConfig({
-            provider: res.config.provider ?? null,
-            model: res.config.model ?? null,
-            effort: res.config.effort ?? null,
-          });
-        } else {
-          setStudyAgentConfig({ provider: null, model: null, effort: null });
+        if (res.study_id !== selectedStudyId || !res.config) {
+          setConfigStatus('failed');
+          return;
         }
+        setStudyAgentConfig(res.config);
+        setConfigStatus('ready');
       })
-      .catch(() => {
-        if (active) setStudyAgentConfig({ provider: null, model: null, effort: null });
-      });
+      .catch(() => { if (active) setConfigStatus('failed'); });
     return () => {
       active = false;
     };
-  }, [fetchStudyAgentConfig, selectedStudyId, remoteMonitor]);
+  }, [fetchStudyAgentConfig, selectedStudyId, remoteMonitor, configRetry]);
 
   useEffect(() => {
     if (!selectedStudyId || remoteMonitor) return;
@@ -727,27 +725,24 @@ function WorkspaceStage({
     [checkProvider, fetchHealth, studyAgentConfig.provider],
   );
 
-  const handleStudyAgentConfigChange = useCallback(
-    (patch: Partial<StudyAgentConfig>) => {
-      const targetId = selectedStudyIdRef.current;
-      if (!targetId) return;
-      if (patch.provider !== undefined) {
-        setStudyProviderSessionConfig(null);
+  const handleStudyAgentConfigChange = async (patch: Partial<StudyAgentConfig>) => {
+    if (!selectedStudyId || configStatus !== 'ready' || remoteMonitor) return;
+    setConfigStatus('saving');
+    try {
+      // Send one partial update per user action, outside React state updaters.
+      const res = await saveStudyAgentConfig(selectedStudyId, patch);
+      if (res.study_id !== selectedStudyId || !res.config) {
+        setConfigStatus('failed');
+        return;
       }
-      setStudyAgentConfig(prev => {
-        const next: StudyAgentConfig = {
-          provider: patch.provider !== undefined ? patch.provider : prev.provider,
-          model: patch.model !== undefined ? patch.model : prev.model,
-          effort: patch.effort !== undefined ? patch.effort : prev.effort,
-        };
-        void saveStudyAgentConfig(targetId, next).catch(err => {
-          setNotice({ kind: 'error', text: err instanceof Error ? err.message : String(err) });
-        });
-        return next;
-      });
-    },
-    [saveStudyAgentConfig],
-  );
+      if (res.config.provider !== studyAgentConfig.provider) setStudyProviderSessionConfig(null);
+      setStudyAgentConfig(res.config);
+      setConfigStatus('ready');
+    } catch {
+      // The write may have reached the daemon. Read the saved choice before starting.
+      setConfigStatus('failed');
+    }
+  };
 
   const handleModelChange = useCallback(
     (nextModel: string) => {
@@ -1663,13 +1658,15 @@ function WorkspaceStage({
           providers={providers}
           defaultProvider={defaultProvider}
           studyAgentConfig={studyAgentConfig}
+          configStatus={remoteMonitor ? undefined : configStatus}
+          onReloadConfig={() => setConfigRetry(n => n + 1)}
           studyProviderSessionConfig={studyProviderSessionConfig}
           studyProviderConfigLoading={studyProviderConfigLoading}
           onRefreshStudyModels={handleRefreshStudyAgentOptions}
           onStudyAgentConfigChange={handleStudyAgentConfigChange}
           onStartAutoMode={remoteMonitor ? undefined : async () => {
             const targetId = selectedStudyIdRef.current;
-            if (!targetId) return;
+            if (!targetId || configStatus !== 'ready') return;
             await runAction('Auto Mode request accepted.', async () => {
               await startAutoMode(targetId, {
                 provider: studyAgentConfig.provider || undefined,
