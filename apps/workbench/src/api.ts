@@ -225,11 +225,11 @@ export function projectApi(project: string, tab: string, thread: string | null, 
   const fetchReadiness = (studyId: string) =>
     apiFetch<StudyReadinessReport>(`/api/studies/${encodeURIComponent(studyId)}/readiness`);
 
-  const fetchRunTree = (studyId: string) =>
-    apiFetch<{ study_id: string; tree: RunTreeNode[] }>(`/api/studies/${encodeURIComponent(studyId)}/tree`);
+  const fetchRunTree = (studyId: string, signal?: AbortSignal) =>
+    apiFetch<{ study_id: string; tree: RunTreeNode[] }>(`/api/studies/${encodeURIComponent(studyId)}/tree`, { signal });
 
-  const fetchReportData = (studyId: string) =>
-    apiFetch<ReportDataResponse>(`/api/studies/${encodeURIComponent(studyId)}/report-data`);
+  const fetchReportData = (studyId: string, signal?: AbortSignal) =>
+    apiFetch<ReportDataResponse>(`/api/studies/${encodeURIComponent(studyId)}/report-data`, { signal });
 
   const fetchDecisionReport = (studyId: string, runId?: string) =>
     apiFetch<DecisionReportResponse>(

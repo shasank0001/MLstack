@@ -6,7 +6,6 @@ import { VersionA, Icon } from './VersionA.js';
 import { getResolvedApiBaseUrl, projectApi, request } from './api.js';
 import { OpenInIdeButton } from './components/OpenInIdeButton.js';
 import { AutoModeBar } from './components/AutoModeBar.js';
-import { ChartsAndTree } from './components/ChartsAndTree.js';
 import { EvidenceAndDecision } from './components/EvidenceAndDecision.js';
 import { ReplicationPlan } from './components/ReplicationPlan.js';
 import { ComparisonMetrics } from './components/ComparisonMetrics.js';
@@ -91,9 +90,7 @@ import type {
   PreparedStudyApprovalResponse,
   PreparedUnlockApprovalResponse,
   ProviderSummary,
-  ReportDataResponse,
   RunListItem,
-  RunTreeNode,
   StatusResponse,
   SteeringSubmitStatus,
   StudyAgentConfig,
@@ -111,6 +108,7 @@ function createTurnId(): string {
   return `turn-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`;
 }
 
+const StudyCharts = React.lazy(() => import('./components/ChartsAndTree.js'));
 const AgentChat = React.lazy(() => import('./components/AgentChat.js'));
 
 export function App() {
@@ -277,12 +275,10 @@ function WorkspaceStage({
     fetchDecisionReport,
     fetchHealth,
     fetchReadiness,
-    fetchReportData,
     fetchRunDetail,
     fetchRunDiff,
     fetchRunLogs,
     fetchRuns,
-    fetchRunTree,
     fetchStatus,
     fetchAgentOptions,
     fetchProviders,
@@ -333,10 +329,8 @@ function WorkspaceStage({
   const [status, setStatus] = useState<StatusResponse | null>(null);
   const [loadedStudyId, setLoadedStudyId] = useState<string | null>(null);
   const [readiness, setReadiness] = useState<StudyReadinessReport | null>(null);
-  const [tree, setTree] = useState<RunTreeNode[]>([]);
   const [runs, setRuns] = useState<RunListItem[]>([]);
   const [runsError, setRunsError] = useState<string | null>(null);
-  const [reportData, setReportData] = useState<ReportDataResponse | null>(null);
   const [decision, setDecision] = useState<DecisionReportResponse | null>(null);
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
   const [evidenceTab, setEvidenceTab] = useState<'decision' | 'diff' | 'logs'>('decision');
@@ -478,10 +472,8 @@ function WorkspaceStage({
 
   const refreshStudyDetails = useCallback(async (targetStudyId: string) => {
     const req = epochGuardRef.current.begin('studyDetails');
-    const [r, t, rep, dec, runListResult] = await Promise.all([
+    const [r, dec, runListResult] = await Promise.all([
       fetchReadiness(targetStudyId).catch(() => null),
-      fetchRunTree(targetStudyId).catch(() => ({ study_id: targetStudyId, tree: [] })),
-      fetchReportData(targetStudyId).catch(() => null),
       fetchDecisionReport(targetStudyId).catch(() => null),
       fetchRuns(targetStudyId).then(
         res => ({ ok: true as const, runs: res.runs }),
@@ -490,8 +482,6 @@ function WorkspaceStage({
     ]);
     if (!req.isCurrent() || selectedStudyIdRef.current !== targetStudyId) return;
     setReadiness(r);
-    setTree(t.tree);
-    setReportData(rep);
     setDecision(dec);
     if (runListResult.ok) {
       setRuns(runListResult.runs);
@@ -500,7 +490,7 @@ function WorkspaceStage({
       setRunsError(runListResult.error);
     }
     setLoadedStudyId(targetStudyId);
-  }, [fetchReadiness, fetchRunTree, fetchReportData, fetchDecisionReport, fetchRuns]);
+  }, [fetchReadiness, fetchDecisionReport, fetchRuns]);
 
   const refreshAll = useCallback(async () => {
     const req = epochGuardRef.current.begin('status');
@@ -524,10 +514,8 @@ function WorkspaceStage({
         epochGuardRef.current.invalidate('studyDetails');
         setLoadedStudyId(null);
         setReadiness(null);
-        setTree(prev => (prev.length === 0 ? prev : []));
         setRuns(prev => (prev.length === 0 ? prev : []));
         setRunsError(null);
-        setReportData(null);
         setDecision(null);
       }
     } catch (error) {
@@ -1748,12 +1736,10 @@ function WorkspaceStage({
 
       {(!adaptive || page === 'Charts') && (
       <ErrorBoundary title="Charts & Lineage Tree" resetKey={selectedStudyId}>
-        <ChartsAndTree
-          reportData={reportData}
-          tree={tree}
-          selectedRunId={selectedRunId}
-          onSelectRun={inspect}
-        />
+        <React.Suspense fallback={<LoadingState label="Loading study charts…" />}>
+          <StudyCharts key={JSON.stringify([projectId, selectedStudyId])} api={api}
+            studyId={selectedStudyId} runs={runs} selectedRunId={selectedRunId} onSelectRun={inspect} />
+        </React.Suspense>
       </ErrorBoundary>
       )}
 

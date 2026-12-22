@@ -571,10 +571,9 @@ test('Sprint 24 Wave 3 (4): DiffWorkerPoolProvider, ChartsAndTree axes/tooltips,
     // 3. ChartsAndTree axis labels, ticks, and hover/focus tooltips
     const reportData: ReportDataResponse = {
       report: {
-        study_id: 'study-1',
+        study: { id: 'study-1', protocol_epoch: 1 },
         metric: 'val_loss',
         direction: 'minimize',
-        current_epoch: 1,
         epochs: [
           {
             protocol_epoch: 1,
@@ -588,7 +587,7 @@ test('Sprint 24 Wave 3 (4): DiffWorkerPoolProvider, ChartsAndTree axes/tooltips,
             ],
           },
         ],
-        runs: [],
+        rows: [],
       },
       jobs: [],
     };

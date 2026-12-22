@@ -283,12 +283,11 @@ export interface ReportEpochSeries {
 
 export interface ReportDataResponse {
   report: {
-    study_id: string;
+    study: { id: string; protocol_epoch: number };
     metric: string;
     direction: 'maximize' | 'minimize';
-    current_epoch: number;
     epochs: ReportEpochSeries[];
-    runs: Array<{
+    rows: Array<{
       id: string;
       name: string;
       status: string;

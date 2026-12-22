@@ -1,11 +1,50 @@
-import React, { useState } from 'react';
-import type { JobSummary, ReportDataResponse, ReportEpochSeries, RunTreeNode } from '../types.js';
+import React, { useEffect, useState } from 'react';
+import type { projectApi } from '../api.js';
+import type { JobSummary, ReportDataResponse, ReportEpochSeries, RunListItem, RunTreeNode } from '../types.js';
+import { LoadingState } from './ui/PanelState.js';
 
 export interface ChartsAndTreeProps {
   reportData: ReportDataResponse | null;
-  tree: RunTreeNode[];
+  tree: RunTreeNode[] | null;
   selectedRunId: string | null;
   onSelectRun: (runId: string) => void;
+}
+
+type StudyChartsProps = Pick<ChartsAndTreeProps, 'selectedRunId' | 'onSelectRun'> & {
+  api: Pick<ReturnType<typeof projectApi>, 'fetchRunTree' | 'fetchReportData'>;
+  studyId: string;
+  runs: RunListItem[];
+};
+
+// Mounted per project and study. Only the visible panel needs the full metric history.
+export default function StudyCharts({ api, studyId, runs, ...selection }: StudyChartsProps) {
+  const [data, setData] = useState<Pick<ChartsAndTreeProps, 'tree' | 'reportData'> | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    void Promise.allSettled([
+      api.fetchRunTree(studyId, signal),
+      api.fetchReportData(studyId, signal),
+    ]).then(([lineage, metrics]) => {
+      if (signal.aborted) return;
+      setData({
+        tree: lineage.status === 'fulfilled' && lineage.value.study_id === studyId ? lineage.value.tree : null,
+        reportData: metrics.status === 'fulfilled' && metrics.value.report.study?.id === studyId ? metrics.value : null,
+      });
+    });
+    return () => controller.abort();
+  }, [api, studyId, runs, attempt]);
+
+  if (!data) return <LoadingState label="Loading study charts…" />;
+  return <>
+    {(!data.tree || !data.reportData) && <div className="row" role="status">
+      {!data.tree && <span>Run lineage unavailable.</span>}
+      {!data.reportData && <span>Study metrics unavailable.</span>}
+      <button type="button" onClick={() => { setData(null); setAttempt(n => n + 1); }}>Retry charts</button>
+    </div>}
+    {(data.tree || data.reportData) && <ChartsAndTree {...selection} {...data} />}
+  </>;
 }
 
 const EPOCH_COLORS = ['#38bdf8', '#a78bfa', '#f59e0b', '#ec4899'];
@@ -528,7 +567,7 @@ export const ChartsAndTree: React.FC<ChartsAndTreeProps> = ({
         )}
       </div>
 
-      <div className="chart-grid">
+      {reportData && <div className="chart-grid">
         <TrajectoryChart
           epochs={epochs}
           metric={metric}
@@ -542,11 +581,11 @@ export const ChartsAndTree: React.FC<ChartsAndTreeProps> = ({
           selectedRunId={selectedRunId}
           onSelectRun={onSelectRun}
         />
-      </div>
+      </div>}
 
       {reportData && <LiveTelemetryStrip jobs={reportData.jobs} onSelectRun={onSelectRun} />}
 
-      <div style={{ marginTop: 14 }}>
+      {tree && <div style={{ marginTop: 14 }}>
         <div className="muted" style={{ marginBottom: 6 }}>
           Experiment Lineage Tree (click any run to inspect diff &amp; logs)
         </div>
@@ -559,7 +598,7 @@ export const ChartsAndTree: React.FC<ChartsAndTreeProps> = ({
             <TreeBranch key={root.id} node={root} selectedRunId={selectedRunId} onSelectRun={onSelectRun} />
           ))
         )}
-      </div>
+      </div>}
     </div>
   );
 };
