@@ -88,7 +88,6 @@ export function studyDestination(
   priorAuto?: LiveAutoModeStatus | null,
   auto?: LiveAutoModeStatus | null,
 ) {
-  if (!previous) return null;
   const next = runDestination(previous, current, studyId);
   if (!auto || auto.study_id !== studyId) return next;
   if (auto.loop_active) return next === 'Review' ? null : next;

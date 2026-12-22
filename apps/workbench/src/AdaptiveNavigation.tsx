@@ -21,7 +21,7 @@ export function useAdaptiveNavigation(options: {
   const [follow, setFollow] = useState(() => {
     try { return sessionStorage.getItem(preference) !== 'off'; } catch { return true; }
   });
-  const previous = useRef<{ scope: string; runs: RunListItem[]; auto?: LiveAutoModeStatus | null } | null>(null);
+  const previous = useRef<{ scope: string; runs: RunListItem[] | null; auto?: LiveAutoModeStatus | null } | null>(null);
   const open = useCallback((destination: Destination) => {
     setPending(null);
     setPage(destination);
@@ -32,12 +32,15 @@ export function useAdaptiveNavigation(options: {
       setPending(null);
       return;
     }
-    // Status arrives before the run list. Wait for the matching refresh before navigating.
-    if (!snapshot || previous.current?.runs === snapshot) return;
     const prior = previous.current?.scope === preference ? previous.current : null;
+    if (!prior || (auto?.loop_active && pending === 'Review')) setPending(null);
+    // Remember a live coordinator even if its first run list is still in flight.
+    if (auto?.loop_active && auto.study_id === studyId) {
+      previous.current = { scope: preference, runs: prior?.runs ?? null, auto };
+    }
+    if (!snapshot || prior?.runs === snapshot) return;
     const next = studyDestination(prior?.runs ?? null, snapshot, studyId, prior?.auto, auto);
     previous.current = { scope: preference, runs: snapshot, auto };
-    if (!prior || auto?.loop_active && pending === 'Review') setPending(null);
     if (!next) return;
     if (next === page) {
       setPending(null);

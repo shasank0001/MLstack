@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
 import { act } from 'react';
 import { useAdaptiveNavigation, AdaptiveNavigation } from '../src/AdaptiveNavigation.js';
-import type { RunListItem } from '../src/types.js';
+import type { LiveAutoModeStatus, RunListItem } from '../src/types.js';
 
 test('adaptive navigation defers a completion while editing and does not replay snapshots', async () => {
   const { window } = new JSDOM('<main></main>', { pretendToBeVisual: true });
@@ -41,6 +41,32 @@ test('adaptive navigation defers a completion while editing and does not replay 
     await click('Chat');
     await show('completed');
     assert.equal(selected(), 'Chat');
+  } finally {
+    await act(async () => root.unmount());
+    window.close();
+  }
+});
+
+test('a coordinator stopping before the first run list arrives still offers its outcome once', async () => {
+  const { window } = new JSDOM('<main></main>', { pretendToBeVisual: true });
+  Object.assign(globalThis, { window, document: window.document, IS_REACT_ACT_ENVIRONMENT: true });
+  const { createRoot } = await import('react-dom/client');
+  const host = window.document.querySelector('main')!;
+  const root = createRoot(host);
+  function Fixture({ active }: { active: boolean }) {
+    const nav = useAdaptiveNavigation({
+      enabled: true, studyId: 's', projectId: 'p', hasThread: true, occupied: true,
+      auto: { study_id: 's', started_at: 'a', state: active ? 'running' : 'stopped', loop_active: active } as LiveAutoModeStatus,
+      snapshot: active ? null : [{ id: 'r', study_id: 's', status: 'completed' } as RunListItem],
+    });
+    return <AdaptiveNavigation navigation={nav} onChat={() => nav.open('Chat')} status=""/>;
+  }
+  try {
+    await act(async () => root.render(<Fixture active/>));
+    await act(async () => root.render(<Fixture active={false}/>));
+    assert.match(host.textContent!, /Open Review/);
+    await act(async () => root.render(<Fixture active/>));
+    assert.doesNotMatch(host.textContent!, /Open Review/);
   } finally {
     await act(async () => root.unmount());
     window.close();
