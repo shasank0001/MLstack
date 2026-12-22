@@ -125,3 +125,82 @@ test('Version A keeps matching IDs, search, activity, drafts and late reads scop
     window.close();
   }
 });
+
+test('paired monitoring skips chat selection and hides the workspace when access is revoked', async () => {
+  const { window } = new JSDOM('<main></main>');
+  Object.assign(globalThis, { window, document: window.document, IS_REACT_ACT_ENVIRONMENT: true });
+  const { createRoot } = await import('react-dom/client');
+  const host = document.querySelector('main')!;
+  const root = createRoot(host);
+  const original = globalThis.fetch;
+  const requests: string[] = [];
+  let revoked = false;
+  globalThis.fetch = async path => {
+    requests.push(String(path));
+    if (revoked) return Response.json({ error: 'Session required' }, { status: 403 });
+    if (String(path) === '/api/projects') return Response.json({
+      launch: 'p', session_role: 'remote-monitor', access: 'test', projects: [{ id: 'p', root: '/repo', online: true }],
+    });
+    return Response.json({ project_id: 'p', initialized: true, studies: [{ id: 's', title: 'Study' }],
+      threads: [{ id: 'a', title: 'Private chat', study_id: 's', archived: 0 }] });
+  };
+  try {
+    await act(async () => root.render(<VersionA adaptive render={() => <div>Unexpected chat</div>}
+      renderStudy={props => props.remoteMonitor && <div>Monitoring {props.studyId}</div>}/>));
+    assert.match(host.textContent!, /Monitoring s/);
+    assert.doesNotMatch(host.textContent!, /New thread|Private chat|New study|Add project|Unexpected chat|Setup guide/);
+    assert.equal(requests.some(url => url.includes('/threads/')), false);
+    revoked = true;
+    await act(async () => { window.dispatchEvent(new window.Event('online')); });
+    assert.match(host.textContent!, /Pairing ended/);
+    assert.doesNotMatch(host.textContent!, /Monitoring s/);
+  } finally {
+    globalThis.fetch = original;
+    await act(async () => root.unmount());
+    window.close();
+  }
+});
+
+test('a temporary outage retries the registry and keeps the mounted conversation through overview errors', async () => {
+  const { window } = new JSDOM('<main></main>');
+  Object.assign(globalThis, { window, document: window.document, IS_REACT_ACT_ENVIRONMENT: true });
+  const { createRoot } = await import('react-dom/client');
+  const host = document.querySelector('main')!;
+  const root = createRoot(host);
+  const original = globalThis.fetch;
+  let offline = 'registry';
+  const thread = { id: 'a', study_id: 's', project_id: 'p', title: 'Chat', archived: 0 };
+  globalThis.fetch = async path => {
+    const url = String(path);
+    if (url === '/api/projects') {
+      if (offline === 'registry') throw new Error('Network unavailable');
+      return Response.json({ launch: 'p', access: 'test', projects: [{ id: 'p', root: '/repo', online: true }] });
+    }
+    if (url.endsWith('/overview')) {
+      if (offline === 'overview') return Response.json({ error: 'Busy' }, { status: 503 });
+      return Response.json({ project_id: 'p', initialized: true, studies: [], threads: [thread] });
+    }
+    return Response.json(thread);
+  };
+  const retry = async (failure: string) => act(async () => {
+    offline = failure;
+    window.dispatchEvent(new window.Event('online'));
+  });
+  try {
+    await act(async () => root.render(<VersionA render={() => <textarea aria-label="draft"/>}/>));
+    assert.match(host.textContent!, /Network unavailable/);
+    await retry('');
+    const composer = host.querySelector('textarea')!;
+    composer.value = 'unsent';
+    await retry('overview');
+    assert.match(host.textContent!, /Retrying/);
+    assert.equal(host.querySelector('textarea'), composer);
+    await retry('');
+    assert.doesNotMatch(host.textContent!, /Retrying/);
+    assert.equal(host.querySelector('textarea')?.value, 'unsent');
+  } finally {
+    globalThis.fetch = original;
+    await act(async () => root.unmount());
+    window.close();
+  }
+});

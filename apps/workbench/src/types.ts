@@ -851,6 +851,7 @@ export interface SteeringSubmitStatus {
 }
 
 export interface Registry {
+  session_role?: 'desktop-admin' | 'browser-local' | 'remote-monitor' | 'coordinator';
   launch: string | null;
   access: string;
   warning?: string;
@@ -960,6 +961,7 @@ export interface Conversation {
 }
 
 export interface StudyWorkspaceProps {
+  remoteMonitor?: boolean;
   projectId: string;
   projectRoot: string;
   editors?: DesktopEditorInfo[];

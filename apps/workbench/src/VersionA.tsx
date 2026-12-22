@@ -15,7 +15,7 @@ import {
   SquarePen,
   Sun,
 } from 'lucide-react';
-import { checkGlobalProvider, fetchGlobalProviders, pickFolder, request } from './api.js';
+import { checkGlobalProvider, fetchGlobalProviders, pickFolder, request, RequestError } from './api.js';
 import { DiffWorkerPoolProvider } from './components/DiffWorkerPoolProvider.js';
 import { OnboardingChecklist } from './components/OnboardingChecklist.js';
 import { OpenInIdeButton } from './components/OpenInIdeButton.js';
@@ -472,6 +472,9 @@ export function VersionA({
 }) {
   const initialPrefs = useMemo(() => loadPreferences(), []);
   const [registry, setRegistry] = useState<Registry>();
+  const remoteMonitor = registry?.session_role === 'remote-monitor';
+  const [registryFailure, setRegistryFailure] = useState<{ message: string; denied: boolean } | null>(null);
+  const pairingEnded = remoteMonitor && registryFailure?.denied;
   const [views, setViews] = useState(new Map<string, Overview>());
   const [project, setProject] = useState('');
   const [activeView, setActiveView] = useState<ActiveView>(null);
@@ -682,20 +685,37 @@ export function VersionA({
       try {
         const data = await request<Registry>('/api/projects');
         const map = new Map<string, Overview>();
+        const unavailable = new Set<string>();
         await Promise.all(
           data.projects.filter(p => p.online).map(async p => {
             try {
               const value = await request<Overview>(base(p.id) + '/overview');
-              if (value.project_id === p.id) map.set(p.id, value);
-            } catch {
-              /* Leave unreadable projects unavailable until the next refresh. */
+              if (value.project_id === p.id) {
+                // Paired phones enter the study monitor even if the project has saved chats.
+                map.set(p.id, data.session_role === 'remote-monitor' ? { ...value, threads: [] } : value);
+              }
+            } catch (error) {
+              if (error instanceof RequestError && [401, 403].includes(error.status)) {
+                if (data.session_role === 'remote-monitor') throw error;
+              } else if (!(error instanceof RequestError) || error.status >= 500) {
+                unavailable.add(p.id);
+              }
             }
           }),
         );
         if (ticket !== refresh.current) return;
         drafts.temporary = Boolean(data.warning);
         setRegistry(data);
-        setViews(map);
+        setRegistryFailure(unavailable.size ? { message: 'Some project details are unavailable. Retrying…', denied: false } : null);
+        setViews(previous => {
+          // A transient overview outage must not unmount an active composer.
+          const next = new Map(map);
+          for (const id of unavailable) {
+            const cached = previous.get(id);
+            if (cached) next.set(id, data.session_role === 'remote-monitor' ? { ...cached, threads: [] } : cached);
+          }
+          return next;
+        });
         if (target !== undefined && origin === navigation.current) {
           const id = data.projects.find(p => p.id === (target || data.launch))?.id ?? data.projects[0]?.id ?? '';
           if (requestedStudyId && supportsStudies) {
@@ -705,7 +725,10 @@ export function VersionA({
           }
         }
       } catch (e) {
-        if (ticket === refresh.current) setError(String(e));
+        if (ticket === refresh.current) {
+          const denied = e instanceof RequestError && [401, 403].includes(e.status);
+          setRegistryFailure({ message: e instanceof Error ? e.message : String(e), denied });
+        }
       }
     },
     [select, selectStudy, supportsStudies, drafts],
@@ -737,10 +760,15 @@ export function VersionA({
   }, [load]);
 
   useEffect(() => {
-    if (dialog || !registry) return;
-    const timer = setTimeout(() => void load(), 4000);
-    return () => clearTimeout(timer);
-  }, [dialog, registry, load]);
+    if (dialog || pairingEnded || (!registry && !registryFailure)) return;
+    const retry = () => void load(!registry || (registryFailure && !activeView) ? project : undefined);
+    const timer = setTimeout(retry, 4000);
+    window.addEventListener('online', retry);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener('online', retry);
+    };
+  }, [dialog, registry, registryFailure, pairingEnded, activeView, project, load]);
 
   useEffect(() => {
     function key(e: KeyboardEvent) {
@@ -880,6 +908,8 @@ export function VersionA({
         keywords: ['sidebar', 'panel'],
         onSelect: () => setSidebarHidden(prev => !prev),
       },
+    );
+    if (!remoteMonitor) items.push(
       {
         id: 'nav:add-project',
         category: 'Navigation',
@@ -888,7 +918,7 @@ export function VersionA({
         onSelect: () => setDialog({ action: 'Add project' }),
       },
     );
-    if (current && view) {
+    if (!remoteMonitor && current && view) {
       items.push({
         id: 'nav:new-study',
         category: 'Navigation',
@@ -953,7 +983,7 @@ export function VersionA({
       },
     );
     return items;
-  }, [projects, views, workspacePalette, hidden, current, view, study, prefs.theme, desktopEditors, select, selectStudy, renderStudy, setSidebarHidden, setTheme]);
+  }, [remoteMonitor, projects, views, workspacePalette, hidden, current, view, study, prefs.theme, desktopEditors, select, selectStudy, renderStudy, setSidebarHidden, setTheme]);
 
   const availableThread =
     activeThread && view?.threads.find(t => t.id === activeThread.id && t.study_id === activeThread.study_id);
@@ -966,7 +996,7 @@ export function VersionA({
   const showingWelcome = !resolvedThread && !(activeView?.kind === 'study' && renderStudy && current?.online && availableStudy);
 
   const hasRegistry = Boolean(registry);
-  const showProviders = showingWelcome || tool === 'Settings' || tool === 'Setup guide';
+  const showProviders = !remoteMonitor && (showingWelcome || tool === 'Settings' || tool === 'Setup guide');
   useEffect(() => {
     if (!hasRegistry || !showProviders) return;
     let active = true;
@@ -1053,6 +1083,15 @@ export function VersionA({
         onAcknowledgeApproval={() => setReviewedProjects(prev => new Set(prev).add(project))}
       />;
 
+  if (pairingEnded) return (
+    <div className={'version-a' + (dark ? ' dark' : '')}>
+      <section className="welcome" role="alert">
+        <h1>Pairing ended</h1>
+        <p>Open Pair Phone in MLStack Desktop and scan a new QR code to reconnect.</p>
+      </section>
+    </div>
+  );
+
   const sidebarContent = (
     <aside aria-label="Workspace sidebar">
       <div className="bar">
@@ -1069,7 +1108,7 @@ export function VersionA({
         </button>
         <button type="button" aria-label="Switch theme" title={themeTitle} onClick={cycleTheme}>{themeIcon}</button>
       </div>
-      <div className="bar search"><Icon kind="search"/><input ref={input} placeholder="Search studies & threads" aria-label="Search studies and threads"
+      <div className="bar search"><Icon kind="search"/><input ref={input} placeholder={remoteMonitor ? 'Search studies' : 'Search studies & threads'} aria-label={remoteMonitor ? 'Search studies' : 'Search studies and threads'}
         value={search} onChange={e => setSearch(e.target.value)} onKeyDown={e => {
           if (e.key === 'Escape') setSearch('');
           if (e.key === 'Enter' || e.key === 'ArrowDown') {
@@ -1078,7 +1117,7 @@ export function VersionA({
             else first?.focus();
           }
         }}/>
-        <button type="button" aria-label="New thread" disabled={!current?.online || !view} onClick={() => current && create(current, study)}><Icon kind="edit"/></button>
+        {!remoteMonitor && <button type="button" aria-label="New thread" disabled={!current?.online || !view} onClick={() => current && create(current, study)}><Icon kind="edit"/></button>}
       </div>
       {adaptive && projects.some(p => views.get(p.id)?.threads.some(t => t.archived)) && !query &&
         <button type="button" className="archive-toggle" aria-pressed={showArchived}
@@ -1144,10 +1183,10 @@ export function VersionA({
                           drafts.get(conversationKey({ ...t, project_id: p.id }))?.draft ? 'Draft' : ''}</small>
                       </button>
                     ))}
-                    <button type="button" className="entry-new" onClick={() => create(p, s)}>＋ New thread</button>
+                    {!remoteMonitor && <button type="button" className="entry-new" onClick={() => create(p, s)}>＋ New thread</button>}
                   </div>;
                 })}
-                {(!query || repoThreads.length > 0) && (
+                {!remoteMonitor && (!query || repoThreads.length > 0) && (
                   <details open>
                     <summary><Icon kind="edit" />Repo Threads</summary>
                     {repoThreads.map(t => (
@@ -1172,10 +1211,11 @@ export function VersionA({
         })}
         {query && ![...views.values()].some(v => v.threads.some(matches) || v.studies.some(matches)) && <p>No matching studies or threads</p>}
       </div>
-      {adaptive && <div className="workspace-actions">
+      {(adaptive || remoteMonitor) && <div className="workspace-actions">
         <button type="button" onClick={() => openTool('Inbox')}><Inbox size={15}/>Inbox</button>
-        <button type="button" onClick={() => openTool('Settings')}><Settings size={15}/>Settings</button>
+        {!remoteMonitor && <button type="button" onClick={() => openTool('Settings')}><Settings size={15}/>Settings</button>}
       </div>}
+      {remoteMonitor ? <p className="muted">Paired monitor · Use Desktop for chat, setup and approvals.</p> : <>
       {adaptive && <button type="button" onClick={() => openTool('Setup guide')}><ListChecks size={15}/>Setup guide</button>}
       {onToggleAdaptive && (
         <button type="button" aria-pressed={adaptive} onClick={onToggleAdaptive}>
@@ -1198,6 +1238,7 @@ export function VersionA({
             <button type="button" key={action} onClick={() => setDialog({ action, project: current, thread: activeThread })}>{action}</button>)}
           <button type="button" onClick={() => setDialog({ action: 'Forget project', project: current })}>Forget project</button>
         </details>
+      </>}
       </>}
     </aside>
   );
@@ -1227,12 +1268,13 @@ export function VersionA({
       <RecoveryBanner
         storageStatus={registry?.storage_status}
         warning={registry?.warning}
-        fetchError={error || null}
-        onRetryStorage={() => void load(project)}
-        onDismissError={() => setError('')}
+        fetchError={registryFailure?.message ?? (error || null)}
+        onRetryStorage={() => void load(activeView && registryFailure ? undefined : project)}
+        onDismissError={registryFailure ? undefined : () => setError('')}
       />
       {activeView?.kind === 'study' && renderStudy && registry && current?.online && availableStudy ? (
         renderStudy({
+          remoteMonitor,
           projectId: current.id,
           projectRoot: current.root,
           editors: desktopEditors,
@@ -1293,7 +1335,10 @@ export function VersionA({
       ) : (
         <div className="welcome">
           <Icon kind="study"/><h1>{current ? name(current) : 'MLStack'}</h1><small>{current?.root}</small>
-          {!registry ? <p>Opening workspace…</p> : !current ? (
+          {!registry ? <p>Opening workspace…</p> : remoteMonitor ? (
+            <><p>Open an available study from the sidebar. Create or relink projects on Desktop.</p>
+              <button onClick={() => void load(project)}>Refresh studies</button></>
+          ) : !current ? (
             <>
               <button type="button" onClick={() => setDialog({ action: 'Add project' })}>Add project</button>
               {guide}

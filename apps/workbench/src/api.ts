@@ -100,6 +100,12 @@ function readSessionToken(): string {
   return fromQuery ?? '';
 }
 
+export class RequestError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message);
+  }
+}
+
 export async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const bootstrap = await resolveDesktopBootstrap();
   const headers = new Headers(init.headers ?? {});
@@ -127,7 +133,7 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
       parsed && typeof parsed === 'object' && 'error' in parsed && typeof (parsed as { error: unknown }).error === 'string'
         ? (parsed as { error: string }).error
         : `Request failed (${res.status})`;
-    throw new Error(errMsg);
+    throw new RequestError(res.status, errMsg);
   }
   return parsed as T;
 }

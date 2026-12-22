@@ -63,7 +63,7 @@ export function useAdaptiveNavigation(options: {
 
 export function AdaptiveNavigation({ navigation, onChat, status }: {
   navigation: ReturnType<typeof useAdaptiveNavigation>;
-  onChat: () => void;
+  onChat?: () => void;
   status: string;
 }) {
   const { page, open, pending, follow, toggleFollow } = navigation;
@@ -71,7 +71,7 @@ export function AdaptiveNavigation({ navigation, onChat, status }: {
   return (
     <div className="adaptive-navigation">
       <nav aria-label="Study workspace">
-        <button aria-pressed={page === 'Chat'} onClick={onChat}><MessageSquare />Chat</button>
+        {onChat && <button aria-pressed={page === 'Chat'} onClick={onChat}><MessageSquare />Chat</button>}
         <button aria-pressed={monitor} onClick={() => open('Runs')}><Activity />Monitor</button>
         <button aria-pressed={page === 'Review'} onClick={() => open('Review')}><FileCheck2 />Review</button>
         <button aria-pressed={page === 'Automation'} onClick={() => open('Automation')}><SlidersHorizontal />Auto Mode</button>

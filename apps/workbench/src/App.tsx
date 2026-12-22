@@ -162,8 +162,9 @@ export function App() {
       )}
       renderStudy={(props: StudyWorkspaceProps) => (
         <WorkspaceStage
-          adaptiveLayout={adaptive}
-          key={`study-view:${props.projectId}:${props.studyId}`}
+          adaptiveLayout={adaptive || Boolean(props.remoteMonitor)}
+          remoteMonitor={props.remoteMonitor}
+          key={`study-view:${Boolean(props.remoteMonitor)}:${props.projectId}:${props.studyId}`}
           projectId={props.projectId}
           projectRoot={props.projectRoot}
           editors={props.editors}
@@ -195,6 +196,7 @@ export function App() {
 
 interface WorkspaceStageProps {
   adaptiveLayout: boolean;
+  remoteMonitor?: boolean;
   projectId: string;
   projectRoot?: string;
   editors?: DesktopEditorInfo[];
@@ -227,6 +229,7 @@ interface WorkspaceStageProps {
 
 function WorkspaceStage({
   adaptiveLayout,
+  remoteMonitor = false,
   projectId,
   projectRoot,
   editors = [],
@@ -303,7 +306,7 @@ function WorkspaceStage({
     Boolean(thread && ((pending?.has(key) ?? false) || thread.messages.some(m => m.status === 'running'))),
   );
   const scope = studyScopeKey(selectedStudyId);
-  useEffect(() => () => { void api.invalidate().catch(() => {}); }, [api]);
+  useEffect(() => () => { if (!remoteMonitor) void api.invalidate().catch(() => {}); }, [api, remoteMonitor]);
 
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [providers, setProviders] = useState<ProviderSummary[]>([]);
@@ -392,6 +395,14 @@ function WorkspaceStage({
       chatState.draftByScope[scope] || selectedRunId || compareCandidateId),
   });
   const { page, open } = navigation;
+  const reviewRequested = useRef(false);
+  useEffect(() => {
+    // Switching adaptive destinations unmounts the dialog. Discard its daemon binding too.
+    if (reviewRequested.current) {
+      reviewRequested.current = false;
+      void api.invalidate().catch(() => {});
+    }
+  }, [adaptive, page, api]);
   const inspectorVisible = adaptive ? page === 'Runs' || page === 'Review' : isStudyFirst || panel;
   const tabClientIdRef = useRef<string>(tab);
   const syncRef = useRef<() => Promise<void>>(async () => {});
@@ -552,6 +563,7 @@ function WorkspaceStage({
   }, [refreshAll]);
 
   useEffect(() => {
+    if (remoteMonitor) return;
     let active = true;
     void fetchProviders()
       .then(res => {
@@ -565,9 +577,10 @@ function WorkspaceStage({
     return () => {
       active = false;
     };
-  }, [fetchProviders]);
+  }, [fetchProviders, remoteMonitor]);
 
   useEffect(() => {
+    if (!thread) return;
     const targetProvider = selectedProvider || undefined;
     const req = epochGuardRef.current.begin('agentOptions');
     // Immediately clear stale catalog from any previous provider so it never bleeds across switches.
@@ -606,10 +619,10 @@ function WorkspaceStage({
     return () => {
       epochGuardRef.current.invalidate('agentOptions');
     };
-  }, [fetchAgentOptions, selectedProvider, agentOptionsRefreshNonce]);
+  }, [fetchAgentOptions, selectedProvider, agentOptionsRefreshNonce, thread?.id]);
 
   useEffect(() => {
-    if (!selectedStudyId) {
+    if (!selectedStudyId || remoteMonitor) {
       setStudyAgentConfig({ provider: null, model: null, effort: null });
       setStudyProviderSessionConfig(null);
       setStudyProviderConfigLoading(false);
@@ -635,10 +648,10 @@ function WorkspaceStage({
     return () => {
       active = false;
     };
-  }, [fetchStudyAgentConfig, selectedStudyId]);
+  }, [fetchStudyAgentConfig, selectedStudyId, remoteMonitor]);
 
   useEffect(() => {
-    if (!selectedStudyId) return;
+    if (!selectedStudyId || remoteMonitor) return;
     const req = epochGuardRef.current.begin('studyAgentOptions');
     const effProvider = studyAgentConfig.provider || defaultProvider || undefined;
     // Immediately clear stale study provider catalog before probing or switching.
@@ -667,7 +680,7 @@ function WorkspaceStage({
     return () => {
       epochGuardRef.current.invalidate('studyAgentOptions');
     };
-  }, [fetchAgentOptions, selectedStudyId, studyAgentConfig.provider, defaultProvider, providers, studyOptionsRefreshNonce]);
+  }, [fetchAgentOptions, selectedStudyId, studyAgentConfig.provider, defaultProvider, providers, studyOptionsRefreshNonce, remoteMonitor]);
 
   const rememberConversationPick = useCallback((provider: string, model: string, effort: string) => {
     if (!drafts || !thread) return;
@@ -1345,6 +1358,7 @@ function WorkspaceStage({
   };
 
   const handlePrepare = async <T,>(fn: () => Promise<T>): Promise<T | null> => {
+    reviewRequested.current = true;
     setNotice(null);
     try {
       return await fn();
@@ -1675,7 +1689,7 @@ function WorkspaceStage({
           studyProviderConfigLoading={studyProviderConfigLoading}
           onRefreshStudyModels={handleRefreshStudyAgentOptions}
           onStudyAgentConfigChange={handleStudyAgentConfigChange}
-          onStartAutoMode={async () => {
+          onStartAutoMode={remoteMonitor ? undefined : async () => {
             const targetId = selectedStudyIdRef.current;
             if (!targetId) return;
             await runAction('Auto Mode request accepted.', async () => {
@@ -1716,6 +1730,7 @@ function WorkspaceStage({
       {(!adaptive || page === 'Automation') && (
       <ErrorBoundary title="Study Readiness" resetKey={selectedStudyId}>
         <ReadinessCard
+          remoteMonitor={remoteMonitor}
           projectRoot={resolvedProjectRoot}
           projectId={projectId}
           study={selectedStudy}
@@ -1779,7 +1794,7 @@ function WorkspaceStage({
             if (selectedStudyId) void refreshStudyDetails(selectedStudyId);
           }}
           onOpenNewThread={
-            selectedStudyId && onNewStudyThread
+            !remoteMonitor && selectedStudyId && onNewStudyThread
               ? () => onNewStudyThread(selectedStudyId)
               : undefined
           }
@@ -1794,7 +1809,7 @@ function WorkspaceStage({
 
       {(!adaptive || page === 'Review') && (
       <>
-      {adaptive && evidenceTab === 'decision' && !runsError && (
+      {adaptive && !remoteMonitor && evidenceTab === 'decision' && !runsError && (
         <ReplicationPlan runs={runs} studyId={selectedStudyId} baselineId={baselineRunId}
           preferredId={selectedRunId ?? recommendedRunId}
           blocked={currentChatDraft ? 'Finish your current draft first.' :
@@ -1803,6 +1818,7 @@ function WorkspaceStage({
       )}
       <ErrorBoundary title="Evidence & Decision Report" resetKey={`${selectedStudyId}:${selectedRunId ?? ''}`}>
         <EvidenceAndDecision
+          remoteMonitor={remoteMonitor}
           projectRoot={resolvedProjectRoot}
           key={selectedRunId}
           projectId={projectId}
@@ -1913,7 +1929,7 @@ function WorkspaceStage({
         activeAutoMode?.last_error ? 'Auto Mode error' :
         readiness && !readiness.approved && selectedStudy?.mode === 'autonomous' ? 'Contract needs approval' :
         studyDetailsLoading ? 'Loading study…' : runsError ? 'Runs unavailable' : runs.length + ' runs'}
-      onChat={() => {
+      onChat={remoteMonitor ? undefined : () => {
         if (thread) open('Chat');
         else {
           const linked = linkedThreads.find(item => !item.archived);
@@ -1938,6 +1954,7 @@ function WorkspaceStage({
         <header className="bar thread-bar study-header">
           <span title={resolvedProjectRoot ?? undefined}>{resolvedProjectRoot?.split('/').at(-1) ?? ''} /</span>
           <b>{studyTitle}</b>
+          {remoteMonitor && <small>Paired monitor</small>}
           <span className="badge">{selectedStudy?.mode ?? studyOverview?.mode ?? 'study'}</span>
           {selectedStudy && <span className="badge">{selectedStudy.status} · ep {selectedStudy.protocol_epoch ?? 1}</span>}
           <span className="push">
@@ -1968,7 +1985,7 @@ function WorkspaceStage({
           <button type="button" onClick={() => void refreshAll()}>
             <RefreshCw size={14} aria-hidden="true" /> Refresh
           </button>
-          {onNewStudyThread && (
+          {!remoteMonitor && onNewStudyThread && (
             <button type="button" className="primary" onClick={() => onNewStudyThread(selectedStudyId)}>
               <Plus size={14} aria-hidden="true" /> New thread
             </button>

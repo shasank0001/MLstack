@@ -36,7 +36,7 @@ export interface AutoModeBarProps {
   studyProviderConfigLoading?: boolean;
   onRefreshStudyModels?: () => void;
   onStudyAgentConfigChange?: (patch: Partial<StudyAgentConfig>) => void;
-  onStartAutoMode: () => Promise<void>;
+  onStartAutoMode?: () => Promise<void>;
   onStopAutoMode: () => Promise<void>;
   onPause: () => Promise<void>;
   onSteer: (note: string) => Promise<boolean>;
@@ -146,7 +146,7 @@ export const AutoModeBar: React.FC<AutoModeBarProps> = ({
         </div>
 
         <div className="row">
-          {!display.isLoopActive ? (
+          {!display.isLoopActive ? onStartAutoMode && (
             <button
               type="button"
               className="btn-ok"
@@ -379,13 +379,13 @@ export const AutoModeBar: React.FC<AutoModeBarProps> = ({
       </p>
 
       {study && (
-        <form onSubmit={e => void handleSteerSubmit(e)} className="row" style={{ alignItems: 'center' }}>
+        <form onSubmit={e => void handleSteerSubmit(e)} className="row steering-form" style={{ alignItems: 'center' }}>
           <input
             type="text"
             aria-label="Steering note"
             value={steeringDraft}
             onChange={e => onSteeringDraftChange(e.target.value)}
-            placeholder="Pause -> Steer -> Resume: add durable steering note for next agent turn..."
+            placeholder="Note for the next agent turn…"
             style={{ flex: 1, minWidth: 180 }}
             disabled={busy || steeringPending}
           />

@@ -21,6 +21,7 @@ export interface AppliedBranchResult {
 export interface EvidenceAndDecisionProps {
   projectId?: string | null;
   projectRoot?: string | null;
+  remoteMonitor?: boolean;
   studyId: string | null;
   selectedRunId: string | null;
   availableRunCount?: number;
@@ -69,6 +70,7 @@ function fmtWallSec(sec: number): string {
 export const EvidenceAndDecision: React.FC<EvidenceAndDecisionProps> = ({
   projectId = null,
   projectRoot,
+  remoteMonitor = false,
   studyId,
   selectedRunId,
   availableRunCount = 0,
@@ -157,7 +159,7 @@ export const EvidenceAndDecision: React.FC<EvidenceAndDecisionProps> = ({
         {recommended && studyId && !candidateId && (
           <span className="muted">No branch application suggested. Review the evidence and caveats below.</span>
         )}
-        {candidateId && studyId && (getDesktopBridge()?.getBootstrap ? (
+        {candidateId && studyId && (!remoteMonitor && getDesktopBridge()?.getBootstrap ? (
           <button
             type="button"
             className="btn-ok"
@@ -167,7 +169,7 @@ export const EvidenceAndDecision: React.FC<EvidenceAndDecisionProps> = ({
             Review Change ({candidateId})
           </button>
         ) : (
-          <span className="muted">Apply this change in MLStack Desktop or use mlctl with --dialog.</span>
+          <span className="muted">Review this change on MLStack Desktop{!remoteMonitor && ' or use mlctl with --dialog'}.</span>
         ))}
       </div>
 

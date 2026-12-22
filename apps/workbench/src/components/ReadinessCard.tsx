@@ -13,6 +13,7 @@ import { ConfirmModal } from './ConfirmModal.js';
 export interface ReadinessCardProps {
   projectId?: string | null;
   projectRoot?: string | null;
+  remoteMonitor?: boolean;
   study: StudySummary | null;
   readiness: StudyReadinessReport | null;
   busy: boolean;
@@ -215,6 +216,7 @@ export function buildDialogApprovalCommand(study: Pick<StudySummary, 'id' | 'pen
 export const ReadinessCard: React.FC<ReadinessCardProps> = ({
   projectId = null,
   projectRoot,
+  remoteMonitor = false,
   study,
   readiness,
   busy,
@@ -295,7 +297,7 @@ export const ReadinessCard: React.FC<ReadinessCardProps> = ({
         : 'badge-danger';
 
   const blockers = readiness.checks.filter(c => c.status === 'fail');
-  const desktop = Boolean(getDesktopBridge()?.getBootstrap);
+  const desktop = !remoteMonitor && Boolean(getDesktopBridge()?.getBootstrap);
   const needsApproval = study.mode === 'autonomous' && !readiness.approved;
   const dialogCommand = buildDialogApprovalCommand(study);
   const copyDialogCommand = async () => {
@@ -307,7 +309,8 @@ export const ReadinessCard: React.FC<ReadinessCardProps> = ({
       setCopiedCommand(false);
     }
   };
-  const reviewHint = !desktop && (needsApproval || study.pending_unlock) && (
+  const reviewHint = !desktop && (needsApproval || study.pending_unlock) && (remoteMonitor ?
+    <p className="muted">Review the {study.pending_unlock ? 'unlock' : 'study contract'} on Desktop. This phone can monitor, pause, steer, resume and stop.</p> :
     <div className="readiness-cli-hint" style={{ marginTop: 6, marginBottom: compact ? 0 : 10 }}>
       <span className="muted">
         Review this {study.pending_unlock ? 'unlock' : 'study'} in MLStack Desktop or run with <code className="mono">--dialog</code>:

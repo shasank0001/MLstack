@@ -1590,3 +1590,10 @@
 .replication-plan p { overflow-wrap: anywhere; }
 .replication-plan select { max-width: 100%; }
 .replication-plan .row { flex-wrap: wrap; }
+
+@media (max-width: 540px) {
+  .version-a .adaptive-content .card-header { flex-wrap: wrap; gap: 8px; }
+  .version-a .adaptive-content .steering-form input { flex-basis: 100% !important; }
+  .version-a .adaptive-content .check-item { overflow-wrap: anywhere; }
+  .version-a .adaptive-navigation button { min-height: 36px; }
+}
