@@ -282,6 +282,9 @@ test('QR pairing enforces desktop-admin issuance, single-use redemption, and str
     assert.equal(phoneSession.status, 200);
     const sessionInfo = (await phoneSession.json()) as { role: string; scopes: string[] };
     assert.equal(sessionInfo.role, 'remote-monitor');
+    const phoneRegistry = await fetch(daemon.url + '/api/projects', { headers: { Cookie: cookiePair } });
+    assert.equal(phoneRegistry.status, 200);
+    assert.equal((await phoneRegistry.json() as { session_role: string }).session_role, 'remote-monitor');
     assert.deepEqual(sessionInfo.scopes, ['read', 'pause', 'steer', 'resume', 'stop']);
 
     const pauseRes = await fetch(`${daemon.url}/api/studies/${studyId}/pause`, {
