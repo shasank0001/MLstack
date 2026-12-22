@@ -8,6 +8,7 @@ import { OpenInIdeButton } from './components/OpenInIdeButton.js';
 import { AutoModeBar } from './components/AutoModeBar.js';
 import { ChartsAndTree } from './components/ChartsAndTree.js';
 import { EvidenceAndDecision } from './components/EvidenceAndDecision.js';
+import { ReplicationPlan } from './components/ReplicationPlan.js';
 import { ExperimentInspector } from './components/ExperimentInspector.js';
 import { ReadinessCard } from './components/ReadinessCard.js';
 import { RecoveryBanner } from './components/RecoveryBanner.js';
@@ -1443,6 +1444,11 @@ function WorkspaceStage({
   const currentScope = studyScopeKey(selectedStudyId);
   const currentChatMessages = chatState.messagesByScope[currentScope] ?? [];
   const currentChatDraft = chatState.draftByScope[currentScope] ?? '';
+  function updateDraft(text: string) {
+    drafts?.set(key, { ...drafts.get(key), draft: text, mode: chatMode });
+    setUnsaved(true);
+    setChatState(prev => setScopedChatDraft(prev, currentScope, text));
+  }
   const currentLiveChatEvents = chatState.liveEventsByScope[currentScope] ?? [];
   const currentChatBusy = Boolean(chatState.activeTurnByScope[currentScope]);
   const currentSteeringDraft = currentSteeringScope ? (steeringState.draftByStudy[currentSteeringScope] ?? '') : '';
@@ -1781,6 +1787,14 @@ function WorkspaceStage({
       )}
 
       {(!adaptive || page === 'Review') && (
+      <>
+      {adaptive && evidenceTab === 'decision' && !runsError && (
+        <ReplicationPlan runs={runs} studyId={selectedStudyId} baselineId={baselineRunId}
+          preferredId={selectedRunId ?? recommendedRunId}
+          blocked={currentChatDraft ? 'Finish your current draft first.' :
+            currentChatBusy || remoteBusy ? 'Wait for the current turn to finish.' : undefined}
+          onDraft={thread && !thread.archived ? text => { updateDraft(text); open('Chat'); } : undefined}/>
+      )}
       <ErrorBoundary title="Evidence & Decision Report" resetKey={`${selectedStudyId}:${selectedRunId ?? ''}`}>
         <EvidenceAndDecision
           key={selectedRunId}
@@ -1828,6 +1842,7 @@ function WorkspaceStage({
           }}
         />
       </ErrorBoundary>
+      </>
       )}
     </>
     )
@@ -2167,11 +2182,7 @@ function WorkspaceStage({
                 messages={currentChatMessages}
                 liveEvents={currentLiveChatEvents}
                 draft={currentChatDraft}
-                onDraftChange={text => {
-                  drafts?.set(key, { ...drafts.get(key), draft: text, mode: chatMode });
-                  setUnsaved(true);
-                  setChatState(prev => setScopedChatDraft(prev, currentScope, text));
-                }}
+                onDraftChange={updateDraft}
                 busy={currentChatBusy || remoteBusy}
                 onSend={handleSendChat}
                 onCancel={remoteBusy && !pending?.has(key) ? undefined : handleCancelChat}

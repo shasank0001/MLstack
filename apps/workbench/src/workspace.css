@@ -1583,3 +1583,10 @@
 }
 .version-a aside .archive-toggle { font-size: .86em; color: var(--muted); }
 .version-a aside .archive-toggle[aria-pressed=true] { background: var(--wash); }
+
+.version-a .replication-plan summary { font-weight: 600; padding: 0; }
+.version-a .replication-plan summary::before { content: '▸'; }
+.version-a .replication-plan[open] summary::before { content: '▾'; }
+.replication-plan p { overflow-wrap: anywhere; }
+.replication-plan select { max-width: 100%; }
+.replication-plan .row { flex-wrap: wrap; }
