@@ -1,5 +1,5 @@
 import './workbench-state.js';
-import { desktopSession } from './fixtures.js';
+import { desktopSession, settled } from './fixtures.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -77,16 +77,6 @@ function initGit(root: string): string {
   execFileSync('git', ['add', '-A'], { cwd: root, stdio: ['ignore', 'pipe', 'pipe'] });
   execFileSync('git', ['commit', '-m', 'initial commit'], { cwd: root, stdio: ['ignore', 'pipe', 'pipe'] });
   return execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim();
-}
-
-async function waitRunSettled(store: Store, runId: string, timeoutMs = 15_000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    const r = store.run(runId);
-    if (r.status !== 'active' && r.ingestion !== 'pending') return;
-    await new Promise(res => setTimeout(res, 60));
-  }
-  throw new Error(`Timed out waiting for run ${runId} to settle`);
 }
 
 function setupRepo(): { dir: string; mainHead: string } {
@@ -398,7 +388,7 @@ test('Sprint 11.1 Remediation (1): unlock binds complete pre-unlock config, prio
       'utf8',
     );
     launch(store, cand.id);
-    await waitRunSettled(store, cand.id);
+    await settled(store, cand.id);
     const applyPrep = prepareStudyRunApply(store, study.id, cand.id);
     assert.ok(applyPrep.base_ref_sha && applyPrep.run_branch_sha);
     assert.throws(
@@ -849,7 +839,7 @@ test('Sprint 11.1 Remediation (5 & 6): busy-slot pause routes through waitOnPaus
   });
   approve(store, baseRun.id);
   launch(store, baseRun.id);
-  await waitRunSettled(store, baseRun.id);
+  await settled(store, baseRun.id);
 
   // --- Part A: consumeSteeringNotes checks study.status inside SQLite transaction ---
   const studyTxn = createAutonomousStudy(store, {
@@ -966,6 +956,7 @@ test('Sprint 11.1 Remediation (5 & 6): busy-slot pause routes through waitOnPaus
   // Resume -> once busy run settles, Auto Mode runs turn with steering note!
   resumeStudy(store, busyStudy.id, 'Resumed after steering');
   const busyResult = await busyLoopPromise;
+  await settled(store, busyRun.id);
   assert.ok(busyEvents.some(e => e.type === 'resumed'), 'Auto Mode must emit resumed event');
   assert.equal(busyResult.turns_executed, 1, 'Auto Mode must execute turn after busy-slot pause/resume');
   assert.deepEqual(observedSteering, ['Focus on lr=0.04 after busy slot frees']);
@@ -1002,7 +993,7 @@ test('Sprint 11.1 Remediation (5 & 6): busy-slot pause routes through waitOnPaus
     timeout_seconds: 60,
   });
   launch(store, ckptRun.id);
-  await waitRunSettled(store, ckptRun.id);
+  await settled(store, ckptRun.id);
   const ckptFile = join(dir, 'model_step1.pt');
   writeFileSync(ckptFile, 'checkpoint-bytes', 'utf8');
 
@@ -1073,7 +1064,7 @@ test('Sprint 11.1 Remediation (5 & 6): busy-slot pause routes through waitOnPaus
   );
   // Wait for Turn 1's detached run to finish before cleaning temp dir
   for (const d of ckptResult.dispatched_runs) {
-    await waitRunSettled(store, d.run_id);
+    await settled(store, d.run_id);
   }
   const wtDir = join(dir, '.mlstack', 'worktrees');
   if (existsSync(wtDir)) {
