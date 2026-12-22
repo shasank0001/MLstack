@@ -120,22 +120,24 @@ export function applyDocumentTheme(theme: ThemePreference, isDark: boolean): voi
   document.documentElement.dataset.themePref = theme;
 }
 
-const LAYOUT_KEY = 'mlstack.adaptive';
+const PREVIEW_LAYOUT_KEY = 'mlstack.adaptive';
+const layoutKey = (mock: boolean) => mock ? 'mlstack.adaptive.mock' : 'mlstack.adaptive.live';
 
 // Preserve both choices from the opt-in preview. Visiting a link never writes a preference.
-export function readAdaptiveChoice(): boolean | undefined {
+export function readAdaptiveChoice(mock: boolean): boolean | undefined {
   if (typeof window === 'undefined') return;
   const ui = new URLSearchParams(window.location.search).get('ui');
   if (ui === 'adaptive' || ui === 'classic') return ui === 'adaptive';
   try {
-    const saved = getSafeStorage()?.getItem(LAYOUT_KEY);
+    const storage = getSafeStorage();
+    const saved = storage?.getItem(layoutKey(mock)) ?? storage?.getItem(PREVIEW_LAYOUT_KEY);
     if (saved === 'true' || saved === 'false') return saved === 'true';
   } catch { /* Use the session default when storage is blocked. */ }
   return undefined;
 }
 
-export function saveAdaptiveChoice(adaptive: boolean) {
-  try { getSafeStorage()?.setItem(LAYOUT_KEY, String(adaptive)); } catch { /* Keep the in-memory choice. */ }
+export function saveAdaptiveChoice(adaptive: boolean, mock: boolean) {
+  try { getSafeStorage()?.setItem(layoutKey(mock), String(adaptive)); } catch { /* Keep the in-memory choice. */ }
   // Reconcile explicit bookmarks without reloading the composer. Desktop also
   // uses this parameter to restore layout on a new loopback port.
   try {

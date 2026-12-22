@@ -171,12 +171,13 @@ test('window-state persists mode 0600, clamps bounds, filters offscreen coords, 
   );
 
   for (const layout of ['adaptive', 'classic'] as const) {
-    saveWindowState({ ...loadWindowState(filePath), layout }, filePath);
-    assert.equal(loadWindowState(filePath).layout, layout);
+    saveWindowState({ ...loadWindowState(filePath), mockLayout: layout, liveLayout: 'classic' }, filePath);
+    assert.equal(loadWindowState(filePath).mockLayout, layout);
+    assert.equal(loadWindowState(filePath).liveLayout, 'classic');
     assert.equal(statSync(filePath).mode & 0o777, 0o600);
   }
-  writeFileSync(filePath, JSON.stringify({ layout: 'unknown' }));
-  assert.equal(loadWindowState(filePath).layout, undefined);
+  writeFileSync(filePath, JSON.stringify({ mockLayout: 'unknown' }));
+  assert.equal(loadWindowState(filePath).mockLayout, undefined);
 
   // Corrupt JSON recovers safely.
   writeFileSync(filePath, '{corrupt json', 'utf8');

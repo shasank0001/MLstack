@@ -15,11 +15,15 @@ export interface PersistedWindowState {
   x?: number;
   y?: number;
   isMaximized: boolean;
-  layout?: 'adaptive' | 'classic';
+  liveLayout?: 'adaptive' | 'classic';
+  mockLayout?: 'adaptive' | 'classic';
 }
 
-function layoutPreference(value: unknown): Pick<PersistedWindowState, 'layout'> {
-  return value === 'adaptive' || value === 'classic' ? { layout: value } : {};
+export function layoutPreferences({ liveLayout, mockLayout }: Partial<PersistedWindowState>) {
+  return {
+    ...(liveLayout === 'adaptive' || liveLayout === 'classic' ? { liveLayout } : {}),
+    ...(mockLayout === 'adaptive' || mockLayout === 'classic' ? { mockLayout } : {}),
+  };
 }
 
 const DEFAULT_WIDTH = 1400;
@@ -75,7 +79,7 @@ export function loadWindowState(
       typeof parsed.height === 'number' && Number.isFinite(parsed.height)
         ? clampInt(parsed.height, MIN_HEIGHT, MAX_HEIGHT)
         : DEFAULT_HEIGHT;
-    const state = { width, height, isMaximized: Boolean(parsed.isMaximized), ...layoutPreference(parsed.layout) };
+    const state = { width, height, isMaximized: Boolean(parsed.isMaximized), ...layoutPreferences(parsed) };
 
     const hasCoords =
       typeof parsed.x === 'number' &&
@@ -105,7 +109,7 @@ export function saveWindowState(
     ...(typeof state.x === 'number' && Number.isFinite(state.x) ? { x: Math.round(state.x) } : {}),
     ...(typeof state.y === 'number' && Number.isFinite(state.y) ? { y: Math.round(state.y) } : {}),
     isMaximized: Boolean(state.isMaximized),
-    ...layoutPreference(state.layout),
+    ...layoutPreferences(state),
   };
 
   const dir = dirname(filePath);

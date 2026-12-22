@@ -567,7 +567,9 @@ test('layout defaults, existing choices and bookmarks keep the launch project in
       assert.equal(env.host.querySelector('nav[aria-label="Projects and conversations"]'), null);
       await act(async () => (toggle as HTMLButtonElement).click());
       assert.ok(layoutSwitch(!expected));
-      assert.equal(localStorage.getItem('mlstack.adaptive'), String(!expected));
+      const scope = mode === 'mock' ? 'mock' : 'live';
+      assert.equal(localStorage.getItem('mlstack.adaptive.' + scope), String(!expected));
+      assert.equal(localStorage.getItem('mlstack.adaptive.' + (scope === 'mock' ? 'live' : 'mock')), null);
       assert.equal(new URLSearchParams(location.search).get('ui'), expected ? 'classic' : 'adaptive');
       assert.equal(new URLSearchParams(location.search).get('keep'), 'yes');
       assert.equal(location.hash, '#here');
@@ -676,13 +678,13 @@ test('a layout switch works with blocked storage and leaves other URL state inta
   const { readAdaptiveChoice, saveAdaptiveChoice } = await import('../src/preferences.js');
   try {
     Object.defineProperty(env.dom.window, 'localStorage', { get() { throw new Error('blocked'); } });
-    assert.equal(readAdaptiveChoice(), undefined);
-    saveAdaptiveChoice(false);
-    assert.equal(readAdaptiveChoice(), false);
+    assert.equal(readAdaptiveChoice(false), undefined);
+    saveAdaptiveChoice(false, false);
+    assert.equal(readAdaptiveChoice(false), false);
     assert.equal(env.dom.window.location.search, '?study=sample&ui=classic');
     assert.equal(env.dom.window.location.hash, '#details');
-    saveAdaptiveChoice(true);
-    assert.equal(readAdaptiveChoice(), true);
+    saveAdaptiveChoice(true, false);
+    assert.equal(readAdaptiveChoice(false), true);
   } finally {
     env.restore();
   }

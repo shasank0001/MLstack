@@ -6,7 +6,7 @@ import { resolveDesktopRuntimePaths, startDesktopBackend, type DesktopBackendHan
 import { openInEditor, probeEditors } from './editors.js';
 import { registerDesktopIpcHandlers, unregisterDesktopIpcHandlers } from './ipc.js';
 import { showDesktopNotification } from './notifications.js';
-import { loadWindowState, resolveWindowStatePath, saveWindowState, type PersistedWindowState } from './window-state.js';
+import { layoutPreferences, loadWindowState, resolveWindowStatePath, saveWindowState } from './window-state.js';
 
 interface LaunchOptions {
   projectRoot: string | null;
@@ -42,7 +42,7 @@ function captureWindowState(win: BrowserWindow, statePath: string): void {
     const isMaximized = win.isMaximized();
     const bounds = isMaximized ? win.getNormalBounds() : win.getBounds();
     saveWindowState(
-      { width: bounds.width, height: bounds.height, x: bounds.x, y: bounds.y, isMaximized, layout },
+      { width: bounds.width, height: bounds.height, x: bounds.x, y: bounds.y, isMaximized, ...layouts },
       statePath,
     );
   } catch {
@@ -57,7 +57,7 @@ if (!gotSingleInstanceLock) {
 }
 
 let mainWindow: BrowserWindow | null = null;
-let layout: PersistedWindowState['layout'];
+let layouts: ReturnType<typeof layoutPreferences> = {};
 let backend: DesktopBackendHandle | null = null;
 let activeStop: (() => Promise<void>) | null = null;
 let startupPromise: Promise<void> | null = null;
@@ -197,7 +197,8 @@ async function bootstrap(): Promise<void> {
 
   const displayAreas = screen.getAllDisplays().map(d => d.workArea);
   const initialState = loadWindowState(statePath, displayAreas);
-  layout = initialState.layout;
+  layouts = layoutPreferences(initialState);
+  const layoutKey = activeBackend.acpMode === 'mock' ? 'mockLayout' : 'liveLayout';
   const preloadPath = resolvePreloadPath();
 
   const win = new BrowserWindow({
@@ -254,7 +255,7 @@ async function bootstrap(): Promise<void> {
     if (!target || target.origin !== activeBackend.origin) return;
     const next = target.searchParams.get('ui');
     if (next !== 'adaptive' && next !== 'classic') return;
-    layout = next;
+    layouts[layoutKey] = next;
     scheduleSave();
   });
   win.on('resize', scheduleSave);
@@ -273,6 +274,7 @@ async function bootstrap(): Promise<void> {
   });
 
   const startUrl = new URL(activeBackend.url);
+  const layout = layouts[layoutKey];
   if (layout) startUrl.searchParams.set('ui', layout);
   await win.loadURL(startUrl.href);
 }

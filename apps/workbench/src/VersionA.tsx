@@ -472,14 +472,16 @@ export function VersionA({
   const initialPrefs = useMemo(() => loadPreferences(), []);
   const [registry, setRegistry] = useState<Registry>();
   const remoteMonitor = registry?.session_role === 'remote-monitor';
-  const [layoutChoice, setLayoutChoice] = useState(readAdaptiveChoice);
-  const adaptive = remoteMonitor || (layoutChoice ?? registry?.acp_mode === 'mock');
+  const mock = registry?.acp_mode === 'mock';
+  const savedLayout = useMemo(() => readAdaptiveChoice(mock), [mock]);
+  const [layoutChoice, setLayoutChoice] = useState<boolean>();
+  const adaptive = remoteMonitor || (layoutChoice ?? savedLayout ?? mock);
   const layoutAction = adaptive ? 'Use classic layout' : 'Use adaptive layout';
   const toggleLayout = useCallback(() => {
     if (remoteMonitor) return;
     setLayoutChoice(!adaptive);
-    saveAdaptiveChoice(!adaptive);
-  }, [adaptive, remoteMonitor]);
+    saveAdaptiveChoice(!adaptive, mock);
+  }, [adaptive, remoteMonitor, mock]);
   const [registryFailure, setRegistryFailure] = useState<{ message: string; denied: boolean } | null>(null);
   const pairingEnded = remoteMonitor && registryFailure?.denied;
   const [views, setViews] = useState(new Map<string, Overview>());
@@ -926,7 +928,7 @@ export function VersionA({
           onSelect: () => openTool(target) });
       }
     }
-    if (!remoteMonitor) items.push(
+    if (!remoteMonitor && registry) items.push(
       {
         id: 'appearance:layout',
         category: 'Appearance',
@@ -1007,7 +1009,7 @@ export function VersionA({
       },
     );
     return items;
-  }, [adaptive, openTool, remoteMonitor, layoutAction, toggleLayout, projects, views, workspacePalette, hidden, current, view, study, prefs.theme, desktopEditors, select, selectStudy, renderStudy, setSidebarHidden, setTheme]);
+  }, [adaptive, registry, openTool, remoteMonitor, layoutAction, toggleLayout, projects, views, workspacePalette, hidden, current, view, study, prefs.theme, desktopEditors, select, selectStudy, renderStudy, setSidebarHidden, setTheme]);
 
   const availableThread =
     activeThread && view?.threads.find(t => t.id === activeThread.id && t.study_id === activeThread.study_id);
@@ -1241,7 +1243,7 @@ export function VersionA({
       </div>}
       {remoteMonitor ? <p className="muted">Paired monitor · Use Desktop for chat, setup and approvals.</p> : <>
       {adaptive && <button type="button" onClick={() => openTool('Setup guide')}><ListChecks size={15}/>Setup guide</button>}
-      <button type="button" onClick={toggleLayout}><Icon kind="panel" />{layoutAction}</button>
+      <button type="button" disabled={!registry} onClick={toggleLayout}><Icon kind="panel" />{layoutAction}</button>
       <button type="button" onClick={() => setDialog({ action: 'Add project' })}><Icon kind="add"/>Add project</button>
       {isDesktopApp && (
         <button type="button" onClick={() => setPairModalOpen(true)}>
