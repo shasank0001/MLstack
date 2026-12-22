@@ -1,3 +1,4 @@
+import { AdaptiveNavigation, useAdaptiveNavigation } from './AdaptiveNavigation.js';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Bell, BellOff, GitBranch, LayoutDashboard, Plus, RefreshCw, X } from 'lucide-react';
 import { VersionA, Icon } from './VersionA.js';
@@ -109,72 +110,88 @@ function createTurnId(): string {
 
 const AgentChat = React.lazy(() => import('./components/AgentChat.js'));
 
-export const App = () => (
-  <VersionA
-    render={props => (
-      <WorkspaceStage
-        key={conversationKey(props.thread)}
-        projectId={props.thread.project_id}
-        projectRoot={props.projectRoot}
-        editors={props.editors}
-        studyId={props.thread.study_id}
-        thread={props.thread}
-        tab={props.tab}
-        access={props.access}
-        temporary={props.temporary}
-        initialized={props.initialized}
-        theme={props.dark ? 'dark' : 'light'}
-        drafts={props.drafts}
-        pending={props.pending}
-        steeringDrafts={props.steeringDrafts}
-        steeringStatus={props.steeringStatus}
-        panelWidth={props.panelWidth}
-        onPanelWidthChange={props.onPanelWidthChange}
-        notificationsEnabled={props.notificationsEnabled}
-        onToggleNotifications={props.onToggleNotifications}
-        onOpenStudyDashboard={props.onOpenStudyDashboard}
-        onOpenPalette={props.onOpenPalette}
-        onRegisterPaletteActions={props.onRegisterPaletteActions}
-        linkedThreads={props.linkedThreads}
-        projectStudies={props.projectStudies}
-        onCreateStudy={props.onCreateStudy}
-        onSetupProject={props.onSetupProject}
-        onSelectThread={props.onSelectThread}
-        onNewStudyThread={props.onNewStudyThread}
-      />
-    )}
-    renderStudy={(props: StudyWorkspaceProps) => (
-      <WorkspaceStage
-        key={`study-view:${props.projectId}:${props.studyId}`}
-        projectId={props.projectId}
-        projectRoot={props.projectRoot}
-        editors={props.editors}
-        studyId={props.studyId}
-        studyOverview={props.studyOverview}
-        thread={null}
-        tab={props.tab}
-        access={props.access}
-        temporary={props.temporary}
-        initialized={props.initialized}
-        theme={props.dark ? 'dark' : 'light'}
-        steeringDrafts={props.steeringDrafts}
-        steeringStatus={props.steeringStatus}
-        notificationsEnabled={props.notificationsEnabled}
-        onToggleNotifications={props.onToggleNotifications}
-        onOpenPalette={props.onOpenPalette}
-        onRegisterPaletteActions={props.onRegisterPaletteActions}
-        linkedThreads={props.linkedThreads}
-        projectStudies={props.projectStudies}
-        onCreateStudy={props.onCreateStudy}
-        onSetupProject={props.onSetupProject}
-        onSelectThread={props.onSelectThread}
-        onNewStudyThread={props.onNewStudyThread}
-      />
-    )}
-  />
-);
+export function App() {
+  const [adaptive, setAdaptive] = useState(() => {
+    if (typeof window === 'undefined') return false;
+    const ui = new URLSearchParams(window.location.search).get('ui');
+    if (ui) return ui === 'adaptive';
+    try { return localStorage.getItem('mlstack.adaptive') === 'true'; } catch { return false; }
+  });
+  return (
+    <VersionA
+      adaptive={adaptive}
+      onToggleAdaptive={() => {
+        setAdaptive(!adaptive);
+        try { localStorage.setItem('mlstack.adaptive', String(!adaptive)); } catch { /* memory only */ }
+      }}
+      render={props => (
+        <WorkspaceStage
+          adaptiveLayout={adaptive}
+          key={conversationKey(props.thread)}
+          projectId={props.thread.project_id}
+          projectRoot={props.projectRoot}
+          editors={props.editors}
+          studyId={props.thread.study_id}
+          thread={props.thread}
+          tab={props.tab}
+          access={props.access}
+          temporary={props.temporary}
+          initialized={props.initialized}
+          theme={props.dark ? 'dark' : 'light'}
+          drafts={props.drafts}
+          pending={props.pending}
+          steeringDrafts={props.steeringDrafts}
+          steeringStatus={props.steeringStatus}
+          panelWidth={props.panelWidth}
+          onPanelWidthChange={props.onPanelWidthChange}
+          notificationsEnabled={props.notificationsEnabled}
+          onToggleNotifications={props.onToggleNotifications}
+          onOpenStudyDashboard={props.onOpenStudyDashboard}
+          onOpenPalette={props.onOpenPalette}
+          onRegisterPaletteActions={props.onRegisterPaletteActions}
+          linkedThreads={props.linkedThreads}
+          projectStudies={props.projectStudies}
+          onCreateStudy={props.onCreateStudy}
+          onSetupProject={props.onSetupProject}
+          onSelectThread={props.onSelectThread}
+          onNewStudyThread={props.onNewStudyThread}
+        />
+      )}
+      renderStudy={(props: StudyWorkspaceProps) => (
+        <WorkspaceStage
+          adaptiveLayout={adaptive}
+          key={`study-view:${props.projectId}:${props.studyId}`}
+          projectId={props.projectId}
+          projectRoot={props.projectRoot}
+          editors={props.editors}
+          studyId={props.studyId}
+          studyOverview={props.studyOverview}
+          thread={null}
+          tab={props.tab}
+          access={props.access}
+          temporary={props.temporary}
+          initialized={props.initialized}
+          theme={props.dark ? 'dark' : 'light'}
+          steeringDrafts={props.steeringDrafts}
+          steeringStatus={props.steeringStatus}
+          notificationsEnabled={props.notificationsEnabled}
+          onToggleNotifications={props.onToggleNotifications}
+          onOpenPalette={props.onOpenPalette}
+          onRegisterPaletteActions={props.onRegisterPaletteActions}
+          linkedThreads={props.linkedThreads}
+          projectStudies={props.projectStudies}
+          onCreateStudy={props.onCreateStudy}
+          onSetupProject={props.onSetupProject}
+          onSelectThread={props.onSelectThread}
+          onNewStudyThread={props.onNewStudyThread}
+        />
+      )}
+    />
+  );
+}
 
 interface WorkspaceStageProps {
+  adaptiveLayout: boolean;
   projectId: string;
   projectRoot?: string;
   editors?: DesktopEditorInfo[];
@@ -206,6 +223,7 @@ interface WorkspaceStageProps {
 }
 
 function WorkspaceStage({
+  adaptiveLayout,
   projectId,
   projectRoot,
   editors = [],
@@ -332,7 +350,7 @@ function WorkspaceStage({
   const [pageVisible, setPageVisible] = useState(
     () => (typeof document === 'undefined' ? true : document.visibilityState !== 'hidden'),
   );
-  const inspectorVisible = isStudyFirst || panel;
+
 
   const [connectionState, setConnectionState] = useState<ConnectionState>(createInitialConnectionState);
   const connectionStateRef = useRef<ConnectionState>(connectionState);
@@ -364,6 +382,15 @@ function WorkspaceStage({
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
 
+  const adaptive = adaptiveLayout && Boolean(selectedStudyId);
+  const navigation = useAdaptiveNavigation({
+    enabled: adaptive, studyId: selectedStudyId, projectId, hasThread: Boolean(thread),
+    snapshot: loadedStudyId === selectedStudyId && !runsError ? runs : null,
+    occupied: Boolean(busy || remoteBusy || chatState.activeTurnByScope[scope] ||
+      chatState.draftByScope[scope] || selectedRunId || compareCandidateId),
+  });
+  const { page, open } = navigation;
+  const inspectorVisible = adaptive ? page === 'Runs' || page === 'Review' : isStudyFirst || panel;
   const tabClientIdRef = useRef<string>(tab);
   const syncRef = useRef<() => Promise<void>>(async () => {});
   const scheduleRefreshRef = useRef<() => void>(() => {});
@@ -1431,9 +1458,10 @@ function WorkspaceStage({
   const evidenceAnchor = useRef<HTMLDivElement>(null);
   const inspect = useCallback((id: string) => {
     handleSelectRun(id);
-    if (!isStudyFirst) setPanel(true);
+    if (adaptive) open('Runs');
+    else if (!isStudyFirst) setPanel(true);
     requestAnimationFrame(() => evidenceAnchor.current?.scrollIntoView?.({ block: 'start' }));
-  }, [handleSelectRun, isStudyFirst]);
+  }, [handleSelectRun, isStudyFirst, adaptive, open]);
 
   // Register safe read/navigation actions into the Cmd+K Command Palette (never approve/unlock/apply).
   useEffect(() => {
@@ -1454,7 +1482,8 @@ function WorkspaceStage({
           title: 'Open Morning Summary',
           keywords: ['report', 'decision', 'apply'],
           onSelect: () => {
-            if (!isStudyFirst) setPanel(true);
+            if (adaptive) open('Review');
+            else if (!isStudyFirst) setPanel(true);
             setEvidenceTab('decision');
             requestAnimationFrame(() => evidenceAnchor.current?.scrollIntoView?.({ block: 'start' }));
           },
@@ -1465,7 +1494,8 @@ function WorkspaceStage({
           title: 'Open Run Diff',
           keywords: ['patch', 'git'],
           onSelect: () => {
-            if (!isStudyFirst) setPanel(true);
+            if (adaptive) open('Review');
+            else if (!isStudyFirst) setPanel(true);
             setEvidenceTab('diff');
             requestAnimationFrame(() => evidenceAnchor.current?.scrollIntoView?.({ block: 'start' }));
           },
@@ -1476,7 +1506,8 @@ function WorkspaceStage({
           title: 'Open Run Logs',
           keywords: ['stdout', 'stderr'],
           onSelect: () => {
-            if (!isStudyFirst) setPanel(true);
+            if (adaptive) open('Review');
+            else if (!isStudyFirst) setPanel(true);
             setEvidenceTab('logs');
             requestAnimationFrame(() => evidenceAnchor.current?.scrollIntoView?.({ block: 'start' }));
           },
@@ -1495,7 +1526,7 @@ function WorkspaceStage({
     }
     onRegisterPaletteActions({ actions });
     return () => onRegisterPaletteActions(null);
-  }, [onRegisterPaletteActions, selectedStudyId, runs, isStudyFirst, inspect, refreshAll]);
+  }, [onRegisterPaletteActions, selectedStudyId, runs, isStudyFirst, inspect, refreshAll, adaptive, open]);
 
   const shell = useRef<HTMLDivElement>(null);
   function closePanel() {
@@ -1582,6 +1613,7 @@ function WorkspaceStage({
       <LoadingState label="Loading study details…" />
     ) : (
     <>
+      {(!adaptive || page === 'Automation') && (
       <ErrorBoundary title="Auto Mode & Slot Pool" resetKey={selectedStudyId}>
         <AutoModeBar
           projectId={projectId}
@@ -1644,7 +1676,9 @@ function WorkspaceStage({
           onCancelRun={handleCancelIndividualRun}
         />
       </ErrorBoundary>
+      )}
 
+      {(!adaptive || page === 'Automation') && (
       <ErrorBoundary title="Study Readiness" resetKey={selectedStudyId}>
         <ReadinessCard
           projectId={projectId}
@@ -1659,7 +1693,9 @@ function WorkspaceStage({
           onRejectUnlock={handleRejectUnlock}
         />
       </ErrorBoundary>
+      )}
 
+      {(!adaptive || page === 'Charts') && (
       <ErrorBoundary title="Charts & Lineage Tree" resetKey={selectedStudyId}>
         <ChartsAndTree
           reportData={reportData}
@@ -1668,9 +1704,11 @@ function WorkspaceStage({
           onSelectRun={inspect}
         />
       </ErrorBoundary>
+      )}
 
       <div ref={evidenceAnchor} className="evidence-anchor" />
 
+      {(!adaptive || page === 'Runs') && (
       <ErrorBoundary title="Experiment Inspector" resetKey={selectedStudyId}>
         <ExperimentInspector
           projectId={projectId}
@@ -1710,7 +1748,9 @@ function WorkspaceStage({
           onRunCompare={handleRunCompare}
         />
       </ErrorBoundary>
+      )}
 
+      {(!adaptive || page === 'Review') && (
       <ErrorBoundary title="Evidence & Decision Report" resetKey={`${selectedStudyId}:${selectedRunId ?? ''}`}>
         <EvidenceAndDecision
           key={selectedRunId}
@@ -1729,9 +1769,9 @@ function WorkspaceStage({
           decision={decision}
           busy={busy}
           theme={theme}
-          onSelectRun={inspect}
+          onSelectRun={adaptive ? handleSelectRun : inspect}
           onInspectLatestRun={
-            runs.length > 0 ? () => inspect(runs.at(-1)!.id) : undefined
+            runs.length > 0 ? () => (adaptive ? handleSelectRun : inspect)(runs.at(-1)!.id) : undefined
           }
           onRefreshEvidence={
             selectedRunId ? () => loadRunEvidence(selectedRunId) : undefined
@@ -1740,6 +1780,7 @@ function WorkspaceStage({
             selectedStudyId ? () => void refreshStudyDetails(selectedStudyId) : undefined
           }
           onCompareRuns={(baseId, candId) => {
+            if (adaptive) open('Runs');
             setCompareBaselineId(baseId);
             setCompareCandidateId(candId);
             handleRunCompare([baseId], [candId], compareAggregation);
@@ -1757,6 +1798,7 @@ function WorkspaceStage({
           }}
         />
       </ErrorBoundary>
+      )}
     </>
     )
   ) : (
@@ -1810,6 +1852,32 @@ function WorkspaceStage({
     </PageEmptyState>
   );
 
+  const activeRuns = runs.filter(run => run.study_id === selectedStudyId && ['active', 'running', 'starting', 'queued'].includes(run.status));
+  const workspaceNav = adaptive && selectedStudyId && (
+    <AdaptiveNavigation
+      navigation={navigation}
+      status={selectedStudy?.pending_unlock ? 'Unlock review needed' : activeRuns.length ? activeRuns.length + ' active or queued' :
+        activeAutoMode?.loop_active ? 'Auto Mode · ' + activeAutoMode.state :
+        readiness && !readiness.approved && selectedStudy?.mode === 'autonomous' ? 'Contract needs approval' :
+        studyDetailsLoading ? 'Loading study…' : runsError ? 'Runs unavailable' : runs.length + ' runs'}
+      onChat={() => {
+        if (thread) open('Chat');
+        else {
+          const linked = linkedThreads.find(item => !item.archived);
+          if (linked) onSelectThread?.(linked.id);
+          else onNewStudyThread?.(selectedStudyId);
+        }
+      }}
+    />
+  );
+  const studyContent = (
+    <main key={adaptive ? page : 'classic'} className={'main-grid study-main' + (adaptive ? ' adaptive-content' : '')}>
+      <section aria-label="Experiments" className="column study-dashboard">
+        {!status && !notice ? <LoadingState label="Loading study dashboard…" /> : experimentPanels}
+      </section>
+    </main>
+  );
+
   if (isStudyFirst && selectedStudyId) {
     const studyTitle = selectedStudy?.title ?? studyOverview?.title ?? selectedStudyId;
     return (
@@ -1832,7 +1900,7 @@ function WorkspaceStage({
             onError={msg => setNotice({ kind: 'error', text: msg })}
           />
           {onOpenPalette && (
-            <button type="button" onClick={onOpenPalette} title="Command palette (Ctrl+K / Cmd+K)">⌘K</button>
+            <button type="button" onClick={onOpenPalette} title="Command palette (Ctrl+K / Cmd+K)">Ctrl K</button>
           )}
           {onToggleNotifications && (
             <button
@@ -1874,7 +1942,7 @@ function WorkspaceStage({
           </div>
         )}
 
-        {linkedThreads.length > 0 && onSelectThread && (
+        {!adaptive && linkedThreads.length > 0 && onSelectThread && (
           <div className="study-threads-bar" aria-label="Linked study threads">
             <small className="muted">Study threads:</small>
             {linkedThreads.map(t => (
@@ -1886,11 +1954,8 @@ function WorkspaceStage({
           </div>
         )}
 
-        <main className="main-grid study-main">
-          <section aria-label="Experiments" className="column study-dashboard">
-            {!status && !notice ? <LoadingState label="Loading study dashboard…" /> : experimentPanels}
-          </section>
-        </main>
+        {workspaceNav}
+        {studyContent}
 
         <NotificationToasts
           notifications={notifications}
@@ -1942,7 +2007,7 @@ function WorkspaceStage({
           editors={editors}
           onError={msg => setNotice({ kind: 'error', text: msg })}
         />
-        {selectedStudyId && onOpenStudyDashboard && (
+        {!adaptive && selectedStudyId && onOpenStudyDashboard && (
           <button type="button" onClick={() => onOpenStudyDashboard(selectedStudyId)}>
             <LayoutDashboard size={15} aria-hidden="true" /> Study Dashboard
           </button>
@@ -1958,9 +2023,9 @@ function WorkspaceStage({
           </button>
         )}
         {save}
-        <button type="button" aria-expanded={panel} onClick={() => panel ? closePanel() : setPanel(true)}>
+        {!adaptive && <button type="button" aria-expanded={panel} onClick={() => panel ? closePanel() : setPanel(true)}>
           <Icon kind="chart" />Experiments
-        </button>
+        </button>}
       </header>
 
       <RecoveryBanner
@@ -1983,9 +2048,11 @@ function WorkspaceStage({
         </div>
       )}
 
-      <main className="main-grid">
+      {workspaceNav}
+      {adaptive && page !== 'Chat' && studyContent}
+      <main className="main-grid" hidden={adaptive && page !== 'Chat'}>
         <section className="column">
-          {selectedStudy && readiness && (
+          {!adaptive && selectedStudy && readiness && (
             <ErrorBoundary title="Study readiness" resetKey={selectedStudyId}>
               <ReadinessCard
                 compact
@@ -2008,6 +2075,12 @@ function WorkspaceStage({
             <React.Suspense fallback={<LoadingState label="Loading conversation…" />}>
               <AgentChat
                 key={currentScope}
+                studyPreview={adaptive && !runsError && selectedStudyId ? {
+                  title: selectedStudy?.title ?? 'Study overview',
+                  baseline: runs.find(run => run.id === baselineRunId),
+                  recommended: runs.find(run => run.id === recommendedRunId && run.id !== baselineRunId),
+                  inspect,
+                } : undefined}
                 onboarding={!selectedStudyId}
                 workspace
                 archived={Boolean(thread?.archived)}
@@ -2071,7 +2144,7 @@ function WorkspaceStage({
           )}
         </section>
 
-        {panel && (
+        {!adaptive && panel && (
           <section
             aria-label="Experiments"
             className={'column experiments' + (full ? ' full' : '')}

@@ -459,9 +459,12 @@ function readSystemDark(): boolean {
 }
 
 export function VersionA({
+  adaptive, onToggleAdaptive,
   render,
   renderStudy,
 }: {
+  adaptive?: boolean;
+  onToggleAdaptive?: () => void;
   render: (props: Conversation) => React.ReactNode;
   renderStudy?: (props: StudyWorkspaceProps) => React.ReactNode;
 }) {
@@ -582,6 +585,7 @@ export function VersionA({
     [updatePrefs],
   );
 
+  const supportsStudies = Boolean(renderStudy);
   const current = registry?.projects.find(p => p.id === project);
   const view = views.get(project);
   const activeThread = activeView?.kind === 'thread' ? activeView.thread : undefined;
@@ -617,7 +621,7 @@ export function VersionA({
         item = overview?.threads.find(t => t.id === requested);
       } else {
         const saved = lastSelection.get(id);
-        if (saved?.kind === 'study' && renderStudy && overview?.studies.some(s => s.id === saved.studyId)) {
+        if (saved?.kind === 'study' && supportsStudies && overview?.studies.some(s => s.id === saved.studyId)) {
           setActiveView({ kind: 'study', studyId: saved.studyId });
           if (window.innerWidth < 760) setHidden(true);
           return;
@@ -628,7 +632,7 @@ export function VersionA({
         if (!item) {
           item = overview?.threads.find(t => !t.archived);
         }
-        if (!item && renderStudy && overview && overview.studies.length > 0) {
+        if (!item && supportsStudies && overview && overview.studies.length > 0) {
           const firstStudy = overview.studies[0]!;
           setActiveView({ kind: 'study', studyId: firstStudy.id });
           lastSelection.set(id, { kind: 'study', studyId: firstStudy.id });
@@ -651,7 +655,7 @@ export function VersionA({
         if (ticket === navigation.current) setError(String(e));
       }
     },
-    [lastSelection, renderStudy],
+    [lastSelection, supportsStudies],
   );
 
   const load = useCallback(
@@ -676,7 +680,7 @@ export function VersionA({
         setViews(map);
         if (target !== undefined && origin === navigation.current) {
           const id = data.projects.find(p => p.id === (target || data.launch))?.id ?? data.projects[0]?.id ?? '';
-          if (requestedStudyId && renderStudy) {
+          if (requestedStudyId && supportsStudies) {
             selectStudy(id, requestedStudyId);
           } else {
             await select(id, map.get(id), requested);
@@ -686,7 +690,7 @@ export function VersionA({
         if (ticket === refresh.current) setError(String(e));
       }
     },
-    [select, selectStudy, renderStudy],
+    [select, selectStudy, supportsStudies],
   );
 
   useEffect(() => {
@@ -991,7 +995,8 @@ export function VersionA({
   }, []);
 
   const query = search.trim().toLowerCase();
-  const matches = (t: Item) => t.title.toLowerCase().includes(query);
+  const matches = (item: { title: string; id: string }) =>
+    item.title.toLowerCase().includes(query) || item.id.toLowerCase().includes(query);
   const create = (p: Project, s?: Study) => setDialog({ action: 'New thread', project: p, study: s });
   const themeIcon = prefs.theme === 'light' ? <Sun size={16} aria-hidden="true" /> : prefs.theme === 'dark' ? <Moon size={16} aria-hidden="true" /> : <Monitor size={16} aria-hidden="true" />;
   const themeTitle = `Theme: ${prefs.theme} (click to cycle)`;
@@ -1011,15 +1016,15 @@ export function VersionA({
           title="Command palette (Ctrl+K / Cmd+K)"
           onClick={() => setPaletteOpen(true)}
         >
-          <span>⌘K</span>
+          <span>Ctrl K</span>
         </button>
         <button type="button" aria-label="Switch theme" title={themeTitle} onClick={cycleTheme}>{themeIcon}</button>
       </div>
-      <div className="bar search"><Icon kind="search"/><input ref={input} placeholder="Search threads" aria-label="Search threads"
+      <div className="bar search"><Icon kind="search"/><input ref={input} placeholder="Search studies & threads" aria-label="Search studies and threads"
         value={search} onChange={e => setSearch(e.target.value)} onKeyDown={e => {
           if (e.key === 'Escape') setSearch('');
           if (e.key === 'Enter' || e.key === 'ArrowDown') {
-            const first = document.querySelector<HTMLButtonElement>('.version-a .entry');
+            const first = document.querySelector<HTMLButtonElement>('.version-a .study-entry[data-match=true], .version-a .entry');
             if (e.key === 'Enter') first?.click();
             else first?.focus();
           }
@@ -1035,7 +1040,7 @@ export function VersionA({
         {projects.map(p => {
           const v = views.get(p.id);
           const items = v?.threads.filter(matches) ?? [];
-          if (query && !items.length) return null;
+          if (query && !items.length && !v?.studies.some(matches)) return null;
           const active = p.id === project;
           const duplicate = projects.some(other => other !== p && name(other) === name(p));
           const activity = v?.studies.find(s => s.review || s.active || s.coordinator);
@@ -1051,12 +1056,13 @@ export function VersionA({
               <div className="project-tree">
                 {v.studies.map(s => {
                   const group = items.filter(t => t.study_id === s.id);
-                  if (query && !group.length) return null;
+                  if (query && !group.length && !matches(s)) return null;
                   const studySelected = active && activeView?.kind === 'study' && activeView.studyId === s.id;
                   return <div key={s.id} className="study-group">
                     <button
                       type="button"
                       className="study-entry"
+                      data-match={Boolean(query && matches(s))}
                       aria-current={studySelected ? 'page' : undefined}
                       onClick={() => {
                         if (renderStudy) selectStudy(p.id, s.id);
@@ -1110,8 +1116,13 @@ export function VersionA({
             )}
           </div>;
         })}
-        {query && ![...views.values()].some(v => v.threads.some(matches)) && <p>No matching threads</p>}
+        {query && ![...views.values()].some(v => v.threads.some(matches) || v.studies.some(matches)) && <p>No matching studies or threads</p>}
       </div>
+      {onToggleAdaptive && (
+        <button type="button" aria-pressed={adaptive} onClick={onToggleAdaptive}>
+          <Icon kind="panel" />{adaptive ? 'Use classic layout' : 'Try adaptive layout'}
+        </button>
+      )}
       <button type="button" onClick={() => setDialog({ action: 'Add project' })}><Icon kind="add"/>Add project</button>
       {isDesktopApp && (
         <button type="button" onClick={() => setPairModalOpen(true)}>

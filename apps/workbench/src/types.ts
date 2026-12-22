@@ -979,6 +979,12 @@ export interface StudyWorkspaceProps {
 }
 
 export interface ChatPanelProps {
+  studyPreview?: {
+    title: string;
+    baseline?: RunListItem;
+    recommended?: RunListItem;
+    inspect: (id: string) => void;
+  };
   onboarding?: boolean;
   workspace?: boolean;
   archived?: boolean;

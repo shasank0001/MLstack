@@ -223,6 +223,23 @@ function Message() {
 }
 
 const components = { Message };
+function StudyPreview({ title, baseline, recommended, inspect }: NonNullable<ChatPanelProps['studyPreview']>) {
+  return <>
+    <strong>{title}</strong>
+    {[baseline, recommended].map((run, index) => {
+      if (!run) return null;
+      const value = run.final_metric?.value ?? run.final_value;
+      return (
+        <button key={run.id} type="button" className="study-preview-run" onClick={() => inspect(run.id)}>
+          <small>{index === 0 ? 'Baseline' : 'Recommended'}</small>
+          <span>{run.name}</span>
+          <b>{value == null ? run.status : (run.final_metric?.name ?? run.metric) + ' ' + value}</b>
+        </button>
+      );
+    })}
+  </>;
+}
+
 export default function AgentChat(props: ChatPanelProps) {
   const { messages, busy, turnId, liveEvents, mode, onSend, draft, onDraftChange, available, acpMode } = props;
   const [checking, setChecking] = useState(false);
@@ -479,7 +496,7 @@ export default function AgentChat(props: ChatPanelProps) {
             <button disabled={!!draft} onClick={() => onDraftChange('Inspect this repository and explain its entry points, datasets and evaluation protocol. Keep everything read-only.')}>Map the project</button>
             <button disabled={!!draft} onClick={() => onDraftChange('Identify existing experiment results and explain what evidence is missing for a reproducible baseline.')}>Find a baseline</button>
           </> : <>
-          <strong>Where should we start?</strong>
+          {props.studyPreview ? <StudyPreview {...props.studyPreview} /> : <strong>Where should we start?</strong>}
           <button disabled={!!draft} onClick={() => onDraftChange('Review the study contract and explain what is missing before Auto Mode.')}>Check readiness</button>
           <button disabled={!!draft} onClick={() => onDraftChange('Review the baseline and propose the next hypothesis.')}>Explore the baseline</button></>}
         </div>}
