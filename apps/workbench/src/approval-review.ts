@@ -17,13 +17,13 @@ export function reviewIssue(review: ApprovalReview, now = Date.now()): string | 
   const expires = Date.parse(prepared.expires_at);
   if (!prepared.approval_id || !Number.isFinite(expires) || now >= expires) return 'This review has expired.';
   if (review.kind !== binding.kind || !studyId || studyId !== binding.study_id ||
-      (projectRoot && projectRoot !== binding.project_root) || (epoch ?? 1) !== binding.protocol_epoch) {
+      !projectRoot || projectRoot !== binding.project_root || (epoch ?? 1) !== binding.protocol_epoch) {
     return 'The project, study or protocol no longer matches this review.';
   }
   switch (review.kind) {
     case 'approve_study': {
       const { study, eligible, prepared: { binding: contract } } = review;
-      if (!eligible || study.pending_unlock || study.status !== contract.study_status ||
+      if (!eligible || study.id !== studyId || study.pending_unlock || study.status !== contract.study_status ||
           (study.root_run_id ?? null) !== contract.root_run_id || study.base_ref !== contract.base_ref) {
         return 'The study contract or its readiness changed.';
       }

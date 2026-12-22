@@ -151,6 +151,7 @@ test('Sprint 16 UI (1): chat readiness checklist, full contract modal on approve
           compact
           projectId={projectId}
           study={study}
+          projectRoot="/tmp/repo-a"
           readiness={readiness}
           busy={false}
           onPrepareApproveStudy={async () => null}
@@ -493,6 +494,7 @@ test('Sprint 16 UI (4): morning summary renders full metrics/caveats/honest miss
       root.render(
         <EvidenceAndDecision
           projectId="proj-1"
+          projectRoot="/tmp/repo-a"
           studyId="study-1"
           selectedRunId="run-other"
           runDiff={null}

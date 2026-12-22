@@ -16,7 +16,8 @@ const review: ApprovalReview = {
 test('contract review is scoped to the exact checkout, study, baseline, epoch and current eligibility', () => {
   assert.equal(reviewIssue(review, 4999), null);
   for (const changed of [
-    { projectRoot: '/other' }, { studyId: 'other' }, { epoch: 3 }, { eligible: false },
+    { projectRoot: null }, { projectRoot: '/other' }, { studyId: 'other' }, { epoch: 3 }, { eligible: false },
+    { study: { ...review.study, id: 'other' } },
     { study: { ...review.study, root_run_id: 'new' } },
     { study: { ...review.study, base_ref: 'other' } },
   ]) assert.ok(reviewIssue({ ...review, ...changed }, 4999));
