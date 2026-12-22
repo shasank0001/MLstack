@@ -1,0 +1,1151 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>MLStack • Workspace trials</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --paper: var(--background, light-dark(#fff, #191b20));
+      --ink: var(--foreground, light-dark(#202630, #f2f3f5));
+      --line: var(--border, light-dark(#dde1e6, #363941));
+      --soft: light-dark(#f5f7fa, #21242b);
+      --sub: light-dark(#606c7c, #abb5c5);
+      --blue: light-dark(#3d50cc, #a7b4ff);
+      --wash: light-dark(#ebefff, #303653);
+      --good: light-dark(#087455, #6dddb5);
+      --amber: light-dark(#ae5a09, #ffbb70);
+    }
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      color: var(--ink);
+      font: 14px/1.5 var(--font-sans, Inter, system-ui, sans-serif);
+      font-variant-numeric: tabular-nums;
+    }
+    #app {
+      display: flex;
+      flex-direction: column;
+      height: 760px;
+      position: relative;
+      isolation: isolate;
+    }
+    button,
+    input,
+    textarea,
+    select {
+      font: inherit;
+      color: inherit;
+    }
+    button,
+    select {
+      cursor: pointer;
+      border: 1px solid transparent;
+      background: transparent;
+      font-weight: 520;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      border-radius: 7px;
+      padding: 7px 10px;
+      font-size: 13px;
+      line-height: 1.35;
+    }
+    button:hover,
+    select:hover {
+      background: var(--soft);
+      border-color: var(--line);
+    }
+    button:focus-visible,
+    select:focus-visible,
+    input:focus-visible,
+    textarea:focus-visible {
+      outline: 2px solid var(--blue);
+      outline-offset: 2px;
+    }
+    button.active {
+      background: var(--wash);
+      color: var(--blue);
+      font-weight: 650;
+    }
+    button.primary {
+      background: #4659d6;
+      color: white;
+      border-color: #4659d6;
+    }
+    button.primary:hover {
+      background: #3446c1;
+    }
+    .outline,
+    input,
+    select {
+      border: 1px solid var(--line);
+      background: var(--paper);
+    }
+    .row,
+    header,
+    .trial,
+    .stage,
+    nav,
+    footer {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+    .wrap {
+      flex-wrap: wrap;
+    }
+    .push {
+      margin-left: auto;
+    }
+    .grow {
+      flex: 1;
+      min-width: 0;
+    }
+    .trial,
+    header,
+    .stage {
+      border-bottom: 1px solid var(--line);
+      padding: 10px 18px;
+      flex: none;
+    }
+    .trial {
+      justify-content: center;
+      gap: 4px;
+    }
+    .trial button {
+      font-size: 13px;
+    }
+    .trial strong {
+      font-weight: 750;
+    }
+    .trial .reset {
+      position: absolute;
+      right: 12px;
+    }
+    header {
+      min-height: 56px;
+    }
+    .logo {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      font-size: 16px;
+      font-weight: 720;
+      letter-spacing: -0.5px;
+    }
+    .logo svg {
+      color: var(--blue);
+    }
+    .crumb {
+      border-left: 1px solid var(--line);
+      margin-left: 10px;
+      padding-left: 16px;
+    }
+    h2,
+    h3,
+    p {
+      margin: 0;
+    }
+    h2 {
+      font-size: 22px;
+      letter-spacing: -0.7px;
+      line-height: 1.25;
+    }
+    h3 {
+      font-size: 15px;
+      letter-spacing: -0.25px;
+    }
+    small,
+    .sub {
+      color: var(--sub);
+      font-size: 12px;
+    }
+    .muted {
+      color: var(--sub);
+    }
+    .good {
+      color: var(--good);
+    }
+    .blue {
+      color: var(--blue);
+    }
+    i {
+      display: inline-block;
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: currentColor;
+      margin-right: 5px;
+    }
+    .stage {
+      justify-content: center;
+      gap: 12px;
+    }
+    main {
+      display: flex;
+      min-height: 0;
+      flex: 1;
+    }
+    aside {
+      width: 225px;
+      padding: 18px 12px;
+      background: var(--soft);
+      border-right: 1px solid var(--line);
+      overflow: auto;
+    }
+    aside button {
+      width: 100%;
+      text-align: left;
+      justify-content: flex-start;
+      margin: 2px 0;
+    }
+    aside small {
+      display: block;
+      margin: 22px 10px 7px;
+    }
+    input {
+      width: 100%;
+      padding: 9px;
+      border-radius: 7px;
+    }
+    .chat,
+    .lab {
+      min-width: 0;
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      position: relative;
+      container-type: inline-size;
+    }
+    .scroll {
+      overflow: auto;
+      min-height: 0;
+      flex: 1;
+      scrollbar-width: thin;
+    }
+    .chat .scroll {
+      padding: 24px clamp(14px, 5cqw, 42px);
+    }
+    .stream,
+    form {
+      max-width: 730px;
+      margin: auto;
+    }
+    .bubble {
+      width: fit-content;
+      max-width: 91%;
+      margin: 0 0 24px auto;
+      background: var(--soft);
+      padding: 12px 17px;
+      border-radius: 17px 17px 4px 17px;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+    .answer {
+      line-height: 1.65;
+      margin: 8px 0 15px;
+      overflow-wrap: anywhere;
+    }
+    .compose {
+      padding: 10px clamp(12px, 4cqw, 32px) 16px;
+    }
+    form {
+      border: 1px solid color-mix(in srgb, var(--sub) 45%, transparent);
+      box-shadow: 0 3px 14px #13245a0b;
+      border-radius: 16px;
+      padding: 10px;
+    }
+    form:focus-within {
+      border-color: var(--blue);
+    }
+    textarea {
+      display: block;
+      padding: 5px;
+      width: 100%;
+      resize: none;
+      background: none;
+      border: none;
+      outline: none !important;
+      min-height: 56px;
+      max-height: 120px;
+    }
+    form select {
+      padding: 5px;
+      font-size: 12px;
+    }
+    form button {
+      padding: 8px;
+    }
+    figure {
+      padding: 16px;
+      margin: 14px 0;
+      border-radius: 12px;
+      border: 1px solid var(--line);
+    }
+    figure > svg {
+      display: block;
+      width: 100%;
+      height: 152px;
+      margin: 8px 0;
+      overflow: visible;
+    }
+    figure footer {
+      padding-top: 12px;
+      border-top: 1px solid var(--line);
+      flex-wrap: wrap;
+    }
+    figure footer button {
+      padding: 6px 9px;
+    }
+    .big {
+      font-weight: 650;
+      letter-spacing: -1px;
+      font-size: 25px;
+    }
+    nav {
+      padding: 0 16px;
+      border-bottom: 1px solid var(--line);
+      overflow: auto;
+      flex: none;
+    }
+    nav button {
+      padding: 13px 6px;
+      border-radius: 0;
+      white-space: nowrap;
+    }
+    nav button.active {
+      border-bottom: 2px solid var(--blue);
+      background: transparent;
+    }
+    .lab .scroll {
+      padding: 22px clamp(14px, 4cqw, 48px);
+    }
+    .lab .inside {
+      max-width: 1050px;
+      margin: auto;
+    }
+    .lab figure {
+      margin: 16px 0 22px;
+    }
+    .lab figure > svg {
+      height: 195px;
+    }
+    .split {
+      border-left: 1px solid var(--line);
+      flex: 0 0 37%;
+    }
+    .split.chat {
+      max-width: 480px;
+    }
+    .split.lab {
+      flex-basis: 48%;
+    }
+    .split .scroll {
+      padding: 16px;
+    }
+    .rowrun {
+      display: grid;
+      width: 100%;
+      grid-template-columns: 1fr 70px 80px 20px;
+      text-align: left;
+      padding: 11px 8px;
+      gap: 6px;
+      border-radius: 5px;
+      border-bottom: 1px solid var(--line);
+    }
+    .rowrun span:nth-child(3) {
+      text-align: right;
+    }
+    .rowrun span:nth-child(4) {
+      text-align: center;
+    }
+    .strip {
+      background: var(--soft);
+      border-bottom: 1px solid var(--line);
+      padding: 8px 18px;
+    }
+    progress {
+      accent-color: var(--blue);
+      height: 7px;
+      min-width: 60px;
+    }
+    pre {
+      background: var(--soft);
+      border-radius: 9px;
+      padding: 16px;
+      font: 13px/1.8 var(--font-mono, monospace);
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+    dialog {
+      max-width: min(440px, 94%);
+      padding: 24px;
+      border: 1px solid var(--line);
+      border-radius: 15px;
+      color: inherit;
+      background: var(--paper);
+      box-shadow: 0 20px 80px #0002;
+    }
+    dialog::backdrop {
+      background: #12192d66;
+    }
+    dialog p,
+    .review p {
+      margin: 14px 0;
+    }
+    dialog label {
+      display: block;
+      margin: 16px 0;
+    }
+    dialog footer {
+      justify-content: flex-end;
+      margin-top: 18px;
+    }
+    .review {
+      max-width: 800px;
+      margin: auto;
+      padding: 24px;
+    }
+    .review h2 {
+      font-size: 26px;
+    }
+    .review .diff {
+      padding: 12px 16px;
+      background: var(--soft);
+      border-radius: 10px;
+    }
+    .empty {
+      padding: 60px 0;
+      text-align: center;
+    }
+    @container (max-width:410px) {
+      .rowrun {
+        grid-template-columns: 1fr 56px 61px 14px;
+        font-size: 12px;
+      }
+      .lab .scroll {
+        padding: 12px;
+      }
+      .bubble {
+        max-width: 99%;
+      }
+      .big {
+        font-size: 21px;
+      }
+      figure {
+        padding: 10px;
+      }
+      figure footer button {
+        padding: 6px;
+      }
+      .optional {
+        display: none;
+      }
+    }
+    @media (max-width: 1060px) {
+      aside {
+        width: 190px;
+      }
+      .wide {
+        display: none;
+      }
+    }
+    @media (max-width: 820px) {
+      aside {
+        position: absolute;
+        left: 0;
+        top: 112px;
+        bottom: 0;
+        z-index: 3;
+        width: 245px;
+        box-shadow: 12px 10px 35px #0002;
+      }
+      .trial,
+      .stage,
+      header,
+      .strip {
+        padding: 9px;
+        gap: 4px;
+      }
+      .crumb {
+        font-size: 12px;
+        padding-left: 8px;
+        margin-left: 4px;
+      }
+      .trial .reset {
+        position: static;
+      }
+      .trial button {
+        padding: 7px;
+      }
+      .review {
+        padding: 18px;
+      }
+    }
+    @media (max-width: 580px) {
+      .mid,
+      .crumb,
+      .logo span {
+        display: none;
+      }
+      .trial button {
+        padding: 7px 4px;
+        font-size: 12px;
+        gap: 3px;
+      }
+      .trial {
+        gap: 2px;
+      }
+      .stage button,
+      header button,
+      .strip button {
+        font-size: 12px;
+        padding: 7px 6px;
+      }
+      .trial .reset {
+        padding: 5px;
+      }
+      nav {
+        padding: 0 10px;
+        gap: 3px;
+      }
+      .strip {
+        font-size: 12px;
+      }
+      .lab .scroll {
+        padding: 14px;
+      }
+      .review h2 {
+        font-size: 22px;
+      }
+      .stage {
+        gap: 2px;
+      }
+      header {
+        min-height: 50px;
+      }
+      .lab figure > svg {
+        height: 152px;
+      }
+    }
+    .bars {
+      display: grid;
+      grid-template-columns: 95px 1fr 48px;
+      align-items: center;
+      gap: 10px;
+      margin: 18px 0;
+      font-size: 13px;
+    }
+    .bars > div,
+    .bars > div > div {
+      height: 10px;
+      background: var(--soft);
+      border-radius: 3px;
+    }
+    dialog:has(.review) {
+      width: min(620px, 96%);
+      max-width: 96%;
+      max-height: 90%;
+      overflow: auto;
+    }
+    dialog .review {
+      padding: 12px 0;
+    }
+    @media (min-width: 821px) {
+      aside.overlay {
+        position: absolute;
+        top: 110px;
+        bottom: 0;
+        z-index: 4;
+        box-shadow: 12px 10px 35px #0002;
+      }
+    }
+    .grip {
+      cursor: col-resize;
+      position: absolute;
+      inset: 0 auto 0 0;
+      width: 7px;
+      padding: 0;
+      z-index: 2;
+      touch-action: none;
+    }
+    .grip:hover,
+    .grip:focus-visible {
+      background: var(--wash);
+    }
+    .grip:after {
+      content: "";
+      width: 3px;
+      height: 34px;
+      background: var(--line);
+      border-radius: 2px;
+    }
+    @media (max-width: 820px) {
+      #app {
+        height: 830px;
+      }
+      .chat .scroll {
+        padding-top: 16px;
+      }
+      .bars {
+        margin: 12px 0;
+      }
+    }
+  </style>
+  <div id="app"></div>
+  <dialog id="modal" aria-labelledby="title"></dialog>
+  <script>
+    const app = document.querySelector("#app"),
+      modal = document.querySelector("#modal");
+    if (location.protocol === "file:") app.style.height = "100dvh";
+    const icons = {
+      stack: "M2 7l10-5 10 5-10 5z M2 12l10 5 10-5 M2 17l10 5 10-5",
+      panel: "M3 4h18v16H3z M9 4v16",
+      chart: "M3 3v18h18 M6 15l5-6 4 3 6-8",
+      chat: "M4 4h16v13H9l-5 4z",
+      send: "M12 20V4m-7 7 7-7 7 7",
+      plus: "M12 4v16M4 12h16",
+      reset: "M3 11a9 9 0 1 1 2 7M3 4v7h7",
+      x: "M5 5l14 14M5 19 19 5",
+      play: "M6 4v16l14-8z",
+      arrow: "M4 12h16m-6-6 6 6-6 6",
+      check: "M4 12l5 5L20 6",
+      expand: "M3 9V3h6M15 3h6v6m0 6v6h-6M9 21H3v-6",
+      spark: "M12 2q0 10 10 10-10 0-10 10 0-10-10-10 10 0 10-10",
+    };
+    function icon(name, size = 16) {
+      return (
+        '<svg aria-hidden="true" width="' +
+        size +
+        '" height="' +
+        size +
+        '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="' +
+        icons[name] +
+        '"/></svg>'
+      );
+    }
+    function btn(id, label, cls = "", title = "") {
+      return (
+        '<button type="button" data-act="' +
+        id +
+        '" class="' +
+        cls +
+        '" ' +
+        (title ? 'aria-label="' + title + '" title="' + title + '"' : "") +
+        ">" +
+        label +
+        "</button>"
+      );
+    }
+    function esc(s) {
+      return String(s)
+        .replaceAll("&", "&amp;")
+        .replaceAll("<", "&lt;")
+        .replaceAll(">", "&gt;")
+        .replaceAll('"', "&quot;");
+    }
+    const initial = () => ({
+      v: "C",
+      page: "Chat",
+      follow: true,
+      drawer: false,
+      side: false,
+      agent: true,
+      full: false,
+      tab: "Runs",
+      run: 1,
+      metric: "Accuracy",
+      step: 0,
+      paused: false,
+      decision: "",
+      thread: 0,
+      threads: [
+        { title: "Tune learning rate", draft: "", messages: [] },
+        { title: "Review data split", draft: "", messages: [] },
+      ],
+      mode: "Discuss",
+      sort: false,
+    });
+    let s = initial();
+    try {
+      const saved = JSON.parse(sessionStorage.getItem("mlstack-trial-v1"));
+      if (saved) s = saved;
+    } catch {}
+    if (/^#[ABC]$/.test(location.hash)) s.v = location.hash[1];
+    const small = () => innerWidth < 821,
+      thread = () => s.threads[s.thread],
+      running = () => s.step > 0 && s.step < 20,
+      done = () => s.step === 20;
+    function save() {
+      try {
+        sessionStorage.setItem("mlstack-trial-v1", JSON.stringify(s));
+      } catch {}
+    }
+    const runs = [
+      ["Baseline", 0.001, 84.3, 0.48],
+      ["LR sweep 02", 0.003, 87.2, 0.39],
+      ["LR sweep 01", 0.0005, 82.6, 0.54],
+      ["Cosine decay", 0.003, 88.1, 0.36],
+    ];
+    const pct = (n) => n.toFixed(1) + "%";
+    function series(id) {
+      if (s.metric === "Accuracy")
+        return Array.from({ length: 21 }, (_, k) => iAcc(id, k));
+      const end = runs[id][3];
+      return Array.from({ length: 21 }, (_, i) => {
+        const f = (1 - Math.exp(-i / 5)) / (1 - Math.exp(-4)),
+          swing = Math.sin(i * 1.72 + id) * Math.sin((i * Math.PI) / 20);
+        return 1.2 + (end - 1.2) * f + swing * 0.03;
+      });
+    }
+    function chart(id, compact = false) {
+      const acc = s.metric === "Accuracy",
+        fmt = (n) => (acc ? pct(n) : n.toFixed(2)),
+        a = series(id).slice(0, id === 3 ? s.step + 1 : 21),
+        b = series(0),
+        val = a.at(-1);
+      const x = (i) => 45 + i * 20.5,
+        y = (n) => (acc ? 153 - (n - 60) * 4.7 : 153 - (1.25 - n) * 145);
+      const line = (arr) => arr.map((n, i) => x(i) + "," + y(n)).join(" ");
+      const axis = (acc ? [60, 70, 80, 90] : [1.2, 0.9, 0.6, 0.3])
+        .map(
+          (n) =>
+            '<path d="M45 ' +
+            y(n) +
+            'H455" stroke="var(--line)"/><text x="35" y="' +
+            (y(n) + 4) +
+            '" text-anchor="end">' +
+            n +
+            (acc ? "%" : "") +
+            "</text>",
+        )
+        .join("");
+      const diff = val - b.at(-1);
+      return `<figure><div class="row wrap"><h3>Validation ${s.metric.toLowerCase()}</h3>${btn("metric", acc ? "Loss" : "Accuracy", "push outline")}</div>
+ <div class="row wrap"><b class="big">${fmt(val)}</b><small class="blue"><i></i>${runs[id][0]}</small>${id ? "<small><i></i>Baseline " + fmt(b.at(-1)) + "</small>" : ""}</div>
+ <svg viewBox="0 0 470 182" role="img" aria-label="Validation ${s.metric} by epoch" style="font:12px system-ui;fill:var(--sub)">
+ ${axis}${[0, 5, 10, 15, 20].map((i) => '<text x="' + x(i) + '" y="175" text-anchor="middle">' + i + "</text>").join("")}
+ ${id ? '<polyline points="' + line(b) + '" fill="none" stroke="var(--sub)" stroke-width="2" stroke-dasharray="5 5"/>' : ""}
+ <polyline points="${line(a)}" stroke="var(--blue)" stroke-width="3" stroke-linejoin="round" fill="none"/>
+ <circle cx="${x(a.length - 1)}" cy="${y(val)}" r="4.5" fill="var(--blue)"/></svg>
+ <footer><small>${id === 3 && !done() ? "Epoch " + s.step + " of 20" : id ? (diff > 0 ? "+" : "") + diff.toFixed(acc ? 1 : 2) + (acc ? " pp" : "") + " vs baseline" : "Reference run"} · ${id === 3 && !done() ? "training" : "20 epochs"}</small>
+ ${compact ? btn("inspect", "Inspect runs " + icon("arrow"), "push outline") : btn("details", "Run details", "push outline")}</footer></figure>`;
+    }
+
+    function sidebar() {
+      return `<aside class="${s.v !== "A" || s.drawer ? "overlay" : ""}">${btn("new", icon("plus") + " New conversation", "outline")}<small>Vision lab</small><input placeholder="Find a conversation" aria-label="Find a conversation" id="filter"><div id="threads">${s.threads.map((t, i) => btn("thread" + i, icon("chat") + esc(t.title), s.thread === i ? "active" : "")).join("")}</div></aside>`;
+    }
+    function comparison() {
+      return `<figure><div class="row"><h3>Validation accuracy</h3><small class="push good">+2.9 pp</small></div>
+ ${[0, 1].map((i) => '<div class="bars"><span>' + runs[i][0] + '</span><div><div style="width:' + runs[i][2] + "%;background:" + (i ? "var(--blue)" : "var(--sub)") + '"></div></div><b>' + pct(runs[i][2]) + "</b></div>").join("")}
+ <footer><small>20 epochs · seed 42</small>${btn("inspect", "View curves " + icon("arrow"), "push outline")}</footer></figure>`;
+    }
+    function chat(split = false) {
+      const t = thread(),
+        first = s.thread === 0;
+      const opening = first
+        ? "Did the higher learning rate help?"
+        : "How did we split the images?";
+      const reply = first
+        ? "Validation accuracy rose from <b>84.3% to 87.2%</b> when we raised the learning rate from 0.001 to 0.003. Both runs used seed 42."
+        : "We held out 5,000 of the 50,000 training images for validation. The test set stayed separate.";
+      return `<section class="chat ${split ? "split" : ""}">${split ? '<div class="row strip"><b>Research assistant</b>' + btn("agent", icon("x"), "push", "Close assistant") + "</div>" : ""}
+ <div class="scroll" id="messages"><div class="stream">
+ ${s.thread < 2 ? '<div class="bubble">' + opening + '</div><h3 class="row blue">' + icon("spark") + ' MLStack</h3><p class="answer">' + reply + "</p>" : ""}
+ ${first && !split ? (s.v === "C" ? comparison() : chart(1, true)) : ""}
+ ${first ? '<p class="answer">' + (done() ? "Cosine decay finished at 88.1%. Check more seeds before adopting it." : running() ? "Cosine decay is " + (s.paused ? "paused." : "running. Monitoring validation accuracy.") : "I’d keep the peak rate at 0.003 and try cosine decay next. We can compare it against the same validation split.") + "</p>" + btn("auto", done() ? "Review result" : running() ? "Monitor training" : "Try cosine decay " + icon("arrow"), "outline blue") : ""}
+ ${s.thread > 1 && !t.messages.length ? '<div class="empty"><h2>What should we test?</h2><p class="answer muted">Image classification · CIFAR-10</p>' + btn("suggest", "Compare the latest runs", "outline") + "</div>" : ""}
+ ${t.messages.map(([q, a]) => '<div class="bubble">' + esc(q) + '</div><h3 class="row blue">' + icon("spark") + ' MLStack</h3><p class="answer">' + esc(a) + "</p>").join("")}</div></div>
+ <div class="compose"><form><textarea aria-label="Message" rows="2" placeholder="Ask about a run or plan a change…">${esc(t.draft)}</textarea>
+ <div class="row">${btn("context", "+ Run", "outline")}<small class="optional">Mock agent</small><select class="push" aria-label="Mode" id="mode">${["Discuss", "Plan"].map((m) => "<option " + (s.mode === m ? "selected" : "") + ">" + m + "</option>").join("")}</select><button aria-label="Send message" class="primary">${icon("send")}</button></div></form></div></section>`;
+    }
+    function lab(split = false) {
+      const id = s.run,
+        r = runs[id],
+        live = id === 3 && !done();
+      const ids = [0, 1, 2, ...(s.step ? [3] : [])];
+      if (s.sort)
+        ids.sort(
+          (i, j) =>
+            iAcc(j, j === 3 ? s.step : 20) - iAcc(i, i === 3 ? s.step : 20),
+        );
+      const list = ids
+        .map((i) =>
+          btn(
+            "run" + i,
+            `<b>${runs[i][0]}</b><span>${runs[i][1]}</span><span>${pct(i === 3 ? seriesAcc(s.step) : runs[i][2])}</span><span>${id === i ? icon("check") : ""}</span>`,
+            "rowrun " + (id === i ? "active" : ""),
+          ),
+        )
+        .join("");
+      const rows =
+        '<div class="row"><h3>Study runs</h3>' +
+        btn("sort", s.sort ? "Original order" : "Sort by accuracy", "push") +
+        '</div><div class="rowrun sub"><span>Run</span><span>LR</span><span>Accuracy</span></div>' +
+        list;
+      const logs = Array.from(
+        { length: live ? s.step : 20 },
+        (_, k) =>
+          "epoch " +
+          String(k + 1).padStart(2, "0") +
+          "   val_acc " +
+          pct(iAcc(id, k + 1)),
+      )
+        .reverse()
+        .join("\n");
+      return `<section class="lab ${split ? "split" : ""}"><nav>${["Runs", "Charts", "Logs", "Files"].map((t) => btn("tab" + t, t, s.tab === t ? "active" : "")).join("")}${s.v === "A" ? btn("full", icon("expand"), "push", "Toggle full width") + btn("drawer", icon("x"), "", "Close experiments") : ""}</nav>
+ <div class="scroll" id="labscroll"><div class="inside"><div class="row wrap"><h2>${s.tab === "Runs" ? "Image classification" : r[0]}</h2><small class="push">CIFAR-10</small></div>
+ ${s.tab === "Runs" ? chart(id) + rows : s.tab === "Charts" ? chart(id) + btn("tabRuns", "Choose another run", "outline") : s.tab === "Logs" ? "<pre>" + logs + "</pre>" : '<p class="answer">Run configuration</p><pre>model = "ResNet-18"\nlearning_rate = ' + r[1] + '\nschedule = "' + (id === 3 ? "cosine" : "constant") + '"\nseed = 42\nepochs = 20</pre><details><summary>Artifacts</summary><pre>metrics.jsonl\n' + (live ? "Checkpoint pending" : "best.pt") + "</pre></details>"}
+ </div></div></section>`;
+    }
+    function iAcc(id, k) {
+      const end = runs[id][2];
+      return (
+        62 +
+        ((end - 62) * (1 - Math.exp(-k / 5))) / (1 - Math.exp(-4)) +
+        Math.sin(k * 1.72 + id) * Math.sin((k * Math.PI) / 20) * 0.8
+      );
+    }
+    function seriesAcc(k) {
+      return iAcc(3, k);
+    }
+    function review() {
+      return `<div class="scroll grow"><div class="review"><div class="row"><h2>Keep cosine decay?</h2><small class="push">Seed 42</small></div>
+ <p>Accuracy reached <b>88.1%</b>, up 0.9 percentage points from the best constant rate. This is a single seed. Repeat the comparison before drawing a conclusion.</p>
+ ${chart(3)}<div class="diff"><b>train.py</b><pre style="padding:0;margin:6px 0">− schedule = "constant"\n<span class="good">+ schedule = "cosine"</span></pre></div>
+ <p>${s.decision ? "Demo decision saved · " + s.decision : "Which configuration should we keep for the next study?"}</p><div class="row wrap">${btn("keep", "Keep constant", "outline") + btn("choose", "Select cosine decay", "primary") + btn("curRun", "Inspect runs", "push")}</div></div></div>`;
+    }
+    function render(bottom = false) {
+      const old = document.querySelector("textarea"),
+        focus = old && document.activeElement === old,
+        caret = old?.selectionStart;
+      const scrolls = [...document.querySelectorAll(".scroll")].map((el) => [
+        el.id,
+        el.scrollTop,
+      ]);
+      const v = s.v,
+        a = v === "A",
+        b = v === "B",
+        c = v === "C",
+        mini = small(),
+        isChat = a
+          ? !s.drawer || (!mini && !s.full)
+          : b
+            ? s.agent
+            : s.page === "Chat";
+
+      const label = done()
+        ? "Review result"
+        : running()
+          ? "Training"
+          : "Auto Mode";
+      const side = s.side || (a && !mini && !s.drawer && !s.hide);
+      const switcher = ["Chat first", "Research first", "Adaptive"]
+        .map((name, i) =>
+          btn(
+            "version" + "ABC"[i],
+            "<strong>" + "ABC"[i] + "</strong> " + name,
+            v === "ABC"[i] ? "active" : "",
+          ),
+        )
+        .join("");
+      app.innerHTML = `<div class="trial">${switcher}${btn("reset", icon("reset"), "reset", "Reset demo")}</div>
+ <header>${btn("side", icon("panel"), "", "Conversations")}<div class="logo">${icon("stack", 23)}<span>MLStack</span></div><span class="crumb">Vision lab <span class="wide muted"> / CIFAR-10</span></span>
+ <small class="push">Demo</small>
+ ${a ? btn("drawer", icon(s.drawer ? "chat" : "chart") + (s.drawer ? "Chat" : "Experiments"), "outline") : b ? btn("agent", icon("chat") + (s.agent && mini ? "Runs" : "Assistant"), s.agent ? "active" : "outline") : btn("inspect", icon("chart") + " Runs", "outline")}
+ ${btn("auto", icon(done() ? "check" : "play") + label, "primary")}</header>
+ ${c ? '<div class="stage">' + ["Chat", "Monitor", "Review"].map((t) => btn("page" + t, t, s.page === t ? "active" : "")).join("") + btn("follow", s.follow ? "✓ Follow run" : "Follow run", s.follow ? "blue" : "outline") + "</div>" : ""}
+ ${running() ? '<div class="row strip"><b>' + (s.paused ? "Paused" : "Training") + "</b><span>" + s.step + '/20</span><progress class="grow" value="' + s.step + '" max="20"></progress><span class="mid">' + pct(seriesAcc(s.step)) + "</span>" + btn("pause", s.paused ? "Resume" : "Pause", "outline") + btn("finish", "Finish now", "outline") + "</div>" : ""}
+ <main>${side ? sidebar() : ""}${a ? (isChat ? chat() : "") + (s.drawer ? lab(isChat) : "") : b ? (!mini || !s.agent ? lab() : "") + (s.agent ? chat(!mini) : "") : s.page === "Chat" ? chat() : s.page === "Review" ? (done() ? review() : '<div class="empty grow"><h2>No result yet</h2><p class="answer">Complete the cosine decay trial to review it.</p>' + btn(running() ? "finish" : "auto", running() ? "Finish now" : "Set up trial", "primary") + "</div>") : lab()}</main>`;
+      const splitPane = document.querySelector(".split");
+      if (splitPane) {
+        const key = v === "A" ? "labWidth" : "chatWidth";
+        splitPane.style.maxWidth = "none";
+        const grip = document.createElement("button");
+        grip.className = "grip";
+        grip.setAttribute(
+          "aria-label",
+          "Resize panel with left and right arrows",
+        );
+        splitPane.prepend(grip);
+        function resize(width) {
+          s[key] = Math.max(320, Math.min(width, app.clientWidth - 355));
+          splitPane.style.flexBasis = s[key] + "px";
+          save();
+        }
+        if (s[key]) resize(s[key]);
+        grip.onpointerdown = (e) => grip.setPointerCapture(e.pointerId);
+        grip.onpointermove = (e) => {
+          if (grip.hasPointerCapture(e.pointerId))
+            resize(app.getBoundingClientRect().right - e.clientX);
+        };
+        grip.onkeydown = (e) => {
+          if (e.key === "ArrowLeft" || e.key === "ArrowRight")
+            resize(splitPane.clientWidth + (e.key === "ArrowLeft" ? 25 : -25));
+        };
+      }
+      for (const [id, top] of scrolls) {
+        const el = document.getElementById(id);
+        if (el) el.scrollTop = top;
+      }
+      const m = document.querySelector("#messages");
+      if (m && bottom) m.scrollTop = m.scrollHeight;
+      const area = document.querySelector("textarea");
+      if (focus && area) {
+        area.focus();
+        area.setSelectionRange(caret, caret);
+      }
+      save();
+    }
+
+    function popup(title, content, actions = "") {
+      modal.innerHTML =
+        '<div class="row"><h2 id="title">' +
+        title +
+        "</h2>" +
+        btn("dismiss", icon("x"), "push", "Close") +
+        "</div>" +
+        content +
+        "<footer>" +
+        actions +
+        "</footer>";
+      if (!modal.open) modal.showModal();
+    }
+    function follow() {
+      if (s.follow) s.page = done() ? "Review" : running() ? "Monitor" : "Chat";
+    }
+    function complete() {
+      s.step = 20;
+      s.paused = false;
+      s.run = 3;
+      s.tab = "Runs";
+      follow();
+      render();
+    }
+    function openChat() {
+      s.drawer = false;
+      s.agent = true;
+      s.page = "Chat";
+      s.side = false;
+    }
+    function inspect() {
+      s.drawer = true;
+      s.agent = false;
+      s.full = false;
+      s.page = "Monitor";
+      s.tab = "Runs";
+      s.side = false;
+    }
+    document.addEventListener("click", (e) => {
+      const a = e.target.closest("[data-act]")?.dataset.act;
+      if (!a) return;
+      const id = Number(a.at(-1)),
+        t = thread();
+      modal.close();
+      if (a.startsWith("version")) {
+        s.v = a.at(-1);
+        s.agent = !small();
+        s.side = s.full = s.drawer = false;
+        follow();
+      } else if (a === "side") {
+        if (s.v === "A" && !small() && !s.drawer) {
+          s.hide = !s.hide;
+          s.side = false;
+        } else s.side = !s.side;
+      } else if (a === "reset")
+        return popup(
+          "Reset demo?",
+          "<p>Clear trial progress, drafts and messages in all three layouts.</p>",
+          btn("dismiss", "Cancel") + btn("clear", "Reset demo", "primary"),
+        );
+      else if (a === "clear") {
+        const v = s.v;
+        s = initial();
+        s.v = v;
+        s.agent = !small();
+      } else if (a === "dismiss") return;
+      else if (a === "auto") {
+        if (done()) {
+          s.page = "Review";
+          if (s.v !== "C") return popup("Review trial", review());
+        } else if (running()) {
+          inspect();
+          s.run = 3;
+        } else
+          return popup(
+            "Review simulated run",
+            "<p>Try cosine decay with the same dataset, seed and peak learning rate as LR sweep 02.</p><pre>ResNet-18 · CIFAR-10\n20 epochs · seed 42\nPeak LR 0.003 → 0</pre><p>One simulated run takes about 40 seconds. No GPU, files or live provider will be used.</p>",
+            btn("dismiss", "Cancel") +
+              btn("start", "Start simulation", "primary"),
+          );
+      } else if (a === "start") {
+        s.step = 1;
+        s.run = 3;
+        s.tab = "Runs";
+        s.side = false;
+        follow();
+      } else if (a === "pause") s.paused = !s.paused;
+      else if (a === "finish") return complete();
+      else if (a === "choose" || a === "keep") {
+        s.decision = a === "choose" ? "Cosine decay" : "Constant rate";
+        save();
+        if (s.v !== "C")
+          return popup(
+            "Demo decision saved",
+            "<p>" + s.decision + " selected. No project files changed.</p>",
+            btn("dismiss", "Done", "primary"),
+          );
+      } else if (a === "drawer") {
+        s.drawer = !s.drawer;
+        s.full = false;
+        s.side = false;
+      } else if (a === "agent") s.agent = !s.agent;
+      else if (a === "inspect") {
+        inspect();
+        if (e.target.closest("figure") && e.target.closest(".chat")) s.run = 1;
+      } else if (a === "curRun") {
+        inspect();
+        s.run = 3;
+      } else if (a === "full") s.full = !s.full;
+      else if (a.startsWith("page")) {
+        s.page = a.slice(4);
+        s.side = false;
+      } else if (a === "follow") {
+        s.follow = !s.follow;
+        follow();
+      } else if (a.startsWith("tab")) s.tab = a.slice(3);
+      else if (a === "metric") {
+        s.metric = s.metric === "Accuracy" ? "Loss" : "Accuracy";
+        if (e.target.closest("dialog")) {
+          save();
+          return popup("Review trial", review());
+        }
+      } else if (a === "sort") s.sort = !s.sort;
+      else if (a.startsWith("run")) s.run = id;
+      else if (a === "details") {
+        const r = runs[e.target.closest(".review") ? 3 : s.run];
+        return popup(
+          r[0],
+          "<p>ResNet-18 · seed 42 · peak LR " +
+            r[1] +
+            "</p><p>" +
+            (r === runs[3] && running()
+              ? "Epoch " + s.step
+              : "Accuracy " + pct(r[2]) + " · validation loss " + r[3]) +
+            "</p>",
+          btn("dismiss", "Close", "outline"),
+        );
+      } else if (a === "new" || a.startsWith("thread")) {
+        if (a === "new")
+          s.threads.push({
+            title: "New conversation",
+            draft: "",
+            messages: [],
+          });
+        s.thread = a === "new" ? s.threads.length - 1 : Number(a.slice(6));
+        openChat();
+      } else if (a === "suggest") t.draft = "Compare the latest runs";
+      else if (a === "context")
+        return popup(
+          "Reference a run",
+          runs
+            .slice(0, s.step ? 4 : 3)
+            .map((r, i) => btn("ref" + i, r[0], "outline"))
+            .join(" "),
+        );
+      else if (a.startsWith("ref")) t.draft += "@" + runs[id][0] + " ";
+      render(a === "new" || a.startsWith("thread"));
+      if (a.startsWith("run"))
+        document.querySelector("#labscroll")?.scrollTo(0, 0);
+      if (a === "new" || a.startsWith("ref") || a === "suggest")
+        document.querySelector("textarea")?.focus();
+    });
+    app.oninput = (e) => {
+      if (e.target.id === "filter")
+        document
+          .querySelectorAll("#threads button")
+          .forEach(
+            (b) =>
+              (b.style.display = b.textContent
+                .toLowerCase()
+                .includes(e.target.value.toLowerCase())
+                ? ""
+                : "none"),
+          );
+      if (e.target.tagName === "TEXTAREA") {
+        thread().draft = e.target.value;
+        save();
+      }
+      if (e.target.id === "mode") {
+        s.mode = e.target.value;
+        save();
+      }
+    };
+    app.onkeydown = (e) => {
+      if (
+        e.target.tagName === "TEXTAREA" &&
+        e.key === "Enter" &&
+        !e.shiftKey &&
+        !e.isComposing
+      ) {
+        e.preventDefault();
+        e.target.form.requestSubmit();
+      }
+    };
+    app.onsubmit = (e) => {
+      e.preventDefault();
+      const t = thread(),
+        q = t.draft.trim();
+      if (!q) return;
+      if (s.thread > 1 && !t.messages.length) t.title = q.slice(0, 32);
+      let answer =
+        s.mode === "Plan"
+          ? "Proposed plan — hold the split and seed fixed, compare constant and cosine schedules, then replicate with more seeds. Use Auto Mode to simulate the trial."
+          : /split|dataset/i.test(q)
+            ? "CIFAR-10 uses 45,000 training images and 5,000 validation images in this demo."
+            : /loss/i.test(q)
+              ? "Validation loss fell from 0.48 to 0.39 with the higher rate."
+              : done()
+                ? "Cosine decay reached 88.1% versus 87.2% at a constant rate. Review the result before selecting a schedule."
+                : running()
+                  ? "Cosine decay is at epoch " +
+                    s.step +
+                    " with " +
+                    pct(seriesAcc(s.step)) +
+                    " validation accuracy."
+                  : "LR sweep 02 leads at 87.2%, compared with 84.3% for the baseline. Try Auto Mode to simulate cosine decay.";
+      t.messages.push([q, answer]);
+      t.draft = "";
+      render(true);
+      document.querySelector("textarea").focus();
+    };
+    setInterval(() => {
+      if (!running() || s.paused || modal.open) return;
+      if (s.step === 19) return complete();
+      s.step++;
+      const strip = document.querySelector("header ~ .strip");
+      if (strip) {
+        strip.querySelector("span").textContent = s.step + "/20";
+        strip.querySelector("progress").value = s.step;
+        strip.querySelector(".mid").textContent = pct(seriesAcc(s.step));
+      }
+      const pane = document.querySelector(".lab");
+      if (pane) {
+        const el = pane.querySelector(".scroll"),
+          top = el.scrollTop;
+        const tmp = document.createElement("div");
+        tmp.innerHTML = lab();
+        el.innerHTML = tmp.querySelector(".scroll").innerHTML;
+        el.scrollTop = top;
+      }
+      save();
+    }, 2000);
+    window.addEventListener("resize", () => render());
+    if (small() && s.v === "B") s.agent = false;
+    render();
+  </script>
+</html>
