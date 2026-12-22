@@ -1,7 +1,9 @@
+import { ActivityContext, WorkspaceDrafts, appendActivity, type Activity } from './workspace-tools.js';
+import { WorkspaceTools } from './components/WorkspaceTools.js';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Dialog as SheetDialog } from '@base-ui/react/dialog';
 import {
-  BarChart3,
+  BarChart3, Inbox, Settings,
   FolderOpen,
   GitBranch,
   Monitor,
@@ -27,7 +29,7 @@ import {
   parseAdvancedStudyConfigJson,
   type StructuredStudyFormDraft,
 } from './onboarding-logic.js';
-import { getDesktopBridge } from './notifications.js';
+import { getDesktopBridge, requestBrowserNotificationPermission } from './notifications.js';
 import {
   applyDocumentTheme,
   clampExperimentsWidth,
@@ -495,7 +497,18 @@ export function VersionA({
   );
   const [tab] = useState(createClientTabId);
 
-  const drafts = useRef<Conversation['drafts']>(new Map()).current;
+  const [drafts] = useState(() => new WorkspaceDrafts(setError));
+  const [restored, setRestored] = useState(false);
+  const [recover, setRecover] = useState(drafts.enabled);
+  const [tool, setTool] = useState<'Settings' | 'Inbox' | null>(null);
+  const [events, setEvents] = useState<Activity[]>([]);
+  const recordActivity = useCallback((item: Activity) => {
+    setEvents(prev => appendActivity(prev, item));
+  }, []);
+  const openTool = (target: 'Settings' | 'Inbox') => {
+    if (isMobileViewport) setSidebarHidden(true);
+    setTool(target);
+  };
   const pending = useRef<Conversation['pending']>(new Map()).current;
   const steeringDrafts = useRef<NonNullable<Conversation['steeringDrafts']>>(new Map()).current;
   const steeringStatus = useRef<NonNullable<Conversation['steeringStatus']>>(new Map()).current;
@@ -648,6 +661,7 @@ export function VersionA({
         if (next.project_id !== id || next.id !== item.id || next.study_id !== item.study_id) {
           throw new Error('Thread changed. Refresh the project.');
         }
+        setRestored(drafts.recover(next));
         lastSelection.set(id, { kind: 'thread', threadId: next.id });
         setActiveView({ kind: 'thread', thread: next });
         if (window.innerWidth < 760) setHidden(true);
@@ -655,7 +669,7 @@ export function VersionA({
         if (ticket === navigation.current) setError(String(e));
       }
     },
-    [lastSelection, supportsStudies],
+    [lastSelection, supportsStudies, drafts],
   );
 
   const load = useCallback(
@@ -676,6 +690,7 @@ export function VersionA({
           }),
         );
         if (ticket !== refresh.current) return;
+        drafts.temporary = Boolean(data.warning);
         setRegistry(data);
         setViews(map);
         if (target !== undefined && origin === navigation.current) {
@@ -690,7 +705,7 @@ export function VersionA({
         if (ticket === refresh.current) setError(String(e));
       }
     },
-    [select, selectStudy, supportsStudies],
+    [select, selectStudy, supportsStudies, drafts],
   );
 
   useEffect(() => {
@@ -726,7 +741,7 @@ export function VersionA({
 
   useEffect(() => {
     function key(e: KeyboardEvent) {
-      if (dialog || !(e.ctrlKey || e.metaKey)) return;
+      if (dialog || tool || !(e.ctrlKey || e.metaKey)) return;
       const lowered = e.key.toLowerCase();
       if (lowered === 'k' && !e.shiftKey) {
         e.preventDefault();
@@ -742,7 +757,7 @@ export function VersionA({
     }
     window.addEventListener('keydown', key);
     return () => window.removeEventListener('keydown', key);
-  }, [dialog, setSidebarHidden]);
+  }, [dialog, tool, setSidebarHidden]);
 
   async function submit(data: FormData) {
     if (!dialog) return;
@@ -788,7 +803,9 @@ export function VersionA({
       const operation = action === 'Set up project' ? 'setup' : action === 'Relink' ? 'relink' : 'forget';
       await post(path + '/' + operation, { confirmed: true, root: field('root') });
       if (operation === 'forget') {
-        for (const item of views.get(id)?.threads ?? []) drafts.delete(conversationKey({ ...item, project_id: id }));
+        const forgotten = id;
+        drafts.forget(forgotten);
+        setEvents(items => items.filter(item => item.projectId !== forgotten));
         for (const key of [...steeringDrafts.keys()]) {
           if (key.startsWith(`["${id}",`)) {
             steeringDrafts.delete(key);
@@ -945,10 +962,9 @@ export function VersionA({
   const showingWelcome = !resolvedThread && !(activeView?.kind === 'study' && renderStudy && current?.online && availableStudy);
 
   const hasRegistry = Boolean(registry);
-  // Only probe global providers when the Welcome / Onboarding stage is visible so thread-first
-  // mounts and legacy fetch mocks do not receive unexpected /api/providers requests.
+  const showProviders = showingWelcome || tool === 'Settings';
   useEffect(() => {
-    if (!hasRegistry || !showingWelcome) return;
+    if (!hasRegistry || !showProviders) return;
     let active = true;
     void fetchGlobalProviders()
       .then(res => {
@@ -965,7 +981,7 @@ export function VersionA({
     return () => {
       active = false;
     };
-  }, [hasRegistry, showingWelcome]);
+  }, [hasRegistry, showProviders]);
 
   const handleVerifyGlobalProvider = useCallback(async (providerId: string) => {
     try {
@@ -1118,6 +1134,10 @@ export function VersionA({
         })}
         {query && ![...views.values()].some(v => v.threads.some(matches) || v.studies.some(matches)) && <p>No matching studies or threads</p>}
       </div>
+      {adaptive && <div className="workspace-actions">
+        <button type="button" onClick={() => openTool('Inbox')}><Inbox size={15}/>Inbox</button>
+        <button type="button" onClick={() => openTool('Settings')}><Settings size={15}/>Settings</button>
+      </div>}
       {onToggleAdaptive && (
         <button type="button" aria-pressed={adaptive} onClick={onToggleAdaptive}>
           <Icon kind="panel" />{adaptive ? 'Use classic layout' : 'Try adaptive layout'}
@@ -1158,8 +1178,13 @@ export function VersionA({
     ) : (
       !hidden && sidebarContent
     )}
+    <ActivityContext.Provider value={recordActivity}>
     <div className="stage">
       {hidden && <button type="button" className="reveal" aria-label="Show sidebar" onClick={() => setSidebarHidden(false)}><Icon kind="panel"/></button>}
+      {restored && activeThread && <div role="status" className="banner banner-with-actions">
+        Draft restored from this tab. Reattach any files before sending.
+        <button onClick={() => setRestored(false)}>Dismiss</button>
+      </div>}
       <RecoveryBanner
         storageStatus={registry?.storage_status}
         warning={registry?.warning}
@@ -1284,6 +1309,20 @@ export function VersionA({
         </div>
       )}
     </div>
+    </ActivityContext.Provider>
+    {tool && <WorkspaceTools tool={tool} container={rootRef.current} close={() => setTool(null)}
+      theme={prefs.theme} setTheme={setTheme} notifications={prefs.notificationsEnabled}
+      toggleNotifications={() => {
+        if (!prefs.notificationsEnabled) void requestBrowserNotificationPermission();
+        toggleNotifications();
+      }}
+      recover={recover} toggleRecovery={() => { drafts.toggle(!recover); setRecover(drafts.enabled); }}
+      providers={{ providers: globalProviders, defaultProvider: globalDefaultProvider,
+        acpMode: globalAcpMode, onVerifyProvider: handleVerifyGlobalProvider }}
+      events={events} clearEvents={() => setEvents([])}
+      projects={projects.map(p => ({ id: p.id, name: name(p), studies: views.get(p.id)?.studies ?? [] }))}
+      openStudy={(id, sid) => { setTool(null); selectStudy(id, sid); }}
+    />}
     {paletteOpen && (
       <CommandPalette
         open={paletteOpen}

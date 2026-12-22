@@ -1027,6 +1027,6 @@ export interface ChatPanelProps {
   draft: string;
   onDraftChange: (text: string) => void;
   busy: boolean;
-  onSend: (prompt: string, attachments?: ChatAttachmentInput[]) => Promise<void>;
+  onSend: (prompt: string, attachments?: ChatAttachmentInput[]) => Promise<void | boolean>;
   onCancel?: () => Promise<void>;
 }

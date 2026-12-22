@@ -37,6 +37,17 @@ test('assistant-ui renders scoped turns and routes composer, cancellation and re
     const enter = (shiftKey: boolean) => input.dispatchEvent(new window.KeyboardEvent('keydown', {
       key: 'Enter', shiftKey, bubbles: true, cancelable: true,
     }));
+    const normalSend = props.onSend;
+    props.draft = 'recover this';
+    props.onSend = async () => false;
+    await render();
+    await act(async () => { enter(false); });
+    await render();
+    await click('Restore message');
+    assert.equal(props.draft, 'recover this');
+    props.onSend = normalSend;
+    props.draft = 'hello';
+    await render();
     assert.equal(enter(true), true);
     await act(async () => { assert.equal(enter(false), false); });
     assert.deepEqual(sent, ['hello']);

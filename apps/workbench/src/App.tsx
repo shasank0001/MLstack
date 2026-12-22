@@ -1,3 +1,4 @@
+import { ActivityContext } from './workspace-tools.js';
 import { AdaptiveNavigation, useAdaptiveNavigation } from './AdaptiveNavigation.js';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Bell, BellOff, GitBranch, LayoutDashboard, Plus, RefreshCw, X } from 'lucide-react';
@@ -424,6 +425,7 @@ function WorkspaceStage({
     if (panelWidth !== undefined) setWidth(clampExperimentsWidth(panelWidth));
   }, [panelWidth]);
 
+  const recordActivity = React.useContext(ActivityContext);
   const pushNotification = useCallback((note: WorkbenchNotification | null) => {
     if (!note) return;
     if (seenNotificationsRef.current.has(note.dedupeKey)) return;
@@ -432,9 +434,10 @@ function WorkspaceStage({
       const first = seenNotificationsRef.current.values().next().value;
       if (first) seenNotificationsRef.current.delete(first);
     }
+    recordActivity({ ...note, projectId });
     setNotifications(prev => [...prev.slice(-4), note]);
     dispatchBrowserNotification(note, notificationsEnabledRef.current);
-  }, []);
+  }, [recordActivity, projectId]);
 
   const cancelPendingRunDetail = useCallback(() => {
     if (detailPollTimerRef.current !== null) {
@@ -1342,9 +1345,9 @@ function WorkspaceStage({
   };
 
   const handleSendChat = async (prompt: string, attachments?: ChatAttachmentInput[]) => {
-    if (!thread || !pending) return;
+    if (!thread || !pending) return false;
     const originStudyId = selectedStudyIdRef.current;
-    if (originStudyId !== selectedStudyId || pending.has(key)) return;
+    if (originStudyId !== selectedStudyId || pending.has(key)) return false;
     const originScope = studyScopeKey(originStudyId);
     epochGuardRef.current.invalidate('history');
     setUnsaved(true);
@@ -1390,6 +1393,7 @@ function WorkspaceStage({
         timestamp: new Date().toISOString(),
       };
       setChatState(prev => finishScopedChatTurn(prev, originScope, turnId, assistantMsg));
+      return !['failed', 'timeout', 'cancelled', 'interrupted'].includes(res.result.status);
     } catch {
       const aborted = controller.signal.aborted;
       const failure: ChatMessage = {
@@ -1401,6 +1405,7 @@ function WorkspaceStage({
         timestamp: new Date().toISOString(),
       };
       setChatState(prev => finishScopedChatTurn(prev, originScope, turnId, failure));
+      return false;
     } finally {
       const current = pending.get(key);
       if (current?.turnId === turnId) {
@@ -1711,6 +1716,8 @@ function WorkspaceStage({
       {(!adaptive || page === 'Runs') && (
       <ErrorBoundary title="Experiment Inspector" resetKey={selectedStudyId}>
         <ExperimentInspector
+          adaptive={adaptive}
+          slotPool={status?.slot_pool}
           projectId={projectId}
           projectRoot={resolvedProjectRoot}
           studyId={selectedStudyId}

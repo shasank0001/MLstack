@@ -73,6 +73,20 @@ export function classifyLedgerSseNotification(
       ? (ev.payload as Record<string, unknown>)
       : {};
 
+  if (ev.type === 'job.failed' || ev.type === 'job.exited') {
+    const failed = ev.type === 'job.failed';
+    const run = ev.run_id ?? ev.aggregate_id;
+    return {
+      id: 'ledger-job-' + ev.seq,
+      dedupeKey: 'ledger:' + ev.seq + ':job',
+      kind: failed ? 'warn' : 'info',
+      title: failed ? 'Job needs attention' : 'Job exited',
+      body: label + ' · ' + run,
+      studyId,
+      timestamp,
+    };
+  }
+
   if (ev.type === 'study.unlock_proposed') {
     const reason = typeof payload.reason === 'string' && payload.reason.trim()
       ? payload.reason.trim()

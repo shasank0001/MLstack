@@ -247,6 +247,9 @@ export default function AgentChat(props: ChatPanelProps) {
   const [showProviderSetup, setShowProviderSetup] = useState(false);
   const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
   const [attachError, setAttachError] = useState('');
+  const [interrupted, setInterrupted] = useState<{ prompt: string; files: PendingAttachment[] } | null>(null);
+  const [reading, setReading] = useState(false);
+  const readingRef = useRef(false);
   const attachmentsRef = useRef<PendingAttachment[]>([]);
   attachmentsRef.current = attachments;
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -259,6 +262,17 @@ export default function AgentChat(props: ChatPanelProps) {
   }, [draft]);
 
   const handleFilesSelected = async (fileList: FileList | null) => {
+    if (busy || props.archived || readingRef.current || !fileList?.length) return;
+    readingRef.current = true;
+    setReading(true);
+    try {
+      await readFiles(fileList);
+    } finally {
+      readingRef.current = false;
+      setReading(false);
+    }
+  };
+  const readFiles = async (fileList: FileList) => {
     if (!fileList || fileList.length === 0) return;
     setAttachError('');
     const current = [...attachmentsRef.current];
@@ -364,9 +378,11 @@ export default function AgentChat(props: ChatPanelProps) {
           setAttachments([]);
           attachmentsRef.current = [];
           setAttachError('');
-          await onSend(part.text, payload);
+          if (await onSend(part.text, payload) === false) {
+            setInterrupted({ prompt: part.text, files: queued });
+          }
         } else {
-          await onSend(part.text);
+          if (await onSend(part.text) === false) setInterrupted({ prompt: part.text, files: [] });
         }
       }
     },
@@ -383,7 +399,7 @@ export default function AgentChat(props: ChatPanelProps) {
     onInterrupt: () => runtime.thread.cancelRun(),
   });
   const send = () => {
-    if (!draft.trim() || busy || !available || isLandedGuarded) return;
+    if (readingRef.current || sendBlockReason || isLandedGuarded) return;
     runtime.thread.append(draft.trim());
     onDraftChange('');
   };
@@ -506,7 +522,16 @@ export default function AgentChat(props: ChatPanelProps) {
         <ThreadPrimitive.ScrollToBottom className="scroll-to-end" aria-label="Scroll to end">
           ⌄ Scroll to end
         </ThreadPrimitive.ScrollToBottom>
-        {previous?.role === 'user' && last?.role === 'assistant' &&
+        {interrupted && <div className="chat-alert" role="alert">
+          Send interrupted. Check for partial changes before resending.
+          <button disabled={!!draft || !!attachments.length || busy || reading} onClick={() => {
+            onDraftChange(interrupted.prompt);
+            setAttachments(interrupted.files);
+            setInterrupted(null);
+          }}>Restore message{interrupted.files.length ? ' and files' : ''}</button>
+          <button onClick={() => setInterrupted(null)}>Dismiss</button>
+        </div>}
+        {!interrupted && previous?.role === 'user' && last?.role === 'assistant' &&
           (last.status === 'failed' || last.status === 'timeout' || last.status === 'cancelled') &&
           <div role="alert" className="chat-alert">{last.events?.some(event => event.state === 'auth_required') ? authRequiredAlertText
               : last.status === 'timeout' ? 'Check the connection or try a shorter prompt. '
@@ -517,10 +542,22 @@ export default function AgentChat(props: ChatPanelProps) {
               </button>
             )}
             <button disabled={!!draft} onClick={() => onDraftChange(previous.text)}>Restore prompt</button>
-            {last.mode === 'discuss' && mode === 'discuss' && last.status !== 'cancelled' &&
-              <button disabled={!available} onClick={() => runtime.thread.append(previous.text)}>Retry</button>}
+            {!previous.attachments?.length && !attachments.length && !reading && last.mode === 'discuss' && mode === 'discuss' && last.status !== 'cancelled' &&
+              <button disabled={!effectiveAvailable || busy} onClick={() => runtime.thread.append(previous.text)}>Retry</button>}
           </div>}
-        <div className="compose">
+        <div className="compose"
+          onDragOver={event => { if (event.dataTransfer.types.includes('Files')) event.preventDefault(); }}
+          onDrop={event => {
+            if (!event.dataTransfer.files.length) return;
+            event.preventDefault();
+            void handleFilesSelected(event.dataTransfer.files);
+          }}
+          onPaste={event => {
+            if (!event.clipboardData.files.length) return;
+            if (!event.clipboardData.getData('text/plain')) event.preventDefault();
+            void handleFilesSelected(event.clipboardData.files);
+          }}>
+          {reading && <small role="status">Reading files…</small>}
           {attachError && (
             <div role="alert" className="attach-alert">
               {attachError}
@@ -573,7 +610,7 @@ export default function AgentChat(props: ChatPanelProps) {
               className="attach-btn"
               aria-label="Attach files"
               title="Attach up to 4 images or text/code files (max 256 KiB each)"
-              disabled={busy || attachments.length >= MAX_CHAT_ATTACHMENTS}
+              disabled={busy || reading || props.archived || attachments.length >= MAX_CHAT_ATTACHMENTS}
               onClick={() => fileInputRef.current?.click()}
             >
               <Paperclip size={14} aria-hidden="true" />
@@ -690,7 +727,7 @@ export default function AgentChat(props: ChatPanelProps) {
                   className="send-btn push"
                   aria-label="Send ↑"
                   title={isLandedGuarded ? 'Stopped — wait a moment before sending again.' : (sendBlockReason ?? 'Send message (Enter)')}
-                  disabled={!effectiveAvailable || !draft.trim() || isLandedGuarded}
+                  disabled={reading || Boolean(sendBlockReason) || isLandedGuarded}
                   onClick={send}
                 >
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
