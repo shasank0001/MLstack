@@ -226,7 +226,7 @@ export const DiffView: React.FC<DiffViewProps> = ({
   );
   const isDiff = useMemo(() => isUnifiedDiffText(patch), [patch]);
   const resolvedTheme = theme ?? detectThemeFromDocument();
-  const { pool: workerPool, ready: workerReady } = useDiffWorkerPoolState();
+  const { pool: workerPool, ready: workerReady, pierreContext } = useDiffWorkerPoolState();
 
   useEffect(() => {
     if (!isDiff || !supportsPierreDiffsBrowser() || cachedPierrePatchDiff !== undefined) return;
@@ -261,6 +261,7 @@ export const DiffView: React.FC<DiffViewProps> = ({
   };
 
   const fallback = <FallbackDiff patch={patch} mode={mode} maxHeight={maxHeight} />;
+  const PierreProvider = pierreContext?.Provider;
   const usePierre = Boolean(PierreDiff && isDiff && mode !== 'raw');
 
   return (
@@ -307,7 +308,11 @@ export const DiffView: React.FC<DiffViewProps> = ({
       {usePierre && PierreDiff && workerReady ? (
         <ErrorBoundary title="Syntax diff renderer" fallback={fallback} resetKey={`${mode}-${resolvedTheme}-${patch.length}`}>
           <div className="diff-pierre-wrap" data-testid="diff-view-pierre" data-theme={resolvedTheme} style={{ maxHeight }}>
-            <PierreDiff patch={patch} disableWorkerPool={!workerPool} options={pierreOptions} />
+            {PierreProvider && workerPool ? (
+              <PierreProvider value={workerPool}>
+                <PierreDiff patch={patch} disableWorkerPool={false} options={pierreOptions} />
+              </PierreProvider>
+            ) : <PierreDiff patch={patch} disableWorkerPool options={pierreOptions} />}
           </div>
         </ErrorBoundary>
       ) : (

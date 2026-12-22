@@ -286,6 +286,7 @@ export function getDiffWorkerPoolStats(): { active: boolean; consumers: number; 
 }
 
 interface DiffWorkerState {
+  pierreContext?: PierreRuntimeModules['WorkerPoolContext'] | null;
   pool: WorkerPoolManager | undefined;
   ready: boolean;
 }
@@ -368,15 +369,11 @@ export const DiffWorkerPoolProvider: React.FC<DiffWorkerPoolProviderProps> = ({ 
     applyPoolTheme(pool, theme);
   }, [pool, theme]);
 
-  const inner = (
-    <DiffWorkerStateContext.Provider value={{ pool, ready }}>
+  // Installing the lazy Pierre provider around the workspace would remount
+  // every conversation and discard any attachments staged during startup.
+  return (
+    <DiffWorkerStateContext.Provider value={{ pool, ready, pierreContext }}>
       {children}
     </DiffWorkerStateContext.Provider>
   );
-
-  if (pierreContext) {
-    const PierreProvider = pierreContext.Provider;
-    return <PierreProvider value={pool}>{inner}</PierreProvider>;
-  }
-  return inner;
 };
