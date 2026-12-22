@@ -3,9 +3,9 @@
  * Adapted from MIT-licensed pingdotgg/t3code (`DiffWorkerPoolProvider.tsx`,
  * `lib/readableSyntaxTheme.ts`, `lib/diffRendering.ts`, `StyledDiffCodeView.tsx`).
  *
- * All `@pierre/diffs` runtime imports are lazy-loaded only in capable browser environments so
- * Node SSR / JSDOM environments without `customElements` stay fast and crash-free, and Vite
- * keeps `@pierre/diffs` cleanly code-split out of the initial bundle.
+ * All `@pierre/diffs` runtime imports and worker pool acquisitions are deferred until a mounted
+ * `DiffView` actually renders a real unified diff patch in `unified` or `split` mode in a capable
+ * browser environment, keeping initial Monitor loads lightweight and Node SSR / JSDOM crash-free.
  */
 import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
 import type { DiffsTheme } from '@pierre/diffs';
@@ -131,6 +131,7 @@ export function resolveDiffWorkerPoolSize(): number {
 }
 
 export function canSpawnDiffWorkers(): boolean {
+  if (testHooks?.canSpawnWorkers) return testHooks.canSpawnWorkers();
   if (
     typeof window === 'undefined' ||
     typeof Worker === 'undefined' ||
@@ -144,36 +145,69 @@ export function canSpawnDiffWorkers(): boolean {
   return true;
 }
 
-interface PierreRuntimeModules {
+export function getPierreBrowserSupportOverride(): boolean | undefined {
+  return testHooks?.canUsePierre ? testHooks.canUsePierre() : undefined;
+}
+
+export interface PierrePatchDiffProps {
+  patch: string;
+  disableWorkerPool?: boolean;
+  options?: {
+    diffStyle?: 'unified' | 'split';
+    theme?: string;
+    themeType?: 'dark' | 'light';
+    overflow?: 'scroll' | 'wrap';
+    unsafeCSS?: string;
+  };
+}
+
+export type PierrePatchDiffComponent = React.ComponentType<PierrePatchDiffProps>;
+
+export interface PierreRuntimeModules {
   registerCustomTheme: typeof import('@pierre/diffs').registerCustomTheme;
   getResolvedOrResolveTheme: typeof import('@pierre/diffs').getResolvedOrResolveTheme;
+  PatchDiff: PierrePatchDiffComponent | null;
   WorkerPoolContext: typeof import('@pierre/diffs/react').WorkerPoolContext;
   WorkerPoolManager: typeof import('@pierre/diffs/worker').WorkerPoolManager;
 }
 
+export interface DiffRuntimeTestHooks {
+  canUsePierre?: () => boolean;
+  canSpawnWorkers?: () => boolean;
+  loadRuntime?: () => Promise<PierreRuntimeModules | null>;
+  createPool?: (mods: PierreRuntimeModules, themeName: string) => WorkerPoolManager;
+  idleTtlMs?: number;
+}
+
+let testHooks: DiffRuntimeTestHooks | null = null;
 let pierreModulesPromise: Promise<PierreRuntimeModules | null> | null = null;
 let customLightThemeRegistered = false;
 
-async function loadPierreRuntimeModules(): Promise<PierreRuntimeModules | null> {
-  if (!canSpawnDiffWorkers()) return null;
-  if (!pierreModulesPromise) {
-    pierreModulesPromise = Promise.all([
-      import('@pierre/diffs'),
-      import('@pierre/diffs/react'),
-      import('@pierre/diffs/worker'),
-    ])
-      .then(([diffsMod, reactMod, workerMod]) => ({
-        registerCustomTheme: diffsMod.registerCustomTheme,
-        getResolvedOrResolveTheme: diffsMod.getResolvedOrResolveTheme,
-        WorkerPoolContext: reactMod.WorkerPoolContext,
-        WorkerPoolManager: workerMod.WorkerPoolManager,
-      }))
-      .catch(() => null);
-  }
-  return pierreModulesPromise;
+async function importPierre(): Promise<PierreRuntimeModules> {
+  const [diffs, react, worker] = await Promise.all([
+    import('@pierre/diffs'),
+    import('@pierre/diffs/react'),
+    import('@pierre/diffs/worker'),
+  ]);
+  return {
+    registerCustomTheme: diffs.registerCustomTheme,
+    getResolvedOrResolveTheme: diffs.getResolvedOrResolveTheme,
+    PatchDiff: react.PatchDiff as unknown as PierrePatchDiffComponent,
+    WorkerPoolContext: react.WorkerPoolContext,
+    WorkerPoolManager: worker.WorkerPoolManager,
+  };
 }
 
-function ensureReadableLightThemeRegistered(mods: PierreRuntimeModules): void {
+function loadPierreRuntimeModules() {
+  return pierreModulesPromise ??= (testHooks?.loadRuntime ?? importPierre)().then(mods => {
+    if (mods) ensureReadableLightThemeRegistered(mods);
+    return mods;
+  }).catch(() => null);
+}
+
+function ensureReadableLightThemeRegistered(
+  mods: Pick<PierreRuntimeModules, 'registerCustomTheme' | 'getResolvedOrResolveTheme'>,
+): void {
   if (customLightThemeRegistered) return;
   customLightThemeRegistered = true;
   try {
@@ -262,7 +296,40 @@ export class RefCountedSingletonPool<T extends ManagedPoolLike> {
   }
 }
 
-const browserWorkerPool = new RefCountedSingletonPool<WorkerPoolManager>(DIFF_WORKER_IDLE_TTL_MS);
+let browserWorkerPool = new RefCountedSingletonPool<WorkerPoolManager>(DIFF_WORKER_IDLE_TTL_MS);
+
+function createWorkerPool(mods: PierreRuntimeModules, theme: 'dark' | 'light'): WorkerPoolManager {
+  const themeName = resolveDiffThemeName(theme);
+  if (testHooks?.createPool) {
+    return testHooks.createPool(mods, themeName);
+  }
+  return new mods.WorkerPoolManager(
+    {
+      workerFactory: () =>
+        new Worker(new URL('@pierre/diffs/worker/worker.js', import.meta.url), {
+          type: 'module',
+        }),
+      poolSize: resolveDiffWorkerPoolSize(),
+      totalASTLRUCacheSize: 240,
+    },
+    {
+      theme: themeName as ConstructorParameters<typeof WorkerPoolManager>[1]['theme'],
+      tokenizeMaxLineLength: 1_000,
+      useTokenTransformer: true,
+    },
+  );
+}
+
+/** Test-only runtime override and clean state reset. Pass `null` in `finally` blocks. */
+export function __setDiffRuntimeForTests(hooks: DiffRuntimeTestHooks | null): void {
+  browserWorkerPool.disposeNow();
+  testHooks = hooks;
+  pierreModulesPromise = null;
+  customLightThemeRegistered = false;
+  browserWorkerPool = new RefCountedSingletonPool<WorkerPoolManager>(
+    hooks?.idleTtlMs ?? DIFF_WORKER_IDLE_TTL_MS,
+  );
+}
 
 function applyPoolTheme(pool: WorkerPoolManager, theme: 'dark' | 'light'): void {
   const themeName = resolveDiffThemeName(theme);
@@ -285,95 +352,76 @@ export function getDiffWorkerPoolStats(): { active: boolean; consumers: number; 
   return browserWorkerPool.stats();
 }
 
-interface DiffWorkerState {
-  pierreContext?: PierreRuntimeModules['WorkerPoolContext'] | null;
-  pool: WorkerPoolManager | undefined;
-  ready: boolean;
+type Theme = 'dark' | 'light';
+const DiffTheme = createContext<Theme | null>(null);
+
+export function DiffWorkerPoolProvider({ theme, children }: { theme: Theme; children: React.ReactNode }) {
+  return <DiffTheme.Provider value={theme}>{children}</DiffTheme.Provider>;
 }
 
-const DiffWorkerStateContext = createContext<DiffWorkerState>({ pool: undefined, ready: true });
-
-export function useDiffWorkerPoolState(): DiffWorkerState {
-  return useContext(DiffWorkerStateContext);
+interface Renderer {
+  patchDiff: PierrePatchDiffComponent | null;
+  pierreContext: PierreRuntimeModules['WorkerPoolContext'];
+  pool?: WorkerPoolManager;
 }
 
-export interface DiffWorkerPoolProviderProps {
-  theme: 'dark' | 'light';
-  children: React.ReactNode;
+// Concurrent views share initialization as well as the underlying worker pool.
+const initializing = new WeakMap<WorkerPoolManager, Promise<unknown>>();
+function initializePool(pool: WorkerPoolManager) {
+  if (pool.isInitialized() || !pool.isWorkingPool()) return;
+  let pending = initializing.get(pool);
+  if (!pending) {
+    pending = pool.initialize().finally(() => initializing.delete(pool));
+    initializing.set(pool, pending);
+  }
+  return pending;
 }
 
-export const DiffWorkerPoolProvider: React.FC<DiffWorkerPoolProviderProps> = ({ theme, children }) => {
-  const [pierreContext, setPierreContext] = useState<PierreRuntimeModules['WorkerPoolContext'] | null>(null);
-  const [pool, setPool] = useState<WorkerPoolManager | undefined>(undefined);
-  const [ready, setReady] = useState<boolean>(true);
-  const acquiredRef = useRef(false);
+// Each visible patch owns one lease. Keep the asynchronous renderer state local
+// to the diff so loading it cannot remount the workspace or its composer.
+export function useDiffWorkerPoolState(enabled: boolean) {
+  const theme = useContext(DiffTheme);
   const themeRef = useRef(theme);
   themeRef.current = theme;
-
+  const useWorkers = theme !== null && canSpawnDiffWorkers();
+  const [renderer, setRenderer] = useState<Renderer | null>(null);
   useEffect(() => {
-    if (!canSpawnDiffWorkers()) return;
+    if (!enabled) {
+      setRenderer(null);
+      return;
+    }
     let active = true;
-    void loadPierreRuntimeModules().then(mods => {
+    let acquired = false;
+    const manager = browserWorkerPool;
+    void loadPierreRuntimeModules().then(async mods => {
       if (!active || !mods) return;
-      ensureReadableLightThemeRegistered(mods);
-      let nextPool: WorkerPoolManager;
-      try {
-        nextPool = browserWorkerPool.acquire(() => {
-          const themeName = resolveDiffThemeName(themeRef.current);
-          return new mods.WorkerPoolManager(
-            {
-              workerFactory: () =>
-                new Worker(new URL('@pierre/diffs/worker/worker.js', import.meta.url), {
-                  type: 'module',
-                }),
-              poolSize: resolveDiffWorkerPoolSize(),
-              totalASTLRUCacheSize: 240,
-            },
-            {
-              theme: themeName as ConstructorParameters<typeof WorkerPoolManager>[1]['theme'],
-              tokenizeMaxLineLength: 1_000,
-              useTokenTransformer: true,
-            },
-          );
-        });
-      } catch {
-        return;
+      const view: Renderer = { patchDiff: mods.PatchDiff, pierreContext: mods.WorkerPoolContext };
+      const currentTheme = themeRef.current;
+      if (useWorkers && currentTheme) {
+        try {
+          const pool = manager.acquire(() => createWorkerPool(mods, currentTheme));
+          acquired = true;
+          await initializePool(pool);
+          if (active && pool.isWorkingPool()) view.pool = pool;
+        } catch {
+          // The local renderer can still display patches if workers are unavailable.
+        }
+        if (active && acquired && !view.pool) {
+          manager.release();
+          acquired = false;
+        }
       }
-      acquiredRef.current = true;
-      applyPoolTheme(nextPool, themeRef.current);
-      setPierreContext(() => mods.WorkerPoolContext);
-      setPool(nextPool);
-      if (nextPool.isInitialized() || !nextPool.isWorkingPool()) {
-        setReady(true);
-      } else {
-        setReady(false);
-        void nextPool
-          .initialize()
-          .catch(() => {})
-          .finally(() => {
-            if (active) setReady(true);
-          });
-      }
+      if (active) setRenderer(view);
     });
     return () => {
       active = false;
-      if (acquiredRef.current) {
-        acquiredRef.current = false;
-        browserWorkerPool.release();
-      }
+      if (acquired) manager.release();
     };
-  }, []);
+  }, [enabled, useWorkers]);
 
+  const pool = renderer?.pool;
   useEffect(() => {
-    if (!pool) return;
-    applyPoolTheme(pool, theme);
-  }, [pool, theme]);
-
-  // Installing the lazy Pierre provider around the workspace would remount
-  // every conversation and discard any attachments staged during startup.
-  return (
-    <DiffWorkerStateContext.Provider value={{ pool, ready, pierreContext }}>
-      {children}
-    </DiffWorkerStateContext.Provider>
-  );
-};
+    if (enabled && pool && theme) applyPoolTheme(pool, theme);
+  }, [enabled, pool, theme]);
+  return enabled ? renderer : null;
+}

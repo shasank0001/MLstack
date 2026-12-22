@@ -14,7 +14,8 @@ export default defineConfig({
       output: {
         manualChunks(id) {
           if (/\/(?:remark-|micromark|mdast-|hast-|react-markdown|unified)/u.test(id)) return 'markdown';
-          if (/\/(?:@pierre\/|shiki|@shikijs\/)/u.test(id)) return 'diffs';
+          // Let Rollup keep @pierre/diffs, shiki, and @shikijs/* split along their own
+          // dynamic import boundaries so grammars, themes, and backends load on demand.
         },
         onlyExplicitManualChunks: true,
       },

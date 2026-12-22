@@ -1,7 +1,8 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Check, Columns2, Copy as CopyIcon, FileCode2, Rows2 } from 'lucide-react';
 import {
   buildPierreUnsafeCss,
+  getPierreBrowserSupportOverride,
   resolveDiffThemeName,
   useDiffWorkerPoolState,
 } from './DiffWorkerPoolProvider.js';
@@ -18,24 +19,9 @@ export interface DiffViewProps {
 
 type DiffViewMode = 'unified' | 'split' | 'raw';
 
-interface PierrePatchDiffProps {
-  patch: string;
-  disableWorkerPool?: boolean;
-  options?: {
-    diffStyle?: 'unified' | 'split';
-    theme?: string;
-    themeType?: 'dark' | 'light';
-    overflow?: 'scroll' | 'wrap';
-    unsafeCSS?: string;
-  };
-}
-
-type PierrePatchDiffComponent = React.ComponentType<PierrePatchDiffProps>;
-
-let cachedPierrePatchDiff: PierrePatchDiffComponent | null | undefined;
-let pierreLoadPromise: Promise<PierrePatchDiffComponent | null> | null = null;
-
 export function supportsPierreDiffsBrowser(): boolean {
+  const override = getPierreBrowserSupportOverride();
+  if (override !== undefined) return override;
   if (typeof window === 'undefined' || typeof customElements === 'undefined' || typeof HTMLElement === 'undefined') {
     return false;
   }
@@ -51,23 +37,6 @@ export function isUnifiedDiffText(text: string): boolean {
     (/^--- /m.test(text) && /^\+\+\+ /m.test(text)) ||
     /^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@/m.test(text)
   );
-}
-
-function loadPierrePatchDiff(): Promise<PierrePatchDiffComponent | null> {
-  if (cachedPierrePatchDiff !== undefined) return Promise.resolve(cachedPierrePatchDiff);
-  if (!pierreLoadPromise) {
-    pierreLoadPromise = import('@pierre/diffs/react')
-      .then(mod => {
-        const comp = mod.PatchDiff as unknown as PierrePatchDiffComponent;
-        cachedPierrePatchDiff = typeof comp === 'function' ? comp : null;
-        return cachedPierrePatchDiff;
-      })
-      .catch(() => {
-        cachedPierrePatchDiff = null;
-        return null;
-      });
-  }
-  return pierreLoadPromise;
 }
 
 function classifyDiffLine(line: string): string {
@@ -221,23 +190,12 @@ export const DiffView: React.FC<DiffViewProps> = ({
 }) => {
   const [mode, setMode] = useState<DiffViewMode>(defaultStyle);
   const [copied, setCopied] = useState(false);
-  const [PierreDiff, setPierreDiff] = useState<PierrePatchDiffComponent | null>(
-    () => (supportsPierreDiffsBrowser() && cachedPierrePatchDiff ? cachedPierrePatchDiff : null),
-  );
   const isDiff = useMemo(() => isUnifiedDiffText(patch), [patch]);
   const resolvedTheme = theme ?? detectThemeFromDocument();
-  const { pool: workerPool, ready: workerReady, pierreContext } = useDiffWorkerPoolState();
-
-  useEffect(() => {
-    if (!isDiff || !supportsPierreDiffsBrowser() || cachedPierrePatchDiff !== undefined) return;
-    let active = true;
-    void loadPierrePatchDiff().then(comp => {
-      if (active && comp) setPierreDiff(() => comp);
-    });
-    return () => {
-      active = false;
-    };
-  }, [isDiff]);
+  const renderer = useDiffWorkerPoolState(isDiff && mode !== 'raw' && supportsPierreDiffsBrowser());
+  const PierreDiff = renderer?.patchDiff;
+  const PierreProvider = renderer?.pierreContext.Provider;
+  const workerPool = renderer?.pool;
 
   const pierreOptions = useMemo(
     () => ({
@@ -261,8 +219,6 @@ export const DiffView: React.FC<DiffViewProps> = ({
   };
 
   const fallback = <FallbackDiff patch={patch} mode={mode} maxHeight={maxHeight} />;
-  const PierreProvider = pierreContext?.Provider;
-  const usePierre = Boolean(PierreDiff && isDiff && mode !== 'raw');
 
   return (
     <div className="diff-view" role="region" aria-label={label}>
@@ -305,7 +261,7 @@ export const DiffView: React.FC<DiffViewProps> = ({
           </button>
         </div>
       )}
-      {usePierre && PierreDiff && workerReady ? (
+      {PierreDiff ? (
         <ErrorBoundary title="Syntax diff renderer" fallback={fallback} resetKey={`${mode}-${resolvedTheme}-${patch.length}`}>
           <div className="diff-pierre-wrap" data-testid="diff-view-pierre" data-theme={resolvedTheme} style={{ maxHeight }}>
             {PierreProvider && workerPool ? (
