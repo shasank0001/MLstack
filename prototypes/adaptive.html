@@ -1,0 +1,1639 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>MLStack • Adaptive Workbench</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --paper: var(--background, light-dark(#fff, #191b20));
+      --ink: var(--foreground, light-dark(#202630, #f2f3f5));
+      --line: var(--border, light-dark(#dde1e6, #363941));
+      --soft: light-dark(#f5f7fa, #21242b);
+      --sub: light-dark(#606c7c, #abb5c5);
+      --blue: light-dark(#3d50cc, #a7b4ff);
+      --wash: light-dark(#ebefff, #303653);
+      --good: light-dark(#087455, #6dddb5);
+      --amber: light-dark(#ae5a09, #ffbb70);
+    }
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      color: var(--ink);
+      font: 14px/1.5 var(--font-sans, Inter, system-ui, sans-serif);
+      font-variant-numeric: tabular-nums;
+    }
+    #app {
+      display: flex;
+      flex-direction: column;
+      height: 760px;
+      position: relative;
+      isolation: isolate;
+    }
+    button,
+    input,
+    textarea,
+    select {
+      font: inherit;
+      color: inherit;
+    }
+    button,
+    select {
+      cursor: pointer;
+      border: 1px solid transparent;
+      background: transparent;
+      font-weight: 520;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      border-radius: 7px;
+      padding: 7px 10px;
+      font-size: 13px;
+      line-height: 1.35;
+    }
+    button:hover,
+    select:hover {
+      background: var(--soft);
+      border-color: var(--line);
+    }
+    button:focus-visible,
+    select:focus-visible,
+    input:focus-visible,
+    textarea:focus-visible {
+      outline: 2px solid var(--blue);
+      outline-offset: 2px;
+    }
+    button.active {
+      background: var(--wash);
+      color: var(--blue);
+      font-weight: 650;
+    }
+    button.primary {
+      background: #4659d6;
+      color: white;
+      border-color: #4659d6;
+    }
+    button.primary:hover {
+      background: #3446c1;
+    }
+    .outline,
+    input,
+    select {
+      border: 1px solid var(--line);
+      background: var(--paper);
+    }
+    .row,
+    header,
+    .trial,
+    .stage,
+    nav,
+    footer {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+    .wrap {
+      flex-wrap: wrap;
+    }
+    .push {
+      margin-left: auto;
+    }
+    .grow {
+      flex: 1;
+      min-width: 0;
+    }
+    .trial,
+    header,
+    .stage {
+      border-bottom: 1px solid var(--line);
+      padding: 10px 18px;
+      flex: none;
+    }
+    header {
+      min-height: 56px;
+    }
+    .logo {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      font-size: 16px;
+      font-weight: 720;
+      letter-spacing: -0.5px;
+    }
+    .logo svg {
+      color: var(--blue);
+    }
+    .crumb {
+      border-left: 1px solid var(--line);
+      margin-left: 10px;
+      padding-left: 16px;
+    }
+    h2,
+    h3,
+    p {
+      margin: 0;
+    }
+    h2 {
+      font-size: 22px;
+      letter-spacing: -0.7px;
+      line-height: 1.25;
+    }
+    h3 {
+      font-size: 15px;
+      letter-spacing: -0.25px;
+    }
+    small,
+    .sub {
+      color: var(--sub);
+      font-size: 12px;
+    }
+    .muted {
+      color: var(--sub);
+    }
+    .good {
+      color: var(--good);
+    }
+    .blue {
+      color: var(--blue);
+    }
+    i {
+      display: inline-block;
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: currentColor;
+      margin-right: 5px;
+    }
+    .stage {
+      justify-content: center;
+      gap: 12px;
+    }
+    main {
+      display: flex;
+      min-height: 0;
+      flex: 1;
+    }
+    aside {
+      width: 225px;
+      padding: 18px 12px;
+      background: var(--soft);
+      border-right: 1px solid var(--line);
+      overflow: auto;
+    }
+    aside button {
+      width: 100%;
+      text-align: left;
+      justify-content: flex-start;
+      margin: 2px 0;
+    }
+    aside small {
+      display: block;
+      margin: 22px 10px 7px;
+    }
+    input {
+      width: 100%;
+      padding: 9px;
+      border-radius: 7px;
+    }
+    .chat,
+    .lab {
+      min-width: 0;
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      position: relative;
+      container-type: inline-size;
+    }
+    .scroll {
+      overflow: auto;
+      min-height: 0;
+      flex: 1;
+      scrollbar-width: thin;
+    }
+    .chat .scroll {
+      padding: 24px clamp(14px, 5cqw, 42px);
+    }
+    .stream,
+    form {
+      max-width: 730px;
+      margin: auto;
+    }
+    .bubble {
+      width: fit-content;
+      max-width: 91%;
+      margin: 0 0 24px auto;
+      background: var(--soft);
+      padding: 12px 17px;
+      border-radius: 17px 17px 4px 17px;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+    .answer {
+      line-height: 1.65;
+      margin: 8px 0 15px;
+      overflow-wrap: anywhere;
+    }
+    .compose {
+      padding: 10px clamp(12px, 4cqw, 32px) 16px;
+    }
+    form {
+      border: 1px solid color-mix(in srgb, var(--sub) 45%, transparent);
+      box-shadow: 0 3px 14px #13245a0b;
+      border-radius: 16px;
+      padding: 10px;
+    }
+    form:focus-within {
+      border-color: var(--blue);
+    }
+    textarea {
+      display: block;
+      padding: 5px;
+      width: 100%;
+      resize: none;
+      background: none;
+      border: none;
+      outline: none !important;
+      min-height: 56px;
+      max-height: 120px;
+    }
+    form select {
+      padding: 5px;
+      font-size: 12px;
+    }
+    form button {
+      padding: 8px;
+    }
+    figure {
+      padding: 16px;
+      margin: 14px 0;
+      border-radius: 12px;
+      border: 1px solid var(--line);
+    }
+    figure > svg {
+      display: block;
+      width: 100%;
+      height: 152px;
+      margin: 8px 0;
+      overflow: visible;
+    }
+    figure footer {
+      padding-top: 12px;
+      border-top: 1px solid var(--line);
+      flex-wrap: wrap;
+    }
+    figure footer button {
+      padding: 6px 9px;
+    }
+    .big {
+      font-weight: 650;
+      letter-spacing: -1px;
+      font-size: 25px;
+    }
+    nav {
+      padding: 0 16px;
+      border-bottom: 1px solid var(--line);
+      overflow: auto;
+      flex: none;
+    }
+    nav button {
+      padding: 13px 6px;
+      border-radius: 0;
+      white-space: nowrap;
+    }
+    nav button.active {
+      border-bottom: 2px solid var(--blue);
+      background: transparent;
+    }
+    .lab .scroll {
+      padding: 22px clamp(14px, 4cqw, 48px);
+    }
+    .lab .inside {
+      max-width: 1050px;
+      margin: auto;
+    }
+    .lab figure {
+      margin: 16px 0 22px;
+    }
+    .lab figure > svg {
+      height: 195px;
+    }
+    .rowrun {
+      display: grid;
+      width: 100%;
+      grid-template-columns: 1fr 70px 80px 20px;
+      text-align: left;
+      padding: 11px 8px;
+      gap: 6px;
+      border-radius: 5px;
+      border-bottom: 1px solid var(--line);
+    }
+    .rowrun span:nth-child(3) {
+      text-align: right;
+    }
+    .rowrun span:nth-child(4) {
+      text-align: center;
+    }
+    .strip {
+      background: var(--soft);
+      border-bottom: 1px solid var(--line);
+      padding: 8px 18px;
+    }
+    progress {
+      accent-color: var(--blue);
+      height: 7px;
+      min-width: 60px;
+    }
+    pre {
+      background: var(--soft);
+      border-radius: 9px;
+      padding: 16px;
+      font: 13px/1.8 var(--font-mono, monospace);
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+    dialog {
+      max-width: min(440px, 94%);
+      padding: 24px;
+      border: 1px solid var(--line);
+      border-radius: 15px;
+      color: inherit;
+      background: var(--paper);
+      box-shadow: 0 20px 80px #0002;
+    }
+    dialog::backdrop {
+      background: #12192d66;
+    }
+    dialog p,
+    .review p {
+      margin: 14px 0;
+    }
+    dialog label {
+      display: block;
+      margin: 16px 0;
+    }
+    dialog footer {
+      justify-content: flex-end;
+      margin-top: 18px;
+    }
+    .review {
+      max-width: 800px;
+      margin: auto;
+      padding: 24px;
+    }
+    .review h2 {
+      font-size: 26px;
+    }
+    .review .diff {
+      padding: 12px 16px;
+      background: var(--soft);
+      border-radius: 10px;
+    }
+    .empty {
+      padding: 60px 0;
+      text-align: center;
+    }
+    .bars {
+      display: grid;
+      grid-template-columns: 95px 1fr 48px;
+      align-items: center;
+      gap: 10px;
+      margin: 18px 0;
+      font-size: 13px;
+    }
+    .bars > div,
+    .bars > div > div {
+      height: 10px;
+      background: var(--soft);
+      border-radius: 3px;
+    }
+    aside {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      flex: none;
+      width: 230px;
+    }
+    aside small {
+      margin-top: 12px;
+    }
+    aside button {
+      overflow-wrap: anywhere;
+    }
+    aside .bottom {
+      margin-top: auto;
+      padding-top: 12px;
+      border-top: 1px solid var(--line);
+    }
+    header {
+      padding: 10px 14px;
+    }
+    header .logo {
+      margin-right: 10px;
+    }
+    .stage {
+      padding: 7px;
+      gap: 4px;
+    }
+    #app {
+      height: 840px;
+    }
+    #app > main {
+      position: relative;
+    }
+    #content {
+      display: flex;
+      min-width: 0;
+      flex: 1;
+      flex-direction: column;
+    }
+    #body {
+      min-height: 0;
+      flex: 1;
+      display: flex;
+    }
+    .rowrun {
+      grid-template-columns: 1fr 80px 85px 60px;
+    }
+    .dialog,
+    dialog {
+      width: 440px;
+      max-height: 90%;
+      overflow: auto;
+    }
+    dialog input[type="checkbox"] {
+      width: auto;
+    }
+    dialog select {
+      display: block;
+      width: 100%;
+      margin-top: 5px;
+    }
+    dialog textarea {
+      border: 1px solid var(--line);
+      min-height: 85px;
+    }
+    dialog button {
+      margin: 3px;
+    }
+    dialog .item {
+      width: 100%;
+      justify-content: flex-start;
+      overflow-wrap: anywhere;
+    }
+    details {
+      padding: 10px 0;
+      color: var(--sub);
+      font-size: 13px;
+    }
+    summary {
+      cursor: pointer;
+    }
+    pre {
+      overflow-wrap: anywhere;
+    }
+    .warn {
+      color: var(--amber);
+    }
+    .box {
+      background: var(--soft);
+      padding: 14px;
+      border-radius: 12px;
+      margin: 12px 0;
+    }
+    .hero {
+      display: flex;
+      gap: 14px;
+      align-items: center;
+      padding: 16px;
+      background: var(--wash);
+      border-radius: 12px;
+      margin: 16px 0;
+    }
+    .hero svg {
+      flex: none;
+    }
+    .stage button {
+      padding: 7px 14px;
+    }
+    #status:empty {
+      display: none;
+    }
+    .strip {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      flex-wrap: wrap;
+      padding: 7px 12px;
+      font-size: 13px;
+    }
+    .strip progress {
+      width: 100px;
+    }
+    figure > svg {
+      cursor: crosshair;
+    }
+    .chat .scroll {
+      padding-top: 28px;
+    }
+    .chat form {
+      background: var(--paper);
+    }
+    .bar {
+      height: 6px;
+      background: var(--line);
+      border-radius: 3px;
+      margin: 6px 0 16px;
+    }
+    .bar div {
+      background: var(--blue);
+      height: 100%;
+      border-radius: 3px;
+    }
+    .review {
+      width: 100%;
+      max-width: 830px;
+    }
+    #shade {
+      display: none;
+    }
+    @media (max-width: 940px) {
+      aside {
+        position: absolute;
+        inset: 0 auto 0 0;
+        z-index: 4;
+      }
+      #shade {
+        position: absolute;
+        inset: 0;
+        background: #14213955;
+        z-index: 3;
+        display: block;
+        border: none;
+        border-radius: 0;
+      }
+      .wide {
+        display: none;
+      }
+      .chat .scroll {
+        padding-top: 16px;
+      }
+    }
+    @media (max-width: 600px) {
+      .mid,
+      .logo span {
+        display: none;
+      }
+      header {
+        padding: 6px;
+        gap: 4px;
+      }
+      button,
+      .stage button {
+        font-size: 12px;
+        padding: 7px;
+      }
+      nav {
+        overflow: auto;
+        padding: 0 6px;
+        gap: 2px;
+      }
+      nav button {
+        white-space: nowrap;
+      }
+      .rowrun {
+        grid-template-columns: 1fr 54px 62px 42px;
+        padding: 10px 4px;
+        font-size: 12px;
+      }
+      .review,
+      .lab .scroll {
+        padding: 12px;
+      }
+      .hero {
+        padding: 12px;
+      }
+      .bars {
+        grid-template-columns: 85px 1fr 48px;
+      }
+      .strip progress {
+        display: none;
+      }
+      dialog {
+        padding: 15px;
+      }
+      .stage {
+        justify-content: flex-start;
+      }
+      .chat .scroll {
+        padding: 12px;
+      }
+    }
+    :root[data-theme="Light"],
+    :root[data-theme="Dark"] {
+      --paper: light-dark(#fff, #191b20);
+      --ink: light-dark(#202630, #f2f3f5);
+      --line: light-dark(#dde1e6, #363941);
+    }
+  </style>
+  <div id="app"></div>
+  <dialog id="modal" aria-labelledby="title"></dialog>
+  <script>
+    const app = document.querySelector("#app"),
+      modal = document.querySelector("#modal");
+    if (location.protocol === "file:") app.style.height = "100dvh";
+    const icons = {
+      stack: "M2 7l10-5 10 5-10 5z M2 12l10 5 10-5 M2 17l10 5 10-5",
+      panel: "M3 4h18v16H3z M9 4v16",
+      chart: "M3 3v18h18 M6 15l5-6 4 3 6-8",
+      chat: "M4 4h16v13H9l-5 4z",
+      send: "M12 20V4m-7 7 7-7 7 7",
+      plus: "M12 4v16M4 12h16",
+      reset: "M3 11a9 9 0 1 1 2 7M3 4v7h7",
+      x: "M5 5l14 14M5 19 19 5",
+      play: "M6 4v16l14-8z",
+      arrow: "M4 12h16m-6-6 6 6-6 6",
+      check: "M4 12l5 5L20 6",
+      expand: "M20 20l-5-5 M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0",
+      spark: "M12 2q0 10 10 10-10 0-10 10 0-10-10-10 10 0 10-10",
+    };
+    function icon(name, size = 16) {
+      return (
+        '<svg aria-hidden="true" width="' +
+        size +
+        '" height="' +
+        size +
+        '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="' +
+        icons[name] +
+        '"/></svg>'
+      );
+    }
+    function btn(id, label, cls = "", title = "") {
+      return (
+        '<button type="button" data-act="' +
+        id +
+        '" class="' +
+        cls +
+        '" ' +
+        (title ? 'aria-label="' + title + '" title="' + title + '"' : "") +
+        ">" +
+        label +
+        "</button>"
+      );
+    }
+    function esc(s) {
+      return String(s)
+        .replaceAll("&", "&amp;")
+        .replaceAll("<", "&lt;")
+        .replaceAll(">", "&gt;")
+        .replaceAll('"', "&quot;");
+    }
+    const runs = [
+      ["Baseline", 0.001, 84.3, 0.48],
+      ["LR sweep 02", 0.003, 87.2, 0.39],
+      ["LR sweep 01", 0.0005, 82.6, 0.54],
+      ["Cosine decay", 0.003, 88.1, 0.36],
+    ];
+    const pct = (n) => n.toFixed(1) + "%";
+    function series(id) {
+      if (s.metric === "Accuracy")
+        return Array.from({ length: 21 }, (_, k) => iAcc(id, k));
+      const end = runs[id][3];
+      return Array.from({ length: 21 }, (_, i) => {
+        const f = (1 - Math.exp(-i / 5)) / (1 - Math.exp(-4)),
+          swing = Math.sin(i * 1.72 + id) * Math.sin((i * Math.PI) / 20);
+        return 1.2 + (end - 1.2) * f + swing * 0.03;
+      });
+    }
+    function chart(id, compact = false) {
+      const acc = s.metric === "Accuracy",
+        fmt = (n) => (acc ? pct(n) : n.toFixed(2)),
+        a = series(id).slice(0, id === 3 ? s.step + 1 : 21),
+        b = series(0),
+        val = a.at(-1);
+      const x = (i) => 45 + i * 20.5,
+        y = (n) => (acc ? 153 - (n - 60) * 4.7 : 153 - (1.25 - n) * 145);
+      const line = (arr) => arr.map((n, i) => x(i) + "," + y(n)).join(" ");
+      const axis = (acc ? [60, 70, 80, 90] : [1.2, 0.9, 0.6, 0.3])
+        .map(
+          (n) =>
+            '<path d="M45 ' +
+            y(n) +
+            'H455" stroke="var(--line)"/><text x="35" y="' +
+            (y(n) + 4) +
+            '" text-anchor="end">' +
+            n +
+            (acc ? "%" : "") +
+            "</text>",
+        )
+        .join("");
+      const diff = val - b.at(-1);
+      return `<figure><div class="row wrap"><h3>Validation ${s.metric.toLowerCase()}</h3>${btn("metric", acc ? "Loss" : "Accuracy", "push outline")}</div>
+ <div class="row wrap"><b class="big">${fmt(val)}</b><small class="blue"><i></i>${runs[id][0]}</small>${id ? "<small><i></i>Baseline " + fmt(b.at(-1)) + "</small>" : ""}</div>
+ <svg viewBox="0 0 470 182" role="img" aria-label="Validation ${s.metric} by epoch" style="font:12px system-ui;fill:var(--sub)">
+ ${axis}${[0, 5, 10, 15, 20].map((i) => '<text x="' + x(i) + '" y="175" text-anchor="middle">' + i + "</text>").join("")}
+ ${id ? '<polyline points="' + line(b) + '" fill="none" stroke="var(--sub)" stroke-width="2" stroke-dasharray="5 5"/>' : ""}
+ <polyline points="${line(a)}" stroke="var(--blue)" stroke-width="3" stroke-linejoin="round" fill="none"/>
+ <circle cx="${x(a.length - 1)}" cy="${y(val)}" r="4.5" fill="var(--blue)"/></svg>
+ <footer><small>${id === 3 && !done() ? "Epoch " + s.step + " of 20" : id ? (diff > 0 ? "+" : "") + diff.toFixed(acc ? 1 : 2) + (acc ? " pp" : "") + " vs baseline" : "Reference run"} · ${id === 3 && !done() ? s.phase : "20 epochs"}</small>
+ ${compact ? btn("inspect", "Inspect runs " + icon("arrow"), "push outline") : btn("details", "Run details", "push outline")}</footer></figure>`;
+    }
+
+    function comparison() {
+      return `<figure><div class="row"><h3>Validation accuracy</h3><small class="push good">+2.9 pp</small></div>
+ ${[0, 1].map((i) => '<div class="bars"><span>' + runs[i][0] + '</span><div><div style="width:' + runs[i][2] + "%;background:" + (i ? "var(--blue)" : "var(--sub)") + '"></div></div><b>' + pct(runs[i][2]) + "</b></div>").join("")}
+ <footer><small>20 epochs · seed 42</small>${btn("inspect", "View curves " + icon("arrow"), "push outline")}</footer></figure>`;
+    }
+    function iAcc(id, k) {
+      const end = runs[id][2];
+      return (
+        62 +
+        ((end - 62) * (1 - Math.exp(-k / 5))) / (1 - Math.exp(-4)) +
+        Math.sin(k * 1.72 + id) * Math.sin((k * Math.PI) / 20) * 0.8
+      );
+    }
+    // Begin adaptive navigation
+    function transition(s, event, blocked = false) {
+      const next = { ...s };
+      const go = (target) => {
+        if (s.follow && !blocked) {
+          next.page = target;
+          next.pending = "";
+        } else {
+          next.pending = target;
+        }
+        return next;
+      };
+      if (event === "Chat" || event === "Monitor" || event === "Review") {
+        next.page = event;
+        next.pending = "";
+        return next;
+      }
+      if (event === "jump") {
+        if (s.pending) {
+          next.page = s.pending;
+          next.pending = "";
+        }
+        return next;
+      }
+      if (event === "start" && s.phase === "idle") {
+        Object.assign(next, { phase: "running", step: 1, run: 3, tab: "Runs" });
+        return go("Monitor");
+      }
+      if (event === "tick" && s.phase === "running") {
+        if (s.step + 1 >= 20) {
+          Object.assign(next, { phase: "complete", step: 20 });
+          return go("Review");
+        }
+        next.step = s.step + 1;
+        return next;
+      }
+      if (event === "finish" && s.phase === "running") {
+        Object.assign(next, { phase: "complete", step: 20 });
+        return go("Review");
+      }
+      if (event === "pause" && s.phase === "running") {
+        next.phase = "paused";
+        return next;
+      }
+      if (event === "resume" && s.phase === "paused") {
+        next.phase = "running";
+        return next;
+      }
+      if (event === "fail" && s.phase === "running") {
+        next.phase = "failed";
+        return go("Monitor");
+      }
+      if (event === "retry" && s.phase === "failed") {
+        Object.assign(next, { phase: "running", step: 1 });
+        return go("Monitor");
+      }
+      return next;
+    }
+    // End adaptive navigation
+    const $ = (q) => document.querySelector(q),
+      key = "adaptive-demo1",
+      narrow = () => innerWidth <= 940;
+    const freshThread = (title) => ({
+      title,
+      draft: "",
+      messages: [],
+      files: [],
+    });
+    function initial() {
+      return {
+        phase: "idle",
+        page: "Chat",
+        follow: true,
+        pending: "",
+        step: 0,
+        run: 1,
+        tab: "Runs",
+        metric: "Accuracy",
+        project: "Vision lab",
+        threads: [
+          freshThread("Tune learning rate"),
+          freshThread("Check the data split"),
+        ],
+        thread: 0,
+        provider: "Mistral Flash",
+        verified: ["Mistral Flash"],
+        mode: "Discuss",
+        theme: "System",
+        effort: "Medium",
+        device: "Desktop",
+        online: true,
+        steer: "",
+        events: [],
+        minutes: 30,
+        objective: "Improve validation accuracy",
+        batch: 64,
+        origin: "Managed",
+        decision: "",
+        approved: false,
+      };
+    }
+    let s = initial(),
+      side = !narrow(),
+      stream = null,
+      storage = true;
+    try {
+      s = JSON.parse(sessionStorage.getItem(key)) || s;
+    } catch {
+      storage = false;
+    }
+    function save() {
+      try {
+        sessionStorage.setItem(key, JSON.stringify(s));
+      } catch {
+        storage = false;
+      }
+    }
+    const t = () => s.threads[s.thread],
+      done = () => s.phase === "complete",
+      active = () => s.phase === "running",
+      desktop = () => s.device === "Desktop";
+    const pick = (id, list, v) =>
+      `<select id="${id}" aria-label="${id}">${list.map((m) => "<option " + (m === v ? "selected" : "") + ">" + esc(m) + "</option>").join("")}</select>`;
+    const names = ["Chat", "Monitor", "Review"];
+    const tabs = ["Runs", "Charts", "Lineage", "Logs", "Files", "GPU"];
+    const models = ["Mistral Flash", "Gemini Neon", "Codex"];
+    const iconBtn = (a, i, h) => btn(a, icon(i), "", h);
+    function notice(msg) {
+      s.events.unshift(msg);
+      s.unread = true;
+    }
+    function sidebar() {
+      return `<aside>${btn("new", icon("plus") + " New conversation", "outline")}${btn("search", 'Search workspace <span class="push sub">Ctrl K</span>')}
+ <small>Project</small>${btn("onboard", icon("stack") + esc(s.project) + " ▾", "outline")}
+ ${btn("plan", icon("chart") + " Image classification", "blue")}
+ <small>Conversations</small>${s.threads.map((r, i) => btn("thread:" + i, icon("chat") + esc(r.title) + (r.draft ? " •" : ""), s.thread === i && s.page === "Chat" ? "active" : "")).join("")}
+ <div class="bottom">${btn("inbox", (s.unread ? "● " : "") + "Activity log")}${btn("settings", "Settings")}${btn("reset", icon("reset") + "Reset demo")}</div></aside>${btn("side", "", "", "Close sidebar").replace("<button", '<button id="shade"')}`;
+    }
+    function status() {
+      let x =
+        s.phase === "idle"
+          ? ""
+          : `<b>${s.phase === "complete" ? "Completed" : s.phase === "failed" ? "Out of memory" : s.phase === "paused" ? "Paused" : "Training"}</b> ${s.step}/20 <progress value="${s.step}" max="20"></progress> ${pct(iAcc(3, s.step))}`;
+      if (active())
+        x +=
+          btn("pause", "Pause", "outline") +
+          btn("finish", "Finish now") +
+          (s.batch === 64 ? btn("fail", "Simulate OOM", "warn") : "");
+      if (s.phase === "paused")
+        x +=
+          btn("steer", s.steer ? "Edit note" : "Steer", "outline") +
+          btn("resume", "Resume", "primary");
+      if (s.phase === "failed") x += btn("diagnose", "Diagnose", "outline");
+      if (s.pending) x += btn("jump", "Open " + s.pending, "primary");
+      if (!s.online)
+        x =
+          "Offline · simulation suspended " +
+          btn("connect", "Reconnect", "outline");
+      return (
+        (x ? '<div class="strip">' + x + "</div>" : "") +
+        (!storage
+          ? "<small>Session storage unavailable. Drafts last until reload.</small>"
+          : "")
+      );
+    }
+    function chat() {
+      const r = t(),
+        first = s.thread === 0;
+      const opening =
+        s.thread === 1
+          ? "How do we validate the model?"
+          : "Did the higher learning rate help?";
+      return `<section class="chat"><div class="scroll" id="messages"><div class="stream">
+ ${s.thread < 2 ? '<div class="bubble">' + opening + '</div><h3 class="blue row">' + icon("spark") + " " + s.provider + "</h3><details><summary>Inspected dataset and 3 run records</summary>Read split.json, train.py and metrics.jsonl · no changes</details>" : ""}
+ ${first ? '<p class="answer">Raising the learning rate from 0.001 to 0.003 improved validation accuracy by <b>2.9 percentage points</b> on seed 42.</p>' + comparison() + '<p class="answer">' + (done() ? "Cosine decay reached 88.1%. Replicate before adopting the change." : s.step ? "Open Monitor to inspect the cosine decay trial." : "Next I’d try cosine decay at the same peak rate and keep the validation split fixed.") + "</p>" + btn("auto", s.step ? (done() ? "Review result" : "View trial") : "Try cosine decay " + icon("arrow"), "outline blue") : s.thread === 1 ? "We held out 5,000 images for validation. The test set is untouched." : !r.messages.length ? '<div class="empty"><h2>What should we test?</h2>' + btn("suggest", "Compare the current runs", "outline") + "</div>" : ""}
+ ${r.messages.map(([q, a]) => '<div class="bubble">' + esc(q) + '</div><p class="answer">' + esc(a) + "</p>").join("")}
+ <div id="typing"></div></div></div>
+ <div class="compose"><form>${r.files.map((f, i) => btn("remove:" + i, esc(f) + " ×", "outline")).join("")}
+ <textarea aria-label="Message" placeholder="Ask about a run or propose a change…" rows="2">${esc(r.draft)}</textarea>
+ <div class="row wrap">${iconBtn("attach", "plus", "Attach or mention")}${btn("provider", s.provider + " ▾")}${pick("Mode", ["Discuss", "Plan", "Act"], s.mode)}
+ ${stream ? btn("stop", "Stop", "push outline") : '<button class="primary push" aria-label="Send">' + icon("send") + "</button>"}</div></form></div></section>`;
+    }
+    function runList() {
+      return `<div class="row wrap"><h3>Study runs</h3>${btn("sort", s.sort ? "By creation" : "Sort by accuracy", "push")}</div><div class="rowrun sub"><span>Run</span><span>Peak LR</span><span>Accuracy</span><span>Seed</span></div>
+ ${runs
+   .map((r, i) => ({ r, i, v: iAcc(i, i === 3 ? s.step : 20) }))
+   .filter((o) => o.i < 3 || s.step)
+   .sort((a, b) => (s.sort ? b.v - a.v : a.i - b.i))
+   .map(({ r, i, v }) =>
+     btn(
+       "run:" + i,
+       `<span>${r[0]}</span><span>${r[1]}</span><span>${pct(v)}</span><span>42</span>`,
+       "rowrun " + (s.run === i ? "active" : ""),
+     ),
+   )
+   .join("")}`;
+    }
+    function monitor() {
+      const id = s.run,
+        r = runs[id],
+        k = id === 3 ? s.step : 20,
+        batch = id === 3 ? s.batch : 64;
+      const body = {
+        Runs: () => chart(id) + runList(),
+        Charts: () =>
+          chart(id) +
+          pick(
+            "Run",
+            runs.slice(0, s.step ? 4 : 3).map((r) => r[0]),
+            r[0],
+          ),
+        Lineage: () =>
+          '<p class="answer">Select a run to inspect its curve.</p>' +
+          [0, 2, 1, 3]
+            .filter((i) => i < 3 || s.step)
+            .map(
+              (i) =>
+                '<div style="padding:9px 0 9px ' +
+                (i === 3 ? 52 : i ? 26 : 0) +
+                'px">' +
+                (i ? "↳ " : "") +
+                btn(
+                  "run:" + i,
+                  runs[i][0] + " · " + pct(iAcc(i, i === 3 ? s.step : 20)),
+                  "outline",
+                ) +
+                "</div>",
+            )
+            .join(""),
+        Logs: () =>
+          "<pre>" +
+          (id === 3 && s.phase === "failed"
+            ? "CUDA out of memory · allocation failed\n"
+            : "") +
+          Array.from(
+            { length: k },
+            (_, i) => "Epoch " + (k - i) + "   val_acc " + pct(iAcc(id, k - i)),
+          ).join("\n") +
+          "</pre>",
+        Files: () =>
+          "<pre>train.py\nmodel = ResNet18\nseed = 42\nbatch_size = " +
+          batch +
+          "\npeak_lr = " +
+          r[1] +
+          "\nschedule = " +
+          (id === 3 ? "cosine" : "constant") +
+          "</pre><details open><summary>Artifacts</summary>metrics.jsonl · split.json · " +
+          (k === 20 ? "best.pt" : "checkpoint pending") +
+          "</details>",
+        GPU: () =>
+          '<div class="box"><h3>RTX 5060 · 8 GB</h3>' +
+          [
+            ["Utilization", active() ? 94 : 0],
+            ["Memory", active() ? (s.batch === 64 ? 88 : 54) : 0],
+          ]
+            .map(
+              ([n, v]) =>
+                n +
+                " · " +
+                v +
+                '%<div class="bar"><div style="width:' +
+                v +
+                '%"></div></div>',
+            )
+            .join("") +
+          "1 slot · " +
+          (active() ? "busy" : "free") +
+          "</div>" +
+          btn("plan", "View budget", "outline"),
+      };
+      return `<section class="lab"><nav>${tabs.map((n) => btn("tab:" + n, n, s.tab === n ? "active" : "")).join("")}</nav><div class="scroll" id="data"><div class="inside">
+ <div class="row wrap"><h2>${s.tab === "Runs" ? "Image classification" : s.tab === "GPU" ? "Resources" : r[0]}</h2><small class="push">CIFAR-10 · ${s.origin}</small></div>
+ ${s.steer ? '<p class="box">Next turn · ' + esc(s.steer) + "</p>" : ""}
+ ${body[s.tab]()}</div></div></section>`;
+    }
+    function review() {
+      if (!done())
+        return (
+          '<div class="grow empty"><h2>No candidate ready</h2><p class="answer">Complete the cosine trial to review its evidence.</p>' +
+          btn(
+            "auto",
+            s.step ? "Open monitor" : "Configure Auto Mode",
+            "primary",
+          ) +
+          "</div>"
+        );
+      return `<div class="scroll review"><h2>Keep cosine decay?</h2>
+ <p>Accuracy rose from 87.2% to <b>88.1%</b> against the best constant schedule. ${s.batch !== 64 ? "The retry also changed batch size, so the effect of the schedule is uncertain." : "Both used the same split and batch size."}</p>
+ <div class="box">One matched seed · No confidence interval. Replicate before promotion.</div>${chart(3)}
+ <details open><summary>Proposed changes · train.py</summary><pre>− schedule = "constant"\n<span class="good">+ schedule = "cosine"${s.batch !== 64 ? "\n− batch_size = 64\n+ batch_size = 32" : ""}</span></pre></details>
+ <details><summary>Evidence & provenance</summary>Simulated managed run · 20 epochs · seed 42 · split v1 · protocol 1 · best.pt · baseline ${s.origin}</details>
+ <div class="row wrap">${s.decision ? '<b class="good">' + s.decision + "</b>" : btn("retain", "Keep current", "outline") + btn("replicate", "Plan replication", "outline") + btn("prepare", "Prepare branch", "primary")}</div></div>`;
+    }
+    function render(bottom = false) {
+      const scroll = $("#messages")?.scrollTop || 0;
+      app.style.background = s.theme === "System" ? "" : "var(--paper)";
+      document.documentElement.dataset.theme = s.theme;
+      document.documentElement.style.colorScheme =
+        s.theme === "System" ? "light dark" : s.theme.toLowerCase();
+      app.innerHTML = `<header>${iconBtn("side", "panel", "Workspace")} <div class="logo">${icon("stack", 22)}<span>MLStack</span></div>
+ <span class="wide muted">${esc(s.project)} / CIFAR-10</span><small class="push">Demo <span class="mid">· ${s.device}</span></small>
+ ${iconBtn("search", "expand", "Search workspace")}${btn("settings", "Settings")}${btn("auto", icon(done() ? "check" : "play") + (done() ? "Results" : "Auto Mode"), "primary")}</header>
+ <main>${side ? sidebar() : ""}<div id="content"><div class="stage">${names.map((p) => btn(p, p, s.page === p ? "active" : "")).join("")}${btn("follow", s.follow ? "✓ Follow run" : "Follow run", "push " + (s.follow ? "blue" : "outline"))}${btn("inbox", s.unread ? "● Inbox" : "Inbox")}</div><div id="status" aria-live="polite">${status()}</div><div id="body">${s.page === "Chat" ? chat() : s.page === "Monitor" ? monitor() : review()}</div></div></main>`;
+      const m = $("#messages");
+      if (m) m.scrollTop = bottom ? m.scrollHeight : scroll;
+      save();
+    }
+    function popup(title, body, actions = "") {
+      modal.innerHTML = `<div class="row"><h2 id="title">${title}</h2>${btn("dismiss", icon("x"), "push", "Close")}</div>${body}<footer>${actions}</footer>`;
+      if (!modal.open) modal.showModal();
+    }
+    const primary = (a, l) => btn(a, l, "primary");
+    function gate() {
+      if (!desktop()) {
+        popup(
+          "Desktop required",
+          "<p>Approval, launch and apply are available only in the simulated Desktop session.</p>",
+          btn("settings", "Session settings", "outline"),
+        );
+        return false;
+      }
+      return true;
+    }
+    function plan() {
+      popup(
+        "Research plan",
+        `<label>Objective<input id="goal" maxlength="120" value="${esc(s.objective)}"></label>
+ <p>Maximize validation accuracy · reference 84.3% · CIFAR-10</p>
+ <label>Wall time limit ${pick("Minutes", ["15", "30", "60"], String(s.minutes))}</label>
+ <details><summary>Training and safeguards</summary><pre>python train.py --schedule cosine\nSeed 42 · 20 epochs · batch 64\n1 trial · 1 GPU · no network</pre>Protected files · eval.py, split.json</details>
+ <p>Baseline · ${s.origin}<br>Provider · ${s.provider} (simulated)</p>`,
+        primary("contract", "Review contract"),
+      );
+    }
+    function provider() {
+      popup(
+        "Demo provider",
+        `<label>Model ${pick("Provider", models, s.provider)}</label><label>Reasoning effort ${pick("Effort", ["Low", "Medium", "High"], s.effort)}</label>
+ <p>${s.verified.includes(s.provider) ? "✓ Verified in simulation" : s.signed === s.provider ? "Signed in · unverified" : "Sign-in required"}</p><small>No account is contacted. Responses are scripted.</small>`,
+        s.verified.includes(s.provider)
+          ? primary("dismiss", "Done")
+          : s.signed === s.provider
+            ? primary("verify", "Verify connection")
+            : primary("signin", "Simulate sign-in"),
+      );
+    }
+    function settings() {
+      popup(
+        "Settings",
+        `<label>Appearance ${pick("Theme", ["System", "Light", "Dark"], s.theme)}</label><label>Session preview ${pick("Session", ["Desktop", "Browser", "Remote"], s.device)}</label>
+ <small>Remote sessions can supervise training. Decisions require Desktop.</small><p>${btn("provider", s.provider + " · Provider settings", "outline")}</p>${btn("onboard", "Set up project", "outline")}${btn(s.online ? "disconnect" : "connect", s.online ? "Simulate disconnect" : "Reconnect", "outline")}${btn("reset", "Reset demo", "outline")}`,
+        primary("dismiss", "Done"),
+      );
+    }
+    function flow(event) {
+      const was = s.phase;
+      const busy =
+        modal.open ||
+        stream ||
+        (s.page === "Chat" &&
+          (t().draft ||
+            t().files.length ||
+            document.activeElement?.tagName === "TEXTAREA")) ||
+        (s.page === "Monitor" &&
+          (s.run !== 3 || s.tab !== "Runs" || $("#data")?.scrollTop > 80));
+      s = transition(s, event, Boolean(busy));
+      if (s.phase !== was)
+        notice("Cosine decay · " + s.phase + " · epoch " + s.step);
+      save();
+      if (event === "tick" || event === "finish") {
+        $("#status").innerHTML = status();
+        if (
+          s.page === "Monitor" &&
+          s.tab !== "Files" &&
+          s.tab !== "Lineage" &&
+          document.activeElement?.id !== "Run"
+        ) {
+          const old = $("#data"),
+            top = old.scrollTop;
+          if (!modal.open) {
+            $("#body").innerHTML = monitor();
+            $("#data").scrollTop = top;
+          }
+        } else if (s.page === "Review" && done()) render();
+        if (done())
+          document.querySelector('header [data-act="auto"]').textContent =
+            "Results";
+        if (done() && s.pending)
+          document
+            .querySelectorAll('[data-act="inbox"]')
+            .forEach((b) => (b.textContent = "● Inbox"));
+      } else render();
+    }
+    function endStream(cancel = false) {
+      if (!stream) return;
+      clearInterval(stream.timer);
+      stream.owner.messages.push([
+        stream.q,
+        cancel ? "Response stopped." : stream.a,
+      ]);
+      stream = null;
+      render(true);
+    }
+    function send() {
+      const owner = t(),
+        q = owner.draft.trim();
+      if (!q || stream) return;
+      if (!s.online)
+        return popup(
+          "Offline",
+          "<p>Your draft is still here.</p>",
+          primary("connect", "Reconnect"),
+        );
+      if (!s.verified.includes(s.provider)) return provider();
+      const prompt =
+        q +
+        (owner.files.length ? "\n[Demo files] " + owner.files.join(", ") : "");
+      const a =
+        s.mode === "Plan"
+          ? "Proposed replication — repeat both schedules with seeds 7, 21 and 63. Match batch size, split and evaluation budget."
+          : s.mode === "Act"
+            ? "Open Auto Mode to review the training command and approve a simulated trial. No files changed."
+            : /loss/i.test(q)
+              ? "Validation loss fell from 0.48 to 0.39 on seed 42."
+              : done()
+                ? "Cosine decay reached 88.1%. Replicate against the 87.2% constant schedule before deciding."
+                : s.step
+                  ? "Cosine decay is " +
+                    s.phase +
+                    " at epoch " +
+                    s.step +
+                    ". Open Monitor for logs and resource use."
+                  : "The best constant rate is 0.003 at 87.2%. Try cosine decay next with a fixed evaluation split.";
+      if (!owner.messages.length && s.thread > 1) owner.title = q.slice(0, 29);
+      stream = { owner, q: prompt, a, files: owner.files.join(", ") };
+      render(true);
+      let i = 0;
+      stream.timer = setInterval(() => {
+        if ($("#typing") && t() === owner) {
+          $("#typing").innerHTML =
+            '<div class="bubble">' +
+            esc(prompt) +
+            "</div>" +
+            esc(a.slice(0, i));
+          $("#messages").scrollTop = $("#messages").scrollHeight;
+        }
+        i += 3;
+        if (i > a.length) {
+          if (
+            owner.draft.trim() === q &&
+            owner.files.join(", ") === stream.files
+          ) {
+            owner.draft = "";
+            owner.files = [];
+          }
+          endStream();
+        }
+      }, 50);
+    }
+    document.addEventListener("click", (e) => {
+      const action = e.target.closest("[data-act]")?.dataset.act;
+      if (!action) return;
+      const [a, val] = action.split(":"),
+        i = Number(val);
+      const value = (id) => $("#" + id)?.value.trim();
+      if (modal.open) modal.close();
+      if (narrow() && side && a !== "side") {
+        side = false;
+        render();
+      }
+      if (names.includes(a)) {
+        s = transition(s, a);
+        if (a === "Monitor") s.tab = "Runs";
+      } else
+        switch (a) {
+          case "dismiss":
+            return;
+          case "side":
+            side = !side;
+            break;
+          case "settings":
+            return settings();
+          case "reset":
+            return popup(
+              "Reset simulation?",
+              "<p>Clear demo messages, drafts and results.</p>",
+              primary("clear", "Reset all"),
+            );
+          case "clear":
+            clearInterval(stream?.timer);
+            stream = null;
+            s = initial();
+            break;
+          case "provider":
+            return provider();
+          case "signin":
+            s.signed = s.provider;
+            save();
+            return provider();
+          case "verify":
+            s.verified.push(s.provider);
+            save();
+            return provider();
+          case "disconnect":
+            s.online = false;
+            break;
+          case "connect":
+            s.online = true;
+            break;
+          case "inbox":
+            s.unread = false;
+            render();
+            return popup(
+              "Activity log",
+              s.events.map((m) => "<p>" + esc(m) + "</p>").join("") ||
+                "<p>No new activity. Configure a trial to begin.</p>",
+              btn("auto", "View study", "outline"),
+            );
+          case "search":
+            popup(
+              "Search workspace",
+              '<input id="search" aria-label="Search" placeholder="Project, conversation, run…">' +
+                [
+                  ...names.map((n) => btn(n, n, "item")),
+                  btn(
+                    "Monitor",
+                    esc(s.project) + " / Image classification",
+                    "item",
+                  ),
+                  ...s.threads.map((r, j) =>
+                    btn("thread:" + j, esc(r.title), "item"),
+                  ),
+                  ...runs
+                    .slice(0, s.step ? 4 : 3)
+                    .map((r, j) => btn("run:" + j, r[0], "item")),
+                  btn("settings", "Settings", "item"),
+                ].join(""),
+            );
+            $("#search").focus();
+            return;
+          case "onboard":
+            return popup(
+              "Open a sample project",
+              '<p>Start the CIFAR-10 walkthrough in a fresh demo session. This replaces the current simulation.</p><label>Project name<input id="project" maxlength="35" value="Vision lab"></label><label>Starting point ' +
+                pick(
+                  "Origin",
+                  ["Fresh baseline", "Imported history"],
+                  "Fresh baseline",
+                ) +
+                "</label>",
+              primary("scan", "Inspect sample repository"),
+            );
+          case "scan": {
+            const name = value("project") || "Vision lab",
+              imported = value("Origin") === "Imported history";
+            popup(
+              "Repository inspection",
+              "<p>" +
+                esc(name) +
+                " · ResNet-18</p><pre>✓ train.py and eval.py\n✓ 45,000 training images\n✓ 5,000 validation images\n✓ No network required</pre><p>" +
+                (imported
+                  ? "Imported results are context only. Establish a managed reference before Auto Mode."
+                  : "Simulate a baseline and two previous learning rate trials.") +
+                "</p>",
+              primary("setup", "Load sample study"),
+            );
+            modal.dataset.project = name;
+            modal.dataset.imported = String(imported);
+            return;
+          }
+          case "setup":
+            clearInterval(stream?.timer);
+            stream = null;
+            s = {
+              ...initial(),
+              device: s.device,
+              theme: s.theme,
+              project: modal.dataset.project,
+              origin:
+                modal.dataset.imported === "true" ? "Imported" : "Managed",
+            };
+            notice("Sample study loaded · " + s.origin);
+            break;
+          case "new":
+            s.threads.push(freshThread("New conversation"));
+            s.thread = s.threads.length - 1;
+            s.page = "Chat";
+            break;
+          case "thread":
+            s.thread = i;
+            s.page = "Chat";
+            break;
+          case "suggest":
+            t().draft = "Compare the current runs";
+            break;
+          case "attach":
+            return popup(
+              "Add context",
+              "<p>Mock attachments use sample filenames only.</p>" +
+                ["train.py", "split.json", "metrics.jsonl"]
+                  .map((f, j) => btn("file:" + j, f, "outline"))
+                  .join("") +
+                runs
+                  .slice(0, s.step ? 4 : 3)
+                  .map((r, j) => btn("mention:" + j, "@" + r[0], "item"))
+                  .join(""),
+            );
+          case "file":
+            t().files = [
+              ...new Set([
+                ...t().files,
+                ["train.py", "split.json", "metrics.jsonl"][i],
+              ]),
+            ];
+            break;
+          case "remove":
+            t().files.splice(i, 1);
+            break;
+          case "mention":
+            t().draft += "@" + runs[i][0] + " ";
+            break;
+          case "stop":
+            return endStream(true);
+          case "follow":
+            s.follow = !s.follow;
+            break;
+          case "jump":
+            s = transition(s, "jump");
+            break;
+          case "inspect":
+            s.run = 1;
+            s.page = "Monitor";
+            s.tab = "Runs";
+            break;
+          case "tab":
+            s.tab = val;
+            break;
+          case "run":
+            s.run = i;
+            s.page = "Monitor";
+            s.tab = "Runs";
+            break;
+          case "sort":
+            s.sort = !s.sort;
+            break;
+          case "metric":
+            s.metric = s.metric === "Accuracy" ? "Loss" : "Accuracy";
+            break;
+          case "details": {
+            const j = s.page === "Review" ? 3 : s.run;
+            return popup(
+              runs[j][0],
+              "<pre>Peak LR " +
+                runs[j][1] +
+                "\nSeed 42 · batch " +
+                (j === 3 ? s.batch : 64) +
+                "\nSplit v1 · protocol 1</pre>",
+              btn("run:" + j, "Inspect run", "outline"),
+            );
+          }
+          case "auto":
+            if (!s.online)
+              return popup(
+                "Offline",
+                "Reconnect to continue.",
+                primary("connect", "Reconnect"),
+              );
+            if (done()) {
+              s.page = "Review";
+              s.pending = "";
+              break;
+            }
+            if (s.step) {
+              s.page = "Monitor";
+              s.run = 3;
+              s.tab = "Runs";
+              break;
+            }
+          case "plan":
+            if (s.step)
+              return popup(
+                "Study contract",
+                "<p>" +
+                  esc(s.objective) +
+                  "</p><p>One trial · " +
+                  s.minutes +
+                  " minutes · GPU 0 · " +
+                  esc(s.trialAgent) +
+                  "</p><p>Protected files · eval.py and split.json</p>",
+              );
+            return plan();
+          case "contract":
+            s.objective = value("goal") || "Improve validation accuracy";
+            s.minutes = Number(value("Minutes"));
+            save();
+            if (s.origin === "Imported")
+              return popup(
+                "Managed baseline required",
+                "<p>Imported history cannot authorize a training comparison.</p>",
+                primary("baseline", "Simulate managed baseline"),
+              );
+            if (!s.verified.includes(s.provider)) return provider();
+            return popup(
+              "Review contract",
+              "<p>" +
+                esc(s.objective) +
+                "</p><pre>python train.py --schedule cosine\nSeed 42 · 20 epochs · batch 64\n1 run · " +
+                s.minutes +
+                " minutes · GPU 0\n" +
+                s.provider +
+                " · " +
+                s.effort +
+                "</pre><p>✓ Managed baseline · 84.3%<br>✓ Evaluation and split locked<br>✓ GPU slot available</p><small>Simulation only. Approval does not start training.</small>",
+              btn("plan", "Edit") + primary("approve", "Approve demo plan"),
+            );
+          case "baseline":
+            if (!gate()) return;
+            s.origin = "Managed";
+            notice("Managed reference established");
+            render();
+            return plan();
+          case "approve":
+            if (!gate()) return;
+            return popup(
+              "Plan approved",
+              "<p>Start a 40-second simulated run? No compute, API calls or project changes.</p>",
+              primary("start", "Start simulation"),
+            );
+          case "start":
+            if (!gate() || !s.online) return;
+            s.trialAgent = s.provider;
+            return flow("start");
+          case "pause":
+          case "resume":
+          case "finish":
+          case "fail":
+            return flow(a);
+          case "steer":
+            return popup(
+              "Steer next turn",
+              '<p>The current trial keeps its approved parameters.</p><textarea id="note" maxlength="360" aria-label="Steering note">' +
+                esc(s.steer) +
+                "</textarea>",
+              primary("note", "Save note"),
+            );
+          case "note":
+            s.steer = value("note");
+            notice("Steering updated");
+            break;
+          case "diagnose":
+            return popup(
+              "GPU memory exhausted",
+              "<p>Allocation failed on GPU 0. Reduce batch size from " +
+                s.batch +
+                " to 32 and restart from epoch 1. This changes the comparison and requires a new approval.</p><pre>python train.py --schedule cosine --batch 32</pre>",
+              primary("retry", "Approve and retry demo"),
+            );
+          case "retry":
+            if (!gate()) return;
+            s.batch = 32;
+            s.run = 3;
+            s.tab = "Runs";
+            return flow("retry");
+          case "replicate":
+            s.threads.push({
+              ...freshThread("Replication plan"),
+              draft: "Plan a matched replication with three additional seeds.",
+            });
+            s.thread = s.threads.length - 1;
+            s.mode = "Plan";
+            s.page = "Chat";
+            break;
+          case "retain":
+            s.decision = "Current schedule retained";
+            break;
+          case "prepare":
+            if (!gate()) return;
+            return popup(
+              "Review branch",
+              "<pre>mlstack/cosine-42\ntrain.py · constant → cosine" +
+                (s.batch === 32 ? "\nbatch 64 → 32" : "") +
+                "</pre><p>Only the demo branch changes. Main remains untouched.</p>",
+              primary("authorize", "Approve demo diff"),
+            );
+          case "authorize":
+            if (!gate()) return;
+            return popup(
+              "Apply to demo branch?",
+              "<p>This only records a simulated decision.</p>",
+              primary("apply", "Apply to demo branch"),
+            );
+          case "apply":
+            if (!gate()) return;
+            s.decision = "Simulated branch created · mlstack/cosine-42";
+            notice(s.decision);
+            break;
+        }
+      render();
+      if (["new", "suggest", "mention"].includes(a)) $("textarea")?.focus();
+    });
+    document.oninput = (e) => {
+      const el = e.target;
+      if (el.id === "search")
+        modal
+          .querySelectorAll(".item")
+          .forEach(
+            (b) =>
+              (b.style.display = b.textContent
+                .toLowerCase()
+                .includes(el.value.toLowerCase())
+                ? ""
+                : "none"),
+          );
+      if (el.matches("form textarea")) {
+        t().draft = el.value;
+        save();
+      }
+    };
+    document.onchange = (e) => {
+      const { id, value } = e.target;
+      if (id === "Provider") s.provider = value;
+      if (id === "Effort") s.effort = value;
+      if (id === "Theme") s.theme = value;
+      if (id === "Session") s.device = value;
+      if (id === "Mode") s.mode = value;
+      if (id === "Run") s.run = runs.findIndex((r) => r[0] === value);
+      render();
+      if (id === "Provider") provider();
+    };
+    document.onkeydown = (e) => {
+      if (
+        (e.ctrlKey || e.metaKey) &&
+        e.key.toLowerCase() === "k" &&
+        !modal.open
+      ) {
+        e.preventDefault();
+        $("[data-act=search]").click();
+      }
+      if (
+        e.key === "Enter" &&
+        !e.shiftKey &&
+        !e.isComposing &&
+        e.target.matches("form textarea")
+      ) {
+        e.preventDefault();
+        send();
+      }
+    };
+    app.onsubmit = (e) => {
+      e.preventDefault();
+      send();
+    };
+    app.onpointermove = (e) => {
+      const svg = e.target.closest("figure>svg");
+      if (!svg) return;
+      const box = svg.getBoundingClientRect(),
+        scale = Math.min(box.width / 470, box.height / 182);
+      const j = s.page === "Review" ? 3 : s.run;
+      const k = Math.max(
+        0,
+        Math.min(
+          j === 3 ? s.step : 20,
+          Math.round(
+            ((e.clientX - box.left - box.width / 2) / scale + 190) / 20.5,
+          ),
+        ),
+      );
+      svg.nextElementSibling.querySelector("small").textContent =
+        "Epoch " +
+        k +
+        " · " +
+        (s.metric === "Accuracy" ? pct(iAcc(j, k)) : series(j)[k].toFixed(2));
+    };
+    setInterval(() => {
+      if (active() && s.online) flow("tick");
+    }, 2000);
+    matchMedia("(max-width:940px)").onchange = () => {
+      side = !narrow();
+      render();
+    };
+    render();
+  </script>
+</html>
