@@ -2,9 +2,11 @@
 
 **v2.0 Desktop Refactor Plan locked · 19 December 2026.** See [v2.0 Desktop Architecture & Refactor Plan](docs/architecture/v2-desktop-refactor-plan.md) for the complete blueprint, Reference & Port attribution table (MIT patterns from `pingdotgg/t3code`, `@pierre/diffs`, `@base-ui/react`), Two-Plane security model, and post-refactor new GitHub repository migration steps.
 
-### Adaptive Workbench · design review · 22 December 2026
+### Adaptive Workbench · opt-in production preview · 22 December 2026
 
-Version C is the preferred direction. The [standalone prototype](prototypes/adaptive.html) and [product specification](docs/adaptive-workbench.md) are ready for review. Twelve navigation tests passed and simulated Chromium walkthroughs passed at 1366, 728 and 390 px. Production migration remains pending.
+Version C is the preferred direction. The [standalone prototype](prototypes/adaptive.html) and [product specification](docs/adaptive-workbench.md) are ready for review. Twelve navigation tests passed and simulated Chromium walkthroughs passed at 1366, 728 and 390 px. The first production slice is available in the sidebar through **Try adaptive layout** or via `?ui=adaptive`. Study-backed conversations retain the mounted composer while switching between Chat, Monitor, Review and Auto Mode. Study dashboards open Monitor first. Follow run uses observed training status changes, ignores checkpoint evaluations and offers a pending destination during editing or inspection. The existing layout remains the default.
+
+Verified with `npm run check`, 53 Workbench tests and a production Vite build (large chunk warning remains). Isolated mock ACP Chromium walkthroughs covered layout switching, run list, charts, evidence, Auto Mode controls and draft/attachment retention at desktop width and navigation at 390 px. Live GPU, native Desktop and remote approvals were not exercised. Remaining work includes persistent draft recovery, the activity inbox, consolidated settings, richer monitoring and full parity testing before default cutover.
 
 ### Sprints 18–21 review follow-up · 20 December 2026
 
