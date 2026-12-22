@@ -1,6 +1,6 @@
 # Local projects and private conversations
 
-Start the built workbench with `node dist/mlctl.js ui --project /absolute/path --mock-acp` for offline use. Open the printed loopback URL. **Version A** remains the default for local use. Choose **Try adaptive layout** in the sidebar to preview [Version C](adaptive-workbench.md#using-the-production-preview). **Use classic layout** returns to Version A. Paired phones open the adaptive study monitor.
+Start the built Workbench with `node dist/mlctl.js ui --project /absolute/path --mock-acp` for offline use. Open the printed loopback URL. [Version C](adaptive-workbench.md#using-version-c) is the default in mock sessions. Live sessions default to Version A. Choose **Use adaptive layout** or **Use classic layout** to switch. Paired phones open the adaptive study monitor.
 
 Desktop opens the registry without implicitly adding the launch directory. Use **Add project** or launch Desktop with `--project /absolute/path`. Standalone `mlstackd` accepts `--no-project` to skip project detection. When no launch project is configured, `GET /api/projects` returns `launch: null`. Use a registered project ID for project-specific routes. Health and session checks remain available if a project goes offline.
 

@@ -1,16 +1,22 @@
 # Adaptive Workbench · Version C
 
-Design proposal for v2.1. Open [the offline walkthrough](../prototypes/adaptive.html) directly in a browser. The [three-layout comparison](../prototypes/workbench.html) remains available. No build or account is required.
+## Using Version C
 
-## Using the production preview
+Run `node dist/mlctl.js ui --project /absolute/path --mock-acp` after building, or start Desktop with `--mock-acp`. A new offline workspace opens in Version C. Live sessions keep Version A by default. A paired phone always opens the supervision view. Conversations outside a study keep their chat layout.
 
-Choose **Try adaptive layout** in the Workbench sidebar, or open the Workbench URL with `?ui=adaptive`. Choose **Use classic layout** to return. The preview currently has four destinations, including a dedicated Auto Mode view. Repository conversations outside a study retain the existing layout.
+Choose **Use adaptive layout** or **Use classic layout** in the sidebar or command palette to switch in place. Classic opens Version A. A saved choice from the earlier preview still works. New choices are saved separately for mock and live sessions. Browsers remember them for the current origin. Desktop saves them with its window settings so they survive a new loopback port. A bookmark with `?ui=adaptive` or `?ui=classic` takes precedence for that visit. Opening a bookmark leaves saved choices unchanged.
+
+Open the command palette with **Ctrl+K** or **Cmd+K** and type the destination name. In a study, choose **Chat**, **Monitor**, **Review** or **Auto Mode**. Choose **Charts & lineage** for the full study history. **Settings**, **Setup guide** and **Inbox** are also available in the sidebar. Press **Ctrl+Shift+F** to focus search or **Ctrl+B** to toggle the sidebar.
 
 - **Setup guide** reopens the six-step checklist from the sidebar. Inside a study, adoption and onboarding chat target that study. **Got it** records that you read the approval guidance for this project until the page reloads. It grants no permissions.
 - **Chat** opens the most recently visited available conversation for the study during this page session. Use the title menu to switch and **+** to start another. Archived conversations remain available through search and the archive toggle. Draft text, mode and agent choices stay in memory when switching conversations. Save the conversation for durable changes. Optional reload recovery only restores text in this tab. Reattach files after switching conversations or reloading.
 - **Monitor → Runs & comparison** shows shared metrics below the comparison results. Pick a metric and tap or hover over the chart, or focus it and use the arrow keys, Home, End or Escape. Large series draw a subset of recorded endpoints and extrema. Inspection uses the full series and marks missing observations. Compare again to refresh a live snapshot. Mismatched axes, incompatible protocols or ingestion errors can prevent plotting. Use the comparison report to judge the evidence.
 - **Auto Mode** keeps intermediate completions from opening Review while the coordinator is working. After an observed stop, Follow run can open Review when training has completed, point to Monitor for outstanding runs, or point to Auto Mode for errors and approval gates. While inspecting details, editing or using another tool, follow the offered link when ready. The stop reason and navigation remain available in Auto Mode and Review.
 - **Review → Morning Summary → Plan replication** appears with a completed training baseline and candidate in the current study. Select the candidate, then copy the request or draft it in an open, writable conversation with an empty composer. Review the text before sending. The request leaves the current mode and baseline unchanged. Branch preparation, approval and apply remain separate.
+
+### Provider recovery
+
+If a provider, model or effort disappears from a populated list, the picker keeps the unavailable value visible. Choose an available option before sending, retrying or starting Auto Mode. If the study agent settings could not be read or saved, choose **Reload study agent** and check the returned selection. Pause and other supervision controls remain independent of the settings request.
 
 ### Approvals and paired sessions
 
@@ -24,9 +30,11 @@ A phone paired through Desktop opens the adaptive study monitor, even when the p
 - **Monitor → Charts & lineage** loads the full study metrics and run tree on demand. If one request fails, the other panel remains available. Choose **Retry charts** to reload both.
 - A patch first appears in the built-in viewer. Syntax highlighting and its worker pool load on demand for unified or split patches in supported browsers. **Raw** remains available if highlighting fails. Workers are shared and released after two minutes without a consumer.
 
-## Prototype product behavior
+## Offline design prototype
 
-The current project, study and selected conversation remain in place while users move between Chat, Monitor and Review. Keep these three destinations stable. Auto Mode is an action on a study. Discuss, Plan and Act remain permissions for a conversation. Switching views never expands them.
+Open [the offline walkthrough](../prototypes/adaptive.html) or [the three-layout comparison](../prototypes/workbench.html) directly in a browser. These earlier simulations require no build or account. The walkthrough below describes the prototype. The production application gives Auto Mode its own destination.
+
+The current project, study and selected conversation remain in place while users move between Chat, Monitor and Review. In the prototype Auto Mode is an action on a study. Discuss, Plan and Act remain permissions for a conversation. Switching views never expands them.
 
 | Destination | Primary task | Controls revealed on demand |
 | --- | --- | --- |
@@ -61,6 +69,6 @@ Production should key follow preferences and pending destinations by project and
 
 The offline prototype is a single-study simulation. It uses seeded CIFAR-10 records, scripted replies, sample filenames, synthetic curves, a 20-epoch timer and tab-session storage where available. Budgets and commands are illustrative. There is no actual filesystem access, authentication, provider call, training, permission enforcement, branch creation or pairing. The session selector previews decision boundaries only. Real authorization must stay in the daemon.
 
-For production, connect read-only project, thread and study navigation first. Then connect the conversation, event stream and run inspector. Wire approvals and apply last, preserving exact source and command bindings, immutable evidence, protocol checks and Desktop-only authority. Keep the current Workbench available until existing features pass parity checks, including multiple projects, concurrent activity, provider errors, offline recovery, keyboard navigation, real desktop and paired mobile supervision.
+The production rollout starts with offline mock sessions. Keep live sessions opt-in and Version A available pending physical phone and network testing, real-provider error and execution checks, and a human-approved Desktop apply walkthrough. The daemon enforces source and command bindings, protocol checks and Desktop-only review decisions in both layouts.
 
 Run `node --test prototypes/adaptive.test.cjs` for transition coverage. Browser walkthroughs used 1366, 728 and 390 CSS pixel widths. These checks validate interaction behavior only.

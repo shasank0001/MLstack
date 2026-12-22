@@ -45,7 +45,9 @@ env -u ELECTRON_RUN_AS_NODE npm -w @mlstack/desktop start
 npm -w @mlstack/desktop run dist:appimage
 ```
 
-Or launch the loopback browser **Workbench** (`node dist/mlctl.js ui --project ./examples/pytorch-project`; add `--mock-acp` for offline testing). Browser sessions retain monitoring, steering, and workspace operations; human approval/unlock/apply decisions stay **Desktop-only** or CLI `--dialog` with system Zenity. See [Desktop app](apps/desktop/README.md) and [projects and private conversations](docs/workbench-history.md).
+[Version C](docs/adaptive-workbench.md#using-version-c) opens by default in offline mock sessions. For live sessions, choose **Use adaptive layout** in the sidebar or command palette. **Use classic layout** returns to Version A.
+
+Launch the loopback browser **Workbench** (`node dist/mlctl.js ui --project ./examples/pytorch-project`; add `--mock-acp` for offline testing). Browser sessions retain monitoring, steering, and workspace operations; human approval/unlock/apply decisions stay **Desktop-only** or CLI `--dialog` with system Zenity. See [Desktop app](apps/desktop/README.md) and [projects and private conversations](docs/workbench-history.md).
 
 ### Enable Local MLflow (and Optional Trackio)
 

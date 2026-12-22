@@ -2,11 +2,13 @@
 
 React 19 + Vite 6 frontend for MLStack's Study-first local experiment workbench, served by `@mlstack/daemon` (`mlstackd`) via `mlctl ui`.
 
-## Key Capabilities (Sprint 20)
+Offline mock sessions default to [Version C](../../docs/adaptive-workbench.md#using-version-c). Live sessions use Version A until you choose **Use adaptive layout**. Switch back with **Use classic layout**. The command palette and sidebar offer both actions according to the current layout. Paired phones always use the adaptive study monitor.
+
+## Key capabilities
 
 - **Study-first navigation (`Project → Studies` + `Repo Threads`):** Select any study under a project to open its live dashboard directly (Auto Mode & GPU slot pool, Readiness & Approval card, Trajectory/Pareto/Lineage charts, Run Inspector, Morning Summary & Apply) without needing an active chat thread first.
 - **Native folder picker fallback (`Browse…`):** Uses `window.mlstackDesktop.pickFolder` when hosted inside the desktop shell (Sprint 21+), falling back to `POST /api/system/pick-folder` (`zenity --file-selection --directory` on Linux) and manual absolute path entry when headless.
-- **Syntax-highlighted diffs (`@pierre/diffs`):** `src/components/DiffView.tsx` lazily loads `@pierre/diffs/react` (`PatchDiff` with `disableWorkerPool`) for unified/split syntax-highlighted candidate patches, run diffs, and unlock patches, with a lossless light-DOM `Unified`/`Split`/`Raw` fallback for raw UTF-8 review and jsdom tests.
+- **Syntax-highlighted diffs (`@pierre/diffs`):** `src/components/DiffView.tsx` lazily loads `@pierre/diffs/react` with a shared worker pool that starts on demand and retires after two idle minutes for unified/split syntax-highlighted candidate patches, run diffs, and unlock patches, with a lossless light-DOM `Unified`/`Split`/`Raw` fallback for raw UTF-8 review and jsdom tests.
 - **Accessible primitives (`@base-ui/react` + `lucide-react`):**
   - Collapsible tool-call and permission disclosures in `AgentChat.tsx` (`src/components/ui/Disclosure.tsx`).
   - `Cmd+K` / `Ctrl+K` Command Palette (`src/components/ui/CommandPalette.tsx`) for switching projects, studies, threads, runs, evidence tabs, and themes (read/navigation only — never bypasses confirmation modals for approvals).
