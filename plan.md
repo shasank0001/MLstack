@@ -12,6 +12,12 @@ The second production slice adds adaptive Settings and Inbox, study-wide run fil
 
 Verified with `npm run check`, 61 Workbench tests, Vite production build and mock ACP Chromium checks for settings, reload recovery, inbox navigation, filtering, comparison initiation, failed request restoration with a dropped file and mobile settings. The full monorepo suite, native Desktop and live training remain outside this check.
 
+The third production slice adds the study-scoped Setup guide, conversation switching and recent chat selection, archived conversation filtering, interactive comparison curves and a coordinator outcome summary. Auto Mode defers intermediate completions, then offers the appropriate destination after stopping. Review can prepare a replication request for the user to copy or edit without sending it. See [using the production preview](docs/adaptive-workbench.md#using-the-production-preview).
+
+Verified with `npm run check` and `npm test` including the production Vite build. All 337 tests passed, including 76 Workbench tests, with zero skips. The Vite chunk size warning remains. Chromium checks with isolated mock ACP covered setup, draft switching, archive and reopen, comparison retry, keyboard inspection, 390 px layout, simulated coordinator transitions and replication drafting. The fixture exposed a metric ingestion error, so chart interaction used simulated metric responses. A sandboxed Electron walkthrough under Xvfb verified setup, Review, Auto Mode, comparison and return to classic.
+
+Conversation selection, unsaved agent choices and checklist acknowledgement are page-local. Shared metric curves use a comparison-time snapshot. Version C remains opt-in pending further parity checks for paired mobile use, real-provider failures, live execution and Desktop approval/apply workflows.
+
 ### Sprints 18–21 review follow-up · 20 December 2026
 
 - CLI decisions require a complete review through `--dialog` and system Zenity. Only Desktop can submit human decisions to the daemon. Browser sessions retain monitoring, steering and normal workspace operations. See [human approval](docs/mlctl.md#human-approval).

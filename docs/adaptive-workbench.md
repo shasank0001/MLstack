@@ -2,7 +2,17 @@
 
 Design proposal for v2.1. Open [the offline walkthrough](../prototypes/adaptive.html) directly in a browser. The [three-layout comparison](../prototypes/workbench.html) remains available. No build or account is required.
 
-## Product behavior
+## Using the production preview
+
+Choose **Try adaptive layout** in the Workbench sidebar, or open the Workbench URL with `?ui=adaptive`. Choose **Use classic layout** to return. The preview currently has four destinations, including a dedicated Auto Mode view. Repository conversations outside a study retain the existing layout.
+
+- **Setup guide** reopens the six-step checklist from the sidebar. Inside a study, adoption and onboarding chat target that study. **Got it** records that you read the approval guidance for this project until the page reloads. It grants no permissions.
+- **Chat** opens the most recently visited available conversation for the study during this page session. Use the title menu to switch and **+** to start another. Archived conversations remain available through search and the archive toggle. Draft text, mode and agent choices stay in memory when switching conversations. Save the conversation for durable changes. Optional reload recovery only restores text in this tab. Reattach files after switching conversations or reloading.
+- **Monitor → Runs & comparison** shows shared metrics below the comparison results. Pick a metric and tap or hover over the chart, or focus it and use the arrow keys, Home, End or Escape. Large series draw a subset of recorded endpoints and extrema. Inspection uses the full series and marks missing observations. Compare again to refresh a live snapshot. Mismatched axes, incompatible protocols or ingestion errors can prevent plotting. Use the comparison report to judge the evidence.
+- **Auto Mode** keeps intermediate completions from opening Review while the coordinator is working. After an observed stop, Follow run can open Review when training has completed, point to Monitor for outstanding runs, or point to Auto Mode for errors and approval gates. While inspecting details, editing or using another tool, follow the offered link when ready. The stop reason and navigation remain available in Auto Mode and Review.
+- **Review → Morning Summary → Plan replication** appears with a completed training baseline and candidate in the current study. Select the candidate, then copy the request or draft it in an open, writable conversation with an empty composer. Review the text before sending. The request leaves the current mode and baseline unchanged. Branch preparation, approval and apply remain separate.
+
+## Prototype product behavior
 
 The current project, study and selected conversation remain in place while users move between Chat, Monitor and Review. Keep these three destinations stable. Auto Mode is an action on a study. Discuss, Plan and Act remain permissions for a conversation. Switching views never expands them.
 
@@ -37,7 +47,7 @@ Production should key follow preferences and pending destinations by project and
 
 ## Scope and release criteria
 
-This is a single-study simulation. It uses seeded CIFAR-10 records, scripted replies, sample filenames, synthetic curves, a 20-epoch timer and tab-session storage where available. Budgets and commands are illustrative. There is no actual filesystem access, authentication, provider call, training, permission enforcement, branch creation or pairing. The session selector previews decision boundaries only. Real authorization must stay in the daemon.
+The offline prototype is a single-study simulation. It uses seeded CIFAR-10 records, scripted replies, sample filenames, synthetic curves, a 20-epoch timer and tab-session storage where available. Budgets and commands are illustrative. There is no actual filesystem access, authentication, provider call, training, permission enforcement, branch creation or pairing. The session selector previews decision boundaries only. Real authorization must stay in the daemon.
 
 For production, connect read-only project, thread and study navigation first. Then connect the conversation, event stream and run inspector. Wire approvals and apply last, preserving exact source and command bindings, immutable evidence, protocol checks and Desktop-only authority. Keep the current Workbench available until existing features pass parity checks, including multiple projects, concurrent activity, provider errors, offline recovery, keyboard navigation, real desktop and paired mobile supervision.
 
