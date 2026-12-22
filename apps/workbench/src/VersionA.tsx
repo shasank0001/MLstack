@@ -34,6 +34,8 @@ import {
   applyDocumentTheme,
   clampExperimentsWidth,
   loadPreferences,
+  readAdaptiveChoice,
+  saveAdaptiveChoice,
   nextThemePreference,
   resolveIsDark,
   savePreferences,
@@ -461,18 +463,23 @@ function readSystemDark(): boolean {
 }
 
 export function VersionA({
-  adaptive, onToggleAdaptive,
   render,
   renderStudy,
 }: {
-  adaptive?: boolean;
-  onToggleAdaptive?: () => void;
   render: (props: Conversation) => React.ReactNode;
   renderStudy?: (props: StudyWorkspaceProps) => React.ReactNode;
 }) {
   const initialPrefs = useMemo(() => loadPreferences(), []);
   const [registry, setRegistry] = useState<Registry>();
   const remoteMonitor = registry?.session_role === 'remote-monitor';
+  const [layoutChoice, setLayoutChoice] = useState(readAdaptiveChoice);
+  const adaptive = remoteMonitor || (layoutChoice ?? registry?.acp_mode === 'mock');
+  const layoutAction = adaptive ? 'Use classic layout' : 'Use adaptive layout';
+  const toggleLayout = useCallback(() => {
+    if (remoteMonitor) return;
+    setLayoutChoice(!adaptive);
+    saveAdaptiveChoice(!adaptive);
+  }, [adaptive, remoteMonitor]);
   const [registryFailure, setRegistryFailure] = useState<{ message: string; denied: boolean } | null>(null);
   const pairingEnded = remoteMonitor && registryFailure?.denied;
   const [views, setViews] = useState(new Map<string, Overview>());
@@ -911,6 +918,13 @@ export function VersionA({
     );
     if (!remoteMonitor) items.push(
       {
+        id: 'appearance:layout',
+        category: 'Appearance',
+        title: layoutAction,
+        keywords: ['workspace', 'layout', 'version a', 'version c'],
+        onSelect: toggleLayout,
+      },
+      {
         id: 'nav:add-project',
         category: 'Navigation',
         title: 'Add project…',
@@ -983,7 +997,7 @@ export function VersionA({
       },
     );
     return items;
-  }, [remoteMonitor, projects, views, workspacePalette, hidden, current, view, study, prefs.theme, desktopEditors, select, selectStudy, renderStudy, setSidebarHidden, setTheme]);
+  }, [remoteMonitor, layoutAction, toggleLayout, projects, views, workspacePalette, hidden, current, view, study, prefs.theme, desktopEditors, select, selectStudy, renderStudy, setSidebarHidden, setTheme]);
 
   const availableThread =
     activeThread && view?.threads.find(t => t.id === activeThread.id && t.study_id === activeThread.study_id);
@@ -1217,11 +1231,7 @@ export function VersionA({
       </div>}
       {remoteMonitor ? <p className="muted">Paired monitor · Use Desktop for chat, setup and approvals.</p> : <>
       {adaptive && <button type="button" onClick={() => openTool('Setup guide')}><ListChecks size={15}/>Setup guide</button>}
-      {onToggleAdaptive && (
-        <button type="button" aria-pressed={adaptive} onClick={onToggleAdaptive}>
-          <Icon kind="panel" />{adaptive ? 'Use classic layout' : 'Try adaptive layout'}
-        </button>
-      )}
+      <button type="button" onClick={toggleLayout}><Icon kind="panel" />{layoutAction}</button>
       <button type="button" onClick={() => setDialog({ action: 'Add project' })}><Icon kind="add"/>Add project</button>
       {isDesktopApp && (
         <button type="button" onClick={() => setPairModalOpen(true)}>
@@ -1274,6 +1284,7 @@ export function VersionA({
       />
       {activeView?.kind === 'study' && renderStudy && registry && current?.online && availableStudy ? (
         renderStudy({
+          adaptiveLayout: adaptive,
           remoteMonitor,
           projectId: current.id,
           projectRoot: current.root,
@@ -1303,6 +1314,7 @@ export function VersionA({
         })
       ) : resolvedThread && registry && current?.online ? (
         render({
+          adaptiveLayout: adaptive,
           thread: resolvedThread,
           projectRoot: current.root,
           editors: desktopEditors,

@@ -850,6 +850,7 @@ export interface SteeringSubmitStatus {
 }
 
 export interface Registry {
+  acp_mode?: 'antigravity' | 'mock';
   session_role?: 'desktop-admin' | 'browser-local' | 'remote-monitor' | 'coordinator';
   launch: string | null;
   access: string;
@@ -932,6 +933,7 @@ export type ConversationDraft = {
 };
 
 export interface Conversation {
+  adaptiveLayout: boolean;
   tab: string;
   access: string;
   thread: Thread;
@@ -960,6 +962,7 @@ export interface Conversation {
 }
 
 export interface StudyWorkspaceProps {
+  adaptiveLayout: boolean;
   remoteMonitor?: boolean;
   projectId: string;
   projectRoot: string;

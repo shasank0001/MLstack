@@ -456,14 +456,15 @@ test('Sprint 17 UI (2): SSE disconnect/reconnect shows Reconnecting and reconcil
   }
 });
 
-test('Sprint 18 UI (3): Version A is the sole workbench UI at / and ignores legacy ?ui=classic bookmarks', async () => {
+test('layout defaults, existing choices and bookmarks keep the launch project in the common workspace', async () => {
   const { App } = await import('../src/App.js');
 
-  const makeMockFetch = () => async (input: string | URL) => {
+  const makeMockFetch = (mode?: string) => async (input: string | URL) => {
     const url = String(input);
     if (url.endsWith('/api/projects')) {
       return Response.json({
         launch: 'proj-launch',
+        acp_mode: mode,
         access: 'stream-key',
         projects: [
           { id: 'proj-launch', root: '/tmp/repo-launch', online: true },
@@ -539,41 +540,42 @@ test('Sprint 18 UI (3): Version A is the sole workbench UI at / and ignores lega
     close() {}
   }
 
-  // 1) Default `/` renders Version A with no Classic UI rollback link
-  const envDefault = installDom('http://127.0.0.1:4173/');
-  Object.assign(globalThis, { EventSource: NoopEventSource, fetch: makeMockFetch() });
   const { createRoot } = await import('react-dom/client');
-  const rootDefault = createRoot(envDefault.host);
-  try {
-    await act(async () => {
-      rootDefault.render(React.createElement(App));
-      await new Promise(r => setTimeout(r, 80));
-    });
-    assert.ok(envDefault.host.querySelector('aside[aria-label="Workspace sidebar"]'), 'Default / must render Version A');
-    assert.equal(envDefault.host.querySelector('aside a[href="?ui=classic"]'), null, 'Classic rollback link must be removed');
-    assert.equal(envDefault.host.querySelector('nav[aria-label="Projects and conversations"]'), null, 'Classic nav must be absent');
-  } finally {
-    await act(async () => rootDefault.unmount());
-    envDefault.restore();
-  }
-
-  // 2) Legacy `/?ui=classic` bookmark also renders Version A bound to the launch project
-  const envLegacy = installDom('http://127.0.0.1:4173/?ui=classic');
-  Object.assign(globalThis, { EventSource: NoopEventSource, fetch: makeMockFetch() });
-  const rootLegacy = createRoot(envLegacy.host);
-  try {
-    await act(async () => {
-      rootLegacy.render(React.createElement(App));
-      await new Promise(r => setTimeout(r, 80));
-    });
-    assert.ok(envLegacy.host.querySelector('aside[aria-label="Workspace sidebar"]'), 'Legacy ?ui=classic must render Version A');
-    assert.equal(envLegacy.host.querySelector('nav[aria-label="Projects and conversations"]'), null, 'Classic UI must be retired');
-    assert.equal(envLegacy.host.querySelector('aside a[href="?ui=classic"]'), null, 'Classic rollback link must be removed');
-    const activeProject = envLegacy.host.querySelector<HTMLButtonElement>('button.project[aria-current="true"]');
-    assert.equal(activeProject?.getAttribute('title'), '/tmp/repo-launch', 'Must stay bound to launch project');
-  } finally {
-    await act(async () => rootLegacy.unmount());
-    envLegacy.restore();
+  for (const [mode, ui, saved, expected] of [
+    ['mock', '', null, true],
+    ['antigravity', '', null, false],
+    [undefined, '', null, false],
+    ['mock', '', 'false', false],
+    ['antigravity', '', 'true', true],
+    ['mock', 'classic', 'true', false],
+    ['antigravity', 'adaptive', 'false', true],
+    ['mock', 'unknown', 'broken', true],
+  ] as const) {
+    const env = installDom('http://127.0.0.1:4173/?keep=yes' + (ui ? '&ui=' + ui : '') + '#here');
+    const { localStorage, location } = env.dom.window;
+    if (saved !== null) localStorage.setItem('mlstack.adaptive', saved);
+    Object.assign(globalThis, { EventSource: NoopEventSource, fetch: makeMockFetch(mode) });
+    const root = createRoot(env.host);
+    const layoutSwitch = (adaptive: boolean) => Array.from(env.host.querySelectorAll('aside button'))
+      .find(b => b.textContent?.trim() === (adaptive ? 'Use classic layout' : 'Use adaptive layout'));
+    try {
+      await act(async () => root.render(<App />));
+      const toggle = layoutSwitch(expected);
+      assert.ok(toggle, JSON.stringify({ mode, ui, saved, expected }));
+      assert.equal(localStorage.getItem('mlstack.adaptive'), saved);
+      assert.equal(env.host.querySelector('nav[aria-label="Study workspace"]'), null, 'repo chats stay chat-only');
+      assert.equal(env.host.querySelector('nav[aria-label="Projects and conversations"]'), null);
+      await act(async () => (toggle as HTMLButtonElement).click());
+      assert.ok(layoutSwitch(!expected));
+      assert.equal(localStorage.getItem('mlstack.adaptive'), String(!expected));
+      assert.equal(new URLSearchParams(location.search).get('ui'), expected ? 'classic' : 'adaptive');
+      assert.equal(new URLSearchParams(location.search).get('keep'), 'yes');
+      assert.equal(location.hash, '#here');
+      assert.equal(env.host.querySelector('button.project[aria-current="true"]')?.getAttribute('title'), '/tmp/repo-launch');
+    } finally {
+      await act(async () => root.unmount());
+      env.restore();
+    }
   }
 });
 
@@ -665,6 +667,23 @@ test('Sprint 17 UI (4): AgentChat renders Model and Effort level selectors filte
     assert.equal(env.host.querySelector('select[aria-label="Effort level"]'), null);
   } finally {
     await act(async () => root.unmount());
+    env.restore();
+  }
+});
+
+test('a layout switch works with blocked storage and leaves other URL state intact', async () => {
+  const env = installDom('http://127.0.0.1:4173/?study=sample#details');
+  const { readAdaptiveChoice, saveAdaptiveChoice } = await import('../src/preferences.js');
+  try {
+    Object.defineProperty(env.dom.window, 'localStorage', { get() { throw new Error('blocked'); } });
+    assert.equal(readAdaptiveChoice(), undefined);
+    saveAdaptiveChoice(false);
+    assert.equal(readAdaptiveChoice(), false);
+    assert.equal(env.dom.window.location.search, '?study=sample&ui=classic');
+    assert.equal(env.dom.window.location.hash, '#details');
+    saveAdaptiveChoice(true);
+    assert.equal(readAdaptiveChoice(), true);
+  } finally {
     env.restore();
   }
 });

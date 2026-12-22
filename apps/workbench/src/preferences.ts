@@ -119,3 +119,28 @@ export function applyDocumentTheme(theme: ThemePreference, isDark: boolean): voi
   document.documentElement.dataset.theme = isDark ? 'dark' : 'light';
   document.documentElement.dataset.themePref = theme;
 }
+
+const LAYOUT_KEY = 'mlstack.adaptive';
+
+// Preserve both choices from the opt-in preview. Visiting a link never writes a preference.
+export function readAdaptiveChoice(): boolean | undefined {
+  if (typeof window === 'undefined') return;
+  const ui = new URLSearchParams(window.location.search).get('ui');
+  if (ui === 'adaptive' || ui === 'classic') return ui === 'adaptive';
+  try {
+    const saved = getSafeStorage()?.getItem(LAYOUT_KEY);
+    if (saved === 'true' || saved === 'false') return saved === 'true';
+  } catch { /* Use the session default when storage is blocked. */ }
+  return undefined;
+}
+
+export function saveAdaptiveChoice(adaptive: boolean) {
+  try { getSafeStorage()?.setItem(LAYOUT_KEY, String(adaptive)); } catch { /* Keep the in-memory choice. */ }
+  // Reconcile explicit bookmarks without reloading the composer. Desktop also
+  // uses this parameter to restore layout on a new loopback port.
+  try {
+    const url = new URL(window.location.href);
+    url.searchParams.set('ui', adaptive ? 'adaptive' : 'classic');
+    window.history.replaceState(window.history.state, '', url);
+  } catch { /* Some hosts disallow history changes. */ }
+}

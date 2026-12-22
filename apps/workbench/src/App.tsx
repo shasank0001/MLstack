@@ -112,22 +112,11 @@ const StudyCharts = React.lazy(() => import('./components/ChartsAndTree.js'));
 const AgentChat = React.lazy(() => import('./components/AgentChat.js'));
 
 export function App() {
-  const [adaptive, setAdaptive] = useState(() => {
-    if (typeof window === 'undefined') return false;
-    const ui = new URLSearchParams(window.location.search).get('ui');
-    if (ui) return ui === 'adaptive';
-    try { return localStorage.getItem('mlstack.adaptive') === 'true'; } catch { return false; }
-  });
   return (
     <VersionA
-      adaptive={adaptive}
-      onToggleAdaptive={() => {
-        setAdaptive(!adaptive);
-        try { localStorage.setItem('mlstack.adaptive', String(!adaptive)); } catch { /* memory only */ }
-      }}
       render={props => (
         <WorkspaceStage
-          adaptiveLayout={adaptive}
+          adaptiveLayout={props.adaptiveLayout}
           key={conversationKey(props.thread)}
           projectId={props.thread.project_id}
           projectRoot={props.projectRoot}
@@ -160,7 +149,7 @@ export function App() {
       )}
       renderStudy={(props: StudyWorkspaceProps) => (
         <WorkspaceStage
-          adaptiveLayout={adaptive || Boolean(props.remoteMonitor)}
+          adaptiveLayout={props.adaptiveLayout}
           remoteMonitor={props.remoteMonitor}
           key={`study-view:${Boolean(props.remoteMonitor)}:${props.projectId}:${props.studyId}`}
           projectId={props.projectId}

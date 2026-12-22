@@ -127,7 +127,7 @@ test('Version A keeps matching IDs, search, activity, drafts and late reads scop
 });
 
 test('paired monitoring skips chat selection and hides the workspace when access is revoked', async () => {
-  const { window } = new JSDOM('<main></main>');
+  const { window } = new JSDOM('<main></main>', { url: 'http://localhost/?ui=classic' });
   Object.assign(globalThis, { window, document: window.document, IS_REACT_ACT_ENVIRONMENT: true });
   const { createRoot } = await import('react-dom/client');
   const host = document.querySelector('main')!;
@@ -145,8 +145,8 @@ test('paired monitoring skips chat selection and hides the workspace when access
       threads: [{ id: 'a', title: 'Private chat', study_id: 's', archived: 0 }] });
   };
   try {
-    await act(async () => root.render(<VersionA adaptive render={() => <div>Unexpected chat</div>}
-      renderStudy={props => props.remoteMonitor && <div>Monitoring {props.studyId}</div>}/>));
+    await act(async () => root.render(<VersionA render={() => <div>Unexpected chat</div>}
+      renderStudy={props => props.remoteMonitor && props.adaptiveLayout && <div>Monitoring {props.studyId}</div>}/>));
     assert.match(host.textContent!, /Monitoring s/);
     assert.doesNotMatch(host.textContent!, /New thread|Private chat|New study|Add project|Unexpected chat|Setup guide/);
     assert.equal(requests.some(url => url.includes('/threads/')), false);
