@@ -13,6 +13,7 @@ import { archiveRunDiff, commitWorktreeSnapshot, gitRefExists } from './worktree
 import { alive, identity, readProcessStat } from './process.js';
 import { localNodeId, type ExecutionBackend } from './backend.js';
 import { allocateSlotForRun } from './scheduler.js';
+import { probeSandboxCapabilities } from './sandbox.js';
 import { verifyCheckpointRef } from './evidence.js';
 import { getAsyncSinkRunnerScript } from './telemetry-sink.js';
 import type { Job, ProcessIdentity, Run, Study } from './types.js';
@@ -28,6 +29,45 @@ export function getWorkerScript(): string | null {
   return configuredWorkerScript ?? process.env.MLSTACK_WORKER_SCRIPT ?? null;
 }
 
+export interface WorkerSpawnSpec {
+  command: string;
+  args: string[];
+  mode: 'direct' | 'systemd-scope';
+}
+
+/**
+ * Construct the argv used to spawn a detached MLStack worker supervisor.
+ * Defaults to direct detached Node spawn; setting `MLSTACK_WORKER_SYSTEMD_SCOPE=1`
+ * opts into `systemd-run --user --scope` so workers survive host cgroup/subreaper teardown.
+ */
+export function buildWorkerSpawnSpec(
+  workerEntry: string,
+  storeRoot: string,
+  jobId: string,
+  options: { useSystemdScope?: boolean; systemdAvailable?: boolean } = {},
+): WorkerSpawnSpec {
+  const useSystemdScope = options.useSystemdScope ?? process.env.MLSTACK_WORKER_SYSTEMD_SCOPE === '1';
+  if (!useSystemdScope) {
+    return {
+      command: process.execPath,
+      args: [workerEntry, storeRoot, jobId],
+      mode: 'direct',
+    };
+  }
+  const available = options.systemdAvailable ?? probeSandboxCapabilities().systemdScope;
+  if (!available) {
+    throw new Error(
+      'MLSTACK_WORKER_SYSTEMD_SCOPE=1 was requested, but `systemd-run --user --scope` is unavailable on this host. Unset MLSTACK_WORKER_SYSTEMD_SCOPE to use direct detached launch.',
+    );
+  }
+  const unit = `mlstack-worker-${jobId.replace(/[^a-zA-Z0-9_-]/g, '')}`;
+  return {
+    command: 'systemd-run',
+    args: ['--user', '--scope', '--quiet', '--unit', unit, '--', process.execPath, workerEntry, storeRoot, jobId],
+    mode: 'systemd-scope',
+  };
+}
+
 export const localPosixBackend: ExecutionBackend = {
   name: 'local',
   nodeId: localNodeId(),
@@ -40,10 +80,11 @@ export const localPosixBackend: ExecutionBackend = {
     const workerEntry = workerOverride && existsSync(workerOverride)
       ? workerOverride
       : fileURLToPath(new URL('./worker.js', import.meta.url));
+    const spawnSpec = buildWorkerSpawnSpec(workerEntry, store.root, job.id);
     try {
       const child = spawn(
-        process.execPath,
-        [workerEntry, store.root, job.id],
+        spawnSpec.command,
+        spawnSpec.args,
         { detached: true, stdio: ['ignore', log, log], cwd: store.root, env },
       );
       child.on('error', error => {
