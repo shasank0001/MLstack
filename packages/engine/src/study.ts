@@ -6,6 +6,7 @@ import { resolveEvidenceProvenance, resolveJobKind, validateProtocol, type Check
 import { Store, id, now } from './store.js';
 import { comparisonFacts, finalPrimaryMetric } from './core.js';
 import { verifyCheckpointRef } from './evidence.js';
+import { assertNoSecretPathSegments, assertSafeProjectPath } from './path-safety.js';
 import { provenance, executionDigest, projectPath, validateSpec } from './provenance.js';
 export { resolveStudyConcurrency, type StudyConcurrencyInfo } from './scheduler.js';
 import {
@@ -1359,9 +1360,14 @@ export function assertAutonomousRunMatchesStudy(study: Study, run: Run): void {
   }
   if (run.spec.metrics_file) {
     const cleanMf = validateRelativeWorktreePath(run.spec.metrics_file);
+    assertNoSecretPathSegments(cleanMf, 'Metrics file');
     if (pathMatchesTier(cleanMf, config.mutable_paths) || pathMatchesTier(cleanMf, config.immutable_paths)) {
       throw new Error(`Autonomous run metrics_file cannot reside inside mutable_paths or immutable_paths: ${cleanMf}`);
     }
+  }
+  for (const file of run.spec.artifacts ?? []) {
+    const cleanArt = validateRelativeWorktreePath(file);
+    assertNoSecretPathSegments(cleanArt, 'Artifact');
   }
 }
 
@@ -1545,6 +1551,12 @@ export function prepareAutonomousRun(store: Store, studyId: string, input: Parti
     }
     draftRun.worktree_branch = wt.branch;
     draftRun.worktree_path = relative(store.root, wt.worktreePath);
+    for (const file of spec.artifacts ?? []) {
+      assertSafeProjectPath(wt.worktreePath, file, { label: 'Artifact', requireExisting: false });
+    }
+    if (spec.metrics_file) {
+      assertSafeProjectPath(wt.worktreePath, spec.metrics_file, { label: 'Metrics file', requireExisting: false });
+    }
     draftRun.provenance = provenance(wt.worktreePath, spec);
     draftRun.approval_digest = executionDigest(spec, draftRun.provenance);
 

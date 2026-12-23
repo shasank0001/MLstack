@@ -192,9 +192,25 @@ function resolveGitExcludeFile(projectRoot: string): string | null {
     const match = /^gitdir:\s*(.+)$/m.exec(text);
     if (!match?.[1]) return null;
     const gitdir = resolve(projectRoot, match[1].trim());
+    // In a git linked worktree, Git reads `<commondir>/info/exclude` (not the per-worktree gitdir).
+    const commondirFile = join(gitdir, 'commondir');
+    if (existsSync(commondirFile)) {
+      const cdSt = lstatSync(commondirFile);
+      if (!cdSt.isSymbolicLink() && cdSt.isFile() && cdSt.size <= 4096) {
+        const relCommon = readFileSync(commondirFile, 'utf8').trim();
+        if (relCommon) {
+          const commonDir = resolve(gitdir, relCommon);
+          return join(commonDir, 'info', 'exclude');
+        }
+      }
+    }
     return join(gitdir, 'info', 'exclude');
   }
   return null;
+}
+
+function shellSingleQuote(value: string): string {
+  return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
 function appendGitExcludeEntry(excludePath: string, entry: string): boolean {
@@ -242,6 +258,11 @@ export function buildMcpServerConfig(options: {
 
 export function integrateAntigravity(options: IntegrateAntigravityOptions): IntegrateAntigravityResult {
   const scope = options.scope;
+  if (scope === 'global' && options.projectRoot) {
+    throw new Error(
+      'Cannot combine --scope global with --project. Omit --project for a global multi-project install, or pass --scope project --project <dir>.',
+    );
+  }
   const pinnedProject =
     scope === 'project'
       ? validateCanonicalDirectoryRoot(resolve(options.projectRoot ?? process.cwd()), '--project')
@@ -285,7 +306,7 @@ export function integrateAntigravity(options: IntegrateAntigravityOptions): Inte
           hooks: [
             {
               type: 'command',
-              command: `${JSON.stringify(cfg.nodeExecutable)} ./hooks/training-guard.mjs`,
+              command: `${shellSingleQuote(cfg.nodeExecutable)} ./hooks/training-guard.mjs`,
               timeout: 10,
             },
           ],
@@ -435,6 +456,11 @@ export function integrateT3CodePrint(options: IntegrateT3CodeOptions = {}): Inte
 
 export function integrateHostSkills(options: IntegrateSkillsOptions): IntegrateSkillsResult {
   const { host, scope } = options;
+  if (scope === 'global' && options.projectRoot) {
+    throw new Error(
+      'Cannot combine --scope global with --project. Omit --project for a global skills install, or pass --scope project --project <dir>.',
+    );
+  }
   const dotDir = host === 'codex' ? '.codex' : '.claude';
   const pinnedProject =
     scope === 'project'
@@ -502,33 +528,51 @@ export function integrateHostSkills(options: IntegrateSkillsOptions): IntegrateS
   }
 
   mkdirSync(targetDir, { recursive: true });
-  for (const [skillName, files] of stagedBySkill.entries()) {
-    const destSkillDir = join(targetDir, skillName);
-    const stageDir = join(targetDir, `.mlstack-skill-stage-${skillName}-${randomUUID()}`);
-    try {
+  // Two-phase commit across all skills: stage everything first, retain backups until every swap succeeds.
+  const stagedDirs: Array<{ skillName: string; stageDir: string; destSkillDir: string; backupDir: string | null }> = [];
+  const swapped: Array<{ destSkillDir: string; backupDir: string | null }> = [];
+  try {
+    for (const [skillName, files] of stagedBySkill.entries()) {
+      const destSkillDir = join(targetDir, skillName);
+      const stageDir = join(targetDir, `.mlstack-skill-stage-${skillName}-${randomUUID()}`);
       mkdirSync(stageDir, { recursive: true });
       for (const f of files) {
         const destFile = join(stageDir, f.rel);
         mkdirSync(dirname(destFile), { recursive: true });
         writeFileSync(destFile, f.content);
       }
-      if (existsSync(destSkillDir)) {
-        const backupDir = join(targetDir, `.mlstack-skill-old-${skillName}-${randomUUID()}`);
-        renameSync(destSkillDir, backupDir);
-        try {
-          renameSync(stageDir, destSkillDir);
-        } catch (err) {
-          renameSync(backupDir, destSkillDir);
-          throw err;
-        }
-        rmSync(backupDir, { recursive: true, force: true });
-      } else {
-        renameSync(stageDir, destSkillDir);
-      }
-    } catch (err) {
-      rmSync(stageDir, { recursive: true, force: true });
-      throw err;
+      stagedDirs.push({ skillName, stageDir, destSkillDir, backupDir: null });
     }
+    for (const item of stagedDirs) {
+      if (existsSync(item.destSkillDir)) {
+        const backupDir = join(targetDir, `.mlstack-skill-old-${item.skillName}-${randomUUID()}`);
+        renameSync(item.destSkillDir, backupDir);
+        item.backupDir = backupDir;
+      }
+      renameSync(item.stageDir, item.destSkillDir);
+      swapped.push({ destSkillDir: item.destSkillDir, backupDir: item.backupDir });
+    }
+    for (const item of stagedDirs) {
+      if (item.backupDir) rmSync(item.backupDir, { recursive: true, force: true });
+    }
+  } catch (err) {
+    // Roll back already-swapped skills in reverse order before cleaning staged dirs.
+    for (let i = swapped.length - 1; i >= 0; i -= 1) {
+      const s = swapped[i]!;
+      try {
+        rmSync(s.destSkillDir, { recursive: true, force: true });
+        if (s.backupDir && existsSync(s.backupDir)) {
+          renameSync(s.backupDir, s.destSkillDir);
+        }
+      } catch { /* best-effort rollback */ }
+    }
+    for (const item of stagedDirs) {
+      rmSync(item.stageDir, { recursive: true, force: true });
+      if (item.backupDir && existsSync(item.backupDir) && !existsSync(item.destSkillDir)) {
+        try { renameSync(item.backupDir, item.destSkillDir); } catch { /* best-effort */ }
+      }
+    }
+    throw err;
   }
 
   let gitExcludeUpdated = false;

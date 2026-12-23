@@ -1,5 +1,6 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { existsSync, lstatSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import type { MetricPoint } from '@mlstack/contracts';
 import { metricPoints, Store, studyBudgetUsage, type Run } from '@mlstack/engine';
 import {
@@ -295,8 +296,22 @@ export function renderStudyReportHtml(store: Store, studyId: string): string {
 export function writeStudyReportHtml(store: Store, studyId: string, outPath?: string): StudyReportResult {
   const html = renderStudyReportHtml(store, studyId);
   const target = resolve(outPath ?? `${store.state}/reports/${studyId}.html`);
-  mkdirSync(dirname(target), { recursive: true });
-  writeFileSync(target, html, 'utf8');
+  if (existsSync(target) && lstatSync(target).isSymbolicLink()) {
+    throw new Error(`Refusing to overwrite symlinked report path: ${target}`);
+  }
+  const dir = dirname(target);
+  mkdirSync(dir, { recursive: true });
+  if (lstatSync(dir).isSymbolicLink()) {
+    throw new Error(`Refusing to write report into symlinked directory: ${dir}`);
+  }
+  const tmp = join(dir, `.report-${randomUUID()}.tmp`);
+  try {
+    writeFileSync(tmp, html, { encoding: 'utf8', mode: 0o600 });
+    renameSync(tmp, target);
+  } catch (err) {
+    rmSync(tmp, { force: true });
+    throw err;
+  }
   return {
     study_id: studyId,
     out_path: target,

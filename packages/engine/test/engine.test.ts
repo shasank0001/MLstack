@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   Store,
+  alive,
   approve,
   approveAutonomousStudy,
   approveStudyUnlock,
@@ -350,6 +351,19 @@ test('@mlstack/engine approval digest covers .mjs, .cjs, and command-referenced 
   }
 });
 
+async function waitForJobWorkerExit(store: Store, runId: string, timeoutMs = 10_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    reconcile(store);
+    const run = store.run(runId);
+    const job = store.jobFor(runId);
+    if (run.status !== 'active' && run.ingestion !== 'pending' && !alive(job?.worker ?? null)) {
+      return;
+    }
+    await new Promise(res => setTimeout(res, 50));
+  }
+}
+
 test('@mlstack/engine supports job_kind and immutable checkpoint_ref with checkpoint_saved event and capture role', async () => {
   const root = mkdtempSync(join(tmpdir(), 'mlstack-engine-ckpt-'));
   const store = new Store(root);
@@ -409,12 +423,7 @@ test('@mlstack/engine supports job_kind and immutable checkpoint_ref with checkp
     const evalJob = launch(store, evalRun.id);
     assert.equal(evalJob.job_kind, 'eval');
     assert.deepEqual(evalJob.checkpoint_ref, ref);
-    const deadline = Date.now() + 10_000;
-    while (Date.now() < deadline) {
-      reconcile(store);
-      if (store.run(evalRun.id).status !== 'active') break;
-      await new Promise(res => setTimeout(res, 50));
-    }
+    await waitForJobWorkerExit(store, evalRun.id, 10_000);
     assert.equal(store.run(evalRun.id).status, 'completed');
   } finally {
     store.close();
@@ -777,29 +786,17 @@ writeFileSync(process.env.MLSTACK_METRICS_PATH, JSON.stringify({
       });
       assert.throws(() => launch(store, thirdRun.id), /No free execution slot available/);
 
-      // Wait for standalone eval to finish while training is still running (or finishing)
-      const evalDeadline = Date.now() + 8000;
-      while (Date.now() < evalDeadline) {
-        reconcile(store);
-        const er = store.run(evalRun.id);
-        if (er.status !== 'active' && er.ingestion !== 'pending') break;
-        await new Promise(res => setTimeout(res, 50));
-      }
+      // Wait for standalone eval and its detached worker to exit cleanly while training is still running
+      await waitForJobWorkerExit(store, evalRun.id, 8_000);
       const settledEval = store.run(evalRun.id);
       assert.equal(settledEval.status, 'completed');
       assert.equal(settledEval.ingestion, 'complete');
       assert.equal(metricPoints(store, settledEval)[0]?.value, 0.68);
       assert.equal(readFileSync(join(runDirectory(store, evalRun.id), 'outputs', 'eval_cuda.txt'), 'utf8'), '1');
 
-      // Signal training run to wrap up
+      // Signal training run to wrap up and wait for its detached worker to exit cleanly
       writeFileSync(join(runDirectory(store, trainRun.id), 'outputs', 'done.flag'), '1');
-      const trainDeadline = Date.now() + 8000;
-      while (Date.now() < trainDeadline) {
-        reconcile(store);
-        const tr = store.run(trainRun.id);
-        if (tr.status !== 'active' && tr.ingestion !== 'pending') break;
-        await new Promise(res => setTimeout(res, 50));
-      }
+      await waitForJobWorkerExit(store, trainRun.id, 8_000);
       assert.equal(store.run(trainRun.id).status, 'completed');
 
       // After both finish, all slots and leases are released

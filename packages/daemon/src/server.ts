@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { extname, join, normalize, resolve, sep } from 'node:path';
 import { alive, Store, type Job } from '@mlstack/engine';
@@ -945,13 +945,33 @@ export async function startDaemonServer(options: StartDaemonOptions): Promise<Da
   console.error('Press Ctrl+C to stop.');
 
   await new Promise<void>(resolveWait => {
+    let shuttingDown = false;
+    let lifelineStream: ReturnType<typeof createReadStream> | null = null;
     const shutdown = () => {
+      if (shuttingDown) return;
+      shuttingDown = true;
       process.off('SIGINT', shutdown);
       process.off('SIGTERM', shutdown);
+      if (lifelineStream) {
+        lifelineStream.removeAllListeners();
+        lifelineStream.destroy();
+        lifelineStream = null;
+      }
       void handle.close().finally(resolveWait);
     };
     process.on('SIGINT', shutdown);
     process.on('SIGTERM', shutdown);
+    if (typeof options.parentLifelineFd === 'number' && Number.isInteger(options.parentLifelineFd) && options.parentLifelineFd >= 3) {
+      try {
+        lifelineStream = createReadStream('', { fd: options.parentLifelineFd, autoClose: true });
+        lifelineStream.on('data', () => { /* drain lifeline pipe */ });
+        lifelineStream.once('end', shutdown);
+        lifelineStream.once('close', shutdown);
+        lifelineStream.once('error', shutdown);
+      } catch {
+        shutdown();
+      }
+    }
   });
 
   return info;

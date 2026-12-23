@@ -269,4 +269,6 @@ export interface StartDaemonOptions extends DaemonServerOptions {
   noWait?: boolean;
   /** Invoked as soon as the daemon binds and is ready to accept connections (never includes secrets). */
   onReady?: (info: DaemonStartInfo) => void;
+  /** Optional inherited read-only pipe FD whose EOF signals parent death and triggers clean daemon shutdown. */
+  parentLifelineFd?: number;
 }

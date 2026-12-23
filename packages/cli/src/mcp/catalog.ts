@@ -8,8 +8,8 @@ export const EXTERNAL_MCP_INSTRUCTIONS = [
   'MLStack manages reproducible local ML experiments, metrics, artifacts, and statistical comparisons.',
   'Always pass the absolute `project_root` of the active repository on every tool call; never edit `.mlstack/` directly.',
   'Never launch training or evaluation directly via shell commands — propose runs with `mlstack_run_propose` instead.',
-  'Approvals and launches require explicit human confirmation via the `human_approval.argv` command (`mlctl run approve <id> --dialog`); never retry a declined approval in the same turn.',
-  'Use `mlstack_run_show`, `mlstack_compare`, `mlstack_run_diff`, `mlstack_logs`, and `mlstack_study_report` to inspect outcomes (report exit, ingestion, capture, and sink status separately).',
+  'Approvals and launches require explicit human confirmation via the `human_approval.argv` command (`mlctl run approve <id> --dialog --launch`); never retry a declined approval in the same turn.',
+  'Use `mlstack_run_show`, `mlstack_run_cancel`, `mlstack_compare`, `mlstack_run_diff`, `mlstack_logs`, and `mlstack_study_report` to monitor and review outcomes (report exit, ingestion, capture, and sink status separately).',
 ].join('\n');
 
 export interface McpToolDefinition {

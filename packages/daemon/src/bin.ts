@@ -63,6 +63,7 @@ export async function runDaemonCli(argv = process.argv.slice(2)): Promise<void> 
       'mock-acp': { type: 'boolean', default: false },
       'admin-token-fd': { type: 'string' },
       'admin-token-stdin': { type: 'boolean', default: false },
+      'parent-lifeline-fd': { type: 'string' },
       'remote-monitor-token-fd': { type: 'string' },
       'allow-private-network': { type: 'boolean', default: false },
       'allowed-host': { type: 'string', multiple: true },
@@ -98,6 +99,11 @@ export async function runDaemonCli(argv = process.argv.slice(2)): Promise<void> 
     );
   }
 
+  const parentLifelineFd =
+    values['parent-lifeline-fd'] !== undefined
+      ? parseFdFlag(values['parent-lifeline-fd'], '--parent-lifeline-fd')
+      : undefined;
+
   const port = values.port !== undefined ? Number(values.port) : 4173;
   if (!Number.isInteger(port) || port < 0 || port > 65535) {
     throw new Error(`--port must be an integer in 0..65535 (got ${String(values.port)})`);
@@ -128,6 +134,7 @@ export async function runDaemonCli(argv = process.argv.slice(2)): Promise<void> 
     staticDir: values['static-dir'],
     requireAuthForReads: values['require-auth-for-reads'],
     noWait: values['no-wait'],
+    ...(parentLifelineFd !== undefined ? { parentLifelineFd } : {}),
     onReady: values.json
       ? info => {
           process.stdout.write(`${JSON.stringify(info)}\n`);

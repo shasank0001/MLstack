@@ -1,5 +1,5 @@
 import { validateSpec } from '@mlstack/contracts';
-import { evaluateStudyReadiness, requestCancellation, type Run } from '@mlstack/engine';
+import { evaluateStudyReadiness, reconcile, requestCancellation, type Run } from '@mlstack/engine';
 import { compareRunsStatistical } from '@mlstack/autonomy';
 import {
   opCreateStudy,
@@ -46,13 +46,17 @@ function asStringArray(value: unknown, field: string): string[] {
 }
 
 function isRunSettled(run: Run): boolean {
-  return (
-    run.status !== 'active' &&
-    (run.status === 'proposed' ||
-      run.status === 'approved' ||
-      run.status === 'unknown' ||
-      run.ingestion !== 'pending')
-  );
+  if (run.status === 'active') return false;
+  if (run.status === 'proposed' || run.status === 'approved' || run.status === 'unknown') {
+    return true;
+  }
+  if (run.ingestion === 'pending') return false;
+  // Managed terminal runs commit artifact capture in a second transaction right after ingest;
+  // wait for capture or capture_error so callers don't observe a transient "not_captured" race.
+  if (run.kind === 'managed' && !run.capture && !run.capture_error) {
+    return false;
+  }
+  return true;
 }
 
 function negotiateProtocolVersion(rawParams: unknown): string {
@@ -77,7 +81,7 @@ function buildNextActions(status: ReturnType<typeof opStatus>, recentRuns: Retur
   }
   if (proposed.length > 0) {
     actions.push(
-      `Await human approval via mlctl run approve <id> --dialog before launching proposed run(s): ${proposed.map(r => r.id).join(', ')}.`,
+      `Await human approval via mlctl run approve <id> --dialog --launch before launching proposed run(s): ${proposed.map(r => r.id).join(', ')}.`,
     );
   }
   if (active.length === 0 && proposed.length === 0) {
@@ -441,14 +445,17 @@ export async function dispatchMcpRequest(
         const resolved = await host.resolveProject(args);
         const runId = typeof args.run_id === 'string' ? args.run_id.trim() : '';
         if (!runId) return errTool('run_id is required');
-        const job = host.withWriteStore(resolved.projectRoot, store =>
-          requestCancellation(store, runId),
-        );
+        const job = host.withWriteStore(resolved.projectRoot, store => {
+          // Reconcile stale queued/dead jobs before accepting cancellation so dead workers fail honestly.
+          reconcile(store);
+          return requestCancellation(store, runId);
+        });
         return okTool({
           project_root: resolved.projectRoot,
           run_id: runId,
-          cancelled: true,
           cancel_requested: job.cancel_requested,
+          status: job.status,
+          note: 'Cooperative cancellation requested; poll mlstack_run_show until settled.',
           job,
         });
       }

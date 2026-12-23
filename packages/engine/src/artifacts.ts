@@ -1,12 +1,12 @@
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync, openSync, closeSync, fstatSync, readSync, constants } from 'node:fs';
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync, openSync, closeSync, fstatSync, readSync, constants } from 'node:fs';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { artifactLimits, type ArtifactCapture, type CaptureManifest, type CapturedFile } from '@mlstack/contracts';
 import { now, type Store } from './store.js';
 import { readEvidence, sha256RegularFileStream, verifyCheckpointRef } from './evidence.js';
 import { isGpuCapableLauncher, isPythonExecutable, runWorkspaceRoot } from './provenance.js';
-import { assertNoSecretPathSegments } from './path-safety.js';
+import { assertSafeProjectPath } from './path-safety.js';
 import type { Run } from './types.js';
 
 export { artifactLimits };
@@ -32,23 +32,9 @@ function boundedFile(path: string): Buffer {
 
 const directory = (store: Store, id: string) => join(store.state, 'runs', id);
 
-/** Selected outputs use exact project-relative spellings and may not traverse symlinks or private state. */
+/** Selected outputs use exact project-relative spellings and may not traverse symlinks, secrets, or private state. */
 export function selectedArtifactPath(root: string, file: string): string {
-  if (!file || file.includes('\0') || isAbsolute(file) || file.split(/[\\/]/).some(p => !p || p === '.' || p === '..') || file.includes('\\') || file.split('/')[0] === '.mlstack') throw new Error('Artifact paths must be canonical project-relative files outside .mlstack');
-  const target = resolve(root, file); const rel = relative(root, target);
-  if (rel.startsWith(`..${sep}`) || isAbsolute(rel)) throw new Error('Artifact path escapes project');
-  let current = root;
-  for (const part of file.split('/')) {
-    current = join(current, part);
-    try {
-      if (lstatSync(current).isSymbolicLink()) throw new Error('Artifact paths must not contain symlinks');
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-    }
-  }
-  if (existsSync(target) && realpathSync(target) !== target) throw new Error('Artifact path must be canonical');
-  assertNoSecretPathSegments(file, 'Artifact');
-  return target;
+  return assertSafeProjectPath(root, file, { label: 'Artifact', requireExisting: false }).abs;
 }
 
 const LOCKFILE_CANDIDATES = [

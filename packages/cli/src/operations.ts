@@ -4,21 +4,27 @@ import {
   adoptBaselineRun,
   applyRetentionPolicy,
   applyStudyRunToBranch,
+  approveAndLaunchInteractiveRun,
   approveAutonomousStudy,
   approveStudyUnlock,
   approveWithConfirmation,
   completeStudy,
   createAutonomousStudy,
   createStudy,
+  DEFAULT_APPROVAL_DECLINE_COOLDOWN_MS,
   evaluatePromotionGate,
   evaluateStudyReadiness,
   findPromotableCandidates,
+  findRecentApprovalDecline,
+  formatRunApprovalReview,
   getSlotPoolStatus,
   importExternalRun,
   launch,
   metricPoints,
+  now,
   pauseStudy,
   prepareAutonomousRun,
+  prepareInteractiveRunLaunch,
   prepareStudyApproval,
   prepareStudyRunApply,
   prepareStudyUnlockApproval,
@@ -345,6 +351,50 @@ export async function opApproveAndLaunchRun(
 ): Promise<{ launched: true; job: Job } | { launched: false }> {
   const existing = store.jobFor(runId);
   if (existing) return { launched: true, job: existing };
+
+  const run = store.run(runId);
+  const study = store.study(run.study_id);
+
+  // For interactive proposed runs, run full launch preconditions BEFORE prompting the human
+  // and commit approval + job queue atomically so a precondition failure never leaves an approved orphan.
+  if (
+    study.mode === 'interactive' &&
+    run.kind === 'managed' &&
+    run.status === 'proposed' &&
+    !run.worktree_path &&
+    !run.worktree_branch
+  ) {
+    const prep = prepareInteractiveRunLaunch(store, study.id, runId);
+    const cooldownMs = options.declineCooldownMs ?? DEFAULT_APPROVAL_DECLINE_COOLDOWN_MS;
+    const recentDecline = findRecentApprovalDecline(store, runId, prep.approvalDigest, cooldownMs);
+    if (recentDecline) {
+      throw new Error(
+        `Approval for run ${runId} with this exact specification and source was recently declined (${recentDecline.declined_at}). Revise the run specification or source before requesting approval again.`,
+      );
+    }
+    const accepted = await confirm(
+      formatRunApprovalReview(runId, store.root, run.spec, prep.sourceDigest),
+    );
+    if (!accepted) {
+      store.transaction(() =>
+        store.event('run.declined', runId, {
+          author: 'user',
+          digest: prep.approvalDigest,
+          declined_at: now(),
+        }),
+      );
+      return { launched: false };
+    }
+    const result = approveAndLaunchInteractiveRun(store, study.id, runId, {
+      expectedStudyId: study.id,
+      expectedProtocolEpoch: study.protocol_epoch ?? 1,
+      expectedSourceDigest: prep.sourceDigest,
+      expectedApprovalDigest: prep.approvalDigest,
+      expectedSpecJson: JSON.stringify(run.spec),
+    });
+    return { launched: true, job: result.job };
+  }
+
   const approved = await opApproveRun(store, runId, confirm, options);
   if (!approved.approved) return { launched: false };
   return { launched: true, job: launch(store, runId) };

@@ -626,6 +626,8 @@ export async function startDesktopBackend(options: DesktopBackendOptions): Promi
     '--static-dir',
     staticDir,
     '--admin-token-stdin',
+    '--parent-lifeline-fd',
+    '3',
     '--no-browser-local',
     '--require-auth-for-reads',
     '--json',
@@ -636,11 +638,15 @@ export async function startDesktopBackend(options: DesktopBackendOptions): Promi
   if (runtime.useElectronAsNode) childEnv.ELECTRON_RUN_AS_NODE = '1';
   else delete childEnv.ELECTRON_RUN_AS_NODE;
 
+  // Open a 4th pipe (FD 3) as a parent-lifeline: if Desktop crashes abruptly, kernel EOF on FD 3
+  // triggers immediate clean mlstackd shutdown while leaving detached ML workers untouched.
   const child = spawn(runtime.command, args, {
-    stdio: ['pipe', 'pipe', 'pipe'],
+    stdio: ['pipe', 'pipe', 'pipe', 'pipe'],
     env: childEnv,
     detached: false,
   });
+  const lifelinePipe = child.stdio[3];
+  lifelinePipe?.on('error', () => { /* ignore EPIPE during daemon shutdown */ });
 
   if (!child.pid) {
     throw new Error('Failed to spawn mlstackd process.');
@@ -666,6 +672,9 @@ export async function startDesktopBackend(options: DesktopBackendOptions): Promi
   const stop = (): Promise<void> => {
     if (stopped) return Promise.resolve();
     if (!stopPromise) {
+      if (lifelinePipe && 'end' in lifelinePipe && typeof lifelinePipe.end === 'function') {
+        try { lifelinePipe.end(); } catch { /* ignore */ }
+      }
       stopPromise = stopDaemonChild(child, shutdownTimeoutMs).finally(() => {
         if (recoveryPath) clearDesktopRecoveryRecord(recoveryPath, pid);
         stopped = true;
