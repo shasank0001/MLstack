@@ -14,6 +14,16 @@ Open the command palette with **Ctrl+K** or **Cmd+K** and type the destination n
 - **Auto Mode** keeps intermediate completions from opening Review while the coordinator is working. After an observed stop, Follow run can open Review when training has completed, point to Monitor for outstanding runs, or point to Auto Mode for errors and approval gates. While inspecting details, editing or using another tool, follow the offered link when ready. The stop reason and navigation remain available in Auto Mode and Review.
 - **Review → Morning Summary → Plan replication** appears with a completed training baseline and candidate in the current study. Select the candidate, then copy the request or draft it in an open, writable conversation with an empty composer. Review the text before sending. The request leaves the current mode and baseline unchanged. Branch preparation, approval and apply remain separate.
 
+### Interactive run proposals
+
+In Version C **Act** mode, a user can ask the assistant for a run proposal. The assistant returns one—and only one—fenced block labeled `mlstack-proposal`, containing one unwrapped JSON run-spec object in the shape of [the PyTorch baseline](../examples/pytorch-project/baseline.json). The reply alone stores, approves, and launches nothing.
+
+1. Click **Propose run** on the reply to store the proposal.
+2. Open **Monitor**, select the proposed run, and inspect its command, specification, and source scope.
+3. On **Desktop only**, choose **Review & launch**, review the exact binding, then choose **Approve & launch** as a separate confirmation.
+
+Browser-local sessions may propose but cannot approve or launch in this flow. Paired phones cannot propose; they retain only their permitted monitoring, review, and supervision controls. Never auto-launch or automatically approve through the CLI. After launch, use **Monitor** and **Review** for status, bounded logs, metrics, artifacts, and comparisons; process exit, metric ingestion, artifact capture, and sink publication are separate outcomes. Auto Mode remains a separately approved and explicitly started coordinator, not part of this per-run flow. See [MLStack workflows](../skills/mlstack-workflows/SKILL.md).
+
 ### Provider recovery
 
 If a provider, model or effort disappears from a populated list, the picker keeps the unavailable value visible. Choose an available option before sending, retrying or starting Auto Mode. If the study agent settings could not be read or saved, choose **Reload study agent** and check the returned selection. Pause and other supervision controls remain independent of the settings request.
