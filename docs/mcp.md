@@ -17,8 +17,20 @@ node dist/mlctl.js integrate antigravity --scope global
 # Project-scoped install (writes .agents/plugins/mlstack/ and appends to .git/info/exclude):
 node dist/mlctl.js integrate antigravity --scope project --project /abs/path/to/repo
 
+# Optional: enable the advisory PreToolUse training-guard hook (ships disabled by default):
+node dist/mlctl.js integrate antigravity --scope global --enable-training-guard --force
+
 # Preview without writing files:
 node dist/mlctl.js integrate antigravity --scope global --dry-run
+```
+
+### Codex & Claude Code skills
+
+Install MLStack's `mlstack-external` and portable `ml-*` skills directly into `.codex/skills` / `~/.codex/skills` or `.claude/skills` / `~/.claude/skills`:
+
+```bash
+node dist/mlctl.js integrate --skills codex --scope global
+node dist/mlctl.js integrate --skills claude --scope global
 ```
 
 Re-run with `--force` to update an existing installation cleanly. Use `--shared` with `--scope project` if you intentionally want to commit `.agents/plugins/mlstack/` instead of excluding it in `.git/info/exclude`.
@@ -62,6 +74,7 @@ Every stdio tool requires an explicit canonical absolute `project_root` and is p
 | `mlstack_study_create` | write | Creates an **interactive** study (`mode: "interactive"` only). |
 | `mlstack_run_propose` | write | Saves a `proposed` run (zero jobs launched) and returns exact absolute `human_approval.argv` and `launch_argv`. |
 | `mlstack_run_show` | read | Run detail, bounded metrics, and separated `outcomes` (`process`, `ingestion`, `capture`, `publication`); optional `wait_seconds` (`0`–`50`). |
+| `mlstack_run_cancel` | write | Request cooperative cancellation of an active managed run (never cancels orphaned process groups, which require `--dialog` confirmation). |
 | `mlstack_compare` | read | Deterministic matched-seed statistical comparison (delta, bootstrap CI, `P(improve)`, permutation p-value). |
 | `mlstack_run_diff` | read | Immutable code diff and mutable-path stats (`untrusted_output: true`). |
 | `mlstack_logs` | read | Bounded, redacted stdout/stderr/supervisor tails (`tail_bytes` `256`–`32768`, `untrusted_output: true`). |
@@ -72,10 +85,10 @@ Every stdio tool requires an explicit canonical absolute `project_root` and is p
 
 ## Human approval loop (without Desktop)
 
-1. The agent calls `mlstack_run_propose(project_root, spec)` and receives `run_id`, `human_approval.argv`, and `human_approval.launch_argv`.
-2. The agent runs `human_approval.argv` (`node /abs/dist/mlctl.js run approve <id> --project <root> --dialog`) via its shell tool. That opens `/usr/bin/zenity` displaying the project root, full argument array (with warnings for inline `-c`/`-e` execution or >200-char arguments), full JSON spec, and `source_digest`.
-3. Only the human can confirm in Zenity. If declined or running headless (no `DISPLAY`/`WAYLAND_DISPLAY`), approval fails closed; the agent must not retry the same proposal in that turn or fall back to running training directly via shell.
-4. After confirmation, the agent runs `human_approval.launch_argv` to spawn one detached managed worker, then monitors with `mlstack_run_show(run_id, wait_seconds=45)`.
+1. The agent calls `mlstack_run_propose(project_root, spec)` and receives `run_id`, `human_approval.argv` (`--dialog --launch`), `approve_only_argv`, and `launch_argv`.
+2. The agent runs `human_approval.argv` (`node /abs/dist/mlctl.js run approve <id> --project <root> --dialog --launch`) via its shell tool. That opens `/usr/bin/zenity` displaying the project root, full argument array (with warnings for inline `-c`/`-e` execution or >200-char arguments), full JSON spec, and `source_digest`.
+3. Only the human can confirm in Zenity. If declined, a **5-minute decline cooldown** tied to the exact spec+source execution digest rejects repeat attempts without reopening Zenity until the spec or source is revised. Headless sessions (no `DISPLAY`/`WAYLAND_DISPLAY`) fail closed.
+4. Immediately after confirmation, the engine re-verifies the approval digest and spawns one detached managed worker. Set `MLSTACK_WORKER_SYSTEMD_SCOPE=1` to wrap worker launches in `systemd-run --user --scope` on Linux hosts whose terminal sandboxes tear down child cgroups. Monitor with `mlstack_run_show(run_id, wait_seconds=45)` or stop cooperatively with `mlstack_run_cancel`.
 
 ## Project-root, worktree, and secret-path safety
 
@@ -89,6 +102,7 @@ Every stdio tool requires an explicit canonical absolute `project_root` and is p
 MLStack cannot sandbox an external host's own shell tool. To keep experiments trustworthy:
 - Unmanaged runs never qualify for promotion eligibility or managed comparison claims.
 - Always-on rules (`rules/AGENTS.md`), MCP `initialize.instructions`, and [skills/mlstack-external/SKILL.md](../skills/mlstack-external/SKILL.md) instruct agents to use `mlstack_run_propose` rather than shell training.
+- An optional advisory Antigravity `PreToolUse` hook (`hooks.json`, shipped with `"enabled": false` by default; enable with `--enable-training-guard`) returns `{"decision":"ask"}` on commands matching training heuristics (`torchrun`, `accelerate launch`, `deepspeed`, `python* train*.py`, `nohup python`) while allowing `mlctl`, `pytest`, `--help`, and read commands.
 - For ML repositories, keep your host's terminal command-approval setting enabled so unexpected shell launches require your confirmation.
 
 ## HTTP MCP (`mlstackd`)

@@ -6,8 +6,8 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { createInterface } from 'node:readline';
-import { approve, createStudy, Store } from '@mlstack/engine';
-import { opInit, opProposeRun, runMlctl } from '@mlstack/cli';
+import { approve, buildWorkerSpawnSpec, createStudy, Store } from '@mlstack/engine';
+import { opInit, opProposeRun, runMlctl, sanitizePublicLogText } from '@mlstack/cli';
 
 const REPO_ROOT = resolve(import.meta.dirname, '../../../..');
 const MLCTL_BIN = join(REPO_ROOT, 'dist', 'mlctl.js');
@@ -292,7 +292,10 @@ test('mlctl mcp stdio enforces tool allowlist, stdout purity, project_root pin, 
     const reportPayload = (reportRes.result as { structuredContent: { path: string; bytes: number } }).structuredContent;
     assert.ok(existsSync(reportPayload.path));
     assert.ok(reportPayload.bytes > 200);
-    assert.match(readFileSync(reportPayload.path, 'utf8'), /<!doctype html>/i);
+    const reportHtml = readFileSync(reportPayload.path, 'utf8');
+    assert.match(reportHtml, /<!doctype html>/i);
+    // Self-contained report invariant (safe for T3 Code html_preview without network access)
+    assert.doesNotMatch(reportHtml, /https?:\/\/|<script\b|<link\b|@import\b/i);
 
     // 5. Coexistence: hold exclusive lock on workbench.sqlite + open writer Store on ledger.db
     const wbDbPath = join(work, 'workbench.sqlite');
@@ -518,6 +521,178 @@ setTimeout(() => {}, 10_000);`,
     } finally {
       await client.close();
     }
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test('Phase 7B: approve --dialog --launch, decline cooldown memory, mlstack_run_cancel, log token redaction, and systemd-scope spec', async () => {
+  const work = realpathSync(mkdtempSync(join(tmpdir(), 'mlstack-phase7b-')));
+  const project = makeTempProject(work, 'repo', true);
+  writeFileSync(
+    join(project, 'long_train.mjs'),
+    `import { writeFileSync } from 'node:fs';
+console.log('epoch=1 loss=0.42 val_acc=0.91');
+console.log('Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abc123def456ghi789');
+console.log('aws=AKIAIOSFODNN7EXAMPLE hf=hf_abcdefghijklmnopqrstuvwxyz1234');
+await new Promise(r => setTimeout(r, 15_000));
+writeFileSync(process.env.MLSTACK_METRICS_PATH, JSON.stringify({ schema_version: 1, metrics: [{ name: 'val_acc', value: 0.91, step: 1 }] }));
+`,
+  );
+
+  let studyId: string;
+  let runId: string;
+  const store = new Store(project);
+  try {
+    opInit(store);
+    const study = createStudy(store, 'Phase 7B Study', 'Verify approve --launch, cooldown, and cancel');
+    studyId = study.id;
+    const proposed = opProposeRun(store, studyId, {
+      name: 'cancelable-run',
+      command: [process.execPath, 'long_train.mjs'],
+      metric: 'val_acc',
+      direction: 'maximize',
+      protocol: { dataset: 'data.csv', split: 'val', evaluation: 'acc' },
+      source_files: ['long_train.mjs'],
+      timeout_seconds: 30,
+      seed: 3,
+    });
+    runId = proposed.id;
+  } finally {
+    store.close();
+  }
+
+  try {
+    // 1. Decline memory & cooldown: repeat approve on unchanged spec+source refuses without reopening dialog
+    let dialogCalls = 0;
+    await assert.rejects(
+      () =>
+        runMlctl(['run', 'approve', runId, '--project', project, '--dialog', '--launch'], {
+          dialogRunner: async () => {
+            dialogCalls += 1;
+            return false;
+          },
+        }),
+      /declined/i,
+    );
+    assert.equal(dialogCalls, 1);
+
+    await assert.rejects(
+      () =>
+        runMlctl(['run', 'approve', runId, '--project', project, '--dialog', '--launch'], {
+          dialogRunner: async () => {
+            dialogCalls += 1;
+            return true;
+          },
+        }),
+      /recently declined/i,
+    );
+    assert.equal(dialogCalls, 1, 'Cooldown must refuse without invoking dialogRunner');
+
+    // Editing the covered source file changes the digest, allowing a fresh review & combined approve+launch
+    writeFileSync(
+      join(project, 'long_train.mjs'),
+      `// revised source
+import { writeFileSync } from 'node:fs';
+console.log('epoch=1 loss=0.42 val_acc=0.91');
+console.log('Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abc123def456ghi789');
+console.log('aws=AKIAIOSFODNN7EXAMPLE hf=hf_abcdefghijklmnopqrstuvwxyz1234');
+await new Promise(r => setTimeout(r, 15_000));
+writeFileSync(process.env.MLSTACK_METRICS_PATH, JSON.stringify({ schema_version: 1, metrics: [{ name: 'val_acc', value: 0.91, step: 1 }] }));
+`,
+    );
+
+    const launched = await runMlctl(['run', 'approve', runId, '--project', project, '--dialog', '--launch'], {
+      dialogRunner: async msg => {
+        dialogCalls += 1;
+        assert.match(msg, /Command argv/);
+        assert.match(msg, new RegExp(project.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+        return true;
+      },
+    });
+    assert.equal(dialogCalls, 2);
+    assert.equal(launched.code, 0);
+    const launchedOut = launched.output as { approved: boolean; launched: boolean; job: { id: string } };
+    assert.equal(launchedOut.approved, true);
+    assert.equal(launchedOut.launched, true);
+    assert.ok(launchedOut.job.id.startsWith('job-'));
+
+    // 2. Cancel active run via stdio MCP `mlstack_run_cancel` and verify log redaction
+    const client = new StdioMcpClient(['--project', project]);
+    try {
+      await client.request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '1' } });
+      client.notify('notifications/initialized');
+
+      // Give the worker a moment to start and write initial stdout
+      await new Promise(r => setTimeout(r, 400));
+      const cancelRes = await client.request('tools/call', {
+        name: 'mlstack_run_cancel',
+        arguments: { project_root: project, run_id: runId },
+      });
+      assert.equal((cancelRes.result as { isError: boolean }).isError, false);
+      assert.equal(
+        (cancelRes.result as { structuredContent: { cancel_requested: boolean } }).structuredContent.cancel_requested,
+        true,
+      );
+
+      // Wait for cooperative cancellation to settle
+      const settledRes = await client.request('tools/call', {
+        name: 'mlstack_run_show',
+        arguments: { project_root: project, run_id: runId, wait_seconds: 15 },
+      });
+      const settledPayload = (settledRes.result as {
+        structuredContent: { settled: boolean; outcomes: { process: { run_status: string } } };
+      }).structuredContent;
+      assert.equal(settledPayload.settled, true);
+      assert.equal(settledPayload.outcomes.process.run_status, 'cancelled');
+
+      const logsRes = await client.request('tools/call', {
+        name: 'mlstack_logs',
+        arguments: { project_root: project, run_id: runId },
+      });
+      const logsPayload = (logsRes.result as {
+        structuredContent: { untrusted_output: boolean; stdout: { text: string } };
+      }).structuredContent;
+      assert.equal(logsPayload.untrusted_output, true);
+      assert.match(logsPayload.stdout.text, /epoch=1 loss=0\.42 val_acc=0\.91/);
+      assert.doesNotMatch(logsPayload.stdout.text, /AKIAIOSFODNN7EXAMPLE/);
+      assert.doesNotMatch(logsPayload.stdout.text, /hf_abcdefghijklmnopqrstuvwxyz1234/);
+      assert.doesNotMatch(logsPayload.stdout.text, /eyJhbGciOiJIUzI1Ni/);
+    } finally {
+      await client.close();
+    }
+
+    // 3. Direct sanitizer checks (PEM, OpenAI/Anthropic, Slack, Google, GitHub, normal ML logs preserved)
+    const sample = [
+      'epoch=59 loss=0.248166 val_accuracy=0.9688',
+      '-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAn\n-----END RSA PRIVATE KEY-----',
+      'openai=' + 'sk-proj' + '-1234567890abcdef1234567890',
+      'gcp=' + 'AIzaSy' + 'D-1234567890abcdefghijklmnopqrs',
+      'slack=' + ['xoxb', '123456789012', '123456789012', 'abcdefghijklmnop'].join('-'),
+      'gh=' + 'gho' + '_abcdefghijklmnopqrstuvwxyz123456',
+    ].join('\n');
+    const redacted = sanitizePublicLogText(sample);
+    assert.match(redacted, /epoch=59 loss=0\.248166 val_accuracy=0\.9688/);
+    assert.match(redacted, /\[redacted-private-key\]/);
+    assert.doesNotMatch(redacted, /MIIEowIBAAKCAQEAn|sk-proj-|AIzaSyD-|xoxb-|gho_/);
+
+    // 4. Optional systemd-run worker spawn spec checks
+    const directSpec = buildWorkerSpawnSpec('/abs/worker.js', project, 'job-123', { useSystemdScope: false });
+    assert.equal(directSpec.mode, 'direct');
+    assert.equal(directSpec.command, process.execPath);
+
+    const scopeSpec = buildWorkerSpawnSpec('/abs/worker.js', project, 'job-123', {
+      useSystemdScope: true,
+      systemdAvailable: true,
+    });
+    assert.equal(scopeSpec.mode, 'systemd-scope');
+    assert.equal(scopeSpec.command, 'systemd-run');
+    assert.deepEqual(scopeSpec.args.slice(0, 6), ['--user', '--scope', '--quiet', '--unit', 'mlstack-worker-job-123', '--']);
+
+    assert.throws(
+      () => buildWorkerSpawnSpec('/abs/worker.js', project, 'job-123', { useSystemdScope: true, systemdAvailable: false }),
+      /systemd-run --user --scope/,
+    );
   } finally {
     rmSync(work, { recursive: true, force: true });
   }

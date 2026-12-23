@@ -7,6 +7,7 @@ import { join, resolve } from 'node:path';
 import {
   INTEGRATED_SKILL_NAMES,
   integrateAntigravity,
+  integrateHostSkills,
   integrateT3CodePrint,
   runMlctl,
 } from '@mlstack/cli';
@@ -39,7 +40,18 @@ test('mlctl integrate antigravity supports dry-run, idempotent project install, 
     assert.equal(res1.git_exclude_updated, true);
     assert.ok(existsSync(join(res1.target_dir, 'plugin.json')));
     assert.ok(existsSync(join(res1.target_dir, 'mcp_config.json')));
+    assert.ok(existsSync(join(res1.target_dir, 'hooks.json')));
+    assert.ok(existsSync(join(res1.target_dir, 'hooks', 'training-guard.mjs')));
     assert.ok(existsSync(join(res1.target_dir, 'rules', 'AGENTS.md')));
+
+    const hooksJson = JSON.parse(readFileSync(join(res1.target_dir, 'hooks.json'), 'utf8')) as {
+      'mlstack-training-guard': { enabled: boolean; PreToolUse: Array<{ matcher: string; hooks: Array<{ command: string }> }> };
+    };
+    assert.equal(hooksJson['mlstack-training-guard'].enabled, false);
+    assert.equal(hooksJson['mlstack-training-guard'].PreToolUse[0]?.matcher, 'run_command');
+    assert.ok(
+      hooksJson['mlstack-training-guard'].PreToolUse[0]?.hooks[0]?.command.includes(realpathSync(process.execPath)),
+    );
 
     for (const skill of INTEGRATED_SKILL_NAMES) {
       const skillFile = join(res1.target_dir, 'skills', skill, 'SKILL.md');
@@ -108,6 +120,59 @@ test('mlctl integrate antigravity supports dry-run, idempotent project install, 
     const cliT3 = await runMlctl(['integrate', 't3code', '--print', '--project', realRepo]);
     assert.equal(cliT3.code, 0);
     assert.equal((cliT3.output as { server_name: string }).server_name, 'mlstack');
+
+    // 8. Opt-in Antigravity training-guard hook stdin/stdout contract fixtures
+    const hookScript = join(res1.target_dir, 'hooks', 'training-guard.mjs');
+    const runHook = (stdinText: string) =>
+      JSON.parse(execFileSync(process.execPath, [hookScript], { input: stdinText, encoding: 'utf8' })) as {
+        decision: string;
+        reason?: string;
+      };
+    for (const cmd of [
+      'python3 train.py --epochs 20',
+      'torchrun --nproc_per_node=2 finetune_llm.py',
+      'accelerate launch eval_checkpoint.py',
+      'nohup python run_experiment.py &',
+    ]) {
+      const verdict = runHook(JSON.stringify({ toolCall: { id: 't1', name: 'run_command', args: { CommandLine: cmd } } }));
+      assert.equal(verdict.decision, 'ask', `Expected ask for: ${cmd}`);
+      assert.match(verdict.reason ?? '', /mlstack_run_propose/);
+      assert.deepEqual(Object.keys(verdict).sort(), ['decision', 'reason']);
+    }
+    for (const cmd of [
+      'node dist/mlctl.js run approve run-1 --dialog --launch',
+      'pytest tests/test_train.py',
+      'python3 train.py --help',
+      'git status -sb',
+    ]) {
+      const verdict = runHook(JSON.stringify({ toolCall: { id: 't2', name: 'run_command', args: { CommandLine: cmd } } }));
+      assert.deepEqual(verdict, { decision: 'allow' }, `Expected allow for: ${cmd}`);
+    }
+    assert.deepEqual(runHook('not-json'), { decision: 'allow' });
+
+    // 9. mlctl integrate --skills codex|claude (dry-run, project install + exclude, force idempotency, global custom target)
+    for (const host of ['codex', 'claude'] as const) {
+      const drySkills = integrateHostSkills({ host, scope: 'project', projectRoot: realRepo, dryRun: true });
+      assert.equal(drySkills.written, false);
+      assert.equal(drySkills.skills.length, INTEGRATED_SKILL_NAMES.length);
+
+      const inst = await runMlctl(['integrate', '--skills', host, '--scope', 'project', '--project', realRepo]);
+      assert.equal(inst.code, 0);
+      const out = inst.output as { target_dir: string; written: boolean; git_exclude_updated: boolean };
+      assert.equal(out.written, true);
+      assert.equal(out.git_exclude_updated, true);
+      assert.ok(existsSync(join(out.target_dir, 'mlstack-external', 'SKILL.md')));
+
+      assert.throws(() => integrateHostSkills({ host, scope: 'project', projectRoot: realRepo }), /--force/);
+      const instForce = integrateHostSkills({ host, scope: 'project', projectRoot: realRepo, force: true });
+      assert.equal(instForce.written, true);
+      assert.equal(instForce.git_exclude_updated, false);
+
+      const customTarget = join(work, `${host}-global-skills`);
+      const glob = integrateHostSkills({ host, scope: 'global', targetDir: customTarget });
+      assert.equal(glob.written, true);
+      assert.ok(existsSync(join(customTarget, 'ml-design', 'SKILL.md')));
+    }
   } finally {
     rmSync(work, { recursive: true, force: true });
   }
