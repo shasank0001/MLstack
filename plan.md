@@ -4,6 +4,12 @@
 
 ### Adaptive Workbench · staged rollout · 22 December 2026
 
+**Phase 6 · Interactive launch · 23 December 2026.** In an active interactive study, a successful Act reply can offer a single run specification. **Propose run** saves the server-validated draft and opens Monitor. Desktop shows the exact specification, checkout, covered files and source digest before **Approve & launch**. A cancelled review leaves the run proposed. Confirmation is single-use and bound to the session, tab, project, study, protocol epoch, run, specification and source. The engine checks the snapshot again, queues a single job and uses the existing detached worker. [Interactive run proposals](docs/adaptive-workbench.md#interactive-run-proposals) also describes the offline JSON workflow.
+
+The shared interactive prompt gives mode-specific guidance and preserves recent conversation within the existing context budget. The [MLStack workflows skill](skills/mlstack-workflows/SKILL.md) covers study setup, draft format, approval, evidence and Auto Mode. Live sessions remain opt-in.
+
+Chromium verified proposal creation, reopening the run after reload and the browser-only handoff to Desktop. Electron under Xvfb verified a pasted JSON draft through Monitor, review preparation and cancellation. Offline daemon tests exercised fixture jobs, duplicate requests, changed sources, replay and role restrictions. A human-confirmed Desktop launch from a live provider reply remains a separate walkthrough. The earlier live CPU trial below used the CLI. Phase 6 passed `npm run check`, `npm test` (367 passed, zero skips) and skill validation. The production build still warns about chunks over 500 kB.
+
 **Phase 5.** Version C is the default for offline mock sessions. Live sessions remain opt-in. Paired phones always use the adaptive monitor. Choose **Use adaptive layout** or **Use classic layout** in the sidebar or command palette. Existing preview preferences and explicit bookmarks are respected. New choices are saved separately for mock and live sessions, including across Desktop port changes. See [Using Version C](docs/adaptive-workbench.md#using-version-c).
 
 The command palette opens study destinations, charts, settings, setup and the inbox. Follow run resets pending actions on layout or scope changes, defers navigation during edits and sends concurrent failures to Monitor. An unavailable provider, model or effort stays visible until replaced. A failed study agent settings load or save requires a refresh before Auto Mode can start. Supervision remains available.
