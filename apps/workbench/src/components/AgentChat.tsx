@@ -368,6 +368,11 @@ export default function AgentChat(props: ChatPanelProps) {
   };
 
   const last = messages.at(-1);
+  const placeholder = props.onboarding ? 'Ask about this repository…'
+    : props.onProposeRun && mode === 'act' ? (acpMode === 'mock'
+      ? 'Paste a run specification as JSON to draft a proposal…'
+      : 'Ask for a single run proposal or a project edit…')
+    : 'Ask about this study…';
   const thread = useMemo<ChatMessage[]>(() => {
     if (!turnId || !last) return messages;
     return [...messages, {
@@ -613,7 +618,7 @@ export default function AgentChat(props: ChatPanelProps) {
             accept="image/png,image/jpeg,image/webp,image/gif,.txt,.md,.csv,.json,.yaml,.yml,.py,.log,.diff,.patch"
             onChange={event => void handleFilesSelected(event.target.files)}
           />
-          <textarea ref={textareaRef} rows={2} aria-label="Message" placeholder={props.onboarding ? "Ask about this repository…" : "Ask about this study…"} value={draft}
+          <textarea ref={textareaRef} rows={2} aria-label="Message" placeholder={placeholder} value={draft}
             onChange={event => onDraftChange(event.target.value)}
             onKeyDown={event => {
               if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {

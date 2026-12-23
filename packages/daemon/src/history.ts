@@ -5,7 +5,12 @@ import { dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { publicText, type SafeUiTurnEvent } from './sanitize.js';
 import { isProcessAlive, readDaemonRuntimeFile } from './runtime-file.js';
-import type { ChatProposal } from './chat-proposal.js';
+
+export interface ChatProposal {
+  turn_id: string;
+  name: string;
+  run_id?: string;
+}
 
 export type StorageStatusReason = 'database_locked' | 'permissions' | 'schema';
 

@@ -352,3 +352,21 @@ test('interactive run proposals require one successful Act reply and never trust
     assert.equal(check.jobFor(run_id) ?? null, null);
   } finally { check.close(); }
 });
+
+test('mock Act accepts a pasted JSON spec as a draft without starting a run', async t => {
+  const { root } = fixture(t);
+  const store = new Store(root);
+  const study_id = createStudy(store, 'Offline test', 'Test a draft').id;
+  store.close();
+  const server = await createWorkbenchServer({ projectRoot: root, port: 0, mockAcp: true });
+  t.after(() => server.close());
+  const api = client(server);
+  const base = '/projects/' + (await api('/projects')).launch;
+  const { id: thread_id } = await api(base + '/threads', { study_id }, 201);
+  const prompt = readFileSync('examples/pytorch-project/baseline.json', 'utf8');
+  const { proposal } = await api(base + '/chat/turn', {
+    thread_id, study_id, prompt, turn_id: 'draft', mode: 'act', client_id: 'test',
+  });
+  assert.deepEqual(proposal, { turn_id: 'draft', name: JSON.parse(prompt).name });
+  assert.equal((await api(base + '/status')).runs_count, 0);
+});

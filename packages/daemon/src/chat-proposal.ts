@@ -3,12 +3,6 @@ import { opProposeRun } from '@mlstack/cli';
 import { conflict } from './history.js';
 import type { ProjectRouteContext } from './routes/context.js';
 
-export interface ChatProposal {
-  turn_id: string;
-  name: string;
-  run_id?: string;
-}
-
 // A draft is inert. Only accept one complete block from the stored, visible reply.
 export function parseChatProposal(answer: string): RunSpec | null {
   const markers = answer.match(/^```mlstack-proposal\b/gim);

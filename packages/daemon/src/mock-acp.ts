@@ -219,8 +219,11 @@ export class MockAntigravityAcpAdapter implements AgentAdapter {
     }
 
     let reply: string;
-    if (mode === 'act' && request.persistTranscript === false && /^\s*```mlstack-proposal\s*\n/i.test(request.prompt)) {
-      reply = 'Offline draft from the supplied specification. Review it before proposing.\n\n' + request.prompt.trim();
+    if (mode === 'act' && request.persistTranscript === false && request.statePacket.study.mode === 'interactive' &&
+        /^\s*(?:```mlstack-proposal\s*\n|\{)/i.test(request.prompt)) {
+      const draft = request.prompt.trim();
+      const block = draft.startsWith('{') ? '```mlstack-proposal\n' + draft + '\n```' : draft;
+      reply = 'Offline draft from your specification. Desktop approval will run the real command.\n\n' + block;
     } else if (promptLower.includes('onboard') || promptLower.includes('setup') || promptLower.includes('baseline')) {
       reply = [
         '### Onboarding Summary (Offline Mock ACP)',

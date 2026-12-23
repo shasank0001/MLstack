@@ -16,7 +16,7 @@ Open the command palette with **Ctrl+K** or **Cmd+K** and type the destination n
 
 ### Interactive run proposals
 
-In an active interactive study, choose **Act** and ask for a single run proposal. For example, ask the agent to inspect the training entrypoint and propose one baseline with a fixed seed and timeout. In offline mock sessions, paste the complete fenced `mlstack-proposal` example from [MLStack workflows](../skills/mlstack-workflows/SKILL.md) into Act chat after adapting it to the project. The mock provider echoes the draft. A confirmed launch still runs the real command.
+In an active interactive study, choose **Act** and ask for a single run proposal. For example, ask the agent to inspect the training entrypoint and propose one baseline with a fixed seed and timeout. In offline mock sessions, paste a single JSON run spec into Act chat. Adapt the [example](../skills/mlstack-workflows/SKILL.md) to your project first. The mock provider echoes the draft. A confirmed launch still runs the real command.
 
 1. Select **Propose run** on the reply to save the specification. Monitor opens the selected run.
 2. In Desktop, choose **Review & launch**. Check the working directory, exact argument array, source digest and full specification.
