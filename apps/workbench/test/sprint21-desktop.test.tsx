@@ -223,3 +223,37 @@ test('Sprint 21 (3): requestBrowserNotificationPermission returns granted immedi
     env.restore();
   }
 });
+
+test('run proposal, preparation and launch send scoped identifiers and never resubmit a command', async () => {
+  const env = installDom();
+  try {
+    const { projectApi } = await import('../src/api.js');
+    const seen: { path: string; body: unknown }[] = [];
+    globalThis.fetch = async (input, init) => {
+      assert.equal(new Headers(init?.headers).get('X-MLStack-Client'), 'tab');
+      assert.equal(init?.method, 'POST');
+      const url = new URL(String(input), location.origin);
+      seen.push({ path: url.pathname + url.search, body: JSON.parse(String(init?.body)) });
+      return Response.json({});
+    };
+    const api = projectApi('project', 'tab', 'thread', 'study');
+    await api.proposeChatRun('turn');
+    await api.prepareLaunch('run');
+    await api.launchRun({
+      approval_id: 'review', expires_at: new Date(Date.now() + 10000).toISOString(),
+      binding: {
+        kind: 'launch_run', project_id: 'project', project_root: '/repo', study_id: 'study', study_title: 'Test',
+        run_id: 'run', protocol_epoch: 1, approval_digest: 'digest', source_digest: 'source', source_files: ['train.py'],
+        spec: { name: 'Test', command: ['python3', 'train.py'], timeout_seconds: 60 },
+      },
+    });
+    const scope = { project_id: 'project', study_id: 'study' };
+    assert.deepEqual(seen, [
+      { path: '/api/projects/project/chat/propose', body: { ...scope, thread_id: 'thread', turn_id: 'turn' } },
+      { path: '/api/projects/project/runs/run/launch/prepare?study=study', body: scope },
+      { path: '/api/projects/project/runs/run/launch?study=study', body: {
+        ...scope, confirmed: true, approval_id: 'review', run_id: 'run', approval_digest: 'digest', source_digest: 'source',
+      } },
+    ]);
+  } finally { env.restore(); }
+});

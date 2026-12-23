@@ -284,7 +284,7 @@ export function projectApi(project: string, tab: string, thread: string | null, 
     });
 
   const launchRun = ({ approval_id, binding }: PreparedLaunch) =>
-    apiFetch<{ run_id: string; job_id: string }>(`/api/runs/${encodeURIComponent(binding.run_id)}/launch`, {
+    apiFetch<{ run_id: string; job_id: string; already_launched: boolean }>(`/api/runs/${encodeURIComponent(binding.run_id)}/launch`, {
       method: 'POST',
       body: JSON.stringify({
         confirmed: true, approval_id, project_id: binding.project_id, study_id: binding.study_id,

@@ -4,6 +4,7 @@ import type { PreparedLaunch, RunListItem } from '../types.js';
 import { ConfirmModal } from './ConfirmModal.js';
 
 interface RunLaunchProps {
+  projectId: string;
   projectRoot: string | null;
   run: RunListItem;
   busy: boolean;
@@ -18,7 +19,7 @@ function reviewText(value: unknown) {
     c.split('').map(unit => '\\u' + unit.charCodeAt(0).toString(16).padStart(4, '0')).join(''));
 }
 
-export function RunLaunch({ projectRoot, run, busy, prepare, discard, launch }: RunLaunchProps) {
+export function RunLaunch({ projectId, projectRoot, run, busy, prepare, discard, launch }: RunLaunchProps) {
   const [prepared, setPrepared] = useState<PreparedLaunch | null>(null);
   const [preparing, setPreparing] = useState(false);
   if (!getDesktopBridge()?.getBootstrap) {
@@ -35,9 +36,9 @@ export function RunLaunch({ projectRoot, run, busy, prepare, discard, launch }: 
         onClick={() => void review()}>{preparing ? 'Preparing review…' : 'Review & launch'}</button>
     </div>
     {prepared && <ConfirmModal
-      open title="Review one training run"
+      open title="Review one experiment run"
       description="Check the command, working directory and source digest. Approval starts this job immediately. Cancelling leaves it proposed."
-      review={{ kind: 'launch_run', prepared, projectRoot, studyId: run.study_id, runId: run.id, epoch: run.protocol_epoch }}
+      review={{ kind: 'launch_run', prepared, projectId, projectRoot, studyId: run.study_id, runId: run.id, epoch: run.protocol_epoch }}
       details={[
         reviewText(prepared.binding.project_root),
         reviewText(prepared.binding.study_title) + ' · ' + run.id,
@@ -47,6 +48,11 @@ export function RunLaunch({ projectRoot, run, busy, prepare, discard, launch }: 
       busy={busy} confirmLabel="Approve & launch" variant="ok"
       onCancel={() => { setPrepared(null); discard(); }}
       onConfirm={() => { setPrepared(null); void launch(prepared); }}
-    />}
+    >
+      <details>
+        <summary>Files covered by the source digest ({prepared.binding.source_files.length})</summary>
+        <pre className="diff-box">{reviewText(prepared.binding.source_files)}</pre>
+      </details>
+    </ConfirmModal>}
   </>;
 }

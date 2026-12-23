@@ -6,7 +6,7 @@ type Owner = { projectRoot?: string | null; studyId: string | null; epoch?: numb
 export type ApprovalReview = Owner & (
   | { kind: 'approve_study'; prepared: PreparedStudyApprovalResponse; study: StudySummary; eligible: boolean }
   | { kind: 'approve_unlock'; prepared: PreparedUnlockApprovalResponse; proposal: StudySummary['pending_unlock'] }
-  | { kind: 'launch_run'; prepared: PreparedLaunch; runId: string }
+  | { kind: 'launch_run'; prepared: PreparedLaunch; runId: string; projectId: string }
   | { kind: 'apply_run'; prepared: PreparedApplyApprovalResponse; candidateId?: string }
 );
 
@@ -38,7 +38,7 @@ export function reviewIssue(review: ApprovalReview, now = Date.now()): string | 
     }
     case 'launch_run': {
       const launch = review.prepared.binding;
-      if (launch.run_id !== review.runId || !launch.approval_digest || !launch.source_digest ||
+      if (launch.project_id !== review.projectId || launch.run_id !== review.runId || !launch.approval_digest || !launch.source_digest ||
           !launch.spec?.command?.length || !Array.isArray(launch.spec.command)) {
         return 'The run or its launch details changed.';
       }

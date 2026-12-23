@@ -1756,11 +1756,11 @@ function WorkspaceStage({
           runDetailState={visibleRunDetail}
           launchAction={proposed && <RunLaunch
             key={JSON.stringify([projectId, selectedStudyId, proposed.id, proposed.protocol_epoch])}
-            projectRoot={resolvedProjectRoot} run={proposed} busy={busy || currentChatBusy || remoteBusy}
+            projectId={projectId} projectRoot={resolvedProjectRoot} run={proposed} busy={busy || currentChatBusy || remoteBusy}
             prepare={() => handlePrepare(() => api.prepareLaunch(proposed.id))}
             discard={() => { void api.invalidate().catch(() => {}); }}
             launch={async prepared => {
-              const result = await runAction(res => `Started job ${res.job_id}.`, () => api.launchRun(prepared));
+              const result = await runAction(res => res.already_launched ? `Job ${res.job_id} already exists.` : `Started job ${res.job_id}.`, () => api.launchRun(prepared));
               if (result.ok) loadRunDetail(result.value.run_id, { isBackgroundRefresh: false, force: true });
             }}
           />}

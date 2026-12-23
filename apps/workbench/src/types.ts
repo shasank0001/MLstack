@@ -811,6 +811,7 @@ export interface PreparedLaunch {
     run_id: string;
     spec: { name: string; command: string[]; timeout_seconds: number; [key: string]: unknown };
     source_digest: string;
+    source_files: string[];
     approval_digest: string;
   };
 }
