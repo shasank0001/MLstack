@@ -12,6 +12,7 @@ import type {
   HealthResponse,
   MlstackDesktopBridge,
   PreparedApplyApprovalResponse,
+  PreparedLaunch,
   PreparedStudyApprovalResponse,
   PreparedUnlockApprovalResponse,
   ProvidersResponse,
@@ -270,6 +271,26 @@ export function projectApi(project: string, tab: string, thread: string | null, 
 
   const fetchRunLogs = (runId: string, signal?: AbortSignal) =>
     apiFetch<RunLogsResponse>(`/api/runs/${encodeURIComponent(runId)}/logs?tail=8192`, { signal });
+
+  const proposeChatRun = (turnId: string) =>
+    apiFetch<{ run_id: string }>('/api/chat/propose', {
+      method: 'POST',
+      body: JSON.stringify({ project_id: project, study_id: study, thread_id: thread, turn_id: turnId }),
+    });
+
+  const prepareLaunch = (runId: string) =>
+    apiFetch<PreparedLaunch>(`/api/runs/${encodeURIComponent(runId)}/launch/prepare`, {
+      method: 'POST', body: JSON.stringify({ project_id: project, study_id: study }),
+    });
+
+  const launchRun = ({ approval_id, binding }: PreparedLaunch) =>
+    apiFetch<{ run_id: string; job_id: string }>(`/api/runs/${encodeURIComponent(binding.run_id)}/launch`, {
+      method: 'POST',
+      body: JSON.stringify({
+        confirmed: true, approval_id, project_id: binding.project_id, study_id: binding.study_id,
+        run_id: binding.run_id, approval_digest: binding.approval_digest, source_digest: binding.source_digest,
+      }),
+    });
 
   const prepareApproveStudy = (studyId: string) =>
     apiFetch<PreparedStudyApprovalResponse>(`/api/studies/${encodeURIComponent(studyId)}/approve/prepare`, {
@@ -539,6 +560,9 @@ export function projectApi(project: string, tab: string, thread: string | null, 
     fetchCompare,
     fetchRunDiff,
     fetchRunLogs,
+    proposeChatRun,
+    prepareLaunch,
+    launchRun,
     prepareApproveStudy,
     approveStudy,
     prepareApproveUnlock,

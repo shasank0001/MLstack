@@ -1,11 +1,12 @@
 import type {
-  PreparedApplyApprovalResponse, PreparedStudyApprovalResponse, PreparedUnlockApprovalResponse, StudySummary,
+  PreparedLaunch, PreparedApplyApprovalResponse, PreparedStudyApprovalResponse, PreparedUnlockApprovalResponse, StudySummary,
 } from './types.js';
 
 type Owner = { projectRoot?: string | null; studyId: string | null; epoch?: number };
 export type ApprovalReview = Owner & (
   | { kind: 'approve_study'; prepared: PreparedStudyApprovalResponse; study: StudySummary; eligible: boolean }
   | { kind: 'approve_unlock'; prepared: PreparedUnlockApprovalResponse; proposal: StudySummary['pending_unlock'] }
+  | { kind: 'launch_run'; prepared: PreparedLaunch; runId: string }
   | { kind: 'apply_run'; prepared: PreparedApplyApprovalResponse; candidateId?: string }
 );
 
@@ -33,6 +34,14 @@ export function reviewIssue(review: ApprovalReview, now = Date.now()): string | 
       const { proposal, prepared: { binding: unlock } } = review;
       if (!proposal || proposal.id !== unlock.unlock_id || proposal.patch_sha256 !== unlock.patch_sha256 ||
           proposal.patch_path !== unlock.patch_path) return 'The pending unlock changed.';
+      break;
+    }
+    case 'launch_run': {
+      const launch = review.prepared.binding;
+      if (launch.run_id !== review.runId || !launch.approval_digest || !launch.source_digest ||
+          !launch.spec?.command?.length || !Array.isArray(launch.spec.command)) {
+        return 'The run or its launch details changed.';
+      }
       break;
     }
     case 'apply_run':

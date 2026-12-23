@@ -97,6 +97,19 @@ test('assistant-ui renders scoped turns and routes composer, cancellation and re
     assert.equal(host.querySelector('script, img, a'), null);
     assert.ok(host.querySelector('table'));
     assert.ok(host.querySelector('pre .hljs-keyword'));
+    const proposed: string[] = [];
+    props.onProposeRun = async draft => { proposed.push(draft.turn_id); };
+    props.messages = [{
+      id: 'a-2', role: 'assistant', mode: 'act', status: 'proposed', text: 'Run draft', timestamp,
+      proposal: { turn_id: '2', name: 'Baseline' },
+    }];
+    await render();
+    assert.deepEqual(proposed, []);
+    await click('Propose run');
+    assert.deepEqual(proposed, ['2']);
+    props.messages = [{ ...props.messages[0]!, proposal: { turn_id: '2', name: 'Baseline', run_id: 'r' } }];
+    await render();
+    assert.match(host.textContent!, /View run/);
   } finally {
     await act(async () => root.unmount());
     window.close();

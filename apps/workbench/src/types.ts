@@ -792,7 +792,31 @@ export interface ChatAttachmentInput {
   size_bytes?: number;
 }
 
+export interface ChatProposal {
+  turn_id: string;
+  name: string;
+  run_id?: string;
+}
+
+export interface PreparedLaunch {
+  approval_id: string;
+  expires_at: string;
+  binding: {
+    kind: 'launch_run';
+    project_id: string;
+    project_root: string;
+    study_id: string;
+    study_title: string;
+    protocol_epoch: number;
+    run_id: string;
+    spec: { name: string; command: string[]; timeout_seconds: number; [key: string]: unknown };
+    source_digest: string;
+    approval_digest: string;
+  };
+}
+
 export interface ChatMessage {
+  proposal?: ChatProposal;
   evidence?: string[];
   attachments?: ChatAttachmentMeta[];
   status?: ChatStatus | 'running';
@@ -817,6 +841,7 @@ export interface ChatSsePayload {
 }
 
 export interface ChatTurnResponse {
+  proposal?: ChatProposal;
   adapter: string;
   acp_mode: 'antigravity' | 'mock';
   mode: AgentMode;
@@ -989,6 +1014,7 @@ export interface StudyWorkspaceProps {
 }
 
 export interface ChatPanelProps {
+  onProposeRun?: (proposal: ChatProposal) => Promise<void>;
   studyPreview?: {
     title: string;
     baseline?: RunListItem;

@@ -25,6 +25,7 @@ export interface ExperimentInspectorProps {
   recommendedRunId: string | null;
   runDetailState: ScopedRunDetailState;
   comparisonState: ScopedComparisonState;
+  launchAction?: React.ReactNode;
   comparisonMetrics?: React.ReactNode;
   compareBaselineId: string;
   compareCandidateId: string;
@@ -603,6 +604,7 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
   selectedRunId,
   baselineRunId,
   recommendedRunId,
+  launchAction,
   runDetailState,
   comparisonState,
   comparisonMetrics,
@@ -786,6 +788,7 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
 
       {/* Selected Run Detail */}
       <div className="inspector-section">
+        {launchAction}
         {!selectedRunId ? (
           <EmptyState
             title="Select a run to inspect"

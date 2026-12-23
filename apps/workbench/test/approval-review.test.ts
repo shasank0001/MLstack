@@ -27,3 +27,24 @@ test('invalid and expired reviews cannot be confirmed even at the expiry boundar
   assert.ok(reviewIssue(review, 5000));
   assert.ok(reviewIssue({ ...review, prepared: { ...review.prepared, expires_at: 'invalid' } }, 1));
 });
+
+test('run launch review binds the selected run, checkout, epoch, digests and expiration', () => {
+  const launch: ApprovalReview = {
+    kind: 'launch_run', projectRoot: '/repo', studyId: 's', epoch: 2, runId: 'r',
+    prepared: {
+      approval_id: 'review', expires_at: new Date(5000).toISOString(),
+      binding: { kind: 'launch_run', run_id: 'r', project_id: 'ledger', project_root: '/repo',
+        protocol_epoch: 2, study_id: 's', study_title: 'Baseline', source_digest: 'source', approval_digest: 'approval',
+        spec: { name: 'Train', command: ['python3', 'train.py'], timeout_seconds: 60 } },
+    },
+  };
+  assert.equal(reviewIssue(launch, 4999), null);
+  assert.ok(reviewIssue(launch, 5000));
+  for (const changed of [{ projectRoot: '/elsewhere' }, { runId: 'other' }, { studyId: 'other' }, { epoch: 3 }]) {
+    assert.ok(reviewIssue({ ...launch, ...changed }, 4999));
+  }
+  for (const changed of [{ source_digest: '' }, { approval_digest: '' }]) {
+    const prepared = { ...launch.prepared, binding: { ...launch.prepared.binding, ...changed } };
+    assert.ok(reviewIssue({ ...launch, prepared }, 4999));
+  }
+});

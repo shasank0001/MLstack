@@ -1,5 +1,5 @@
 import { checkAgent } from '../api.js';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AssistantRuntimeProvider, ThreadPrimitive, useAuiState, useExternalStoreRuntime,
   type ThreadMessageLike,
@@ -10,6 +10,7 @@ import type {
   ChatAttachmentInput,
   ChatAttachmentMeta,
   ChatMessage,
+  ChatProposal,
   ChatPanelProps,
 } from '../types.js';
 import { Copy, RichText } from './RichText.js';
@@ -110,7 +111,7 @@ export function toThreadMessage(message: ChatMessage): ThreadMessageLike {
   return {
     ...base,
     content: [...calls.values(), { type: 'text', text }],
-    metadata: { custom: { mode, decisions, status } },
+    metadata: { custom: { mode, decisions, status, proposal: message.proposal } },
     status: status === 'running' ? { type: 'running' }
       : status === 'cancelled' ? { type: 'incomplete', reason: 'cancelled' }
       : status === 'failed' || status === 'timeout' ? { type: 'incomplete', reason: 'error', error: text }
@@ -137,9 +138,13 @@ export const ActivityShimmerOverlay: React.FC<{ active: boolean; children: React
   </span>
 );
 
+const ProposalAction = createContext<ChatPanelProps['onProposeRun']>(undefined);
+
 function Message() {
+  const onPropose = useContext(ProposalAction);
   const message = useAuiState(s => s.message);
   const custom = message.metadata.custom;
+  const proposal = custom.proposal as ChatProposal | undefined;
   const user = message.role === 'user';
   const text = message.content.map(part => part.type === 'text' ? part.text : '').join('');
   const toolRows = message.content.flatMap(part => part.type === 'tool-call'
@@ -204,6 +209,16 @@ function Message() {
     <div className="answer-body">
       <RichText text={text} />
     </div>
+    {proposal && onPropose && custom.mode === 'act' && (
+      <div className="run-action">
+        <div><strong>{proposal.name}</strong>
+          <small>{proposal.run_id ? proposal.run_id : 'Save for review. Training requires Desktop approval.'}</small>
+        </div>
+        <button type="button" className="btn-primary" onClick={() => void onPropose(proposal)}>
+          {proposal.run_id ? 'View run' : 'Propose run'}
+        </button>
+      </div>
+    )}
     <div className="answer-meta">
       <span className="mode-tag">{String(custom.mode)}</span>
       {isRunning && (
@@ -514,7 +529,9 @@ export default function AgentChat(props: ChatPanelProps) {
           <button disabled={!!draft} onClick={() => onDraftChange('Review the study contract and explain what is missing before Auto Mode.')}>Check readiness</button>
           <button disabled={!!draft} onClick={() => onDraftChange('Review the baseline and propose the next hypothesis.')}>Explore the baseline</button></>}
         </div>}
-        <ThreadPrimitive.Messages components={components} />
+        <ProposalAction.Provider value={busy ? undefined : props.onProposeRun}>
+          <ThreadPrimitive.Messages components={components} />
+        </ProposalAction.Provider>
       </ThreadPrimitive.Viewport>
       <div className="compose-dock">
         <ThreadPrimitive.ScrollToBottom className="scroll-to-end" aria-label="Scroll to end">

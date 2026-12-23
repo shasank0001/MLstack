@@ -9,6 +9,7 @@ import { AutoModeBar } from './components/AutoModeBar.js';
 import { EvidenceAndDecision } from './components/EvidenceAndDecision.js';
 import { ReplicationPlan } from './components/ReplicationPlan.js';
 import { ComparisonMetrics } from './components/ComparisonMetrics.js';
+import { RunLaunch } from './components/RunLaunch.js';
 import { ExperimentInspector } from './components/ExperimentInspector.js';
 import { ReadinessCard } from './components/ReadinessCard.js';
 import { RecoveryBanner } from './components/RecoveryBanner.js';
@@ -1366,6 +1367,7 @@ function WorkspaceStage({
         role: 'assistant',
         mode: res.mode,
         text: res.result.summary,
+        proposal: res.proposal,
         events: res.events,
         timestamp: new Date().toISOString(),
       };
@@ -1439,6 +1441,10 @@ function WorkspaceStage({
   const visibleComparison = resolveComparisonForSelection(comparisonState, currentCompareOwner);
   const baselineRunId = decision?.report?.baseline_run?.id ?? selectedStudy?.root_run_id ?? null;
   const recommendedRunId = decision?.report?.recommended_run?.id ?? null;
+  const interactive = adaptive && !remoteMonitor && selectedStudy?.mode === 'interactive' && selectedStudy.status === 'active';
+  const proposed = interactive && !runsError && runs.find(run =>
+    run.id === selectedRunId && run.study_id === selectedStudyId && run.kind === 'managed' &&
+    run.status === 'proposed' && run.protocol_epoch === (selectedStudy.protocol_epoch ?? 1));
   const resolvedProjectRoot = health?.project ?? projectRoot ?? null;
 
   const evidenceAnchor = useRef<HTMLDivElement>(null);
@@ -1748,6 +1754,16 @@ function WorkspaceStage({
           baselineRunId={baselineRunId}
           recommendedRunId={recommendedRunId}
           runDetailState={visibleRunDetail}
+          launchAction={proposed && <RunLaunch
+            key={JSON.stringify([projectId, selectedStudyId, proposed.id, proposed.protocol_epoch])}
+            projectRoot={resolvedProjectRoot} run={proposed} busy={busy || currentChatBusy || remoteBusy}
+            prepare={() => handlePrepare(() => api.prepareLaunch(proposed.id))}
+            discard={() => { void api.invalidate().catch(() => {}); }}
+            launch={async prepared => {
+              const result = await runAction(res => `Started job ${res.job_id}.`, () => api.launchRun(prepared));
+              if (result.ok) loadRunDetail(result.value.run_id, { isBackgroundRefresh: false, force: true });
+            }}
+          />}
           comparisonState={visibleComparison}
           comparisonMetrics={adaptive && visibleComparison.result && currentCompareOwner && (
             <ComparisonMetrics key={JSON.stringify(currentCompareOwner)} load={fetchRunDetail}
@@ -2176,6 +2192,23 @@ function WorkspaceStage({
                 onDraftChange={updateDraft}
                 busy={currentChatBusy || remoteBusy}
                 onSend={handleSendChat}
+                onProposeRun={interactive && !busy ? async proposal => {
+                  if (proposal.run_id) return inspect(proposal.run_id);
+                  const result = await runAction('Run proposed. Review it in Desktop before launch.',
+                    () => api.proposeChatRun(proposal.turn_id));
+                  if (!result.ok) return;
+                  const runId = result.value.run_id;
+                  setChatState(prev => ({
+                    ...prev,
+                    messagesByScope: {
+                      ...prev.messagesByScope,
+                      [currentScope]: (prev.messagesByScope[currentScope] ?? []).map(message =>
+                        message.proposal?.turn_id === proposal.turn_id
+                          ? { ...message, proposal: { ...proposal, run_id: runId } } : message),
+                    },
+                  }));
+                  inspect(runId);
+                } : undefined}
                 onCancel={remoteBusy && !pending?.has(key) ? undefined : handleCancelChat}
               />
             </React.Suspense>
