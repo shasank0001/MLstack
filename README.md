@@ -6,12 +6,12 @@ MLStack gives AI coding agents (**Antigravity**, **Mistral Vibe**, **Codex**, **
 
 **v2.0.0-rc.1 · Apache-2.0 · Linux · Node.js 22.19+ · Electron Desktop (`AppImage`/`.deb`) · SQLite WAL**
 
-[Quick start](#quick-start) · [Desktop App & Workbench](#desktop-app--workbench) · [Control plane (`mlctl`)](#control-plane-mlctl) · [Multi-provider & Mobile](#multi-provider-subscriptions--mobile-supervision) · [Documentation](#documentation) · [Development](#development)
+[Quick start](#quick-start) · [Desktop App & Workbench](#desktop-app--workbench) · [Control plane (`mlctl`)](#control-plane-mlctl) · [MCP (`T3 Code` / `agy`)](docs/mcp.md) · [Multi-provider & Mobile](#multi-provider-subscriptions--mobile-supervision) · [Documentation](#documentation) · [Development](#development)
 
 ## What MLStack v2.0 Does
 
 - **Two-plane architecture (`mlstackd` + Interactive Workbench):** Relaxed subscription-backed coding UX with syntax-highlighted diffs (`@pierre/diffs`), collapsible tool disclosures (`@base-ui/react`), image/text attachments, `Cmd+K` palette, and "Open in IDE" launcher — strictly separated from the governed ML plane (`ledger.db`, TOCTOU approvals, `immutable_paths` locks, and branch-only Apply).
-- **Multi-provider subscriptions & `mlstack-mcp`:** Drive Antigravity (`agy acp`), Mistral Vibe (`vibe-acp`), Codex (`codex app-server`, ChatGPT subscription), Claude Code (`claude`), Gemini CLI, or custom ACP Registry agents (`MLSTACK_ACP_PROVIDERS_JSON`) with zero silent substitution or paid API fallback. Headless `mlstack-mcp` (`POST /api/mcp`) exposes read/propose ML tools and read-only cross-provider subagent delegation (`delegate_task`) while strictly blocking approvals, unlocks, applies, and launches.
+- **Multi-provider subscriptions & `mlstack-mcp`:** Drive Antigravity (`agy acp`), Mistral Vibe (`vibe-acp`), Codex (`codex app-server`, ChatGPT subscription), Claude Code (`claude`), Gemini CLI, or custom ACP Registry agents (`MLSTACK_ACP_PROVIDERS_JSON`) with zero silent substitution or paid API fallback. Use MLStack as an external **stdio MCP server** (`mlctl mcp`) inside **T3 Code** and **Antigravity (`agy`)** via `mlctl integrate` ([MCP & External Hosts](docs/mcp.md)), or over authenticated daemon HTTP (`POST /api/mcp`), strictly blocking approvals, unlocks, applies, and launches.
 - **Autonomous Study Mode & Anti-reward-hacking:** Study-level human approval binds a fixed command template, hard run/wall-time caps, `immutable_paths` (SHA-256 + `bwrap` read-only overlays), `mutable_paths`, isolated git worktrees, and symlinked read-only dataset/HF caches (`symlink_caches`). Two-phase `train → eval` evaluates in a read-only worktree; mid-training `checkpoint_saved` events queue standalone `job_kind: "eval"` runs; `eval_peeks` tracks split reuse across `protocol_epoch` bumps.
 - **Zero-token watchdogs & statistical rigor:** Detached per-job supervisors survive Desktop quit or browser disconnect, stream `metrics.jsonl` (`python/mlstack_log.py`), poll GPU utilization/VRAM (honoring `CUDA_VISIBLE_DEVICES`), enforce Tier 1/2 watchdogs (NaN/Inf, CUDA OOM, sustained GPU+CPU idle, wall-time, divergence, flatlining), and compute deterministic paired/unpaired bootstrap CIs (`n >= 5`), `rliable` Probability of Improvement, exact/MC paired permutation p-values, and comparability tiers (`strict_matched`, `label_matched_budget_differs`, `unmatched`).
 - **Tailscale / Local LAN mobile supervision:** Single-use 5-minute QR pairing issues a port-scoped `HttpOnly; SameSite=Lax` `remote-monitor` cookie allowing `read`, `pause`, `steer`, `resume`, and `stop` over Tailscale Serve HTTPS or `--allow-private-network` LAN — returning HTTP **403** on `approve`, `unlock`, `apply`, and `auto-mode/start`.
@@ -93,6 +93,11 @@ node dist/mlctl.js compare <base_id> <cand_id> --json
 node dist/mlctl.js study promote <study_id> --runs <id1,id2> --json
 node dist/mlctl.js study apply <study_id> --run <run_id> --dialog
 node dist/mlctl.js study report <study_id> --out report.html --json
+
+# External hosts (T3 Code & Antigravity stdio MCP + plugin)
+node dist/mlctl.js mcp [--project /abs/path/to/repo]
+node dist/mlctl.js integrate antigravity --scope global
+node dist/mlctl.js integrate t3code --print
 ```
 
 See [mlctl & Autonomous Studies](docs/mlctl.md) for the full command reference, study config schema, sandbox options, and unlock escape hatch.
@@ -113,6 +118,7 @@ See [mlctl & Autonomous Studies](docs/mlctl.md) for the full command reference, 
 | [Metrics & Error Slices](docs/metrics.md) | `metrics.jsonl` streaming, `mlstack_log.py`, `eval_slices.json`, statistical comparison |
 | [Artifacts & Telemetry](docs/artifacts.md) | Immutable capture manifests, GPU/CUDA/lockfile env probing, MLflow & Trackio sinks |
 | [Workflows & Skills](docs/workflows.md) | `discuss`/`plan`/`act` modes, `/ml` routes, bundled skills & profiles |
+| [MCP & External Hosts](docs/mcp.md) | Stdio MCP (`mlctl mcp`), T3 Code & Antigravity (`agy`) setup via `mlctl integrate`, approval loop |
 | [Memory & Research](docs/memory.md) | Scoped local SQLite preferences (`user`/`project`) and freeform `research/**/*.md` |
 | [Documentation Index](docs/README.md) | Current guides, architecture records, and historical notes |
 | [Project Plan](plan.md) | Full milestone tracker (Sprints 0–23) |
