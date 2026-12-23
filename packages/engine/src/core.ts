@@ -17,6 +17,7 @@ import { captureRunArtifacts, selectedArtifactPath } from './artifacts.js';
 import { Store, id, now } from './store.js';
 import { saveEvidence, readEvidence, readTail } from './evidence.js';
 import { provenance, executionDigest, projectPath, runWorkspaceRoot, validateSpec } from './provenance.js';
+import { assertSafeProjectPath } from './path-safety.js';
 import type { Run, Study } from './types.js';
 
 export { runWorkspaceRoot } from './provenance.js';
@@ -43,7 +44,7 @@ export function propose(store: Store, studyId: string, input: unknown): Run {
   if (spec.baseline_run_id) store.run(spec.baseline_run_id);
   if (spec.parent_run_id) store.run(spec.parent_run_id);
   for (const file of spec.artifacts ?? []) selectedArtifactPath(store.root, file);
-  if (spec.metrics_file) projectPath(store.root, spec.metrics_file);
+  if (spec.metrics_file) assertSafeProjectPath(store.root, spec.metrics_file, { label: 'Metrics file', requireExisting: false });
   const run: Run = {
     id: id('run'), study_id: studyId, kind: 'managed', evidence_provenance: 'managed', spec, provenance: provenance(store.root, spec),
     status: 'proposed', ingestion: 'pending', ingestion_error: null, approval_digest: null, approved_at: null,
@@ -71,12 +72,33 @@ export function approve(store: Store, runId: string, expectedDigest?: string): R
   });
 }
 
+export function formatRunApprovalReview(runId: string, projectRoot: string, spec: RunSpec, sourceDigest: string): string {
+  const argvLines = spec.command.map((arg, idx) => `  [${idx}] ${arg}`).join('\n');
+  const evalLines = spec.eval_command?.length
+    ? `\nEval command argv:\n${spec.eval_command.map((arg, idx) => `  [${idx}] ${arg}`).join('\n')}`
+    : '';
+  const warnings: string[] = [];
+  const allCmds = [spec.command, ...(spec.eval_command ? [spec.eval_command] : [])];
+  for (const cmd of allCmds) {
+    const exe = (cmd[0] ?? '').split('/').at(-1) ?? '';
+    const hasInlineFlag = cmd.some(a => a === '-c' || a === '-e' || a === '--eval');
+    if (hasInlineFlag && (/^(?:sh|bash|zsh|dash|fish)$/.test(exe) || /^python(?:\d+(?:\.\d+)*)?$/.test(exe) || exe === 'node')) {
+      warnings.push(`WARNING: Command uses inline code execution (${exe} with -c/-e). Inspect carefully before confirming.`);
+    }
+    if (cmd.some(a => a.length > 200)) {
+      warnings.push('WARNING: Command contains a long argument (>200 chars). Scroll through the full argv before confirming.');
+    }
+  }
+  const warningBlock = warnings.length ? `\n${[...new Set(warnings)].join('\n')}\n` : '';
+  return `Approve run ${runId}?\nProject root: ${projectRoot}\nWorking directory: ${projectRoot}\nCommand argv (${spec.command.length} args):\n${argvLines}${evalLines}${warningBlock}\n${JSON.stringify(spec, null, 2)}\nSource digest: ${sourceDigest}\n`;
+}
+
 export async function approveWithConfirmation(store: Store, runId: string, confirm: Confirm): Promise<boolean> {
   const run = store.run(runId);
   if (run.kind !== 'managed' || !['proposed', 'approved'].includes(run.status) || store.jobFor(runId)) throw new Error('Only unlaunched managed runs can be approved');
   const source = provenance(store.root, run.spec);
   const digest = executionDigest(run.spec, source);
-  const accepted = await confirm(`Approve run ${runId}?\n${JSON.stringify(run.spec, null, 2)}\nSource digest: ${source.source_digest}\nWorking directory: ${store.root}\n`, { kind: 'run', run_id: runId, spec: run.spec });
+  const accepted = await confirm(formatRunApprovalReview(runId, store.root, run.spec, source.source_digest), { kind: 'run', run_id: runId, spec: run.spec });
   if (!accepted) { store.transaction(() => store.event('run.declined', runId, { author: 'user' })); return false; }
   approve(store, runId, digest);
   return true;

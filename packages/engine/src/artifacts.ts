@@ -6,6 +6,7 @@ import { artifactLimits, type ArtifactCapture, type CaptureManifest, type Captur
 import { now, type Store } from './store.js';
 import { readEvidence, sha256RegularFileStream, verifyCheckpointRef } from './evidence.js';
 import { isGpuCapableLauncher, isPythonExecutable, runWorkspaceRoot } from './provenance.js';
+import { assertNoSecretPathSegments } from './path-safety.js';
 import type { Run } from './types.js';
 
 export { artifactLimits };
@@ -46,6 +47,7 @@ export function selectedArtifactPath(root: string, file: string): string {
     }
   }
   if (existsSync(target) && realpathSync(target) !== target) throw new Error('Artifact path must be canonical');
+  assertNoSecretPathSegments(file, 'Artifact');
   return target;
 }
 

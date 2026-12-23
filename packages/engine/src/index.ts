@@ -1,4 +1,5 @@
 export * from './types.js';
+export * from './path-safety.js';
 export * from './provenance.js';
 export * from './legacy-export.js';
 export * from './process.js';

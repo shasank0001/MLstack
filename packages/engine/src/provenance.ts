@@ -3,6 +3,7 @@ import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'n
 import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import type { Provenance, RunSpec } from '@mlstack/contracts';
+import { assertNoSecretPathSegments, isForbiddenSecretSegment } from './path-safety.js';
 import type { Run } from './types.js';
 export { validateProtocol, validateSpec } from '@mlstack/contracts';
 
@@ -66,7 +67,7 @@ export function provenance(root: string, spec: RunSpec): Provenance {
   const fileSet = new Set<string>();
   function walk(dir: string) {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      if (ignored.has(entry.name) || entry.isSymbolicLink()) continue;
+      if (ignored.has(entry.name) || entry.isSymbolicLink() || isForbiddenSecretSegment(entry.name)) continue;
       const path = resolve(dir, entry.name);
       if (entry.isDirectory()) walk(path);
       else if (entry.isFile() && sourceExtensions.has(extname(path))) fileSet.add(relative(root, path));
@@ -89,6 +90,7 @@ export function provenance(root: string, spec: RunSpec): Provenance {
     if (!info.isFile() || path !== resolve(root, file) || /[\p{Cc}\p{Cf}]/u.test(file) || file.normalize('NFKC') !== file) {
       throw new Error('Source paths must identify unambiguous regular files without symlinks');
     }
+    assertNoSecretPathSegments(file.replace(/\\/g, '/'), 'Source');
     size += info.size;
     if (size > 32 * 1024 * 1024) throw new Error('Source snapshot exceeds 32 MiB: narrow source_files');
     hash.update(file).update('\0').update(readFileSync(path)).update('\0');

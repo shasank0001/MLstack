@@ -5,7 +5,8 @@ import { join, resolve } from 'node:path';
 import { resolveJobKind, type Provenance, type RunSpec } from '@mlstack/contracts';
 import { Store, id, now } from './store.js';
 import { assertApproval, ingest, metricsPath, runDirectory } from './core.js';
-import { provenance, executionDigest, projectPath, validateSpec } from './provenance.js';
+import { provenance, executionDigest, validateSpec } from './provenance.js';
+import { assertSafeProjectPath } from './path-safety.js';
 import { selectedArtifactPath } from './artifacts.js';
 import { assertAutonomousRunMatchesStudy, assertAutonomousStudyReady, verifyWorktreeLocks } from './study.js';
 import { archiveRunDiff, commitWorktreeSnapshot, gitRefExists } from './worktree.js';
@@ -208,7 +209,7 @@ function validateInteractiveRunSpec(store: Store, run: Run): RunSpec {
     }
   }
   for (const file of validated.artifacts ?? []) selectedArtifactPath(store.root, file);
-  if (validated.metrics_file) projectPath(store.root, validated.metrics_file);
+  if (validated.metrics_file) assertSafeProjectPath(store.root, validated.metrics_file, { label: 'Metrics file', requireExisting: false });
   if (validated.baseline_run_id) store.run(validated.baseline_run_id);
   if (validated.parent_run_id) store.run(validated.parent_run_id);
   return validated;
