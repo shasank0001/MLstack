@@ -9,6 +9,7 @@ import {
   type StudyStatePacket,
 } from '@mlstack/autonomy';
 import { conflict } from '../history.js';
+import { parseChatProposal, proposeChatRun } from '../chat-proposal.js';
 import {
   emptyOnboardingPacket,
   parseMode,
@@ -369,6 +370,13 @@ export async function handleChatRoutes(
     return true;
   }
 
+  if (method === 'POST' && pathname === '/api/chat/propose' && scoped) {
+    ctx.requireScope(session, 'write');
+    const body = await readJsonBody(req);
+    sendJson(res, 200, proposeChatRun(ctx, body));
+    return true;
+  }
+
   if (method === 'POST' && pathname === '/api/chat/turn') {
     ctx.requireScope(session, 'write');
     const body = await readJsonBody(req);
@@ -485,7 +493,9 @@ export async function handleChatRoutes(
     };
     if (record?.existing) {
       const { status, answer } = record.existing;
-      sendJson(res, status === 'running' ? 202 : 200, { ...envelope, result: { status, summary: answer }, events: [] });
+      sendJson(res, status === 'running' ? 202 : 200, {
+        ...envelope, result: { status, summary: answer }, events: [], proposal: ctx.history.proposal(record.existing),
+      });
       return true;
     }
     if (ctx.activeChatTurns.has(key)) conflict('Turn already active');
@@ -571,8 +581,14 @@ export async function handleChatRoutes(
       turnEvents.length = 0;
     }
     const sanitized = sanitizeInteractiveTurnResult(result, turnEvents);
-    if (record?.turn) ctx.history.finish(record.turn, sanitized.result.status, sanitized.result.summary, sanitized.events);
-    if (!res.writableEnded) sendJson(res, 200, { ...envelope, ...sanitized });
+    const eligible = record?.turn && mode === 'act' && studyId &&
+      packet.study.mode === 'interactive' && packet.study.status === 'active' &&
+      (result.status === 'completed' || result.status === 'proposed') &&
+      ![...turnEvents, ...(result.events ?? [])].some(e => e.type === 'permission' && !e.allowed);
+    const spec = eligible ? parseChatProposal(ctx.history.clean(sanitized.result.summary)) : null;
+    const proposal = spec ? { turn_id: turnId, name: spec.name } : undefined;
+    if (record?.turn) ctx.history.finish(record.turn, sanitized.result.status, sanitized.result.summary, sanitized.events, proposal);
+    if (!res.writableEnded) sendJson(res, 200, { ...envelope, ...sanitized, proposal });
     return true;
   }
 

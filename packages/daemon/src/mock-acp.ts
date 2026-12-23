@@ -219,7 +219,9 @@ export class MockAntigravityAcpAdapter implements AgentAdapter {
     }
 
     let reply: string;
-    if (promptLower.includes('onboard') || promptLower.includes('setup') || promptLower.includes('baseline')) {
+    if (mode === 'act' && request.persistTranscript === false && /^\s*```mlstack-proposal\s*\n/i.test(request.prompt)) {
+      reply = 'Offline draft from the supplied specification. Review it before proposing.\n\n' + request.prompt.trim();
+    } else if (promptLower.includes('onboard') || promptLower.includes('setup') || promptLower.includes('baseline')) {
       reply = [
         '### Onboarding Summary (Offline Mock ACP)',
         '- **Step 1:** Verify or import historical runs (`mlctl run import`) or launch a managed baseline (`mlctl run propose` -> `approve` -> `launch`).',

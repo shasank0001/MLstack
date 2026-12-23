@@ -5,6 +5,7 @@ import { dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { publicText, type SafeUiTurnEvent } from './sanitize.js';
 import { isProcessAlive, readDaemonRuntimeFile } from './runtime-file.js';
+import type { ChatProposal } from './chat-proposal.js';
 
 export type StorageStatusReason = 'database_locked' | 'permissions' | 'schema';
 
@@ -312,7 +313,7 @@ export class History {
         : undefined;
       return [{ ...common, id: 'u-' + r.id, role: 'user', text: r.prompt, ...(attachments ? { attachments } : {}) },
         { ...common, id: 'a-' + r.id, role: 'assistant', text: r.answer, status: r.status,
-          evidence, events: refs.tools ?? [] }];
+          evidence, events: refs.tools ?? [], ...(refs.proposal ? { proposal: refs.proposal } : {}) }];
     }) };
   }
 
@@ -382,7 +383,18 @@ export class History {
     r.saved = 1;
   }
 
-  finish(turn: Turn, status: string, answer: string, events: SafeUiTurnEvent[] = []) {
+  proposal(turn: Turn): ChatProposal | undefined {
+    return JSON.parse(turn.evidence).proposal;
+  }
+
+  bindProposal(turn: Turn, runId: string) {
+    const refs = JSON.parse(turn.evidence);
+    refs.proposal.run_id = runId;
+    turn.evidence = JSON.stringify(refs);
+    if (turn.saved) this.persist(turn);
+  }
+
+  finish(turn: Turn, status: string, answer: string, events: SafeUiTurnEvent[] = [], proposal?: ChatProposal) {
     const tools = events.filter(e => e.type === 'tool_call' || e.type === 'tool_result')
       .slice(0, 32).map(e => ({ type: e.type, name: this.clean(e.name ?? 'Tool'), callId: e.callId,
         status: e.type === 'tool_call' ? e.status : undefined, timestamp: turn.timestamp }));
@@ -395,6 +407,7 @@ export class History {
     turn.evidence = JSON.stringify({
       runs,
       tools,
+      ...(proposal ? { proposal } : {}),
       ...(attachments ? { attachments } : {}),
       ...(agent ? { agent } : {}),
     });

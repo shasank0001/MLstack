@@ -300,3 +300,55 @@ test('workspace overview and explicit setup retain onboarding identity and scope
     assert.equal((await api('/studies')).studies.length, 0);
   } finally { await server.close(); }
 });
+
+test('interactive run proposals require one successful Act reply and never trust client commands', async t => {
+  const { root } = fixture(t);
+  const store = new Store(root);
+  const study_id = createStudy(store, 'Interactive', 'Reduce loss').id;
+  store.close();
+  writeFileSync(join(root, 'train.py'), '# Offline fixture');
+  const spec = {
+    name: 'Tiny baseline', command: ['python3', 'train.py'], timeout_seconds: 60, source_files: ['train.py'],
+    metric: 'accuracy', direction: 'maximize', protocol: { dataset: 'test', split: 'val', evaluation: 'v1' },
+  };
+  const block = '```mlstack-proposal\n' + JSON.stringify(spec) + '\n```';
+  const adapter: AgentAdapter = { name: 'draft', async runTurn(req) {
+    const context = buildAcpTurnPrompt(req);
+    assert.equal(context.text.includes('Return one fenced mlstack-proposal'), req.permissions.mode === 'act');
+    assert.equal(req.permissions.allow_execution, false);
+    if (req.prompt === 'denied') req.onEvent?.({
+      type: 'permission', allowed: false, action: 'execute', reason: 'Denied',
+      requestId: 'deny', timestamp: new Date().toISOString(),
+    });
+    const summary = req.prompt === 'duplicate' ? block + '\n' + block
+      : req.prompt === 'bad' ? block.replace('train.py', '[redacted]') : block;
+    return { status: req.prompt === 'failed' ? 'failed' : 'proposed', summary, transcriptRef: null };
+  } };
+  const server = await createWorkbenchServer({ projectRoot: root, port: 0, adapter });
+  t.after(() => server.close());
+  const api = client(server);
+  const project_id = (await api('/projects')).launch;
+  const base = '/projects/' + project_id;
+  const thread_id = (await api(base + '/threads', { study_id }, 201)).id;
+  const scope = { thread_id, study_id, project_id };
+  const draft = async (turn_id: string, mode = 'act') => (await api(base + '/chat/turn',
+    { ...scope, turn_id, mode, prompt: turn_id, client_id: 'test' })).proposal;
+  for (const turn_id of ['plan', 'discuss', 'failed', 'denied', 'duplicate', 'bad']) {
+    assert.equal(await draft(turn_id, ['plan', 'discuss'].includes(turn_id) ? turn_id : 'act'), undefined);
+    await api(base + '/chat/propose', { ...scope, turn_id }, 409);
+  }
+  assert.deepEqual(await draft('good'), { turn_id: 'good', name: spec.name });
+  const request = { ...scope, turn_id: 'good', command: ['ignored'] };
+  await api(base + '/chat/propose', { ...request, study_id: 'wrong' }, 409);
+  await api(base + '/chat/propose', { ...request, project_id: 'wrong' }, 409);
+  assert.equal((await api(base + '/status')).runs_count, 0);
+  const { run_id } = await api(base + '/chat/propose', request);
+  assert.equal((await api(base + '/chat/propose', request)).run_id, run_id);
+  assert.equal((await api(base + '/threads/' + thread_id)).messages.at(-1).proposal.run_id, run_id);
+  const check = new Store(root);
+  try {
+    assert.equal(check.run(run_id).status, 'proposed');
+    assert.deepEqual(check.run(run_id).spec.command, spec.command);
+    assert.equal(check.jobFor(run_id) ?? null, null);
+  } finally { check.close(); }
+});
