@@ -1,0 +1,810 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  approve,
+  createAutonomousStudy,
+  createStudy,
+  importExternalRun,
+  pauseStudy,
+  propose,
+  runDirectory,
+  stopStudy,
+  Store,
+  type Job,
+  type Run,
+} from '@mlstack/engine';
+import {
+  ApprovalBindingStore,
+  createDaemonServer,
+  type LaunchRunApprovalReviewBinding,
+} from '@mlstack/daemon';
+
+process.env.MLSTACK_PYTHON = '/nonexistent/mlstack-test-python';
+process.env.MLSTACK_GPU_IDS = 'none';
+
+interface PreparedLaunchResponse {
+  approval_id: string;
+  created_at: string;
+  expires_at: string;
+  binding: LaunchRunApprovalReviewBinding;
+  prompt: string;
+}
+
+interface CommitLaunchResponse {
+  launched: boolean;
+  already_launched: boolean;
+  duplicate: boolean;
+  project_id: string;
+  study_id: string;
+  run_id: string;
+  job_id: string;
+  approval_digest: string;
+  source_digest: string;
+  job: { id: string; run_id: string; status: string };
+}
+
+function withIsolatedState(t: { after: (fn: () => void | Promise<void>) => void }): {
+  dir: string;
+  onCleanup: (fn: () => void | Promise<void>) => void;
+} {
+  const dir = mkdtempSync(join(tmpdir(), 'mlstack-launch-appr-'));
+  const prevState = process.env.XDG_STATE_HOME;
+  process.env.XDG_STATE_HOME = join(dir, 'xdg-state');
+  const cleanups: Array<() => void | Promise<void>> = [];
+  const onCleanup = (fn: () => void | Promise<void>) => {
+    cleanups.push(fn);
+  };
+  t.after(async () => {
+    let firstError: unknown;
+    for (let i = cleanups.length - 1; i >= 0; i -= 1) {
+      try {
+        await cleanups[i]!();
+      } catch (err) {
+        if (firstError === undefined) firstError = err;
+      }
+    }
+    if (prevState === undefined) delete process.env.XDG_STATE_HOME;
+    else process.env.XDG_STATE_HOME = prevState;
+    try {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    } catch (err) {
+      if (firstError === undefined) firstError = err;
+    }
+    if (firstError !== undefined) throw firstError;
+  });
+  return { dir, onCleanup };
+}
+
+function initFixtureRepo(dir: string, name = 'repo'): string {
+  const repo = join(dir, name);
+  execFileSync('mkdir', ['-p', repo]);
+  writeFileSync(join(repo, '.gitignore'), '.mlstack/\nlaunches*.txt\n');
+  writeFileSync(
+    join(repo, 'train.js'),
+    [
+      "const fs = require('node:fs');",
+      "const marker = process.argv[2] || 'launches.txt';",
+      "fs.appendFileSync(marker, 'once\\n');",
+      'const doc = { schema_version: 1, metrics: [{ name: "val_acc", value: 0.875, step: 1 }] };',
+      'if (process.env.MLSTACK_METRICS_PATH) fs.writeFileSync(process.env.MLSTACK_METRICS_PATH, JSON.stringify(doc));',
+      "console.log('fixture run complete');",
+      '',
+    ].join('\n'),
+  );
+  writeFileSync(join(repo, 'eval.py'), 'FIXED = 1\n');
+  execFileSync('git', ['init', '-b', 'main'], { cwd: repo, stdio: 'pipe' });
+  execFileSync('git', ['config', 'user.name', 'Launch Test'], { cwd: repo, stdio: 'pipe' });
+  execFileSync('git', ['config', 'user.email', 'launch@local'], { cwd: repo, stdio: 'pipe' });
+  execFileSync('git', ['add', '-A'], { cwd: repo, stdio: 'pipe' });
+  execFileSync('git', ['commit', '-m', 'init'], { cwd: repo, stdio: 'pipe' });
+  return repo;
+}
+
+function makeFixtureSpec(name: string, markerFile = 'launches.txt', extra: Record<string, unknown> = {}) {
+  return {
+    name,
+    command: [process.execPath, 'train.js', markerFile],
+    metric: 'val_acc',
+    direction: 'maximize' as const,
+    protocol: { dataset: 'synthetic-v1', split: 'val', evaluation: 'accuracy' },
+    timeout_seconds: 30,
+    seed: 7,
+    ...extra,
+  };
+}
+
+async function waitForSettledRun(repo: string, runId: string, timeoutMs = 15_000): Promise<{ run: Run; job: Job | undefined }> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const store = new Store(repo, { readOnly: true });
+    try {
+      const run = store.run(runId);
+      const job = store.jobFor(runId);
+      const jobDone = !job || ['exited', 'failed', 'terminated', 'unreconciled'].includes(job.status);
+      if (run.status !== 'active' && run.ingestion !== 'pending' && jobDone) {
+        return { run, job };
+      }
+    } finally {
+      store.close();
+    }
+    await new Promise(resolve => setTimeout(resolve, 40));
+  }
+  throw new Error(`Timed out waiting for run ${runId} to settle`);
+}
+
+function commitBodyFromPrepared(prepared: PreparedLaunchResponse, overrides: Record<string, unknown> = {}) {
+  return {
+    confirmed: true,
+    approval_id: prepared.approval_id,
+    project_id: prepared.binding.project_id,
+    study_id: prepared.binding.study_id,
+    run_id: prepared.binding.run_id,
+    approval_digest: prepared.binding.approval_digest,
+    source_digest: prepared.binding.source_digest,
+    ...overrides,
+  };
+}
+
+test('interactive run launch enforces desktop-admin approve scope ONLY across scoped and unscoped routes', async t => {
+  const { dir, onCleanup } = withIsolatedState(t);
+  const repo = initFixtureRepo(dir);
+  const staticDir = join(dir, 'static');
+  execFileSync('mkdir', ['-p', staticDir]);
+  writeFileSync(join(staticDir, 'index.html'), '<html><head><title>Test</title></head><body>ok</body></html>');
+
+  const store = new Store(repo);
+  const study = createStudy(store, 'Interactive Scope Study', 'Verify desktop-admin approve-only access');
+  const run = propose(store, study.id, makeFixtureSpec('scope-run', 'launches-scope.txt'));
+  store.close();
+
+  const adminToken = randomBytes(32).toString('hex');
+  const handle = await createDaemonServer({
+    projectRoot: repo,
+    port: 0,
+    mockAcp: true,
+    adminToken,
+    browserLocal: true,
+    staticDir,
+  });
+  onCleanup(() => handle.close());
+
+  const html = await (await fetch(`${handle.url}/`)).text();
+  const browserToken = html.match(/name="mlstack-session-token" content="([^"]+)"/)?.[1];
+  assert.ok(browserToken, 'expected browser-local token in HTML');
+  const remote = handle.issueRemoteMonitorToken();
+
+  const regRes = await fetch(`${handle.url}/api/projects`, {
+    headers: { 'X-MLStack-Token': adminToken },
+  });
+  assert.equal(regRes.status, 200);
+  const { launch: projectId } = (await regRes.json()) as { launch: string };
+
+  const unauthorizedCallers: Array<{ label: string; headers: Record<string, string> }> = [
+    { label: 'anonymous', headers: {} },
+    {
+      label: 'browser-local',
+      headers: {
+        'X-MLStack-Token': browserToken,
+        Origin: handle.url,
+        'Sec-Fetch-Site': 'same-origin',
+      },
+    },
+    { label: 'remote-monitor', headers: { 'X-MLStack-Token': remote.token } },
+    { label: 'coordinator', headers: { 'X-MLStack-Token': handle.coordinatorToken } },
+  ];
+
+  for (const prefix of ['/api', `/api/projects/${projectId}`]) {
+    for (const caller of unauthorizedCallers) {
+      const prepRes = await fetch(`${handle.url}${prefix}/runs/${run.id}/launch/prepare`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-MLStack-Client': 'tab-auth', ...caller.headers },
+        body: JSON.stringify({ study_id: study.id, project_id: projectId }),
+      });
+      assert.equal(prepRes.status, 403, `${caller.label} MUST receive 403 on ${prefix}/runs/:id/launch/prepare`);
+
+      const launchRes = await fetch(`${handle.url}${prefix}/runs/${run.id}/launch`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-MLStack-Client': 'tab-auth', ...caller.headers },
+        body: JSON.stringify({
+          confirmed: true,
+          approval_id: 'appr-forged',
+          project_id: projectId,
+          study_id: study.id,
+          run_id: run.id,
+          approval_digest: '0'.repeat(64),
+          source_digest: '0'.repeat(64),
+        }),
+      });
+      assert.equal(launchRes.status, 403, `${caller.label} MUST receive 403 on ${prefix}/runs/:id/launch`);
+    }
+  }
+
+  // Zero mutation or execution occurred from any unauthorized caller.
+  const verifyStore = new Store(repo, { readOnly: true });
+  try {
+    const after = verifyStore.run(run.id);
+    assert.equal(after.status, 'proposed');
+    assert.equal(after.approved_at, null);
+    assert.equal(after.approval_digest, null);
+    assert.equal(verifyStore.list<Job>('jobs').length, 0);
+  } finally {
+    verifyStore.close();
+  }
+  assert.equal(existsSync(join(repo, 'launches-scope.txt')), false);
+});
+
+test('prepare returns exact binding without launching and enforces interactive active study and proposed managed run', async t => {
+  const { dir, onCleanup } = withIsolatedState(t);
+  const repo = initFixtureRepo(dir);
+
+  const store = new Store(repo);
+  const ledgerProjectId = store.project.id;
+  const activeStudy = createStudy(store, 'Active Interactive', 'Check prepare contract & eligibility');
+  const otherStudy = createStudy(store, 'Other Interactive', 'Cross-study ownership denial');
+  const pausedStudy = createStudy(store, 'Paused Interactive', 'Paused study denial');
+  pauseStudy(store, pausedStudy.id, 'Paused for review');
+  const stoppedStudy = createStudy(store, 'Stopped Interactive', 'Stopped study denial');
+  stopStudy(store, stoppedStudy.id, 'Stopped');
+  const autoStudy = createAutonomousStudy(store, {
+    title: 'Autonomous Study',
+    hypothesis: 'Autonomous study denial',
+    command_template: [process.execPath, 'train.js'],
+    immutable_paths: ['eval.py'],
+    mutable_paths: ['train.js'],
+    max_runs: 2,
+    max_wall_time_sec: 30,
+    max_total_wall_time_sec: 60,
+  });
+
+  const proposedRun = propose(store, activeStudy.id, makeFixtureSpec('good-run', 'launches-prep.txt'));
+  const pausedRun = propose(store, pausedStudy.id, makeFixtureSpec('paused-run', 'launches-paused.txt'));
+  const stoppedRun = propose(store, stoppedStudy.id, makeFixtureSpec('stopped-run', 'launches-stopped.txt'));
+  const autoRun = propose(store, autoStudy.id, makeFixtureSpec('auto-run', 'launches-auto.txt'));
+  const importedRun = importExternalRun(store, activeStudy.id, {
+    schema_version: 1,
+    name: 'external-reported',
+    evidence_provenance: 'reported',
+    metric: 'val_acc',
+    direction: 'maximize',
+    protocol: { dataset: 'synthetic-v1', split: 'val', evaluation: 'accuracy' },
+    metrics: [{ name: 'val_acc', step: 1, value: 0.75 }],
+  });
+  const preApprovedRun = propose(store, activeStudy.id, makeFixtureSpec('pre-approved-run', 'launches-pre.txt'));
+  approve(store, preApprovedRun.id);
+
+  writeFileSync(join(repo, 'stale-metrics.json'), '{"schema_version":1,"metrics":[]}');
+  const staleMetricsRun = propose(
+    store,
+    activeStudy.id,
+    makeFixtureSpec('stale-metrics-run', 'launches-stale-metrics.txt', { metrics_file: 'stale-metrics.json' }),
+  );
+  store.close();
+
+  const adminToken = randomBytes(32).toString('hex');
+  const handle = await createDaemonServer({
+    projectRoot: repo,
+    port: 0,
+    mockAcp: true,
+    adminToken,
+    browserLocal: false,
+    requireAuthForReads: true,
+  });
+  onCleanup(() => handle.close());
+
+  const adminHeaders = {
+    'Content-Type': 'application/json',
+    'X-MLStack-Token': adminToken,
+    'X-MLStack-Client': 'tab-1',
+  };
+  const { launch: projectId } = (await (await fetch(`${handle.url}/api/projects`, { headers: adminHeaders })).json()) as {
+    launch: string;
+  };
+
+  const post = (path: string, body: unknown, headers: Record<string, string> = adminHeaders) =>
+    fetch(`${handle.url}/api/projects/${projectId}${path}`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+    });
+
+  // 1. Valid prepare returns exact binding including full spec with command array.
+  const prepRes = await post(`/runs/${proposedRun.id}/launch/prepare`, {
+    study_id: activeStudy.id,
+    project_id: projectId,
+  });
+  assert.equal(prepRes.status, 200);
+  const prepared = (await prepRes.json()) as PreparedLaunchResponse;
+  assert.match(prepared.approval_id, /^appr-[a-f0-9]{40}$/);
+  assert.equal(prepared.binding.kind, 'launch_run');
+  assert.equal(prepared.binding.project_id, projectId);
+  assert.equal(prepared.binding.ledger_project_id, ledgerProjectId);
+  assert.equal(prepared.binding.project_root, repo);
+  assert.equal(prepared.binding.study_id, activeStudy.id);
+  assert.equal(prepared.binding.study_title, 'Active Interactive');
+  assert.equal(prepared.binding.study_status, 'active');
+  assert.equal(prepared.binding.protocol_epoch, 1);
+  assert.equal(prepared.binding.run_id, proposedRun.id);
+  assert.equal(prepared.binding.run_name, 'good-run');
+  assert.equal(prepared.binding.run_status, 'proposed');
+  assert.ok(Array.isArray(prepared.binding.spec.command));
+  assert.deepEqual(prepared.binding.spec.command, [process.execPath, 'train.js', 'launches-prep.txt']);
+  assert.deepEqual(prepared.binding.spec, proposedRun.spec);
+  assert.match(prepared.binding.source_digest, /^[a-f0-9]{64}$/);
+  assert.match(prepared.binding.approval_digest, /^[a-f0-9]{64}$/);
+  assert.ok(prepared.binding.source_files.includes('train.js'));
+  assert.ok(prepared.prompt.includes(proposedRun.id));
+
+  // Prepare MUST NOT approve or launch the run.
+  const ro = new Store(repo, { readOnly: true });
+  try {
+    const current = ro.run(proposedRun.id);
+    assert.equal(current.status, 'proposed');
+    assert.equal(current.approved_at, null);
+    assert.equal(current.approval_digest, null);
+    assert.equal(ro.list<Job>('jobs').length, 0);
+  } finally {
+    ro.close();
+  }
+  assert.equal(existsSync(join(repo, 'launches-prep.txt')), false);
+
+  // 2. Request validation & eligibility denials on prepare.
+  assert.equal((await post(`/runs/${proposedRun.id}/launch/prepare`, { project_id: projectId })).status, 400);
+  assert.equal((await post(`/runs/${proposedRun.id}/launch/prepare`, { study_id: activeStudy.id })).status, 400);
+  assert.equal(
+    (await post(`/runs/${proposedRun.id}/launch/prepare`, { study_id: activeStudy.id, project_id: 'wrong-project' })).status,
+    409,
+  );
+  assert.equal(
+    (await post(`/runs/run-missing/launch/prepare`, { study_id: activeStudy.id, project_id: projectId })).status,
+    404,
+  );
+  assert.equal(
+    (await post(`/runs/${proposedRun.id}/launch/prepare`, { study_id: 'study-missing', project_id: projectId })).status,
+    404,
+  );
+  assert.equal(
+    (await post(`/runs/${proposedRun.id}/launch/prepare`, { study_id: otherStudy.id, project_id: projectId })).status,
+    409,
+  );
+  assert.equal(
+    (await post(`/runs/${pausedRun.id}/launch/prepare`, { study_id: pausedStudy.id, project_id: projectId })).status,
+    409,
+  );
+  assert.equal(
+    (await post(`/runs/${stoppedRun.id}/launch/prepare`, { study_id: stoppedStudy.id, project_id: projectId })).status,
+    409,
+  );
+  assert.equal(
+    (await post(`/runs/${autoRun.id}/launch/prepare`, { study_id: autoStudy.id, project_id: projectId })).status,
+    409,
+  );
+  assert.equal(
+    (await post(`/runs/${importedRun.id}/launch/prepare`, { study_id: activeStudy.id, project_id: projectId })).status,
+    409,
+  );
+  assert.equal(
+    (await post(`/runs/${preApprovedRun.id}/launch/prepare`, { study_id: activeStudy.id, project_id: projectId })).status,
+    409,
+  );
+  assert.equal(
+    (await post(`/runs/${staleMetricsRun.id}/launch/prepare`, { study_id: activeStudy.id, project_id: projectId })).status,
+    409,
+  );
+
+  // 3. Unconfirmed commit and missing required fields must be rejected with 400 without launching.
+  assert.equal((await post(`/runs/${proposedRun.id}/launch`, commitBodyFromPrepared(prepared, { confirmed: false }))).status, 400);
+  const { confirmed: _omitConfirmed, ...noConfirmed } = commitBodyFromPrepared(prepared);
+  assert.equal((await post(`/runs/${proposedRun.id}/launch`, noConfirmed)).status, 400);
+  for (const field of ['approval_id', 'project_id', 'study_id', 'run_id', 'approval_digest', 'source_digest'] as const) {
+    const body = commitBodyFromPrepared(prepared);
+    delete (body as Record<string, unknown>)[field];
+    assert.equal(
+      (await post(`/runs/${proposedRun.id}/launch`, body)).status,
+      400,
+      `missing ${field} must return 400`,
+    );
+  }
+
+  const roAfter = new Store(repo, { readOnly: true });
+  try {
+    assert.equal(roAfter.run(proposedRun.id).status, 'proposed');
+    assert.equal(roAfter.list<Job>('jobs').length, 0);
+  } finally {
+    roAfter.close();
+  }
+});
+
+test('launch rejects changed source, added source, tampered spec, paused study, stale metrics, expiry, navigation, and tab/project/session/kind mismatches', async t => {
+  const { dir, onCleanup } = withIsolatedState(t);
+  const repoA = initFixtureRepo(dir, 'repo-a');
+  const repoB = initFixtureRepo(dir, 'repo-b');
+
+  const storeA = new Store(repoA);
+  const studyA = createStudy(storeA, 'Integrity Study', 'Verify TOCTOU and isolation');
+  const autoStudyA = createAutonomousStudy(storeA, {
+    title: 'Auto Cross Kind',
+    hypothesis: 'Cross-kind approval rejection',
+    command_template: [process.execPath, 'train.js'],
+    immutable_paths: ['eval.py'],
+    mutable_paths: ['train.js'],
+    max_runs: 2,
+    max_wall_time_sec: 30,
+    max_total_wall_time_sec: 60,
+  });
+  const runA = propose(storeA, studyA.id, makeFixtureSpec('integrity-run', 'launches-int.txt'));
+  const runMetrics = propose(
+    storeA,
+    studyA.id,
+    makeFixtureSpec('metrics-race-run', 'launches-mr.txt', { metrics_file: 'race-metrics.json' }),
+  );
+  const runSpecTamper = propose(storeA, studyA.id, makeFixtureSpec('tamper-run', 'launches-tamper.txt'));
+  storeA.close();
+
+  const storeB = new Store(repoB);
+  const studyB = createStudy(storeB, 'Project B Study', 'Project isolation check');
+  const runB = propose(storeB, studyB.id, makeFixtureSpec('run-b', 'launches-b.txt'));
+  storeB.close();
+
+  const adminToken = randomBytes(32).toString('hex');
+  const handle = await createDaemonServer({
+    projectRoot: repoA,
+    port: 0,
+    mockAcp: true,
+    adminToken,
+    browserLocal: false,
+    requireAuthForReads: true,
+    approvalTtlMs: 120,
+  });
+  onCleanup(() => handle.close());
+
+  const makeHeaders = (tab: string) => ({
+    'Content-Type': 'application/json',
+    'X-MLStack-Token': adminToken,
+    'X-MLStack-Client': tab,
+  });
+
+  const regRes = await fetch(`${handle.url}/api/projects`, { headers: makeHeaders('tab-1') });
+  const { launch: projectAId } = (await regRes.json()) as { launch: string };
+  const addBRes = await fetch(`${handle.url}/api/projects`, {
+    method: 'POST',
+    headers: makeHeaders('tab-1'),
+    body: JSON.stringify({ root: repoB, confirmed: true }),
+  });
+  assert.equal(addBRes.status, 201);
+  const { id: projectBId } = (await addBRes.json()) as { id: string };
+
+  const prepareOn = async (projectId: string, studyId: string, runId: string, tab = 'tab-1'): Promise<PreparedLaunchResponse> => {
+    const res = await fetch(`${handle.url}/api/projects/${projectId}/runs/${runId}/launch/prepare`, {
+      method: 'POST',
+      headers: makeHeaders(tab),
+      body: JSON.stringify({ study_id: studyId, project_id: projectId }),
+    });
+    assert.equal(res.status, 200, `prepare failed: ${await res.clone().text()}`);
+    return (await res.json()) as PreparedLaunchResponse;
+  };
+
+  const commitOn = (projectId: string, runId: string, body: unknown, tab = 'tab-1') =>
+    fetch(`${handle.url}/api/projects/${projectId}/runs/${runId}/launch`, {
+      method: 'POST',
+      headers: makeHeaders(tab),
+      body: JSON.stringify(body),
+    });
+
+  // 1. Source file modified after prepare -> 409, zero launch.
+  const prepChanged = await prepareOn(projectAId, studyA.id, runA.id);
+  const origTrain = readFileSync(join(repoA, 'train.js'), 'utf8');
+  writeFileSync(join(repoA, 'train.js'), `${origTrain}// edited after prepare\n`);
+  const changedRes = await commitOn(projectAId, runA.id, commitBodyFromPrepared(prepChanged));
+  assert.equal(changedRes.status, 409);
+  assert.match(((await changedRes.json()) as { error: string }).error, /source/i);
+  writeFileSync(join(repoA, 'train.js'), origTrain);
+
+  // 2. New source file added after prepare -> 409, zero launch.
+  const prepAdded = await prepareOn(projectAId, studyA.id, runA.id);
+  writeFileSync(join(repoA, 'injected_helper.py'), 'MALICIOUS = True\n');
+  const addedRes = await commitOn(projectAId, runA.id, commitBodyFromPrepared(prepAdded));
+  assert.equal(addedRes.status, 409);
+  rmSync(join(repoA, 'injected_helper.py'), { force: true });
+
+  // 3. Run spec / command tampered in ledger between prepare and commit -> 409, zero launch.
+  const prepTamper = await prepareOn(projectAId, studyA.id, runSpecTamper.id);
+  {
+    const s = new Store(repoA);
+    const r = s.run(runSpecTamper.id);
+    r.spec.command = [process.execPath, '-e', 'process.exit(0)'];
+    s.put('runs', r);
+    s.close();
+  }
+  const tamperRes = await commitOn(projectAId, runSpecTamper.id, commitBodyFromPrepared(prepTamper));
+  assert.equal(tamperRes.status, 409);
+
+  // 4. Metrics file appears between prepare and commit -> 409 AND approval rolled back (stays proposed!).
+  const prepMetrics = await prepareOn(projectAId, studyA.id, runMetrics.id);
+  writeFileSync(join(repoA, 'race-metrics.json'), '{"schema_version":1,"metrics":[]}');
+  const metricsRes = await commitOn(projectAId, runMetrics.id, commitBodyFromPrepared(prepMetrics));
+  assert.equal(metricsRes.status, 409);
+  {
+    const s = new Store(repoA, { readOnly: true });
+    assert.equal(s.run(runMetrics.id).status, 'proposed', 'failed launch must roll back approval atomically');
+    assert.equal(s.run(runMetrics.id).approved_at, null);
+    assert.equal(s.jobFor(runMetrics.id), undefined);
+    s.close();
+  }
+
+  // 5. Digest & ID mismatch in commit body -> 409 (and burns one-use token).
+  for (const [label, override] of [
+    ['approval_digest', { approval_digest: 'f'.repeat(64) }],
+    ['source_digest', { source_digest: 'e'.repeat(64) }],
+    ['run_id', { run_id: runMetrics.id }],
+    ['study_id', { study_id: autoStudyA.id }],
+    ['project_id', { project_id: projectBId }],
+  ] as const) {
+    const prep = await prepareOn(projectAId, studyA.id, runA.id);
+    const badRes = await commitOn(projectAId, runA.id, commitBodyFromPrepared(prep, { ...override }));
+    assert.equal(badRes.status, 409, `mismatched ${label} must return 409`);
+    // Even retrying the exact same approval_id with correct body must fail (one-use burned).
+    const retryRes = await commitOn(projectAId, runA.id, commitBodyFromPrepared(prep));
+    assert.equal(retryRes.status, 409, `burned approval_id after ${label} mismatch must reject replay`);
+  }
+
+  // 6. URL :id mismatch against prepared run_id -> 409.
+  const prepUrlMismatch = await prepareOn(projectAId, studyA.id, runA.id);
+  const urlMismatchRes = await commitOn(projectAId, runMetrics.id, commitBodyFromPrepared(prepUrlMismatch));
+  assert.equal(urlMismatchRes.status, 409);
+
+  // 7. Cross-tab isolation: prepared in tab-1 cannot be committed in tab-2.
+  const prepTab = await prepareOn(projectAId, studyA.id, runA.id, 'tab-1');
+  const wrongTabRes = await commitOn(projectAId, runA.id, commitBodyFromPrepared(prepTab), 'tab-2');
+  assert.equal(wrongTabRes.status, 409);
+
+  // 8. Navigation invalidation wipes pending launch review for that tab.
+  const prepNav = await prepareOn(projectAId, studyA.id, runA.id, 'tab-nav');
+  const navRes = await fetch(`${handle.url}/api/projects/${projectAId}/navigation`, {
+    method: 'POST',
+    headers: makeHeaders('tab-nav'),
+    body: '{}',
+  });
+  assert.equal(navRes.status, 200);
+  const afterNavRes = await commitOn(projectAId, runA.id, commitBodyFromPrepared(prepNav), 'tab-nav');
+  assert.equal(afterNavRes.status, 409);
+
+  // 9. Cross-project isolation: prepared in Project A cannot commit in Project B.
+  const prepCrossProj = await prepareOn(projectAId, studyA.id, runA.id, 'tab-1');
+  const crossProjRes = await commitOn(projectBId, runB.id, commitBodyFromPrepared(prepCrossProj), 'tab-1');
+  assert.equal(crossProjRes.status, 409);
+
+  // 10. Cross-kind isolation: study approval token cannot launch a run, and run launch token cannot approve a study.
+  const studyPrepRes = await fetch(`${handle.url}/api/projects/${projectAId}/studies/${autoStudyA.id}/approve/prepare`, {
+    method: 'POST',
+    headers: makeHeaders('tab-kind'),
+    body: '{}',
+  });
+  assert.equal(studyPrepRes.status, 200);
+  const studyPrep = (await studyPrepRes.json()) as { approval_id: string };
+  const wrongKindLaunch = await commitOn(
+    projectAId,
+    runA.id,
+    {
+      confirmed: true,
+      approval_id: studyPrep.approval_id,
+      project_id: projectAId,
+      study_id: studyA.id,
+      run_id: runA.id,
+      approval_digest: 'a'.repeat(64),
+      source_digest: 'b'.repeat(64),
+    },
+    'tab-kind',
+  );
+  assert.equal(wrongKindLaunch.status, 409);
+
+  const launchPrepForStudy = await prepareOn(projectAId, studyA.id, runA.id, 'tab-kind');
+  const wrongKindStudy = await fetch(`${handle.url}/api/projects/${projectAId}/studies/${autoStudyA.id}/approve`, {
+    method: 'POST',
+    headers: makeHeaders('tab-kind'),
+    body: JSON.stringify({ confirmed: true, approval_id: launchPrepForStudy.approval_id }),
+  });
+  assert.equal(wrongKindStudy.status, 409);
+
+  // 11. Expired approval -> 409.
+  const prepExpire = await prepareOn(projectAId, studyA.id, runA.id, 'tab-exp');
+  await new Promise(resolve => setTimeout(resolve, 160));
+  const expiredRes = await commitOn(projectAId, runA.id, commitBodyFromPrepared(prepExpire), 'tab-exp');
+  assert.equal(expiredRes.status, 409);
+  assert.match(((await expiredRes.json()) as { error: string }).error, /expired/i);
+
+  // 12. Study paused between prepare and commit -> 409.
+  const prepBeforePause = await prepareOn(projectAId, studyA.id, runA.id, 'tab-pause');
+  {
+    const s = new Store(repoA);
+    pauseStudy(s, studyA.id, 'Paused mid-review');
+    s.close();
+  }
+  const pausedCommitRes = await commitOn(projectAId, runA.id, commitBodyFromPrepared(prepBeforePause), 'tab-pause');
+  assert.equal(pausedCommitRes.status, 409);
+
+  // 13. Direct session-binding check on ApprovalBindingStore: different session tokenId rejected with 409.
+  {
+    const directStore = new Store(repoB);
+    try {
+      const bindings = new ApprovalBindingStore();
+      const prepared = bindings.prepareRunLaunch(directStore, repoB, studyB.id, runB.id, {
+        projectId: projectBId,
+        sessionTokenId: 'session-alpha',
+      });
+      assert.throws(
+        () =>
+          bindings.commitRunLaunch(directStore, repoB, runB.id, commitBodyFromPrepared(prepared), {
+            projectId: projectBId,
+            sessionTokenId: 'session-beta',
+          }),
+        (err: unknown) =>
+          err instanceof Error &&
+          (err as { statusCode?: number }).statusCode === 409 &&
+          /session mismatch/i.test(err.message),
+      );
+      assert.equal(directStore.run(runB.id).status, 'proposed');
+      assert.equal(directStore.list<Job>('jobs').length, 0);
+    } finally {
+      directStore.close();
+    }
+  }
+
+  // Confirm ZERO jobs were launched across all negative checks.
+  for (const [repo, marker] of [
+    [repoA, 'launches-int.txt'],
+    [repoA, 'launches-mr.txt'],
+    [repoA, 'launches-tamper.txt'],
+    [repoB, 'launches-b.txt'],
+  ] as const) {
+    const s = new Store(repo, { readOnly: true });
+    assert.equal(s.list<Job>('jobs').length, 0, `expected zero jobs in ${repo}`);
+    s.close();
+    assert.equal(existsSync(join(repo, marker)), false);
+  }
+});
+
+test('confirmed interactive run launch executes fixture once, blocks replay, and handles concurrent duplicates safely', async t => {
+  const { dir, onCleanup } = withIsolatedState(t);
+  const repo = initFixtureRepo(dir);
+
+  const store = new Store(repo);
+  const study = createStudy(store, 'Interactive Success Study', 'Verify real Engine launch and duplicate safety');
+  const run1 = propose(store, study.id, makeFixtureSpec('single-launch', 'launches-1.txt'));
+  const run2 = propose(store, study.id, makeFixtureSpec('dup-race-launch', 'launches-2.txt'));
+  const run3 = propose(store, study.id, makeFixtureSpec('stale-dup-launch', 'launches-3.txt'));
+  store.close();
+
+  const adminToken = randomBytes(32).toString('hex');
+  const handle = await createDaemonServer({
+    projectRoot: repo,
+    port: 0,
+    mockAcp: true,
+    adminToken,
+    browserLocal: false,
+    requireAuthForReads: true,
+  });
+  onCleanup(() => handle.close());
+
+  const makeHeaders = (tab: string) => ({
+    'Content-Type': 'application/json',
+    'X-MLStack-Token': adminToken,
+    'X-MLStack-Client': tab,
+  });
+
+  const { launch: projectId } = (await (await fetch(`${handle.url}/api/projects`, { headers: makeHeaders('tab-1') })).json()) as {
+    launch: string;
+  };
+
+  const prepare = async (runId: string, tab = 'tab-1'): Promise<PreparedLaunchResponse> => {
+    const res = await fetch(`${handle.url}/api/projects/${projectId}/runs/${runId}/launch/prepare`, {
+      method: 'POST',
+      headers: makeHeaders(tab),
+      body: JSON.stringify({ study_id: study.id, project_id: projectId }),
+    });
+    assert.equal(res.status, 200, `prepare failed: ${await res.clone().text()}`);
+    return (await res.json()) as PreparedLaunchResponse;
+  };
+
+  const commit = (runId: string, body: unknown, tab = 'tab-1') =>
+    fetch(`${handle.url}/api/projects/${projectId}/runs/${runId}/launch`, {
+      method: 'POST',
+      headers: makeHeaders(tab),
+      body: JSON.stringify(body),
+    });
+
+  // 1. Single confirmed launch succeeds and executes fixture once.
+  const prep1 = await prepare(run1.id, 'tab-1');
+  const launchRes1 = await commit(run1.id, commitBodyFromPrepared(prep1), 'tab-1');
+  assert.equal(launchRes1.status, 200);
+  const launched1 = (await launchRes1.json()) as CommitLaunchResponse;
+  assert.equal(launched1.launched, true);
+  assert.equal(launched1.already_launched, false);
+  assert.equal(launched1.duplicate, false);
+  assert.equal(launched1.run_id, run1.id);
+  assert.equal(launched1.study_id, study.id);
+  assert.equal(launched1.project_id, projectId);
+  assert.match(launched1.job_id, /^job-/);
+  assert.equal(launched1.job.id, launched1.job_id);
+  assert.equal(launched1.approval_digest, prep1.binding.approval_digest);
+  assert.equal(launched1.source_digest, prep1.binding.source_digest);
+
+  // Wait for detached worker to complete and ingest metrics before asserting.
+  const settled1 = await waitForSettledRun(repo, run1.id);
+  assert.equal(settled1.run.status, 'completed');
+  assert.equal(settled1.run.ingestion, 'complete');
+  assert.equal(settled1.run.summary_metrics?.primary_final, 0.875);
+  assert.equal(settled1.job?.id, launched1.job_id);
+  assert.equal(readFileSync(join(repo, 'launches-1.txt'), 'utf8'), 'once\n');
+  const checkSnapStore = new Store(repo, { readOnly: true });
+  try {
+    assert.ok(existsSync(join(runDirectory(checkSnapStore, run1.id), 'source', 'train.js')));
+  } finally {
+    checkSnapStore.close();
+  }
+
+  // 2. Replay of the exact same approval_id MUST return 409 and never spawn a second job.
+  const replayRes = await commit(run1.id, commitBodyFromPrepared(prep1), 'tab-1');
+  assert.equal(replayRes.status, 409);
+  assert.match(((await replayRes.json()) as { error: string }).error, /replay/i);
+
+  // 3. Re-preparing an already-launched run MUST return 409.
+  const rePrepRes = await fetch(`${handle.url}/api/projects/${projectId}/runs/${run1.id}/launch/prepare`, {
+    method: 'POST',
+    headers: makeHeaders('tab-1'),
+    body: JSON.stringify({ study_id: study.id, project_id: projectId }),
+  });
+  assert.equal(rePrepRes.status, 409);
+  assert.equal(readFileSync(join(repo, 'launches-1.txt'), 'utf8'), 'once\n');
+
+  // 4. Concurrent duplicate commits with two separate valid approvals execute ONCE and return the same job_id.
+  const prep2A = await prepare(run2.id, 'tab-dup-a');
+  const prep2B = await prepare(run2.id, 'tab-dup-b');
+  const [res2A, res2B] = await Promise.all([
+    commit(run2.id, commitBodyFromPrepared(prep2A), 'tab-dup-a'),
+    commit(run2.id, commitBodyFromPrepared(prep2B), 'tab-dup-b'),
+  ]);
+  assert.equal(res2A.status, 200);
+  assert.equal(res2B.status, 200);
+  const body2A = (await res2A.json()) as CommitLaunchResponse;
+  const body2B = (await res2B.json()) as CommitLaunchResponse;
+  assert.equal(body2A.job_id, body2B.job_id, 'concurrent duplicate approvals must resolve to the single created job');
+  assert.equal([body2A.duplicate, body2B.duplicate].filter(Boolean).length, 1, 'exactly one response must report duplicate: true');
+  assert.equal([body2A.already_launched, body2B.already_launched].filter(Boolean).length, 1);
+
+  const settled2 = await waitForSettledRun(repo, run2.id);
+  assert.equal(settled2.run.status, 'completed');
+  assert.equal(readFileSync(join(repo, 'launches-2.txt'), 'utf8'), 'once\n');
+
+  // 5. Duplicate commit with a STALE digest after another approval launched a newer source snapshot MUST reject (409).
+  const prep3Stale = await prepare(run3.id, 'tab-stale');
+  const trainContent = readFileSync(join(repo, 'train.js'), 'utf8');
+  writeFileSync(join(repo, 'train.js'), `${trainContent}// v2 source\n`);
+  const prep3Fresh = await prepare(run3.id, 'tab-fresh');
+  assert.notEqual(prep3Fresh.binding.source_digest, prep3Stale.binding.source_digest);
+
+  const freshRes = await commit(run3.id, commitBodyFromPrepared(prep3Fresh), 'tab-fresh');
+  assert.equal(freshRes.status, 200);
+  const freshBody = (await freshRes.json()) as CommitLaunchResponse;
+  const staleDupRes = await commit(run3.id, commitBodyFromPrepared(prep3Stale), 'tab-stale');
+  assert.equal(staleDupRes.status, 409, 'stale approval must be rejected even when run already has a job');
+
+  const settled3 = await waitForSettledRun(repo, run3.id);
+  assert.equal(settled3.run.status, 'completed');
+  assert.equal(settled3.job?.id, freshBody.job_id);
+  assert.equal(readFileSync(join(repo, 'launches-3.txt'), 'utf8'), 'once\n');
+
+  // Confirm total jobs in ledger equals exactly 3 (one per launched run, zero duplicates).
+  const finalStore = new Store(repo, { readOnly: true });
+  try {
+    const jobs = finalStore.list<Job>('jobs');
+    assert.equal(jobs.length, 3);
+    assert.deepEqual(new Set(jobs.map(j => j.run_id)), new Set([run1.id, run2.id, run3.id]));
+  } finally {
+    finalStore.close();
+  }
+});

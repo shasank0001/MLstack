@@ -1,22 +1,27 @@
 import { randomBytes } from 'node:crypto';
+import type { RunSpec } from '@mlstack/contracts';
 import {
+  approveAndLaunchInteractiveRun,
   approveAutonomousStudy,
   approveStudyUnlock,
   applyStudyRunToBranch,
   MAX_IMMUTABLE_FILE_BYTES,
+  prepareInteractiveRunLaunch,
   prepareStudyApproval,
   prepareStudyRunApply,
   prepareStudyUnlockApproval,
   rejectStudyUnlock,
   Store,
   type ApplyStudyRunResult,
+  type Job,
+  type Run,
   type SandboxConfig,
   type Study,
   type WatchdogConfig,
 } from '@mlstack/engine';
 import { formatUnlockReviewPrompt } from '@mlstack/autonomy';
 
-export type ApprovalKind = 'approve_study' | 'approve_unlock' | 'apply_run';
+export type ApprovalKind = 'approve_study' | 'approve_unlock' | 'apply_run' | 'launch_run';
 
 export interface StudyApprovalReviewBinding {
   kind: 'approve_study';
@@ -128,14 +133,35 @@ export interface ApplyApprovalReviewBinding {
   modified_files: string[];
 }
 
+export interface LaunchRunApprovalReviewBinding {
+  kind: 'launch_run';
+  project_id: string;
+  ledger_project_id: string;
+  project_root: string;
+  study_id: string;
+  study_title: string;
+  study_status: string;
+  protocol_epoch: number;
+  run_id: string;
+  run_name: string;
+  run_status: 'proposed';
+  spec: RunSpec;
+  source_digest: string;
+  source_files: string[];
+  approval_digest: string;
+}
+
 export type ApprovalReviewBinding =
   | StudyApprovalReviewBinding
   | UnlockApprovalReviewBinding
-  | ApplyApprovalReviewBinding;
+  | ApplyApprovalReviewBinding
+  | LaunchRunApprovalReviewBinding;
 
 interface StoredApprovalEntry<B extends ApprovalReviewBinding = ApprovalReviewBinding> {
   approval_id: string;
   binding: B;
+  session_token_id: string | null;
+  expected_spec_json?: string;
   created_at: string;
   expires_at: string;
   expires_ms: number;
@@ -231,7 +257,10 @@ export class ApprovalBindingStore {
     }
   }
 
-  private issue<B extends ApprovalReviewBinding>(binding: B): {
+  private issue<B extends ApprovalReviewBinding>(
+    binding: B,
+    options: { sessionTokenId?: string | null; expectedSpecJson?: string } = {},
+  ): {
     approval_id: string;
     created_at: string;
     expires_at: string;
@@ -245,6 +274,8 @@ export class ApprovalBindingStore {
     this.entries.set(approval_id, {
       approval_id,
       binding,
+      session_token_id: options.sessionTokenId ?? null,
+      ...(options.expectedSpecJson !== undefined ? { expected_spec_json: options.expectedSpecJson } : {}),
       created_at,
       expires_at,
       expires_ms: expiresMs,
@@ -253,12 +284,13 @@ export class ApprovalBindingStore {
     return { approval_id, created_at, expires_at };
   }
 
-  private consume<K extends ApprovalKind>(
+  private consumeEntry<K extends ApprovalKind>(
     approvalIdRaw: unknown,
     expectedKind: K,
     expectedProjectRoot: string,
     expectedStudyId: string,
-  ): Extract<ApprovalReviewBinding, { kind: K }> {
+    expectedSessionTokenId?: string | null,
+  ): StoredApprovalEntry<Extract<ApprovalReviewBinding, { kind: K }>> {
     if (typeof approvalIdRaw !== 'string' || !approvalIdRaw.trim()) {
       throw httpError(400, 'approval_id from a server-prepared review is required');
     }
@@ -291,7 +323,26 @@ export class ApprovalBindingStore {
         `Approval study mismatch: prepared for ${entry.binding.study_id}, cannot apply to ${expectedStudyId}`,
       );
     }
-    return entry.binding as Extract<ApprovalReviewBinding, { kind: K }>;
+    if (entry.session_token_id !== null && entry.session_token_id !== (expectedSessionTokenId ?? null)) {
+      throw httpError(409, 'Approval session mismatch; prepare a fresh review in the active session');
+    }
+    return entry as StoredApprovalEntry<Extract<ApprovalReviewBinding, { kind: K }>>;
+  }
+
+  private consume<K extends ApprovalKind>(
+    approvalIdRaw: unknown,
+    expectedKind: K,
+    expectedProjectRoot: string,
+    expectedStudyId: string,
+    expectedSessionTokenId?: string | null,
+  ): Extract<ApprovalReviewBinding, { kind: K }> {
+    return this.consumeEntry(
+      approvalIdRaw,
+      expectedKind,
+      expectedProjectRoot,
+      expectedStudyId,
+      expectedSessionTokenId,
+    ).binding;
   }
 
   /** Read-only preparation of autonomous study approval review state. */
@@ -517,6 +568,58 @@ export class ApprovalBindingStore {
     return { ...issued, binding, patch: prepared.patch, prompt: prepared.prompt };
   }
 
+  /** Read-only preparation of interactive managed run launch review state + exact command/source digests. */
+  prepareRunLaunch(
+    store: Store,
+    projectRoot: string,
+    studyId: string,
+    runId: string,
+    options: { projectId?: string; sessionTokenId?: string | null } = {},
+  ): {
+    approval_id: string;
+    created_at: string;
+    expires_at: string;
+    binding: LaunchRunApprovalReviewBinding;
+    prompt: string;
+  } {
+    let prepared: ReturnType<typeof prepareInteractiveRunLaunch>;
+    try {
+      prepared = prepareInteractiveRunLaunch(store, studyId, runId);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      const isNotFound = /^(?:(?:studies|runs): .+ not found|Unknown (?:study|run):)/i.test(msg);
+      throw httpError(isNotFound ? 404 : 409, msg);
+    }
+    const specClone = structuredClone(prepared.run.spec);
+    const expectedSpecJson = JSON.stringify(prepared.run.spec);
+    const binding: LaunchRunApprovalReviewBinding = {
+      kind: 'launch_run',
+      project_id: options.projectId ?? store.project.id,
+      ledger_project_id: store.project.id,
+      project_root: projectRoot,
+      study_id: prepared.study.id,
+      study_title: prepared.study.title,
+      study_status: prepared.study.status ?? 'active',
+      protocol_epoch: prepared.study.protocol_epoch ?? 1,
+      run_id: prepared.run.id,
+      run_name: prepared.run.spec.name,
+      run_status: 'proposed',
+      spec: specClone,
+      source_digest: prepared.sourceDigest,
+      source_files: [...prepared.provenance.files],
+      approval_digest: prepared.approvalDigest,
+    };
+    const issued = this.issue(binding, {
+      sessionTokenId: options.sessionTokenId ?? null,
+      expectedSpecJson,
+    });
+    return {
+      ...issued,
+      binding: structuredClone(binding),
+      prompt: prepared.prompt,
+    };
+  }
+
   /** Re-verify bound study approval against live Engine/Git state inside Engine's transaction and commit via `approveAutonomousStudy`. */
   commitStudyApproval(
     store: Store,
@@ -679,6 +782,123 @@ export class ApprovalBindingStore {
         expectedRunSourceDigest: binding.run_source_digest,
       });
       return { applied: true, result };
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      throw httpError(409, msg);
+    }
+  }
+
+  /**
+   * Consume a single-use launch binding, verify project/study/run/digest/session integrity,
+   * and atomically approve + launch only that managed run via Engine protections.
+   */
+  commitRunLaunch(
+    store: Store,
+    projectRoot: string,
+    urlRunId: string,
+    body: Record<string, unknown>,
+    options: { projectId?: string; sessionTokenId?: string | null } = {},
+  ): {
+    launched: true;
+    already_launched: boolean;
+    duplicate: boolean;
+    project_id: string;
+    study_id: string;
+    run_id: string;
+    job_id: string;
+    approval_digest: string;
+    source_digest: string;
+    run: Run;
+    job: Job;
+  } {
+    const projectId = typeof body.project_id === 'string' ? body.project_id.trim() : '';
+    if (!projectId) {
+      throw httpError(400, 'project_id is required');
+    }
+    const studyId = typeof body.study_id === 'string' ? body.study_id.trim() : '';
+    if (!studyId) {
+      throw httpError(400, 'study_id is required');
+    }
+    const bodyRunId = typeof body.run_id === 'string' ? body.run_id.trim() : '';
+    if (!bodyRunId) {
+      throw httpError(400, 'run_id is required');
+    }
+    const approvalDigest = typeof body.approval_digest === 'string' ? body.approval_digest.trim() : '';
+    if (!approvalDigest) {
+      throw httpError(400, 'approval_digest is required');
+    }
+    const sourceDigest = typeof body.source_digest === 'string' ? body.source_digest.trim() : '';
+    if (!sourceDigest) {
+      throw httpError(400, 'source_digest is required');
+    }
+
+    const entry = this.consumeEntry(
+      body.approval_id,
+      'launch_run',
+      projectRoot,
+      studyId,
+      options.sessionTokenId ?? null,
+    );
+    const binding = entry.binding;
+
+    if (options.projectId !== undefined && options.projectId !== binding.project_id) {
+      throw httpError(409, 'Approval project mismatch; prepare a fresh review in the target project');
+    }
+    if (projectId !== binding.project_id) {
+      throw httpError(
+        409,
+        `Approval mismatch for project_id: expected ${binding.project_id}, received ${projectId}`,
+      );
+    }
+    if (store.project.id !== binding.ledger_project_id) {
+      throw httpError(409, 'Project identity changed while launch approval was pending');
+    }
+    if (urlRunId !== binding.run_id) {
+      throw httpError(
+        409,
+        `Approval run mismatch: prepared for run ${binding.run_id}, refusing to launch run ${urlRunId}`,
+      );
+    }
+    if (bodyRunId !== binding.run_id) {
+      throw httpError(
+        409,
+        `Approval mismatch for run_id: expected ${binding.run_id}, received ${bodyRunId}`,
+      );
+    }
+    if (approvalDigest !== binding.approval_digest) {
+      throw httpError(
+        409,
+        `Approval mismatch for approval_digest: expected ${binding.approval_digest}, received ${approvalDigest}`,
+      );
+    }
+    if (sourceDigest !== binding.source_digest) {
+      throw httpError(
+        409,
+        `Approval mismatch for source_digest: expected ${binding.source_digest}, received ${sourceDigest}`,
+      );
+    }
+
+    try {
+      const result = approveAndLaunchInteractiveRun(store, binding.study_id, binding.run_id, {
+        expectedStudyId: binding.study_id,
+        expectedProtocolEpoch: binding.protocol_epoch,
+        expectedSourceDigest: binding.source_digest,
+        expectedApprovalDigest: binding.approval_digest,
+        expectedSpecJson: entry.expected_spec_json ?? JSON.stringify(binding.spec),
+      });
+      return {
+        launched: true,
+        already_launched: result.already_launched,
+        duplicate: result.already_launched,
+        project_id: binding.project_id,
+        study_id: binding.study_id,
+        run_id: result.run.id,
+        job_id: result.job.id,
+        approval_digest: result.run.approval_digest ?? binding.approval_digest,
+        source_digest: result.run.provenance?.source_digest ?? binding.source_digest,
+        run: result.run,
+        job: result.job,
+      };
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
       throw httpError(409, msg);

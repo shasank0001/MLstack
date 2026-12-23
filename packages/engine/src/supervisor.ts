@@ -2,10 +2,11 @@ import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, openSync, closeSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { join, resolve } from 'node:path';
-import { resolveJobKind } from '@mlstack/contracts';
+import { resolveJobKind, type Provenance, type RunSpec } from '@mlstack/contracts';
 import { Store, id, now } from './store.js';
 import { assertApproval, ingest, metricsPath, runDirectory } from './core.js';
-import { provenance, executionDigest } from './provenance.js';
+import { provenance, executionDigest, projectPath, validateSpec } from './provenance.js';
+import { selectedArtifactPath } from './artifacts.js';
 import { assertAutonomousRunMatchesStudy, assertAutonomousStudyReady, verifyWorktreeLocks } from './study.js';
 import { archiveRunDiff, commitWorktreeSnapshot, gitRefExists } from './worktree.js';
 import { alive, identity, readProcessStat } from './process.js';
@@ -13,7 +14,7 @@ import { localNodeId, type ExecutionBackend } from './backend.js';
 import { allocateSlotForRun } from './scheduler.js';
 import { verifyCheckpointRef } from './evidence.js';
 import { getAsyncSinkRunnerScript } from './telemetry-sink.js';
-import type { Job, ProcessIdentity } from './types.js';
+import type { Job, ProcessIdentity, Run, Study } from './types.js';
 
 let configuredWorkerScript: string | null = null;
 
@@ -125,6 +126,246 @@ export interface LaunchOptions {
   deviceIds?: string[];
   leaseOwner?: string;
   leaseTtlMs?: number;
+}
+
+export interface PreparedInteractiveRunLaunch {
+  study: Study;
+  run: Run;
+  spec: RunSpec;
+  provenance: Provenance;
+  sourceDigest: string;
+  approvalDigest: string;
+  prompt: string;
+}
+
+export interface InteractiveRunLaunchBinding {
+  expectedStudyId: string;
+  expectedProtocolEpoch: number;
+  expectedSourceDigest: string;
+  expectedApprovalDigest: string;
+  expectedSpecJson?: string;
+}
+
+export interface InteractiveRunLaunchResult {
+  run: Run;
+  job: Job;
+  already_launched: boolean;
+}
+
+function assertInteractiveStudyActive(study: Study): void {
+  if ((study.mode ?? 'interactive') !== 'interactive') {
+    throw new Error('Only interactive studies support per-run interactive launch');
+  }
+  if ((study.status ?? 'active') !== 'active') {
+    throw new Error(`Study ${study.id} is ${study.status}; interactive launch requires an active study`);
+  }
+  if (study.pending_unlock) {
+    throw new Error('Study has a pending unlock proposal; resolve it before launching runs');
+  }
+}
+
+function validateInteractiveRunSpec(store: Store, run: Run): RunSpec {
+  const validated = validateSpec(run.spec);
+  const rawObj = run.spec as unknown as Record<string, unknown>;
+  for (const key of Object.keys(rawObj)) {
+    if (!Object.hasOwn(validated, key)) {
+      throw new Error(`Run specification contains unexpected field: ${key}`);
+    }
+  }
+  for (const file of validated.artifacts ?? []) selectedArtifactPath(store.root, file);
+  if (validated.metrics_file) projectPath(store.root, validated.metrics_file);
+  if (validated.baseline_run_id) store.run(validated.baseline_run_id);
+  if (validated.parent_run_id) store.run(validated.parent_run_id);
+  return validated;
+}
+
+/**
+ * Read-only TOCTOU preparation for approving and launching a proposed managed run
+ * inside an active interactive study. Mutates zero state and spawns zero processes.
+ */
+export function prepareInteractiveRunLaunch(
+  store: Store,
+  studyId: string,
+  runId: string,
+): PreparedInteractiveRunLaunch {
+  const study = store.study(studyId);
+  assertInteractiveStudyActive(study);
+  const run = store.run(runId);
+  if (run.study_id !== study.id) {
+    throw new Error(`Run ${run.id} belongs to study ${run.study_id}, not ${study.id}`);
+  }
+  if (run.kind !== 'managed') {
+    throw new Error('Only managed runs can be launched');
+  }
+  if (run.worktree_path || run.worktree_branch) {
+    throw new Error('Interactive launch does not support worktree-backed autonomous runs');
+  }
+  const existingJob = store.jobFor(runId);
+  if (existingJob) {
+    throw new Error(`Run ${run.id} already has a managed job (${existingJob.id}) and cannot be prepared for launch`);
+  }
+  if (run.status !== 'proposed') {
+    throw new Error(`Only proposed managed runs can be prepared for interactive launch (current status: ${run.status})`);
+  }
+  const spec = validateInteractiveRunSpec(store, run);
+  if (existsSync(metricsPath(store, run))) {
+    throw new Error('Metrics output already exists. Use a new output path to avoid stale evidence.');
+  }
+  if (spec.checkpoint_ref) {
+    const ckptState = verifyCheckpointRef(store, spec.checkpoint_ref);
+    if (ckptState !== 'verified') {
+      throw new Error(`Checkpoint integrity check failed (${ckptState}): ${spec.checkpoint_ref.path}`);
+    }
+  }
+  const liveProvenance = provenance(store.root, run.spec);
+  const approvalDigest = executionDigest(run.spec, liveProvenance);
+  const prompt = [
+    `Approve and launch run ${run.id} (${run.spec.name}) in study ${study.id} (${study.title})?`,
+    `Command: ${JSON.stringify(run.spec.command)}`,
+    ...(run.spec.eval_command ? [`Eval command: ${JSON.stringify(run.spec.eval_command)}`] : []),
+    `Source digest: ${liveProvenance.source_digest}`,
+    `Approval digest: ${approvalDigest}`,
+    `Working directory: ${store.root}`,
+  ].join('\n');
+  return {
+    study,
+    run,
+    spec,
+    provenance: liveProvenance,
+    sourceDigest: liveProvenance.source_digest,
+    approvalDigest,
+    prompt,
+  };
+}
+
+/**
+ * Atomically verify TOCTOU bindings, approve, queue, and spawn a single detached worker
+ * for an interactive managed run. Rolls back approval completely if any launch precondition fails,
+ * and handles concurrent duplicate launches for the exact same approved snapshot without creating a second job.
+ */
+export function approveAndLaunchInteractiveRun(
+  store: Store,
+  studyId: string,
+  runId: string,
+  binding: InteractiveRunLaunchBinding,
+  options: LaunchOptions = {},
+): InteractiveRunLaunchResult {
+  const prepared = withLaunchLock(store, runId, () => {
+    return store.transaction(() => {
+      const study = store.study(studyId);
+      if (study.id !== binding.expectedStudyId) {
+        throw new Error(`Study mismatch: expected ${binding.expectedStudyId}, got ${study.id}`);
+      }
+      assertInteractiveStudyActive(study);
+      const run = store.run(runId);
+      if (run.study_id !== study.id) {
+        throw new Error(`Run ${run.id} belongs to study ${run.study_id}, not ${study.id}`);
+      }
+      if (run.kind !== 'managed' || run.worktree_path || run.worktree_branch) {
+        throw new Error('Only interactive managed runs can be launched');
+      }
+
+      const existingJob = store.jobFor(runId);
+      if (existingJob) {
+        if (
+          (study.protocol_epoch ?? 1) !== binding.expectedProtocolEpoch ||
+          (run.protocol_epoch ?? 1) !== binding.expectedProtocolEpoch ||
+          run.approval_digest !== binding.expectedApprovalDigest ||
+          run.provenance?.source_digest !== binding.expectedSourceDigest ||
+          (binding.expectedSpecJson !== undefined && JSON.stringify(run.spec) !== binding.expectedSpecJson)
+        ) {
+          throw new Error(
+            `Run ${run.id} already has a managed job (${existingJob.id}) launched under different state or digests; refusing duplicate launch`,
+          );
+        }
+        return { run, job: existingJob, created: false as const };
+      }
+
+      if ((study.protocol_epoch ?? 1) !== binding.expectedProtocolEpoch || (run.protocol_epoch ?? 1) !== binding.expectedProtocolEpoch) {
+        throw new Error('Study protocol_epoch changed while launch approval was pending. Review and approve again.');
+      }
+      if (run.status !== 'proposed') {
+        throw new Error(`Only proposed managed runs can be approved for interactive launch (current status: ${run.status})`);
+      }
+      validateInteractiveRunSpec(store, run);
+      if (binding.expectedSpecJson !== undefined && JSON.stringify(run.spec) !== binding.expectedSpecJson) {
+        throw new Error('Run specification changed while launch approval was pending. Review and approve again.');
+      }
+      const liveProvenance = provenance(store.root, run.spec);
+      const liveApprovalDigest = executionDigest(run.spec, liveProvenance);
+      if (liveProvenance.source_digest !== binding.expectedSourceDigest) {
+        throw new Error('Source files changed while launch approval was pending. Review and approve again.');
+      }
+      if (liveApprovalDigest !== binding.expectedApprovalDigest) {
+        throw new Error('Run specification or source changed while launch approval was pending. Review and approve again.');
+      }
+      if (existsSync(metricsPath(store, run))) {
+        throw new Error('Metrics output already exists. Use a new output path to avoid stale evidence.');
+      }
+      if (run.spec.checkpoint_ref) {
+        const ckptState = verifyCheckpointRef(store, run.spec.checkpoint_ref);
+        if (ckptState !== 'verified') {
+          throw new Error(`Checkpoint integrity check failed (${ckptState}): ${run.spec.checkpoint_ref.path}`);
+        }
+      }
+
+      const jobKind = resolveJobKind(run.spec);
+      const jobId = id('job');
+      const slot = allocateSlotForRun(store, study, {
+        requestedDeviceIds: options.deviceIds,
+        leaseOwner: options.leaseOwner ?? `job:${jobId}`,
+        leaseTtlMs: options.leaseTtlMs,
+      });
+
+      run.provenance = liveProvenance;
+      run.approval_digest = liveApprovalDigest;
+      run.approved_at = now();
+      run.status = 'approved';
+      // Re-verify through Engine's canonical assertApproval guard before queueing the job.
+      assertApproval(store, run);
+
+      const record: Job = {
+        id: jobId,
+        run_id: runId,
+        job_kind: jobKind,
+        ...(run.spec.checkpoint_ref ? { checkpoint_ref: run.spec.checkpoint_ref } : {}),
+        status: 'queued',
+        worker: null,
+        child: null,
+        created_at: now(),
+        started_at: null,
+        finished_at: null,
+        heartbeat_at: null,
+        exit_code: null,
+        signal: null,
+        reason: null,
+        cancel_requested: false,
+        backend: localPosixBackend.name,
+        node_id: localPosixBackend.nodeId,
+        device_ids: slot.device_ids,
+        lease: slot.lease,
+      };
+      store.event('run.approved', run.id, { digest: run.approval_digest, author: 'user' });
+      store.insertJob(record);
+      run.status = 'active';
+      store.put('runs', run);
+      store.event('job.queued', record.id, {
+        run_id: runId,
+        job_kind: jobKind,
+        backend: record.backend,
+        node_id: record.node_id,
+        device_ids: record.device_ids,
+        lease: record.lease,
+      });
+      return { run, job: record, created: true as const };
+    });
+  });
+
+  if (!prepared.created) {
+    return { run: prepared.run, job: prepared.job, already_launched: true };
+  }
+  localPosixBackend.spawnWorker(store, runId, prepared.job);
+  return { run: prepared.run, job: prepared.job, already_launched: false };
 }
 
 export function launch(store: Store, runId: string, options: LaunchOptions = {}): Job {
