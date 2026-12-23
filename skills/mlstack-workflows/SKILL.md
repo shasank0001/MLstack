@@ -1,11 +1,11 @@
 ---
 name: mlstack-workflows
-description: Use MLStack Workbench or Desktop for interactive study setup, Discuss/Plan/Act work, Version C run proposals, explicit human approval, monitoring, evidence review, and the separate Auto Mode workflow.
+description: Use inside MLStack Workbench or Desktop chat for interactive study setup, Discuss/Plan/Act work, Version C `mlstack-proposal` blocks, Desktop approval, monitoring, evidence review, and Auto Mode.
 ---
 
-# MLStack Workflows
+# MLStack Workflows (Workbench & Desktop Chat)
 
-Use this skill for MLStack operations. Keep methodology in [ml-onboard](../ml-onboard/SKILL.md), [ml-design](../ml-design/SKILL.md), and the other focused ML skills. Host-enforced modes and daemon scopes always take precedence over these instructions.
+Use this skill **inside MLStack Workbench or Desktop chat**. For external hosts (T3 Code, Antigravity / `agy`, or CLI via `mlctl mcp`), use [mlstack-external](../mlstack-external/SKILL.md) instead. Keep methodology in [ml-onboard](../ml-onboard/SKILL.md), [ml-design](../ml-design/SKILL.md), and the other focused ML skills. Host-enforced modes and daemon scopes always take precedence over these instructions.
 
 ## Set up an interactive study
 

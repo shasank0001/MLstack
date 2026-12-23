@@ -9,6 +9,7 @@ import {
   validateHumanApprovalMessage,
 } from './human-approval.js';
 import { runStdioMcpServer } from './mcp/stdio.js';
+import { integrateAntigravity, integrateT3CodePrint } from './integrate.js';
 import {
   opAdoptBaseline,
   opApplyStudyRun,
@@ -104,6 +105,8 @@ Commands (read-only commands read .mlstack/ledger.db directly in WAL mode):
   mlctl sink list | status [<run_id>] | retry <run_id> [--sink <name>]
   mlctl events [--limit <n>] [--since <seq>] [--aggregate <id>] [--type <type>]
   mlctl mcp [--project <dir>]...
+  mlctl integrate antigravity [--scope project|global] [--project <dir>] [--shared] [--dry-run] [--force]
+  mlctl integrate t3code --print [--project <dir>]
   mlctl ui [--port <n>] [--host <addr>] [--project <dir>] [--mock-acp]
 `;
 }
@@ -192,6 +195,64 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
       pinnedProjects: mcpArgs.values.project ?? [],
     });
     return { code: 0, output: undefined };
+  }
+
+  if (argv[0] === 'integrate') {
+    const intArgs = parseArgs({
+      args: argv.slice(1),
+      allowPositionals: true,
+      options: {
+        scope: { type: 'string' },
+        project: { type: 'string' },
+        target: { type: 'string' },
+        shared: { type: 'boolean', default: false },
+        'dry-run': { type: 'boolean', default: false },
+        force: { type: 'boolean', default: false },
+        print: { type: 'boolean', default: false },
+        json: { type: 'boolean', default: false },
+        help: { type: 'boolean', short: 'h', default: false },
+      },
+    });
+    const hostTarget = intArgs.positionals[0];
+    if (intArgs.values.help || !hostTarget) {
+      return {
+        code: 0,
+        output: {
+          help: `mlctl integrate — Install or print MLStack external host integrations\n\nUsage:\n  mlctl integrate antigravity [--scope project|global] [--project <dir>] [--shared] [--dry-run] [--force]\n  mlctl integrate t3code --print [--project <dir>]\n`,
+        },
+      };
+    }
+    if (hostTarget === 'antigravity' || hostTarget === 'agy') {
+      const scope = (intArgs.values.scope ?? 'project') as string;
+      if (scope !== 'project' && scope !== 'global') {
+        throw new Error(`--scope must be "project" or "global" (got "${scope}")`);
+      }
+      return {
+        code: 0,
+        output: integrateAntigravity({
+          scope,
+          ...(intArgs.values.project ? { projectRoot: intArgs.values.project } : {}),
+          ...(intArgs.values.target ? { targetDir: intArgs.values.target } : {}),
+          shared: intArgs.values.shared,
+          dryRun: intArgs.values['dry-run'],
+          force: intArgs.values.force,
+        }),
+      };
+    }
+    if (hostTarget === 't3code' || hostTarget === 't3-code') {
+      if (!intArgs.values.print) {
+        throw new Error(
+          'mlctl integrate t3code never edits T3 Code settings directly. Pass --print to emit the MCP config and registration prompt.',
+        );
+      }
+      return {
+        code: 0,
+        output: integrateT3CodePrint({
+          ...(intArgs.values.project ? { projectRoot: intArgs.values.project } : {}),
+        }),
+      };
+    }
+    throw new Error(`Unknown integrate target: ${hostTarget} (expected antigravity or t3code)`);
   }
 
   const { values, positionals } = parseArgs({

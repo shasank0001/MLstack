@@ -7,7 +7,7 @@ description: Local ML experimentation workflows for defining studies, onboarding
 
 This playbook is **portable plain Markdown**: any coding agent can apply its ML methodology directly with zero installation. When MLStack (`mlctl --json` or host tools) is available, use the optional operational integration below for durable runs, captured evidence, approvals, and scoped context memory.
 
-For using the Workbench, preparing an interactive run or checking approval requirements, see [MLStack workflows](../mlstack-workflows/SKILL.md).
+For operational setup, run proposals, and human approval requirements, see [mlstack-workflows](../mlstack-workflows/SKILL.md) (inside MLStack Workbench/Desktop) or [mlstack-external](../mlstack-external/SKILL.md) (from external MCP/CLI hosts such as T3 Code or Antigravity).
 
 ## Standalone portable skills
 

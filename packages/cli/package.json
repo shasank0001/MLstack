@@ -37,6 +37,10 @@
     "./log-sanitize": {
       "types": "./dist/log-sanitize.d.ts",
       "default": "./dist/log-sanitize.js"
+    },
+    "./integrate": {
+      "types": "./dist/integrate.d.ts",
+      "default": "./dist/integrate.js"
     }
   },
   "scripts": {
