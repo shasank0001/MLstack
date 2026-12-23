@@ -31,19 +31,21 @@ export function runWorkspaceRoot(store: { root: string; state: string }, run: Pi
 const ignored = new Set(['.mlstack', '.git', 'node_modules', 'dist', '.venv', 'venv', '__pycache__', 'results', 'outputs', 'data', 'datasets', 'checkpoints']);
 const sourceExtensions = new Set(['.py', '.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.mts', '.cts', '.json', '.yaml', '.yml', '.toml', '.cfg', '.ini', '.sh', '.ipynb']);
 
-function collectCommandProjectFiles(root: string, command: string[] | undefined, into: Set<string>): void {
+function collectCommandProjectFiles(root: string, command: string[] | undefined, into: Set<string>, explicit: boolean): void {
   if (!command) return;
-  for (const token of command) {
+  for (const arg of command) {
+    const token = arg.startsWith('--') && arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : arg;
     if (!token || token.startsWith('-')) continue;
-    try {
-      const resolved = projectPath(root, token);
-      if (!existsSync(resolved) || !statSync(resolved).isFile()) continue;
-      const rel = relative(root, resolved);
-      if (!rel || rel.split(sep).some(part => ignored.has(part))) continue;
-      into.add(rel);
-    } catch {
-      // Non-project paths (e.g. /usr/bin/node, flags, literals) are intentionally skipped.
-    }
+    // A model-supplied source list cannot leave out a directly named script or config.
+    const source = sourceExtensions.has(extname(token));
+    if (explicit && !source) continue;
+    const path = resolve(root, token);
+    const local = relative(root, path);
+    if (!local || local === '..' || local.startsWith('..' + sep)) continue;
+    if (!source && local.split(sep).some(part => ignored.has(part))) continue;
+    if (!existsSync(path) || !statSync(path).isFile()) continue;
+    if (local.split(sep)[0] === '.mlstack') throw new Error('Command sources cannot reference private state');
+    into.add(local);
   }
 }
 
@@ -75,15 +77,19 @@ export function provenance(root: string, spec: RunSpec): Provenance {
     for (const file of spec.source_files) fileSet.add(file);
   } else {
     walk(root);
-    collectCommandProjectFiles(root, spec.command, fileSet);
-    collectCommandProjectFiles(root, spec.eval_command, fileSet);
   }
+  collectCommandProjectFiles(root, spec.command, fileSet, !!spec.source_files);
+  collectCommandProjectFiles(root, spec.eval_command, fileSet, !!spec.source_files);
   const files = [...fileSet].sort();
   const hash = createHash('sha256');
   let size = 0;
   for (const file of files) {
     const path = projectPath(root, file);
-    size += statSync(path).size;
+    const info = statSync(path);
+    if (!info.isFile() || path !== resolve(root, file) || /[\p{Cc}\p{Cf}]/u.test(file) || file.normalize('NFKC') !== file) {
+      throw new Error('Source paths must identify unambiguous regular files without symlinks');
+    }
+    size += info.size;
     if (size > 32 * 1024 * 1024) throw new Error('Source snapshot exceeds 32 MiB: narrow source_files');
     hash.update(file).update('\0').update(readFileSync(path)).update('\0');
   }

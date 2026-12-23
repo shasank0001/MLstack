@@ -180,3 +180,22 @@ test('changes while approval is pending require review again', async () => {
     assert.equal(f.store.run(run.id).status, 'proposed');
   } finally { f.cleanup(); }
 });
+
+test('explicit source lists still bind training, evaluation and config arguments', () => {
+  const f = fixture();
+  try {
+    const files = ['train.py', 'eval.py', 'settings.yaml'];
+    for (const file of files) writeFileSync(join(f.root, file), '# original');
+    const run = propose(f.store, f.study.id, {
+      ...spec(), command: ['python3', 'train.py', '--config=settings.yaml'], eval_command: ['python3', 'eval.py'],
+    });
+    assert.deepEqual(run.provenance?.files, [...files, 'model.py'].sort());
+    for (const file of files) {
+      const approved = approve(f.store, run.id);
+      writeFileSync(join(f.root, file), '# edited');
+      assert.throws(() => assertApproval(f.store, approved), /changed/);
+    }
+    symlinkSync('train.py', join(f.root, 'alias.py'));
+    assert.throws(() => propose(f.store, f.study.id, { ...spec(), source_files: ['alias.py'] }), /symlink/);
+  } finally { f.cleanup(); }
+});
