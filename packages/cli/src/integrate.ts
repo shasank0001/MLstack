@@ -35,7 +35,30 @@ export interface IntegrateAntigravityOptions {
   shared?: boolean;
   dryRun?: boolean;
   force?: boolean;
+  enableTrainingGuard?: boolean;
   mlctlEntrypoint?: string;
+}
+
+export interface IntegrateSkillsOptions {
+  host: 'codex' | 'claude';
+  scope: 'project' | 'global';
+  projectRoot?: string;
+  targetDir?: string;
+  shared?: boolean;
+  dryRun?: boolean;
+  force?: boolean;
+}
+
+export interface IntegrateSkillsResult {
+  host: 'codex' | 'claude';
+  scope: 'project' | 'global';
+  target_dir: string;
+  dry_run: boolean;
+  written: boolean;
+  skills: string[];
+  files: string[];
+  git_exclude_updated: boolean;
+  git_exclude_path: string | null;
 }
 
 export interface IntegrateAntigravityResult {
@@ -249,8 +272,31 @@ export function integrateAntigravity(options: IntegrateAntigravityOptions): Inte
 
   const stagedFiles: Array<{ rel: string; content: Buffer }> = [];
   for (const file of collectRelativeFiles(templateDir)) {
+    // Generate hooks.json dynamically with the resolved absolute Node executable.
+    if (file.rel === 'hooks.json') continue;
     stagedFiles.push(file);
   }
+  const hooksConfig = {
+    'mlstack-training-guard': {
+      enabled: Boolean(options.enableTrainingGuard),
+      PreToolUse: [
+        {
+          matcher: 'run_command',
+          hooks: [
+            {
+              type: 'command',
+              command: `${JSON.stringify(cfg.nodeExecutable)} ./hooks/training-guard.mjs`,
+              timeout: 10,
+            },
+          ],
+        },
+      ],
+    },
+  };
+  stagedFiles.push({
+    rel: 'hooks.json',
+    content: Buffer.from(`${JSON.stringify(hooksConfig, null, 2)}\n`, 'utf8'),
+  });
   stagedFiles.push({
     rel: 'mcp_config.json',
     content: Buffer.from(`${JSON.stringify(mcpConfig, null, 2)}\n`, 'utf8'),
@@ -382,7 +428,127 @@ export function integrateT3CodePrint(options: IntegrateT3CodeOptions = {}): Inte
     register_prompt: registerPrompt,
     notes: [
       'MLStack never modifies T3 Code settings files directly. Paste register_prompt into T3 Code to register the stdio MCP server via t3_mcp_server_update.',
-      'T3 Code threads running Antigravity also load plugins installed by `mlctl integrate antigravity --scope global`. Codex and Claude threads automatically receive MLStack guidance from the MCP initialize.instructions handshake.',
+      'T3 Code threads running Antigravity also load plugins installed by `mlctl integrate antigravity --scope global`. Codex and Claude threads receive MCP initialize.instructions automatically and can also install skills via `mlctl integrate --skills codex|claude`.',
     ],
+  };
+}
+
+export function integrateHostSkills(options: IntegrateSkillsOptions): IntegrateSkillsResult {
+  const { host, scope } = options;
+  const dotDir = host === 'codex' ? '.codex' : '.claude';
+  const pinnedProject =
+    scope === 'project'
+      ? validateCanonicalDirectoryRoot(resolve(options.projectRoot ?? process.cwd()), '--project')
+      : null;
+
+  const targetDir = options.targetDir
+    ? resolve(options.targetDir)
+    : scope === 'project'
+      ? join(pinnedProject!, dotDir, 'skills')
+      : join(homedir(), dotDir, 'skills');
+
+  assertNoSymlinkAncestors(targetDir);
+
+  const assetsRoot = resolveRepoAssetsRoot();
+  const skillsRoot = join(assetsRoot, 'skills');
+
+  const stagedBySkill = new Map<string, Array<{ rel: string; content: Buffer }>>();
+  const allFileRels: string[] = [];
+  for (const skillName of INTEGRATED_SKILL_NAMES) {
+    const skillDir = join(skillsRoot, skillName);
+    if (!existsSync(join(skillDir, 'SKILL.md'))) {
+      throw new Error(`Missing bundled skill ${skillName} under ${skillsRoot}`);
+    }
+    const files = collectRelativeFiles(skillDir);
+    stagedBySkill.set(skillName, files);
+    for (const f of files) {
+      allFileRels.push(`${skillName}/${f.rel}`);
+    }
+  }
+  allFileRels.sort((a, b) => a.localeCompare(b));
+
+  const excludePath = scope === 'project' && !options.shared ? resolveGitExcludeFile(pinnedProject!) : null;
+  const excludeEntries = INTEGRATED_SKILL_NAMES.map(s => `${dotDir}/skills/${s}/`);
+
+  if (options.dryRun) {
+    return {
+      host,
+      scope,
+      target_dir: targetDir,
+      dry_run: true,
+      written: false,
+      skills: [...INTEGRATED_SKILL_NAMES],
+      files: allFileRels,
+      git_exclude_updated: false,
+      git_exclude_path: excludePath,
+    };
+  }
+
+  // Check every skill subdir before writing anything so partial updates never happen.
+  for (const skillName of INTEGRATED_SKILL_NAMES) {
+    const destSkillDir = join(targetDir, skillName);
+    assertNoSymlinkAncestors(destSkillDir);
+    if (existsSync(destSkillDir)) {
+      const st = lstatSync(destSkillDir);
+      if (st.isSymbolicLink()) {
+        throw new Error(`Refusing to overwrite symlinked skill target: ${destSkillDir}`);
+      }
+      if (!options.force) {
+        throw new Error(
+          `Skill "${skillName}" already exists at ${destSkillDir}. Re-run with --force to update MLStack skills cleanly.`,
+        );
+      }
+    }
+  }
+
+  mkdirSync(targetDir, { recursive: true });
+  for (const [skillName, files] of stagedBySkill.entries()) {
+    const destSkillDir = join(targetDir, skillName);
+    const stageDir = join(targetDir, `.mlstack-skill-stage-${skillName}-${randomUUID()}`);
+    try {
+      mkdirSync(stageDir, { recursive: true });
+      for (const f of files) {
+        const destFile = join(stageDir, f.rel);
+        mkdirSync(dirname(destFile), { recursive: true });
+        writeFileSync(destFile, f.content);
+      }
+      if (existsSync(destSkillDir)) {
+        const backupDir = join(targetDir, `.mlstack-skill-old-${skillName}-${randomUUID()}`);
+        renameSync(destSkillDir, backupDir);
+        try {
+          renameSync(stageDir, destSkillDir);
+        } catch (err) {
+          renameSync(backupDir, destSkillDir);
+          throw err;
+        }
+        rmSync(backupDir, { recursive: true, force: true });
+      } else {
+        renameSync(stageDir, destSkillDir);
+      }
+    } catch (err) {
+      rmSync(stageDir, { recursive: true, force: true });
+      throw err;
+    }
+  }
+
+  let gitExcludeUpdated = false;
+  if (excludePath) {
+    for (const entry of excludeEntries) {
+      if (appendGitExcludeEntry(excludePath, entry)) {
+        gitExcludeUpdated = true;
+      }
+    }
+  }
+
+  return {
+    host,
+    scope,
+    target_dir: targetDir,
+    dry_run: false,
+    written: true,
+    skills: [...INTEGRATED_SKILL_NAMES],
+    files: allFileRels,
+    git_exclude_updated: gitExcludeUpdated,
+    git_exclude_path: excludePath,
   };
 }

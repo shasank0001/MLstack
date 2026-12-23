@@ -9,7 +9,7 @@ import {
   validateHumanApprovalMessage,
 } from './human-approval.js';
 import { runStdioMcpServer } from './mcp/stdio.js';
-import { integrateAntigravity, integrateT3CodePrint } from './integrate.js';
+import { integrateAntigravity, integrateHostSkills, integrateT3CodePrint } from './integrate.js';
 import {
   opAdoptBaseline,
   opApplyStudyRun,
@@ -106,8 +106,9 @@ Commands (read-only commands read .mlstack/ledger.db directly in WAL mode):
   mlctl sink list | status [<run_id>] | retry <run_id> [--sink <name>]
   mlctl events [--limit <n>] [--since <seq>] [--aggregate <id>] [--type <type>]
   mlctl mcp [--project <dir>]...
-  mlctl integrate antigravity [--scope project|global] [--project <dir>] [--shared] [--dry-run] [--force]
+  mlctl integrate antigravity [--scope project|global] [--project <dir>] [--shared] [--enable-training-guard] [--dry-run] [--force]
   mlctl integrate t3code --print [--project <dir>]
+  mlctl integrate --skills codex|claude [--scope project|global] [--project <dir>] [--shared] [--dry-run] [--force]
   mlctl ui [--port <n>] [--host <addr>] [--project <dir>] [--mock-acp]
 `;
 }
@@ -206,7 +207,9 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
         scope: { type: 'string' },
         project: { type: 'string' },
         target: { type: 'string' },
+        skills: { type: 'string' },
         shared: { type: 'boolean', default: false },
+        'enable-training-guard': { type: 'boolean', default: false },
         'dry-run': { type: 'boolean', default: false },
         force: { type: 'boolean', default: false },
         print: { type: 'boolean', default: false },
@@ -215,12 +218,34 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
       },
     });
     const hostTarget = intArgs.positionals[0];
-    if (intArgs.values.help || !hostTarget) {
+    if (intArgs.values.help || (!hostTarget && !intArgs.values.skills)) {
       return {
         code: 0,
         output: {
-          help: `mlctl integrate — Install or print MLStack external host integrations\n\nUsage:\n  mlctl integrate antigravity [--scope project|global] [--project <dir>] [--shared] [--dry-run] [--force]\n  mlctl integrate t3code --print [--project <dir>]\n`,
+          help: `mlctl integrate — Install or print MLStack external host integrations\n\nUsage:\n  mlctl integrate antigravity [--scope project|global] [--project <dir>] [--shared] [--enable-training-guard] [--dry-run] [--force]\n  mlctl integrate t3code --print [--project <dir>]\n  mlctl integrate --skills codex|claude [--scope project|global] [--project <dir>] [--shared] [--dry-run] [--force]\n`,
         },
+      };
+    }
+    if (intArgs.values.skills || hostTarget === 'codex' || hostTarget === 'claude') {
+      const skillsHost = (intArgs.values.skills ?? hostTarget) as string;
+      if (skillsHost !== 'codex' && skillsHost !== 'claude') {
+        throw new Error(`--skills must be "codex" or "claude" (got "${skillsHost}")`);
+      }
+      const scope = (intArgs.values.scope ?? 'project') as string;
+      if (scope !== 'project' && scope !== 'global') {
+        throw new Error(`--scope must be "project" or "global" (got "${scope}")`);
+      }
+      return {
+        code: 0,
+        output: integrateHostSkills({
+          host: skillsHost,
+          scope,
+          ...(intArgs.values.project ? { projectRoot: intArgs.values.project } : {}),
+          ...(intArgs.values.target ? { targetDir: intArgs.values.target } : {}),
+          shared: intArgs.values.shared,
+          dryRun: intArgs.values['dry-run'],
+          force: intArgs.values.force,
+        }),
       };
     }
     if (hostTarget === 'antigravity' || hostTarget === 'agy') {
@@ -235,6 +260,7 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
           ...(intArgs.values.project ? { projectRoot: intArgs.values.project } : {}),
           ...(intArgs.values.target ? { targetDir: intArgs.values.target } : {}),
           shared: intArgs.values.shared,
+          enableTrainingGuard: intArgs.values['enable-training-guard'],
           dryRun: intArgs.values['dry-run'],
           force: intArgs.values.force,
         }),
