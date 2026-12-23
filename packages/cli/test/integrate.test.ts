@@ -133,6 +133,10 @@ test('mlctl integrate antigravity supports dry-run, idempotent project install, 
       'torchrun --nproc_per_node=2 finetune_llm.py',
       'accelerate launch eval_checkpoint.py',
       'nohup python run_experiment.py &',
+      'nvidia-smi && python3 train.py --epochs 5',
+      'echo start; python3 /home/user/mlstack/train.py',
+      'pytest && torchrun train.py',
+      'python3 train.py --help; python3 train.py',
     ]) {
       const verdict = runHook(JSON.stringify({ toolCall: { id: 't1', name: 'run_command', args: { CommandLine: cmd } } }));
       assert.equal(verdict.decision, 'ask', `Expected ask for: ${cmd}`);
@@ -143,12 +147,39 @@ test('mlctl integrate antigravity supports dry-run, idempotent project install, 
       'node dist/mlctl.js run approve run-1 --dialog --launch',
       'pytest tests/test_train.py',
       'python3 train.py --help',
-      'git status -sb',
+      'git status -sb && pytest',
     ]) {
       const verdict = runHook(JSON.stringify({ toolCall: { id: 't2', name: 'run_command', args: { CommandLine: cmd } } }));
       assert.deepEqual(verdict, { decision: 'allow' }, `Expected allow for: ${cmd}`);
     }
     assert.deepEqual(runHook('not-json'), { decision: 'allow' });
+    // Single-quoted node executable in generated hooks.json
+    assert.match(
+      hooksJson['mlstack-training-guard'].PreToolUse[0]?.hooks[0]?.command ?? '',
+      /^'[^']+'\s+\.\/hooks\/training-guard\.mjs$/,
+    );
+
+    // 8b. Linked git worktree exclude resolves to common <main>/.git/info/exclude so git status stays clean
+    const wtRepo = join(work, 'linked-wt');
+    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: realRepo, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.email', 'test@mlstack.local'], { cwd: realRepo, stdio: 'ignore' });
+    execFileSync('git', ['commit', '--allow-empty', '-m', 'init'], { cwd: realRepo, stdio: 'ignore' });
+    execFileSync('git', ['worktree', 'add', '-b', 'wt-integrate', wtRepo], { cwd: realRepo, stdio: 'ignore' });
+    const realWt = realpathSync(wtRepo);
+    const wtRes = integrateAntigravity({ scope: 'project', projectRoot: realWt, mlctlEntrypoint: MLCTL_BIN });
+    assert.equal(wtRes.git_exclude_path, join(realRepo, '.git', 'info', 'exclude'));
+    const wtGitStatus = execFileSync('git', ['status', '--short'], { cwd: realWt, encoding: 'utf8' }).trim();
+    assert.equal(wtGitStatus, '', 'Linked worktree git status must stay clean via common info/exclude');
+
+    // 8c. Reject --scope global combined with --project instead of silently ignoring --project
+    assert.throws(
+      () => integrateAntigravity({ scope: 'global', projectRoot: realRepo, mlctlEntrypoint: MLCTL_BIN }),
+      /Cannot combine --scope global with --project/,
+    );
+    assert.throws(
+      () => integrateHostSkills({ host: 'codex', scope: 'global', projectRoot: realRepo }),
+      /Cannot combine --scope global with --project/,
+    );
 
     // 9. mlctl integrate --skills codex|claude (dry-run, project install + exclude, force idempotency, global custom target)
     for (const host of ['codex', 'claude'] as const) {

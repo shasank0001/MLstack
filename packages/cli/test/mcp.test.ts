@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { createInterface } from 'node:readline';
-import { approve, buildWorkerSpawnSpec, createStudy, Store } from '@mlstack/engine';
+import { approve, buildWorkerSpawnSpec, createStudy, probeSandboxCapabilities, Store } from '@mlstack/engine';
 import { opInit, opProposeRun, runMlctl, sanitizePublicLogText } from '@mlstack/cli';
 
 const REPO_ROOT = resolve(import.meta.dirname, '../../../..');
@@ -693,6 +693,246 @@ writeFileSync(process.env.MLSTACK_METRICS_PATH, JSON.stringify({ schema_version:
       () => buildWorkerSpawnSpec('/abs/worker.js', project, 'job-123', { useSystemdScope: true, systemdAvailable: false }),
       /systemd-run --user --scope/,
     );
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test('Phase 7C regressions: roots/list fail-closed & coalescing, command-arg secret checks, cross-run decline cooldown, atomic approve+launch, ML log preservation, and optional systemd scope', async () => {
+  const work = realpathSync(mkdtempSync(join(tmpdir(), 'mlstack-phase7c-')));
+  const project = makeTempProject(work, 'repo', true);
+
+  const store = new Store(project);
+  let studyId: string;
+  try {
+    opInit(store);
+    studyId = createStudy(store, 'Phase 7C Study', 'Regression coverage for P1 and P2 findings').id;
+  } finally {
+    store.close();
+  }
+
+  try {
+    // 1. roots/list fail-closed when client returns [] or errors, coalescing concurrent calls, and recovering on list_changed
+    let rootsReqCount = 0;
+    let rootsMode: 'empty' | 'error' | 'allow' = 'empty';
+    const rootsClient = new StdioMcpClient([], {
+      onServerRequest: msg => {
+        if (msg.method !== 'roots/list') return null;
+        rootsReqCount += 1;
+        if (rootsMode === 'error') {
+          return { jsonrpc: '2.0', id: msg.id, error: { code: -32000, message: 'roots unavailable' } };
+        }
+        if (rootsMode === 'empty') {
+          return { jsonrpc: '2.0', id: msg.id, result: { roots: [] } };
+        }
+        return { jsonrpc: '2.0', id: msg.id, result: { roots: [{ uri: `file://${project}`, name: 'repo' }] } };
+      },
+    });
+    try {
+      await rootsClient.request('initialize', {
+        protocolVersion: '2025-06-18',
+        capabilities: { roots: { listChanged: true } },
+        clientInfo: { name: 't', version: '1' },
+      });
+      rootsClient.notify('notifications/initialized');
+
+      // Concurrent calls when client returns [] must fail closed AND coalesce into 1 roots/list RPC.
+      const [r1, r2] = await Promise.all([
+        rootsClient.request('tools/call', { name: 'mlstack_status', arguments: { project_root: project } }),
+        rootsClient.request('tools/call', { name: 'mlstack_status', arguments: { project_root: project } }),
+      ]);
+      assert.equal((r1.result as { isError: boolean }).isError, true);
+      assert.equal((r2.result as { isError: boolean }).isError, true);
+      assert.equal(rootsReqCount, 1, 'Concurrent calls should coalesce roots/list RPC');
+
+      // On RPC error, fail closed and keep rootsDirty=true so recovery works when client succeeds.
+      rootsMode = 'error';
+      rootsClient.notify('notifications/roots/list_changed');
+      const errRes = await rootsClient.request('tools/call', {
+        name: 'mlstack_status',
+        arguments: { project_root: project },
+      });
+      assert.equal((errRes.result as { isError: boolean }).isError, true);
+
+      // Without another list_changed, server retries roots/list because prior attempt failed; now succeeds.
+      rootsMode = 'allow';
+      const okRes = await rootsClient.request('tools/call', {
+        name: 'mlstack_status',
+        arguments: { project_root: project },
+      });
+      assert.equal((okRes.result as { isError: boolean }).isError, false);
+      assert.equal((okRes.result as { structuredContent: { initialized: boolean } }).structuredContent.initialized, true);
+
+      // Malformed JSON-RPC frame (id without method/result/error) returns -32600 instead of being dropped.
+      const malformed = await new Promise<Record<string, unknown>>(resolveMsg => {
+        const prevLen = rootsClient.rawStdoutLines.length;
+        rootsClient.proc.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 9999 })}\n`);
+        const iv = setInterval(() => {
+          if (rootsClient.rawStdoutLines.length > prevLen) {
+            clearInterval(iv);
+            resolveMsg(JSON.parse(rootsClient.rawStdoutLines.at(-1)!) as Record<string, unknown>);
+          }
+        }, 20);
+      });
+      assert.equal((malformed.error as { code: number }).code, -32600);
+    } finally {
+      await rootsClient.close();
+    }
+
+    // 2. Explicit source_files must NOT bypass command-arg secret/.mlstack rejection (including -f=.env)
+    const s2 = new Store(project);
+    try {
+      for (const badCmd of [
+        [process.execPath, 'train.mjs', '--env', '.env'],
+        [process.execPath, 'train.mjs', '-f=.env'],
+        [process.execPath, 'train.mjs', 'id_rsa'],
+        [process.execPath, 'train.mjs', '.mlstack/ledger.db'],
+      ]) {
+        assert.throws(
+          () =>
+            opProposeRun(s2, studyId, {
+              name: 'bypass-attempt',
+              command: badCmd,
+              metric: 'val_acc',
+              direction: 'maximize',
+              protocol: { dataset: 'data.csv', split: 'val', evaluation: 'acc' },
+              timeout_seconds: 30,
+              source_files: ['train.mjs'],
+            }),
+          /private state|protected or secret/i,
+          `Expected command-arg rejection for ${JSON.stringify(badCmd)}`,
+        );
+      }
+
+      // 3. Cross-run digest-keyed decline cooldown: re-proposing identical spec+source under new runId stays cooled down
+      const specBase = {
+        name: 'dup-decline-run',
+        command: [process.execPath, 'train.mjs'],
+        metric: 'val_acc',
+        direction: 'maximize' as const,
+        protocol: { dataset: 'data.csv', split: 'val', evaluation: 'acc' },
+        timeout_seconds: 30,
+        source_files: ['train.mjs'],
+        seed: 11,
+      };
+      const runA = opProposeRun(s2, studyId, specBase);
+      const runB = opProposeRun(s2, studyId, specBase);
+      s2.close();
+
+      let dialogs = 0;
+      await assert.rejects(
+        () =>
+          runMlctl(['run', 'approve', runA.id, '--project', project, '--dialog', '--launch'], {
+            dialogRunner: async () => {
+              dialogs += 1;
+              return false;
+            },
+          }),
+        /declined/i,
+      );
+      assert.equal(dialogs, 1);
+
+      await assert.rejects(
+        () =>
+          runMlctl(['run', 'approve', runB.id, '--project', project, '--dialog', '--launch'], {
+            dialogRunner: async () => {
+              dialogs += 1;
+              return true;
+            },
+          }),
+        /recently declined/i,
+      );
+      assert.equal(dialogs, 1, 'Re-proposing identical spec+source must stay blocked by decline cooldown');
+
+      // 4. Pre-launch precondition check before Zenity: stale existing metrics_file fails with 0 dialogs and leaves run proposed
+      writeFileSync(join(project, 'existing-metrics.json'), '{"schema_version":1,"metrics":[]}\n');
+      const s3 = new Store(project);
+      let staleRunId: string;
+      try {
+        staleRunId = opProposeRun(s3, studyId, {
+          ...specBase,
+          name: 'stale-metrics-precheck',
+          metrics_file: 'existing-metrics.json',
+          seed: 12,
+        }).id;
+      } finally {
+        s3.close();
+      }
+      await assert.rejects(
+        () =>
+          runMlctl(['run', 'approve', staleRunId, '--project', project, '--dialog', '--launch'], {
+            dialogRunner: async () => {
+              dialogs += 1;
+              return true;
+            },
+          }),
+        /Metrics output already exists/i,
+      );
+      assert.equal(dialogs, 1, 'Precondition failure must abort before opening Zenity');
+      const s4 = new Store(project, { readOnly: true });
+      try {
+        assert.equal(s4.run(staleRunId).status, 'proposed');
+      } finally {
+        s4.close();
+      }
+    } finally {
+      try { s2.close(); } catch { /* already closed */ }
+    }
+
+    // 5. Log sanitizer preserves ML/LLM tokens & English "basic" while redacting truncated PEMs, Authorization Basic, and DB URLs
+    const mlLogs = [
+      'pad_token=0 eos_token=2 bos_token=1 loss_per_token=1.842 max_tokens=512',
+      'Running basic benchmark on Basic ResNet-18: basic training complete',
+      'Authorization: Basic dXNlcjpwYXNzMTIzNDU=',
+      'postgres://admin:supersecret@db.internal:5432/mlstack',
+      '-----BEGIN PRIVATE KEY-----\nTRUNCATED_START_SECRET_BYTES_12345',
+    ].join('\n');
+    const cleanLogs = sanitizePublicLogText(mlLogs);
+    assert.match(cleanLogs, /pad_token=0 eos_token=2 bos_token=1 loss_per_token=1\.842 max_tokens=512/);
+    assert.match(cleanLogs, /Running basic benchmark on Basic ResNet-18: basic training complete/);
+    assert.doesNotMatch(cleanLogs, /dXNlcjpwYXNzMTIzNDU=|supersecret|TRUNCATED_START_SECRET_BYTES_12345/);
+
+    const truncEnd = sanitizePublicLogText(
+      'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQ\n-----END RSA PRIVATE KEY-----\nepoch=5 loss=0.31',
+    );
+    assert.doesNotMatch(truncEnd, /MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQ/);
+    assert.match(truncEnd, /epoch=5 loss=0\.31/);
+
+    // 6. Conditional real E2E systemd-run --user --scope worker launch if available on host
+    if (probeSandboxCapabilities().systemdScope) {
+      const s5 = new Store(project);
+      let scopeRunId: string;
+      try {
+        const r = opProposeRun(s5, studyId, {
+          name: 'systemd-scope-e2e',
+          command: [process.execPath, 'train.mjs'],
+          metric: 'val_acc',
+          direction: 'maximize',
+          protocol: { dataset: 'data.csv', split: 'val', evaluation: 'acc' },
+          source_files: ['train.mjs'],
+          timeout_seconds: 30,
+          seed: 19,
+        });
+        approve(s5, r.id);
+        scopeRunId = r.id;
+      } finally {
+        s5.close();
+      }
+      const prevScopeEnv = process.env.MLSTACK_WORKER_SYSTEMD_SCOPE;
+      process.env.MLSTACK_WORKER_SYSTEMD_SCOPE = '1';
+      try {
+        const launchRes = await runMlctl(['run', 'launch', scopeRunId, '--project', project]);
+        assert.equal(launchRes.code, 0);
+        const waitRes = await runMlctl(['run', 'wait', scopeRunId, '--project', project, '--timeout', '15']);
+        assert.equal(waitRes.code, 0);
+        const waited = waitRes.output as { run: { status: string; ingestion: string } };
+        assert.equal(waited.run.status, 'completed');
+        assert.equal(waited.run.ingestion, 'complete');
+      } finally {
+        if (prevScopeEnv === undefined) delete process.env.MLSTACK_WORKER_SYSTEMD_SCOPE;
+        else process.env.MLSTACK_WORKER_SYSTEMD_SCOPE = prevScopeEnv;
+      }
+    }
   } finally {
     rmSync(work, { recursive: true, force: true });
   }

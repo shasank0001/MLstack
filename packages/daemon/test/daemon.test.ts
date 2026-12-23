@@ -745,4 +745,51 @@ test('mlstackd bin --no-browser-local suppresses HTML token injection and emits 
     child2.kill('SIGTERM');
   });
   assert.equal(exitCode2, 0);
+
+  // 3. --parent-lifeline-fd triggers immediate clean shutdown on EOF without needing SIGTERM.
+  const adminToken3 = randomBytes(32).toString('hex');
+  const child3 = spawn(
+    process.execPath,
+    [
+      binPath,
+      '--project',
+      repo,
+      '--host',
+      '127.0.0.1',
+      '--port',
+      '0',
+      '--static-dir',
+      staticDir,
+      '--admin-token-stdin',
+      '--parent-lifeline-fd',
+      '3',
+      '--no-browser-local',
+      '--require-auth-for-reads',
+      '--mock-acp',
+      '--json',
+    ],
+    {
+      cwd: launchHome,
+      stdio: ['pipe', 'pipe', 'pipe', 'pipe'],
+      env: { ...process.env, HOME: launchHome, MLSTACK_PROJECT: '', XDG_STATE_HOME: join(dir, `xdg-${randomBytes(4).toString('hex')}`) },
+    },
+  );
+  child3.stdin.write(`${adminToken3}\n`);
+  child3.stdin.end();
+  onCleanup(() => {
+    if (child3.exitCode === null) child3.kill('SIGKILL');
+  });
+  await readReadyLine(child3, adminToken3);
+  const exitCode3 = await new Promise<number | null>((resolveExit, rejectExit) => {
+    const timer = setTimeout(() => rejectExit(new Error('mlstackd did not exit on lifeline EOF')), 5000);
+    child3.once('exit', code => {
+      clearTimeout(timer);
+      resolveExit(code);
+    });
+    const lifeline = child3.stdio[3];
+    if (lifeline && 'end' in lifeline && typeof lifeline.end === 'function') {
+      lifeline.end();
+    }
+  });
+  assert.equal(exitCode3, 0);
 });
