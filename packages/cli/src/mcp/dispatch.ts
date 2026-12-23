@@ -1,5 +1,5 @@
 import { validateSpec } from '@mlstack/contracts';
-import { evaluateStudyReadiness, type Run } from '@mlstack/engine';
+import { evaluateStudyReadiness, requestCancellation, type Run } from '@mlstack/engine';
 import { compareRunsStatistical } from '@mlstack/autonomy';
 import {
   opCreateStudy,
@@ -434,6 +434,22 @@ export async function dispatchMcpRequest(
           metrics: boundedMetrics,
           metrics_total_count: totalMetrics,
           metrics_truncated: totalMetrics > MAX_RETURNED_METRIC_POINTS,
+        });
+      }
+
+      case 'mlstack_run_cancel': {
+        const resolved = await host.resolveProject(args);
+        const runId = typeof args.run_id === 'string' ? args.run_id.trim() : '';
+        if (!runId) return errTool('run_id is required');
+        const job = host.withWriteStore(resolved.projectRoot, store =>
+          requestCancellation(store, runId),
+        );
+        return okTool({
+          project_root: resolved.projectRoot,
+          run_id: runId,
+          cancelled: true,
+          cancel_requested: job.cancel_requested,
+          job,
         });
       }
 

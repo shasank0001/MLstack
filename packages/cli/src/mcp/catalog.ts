@@ -152,6 +152,19 @@ export function buildCoreMcpTools(options: { requireProjectRoot: boolean }): Mcp
       ),
     },
     {
+      name: 'mlstack_run_cancel',
+      description:
+        'Request cooperative cancellation of an active managed run (never cancels orphaned process groups, which require --dialog confirmation).',
+      requiredScope: 'write',
+      inputSchema: withProjectRootSchema(
+        reqRoot,
+        {
+          run_id: { type: 'string', description: 'Active run ID to cancel.' },
+        },
+        ['run_id'],
+      ),
+    },
+    {
       name: 'mlstack_compare',
       description:
         'Compute deterministic matched-seed comparison (delta, bootstrap CI, P(improve), permutation p-value) between baseline and candidate runs.',

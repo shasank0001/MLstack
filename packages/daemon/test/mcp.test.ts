@@ -184,6 +184,7 @@ test('mlstack-mcp exposes read/propose ML tools, blocks approvals/launches, and 
     assert.ok(toolNames.includes('mlstack_study_create'));
     assert.ok(toolNames.includes('mlstack_run_propose'));
     assert.ok(toolNames.includes('mlstack_run_show'));
+    assert.ok(toolNames.includes('mlstack_run_cancel'));
     assert.ok(toolNames.includes('mlstack_compare'));
     assert.ok(toolNames.includes('mlstack_run_diff'));
     assert.ok(toolNames.includes('mlstack_logs'));
