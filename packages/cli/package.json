@@ -29,6 +29,14 @@
     "./extensions": {
       "types": "./dist/extensions.d.ts",
       "default": "./dist/extensions.js"
+    },
+    "./mcp": {
+      "types": "./dist/mcp/index.d.ts",
+      "default": "./dist/mcp/index.js"
+    },
+    "./log-sanitize": {
+      "types": "./dist/log-sanitize.d.ts",
+      "default": "./dist/log-sanitize.js"
     }
   },
   "scripts": {

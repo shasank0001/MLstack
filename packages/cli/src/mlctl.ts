@@ -8,6 +8,7 @@ import {
   invokeTrustedGuiApproval,
   validateHumanApprovalMessage,
 } from './human-approval.js';
+import { runStdioMcpServer } from './mcp/stdio.js';
 import {
   opAdoptBaseline,
   opApplyStudyRun,
@@ -102,6 +103,7 @@ Commands (read-only commands read .mlstack/ledger.db directly in WAL mode):
   mlctl cancel <run_id> [--orphan] [--dialog]       (--orphan requires --dialog)
   mlctl sink list | status [<run_id>] | retry <run_id> [--sink <name>]
   mlctl events [--limit <n>] [--since <seq>] [--aggregate <id>] [--type <type>]
+  mlctl mcp [--project <dir>]...
   mlctl ui [--port <n>] [--host <addr>] [--project <dir>] [--mock-acp]
 `;
 }
@@ -166,6 +168,32 @@ function makeHumanConfirm(
 }
 
 export async function runMlctl(argv: string[], options: MlctlOptions = {}): Promise<{ code: number; output: unknown }> {
+  if (argv[0] === 'mcp') {
+    const mcpArgs = parseArgs({
+      args: argv.slice(1),
+      allowPositionals: true,
+      options: {
+        project: { type: 'string', multiple: true },
+        help: { type: 'boolean', short: 'h', default: false },
+      },
+    });
+    if (mcpArgs.values.help) {
+      return {
+        code: 0,
+        output: {
+          help: `mlctl mcp — MLStack stdio MCP server for external coding agents (T3 Code, Antigravity, CLI)\n\nUsage:\n  mlctl mcp [--project <dir>]...\n\nOptions:\n  --project <dir>   Pin allowed project root (repeatable; exact canonical match)\n  -h, --help        Show this help\n`,
+        },
+      };
+    }
+    if (mcpArgs.positionals.length > 0) {
+      throw new Error(`Unexpected positional arguments for mlctl mcp: ${mcpArgs.positionals.join(' ')}`);
+    }
+    await runStdioMcpServer({
+      pinnedProjects: mcpArgs.values.project ?? [],
+    });
+    return { code: 0, output: undefined };
+  }
+
   const { values, positionals } = parseArgs({
     args: argv,
     allowPositionals: true,
@@ -669,7 +697,9 @@ export async function runMlctlCli(
     const { code, output } = await runMlctl(argv, {
       ...(options.extensions ? { extensions: options.extensions } : {}),
     });
-    if (output && typeof output === 'object' && 'help' in output && !compact) {
+    if (output === undefined) {
+      // Streaming commands such as `mlctl mcp` own stdout directly and emit nothing after exit.
+    } else if (output && typeof output === 'object' && 'help' in output && !compact) {
       console.log((output as { help: string }).help);
     } else {
       console.log(compact ? JSON.stringify(output) : JSON.stringify(output, null, 2));

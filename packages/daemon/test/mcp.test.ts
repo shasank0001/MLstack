@@ -181,14 +181,18 @@ test('mlstack-mcp exposes read/propose ML tools, blocks approvals/launches, and 
     const toolNames = ((listed.json.result as { tools: Array<{ name: string }> }).tools).map(t => t.name);
     assert.ok(toolNames.includes('mlstack_status'));
     assert.ok(toolNames.includes('mlstack_study_readiness'));
+    assert.ok(toolNames.includes('mlstack_study_create'));
     assert.ok(toolNames.includes('mlstack_run_propose'));
+    assert.ok(toolNames.includes('mlstack_run_show'));
     assert.ok(toolNames.includes('mlstack_compare'));
-    assert.ok(toolNames.includes('mlstack_dataset_inspect'));
+    assert.ok(toolNames.includes('mlstack_run_diff'));
     assert.ok(toolNames.includes('mlstack_logs'));
-    assert.ok(toolNames.includes('orchestrator_capabilities'));
-    assert.ok(toolNames.includes('delegate_task'));
-    assert.ok(toolNames.includes('task_status'));
-    assert.ok(toolNames.includes('task_cancel'));
+    assert.ok(toolNames.includes('mlstack_study_report'));
+    assert.ok(toolNames.includes('mlstack_dataset_inspect'));
+    assert.ok(toolNames.includes('mlstack_agent_capabilities'));
+    assert.ok(toolNames.includes('mlstack_agent_delegate'));
+    assert.ok(toolNames.includes('mlstack_agent_task_status'));
+    assert.ok(toolNames.includes('mlstack_agent_task_cancel'));
     assert.equal(toolNames.some(n => /approve|unlock|apply|launch/i.test(n)), false);
 
     // 2. Forbidden approval tool fails closed
