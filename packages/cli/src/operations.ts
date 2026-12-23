@@ -325,8 +325,9 @@ export async function opApproveRun(
   store: Store,
   runId: string,
   confirm: OperationalConfirm,
+  options: { declineCooldownMs?: number } = {},
 ): Promise<{ approved: true; run: Run } | { approved: false }> {
-  const approved = await approveWithConfirmation(store, runId, confirm);
+  const approved = await approveWithConfirmation(store, runId, confirm, options);
   if (!approved) return { approved: false };
   return { approved: true, run: store.run(runId) };
 }
@@ -340,10 +341,11 @@ export async function opApproveAndLaunchRun(
   store: Store,
   runId: string,
   confirm: OperationalConfirm,
+  options: { declineCooldownMs?: number } = {},
 ): Promise<{ launched: true; job: Job } | { launched: false }> {
   const existing = store.jobFor(runId);
   if (existing) return { launched: true, job: existing };
-  const approved = await opApproveRun(store, runId, confirm);
+  const approved = await opApproveRun(store, runId, confirm, options);
   if (!approved.approved) return { launched: false };
   return { launched: true, job: launch(store, runId) };
 }

@@ -319,7 +319,18 @@ export async function dispatchMcpRequest(
             autonomousMode: false,
           }),
         );
-        const approveArgv = [
+        const approveAndLaunchArgv = [
+          process.execPath,
+          host.mlctlEntrypoint,
+          'run',
+          'approve',
+          proposed.id,
+          '--project',
+          resolved.projectRoot,
+          '--dialog',
+          '--launch',
+        ];
+        const approveOnlyArgv = [
           process.execPath,
           host.mlctlEntrypoint,
           'run',
@@ -349,9 +360,10 @@ export async function dispatchMcpRequest(
           source_digest: proposed.provenance?.source_digest ?? null,
           human_approval: {
             required: true,
-            argv: approveArgv,
+            argv: approveAndLaunchArgv,
+            approve_only_argv: approveOnlyArgv,
             launch_argv: launchArgv,
-            note: 'Run argv opens a Zenity dialog that only the human can confirm. After confirmation, run launch_argv to start the detached worker. If declined, do not retry this turn; revise and re-propose.',
+            note: 'Run argv opens one Zenity dialog that only the human can confirm, then re-verifies the digest and launches the detached worker immediately. If declined, do not retry this turn (cooldown blocks identical retries); revise and re-propose.',
           },
           note: 'Run proposed in ledger. Explicit human approval via MLStack Desktop or mlctl --dialog is required to launch.',
         });

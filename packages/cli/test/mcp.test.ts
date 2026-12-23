@@ -254,6 +254,7 @@ test('mlctl mcp stdio enforces tool allowlist, stdout purity, project_root pin, 
       '--project',
       project,
       '--dialog',
+      '--launch',
     ]);
 
     // Unapproved launch refuses

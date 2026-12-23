@@ -13,6 +13,7 @@ import { integrateAntigravity, integrateT3CodePrint } from './integrate.js';
 import {
   opAdoptBaseline,
   opApplyStudyRun,
+  opApproveAndLaunchRun,
   opApproveRun,
   opApproveStudy,
   opApproveStudyUnlock,
@@ -89,7 +90,7 @@ Commands (read-only commands read .mlstack/ledger.db directly in WAL mode):
   mlctl dataset inspect <path> [--label <col>] [--no-cache]  (alias: mlctl inspect <path>)
   mlctl run import --study <study_id> (--file <json> | --spec-json <json>)
   mlctl run propose --study <study_id> (--spec <file> | --spec-json <json> | --name <n> [--command-json <json>] [--metric <m>] [--direction maximize|minimize] [--metrics-regex <json>] [--metrics-file <path>] [--parent <id>] [--seed <int>] [--timeout <sec>] [--artifacts <a,b>])
-  mlctl run approve <run_id> --dialog
+  mlctl run approve <run_id> --dialog [--launch]
   mlctl run launch <run_id>
   mlctl run wait <run_id> [--timeout <sec>]
   mlctl run show <run_id>
@@ -263,6 +264,7 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
       help: { type: 'boolean', short: 'h', default: false },
       yes: { type: 'boolean', short: 'y', default: false },
       dialog: { type: 'boolean', default: false },
+      launch: { type: 'boolean', default: false },
       project: { type: 'string' },
       study: { type: 'string' },
       title: { type: 'string' },
@@ -631,6 +633,11 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
           }
           case 'approve': {
             const runId = required(arg3 ?? values.run, '<run_id>');
+            if (values.launch) {
+              const res = await opApproveAndLaunchRun(store, runId, humanConfirm);
+              if (!res.launched) throw new Error('Human approval declined');
+              return { code: 0, output: { approved: true, launched: true, run: store.run(runId), job: res.job } };
+            }
             const res = await opApproveRun(store, runId, humanConfirm);
             if (!res.approved) throw new Error('Human approval declined');
             return { code: 0, output: { run: res.run } };

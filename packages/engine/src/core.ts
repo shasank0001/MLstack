@@ -93,13 +93,52 @@ export function formatRunApprovalReview(runId: string, projectRoot: string, spec
   return `Approve run ${runId}?\nProject root: ${projectRoot}\nWorking directory: ${projectRoot}\nCommand argv (${spec.command.length} args):\n${argvLines}${evalLines}${warningBlock}\n${JSON.stringify(spec, null, 2)}\nSource digest: ${sourceDigest}\n`;
 }
 
-export async function approveWithConfirmation(store: Store, runId: string, confirm: Confirm): Promise<boolean> {
+export const DEFAULT_APPROVAL_DECLINE_COOLDOWN_MS = 5 * 60 * 1000;
+
+export function findRecentApprovalDecline(
+  store: Store,
+  runId: string,
+  digest: string,
+  cooldownMs = DEFAULT_APPROVAL_DECLINE_COOLDOWN_MS,
+): { declined_at: string; digest: string } | null {
+  if (cooldownMs <= 0) return null;
+  const events = store.events({ aggregate_id: runId, type: 'run.declined', limit: 25 });
+  const nowMs = Date.now();
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    const ev = events[i]!;
+    const payload = ev.payload && typeof ev.payload === 'object' ? (ev.payload as Record<string, unknown>) : null;
+    if (!payload || payload.digest !== digest) continue;
+    const ts = typeof payload.declined_at === 'string' ? payload.declined_at : ev.created_at;
+    const declinedMs = Date.parse(ts);
+    if (Number.isFinite(declinedMs) && nowMs - declinedMs < cooldownMs) {
+      return { declined_at: ts, digest };
+    }
+  }
+  return null;
+}
+
+export async function approveWithConfirmation(
+  store: Store,
+  runId: string,
+  confirm: Confirm,
+  options: { declineCooldownMs?: number } = {},
+): Promise<boolean> {
   const run = store.run(runId);
   if (run.kind !== 'managed' || !['proposed', 'approved'].includes(run.status) || store.jobFor(runId)) throw new Error('Only unlaunched managed runs can be approved');
   const source = provenance(store.root, run.spec);
   const digest = executionDigest(run.spec, source);
+  const cooldownMs = options.declineCooldownMs ?? DEFAULT_APPROVAL_DECLINE_COOLDOWN_MS;
+  const recentDecline = findRecentApprovalDecline(store, runId, digest, cooldownMs);
+  if (recentDecline) {
+    throw new Error(
+      `Approval for run ${runId} with this exact specification and source was recently declined (${recentDecline.declined_at}). Revise the run specification or source before requesting approval again.`,
+    );
+  }
   const accepted = await confirm(formatRunApprovalReview(runId, store.root, run.spec, source.source_digest), { kind: 'run', run_id: runId, spec: run.spec });
-  if (!accepted) { store.transaction(() => store.event('run.declined', runId, { author: 'user' })); return false; }
+  if (!accepted) {
+    store.transaction(() => store.event('run.declined', runId, { author: 'user', digest, declined_at: now() }));
+    return false;
+  }
   approve(store, runId, digest);
   return true;
 }
