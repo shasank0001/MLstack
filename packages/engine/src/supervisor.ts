@@ -128,6 +128,41 @@ export interface LaunchOptions {
   leaseTtlMs?: number;
 }
 
+// Called inside the caller's launch lock and ledger transaction. A failed
+// precondition or slot allocation must roll back the entire queue operation.
+function queueApprovedJob(store: Store, study: Study, run: Run, options: LaunchOptions): Job {
+  const runId = run.id;
+  if (existsSync(metricsPath(store, run))) throw new Error('Metrics output already exists. Use a new output path to avoid stale evidence.');
+  if (run.spec.checkpoint_ref) {
+    const ckptState = verifyCheckpointRef(store, run.spec.checkpoint_ref);
+    if (ckptState !== 'verified') {
+      throw new Error(`Checkpoint integrity check failed (${ckptState}): ${run.spec.checkpoint_ref.path}`);
+    }
+  }
+  const jobKind = resolveJobKind(run.spec);
+  const jobId = id('job');
+  const slot = allocateSlotForRun(store, study, {
+    requestedDeviceIds: options.deviceIds,
+    leaseOwner: options.leaseOwner ?? `job:${jobId}`,
+    leaseTtlMs: options.leaseTtlMs,
+  });
+  const record: Job = {
+    id: jobId, run_id: runId, job_kind: jobKind,
+    ...(run.spec.checkpoint_ref ? { checkpoint_ref: run.spec.checkpoint_ref } : {}),
+    status: 'queued', worker: null, child: null, created_at: now(),
+    started_at: null, finished_at: null, heartbeat_at: null, exit_code: null, signal: null, reason: null, cancel_requested: false,
+    backend: localPosixBackend.name,
+    node_id: localPosixBackend.nodeId,
+    device_ids: slot.device_ids,
+    lease: slot.lease,
+  };
+  store.insertJob(record);
+  run.status = 'active';
+  store.put('runs', run);
+  store.event('job.queued', record.id, { run_id: runId, job_kind: jobKind, backend: record.backend, node_id: record.node_id, device_ids: record.device_ids, lease: record.lease });
+  return record;
+}
+
 export interface PreparedInteractiveRunLaunch {
   study: Study;
   run: Run;
@@ -181,7 +216,7 @@ function validateInteractiveRunSpec(store: Store, run: Run): RunSpec {
 
 /**
  * Read-only TOCTOU preparation for approving and launching a proposed managed run
- * inside an active interactive study. Mutates zero state and spawns zero processes.
+ * inside an active interactive study. Does not approve or queue work.
  */
 export function prepareInteractiveRunLaunch(
   store: Store,
@@ -206,6 +241,9 @@ export function prepareInteractiveRunLaunch(
   }
   if (run.status !== 'proposed') {
     throw new Error(`Only proposed managed runs can be prepared for interactive launch (current status: ${run.status})`);
+  }
+  if ((run.protocol_epoch ?? 1) !== (study.protocol_epoch ?? 1)) {
+    throw new Error('Propose a new run for the current protocol epoch.');
   }
   const spec = validateInteractiveRunSpec(store, run);
   if (existsSync(metricsPath(store, run))) {
@@ -239,7 +277,7 @@ export function prepareInteractiveRunLaunch(
 }
 
 /**
- * Atomically verify TOCTOU bindings, approve, queue, and spawn a single detached worker
+ * Atomically verify launch bindings, approve and queue one job. Spawn its detached worker after commit
  * for an interactive managed run. Rolls back approval completely if any launch precondition fails,
  * and handles concurrent duplicate launches for the exact same approved snapshot without creating a second job.
  */
@@ -299,65 +337,14 @@ export function approveAndLaunchInteractiveRun(
       if (liveApprovalDigest !== binding.expectedApprovalDigest) {
         throw new Error('Run specification or source changed while launch approval was pending. Review and approve again.');
       }
-      if (existsSync(metricsPath(store, run))) {
-        throw new Error('Metrics output already exists. Use a new output path to avoid stale evidence.');
-      }
-      if (run.spec.checkpoint_ref) {
-        const ckptState = verifyCheckpointRef(store, run.spec.checkpoint_ref);
-        if (ckptState !== 'verified') {
-          throw new Error(`Checkpoint integrity check failed (${ckptState}): ${run.spec.checkpoint_ref.path}`);
-        }
-      }
-
-      const jobKind = resolveJobKind(run.spec);
-      const jobId = id('job');
-      const slot = allocateSlotForRun(store, study, {
-        requestedDeviceIds: options.deviceIds,
-        leaseOwner: options.leaseOwner ?? `job:${jobId}`,
-        leaseTtlMs: options.leaseTtlMs,
-      });
-
       run.provenance = liveProvenance;
       run.approval_digest = liveApprovalDigest;
       run.approved_at = now();
       run.status = 'approved';
-      // Re-verify through Engine's canonical assertApproval guard before queueing the job.
       assertApproval(store, run);
-
-      const record: Job = {
-        id: jobId,
-        run_id: runId,
-        job_kind: jobKind,
-        ...(run.spec.checkpoint_ref ? { checkpoint_ref: run.spec.checkpoint_ref } : {}),
-        status: 'queued',
-        worker: null,
-        child: null,
-        created_at: now(),
-        started_at: null,
-        finished_at: null,
-        heartbeat_at: null,
-        exit_code: null,
-        signal: null,
-        reason: null,
-        cancel_requested: false,
-        backend: localPosixBackend.name,
-        node_id: localPosixBackend.nodeId,
-        device_ids: slot.device_ids,
-        lease: slot.lease,
-      };
       store.event('run.approved', run.id, { digest: run.approval_digest, author: 'user' });
-      store.insertJob(record);
-      run.status = 'active';
-      store.put('runs', run);
-      store.event('job.queued', record.id, {
-        run_id: runId,
-        job_kind: jobKind,
-        backend: record.backend,
-        node_id: record.node_id,
-        device_ids: record.device_ids,
-        lease: record.lease,
-      });
-      return { run, job: record, created: true as const };
+      const job = queueApprovedJob(store, study, run, options);
+      return { run, job, created: true as const };
     });
   });
 
@@ -427,32 +414,7 @@ export function launch(store: Store, runId: string, options: LaunchOptions = {})
       } else if (run.approval_digest !== initialRun.approval_digest) {
         throw new Error('Run approval changed concurrently; retry launch');
       }
-      if (existsSync(metricsPath(store, run))) throw new Error('Metrics output already exists. Use a new output path to avoid stale evidence.');
-      if (run.spec.checkpoint_ref) {
-        const ckptState = verifyCheckpointRef(store, run.spec.checkpoint_ref);
-        if (ckptState !== 'verified') {
-          throw new Error(`Checkpoint integrity check failed (${ckptState}): ${run.spec.checkpoint_ref.path}`);
-        }
-      }
-      const jobKind = resolveJobKind(run.spec);
-      const jobId = id('job');
-      const slot = allocateSlotForRun(store, study, {
-        requestedDeviceIds: options.deviceIds,
-        leaseOwner: options.leaseOwner ?? `job:${jobId}`,
-        leaseTtlMs: options.leaseTtlMs,
-      });
-      const record: Job = {
-        id: jobId, run_id: runId, job_kind: jobKind,
-        ...(run.spec.checkpoint_ref ? { checkpoint_ref: run.spec.checkpoint_ref } : {}),
-        status: 'queued', worker: null, child: null, created_at: now(),
-        started_at: null, finished_at: null, heartbeat_at: null, exit_code: null, signal: null, reason: null, cancel_requested: false,
-        backend: localPosixBackend.name,
-        node_id: localPosixBackend.nodeId,
-        device_ids: slot.device_ids,
-        lease: slot.lease,
-      };
-      store.insertJob(record); run.status = 'active'; store.put('runs', run); store.event('job.queued', record.id, { run_id: runId, job_kind: jobKind, backend: record.backend, node_id: record.node_id, device_ids: record.device_ids, lease: record.lease });
-      return record;
+      return queueApprovedJob(store, study, run, options);
     });
     return { job, created: true as const };
   });
