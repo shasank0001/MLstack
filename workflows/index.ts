@@ -33,6 +33,7 @@ export const portableSkills = PORTABLE_SKILL_NAMES.map(name => ({
 } as const));
 export const bundledSkills = [
   { name: 'ml-research', path: join(skillsRoot, 'ml-research', 'SKILL.md'), references: ['define.md', 'onboard.md', 'experiment.md', 'review.md', 'resume.md', 'debugging.md'], extraFiles: [] as readonly string[] },
+  { name: 'mlstack-workflows', path: join(skillsRoot, 'mlstack-workflows', 'SKILL.md'), references: [], extraFiles: [] as readonly string[] },
   ...portableSkills,
   ...listProfiles().map(({ name, directory }) => ({
     name,

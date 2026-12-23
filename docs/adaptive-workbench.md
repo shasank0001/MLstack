@@ -16,13 +16,13 @@ Open the command palette with **Ctrl+K** or **Cmd+K** and type the destination n
 
 ### Interactive run proposals
 
-In Version C **Act** mode, a user can ask the assistant for a run proposal. The assistant returns one—and only one—fenced block labeled `mlstack-proposal`, containing one unwrapped JSON run-spec object in the shape of [the PyTorch baseline](../examples/pytorch-project/baseline.json). The reply alone stores, approves, and launches nothing.
+In an active interactive study, choose **Act** and ask for a single run proposal. For example, ask the agent to inspect the training entrypoint and propose one baseline with a fixed seed and timeout. In offline mock sessions, paste the complete fenced `mlstack-proposal` example from [MLStack workflows](../skills/mlstack-workflows/SKILL.md) into Act chat after adapting it to the project. The mock provider echoes the draft. A confirmed launch still runs the real command.
 
-1. Click **Propose run** on the reply to store the proposal.
-2. Open **Monitor**, select the proposed run, and inspect its command, specification, and source scope.
-3. On **Desktop only**, choose **Review & launch**, review the exact binding, then choose **Approve & launch** as a separate confirmation.
+1. Select **Propose run** on the reply to save the specification. Monitor opens the selected run.
+2. In Desktop, choose **Review & launch**. Check the working directory, exact argument array, source digest and full specification.
+3. Choose **Approve & launch** to start this one job, or **Cancel** to leave it proposed. Follow status and logs in Monitor, then inspect the evidence in Review.
 
-Browser-local sessions may propose but cannot approve or launch in this flow. Paired phones cannot propose; they retain only their permitted monitoring, review, and supervision controls. Never auto-launch or automatically approve through the CLI. After launch, use **Monitor** and **Review** for status, bounded logs, metrics, artifacts, and comparisons; process exit, metric ingestion, artifact capture, and sink publication are separate outcomes. Auto Mode remains a separately approved and explicitly started coordinator, not part of this per-run flow. See [MLStack workflows](../skills/mlstack-workflows/SKILL.md).
+Local browsers can propose runs. Phones retain supervision controls. Only Desktop can approve and launch from the Workbench. Auto Mode has a separate study contract and start action.
 
 ### Provider recovery
 
