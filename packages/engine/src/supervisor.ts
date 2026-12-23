@@ -68,37 +68,69 @@ export function buildWorkerSpawnSpec(
   };
 }
 
+function resolveWorkerEntrypoint(): string {
+  const workerOverride = getWorkerScript();
+  return workerOverride && existsSync(workerOverride)
+    ? workerOverride
+    : fileURLToPath(new URL('./worker.js', import.meta.url));
+}
+
+function markQueuedJobSpawnFailed(store: Store, runId: string, jobId: string, reason: string): void {
+  try {
+    store.transaction(() => {
+      const current = store.job(jobId);
+      if (current.status !== 'queued') return;
+      current.status = 'failed';
+      current.reason = reason;
+      current.finished_at = now();
+      current.lease = null;
+      const run = store.run(runId);
+      run.status = 'failed';
+      store.putJob(current);
+      store.put('runs', run);
+      store.event('job.failed', jobId, { reason });
+    });
+  } catch { /* A closed client database will be reconciled on the next open. */ }
+}
+
 export const localPosixBackend: ExecutionBackend = {
   name: 'local',
   nodeId: localNodeId(),
   spawnWorker(store: Store, runId: string, job: Job): void {
     const dir = runDirectory(store, runId); mkdirSync(dir, { recursive: true });
-    const log = openSync(join(dir, 'supervisor.log'), 'a', 0o600);
     const sinkRunner = getAsyncSinkRunnerScript();
     const env: NodeJS.ProcessEnv = sinkRunner ? { ...process.env, MLSTACK_SINK_RUNNER: sinkRunner } : process.env;
-    const workerOverride = getWorkerScript();
-    const workerEntry = workerOverride && existsSync(workerOverride)
-      ? workerOverride
-      : fileURLToPath(new URL('./worker.js', import.meta.url));
-    const spawnSpec = buildWorkerSpawnSpec(workerEntry, store.root, job.id);
+    const workerEntry = resolveWorkerEntrypoint();
+    let log: number | null = null;
     try {
+      const spawnSpec = buildWorkerSpawnSpec(workerEntry, store.root, job.id);
+      log = openSync(join(dir, 'supervisor.log'), 'a', 0o600);
       const child = spawn(
         spawnSpec.command,
         spawnSpec.args,
         { detached: true, stdio: ['ignore', log, log], cwd: store.root, env },
       );
       child.on('error', error => {
-        try {
-          store.transaction(() => {
-            const current = store.job(job.id);
-            if (current.status !== 'queued') return;
-            current.status = 'failed'; current.reason = `Supervisor launch failed: ${error.message}`; current.finished_at = now(); current.lease = null;
-            const run = store.run(runId); run.status = 'failed'; store.putJob(current); store.put('runs', run); store.event('job.failed', job.id, { reason: current.reason });
-          });
-        } catch { /* A closed client database will be reconciled on the next open. */ }
+        markQueuedJobSpawnFailed(store, runId, job.id, `Supervisor launch failed: ${error.message}`);
+      });
+      child.on('exit', (code, signal) => {
+        if ((code !== null && code !== 0) || signal) {
+          markQueuedJobSpawnFailed(
+            store,
+            runId,
+            job.id,
+            `Supervisor exited before claiming job (code=${code ?? 'null'}, signal=${signal ?? 'null'})`,
+          );
+        }
       });
       child.unref();
-    } finally { closeSync(log); }
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      markQueuedJobSpawnFailed(store, runId, job.id, `Supervisor launch failed: ${msg}`);
+      throw error;
+    } finally {
+      if (log !== null) closeSync(log);
+    }
   },
   isJobAlive(job: Job): boolean {
     return alive(job.worker);
@@ -379,6 +411,8 @@ export function approveAndLaunchInteractiveRun(
       if (liveApprovalDigest !== binding.expectedApprovalDigest) {
         throw new Error('Run specification or source changed while launch approval was pending. Review and approve again.');
       }
+      // Pre-validate worker spawn configuration (e.g. MLSTACK_WORKER_SYSTEMD_SCOPE=1) before committing to SQLite.
+      buildWorkerSpawnSpec(resolveWorkerEntrypoint(), store.root, 'preflight');
       run.provenance = liveProvenance;
       run.approval_digest = liveApprovalDigest;
       run.approved_at = now();
@@ -456,6 +490,8 @@ export function launch(store: Store, runId: string, options: LaunchOptions = {})
       } else if (run.approval_digest !== initialRun.approval_digest) {
         throw new Error('Run approval changed concurrently; retry launch');
       }
+      // Pre-validate worker spawn configuration (e.g. MLSTACK_WORKER_SYSTEMD_SCOPE=1) before mutating SQLite or leasing a slot.
+      buildWorkerSpawnSpec(resolveWorkerEntrypoint(), store.root, 'preflight');
       return queueApprovedJob(store, study, run, options);
     });
     return { job, created: true as const };

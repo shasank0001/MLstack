@@ -8,6 +8,10 @@ export interface ProjectAllowlist {
   pinnedRoots: readonly string[];
   /** Client-declared MCP roots from `roots/list` (project_root must be equal to or inside one). */
   clientRoots: readonly string[];
+  /** True when the MCP client advertised `capabilities.roots` (fail-closed if empty or failed). */
+  enforceClientRoots?: boolean;
+  /** True when the last `roots/list` RPC timed out or returned an error. */
+  clientRootsFailed?: boolean;
 }
 
 export interface ResolvedExternalProject {
@@ -114,7 +118,17 @@ export function resolveExternalProjectRoot(
         `MCP server is pinned to ${allowlist.pinnedRoots.join(', ')}; project_root "${projectRoot}" is not allowed`,
       );
     }
-  } else if (allowlist.clientRoots.length > 0) {
+  } else if (allowlist.enforceClientRoots || allowlist.clientRoots.length > 0) {
+    if (allowlist.clientRootsFailed) {
+      throw new Error(
+        'Failed to retrieve client-declared MCP roots; refusing project access fail-closed.',
+      );
+    }
+    if (allowlist.clientRoots.length === 0) {
+      throw new Error(
+        `Client declared no valid MCP roots; project_root "${projectRoot}" is not allowed`,
+      );
+    }
     const withinClientRoots = allowlist.clientRoots.some(
       root => projectRoot === root || projectRoot.startsWith(`${root}${sep}`),
     );

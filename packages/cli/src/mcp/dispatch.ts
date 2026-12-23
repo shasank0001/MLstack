@@ -11,7 +11,7 @@ import {
   opStatus,
   opStudyReport,
 } from '../operations.js';
-import { sanitizeLogStream } from '../log-sanitize.js';
+import { sanitizeLogStream, sanitizePublicLogText } from '../log-sanitize.js';
 import {
   buildCoreMcpTools,
   FORBIDDEN_APPROVAL_TOOL_RE,
@@ -482,12 +482,13 @@ export async function dispatchMcpRequest(
         const runId = typeof args.run_id === 'string' ? args.run_id.trim() : '';
         if (!runId) return errTool('run_id is required');
         const diff = host.withReadStore(resolved.projectRoot, store => opRunDiff(store, runId));
-        const patchTruncated = Boolean(diff.patch && diff.patch.length > MAX_DIFF_PATCH_CHARS);
+        const sanitizedPatch = diff.patch ? sanitizePublicLogText(diff.patch) : null;
+        const patchTruncated = Boolean(sanitizedPatch && sanitizedPatch.length > MAX_DIFF_PATCH_CHARS);
         return okTool({
           project_root: resolved.projectRoot,
           untrusted_output: true,
           ...diff,
-          patch: patchTruncated ? diff.patch!.slice(0, MAX_DIFF_PATCH_CHARS) : diff.patch,
+          patch: patchTruncated ? sanitizedPatch!.slice(0, MAX_DIFF_PATCH_CHARS) : sanitizedPatch,
           patch_truncated: patchTruncated,
         });
       }

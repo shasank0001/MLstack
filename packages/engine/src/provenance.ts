@@ -32,20 +32,34 @@ export function runWorkspaceRoot(store: { root: string; state: string }, run: Pi
 const ignored = new Set(['.mlstack', '.git', 'node_modules', 'dist', '.venv', 'venv', '__pycache__', 'results', 'outputs', 'data', 'datasets', 'checkpoints']);
 const sourceExtensions = new Set(['.py', '.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.mts', '.cts', '.json', '.yaml', '.yml', '.toml', '.cfg', '.ini', '.sh', '.ipynb']);
 
+const EXPLICIT_SECRET_CMD_SEGMENT_RE =
+  /(?:^\.env(?:\.|$)|^\.npmrc$|^\.netrc$|^\.pypirc$|^id_(?:rsa|dsa|ecdsa|ed25519)(?:\.pub)?$|\.(?:pem|key|p12|pfx|jks|keystore)$)/i;
+
 function collectCommandProjectFiles(root: string, command: string[] | undefined, into: Set<string>, explicit: boolean): void {
   if (!command) return;
   for (const arg of command) {
-    const token = arg.startsWith('--') && arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : arg;
+    const eqIdx = arg.startsWith('-') ? arg.indexOf('=') : -1;
+    const token = eqIdx > 1 ? arg.slice(eqIdx + 1) : arg;
     if (!token || token.startsWith('-')) continue;
-    // A model-supplied source list cannot leave out a directly named script or config.
-    const source = sourceExtensions.has(extname(token));
-    if (explicit && !source) continue;
     const path = resolve(root, token);
     const local = relative(root, path);
     if (!local || local === '..' || local.startsWith('..' + sep)) continue;
-    if (!source && local.split(sep).some(part => ignored.has(part))) continue;
-    if (!existsSync(path) || !statSync(path).isFile()) continue;
-    if (local.split(sep)[0] === '.mlstack') throw new Error('Command sources cannot reference private state');
+    const normLocal = local.replace(/\\/g, '/');
+    const parts = normLocal.split('/');
+    // Always enforce private-state and secret-file rejection regardless of explicit source_files.
+    if (parts[0] === '.mlstack') throw new Error('Command sources cannot reference private state');
+    if (parts.some(p => p === '.ssh' || p === '.aws' || EXPLICIT_SECRET_CMD_SEGMENT_RE.test(p))) {
+      assertNoSecretPathSegments(normLocal, 'Command');
+    }
+    const existsAsFile = existsSync(path) && statSync(path).isFile();
+    if (existsAsFile) {
+      assertNoSecretPathSegments(normLocal, 'Command');
+    }
+    // A model-supplied source list cannot leave out a directly named script or config.
+    const source = sourceExtensions.has(extname(token));
+    if (explicit && !source) continue;
+    if (!source && parts.some(part => ignored.has(part))) continue;
+    if (!existsAsFile) continue;
     into.add(local);
   }
 }

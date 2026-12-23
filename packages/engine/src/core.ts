@@ -72,6 +72,9 @@ export function approve(store: Store, runId: string, expectedDigest?: string): R
   });
 }
 
+const INLINE_EXEC_INTERPRETER_RE = /^(?:sh|bash|zsh|dash|fish|python(?:\d+(?:\.\d+)*)?|node|perl|ruby)$/;
+const INLINE_EXEC_FLAG_RE = /^(?:-[a-zA-Z]*[ce]|--eval)$/;
+
 export function formatRunApprovalReview(runId: string, projectRoot: string, spec: RunSpec, sourceDigest: string): string {
   const argvLines = spec.command.map((arg, idx) => `  [${idx}] ${arg}`).join('\n');
   const evalLines = spec.eval_command?.length
@@ -80,10 +83,14 @@ export function formatRunApprovalReview(runId: string, projectRoot: string, spec
   const warnings: string[] = [];
   const allCmds = [spec.command, ...(spec.eval_command ? [spec.eval_command] : [])];
   for (const cmd of allCmds) {
-    const exe = (cmd[0] ?? '').split('/').at(-1) ?? '';
-    const hasInlineFlag = cmd.some(a => a === '-c' || a === '-e' || a === '--eval');
-    if (hasInlineFlag && (/^(?:sh|bash|zsh|dash|fish)$/.test(exe) || /^python(?:\d+(?:\.\d+)*)?$/.test(exe) || exe === 'node')) {
-      warnings.push(`WARNING: Command uses inline code execution (${exe} with -c/-e). Inspect carefully before confirming.`);
+    const interpreters = cmd
+      .map(a => a.split('/').at(-1) ?? '')
+      .filter(base => INLINE_EXEC_INTERPRETER_RE.test(base));
+    const hasInlineFlag = cmd.some(a => INLINE_EXEC_FLAG_RE.test(a));
+    if (hasInlineFlag && interpreters.length > 0) {
+      warnings.push(
+        `WARNING: Command uses inline code execution (${interpreters[0]} with inline flag). Inspect carefully before confirming.`,
+      );
     }
     if (cmd.some(a => a.length > 200)) {
       warnings.push('WARNING: Command contains a long argument (>200 chars). Scroll through the full argv before confirming.');
@@ -97,12 +104,13 @@ export const DEFAULT_APPROVAL_DECLINE_COOLDOWN_MS = 5 * 60 * 1000;
 
 export function findRecentApprovalDecline(
   store: Store,
-  runId: string,
+  _runId: string,
   digest: string,
   cooldownMs = DEFAULT_APPROVAL_DECLINE_COOLDOWN_MS,
 ): { declined_at: string; digest: string } | null {
   if (cooldownMs <= 0) return null;
-  const events = store.events({ aggregate_id: runId, type: 'run.declined', limit: 25 });
+  // Query across the ledger (not just aggregate_id: runId) so re-proposing the exact same spec+source cannot bypass cooldown.
+  const events = store.events({ type: 'run.declined', limit: 50 });
   const nowMs = Date.now();
   for (let i = events.length - 1; i >= 0; i -= 1) {
     const ev = events[i]!;

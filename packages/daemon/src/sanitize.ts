@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { AgentTurnEvent, AgentTurnResult, AutoModeEvent } from '@mlstack/autonomy';
+import { sanitizePublicLogText, sanitizePublicSecrets } from '@mlstack/cli';
 
 /**
  * Sanitized turn event safe to expose to the local Web UI API and SSE streams.
@@ -70,19 +71,16 @@ function toolLabel(name: string): string {
 
 export function publicText(text: string): string {
   if (containsRawAcpFailure(text)) return '[Agent diagnostic withheld]';
-  return text.replace(/(?:bearer\s+|(?:api[_-]?key|password|secret|token)\s*[:=]\s*["']?)[^\s"']+|(?:sk-|ghp_|github_pat_)[\w-]{12,}/gi, '[redacted]');
+  return sanitizePublicSecrets(text);
 }
 
 /**
  * Browser-safe text redaction for run diagnostics, errors, diffs, logs, and event payloads.
- * Strips structured JSON credentials, URL userinfo, signed query params, and absolute host paths.
+ * Unified with `@mlstack/cli`'s `sanitizePublicLogText` (PEM, provider tokens, JWTs, URL/DB userinfo, host paths).
  */
 export function sanitizeBrowserText(text: string): string {
-  return publicText(text)
-    .replace(/"(?:api[_-]?key|password|secret|token|authorization|access[_-]?token|refresh[_-]?token|x-amz-signature|x-amz-credential)"\s*:\s*"[^"]*"/gi, '"[redacted]":"[redacted]"')
-    .replace(/\b(https?:\/\/)[^/\s@]+:[^/\s@]+@/gi, '$1[redacted]@')
-    .replace(/([?&](?:x-amz-signature|x-amz-credential|x-amz-security-token|sig|signature|token|api[_-]?key|access_token)=)[^&\s"'#]+/gi, '$1[redacted]')
-    .replace(/(?:file:\/\/)?\/(?:home|root|Users|tmp|var|etc|opt|mnt)\/[^\s"'`<>)}\],;]+/g, '[path]');
+  if (containsRawAcpFailure(text)) return '[Agent diagnostic withheld]';
+  return sanitizePublicLogText(text);
 }
 
 function publicId(id: string): string {

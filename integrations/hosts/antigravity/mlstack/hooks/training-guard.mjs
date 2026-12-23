@@ -1,20 +1,22 @@
 #!/usr/bin/env node
 /**
  * Advisory Antigravity PreToolUse hook for `run_command`.
- * Prompts ("ask") when a shell command looks like an unmanaged ML training or evaluation run,
- * nudging the user/agent toward `mlstack_run_propose` without hard-blocking benign commands.
+ * Evaluates each subcommand independently (splitting on &&, ||, ;, |, newline) and
+ * prompts ("ask") when any subcommand looks like unmanaged ML training or evaluation,
+ * nudging toward `mlstack_run_propose` without hard-blocking benign commands.
  * Ships disabled by default in `hooks.json` ("enabled": false).
  */
 import { readFileSync } from 'node:fs';
 
 const ALLOW_RESPONSE = JSON.stringify({ decision: 'allow' });
 
-const SAFE_EXCLUSION_RE = [
-  /\b(?:mlctl|mlstack)(?:\.js)?\b/,
+// Anchored per-subcommand exclusions: never match "mlstack" inside arbitrary paths/args.
+const SUBCOMMAND_SAFE_EXCLUSION_RE = [
+  /^\s*(?:(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*)(?:(?:env\s+(?:-\S+\s+)*)?(?:\/\S*\/)?node(?:\s+--\S+)*\s+["']?[^\s"']*mlctl\.js["']?|(?:\S*\/)?mlctl)\b/,
   /(?:^|\s)(?:--help|-h|--version|-V)(?:\s|$)/,
-  /\b(?:pytest|unittest|mypy|ruff|flake8|black)\b/,
-  /\b(?:node\s+--test|npm\s+(?:run\s+)?(?:test|check|build))\b/,
-  /^\s*(?:git|ls|cat|head|tail|rg|grep|find|wc|stat|ps|nvidia-smi|which|echo)\b/,
+  /^\s*(?:(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*)(?:pytest|mypy|ruff|flake8|black|python(?:\d+(?:\.\d+)*)?\s+-m\s+(?:pytest|unittest))\b/,
+  /^\s*(?:node\s+--test|npm\s+(?:run\s+)?(?:test|check|build))\b/,
+  /^\s*(?:git|ls|cat|head|tail|rg|grep|find|wc|stat|ps|nvidia-smi|which|echo|cd|pwd|mkdir|rm)\b/,
 ];
 
 const TRAINING_HEURISTIC_RE = [
@@ -23,15 +25,23 @@ const TRAINING_HEURISTIC_RE = [
   /\b(?:python(?:\d+(?:\.\d+)*)?|uv\s+run|conda\s+run)\b[^|;&]*(?:^|[\s/])(?:train|finetune|fine_tune|pretrain|evaluate|eval|benchmark)[a-zA-Z0-9_-]*\.py\b/,
 ];
 
+function splitShellSubcommands(commandLine) {
+  return commandLine
+    .split(/(?:&&|\|\||;|\||\r?\n)/)
+    .map(part => part.trim())
+    .filter(Boolean);
+}
+
 export function evaluateTrainingGuardCommand(commandLine) {
   if (typeof commandLine !== 'string') return { decision: 'allow' };
-  const trimmed = commandLine.trim();
-  if (!trimmed) return { decision: 'allow' };
-  for (const safe of SAFE_EXCLUSION_RE) {
-    if (safe.test(trimmed)) return { decision: 'allow' };
-  }
-  for (const pat of TRAINING_HEURISTIC_RE) {
-    if (pat.test(trimmed)) {
+  const subcommands = splitShellSubcommands(commandLine);
+  if (subcommands.length === 0) return { decision: 'allow' };
+
+  for (const sub of subcommands) {
+    if (SUBCOMMAND_SAFE_EXCLUSION_RE.some(safe => safe.test(sub))) {
+      continue;
+    }
+    if (TRAINING_HEURISTIC_RE.some(pat => pat.test(sub))) {
       return {
         decision: 'ask',
         reason:

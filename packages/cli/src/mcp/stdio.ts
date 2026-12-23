@@ -95,7 +95,10 @@ export async function runStdioMcpServer(options: StdioMcpServerOptions = {}): Pr
 
   let clientSupportsRoots = false;
   let clientRoots: string[] = [];
+  let clientRootsFailed = false;
   let rootsDirty = false;
+  let rootsGeneration = 0;
+  let rootsRefreshInFlight: Promise<void> | null = null;
   let serverReqSeq = 0;
   const pendingClientResponses = new Map<string, (resp: { result?: unknown; error?: unknown }) => void>();
 
@@ -103,8 +106,9 @@ export async function runStdioMcpServer(options: StdioMcpServerOptions = {}): Pr
     output.write(`${JSON.stringify(frame)}\n`);
   };
 
-  async function refreshClientRoots(): Promise<void> {
+  async function refreshClientRootsOnce(): Promise<void> {
     if (!clientSupportsRoots || pinnedRoots.length > 0) return;
+    const targetGen = rootsGeneration;
     const reqId = `mlstack-roots-${++serverReqSeq}`;
     const response = await new Promise<{ result?: unknown; error?: unknown } | null>(resolveResp => {
       const timer = setTimeout(() => {
@@ -119,9 +123,30 @@ export async function runStdioMcpServer(options: StdioMcpServerOptions = {}): Pr
       writeFrame({ jsonrpc: '2.0', id: reqId, method: 'roots/list', params: {} });
     });
     if (response && !response.error) {
-      clientRoots = parseClientRootsPayload(response.result);
+      if (targetGen === rootsGeneration) {
+        clientRoots = parseClientRootsPayload(response.result);
+        clientRootsFailed = false;
+        rootsDirty = false;
+      }
+    } else {
+      // Fail closed on timeout or RPC error and keep rootsDirty=true so later calls can recover.
+      clientRoots = [];
+      clientRootsFailed = true;
+      rootsDirty = true;
     }
-    rootsDirty = false;
+  }
+
+  async function ensureClientRootsFresh(): Promise<void> {
+    if (!clientSupportsRoots || pinnedRoots.length > 0) return;
+    while (rootsDirty) {
+      if (!rootsRefreshInFlight) {
+        rootsRefreshInFlight = refreshClientRootsOnce().finally(() => {
+          rootsRefreshInFlight = null;
+        });
+      }
+      await rootsRefreshInFlight;
+      if (clientRootsFailed) break;
+    }
   }
 
   const host: McpHost = {
@@ -133,12 +158,15 @@ export async function runStdioMcpServer(options: StdioMcpServerOptions = {}): Pr
       /* Local stdio session inherits the current OS user; approvals/launches remain permanently disabled in MCP. */
     },
     resolveProject: async (args, opts) => {
-      if (rootsDirty) {
-        await refreshClientRoots();
-      }
+      await ensureClientRootsFresh();
       return resolveExternalProjectRoot(
         args.project_root,
-        { pinnedRoots, clientRoots },
+        {
+          pinnedRoots,
+          clientRoots,
+          enforceClientRoots: clientSupportsRoots,
+          clientRootsFailed,
+        },
         opts,
       );
     },
@@ -182,6 +210,7 @@ export async function runStdioMcpServer(options: StdioMcpServerOptions = {}): Pr
     // Handle client responses to server-initiated requests (e.g., roots/list) immediately.
     if (
       typeof parsed.method !== 'string' &&
+      ('result' in parsed || 'error' in parsed) &&
       (typeof parsed.id === 'string' || typeof parsed.id === 'number')
     ) {
       const key = String(parsed.id);
@@ -203,9 +232,11 @@ export async function runStdioMcpServer(options: StdioMcpServerOptions = {}): Pr
           : {};
       if (caps.roots !== undefined) {
         clientSupportsRoots = true;
+        rootsGeneration += 1;
         rootsDirty = true;
       }
     } else if (req.method === 'notifications/roots/list_changed') {
+      rootsGeneration += 1;
       rootsDirty = true;
       return;
     }
