@@ -64,6 +64,27 @@ test('bundled skills (ml-research router + 5 standalone portable skills) and pro
   assert.match(onboardSkill, /metrics_regex|metrics-regex/);
   assert.match(onboardSkill, /mlctl study readiness/);
 
+  // Validate mlstack-workflows (Desktop/Workbench) and mlstack-external (T3 Code / Antigravity MCP) + plugin template
+  const wfSkillPath = join(skillsRoot, 'mlstack-workflows', 'SKILL.md');
+  assert.ok(existsSync(wfSkillPath), 'mlstack-workflows SKILL.md must exist');
+  const wfSkill = readFileSync(wfSkillPath, 'utf8');
+  assert.ok(wfSkill.startsWith('---\nname: mlstack-workflows\n'));
+  assert.match(wfSkill, /Workbench or Desktop chat/i);
+
+  const extSkillDir = join(skillsRoot, 'mlstack-external');
+  const extSkill = readFileSync(join(extSkillDir, 'SKILL.md'), 'utf8');
+  assert.ok(extSkill.startsWith('---\nname: mlstack-external\n'));
+  assert.doesNotMatch(extSkill, /```mlstack-proposal/);
+  assert.match(extSkill, /mlstack_run_propose/);
+  assert.ok(existsSync(join(extSkillDir, 'references', 'approval-loop.md')));
+  assert.ok(existsSync(join(extSkillDir, 'references', 'tools.md')));
+
+  const agyPluginRoot = resolve('integrations/hosts/antigravity/mlstack');
+  const pluginJson = JSON.parse(readFileSync(join(agyPluginRoot, 'plugin.json'), 'utf8')) as { name: string };
+  assert.equal(pluginJson.name, 'mlstack');
+  const agyRules = readFileSync(join(agyPluginRoot, 'rules', 'AGENTS.md'), 'utf8');
+  assert.ok(agyRules.trim().split(/\r?\n/).length <= 20, 'Always-on Antigravity AGENTS.md must stay <= 20 lines');
+
   assert.deepEqual(listProfiles().map(p => p.name), [...BUNDLED_PROFILE_NAMES]);
   for (const name of BUNDLED_PROFILE_NAMES) {
     const bundle = loadProfile(name);

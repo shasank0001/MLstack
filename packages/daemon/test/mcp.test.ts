@@ -258,7 +258,27 @@ test('mlstack-mcp exposes read/propose ML tools, blocks approvals/launches, and 
     });
     assert.equal(dsRemote.status, 403);
 
-    // 4. Propose run creates proposed run only (never approved/launched)
+    // 4. Propose run creates proposed run only (never approved/launched) and rejects secret artifacts
+    const badSecretPropose = await callMcp(daemon.url, adminToken, {
+      jsonrpc: '2.0',
+      id: 69,
+      method: 'tools/call',
+      params: {
+        name: 'mlstack_run_propose',
+        arguments: {
+          study_id: studyId,
+          name: 'secret-artifact-run',
+          command: ['python3', 'train.py'],
+          metric: 'val_loss',
+          direction: 'minimize',
+          protocol: { dataset: 'data.csv', split: 'val', evaluation: 'mse' },
+          artifacts: ['.env'],
+          source_files: ['train.py'],
+        },
+      },
+    });
+    assert.equal((badSecretPropose.json.result as { isError: boolean }).isError, true);
+
     const proposeRes = await callMcp(daemon.url, adminToken, {
       jsonrpc: '2.0',
       id: 7,
@@ -276,11 +296,33 @@ test('mlstack-mcp exposes read/propose ML tools, blocks approvals/launches, and 
         },
       },
     });
-    const proposed = (proposeRes.json.result as { structuredContent: { proposed: boolean; approved: boolean; launched: boolean; status: string } }).structuredContent;
+    const proposed = (proposeRes.json.result as { structuredContent: { proposed: boolean; approved: boolean; launched: boolean; status: string; run_id: string } }).structuredContent;
     assert.equal(proposed.proposed, true);
     assert.equal(proposed.approved, false);
     assert.equal(proposed.launched, false);
     assert.equal(proposed.status, 'proposed');
+
+    // Parity check: mlstack_run_show & mlstack_run_diff work over HTTP too
+    const showHttp = await callMcp(daemon.url, adminToken, {
+      jsonrpc: '2.0',
+      id: 71,
+      method: 'tools/call',
+      params: { name: 'mlstack_run_show', arguments: { run_id: proposed.run_id } },
+    });
+    assert.equal(
+      (showHttp.json.result as { structuredContent: { outcomes: { process: { run_status: string } } } }).structuredContent.outcomes.process.run_status,
+      'proposed',
+    );
+    const diffHttp = await callMcp(daemon.url, adminToken, {
+      jsonrpc: '2.0',
+      id: 72,
+      method: 'tools/call',
+      params: { name: 'mlstack_run_diff', arguments: { run_id: proposed.run_id } },
+    });
+    assert.equal(
+      (diffHttp.json.result as { structuredContent: { untrusted_output: boolean } }).structuredContent.untrusted_output,
+      true,
+    );
 
     // 5. Cross-provider delegation to Codex (strict read-only, no silent fallback for unavailable Claude)
     const delRes = await callMcp(daemon.url, adminToken, {
