@@ -6,6 +6,7 @@ import type {
   MetricPointSummary,
   RunDetailResponse,
   RunListItem,
+  RunWatchdogEvent,
 } from '../types.js';
 import { ConfirmModal } from './ConfirmModal.js';
 import { RunEvidence, type RunEvidenceProps } from './RunEvidence.js';
@@ -48,6 +49,18 @@ function fmtNum(v: number | null | undefined, digits = 6): string {
   return Number(v.toFixed(digits)).toString();
 }
 
+function primaryValue(run: RunListItem): number | null {
+  const value = run.final_metric?.value ?? run.final_value;
+  return run.ingestion !== 'error' && typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+function hasMatchingEvaluation(run: RunListItem, baseline: RunListItem): boolean {
+  const protocol = run.protocol;
+  return Boolean(protocol && (['dataset', 'split', 'evaluation'] as const).every(field =>
+    protocol[field] && protocol[field] === baseline.protocol?.[field]) &&
+    (!run.split_digest || !baseline.split_digest || run.split_digest === baseline.split_digest));
+}
+
 function fmtBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes < 0) return '—';
   if (bytes < 1024) return `${bytes} B`;
@@ -80,6 +93,19 @@ function statusBadgeClass(status: string | undefined): string {
     default:
       return 'badge-warn';
   }
+}
+
+function RunEvent({ event }: { event: RunWatchdogEvent }) {
+  return (
+    <div className="check-item">
+      <span className="mono muted">#{event.seq}</span>
+      <span className={`badge ${event.type === 'checkpoint_saved' ? '' : 'badge-warn'}`}>
+        {event.type === 'checkpoint_saved' ? 'Checkpoint saved' : event.code ?? event.type}
+      </span>
+      <span>{event.reason ?? (event.step !== undefined ? `step ${event.step}` : event.type)}</span>
+      {event.sha256 && <span className="mono muted" title={event.sha256}>{shortHash(event.sha256)}</span>}
+    </div>
+  );
 }
 
 export const RunMeasurementsChart: React.FC<{
@@ -205,13 +231,11 @@ export const RunMeasurementsChart: React.FC<{
 
 const RunDetailView: React.FC<{
   detail: RunDetailResponse;
-  isBaseline: boolean;
-  isRecommended: boolean;
   refreshing: boolean;
   pollingPaused: boolean;
   error: string | null;
   onRefreshRun: () => void;
-}> = ({ detail, isBaseline, isRecommended, refreshing, pollingPaused, error, onRefreshRun }) => {
+}> = ({ detail, refreshing, pollingPaused, error, onRefreshRun }) => {
   const { run, job, metrics, metric_error: metricError, live } = detail;
   const metricNames = useMemo(() => {
     const names = new Set<string>();
@@ -235,10 +259,20 @@ const RunDetailView: React.FC<{
   const telemetry = job?.telemetry ?? null;
   const diag = run.diagnostics ?? null;
   const watchdogTrigger = job?.watchdog_trigger ?? diag?.watchdog_trigger ?? null;
-  const watchdogEvents = detail.watchdog_events ?? [];
+  const watchdogEvents = (detail.watchdog_events ?? []).filter(event => event.type !== 'checkpoint_saved');
+  const checkpointEvents = (detail.watchdog_events ?? []).filter(event => event.type === 'checkpoint_saved');
   const checkpoints = run.checkpoints ?? [];
   const capturedFiles = detail.captured_files ?? [];
   const sinkEntries = Object.entries(run.sink_status ?? {});
+  const sinkFailures = sinkEntries.filter(([, info]) => info.status === 'error' || info.error);
+  const sinkOutcomes = sinkEntries.filter(([, info]) => info.status !== 'error' && !info.error);
+  const hasIngestionError = run.ingestion === 'error' || Boolean(run.ingestion_error);
+  const captureErrors = [...new Set([run.capture_error, ...(run.capture?.errors ?? [])].filter(Boolean))];
+  const exceptionalRunStatus = run.status === 'failed' || run.status === 'cancelled' || run.status === 'unknown';
+  const hasProcessException = exceptionalRunStatus ||
+    job?.status === 'failed' || job?.status === 'terminated' || job?.status === 'unreconciled' ||
+    Boolean(job?.cancel_requested || job?.signal || job?.reason) ||
+    (job?.exit_code != null && job.exit_code !== 0);
 
   const peakVram = telemetry?.peak_vram_mib ?? diag?.peak_vram_mib ?? null;
   const totalVram = telemetry?.total_vram_mib ?? null;
@@ -253,23 +287,35 @@ const RunDetailView: React.FC<{
     wallSec !== null;
 
   const latestSelectedPoint = selectedPoints.at(-1) ?? null;
+  const processOutcome = (
+    <div className="check-item">
+      <strong>Process</strong>
+      <div className="row">
+        <span className={`badge ${statusBadgeClass(job?.status ?? run.status)}`}>{job?.status ?? run.status}</span>
+        {job && exceptionalRunStatus && job.status !== run.status && (
+          <span className={`badge ${statusBadgeClass(run.status)}`}>Run {run.status}</span>
+        )}
+        {job?.cancel_requested && (
+          <span className="badge badge-warn">
+            {run.status === 'cancelled' || job.status === 'terminated'
+              ? 'confirmed terminated'
+              : 'cancellation requested'}
+          </span>
+        )}
+        {job?.exit_code !== null && job?.exit_code !== undefined && (
+          <span className="mono muted">exit {job.exit_code}</span>
+        )}
+        {job?.signal && <span className="mono muted">sig {job.signal}</span>}
+      </div>
+      {job?.reason && <span className="muted">{job.reason}</span>}
+      {!job && run.kind === 'imported' && <span className="muted">External / imported run</span>}
+    </div>
+  );
 
   return (
     <div className="inspector-detail" data-testid="run-detail-view">
       <div className="row" style={{ marginBottom: 8 }}>
         <strong>{run.spec.name}</strong>
-        <span className="mono muted">{run.id}</span>
-        <span className="badge badge-accent">Inspected</span>
-        {isBaseline && <span className="badge">Study baseline</span>}
-        {isRecommended && <span className="badge badge-ok">Recommended</span>}
-        <span className={`badge ${statusBadgeClass(run.status)}`}>{run.status}</span>
-        {job?.cancel_requested && run.status === 'active' && (
-          <span className="badge badge-warn">cancellation requested</span>
-        )}
-        <span className="badge">ep {run.protocol_epoch ?? 1}</span>
-        <span className="badge badge-purple">{provenanceLabel}</span>
-        {run.spec.job_kind && <span className="badge">{run.spec.job_kind}</span>}
-        {run.spec.seed !== undefined && <span className="badge">seed {run.spec.seed}</span>}
         {live && (
           <span className={`badge ${pollingPaused ? 'badge-warn' : 'badge-accent'}`}>
             {pollingPaused ? 'Live paused' : refreshing ? 'Refreshing…' : `Live (${LIVE_RUN_POLL_INTERVAL_MS / 1000}s)`}
@@ -300,97 +346,9 @@ const RunDetailView: React.FC<{
         </div>
       )}
 
-      {/* Separated outcomes: Process, Ingestion, Capture, Publication */}
-      <div className="outcome-grid" data-testid="run-outcomes">
-        <div className="outcome-box">
-          <div className="muted">Process</div>
-          <div className="row" style={{ marginTop: 2 }}>
-            <span className={`badge ${statusBadgeClass(job?.status ?? run.status)}`}>{job?.status ?? run.status}</span>
-            {job?.cancel_requested && (
-              <span className="badge badge-warn">
-                {run.status === 'cancelled' || job.status === 'terminated'
-                  ? 'confirmed terminated'
-                  : 'cancellation requested'}
-              </span>
-            )}
-            {job?.exit_code !== null && job?.exit_code !== undefined && (
-              <span className="mono muted">exit {job.exit_code}</span>
-            )}
-            {job?.signal && <span className="mono muted">sig {job.signal}</span>}
-          </div>
-          {job?.reason && <div className="muted" style={{ marginTop: 3 }}>{job.reason}</div>}
-          {!job && run.kind === 'imported' && <div className="muted" style={{ marginTop: 3 }}>External / imported run</div>}
-        </div>
-
-        <div className="outcome-box">
-          <div className="muted">Metric ingestion</div>
-          <div className="row" style={{ marginTop: 2 }}>
-            <span className={`badge ${statusBadgeClass(run.ingestion)}`}>{run.ingestion}</span>
-            <span className="mono muted">{metrics.length} pts</span>
-          </div>
-          {(run.ingestion_error || metricError) && (
-            <div className="muted" style={{ marginTop: 3, color: 'var(--danger)' }}>
-              {run.ingestion_error ?? metricError}
-            </div>
-          )}
-        </div>
-
-        <div className="outcome-box">
-          <div className="muted">Artifact capture</div>
-          <div className="row" style={{ marginTop: 2 }}>
-            <span className={`badge ${run.capture ? statusBadgeClass(run.capture.status) : ''}`}>
-              {run.capture ? run.capture.status : 'not captured'}
-            </span>
-            {run.capture && (
-              <span className="mono muted" title={run.capture.sha256}>
-                {shortHash(run.capture.sha256)}
-              </span>
-            )}
-          </div>
-          {(run.capture_error || detail.capture_manifest_error) && (
-            <div className="muted" style={{ marginTop: 3, color: 'var(--danger)' }}>
-              {run.capture_error ?? detail.capture_manifest_error}
-            </div>
-          )}
-        </div>
-
-        <div className="outcome-box">
-          <div className="muted">Publication</div>
-          <div className="row" style={{ marginTop: 2 }}>
-            {run.mlflow && (
-              <span className="badge badge-ok" title={run.mlflow.uri}>
-                mlflow: {shortHash(run.mlflow.run_id)}
-              </span>
-            )}
-            {sinkEntries.map(([name, info]) => (
-              <span key={name} className={`badge ${statusBadgeClass(info.status)}`}>
-                {name}: {info.status}
-              </span>
-            ))}
-            {!run.mlflow && sinkEntries.length === 0 && <span className="badge">not published</span>}
-          </div>
-          {run.mlflow_error && (
-            <div className="muted" style={{ marginTop: 3, color: 'var(--danger)' }}>
-              mlflow: {run.mlflow_error}
-            </div>
-          )}
-          {sinkEntries
-            .filter(([, info]) => Boolean(info.error))
-            .map(([name, info]) => (
-              <div key={`${name}-err`} className="muted" style={{ marginTop: 3, color: 'var(--danger)' }}>
-                {name}: {info.error}
-              </div>
-            ))}
-        </div>
-      </div>
-
-      {/* Measurements section */}
       <div className="inspector-section">
         <div className="row" style={{ marginBottom: 6 }}>
           <strong>Measurements</strong>
-          <span className="muted">
-            Protocol: {run.spec.protocol.dataset} · {run.spec.protocol.split} · {run.spec.protocol.evaluation}
-          </span>
           {metricNames.length > 1 && (
             <label className="push row" style={{ fontSize: 12 }}>
               <span className="muted">Metric</span>
@@ -410,10 +368,20 @@ const RunDetailView: React.FC<{
           )}
         </div>
 
-        {run.ingestion === 'error' || metricError ? (
-          <div className="check-item" data-testid="metrics-error-state">
-            <span className="badge badge-danger">Ingestion error</span>
-            <span>{run.ingestion_error ?? metricError}</span>
+        {hasIngestionError || metricError ? (
+          <div className="check-list" data-testid="metrics-error-state">
+            {hasIngestionError && (
+              <div className="check-item">
+                <span className="badge badge-danger">Ingestion error</span>
+                {run.ingestion_error && <span>{run.ingestion_error}</span>}
+              </div>
+            )}
+            {metricError && (
+              <div className="check-item">
+                <span className="badge badge-danger">Metric read error</span>
+                <span>{metricError}</span>
+              </div>
+            )}
           </div>
         ) : selectedPoints.length === 0 ? (
           live ? (
@@ -456,56 +424,37 @@ const RunDetailView: React.FC<{
         )}
       </div>
 
-      {/* Resources & Provenance */}
-      <div className="inspector-section">
-        <div className="row" style={{ marginBottom: 6 }}>
-          <strong>Resources &amp; Provenance</strong>
-          <span className="badge">
-            {job?.device_ids && job.device_ids.length > 0 ? `GPU [${job.device_ids.join(',')}]` : 'CPU / unspecified'}
-          </span>
-          {job?.sandbox && <span className="badge">sandbox: {job.sandbox.effective_mode}</span>}
-          {run.provenance?.git_commit && (
-            <span className="mono muted" title={run.provenance.git_commit}>
-              git {shortHash(run.provenance.git_commit)}
-              {run.provenance.git_dirty ? ' (dirty)' : ''}
-            </span>
-          )}
-          {run.provenance?.source_digest && (
-            <span className="mono muted" title={run.provenance.source_digest}>
-              src {shortHash(run.provenance.source_digest)}
-            </span>
-          )}
-        </div>
-
-        {hasTelemetrySamples ? (
-          <div className="row mono" style={{ fontSize: 12 }}>
-            <span>wall: {wallSec !== null ? `${fmtNum(wallSec, 2)}s` : 'n/a'}</span>
-            <span>· vram: {peakVram !== null ? `${Math.round(peakVram)} MiB${totalVram ? ` / ${Math.round(totalVram)} MiB` : ''}` : 'n/a'}</span>
-            <span>· gpu util: {gpuUtil !== null ? `${fmtNum(gpuUtil, 1)}%` : 'n/a'}</span>
-            <span>· steps/s: {stepsPerSec !== null ? fmtNum(stepsPerSec, 2) : 'n/a'}</span>
-            {telemetry && <span>· samples: {telemetry.samples}</span>}
-          </div>
-        ) : (
-          <p className="muted" style={{ margin: 0 }}>
-            No CPU/GPU telemetry samples recorded for this run.
-          </p>
-        )}
-
-        {run.import_source && (
-          <div className="muted mono" style={{ marginTop: 6, fontSize: 11.5 }}>
-            source: {run.import_source.uri} · external_id: {run.import_source.run_id}
+      <div className="check-list run-exceptions">
+        {hasProcessException && processOutcome}
+        {(run.capture?.status === 'error' || captureErrors.length > 0) && (
+          <div className="check-item">
+            <span className="badge badge-danger">Artifact capture error</span>
+            {captureErrors.map(message => <span key={message}>{message}</span>)}
           </div>
         )}
+        {detail.capture_manifest_error && (
+          <div className="check-item">
+            <span className="badge badge-danger">Capture manifest error</span>
+            <span>{detail.capture_manifest_error}</span>
+          </div>
+        )}
+        {run.mlflow_error && (
+          <div className="check-item">
+            <span className="badge badge-danger">mlflow: error</span>
+            <span>{run.mlflow_error}</span>
+          </div>
+        )}
+        {sinkFailures.map(([name, info]) => (
+          <div className="check-item" key={name}>
+            <span className="badge badge-danger">{name}: error</span>
+            {info.error && <span>{info.error}</span>}
+          </div>
+        ))}
       </div>
 
-      {/* Watchdog Events */}
-      <div className="inspector-section">
-        <strong style={{ display: 'block', marginBottom: 4 }}>Watchdog Events</strong>
-        {!watchdogTrigger && watchdogEvents.length === 0 ? (
-          <p className="muted" style={{ margin: 0 }}>
-            No watchdog events recorded for this run.
-          </p>
-        ) : (
+      {(watchdogTrigger || watchdogEvents.length > 0) && (
+        <div className="inspector-section">
+          <strong style={{ display: 'block', marginBottom: 4 }}>Watchdog Events</strong>
           <div className="check-list">
             {watchdogTrigger && (
               <div className="check-item">
@@ -515,81 +464,166 @@ const RunDetailView: React.FC<{
                 <span>{watchdogTrigger.reason}</span>
               </div>
             )}
-            {watchdogEvents.map(ev => (
-              <div key={ev.seq} className="check-item">
-                <span className="mono muted">#{ev.seq}</span>
-                <span className="badge badge-warn">{ev.code ?? ev.type}</span>
-                <span>{ev.reason ?? (ev.step !== undefined ? `step ${ev.step}` : ev.type)}</span>
-                {ev.sha256 && (
-                  <span className="mono muted" title={ev.sha256}>
-                    {shortHash(ev.sha256)}
+            {watchdogEvents.map(event => <RunEvent key={event.seq} event={event} />)}
+          </div>
+        </div>
+      )}
+
+      <details className="inspector-section run-details">
+        <summary>Details</summary>
+        <div className="row muted">
+          <span className="mono">Run ID: {run.id}</span>
+          <span>Epoch {run.protocol_epoch ?? 1}</span>
+          <span>Provenance: {provenanceLabel}</span>
+          {run.spec.job_kind && <span>{run.spec.job_kind}</span>}
+          {run.spec.seed != null && <span>Seed {run.spec.seed}</span>}
+        </div>
+        <p className="muted">
+          Protocol: {run.spec.protocol.dataset} · {run.spec.protocol.split} · {run.spec.protocol.evaluation}
+        </p>
+
+        <div className="check-list" data-testid="run-outcomes">
+          {!hasProcessException && processOutcome}
+          {!hasIngestionError && (
+            <div className="check-item">
+              <strong>Metric ingestion</strong>
+              <span className={`badge ${statusBadgeClass(run.ingestion)}`}>{run.ingestion}</span>
+              <span className="mono muted">{metrics.length} pts</span>
+            </div>
+          )}
+          {(run.capture || captureErrors.length === 0) && (
+            <div className="check-item">
+              <strong>Artifact capture</strong>
+              {!run.capture && <span className="muted">Not captured</span>}
+              {run.capture?.status === 'complete' && <span className="badge badge-ok">complete</span>}
+              {run.capture && <span className="mono muted" title={run.capture.sha256}>{shortHash(run.capture.sha256)}</span>}
+            </div>
+          )}
+          {(run.mlflow || sinkOutcomes.length > 0 || (!run.mlflow_error && sinkEntries.length === 0)) && (
+            <div className="check-item">
+              <strong>Publication</strong>
+              {run.mlflow && (
+                <span className="badge badge-ok" title={run.mlflow.uri}>
+                  mlflow: {shortHash(run.mlflow.run_id)}
+                </span>
+              )}
+              {sinkOutcomes.map(([name, info]) => (
+                <span key={name} className={`badge ${statusBadgeClass(info.status)}`}>
+                  {name}: {info.status}
+                </span>
+              ))}
+              {!run.mlflow && !run.mlflow_error && sinkEntries.length === 0 && <span className="muted">Not published</span>}
+            </div>
+          )}
+        </div>
+
+        {/* Resources & Provenance */}
+        <div className="inspector-section">
+          <div className="row" style={{ marginBottom: 6 }}>
+            <strong>Resources &amp; Provenance</strong>
+            <span className="badge">
+              {job?.device_ids && job.device_ids.length > 0 ? `GPU [${job.device_ids.join(',')}]` : 'CPU / unspecified'}
+            </span>
+            {job?.sandbox && <span className="badge">sandbox: {job.sandbox.effective_mode}</span>}
+            {run.provenance?.git_commit && (
+              <span className="mono muted" title={run.provenance.git_commit}>
+                git {shortHash(run.provenance.git_commit)}
+                {run.provenance.git_dirty ? ' (dirty)' : ''}
+              </span>
+            )}
+            {run.provenance?.source_digest && (
+              <span className="mono muted" title={run.provenance.source_digest}>
+                src {shortHash(run.provenance.source_digest)}
+              </span>
+            )}
+          </div>
+
+          {hasTelemetrySamples ? (
+            <div className="row mono" style={{ fontSize: 12 }}>
+              <span>wall: {wallSec !== null ? `${fmtNum(wallSec, 2)}s` : 'n/a'}</span>
+              <span>· vram: {peakVram !== null ? `${Math.round(peakVram)} MiB${totalVram ? ` / ${Math.round(totalVram)} MiB` : ''}` : 'n/a'}</span>
+              <span>· gpu util: {gpuUtil !== null ? `${fmtNum(gpuUtil, 1)}%` : 'n/a'}</span>
+              <span>· steps/s: {stepsPerSec !== null ? fmtNum(stepsPerSec, 2) : 'n/a'}</span>
+              {telemetry && <span>· samples: {telemetry.samples}</span>}
+            </div>
+          ) : (
+            <p className="muted" style={{ margin: 0 }}>
+              No CPU/GPU telemetry samples recorded for this run.
+            </p>
+          )}
+
+          {run.import_source && (
+            <div className="muted mono" style={{ marginTop: 6, fontSize: 11.5 }}>
+              source: {run.import_source.uri} · external_id: {run.import_source.run_id}
+            </div>
+          )}
+        </div>
+
+        {/* Checkpoints & Captured Artifacts */}
+        <div className="inspector-section">
+          <strong style={{ display: 'block', marginBottom: 4 }}>Checkpoints &amp; Artifacts</strong>
+          {job?.checkpoint_ref && (
+            <div className="check-item" style={{ marginBottom: 6 }}>
+              <span className="badge badge-accent">Eval input checkpoint</span>
+              <span className="mono">
+                source {job.checkpoint_ref.run_id} · step {job.checkpoint_ref.step} · {job.checkpoint_ref.path} ·{' '}
+                <span title={job.checkpoint_ref.sha256}>{shortHash(job.checkpoint_ref.sha256)}</span>
+              </span>
+            </div>
+          )}
+          {checkpoints.length > 0 ? (
+            <div className="check-list" style={{ marginBottom: 6 }}>
+              {checkpoints.map(ckpt => (
+                <div key={`${ckpt.step}-${ckpt.sha256}`} className="check-item">
+                  <span className="badge badge-purple">checkpoint</span>
+                  <span className="mono">
+                    step {ckpt.step} · {ckpt.path} · src {ckpt.run_id} ·{' '}
+                    <span title={ckpt.sha256}>{shortHash(ckpt.sha256)}</span>
                   </span>
-                )}
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
+                </div>
+              ))}
+            </div>
+          ) : checkpointEvents.length === 0 && (
+            <p className="muted" style={{ margin: '0 0 6px' }}>
+              No checkpoints recorded.
+            </p>
+          )}
+          {checkpointEvents.length > 0 && (
+            <div className="check-list" style={{ marginBottom: 6 }}>
+              {checkpointEvents.map(event => <RunEvent key={event.seq} event={event} />)}
+            </div>
+          )}
 
-      {/* Checkpoints & Captured Artifacts */}
-      <div className="inspector-section">
-        <strong style={{ display: 'block', marginBottom: 4 }}>Checkpoints &amp; Artifacts</strong>
-        {job?.checkpoint_ref && (
-          <div className="check-item" style={{ marginBottom: 6 }}>
-            <span className="badge badge-accent">Eval input checkpoint</span>
-            <span className="mono">
-              source {job.checkpoint_ref.run_id} · step {job.checkpoint_ref.step} · {job.checkpoint_ref.path} ·{' '}
-              <span title={job.checkpoint_ref.sha256}>{shortHash(job.checkpoint_ref.sha256)}</span>
-            </span>
-          </div>
-        )}
-        {checkpoints.length > 0 ? (
-          <div className="check-list" style={{ marginBottom: 6 }}>
-            {checkpoints.map(ckpt => (
-              <div key={`${ckpt.step}-${ckpt.sha256}`} className="check-item">
-                <span className="badge badge-purple">checkpoint</span>
-                <span className="mono">
-                  step {ckpt.step} · {ckpt.path} · src {ckpt.run_id} ·{' '}
-                  <span title={ckpt.sha256}>{shortHash(ckpt.sha256)}</span>
-                </span>
-              </div>
-            ))}
-          </div>
-        ) : (
-          <p className="muted" style={{ margin: '0 0 6px' }}>
-            No checkpoints recorded.
-          </p>
-        )}
+          {run.metrics_evidence && (
+            <div className="check-item" style={{ marginBottom: 6 }}>
+              <span className="badge">metrics evidence</span>
+              <span className="mono">
+                {run.metrics_evidence.artifact} ·{' '}
+                <span title={run.metrics_evidence.sha256}>{shortHash(run.metrics_evidence.sha256)}</span>
+              </span>
+            </div>
+          )}
 
-        {run.metrics_evidence && (
-          <div className="check-item" style={{ marginBottom: 6 }}>
-            <span className="badge">metrics evidence</span>
-            <span className="mono">
-              {run.metrics_evidence.artifact} ·{' '}
-              <span title={run.metrics_evidence.sha256}>{shortHash(run.metrics_evidence.sha256)}</span>
-            </span>
-          </div>
-        )}
-
-        {capturedFiles.length > 0 ? (
-          <div className="check-list">
-            {capturedFiles.map(file => (
-              <div key={`${file.role}-${file.path}`} className="check-item">
-                <span className="badge">{file.role}</span>
-                <span className="mono">{file.path}</span>
-                <span className="muted">{fmtBytes(file.size_bytes)}</span>
-                <span className="mono muted" title={file.sha256}>
-                  {shortHash(file.sha256)}
-                </span>
-              </div>
-            ))}
-          </div>
-        ) : (
-          <p className="muted" style={{ margin: 0 }}>
-            {detail.capture_manifest_error ?? 'No captured artifact files recorded.'}
-          </p>
-        )}
-      </div>
+          {capturedFiles.length > 0 ? (
+            <div className="check-list">
+              {capturedFiles.map(file => (
+                <div key={`${file.role}-${file.path}`} className="check-item">
+                  <span className="badge">{file.role}</span>
+                  <span className="mono">{file.path}</span>
+                  <span className="muted">{fmtBytes(file.size_bytes)}</span>
+                  <span className="mono muted" title={file.sha256}>
+                    {shortHash(file.sha256)}
+                  </span>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p className="muted" style={{ margin: 0 }}>
+              No captured artifact files recorded.
+            </p>
+          )}
+        </div>
+      </details>
     </div>
   );
 };
@@ -636,7 +670,9 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
   }, [projectId, studyId]);
 
   const jobByRunId = useMemo(() => new Map(jobs.map(j => [j.run_id, j])), [jobs]);
-  const baselineInStudy = Boolean(baselineRunId && runs.some(r => r.id === baselineRunId));
+  const baseline = runs.find(run => run.id === baselineRunId);
+  const baselineInStudy = Boolean(baseline);
+  const baselineValue = baseline?.status === 'completed' && baseline.ingestion === 'complete' ? primaryValue(baseline) : null;
   const canCompare =
     Boolean(studyId) &&
     Boolean(compareBaselineId) &&
@@ -668,9 +704,8 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
     </div>
   ) : runDetailState.detail ? (
     <RunDetailView
+      key={JSON.stringify(runDetailState.owner)}
       detail={runDetailState.detail}
-      isBaseline={baselineRunId === selectedRunId}
-      isRecommended={recommendedRunId === selectedRunId}
       refreshing={runDetailState.refreshing}
       pollingPaused={runDetailState.pollingPaused}
       error={runDetailState.error}
@@ -743,10 +778,12 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
               const isSelected = selectedRunId === run.id;
               const isBaseline = baselineRunId === run.id;
               const isRecommended = recommendedRunId === run.id;
-              const isCmpBase = compareBaselineId === run.id;
-              const isCmpCand = compareCandidateId === run.id;
-              const value = run.final_metric?.value ?? run.final_value ?? null;
-              const step = run.final_metric?.step ?? run.final_step ?? null;
+              const value = primaryValue(run);
+              const delta = !isBaseline && run.status === 'completed' && run.ingestion === 'complete' &&
+                baseline && baselineValue !== null &&
+                value !== null && run.study_id === baseline.study_id && run.protocol_epoch === baseline.protocol_epoch &&
+                run.metric === baseline.metric && run.direction === baseline.direction && hasMatchingEvaluation(run, baseline)
+                ? value - baselineValue : null;
               const runJob = jobByRunId.get(run.id);
               const cancelRequested = Boolean(
                 runJob?.cancel_requested ||
@@ -754,39 +791,33 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
               );
               const eligibleForCancel = run.status === 'active' || run.status === 'queued' || run.status === 'starting' || run.status === 'running';
               return (
-                <div key={run.id} role="listitem" className="row" style={{ gap: 6, alignItems: 'stretch' }}>
+                <div key={run.id} role="listitem" className="run-list-item">
                   <button
                     type="button"
                     aria-current={isSelected ? 'true' : undefined}
                     className={`run-list-row ${isSelected ? 'selected' : ''}`}
-                    style={{ flex: 1 }}
                     onClick={() => onSelectRun(run.id)}
                   >
-                    <div className="row">
-                      <span className={`badge ${statusBadgeClass(run.status)}`}>{run.status}</span>
-                      {cancelRequested && eligibleForCancel && (
-                        <span className="badge badge-warn">cancel requested</span>
-                      )}
+                    <span className="row">
                       <strong>{run.name}</strong>
-                      <span className="mono muted" style={{ fontSize: 11 }}>
-                        {run.id}
-                      </span>
-                      <span className="badge">ep {run.protocol_epoch}</span>
-                      {run.evidence_provenance && <span className="badge badge-purple">{run.evidence_provenance}</span>}
-                      {isSelected && <span className="badge badge-accent">Inspected</span>}
+                      <span className={`badge ${statusBadgeClass(run.status)}`}>{run.status}</span>
+                      {cancelRequested && eligibleForCancel && !onCancelRun && (
+                        <span className="muted">cancel requested</span>
+                      )}
                       {isBaseline && <span className="badge">Baseline</span>}
                       {isRecommended && <span className="badge badge-ok">Recommended</span>}
-                      {isCmpBase && <span className="badge">Cmp: Base</span>}
-                      {isCmpCand && <span className="badge">Cmp: Cand</span>}
-                    </div>
-                    <span className="mono" style={{ fontSize: 12 }}>
+                    </span>
+                    <span className="run-list-metric mono">
                       {value !== null
-                        ? `${run.metric}=${fmtNum(value, 5)}${step !== null ? ` @${step}` : ''}`
+                        ? `${run.metric}=${fmtNum(value, 5)}`
                         : run.ingestion === 'error'
                           ? 'metrics error'
-                          : run.status === 'active'
+                          : eligibleForCancel
                             ? 'waiting…'
                             : 'no metrics'}
+                      {delta !== null && Number.isFinite(delta) && (
+                        <span className="muted"> · {delta > 0 ? '+' : ''}{fmtNum(delta, 5)} vs baseline</span>
+                      )}
                     </span>
                   </button>
                   {onCancelRun && eligibleForCancel && (

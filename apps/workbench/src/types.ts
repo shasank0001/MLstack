@@ -412,6 +412,8 @@ export interface RunListItem {
   protocol_epoch: number;
   metric: string;
   direction?: 'maximize' | 'minimize';
+  protocol?: { dataset: string | null; split: string | null; evaluation: string | null };
+  split_digest?: string;
   kind?: 'managed' | 'imported';
   evidence_provenance?: 'reported' | 'imported' | 'managed' | 'reproduced';
   job_kind?: 'train' | 'eval' | 'train_eval';

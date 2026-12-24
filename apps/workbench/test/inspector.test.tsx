@@ -91,6 +91,7 @@ function makeRunItem(overrides: Partial<RunListItem> = {}): RunListItem {
     protocol_epoch: 1,
     metric: 'val_loss',
     direction: 'minimize',
+    protocol: { dataset: 'tiny', split: 'val', evaluation: 'loss' },
     evidence_provenance: 'managed',
     final_metric: { name: 'val_loss', step: 100, value: 1.25 },
     worktree_branch: null,
@@ -162,7 +163,42 @@ test('final-only, genuine zero, ingestion error, and failed/missing-telemetry ru
 
   try {
     // 1. Final-only run: single observation, zero fabricated polyline.
-    await renderInspector(makeDetail(), [makeRunItem()]);
+    await renderInspector(makeDetail({
+      watchdog_events: [
+        { seq: 2, type: 'checkpoint_saved', aggregate_id: 'run-1', created_at: '2026-12-16T00:00:05Z', step: 100 },
+      ],
+    }), [
+      makeRunItem({ split_digest: 'known-split' }),
+      makeRunItem({ id: 'run-2', name: 'Candidate', final_metric: null, final_value: 0 }),
+      makeRunItem({ id: 'other-epoch', name: 'Old run', protocol_epoch: 2 }),
+      makeRunItem({ id: 'other-split', name: 'Test split', protocol: { dataset: 'tiny', split: 'test', evaluation: 'loss' } }),
+      makeRunItem({ id: 'other-eval', name: 'Other evaluation', protocol: { dataset: 'tiny', split: 'val', evaluation: 'weighted loss' } }),
+      makeRunItem({ id: 'other-digest', name: 'Other split contents', split_digest: 'changed-split' }),
+      makeRunItem({ id: 'unknown-split', name: 'Unknown split', protocol: { dataset: 'tiny', split: null, evaluation: 'loss' } }),
+      makeRunItem({ id: 'unknown-protocol', name: 'Unknown protocol', protocol: undefined }),
+    ]);
+    const [baselineRow, candidateRow, oldRow, ...incompatibleRows] = [...host.querySelectorAll('.run-list-row')];
+    assert.equal(baselineRow?.getAttribute('aria-current'), 'true');
+    assert.match(baselineRow?.textContent ?? '', /baseline.*completed.*Baseline.*val_loss=1.25/);
+    assert.doesNotMatch(baselineRow?.textContent ?? '', /run-1|managed|ep 1|Inspected|Cmp:|@100/);
+    assert.match(candidateRow?.textContent ?? '', /Candidate.*Recommended.*val_loss=0.*-1.25 vs baseline/);
+    assert.doesNotMatch(oldRow?.textContent ?? '', /vs baseline/);
+    assert.equal(incompatibleRows.length, 5);
+    for (const row of incompatibleRows) {
+      assert.match(row.textContent ?? '', /val_loss=1.25/);
+      assert.doesNotMatch(row.textContent ?? '', /vs baseline/);
+    }
+    const details = host.querySelector<HTMLDetailsElement>('.run-details')!;
+    assert.equal(details.open, false);
+    const observation = host.querySelector('[data-testid="single-observation"]')!;
+    assert.ok(observation.compareDocumentPosition(details) & window.Node.DOCUMENT_POSITION_FOLLOWING);
+    await act(async () => { details.querySelector('summary')!.click(); });
+    assert.equal(details.open, true);
+    for (const label of ['Run ID: run-1', 'Provenance: managed', 'GPU [0]', 'exit 0', 'Metric ingestion', 'Not published', 'Checkpoint saved']) {
+      assert.ok(details.textContent?.includes(label), label);
+    }
+    assert.doesNotMatch(host.querySelector('.inspector-detail')?.textContent ?? '', /Watchdog Events/);
+    await act(async () => { details.querySelector('summary')!.click(); });
     assert.ok(host.querySelector('[data-testid="single-observation"]'));
     assert.equal(host.querySelector('[data-testid="run-measurements-chart"]'), null);
     assert.match(host.textContent!, /1 recorded measurement at step 100/);
@@ -197,15 +233,19 @@ test('final-only, genuine zero, ingestion error, and failed/missing-telemetry ru
     assert.match(svg.textContent!, /5/);
     assert.match(svg.textContent!, /17/);
     assert.match(host.textContent!, /Live \(2s\)/);
+    assert.equal(svg.closest('details'), null);
 
     // 4. Ingestion error remains distinguishable from process completion.
     const errDetail = makeDetail({
       run: { ...makeDetail().run, status: 'completed', ingestion: 'error', ingestion_error: 'Malformed JSONL at line 4' },
       metrics: [],
-      metric_error: 'Malformed JSONL at line 4',
+      metric_error: 'Could not read stored points',
     });
     await renderInspector(errDetail, [makeRunItem({ ingestion: 'error' })]);
-    assert.ok(host.querySelector('[data-testid="metrics-error-state"]'));
+    const metricsError = host.querySelector('[data-testid="metrics-error-state"]')!;
+    assert.equal(metricsError.closest('details'), null);
+    assert.match(metricsError.textContent ?? '', /Ingestion error.*Malformed JSONL at line 4.*Metric read error.*Could not read stored points/);
+    assert.match(host.querySelector('.run-list-row')?.textContent ?? '', /metrics error/);
     assert.match(host.textContent!, /Malformed JSONL at line 4/);
 
     // 5. Failed process with missing telemetry & watchdog trigger + checkpoint.
@@ -214,6 +254,9 @@ test('final-only, genuine zero, ingestion error, and failed/missing-telemetry ru
         ...makeDetail().run,
         status: 'failed',
         ingestion: 'not_available',
+        capture_error: 'Could not capture output',
+        mlflow_error: 'MLflow rejected the run',
+        sink_status: { trackio: { status: 'error', updated_at: '2026-12-16T00:00:00Z', error: 'Trackio is offline' } },
         checkpoints: [{ run_id: 'run-1', step: 12, path: '.mlstack/runs/run-1/ckpt.pt', sha256: 'c'.repeat(64) }],
       },
       job: {
@@ -225,6 +268,7 @@ test('final-only, genuine zero, ingestion error, and failed/missing-telemetry ru
         watchdog_trigger: { tier: 1, code: 'nan_inf', reason: 'Non-finite loss at step 12', triggered_at: '2026-12-16T00:00:05Z' },
       },
       metrics: [],
+      capture_manifest_error: 'Could not read the manifest',
       watchdog_events: [
         { seq: 9, type: 'watchdog.triggered', aggregate_id: 'run-1', created_at: '2026-12-16T00:00:05Z', code: 'nan_inf', reason: 'Non-finite loss at step 12' },
       ],
@@ -235,6 +279,12 @@ test('final-only, genuine zero, ingestion error, and failed/missing-telemetry ru
     assert.match(host.textContent!, /exit 1/);
     assert.match(host.textContent!, /nan_inf/);
     assert.match(host.textContent!, /cccccccccccc/);
+    const exceptions = [...host.querySelectorAll('.inspector-detail .check-item')]
+      .filter(item => !item.closest('details'));
+    for (const message of ['NaN detected', 'Could not capture output', 'Could not read the manifest',
+      'MLflow rejected the run', 'Trackio is offline', 'Non-finite loss at step 12']) {
+      assert.ok(exceptions.some(item => item.textContent?.includes(message)), message);
+    }
 
     // 6. Comparison with insufficient seeds surfaces ci_omitted_reason and incompatible reasons honestly.
     const cmp: ComparisonResponse = {
@@ -885,7 +935,7 @@ test('transient polling failure retries and recovers, 3 consecutive failures pau
     await act(async () => { root.render(<App />); });
     await act(async () => { await Promise.resolve(); });
     await clickButton(b => Boolean(b.textContent?.includes('Experiments')), 'Experiments');
-    await clickButton(b => Boolean(b.classList.contains('run-list-row') && b.textContent?.includes('run-1')), 'run-1');
+    await clickButton(b => Boolean(b.classList.contains('run-list-row') && b.textContent?.includes('baseline')), 'baseline row');
 
     // Attempt 1 succeeded -> 1 poll scheduled.
     assert.equal(detailAttempt, 1);

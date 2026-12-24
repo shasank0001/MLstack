@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import React, { act } from 'react';
 import { JSDOM } from 'jsdom';
+import { StudyResultsSummary } from '../src/components/StudyResultsSummary.js';
 import {
   loadPreferences,
   PREFERENCES_STORAGE_KEY,
@@ -14,8 +15,10 @@ import {
   dispatchBrowserNotification,
 } from '../src/notifications.js';
 import type {
+  ComparisonResponse,
   DecisionReportResponse,
   MlstackDesktopBridge,
+  RunListItem,
   StudyReadinessReport,
   StudySummary,
 } from '../src/types.js';
@@ -195,7 +198,9 @@ test('Sprint 20 (1): Study-first navigation opens Study dashboard with 0 chat th
       }
       if (url.includes('/status')) {
         return Response.json({
-          studies: [makeStudy('study-1', 'Primary Sweep'), makeStudy('study-2', 'Ablation Study')],
+          studies: [makeStudy('study-1', 'Primary Sweep'), {
+            ...makeStudy('study-2', 'Ablation Study'), mode: 'interactive', config: undefined,
+          }],
           jobs: [],
           auto_mode: {},
           slot_pool: null,
@@ -214,7 +219,20 @@ test('Sprint 20 (1): Study-first navigation opens Study dashboard with 0 chat th
         return Response.json({ report: { study_id: sid, metric: 'val_loss', direction: 'minimize', epochs: [] }, jobs: [] });
       }
       if (url.includes('/decision')) return Response.json({ report: null, patch: null });
-      if (url.includes('/runs')) return Response.json({ total: 0, runs: [] });
+      if (url.includes('/compare?')) {
+        assert.match(url, /baseline=run-base&candidate=run-new&study=study-2/);
+        return Response.json({ compatibility: 'comparable', delta: -0.25 });
+      }
+      if (url.includes('/runs')) {
+        const runs = url.includes('study-2') ? [
+          { id: 'run-new', name: 'Candidate', final_value: 0.25 },
+          { id: 'run-base', name: 'Baseline', final_value: 0.5 },
+        ].map(run => ({
+          ...run, study_id: 'study-2', status: 'completed', protocol_epoch: 1,
+          metric: 'val_loss', final_metric: null, ingestion: 'complete',
+        })) : [];
+        return Response.json({ total: runs.length, runs });
+      }
       return Response.json({});
     },
   });
@@ -233,6 +251,8 @@ test('Sprint 20 (1): Study-first navigation opens Study dashboard with 0 chat th
     assert.match(text, /Auto Mode & Slot Pool/);
     assert.match(text, /Study Contract Readiness/);
     assert.match(text, /Morning Summary/);
+    assert.match(text, /No completed val_loss result yet/);
+    assert.ok(![...env.host.querySelectorAll('summary')].some(el => el.textContent === 'Auto Mode & study readiness'));
     assert.ok(env.host.querySelector('section.study-dashboard'), 'Must open Study Dashboard directly with 0 threads');
     assert.ok(sseUrls.length >= 1);
     assert.match(sseUrls[0]!, /client_id=/);
@@ -250,6 +270,81 @@ test('Sprint 20 (1): Study-first navigation opens Study dashboard with 0 chat th
     assert.ok(navigationCalls >= 1, 'Switching studies must invoke POST /api/navigation');
     assert.match(env.host.querySelector('.study-header')?.textContent ?? '', /Ablation Study/);
     assert.ok(sseUrls.some(u => u.includes('study=study-2') && !u.includes('thread_id=')));
+    const dashboard = env.host.querySelector('section.study-dashboard')!;
+    assert.match(dashboard.firstElementChild?.textContent ?? '', /val_loss: 0.25.*-0.25 vs baseline/);
+    const inspector = dashboard.querySelector('[aria-label="Study runs"]')!;
+    const automation = [...dashboard.querySelectorAll('summary')].find(el => el.textContent === 'Auto Mode & study readiness')!.parentElement as HTMLDetailsElement;
+    assert.ok(inspector.compareDocumentPosition(automation) & env.dom.window.Node.DOCUMENT_POSITION_FOLLOWING);
+    assert.equal(automation.open, false);
+    assert.match(automation.textContent ?? '', /Study Contract Readiness/);
+  } finally {
+    await act(async () => root.unmount());
+    env.restore();
+  }
+});
+
+test('Classic study results keep the primary metric visible when baseline comparison is incompatible or unavailable', async () => {
+  const env = installDom();
+  const { createRoot } = await import('react-dom/client');
+  const root = createRoot(env.host);
+  const study = makeStudy('study-1', 'Primary Sweep');
+  const runs = ['candidate', 'run-base'].map((id, index): RunListItem => ({
+    id, study_id: study.id, parent_run_id: null, name: id, status: 'completed', protocol_epoch: 1,
+    metric: 'val_loss', direction: 'minimize', final_metric: null, final_value: index ? 0.5 : 0.25,
+    ingestion: 'complete', worktree_branch: null, diff_stats: null,
+  }));
+  try {
+    for (const comparison of [
+      { compatibility: 'not_directly_comparable', reasons: ['Different split: validation / test'], delta: -0.25 },
+      { compatibility: 'insufficient_information', delta: -0.25 },
+      null,
+    ]) {
+      let requests = 0;
+      await act(async () => root.render(React.createElement(StudyResultsSummary, {
+        study, runs, runsError: null, baselineRunId: 'run-base',
+        fetchCompare: async () => {
+          requests += 1;
+          if (!comparison) throw new Error('Comparison unavailable');
+          return comparison as ComparisonResponse;
+        },
+      })));
+      assert.equal(requests, 1);
+      assert.match(env.host.textContent ?? '', /val_loss: 0.25/);
+      assert.doesNotMatch(env.host.textContent ?? '', /vs baseline/);
+    }
+  } finally {
+    await act(async () => root.unmount());
+    env.restore();
+  }
+});
+
+test('Classic study results compare an adopted baseline without needing it in the current study run list', async () => {
+  const env = installDom();
+  const { createRoot } = await import('react-dom/client');
+  const root = createRoot(env.host);
+  const study = { ...makeStudy('study-2', 'Ablation Study'), root_run_id: 'adopted' };
+  const candidate: RunListItem = {
+    id: 'candidate', study_id: study.id, parent_run_id: null, name: 'Candidate', status: 'completed', protocol_epoch: 1,
+    metric: 'val_loss', direction: 'minimize', final_metric: null, final_value: 0.25,
+    ingestion: 'complete', worktree_branch: null, diff_stats: null,
+  };
+  const calls: Array<{ baseline: string[]; candidates: string[]; studyId: string }> = [];
+  const fetchCompare: React.ComponentProps<typeof StudyResultsSummary>['fetchCompare'] = async (baseline, candidates, options) => {
+    calls.push({ baseline, candidates, studyId: options.studyId });
+    return { compatibility: 'comparable', delta: -0.25 } as ComparisonResponse;
+  };
+  try {
+    await act(async () => root.render(React.createElement(StudyResultsSummary, {
+      study, runs: [candidate], runsError: null, baselineRunId: study.root_run_id, fetchCompare,
+    })));
+    assert.deepEqual(calls, [{ baseline: ['adopted'], candidates: ['candidate'], studyId: 'study-2' }]);
+    assert.match(env.host.textContent ?? '', /val_loss: 0.25.*-0.25 vs baseline/);
+
+    await act(async () => root.render(React.createElement(StudyResultsSummary, {
+      study: makeStudy('study-3', 'Next Study'), runs: [candidate], runsError: null, baselineRunId: 'adopted', fetchCompare,
+    })));
+    assert.equal(calls.length, 1, 'Do not compare a stale run after switching studies');
+    assert.doesNotMatch(env.host.textContent ?? '', /vs baseline/);
   } finally {
     await act(async () => root.unmount());
     env.restore();

@@ -7,7 +7,7 @@ import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { createInterface } from 'node:readline';
 import { runInNewContext } from 'node:vm';
-import { approve, buildWorkerSpawnSpec, createStudy, probeSandboxCapabilities, Store } from '@mlstack/engine';
+import { adoptBaselineRun, approve, buildWorkerSpawnSpec, createStudy, importExternalRun, probeSandboxCapabilities, Store } from '@mlstack/engine';
 import { assertSafeMcpCatalog, opInit, opProposeRun, runMlctl, sanitizePublicLogText } from '@mlstack/cli';
 
 const REPO_ROOT = resolve(import.meta.dirname, '../../../..');
@@ -1075,12 +1075,16 @@ test('Phase 8A.1: read-only MCP tools (doctor, study_show, run_tree, run_metrics
         structuredContent: {
           study: { id: string };
           total_runs: number;
+          primary_result: { metric: string; value: number; run_name: string; delta_vs_baseline: number | null };
           state_summary: { study_status: string; controller_loop_active: boolean; active_run_ids: string[] };
         };
       });
       assert.equal(showPayload.isError, false);
       assert.equal(showPayload.structuredContent.study.id, studyId);
       assert.equal(showPayload.structuredContent.total_runs, 1);
+      assert.deepEqual(showPayload.structuredContent.primary_result, {
+        metric: 'val_acc', value: 0.91, run_name: 'baseline-8a1', delta_vs_baseline: null,
+      });
       assert.equal(showPayload.structuredContent.state_summary.study_status, 'active');
       assert.equal(showPayload.structuredContent.state_summary.controller_loop_active, false);
 
@@ -1137,6 +1141,141 @@ test('Phase 8A.1: read-only MCP tools (doctor, study_show, run_tree, run_metrics
     rmSync(work, { recursive: true, force: true });
   }
 });
+
+test('MCP Study Dashboard shows a baseline delta only for matching evaluation protocols', async () => {
+  const work = realpathSync(mkdtempSync(join(tmpdir(), 'mlstack-dashboard-comparison-')));
+  try {
+    const project = makeTempProject(work, 'proj');
+    const store = new Store(project);
+    const addRun = (target: Store, studyId: string, name: string, split: string, value: number) =>
+      importExternalRun(target, studyId, {
+        schema_version: 1, name, metric: 'val_acc', direction: 'maximize',
+        protocol: { dataset: 'data.csv', split, evaluation: 'acc' },
+        metrics: [{ name: 'val_acc', step: 1, value }],
+      });
+    let studyId: string;
+    try {
+      opInit(store);
+      studyId = createStudy(store, 'Metric sweep', 'Compare like with like').id;
+      const baseline = addRun(store, studyId, 'Baseline', 'validation', 0.5);
+      adoptBaselineRun(store, studyId, baseline.id);
+      addRun(store, studyId, 'Candidate', 'test', 0.75);
+    } finally {
+      store.close();
+    }
+    const client = new StdioMcpClient(['--project', project]);
+    const readResult = async (name: string) => {
+      const reply = await client.request('tools/call', { name, arguments: { project_root: project, study_id: studyId } });
+      const result = reply.result as {
+        isError: boolean; structuredContent: { primary_result: { value: number; delta_vs_baseline: number | null } };
+      };
+      assert.equal(result.isError, false);
+      return result.structuredContent.primary_result;
+    };
+    try {
+      await client.request('initialize', { protocolVersion: '2025-06-18', capabilities: {} });
+      client.notify('notifications/initialized');
+      for (const name of ['mlstack_study_show', 'mlstack_status']) {
+        assert.deepEqual(await readResult(name), {
+          metric: 'val_acc', run_name: 'Candidate', value: 0.75, delta_vs_baseline: null,
+        });
+      }
+      const writer = new Store(project);
+      try {
+        addRun(writer, studyId, 'Matching candidate', 'validation', 0.75);
+      } finally {
+        writer.close();
+      }
+      assert.deepEqual(await readResult('mlstack_study_show'), {
+        metric: 'val_acc', run_name: 'Matching candidate', value: 0.75, delta_vs_baseline: 0.25,
+      });
+    } finally {
+      await client.close();
+    }
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+async function assertStudyDashboardLayout(html: string) {
+  assert.match(html, /id="title"[\s\S]*id="primary-result"[\s\S]*id="runs-card"[\s\S]*id="chart-card"[\s\S]*<details id="operations"/);
+  const listeners = new Map<string, (event: { target: { value: string } }) => void>();
+  const elements = new Map(Array.from(html.matchAll(/\bid="([^"]+)"/g), ([, id]) => [id, {
+    textContent: '',
+    innerHTML: '',
+    style: { display: '' },
+    addEventListener(type: string, handler: (event: { target: { value: string } }) => void) {
+      listeners.set(id + ':' + type, handler);
+    },
+  }]));
+  let onMessage: (event: object) => void = () => {};
+  const metricRequests: Array<{ id: number; params: { arguments: { metric?: string } } }> = [];
+  const parent = { postMessage(msg: typeof metricRequests[number] & { method: string }) {
+    if (msg.method === 'tools/call') metricRequests.push(msg);
+  } };
+  runInNewContext(html.match(/<script>([\s\S]*?)<\/script>/)![1]!, {
+    window: { parent, addEventListener: (_event: string, handler: typeof onMessage) => { onMessage = handler; } },
+    document: { getElementById: (id: string) => elements.get(id), documentElement: { scrollHeight: 120 } },
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+  });
+  const deliver = (structuredContent: object) => onMessage({
+    source: parent,
+    data: { jsonrpc: '2.0', method: 'ui/notifications/tool-result', params: { structuredContent } },
+  });
+  const mode = { id: 'study', title: 'Metric sweep', mode: 'interactive' };
+  const readiness = { checks: [{ status: 'fail', label: 'Baseline', message: 'Not adopted' }] };
+  const slots = { mode: 'cpu', active_job_ids: [], free_slots: 2, effective_max_concurrent_runs: 2 };
+  deliver({ study: mode, readiness, slot_pool: slots });
+  assert.equal(elements.get('title')?.textContent, 'Metric sweep');
+  assert.equal(elements.get('primary-result')?.style.display, 'none');
+  assert.equal(elements.get('operations')?.style.display, 'none');
+  assert.match(elements.get('runs-body')?.innerHTML ?? '', /No runs recorded/);
+  deliver({
+    study: { ...mode, mode: 'autonomous' }, readiness, slot_pool: { ...slots, active_job_ids: ['job'] },
+    primary_result: { metric: 'loss', value: 0.25, run_name: 'Candidate', delta_vs_baseline: -0.25 },
+    recent_runs: [{ id: 'candidate', name: 'Candidate', status: 'proposed', metric: 'loss' }],
+  });
+  assert.equal(elements.get('primary-result')?.style.display, 'block');
+  assert.match(elements.get('primary-context')?.textContent ?? '', /-0.25 vs baseline/);
+  assert.match(elements.get('runs-body')?.innerHTML ?? '', /Candidate/);
+  assert.match(elements.get('operations-title')?.textContent ?? '', /1 setup blocker/);
+  assert.match(elements.get('operations-items')?.innerHTML ?? '', /CPU capacity: 2 of 2 slots free.*Baseline: Not adopted/);
+  const replyToMetricRequest = async (metric: string | undefined, available: string[], points: object[]) => {
+    const request = metricRequests.shift();
+    assert.ok(request);
+    assert.equal(request.params.arguments.metric, metric);
+    onMessage({
+      source: parent,
+      data: { jsonrpc: '2.0', id: request.id, result: { structuredContent: {
+        series: [{ metric: metric ?? 'loss', available_metrics: available, points, name: 'Candidate' }],
+      } } },
+    });
+    await new Promise<void>(resolve => setImmediate(resolve));
+  };
+  const withCompletedRun = { study: mode, recent_runs: [{ id: 'candidate', name: 'Candidate', status: 'completed', metric: 'loss' }] };
+  deliver(withCompletedRun);
+  await replyToMetricRequest(undefined, ['accuracy', 'latency'], []);
+  assert.equal(elements.get('chart-card')?.style.display, 'block');
+  assert.equal(elements.get('metric-select')?.style.display, 'inline-block');
+  assert.match(elements.get('metric-select')?.innerHTML ?? '', /accuracy.*latency/);
+  assert.match(elements.get('chart')?.innerHTML ?? '', /No samples for this metric/);
+  listeners.get('metric-select:change')!({ target: { value: 'latency' } });
+  await replyToMetricRequest('latency', ['accuracy', 'latency'], [{ step: 1, value: 4 }]);
+  assert.match(elements.get('chart')?.innerHTML ?? '', /<svg/);
+  deliver(withCompletedRun);
+  await replyToMetricRequest('latency', ['accuracy'], []);
+  assert.equal(elements.get('chart-card')?.style.display, 'block');
+  assert.match(elements.get('metric-select')?.innerHTML ?? '', /latency.*accuracy/);
+  assert.equal(elements.get('legend')?.innerHTML, '');
+  deliver(withCompletedRun);
+  await replyToMetricRequest('latency', [], []);
+  assert.equal(elements.get('chart-card')?.style.display, 'none');
+  deliver({ initialized: false, hint: 'Project is not initialized yet' });
+  assert.equal(elements.get('primary-result')?.style.display, 'none');
+  assert.equal(elements.get('operations')?.style.display, 'none');
+  assert.match(elements.get('notice')?.textContent ?? '', /not initialized/);
+}
 
 test('Phase 8C.1: MCP Apps resources/list, resources/read, offline CSP compliance, and tool resourceUri binding', async () => {
   const work = realpathSync(mkdtempSync(join(tmpdir(), 'mlstack-8c1-')));
@@ -1209,6 +1348,7 @@ test('Phase 8C.1: MCP Apps resources/list, resources/read, offline CSP complianc
         assert.match(doc.text, /ui\/notifications\/initialized/);
         assert.match(doc.text, /ui\/notifications\/size-changed/);
         assert.deepEqual(doc._meta?.ui?.csp, {});
+        if (uri === 'ui://mlstack/study-dashboard') await assertStudyDashboardLayout(doc.text);
         if (uri === 'ui://mlstack/decision-report') {
           assert.ok(doc._meta?.ui?.permissions?.clipboardWrite !== undefined);
         }
@@ -1827,8 +1967,7 @@ test('MCP dashboard scoping, stale-response guard, accurate row/status counts, a
     assert.doesNotMatch(dash.getEl('title').textContent, /Study Alpha/);
     assert.equal(dash.getEl('study-select').value, '');
     assert.equal(dash.getEl('runs-sub').textContent, '10 of 21 runs');
-    assert.match(dash.getEl('kpis').innerHTML, /<div class="kpi-val">21<\/div>/);
-    assert.match(dash.getEl('kpis').innerHTML, /21 proposed/);
+    assert.match(dash.getEl('run-counts').textContent, /21 proposed/);
 
     // Deliver a 20-run study snapshot out of 25 total runs -> must show "12 of 25 runs" above 12 rows
     const twentyRuns = Array.from({ length: 20 }, (_, i) => ({
@@ -1856,8 +1995,7 @@ test('MCP dashboard scoping, stale-response guard, accurate row/status counts, a
     assert.equal(dash.getEl('title').textContent, 'Study Alpha');
     assert.equal(dash.getEl('runs-sub').textContent, '12 of 25 runs');
     assert.equal((dash.getEl('runs-body').innerHTML.match(/<tr>/g) ?? []).length, 13); // 1 header + 12 body rows
-    assert.match(dash.getEl('kpis').innerHTML, /<div class="kpi-val">25<\/div>/);
-    assert.match(dash.getEl('kpis').innerHTML, /2 active · 3 proposed · 20 done/);
+    assert.equal(dash.getEl('run-counts').textContent, '2 active · 3 proposed · 20 done');
 
     // Stale-response race: switch to Study B, then immediately switch to Study A.
     // Resolve A first, then resolve B late — B's stale response MUST be discarded!

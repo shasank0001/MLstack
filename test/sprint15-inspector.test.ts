@@ -63,7 +63,8 @@ test('Sprint 15 server isolation: scoped runs, detail projections, mixed-study c
     evidence_provenance: 'imported',
     metric: 'accuracy',
     direction: 'maximize',
-    protocol: spec().protocol,
+    protocol: { ...spec().protocol, split: 'test' },
+    split_digest: 'testing-split',
     metrics: [{ name: 'accuracy', step: 10, value: 0.95 }],
     seed: 1,
     protocol_epoch: 2,
@@ -102,6 +103,9 @@ test('Sprint 15 server isolation: scoped runs, detail projections, mixed-study c
   assert.equal(listed.total, 3);
   assert.ok(listed.runs.every((r: { study_id: string }) => r.study_id === study1.id));
   assert.ok(listed.runs.some((r: { id: string; evidence_provenance: string }) => r.id === run1.id && r.evidence_provenance === 'managed'));
+  const listedCandidate = listed.runs.find((r: { id: string }) => r.id === candEp2.id);
+  assert.deepEqual(listedCandidate.protocol, { ...spec().protocol, split: 'test' });
+  assert.equal(listedCandidate.split_digest, 'testing-split');
 
   // 2. Scoped run detail returns opShowRun + captured_files hashes + watchdog_events array, and rejects wrong study.
   const detail = await api(`/projects/${projA}/runs/${encodeURIComponent(run1.id)}?study=${encodeURIComponent(study1.id)}`);
