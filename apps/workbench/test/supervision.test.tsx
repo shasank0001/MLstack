@@ -476,8 +476,6 @@ test('Sprint 16 UI (4): morning summary renders full metrics/caveats/honest miss
           projectId="proj-1"
           studyId="study-1"
           selectedRunId={null}
-          runDiff={null}
-          runLogs={null}
           decision={missingDecision}
           busy={false}
           onPrepareApplyRun={async () => null}
@@ -497,11 +495,9 @@ test('Sprint 16 UI (4): morning summary renders full metrics/caveats/honest miss
           projectRoot="/tmp/repo-a"
           studyId="study-1"
           selectedRunId="run-other"
-          runDiff={null}
-          runLogs={null}
           decision={fullDecision}
           busy={false}
-          onSelectRun={() => {}}
+          onInspectRun={() => {}}
           onCompareRuns={(b, c) => {
             comparedPair = [b, c];
           }}

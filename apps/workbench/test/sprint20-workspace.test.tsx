@@ -232,7 +232,7 @@ test('Sprint 20 (1): Study-first navigation opens Study dashboard with 0 chat th
     assert.match(text, /Primary Sweep/);
     assert.match(text, /Auto Mode & Slot Pool/);
     assert.match(text, /Study Contract Readiness/);
-    assert.match(text, /Evidence Inspector & Morning Summary/);
+    assert.match(text, /Morning Summary/);
     assert.ok(env.host.querySelector('section.study-dashboard'), 'Must open Study Dashboard directly with 0 threads');
     assert.ok(sseUrls.length >= 1);
     assert.match(sseUrls[0]!, /client_id=/);
@@ -426,8 +426,6 @@ test('Sprint 20 (3): DiffView toggles Unified/Split/Raw losslessly and EvidenceA
           projectId: 'p1',
           studyId: 's1',
           selectedRunId: null,
-          runDiff: null,
-          runLogs: null,
           decision,
           busy: false,
           onPrepareApplyRun: async () => null,
@@ -439,7 +437,8 @@ test('Sprint 20 (3): DiffView toggles Unified/Split/Raw losslessly and EvidenceA
     assert.match(text, /95% CI \[0\.08, 0\.19\]/);
     assert.match(text, /n=5 mean \(rep 0\.72\)/);
     assert.match(text, /n=5 mean \(rep 0\.87\)/);
-    assert.ok(env.host.querySelector('.diff-view'), 'Morning Summary patch must render via DiffView');
+    assert.equal(env.host.querySelector('.diff-view'), null, 'Review must not mount a run diff');
+    assert.equal(env.host.querySelector('[aria-label="Selected run evidence"]'), null);
   } finally {
     await act(async () => root.unmount());
     env.restore();

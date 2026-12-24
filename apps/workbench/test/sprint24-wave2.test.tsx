@@ -8,7 +8,7 @@ import AgentChat from '../src/components/AgentChat.js';
 import { RecoveryBanner } from '../src/components/RecoveryBanner.js';
 import { PageEmptyState, PageEmptyTile, PageEmptyTiles } from '../src/components/ui/PanelState.js';
 import { ExperimentInspector } from '../src/components/ExperimentInspector.js';
-import { EvidenceAndDecision } from '../src/components/EvidenceAndDecision.js';
+import { RunEvidence } from '../src/components/RunEvidence.js';
 import { VersionA } from '../src/VersionA.js';
 import {
   buildAutonomousConfigFromForm,
@@ -400,7 +400,7 @@ test('Sprint 24 Wave 2 (3): onboarding-logic enforces 6 honest steps and structu
   }
 });
 
-test('Sprint 24 Wave 2 (4): PageEmptyState/PageEmptyTile, ExperimentInspector Resume live refresh, EvidenceAndDecision retries, and RecoveryBanner work cleanly', async () => {
+test('Sprint 24 Wave 2 (4): PageEmptyState/PageEmptyTile, ExperimentInspector Resume live refresh, run evidence retries, and RecoveryBanner work cleanly', async () => {
   const dom = setupDom();
   const host = dom.window.document.getElementById('root')!;
   const root = createRoot(host);
@@ -513,20 +513,15 @@ test('Sprint 24 Wave 2 (4): PageEmptyState/PageEmptyTile, ExperimentInspector Re
             onCompareAggregationChange: () => {},
             onRunCompare: () => {},
           }),
-          React.createElement(EvidenceAndDecision, {
-            studyId: 's1',
-            selectedRunId: 'run-1',
-            runDiff: null,
-            runLogs: null,
-            runDiffError: 'Timeout reading diff',
-            decision: null,
-            busy: false,
-            initialTab: 'diff',
-            onRefreshEvidence: () => {
+          React.createElement(RunEvidence, {
+            runId: 'run-1',
+            tab: 'diff',
+            evidence: { diff: null, logs: null, loading: false, diffError: 'Timeout reading diff', logsError: null },
+            metrics: null,
+            onTabChange: () => {},
+            onRefresh: () => {
               retriedDiff += 1;
             },
-            onPrepareApplyRun: async () => null,
-            onApplyRun: async () => null,
           }),
         ),
       );

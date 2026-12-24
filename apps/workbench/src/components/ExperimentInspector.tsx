@@ -8,6 +8,7 @@ import type {
   RunListItem,
 } from '../types.js';
 import { ConfirmModal } from './ConfirmModal.js';
+import { RunEvidence, type RunEvidenceProps } from './RunEvidence.js';
 import { EmptyState } from './ui/PanelState.js';
 
 export interface ExperimentInspectorProps {
@@ -24,6 +25,7 @@ export interface ExperimentInspectorProps {
   baselineRunId: string | null;
   recommendedRunId: string | null;
   runDetailState: ScopedRunDetailState;
+  runEvidence?: Omit<RunEvidenceProps, 'runId' | 'metrics'>;
   comparisonState: ScopedComparisonState;
   launchAction?: React.ReactNode;
   comparisonMetrics?: React.ReactNode;
@@ -606,6 +608,7 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
   recommendedRunId,
   launchAction,
   runDetailState,
+  runEvidence,
   comparisonState,
   comparisonMetrics,
   compareBaselineId,
@@ -649,9 +652,31 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
     if (!baselineInStudy || !baselineRunId || candidate === baselineRunId) return;
     onCompareBaselineChange(baselineRunId);
     onCompareCandidateChange(candidate);
-    onRunCompare([baselineRunId], [candidate], compareAggregation);
+    onCompareAggregationChange('final');
+    onRunCompare([baselineRunId], [candidate], 'final');
   }
   const cmp = comparisonState.result;
+  const metrics = runDetailState.loading && !runDetailState.detail ? (
+    <p className="muted" style={{ margin: 0 }}>
+      Loading run detail for {selectedRunId}…
+    </p>
+  ) : runDetailState.error && !runDetailState.detail ? (
+    <div className="check-item">
+      <span className="badge badge-danger">Error</span>
+      <span>Failed to load {selectedRunId}: {runDetailState.error}</span>
+      <button type="button" onClick={onRefreshRun}>Retry</button>
+    </div>
+  ) : runDetailState.detail ? (
+    <RunDetailView
+      detail={runDetailState.detail}
+      isBaseline={baselineRunId === selectedRunId}
+      isRecommended={recommendedRunId === selectedRunId}
+      refreshing={runDetailState.refreshing}
+      pollingPaused={runDetailState.pollingPaused}
+      error={runDetailState.error}
+      onRefreshRun={onRefreshRun}
+    />
+  ) : null;
 
   return (
     <div className="card" data-testid="experiment-inspector">
@@ -764,10 +789,6 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
                             : 'no metrics'}
                     </span>
                   </button>
-                  {adaptive && baselineInStudy && baselineRunId && !isBaseline && run.status === 'completed' && run.job_kind !== 'eval' && (
-                    <button type="button" disabled={busy} aria-label={'Compare ' + run.name + ' with baseline'}
-                      onClick={() => compareToBaseline(run.id)}>Compare</button>
-                  )}
                   {onCancelRun && eligibleForCancel && (
                     <button
                       type="button"
@@ -789,6 +810,17 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
       {/* Selected Run Detail */}
       <div className="inspector-section">
         {launchAction}
+        {selectedRunId && baselineRunId && selectedRunId !== baselineRunId && (
+          <button
+            type="button"
+            className="btn-primary"
+            disabled={!baselineInStudy || busy || comparisonState.loading}
+            aria-describedby={!baselineInStudy ? 'external-baseline-note' : undefined}
+            onClick={() => compareToBaseline(selectedRunId)}
+          >
+            Compare with baseline
+          </button>
+        )}
         {!selectedRunId ? (
           <EmptyState
             title="Select a run to inspect"
@@ -812,113 +844,82 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
               ) : undefined
             }
           />
-        ) : runDetailState.loading && !runDetailState.detail ? (
-          <p className="muted" style={{ margin: 0 }}>
-            Loading run detail for {selectedRunId}…
-          </p>
-        ) : runDetailState.error && !runDetailState.detail ? (
-          <div className="check-item">
-            <span className="badge badge-danger">Error</span>
-            <span>Failed to load {selectedRunId}: {runDetailState.error}</span>
-            <button type="button" onClick={onRefreshRun}>Retry</button>
-          </div>
-        ) : runDetailState.detail ? (
-          <RunDetailView
-            detail={runDetailState.detail}
-            isBaseline={baselineRunId === selectedRunId}
-            isRecommended={recommendedRunId === selectedRunId}
-            refreshing={runDetailState.refreshing}
-            pollingPaused={runDetailState.pollingPaused}
-            error={runDetailState.error}
-            onRefreshRun={onRefreshRun}
-          />
-        ) : null}
+        ) : runEvidence ? <RunEvidence {...runEvidence} runId={selectedRunId} metrics={metrics} /> : metrics}
       </div>
 
       {/* Explicit Run Comparison */}
       <div ref={comparisonPanel} className="inspector-section" data-testid="run-comparison-panel">
         <div className="row" style={{ marginBottom: 8 }}>
           <strong>Compare Runs</strong>
-          {baselineRunId && selectedRunId && baselineRunId !== selectedRunId && (
-            <button
-              type="button"
-              className="push"
-              disabled={!baselineInStudy}
-              title={
-                baselineInStudy
-                  ? undefined
-                  : 'Adopted baseline belongs to another study; scoped comparison requires runs in the same study.'
-              }
-              onClick={() => compareToBaseline(selectedRunId)}
-            >
-              Compare inspected vs baseline
-            </button>
-          )}
         </div>
         {baselineRunId && !baselineInStudy && (
-          <p className="muted" style={{ margin: '0 0 8px' }}>
+          <p id="external-baseline-note" className="muted" style={{ margin: '0 0 8px' }}>
             Adopted baseline ({baselineRunId}) belongs to another study; scoped comparison is restricted to runs within this study.
           </p>
         )}
 
-        <div className="compare-controls">
-          <label>
-            <span className="muted">Baseline run</span>
-            <select
-              aria-label="Comparison baseline run"
-              value={compareBaselineId}
-              onChange={e => onCompareBaselineChange(e.target.value)}
+        <details>
+          <summary>Advanced comparison</summary>
+          <div className="compare-controls">
+            <label>
+              <span className="muted">Baseline run</span>
+              <select
+                aria-label="Comparison baseline run"
+                value={compareBaselineId}
+                onChange={e => onCompareBaselineChange(e.target.value)}
+              >
+                <option value="">Select baseline…</option>
+                {runs.map(r => (
+                  <option key={r.id} value={r.id}>
+                    {r.name} ({r.id}) · ep {r.protocol_epoch}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              <span className="muted">Candidate run</span>
+              <select
+                aria-label="Comparison candidate run"
+                value={compareCandidateId}
+                onChange={e => onCompareCandidateChange(e.target.value)}
+              >
+                <option value="">Select candidate…</option>
+                {runs.map(r => (
+                  <option key={r.id} value={r.id}>
+                    {r.name} ({r.id}) · ep {r.protocol_epoch}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              <span className="muted">Aggregation</span>
+              <select
+                aria-label="Comparison aggregation"
+                value={compareAggregation}
+                onChange={e => onCompareAggregationChange(e.target.value as AggregationPoint)}
+              >
+                <option value="final">final</option>
+                <option value="best">best</option>
+                <option value="mean">mean</option>
+              </select>
+            </label>
+            <button
+              type="button"
+              className="btn-primary"
+              disabled={busy || !canCompare || comparisonState.loading}
+              onClick={() => onRunCompare([compareBaselineId], [compareCandidateId], compareAggregation)}
             >
-              <option value="">Select baseline…</option>
-              {runs.map(r => (
-                <option key={r.id} value={r.id}>
-                  {r.name} ({r.id}) · ep {r.protocol_epoch}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            <span className="muted">Candidate run</span>
-            <select
-              aria-label="Comparison candidate run"
-              value={compareCandidateId}
-              onChange={e => onCompareCandidateChange(e.target.value)}
-            >
-              <option value="">Select candidate…</option>
-              {runs.map(r => (
-                <option key={r.id} value={r.id}>
-                  {r.name} ({r.id}) · ep {r.protocol_epoch}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            <span className="muted">Aggregation</span>
-            <select
-              aria-label="Comparison aggregation"
-              value={compareAggregation}
-              onChange={e => onCompareAggregationChange(e.target.value as AggregationPoint)}
-            >
-              <option value="final">final</option>
-              <option value="best">best</option>
-              <option value="mean">mean</option>
-            </select>
-          </label>
-          <button
-            type="button"
-            className="btn-primary"
-            disabled={!canCompare || comparisonState.loading}
-            onClick={() => onRunCompare([compareBaselineId], [compareCandidateId], compareAggregation)}
-          >
-            {comparisonState.loading ? 'Comparing…' : 'Compare'}
-          </button>
-        </div>
+              {comparisonState.loading ? 'Comparing…' : 'Compare'}
+            </button>
+          </div>
 
-        {compareBaselineId && compareCandidateId && compareBaselineId === compareCandidateId && (
-          <p className="muted" style={{ margin: '6px 0 0' }}>
-            Choose two distinct runs to compare.
-          </p>
-        )}
+          {compareBaselineId && compareCandidateId && compareBaselineId === compareCandidateId && (
+            <p className="muted" style={{ margin: '6px 0 0' }}>
+              Choose two distinct runs to compare.
+            </p>
+          )}
+        </details>
+        {comparisonState.loading && <p role="status" className="muted">Comparing runs…</p>}
 
         {comparisonState.error && (
           <div className="check-item" style={{ marginTop: 8, justifyContent: 'space-between', flexWrap: 'wrap' }} role="alert">

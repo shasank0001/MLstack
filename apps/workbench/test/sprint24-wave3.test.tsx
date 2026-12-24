@@ -107,11 +107,11 @@ function installDom(options: { url?: string; width?: number } = {}) {
   };
 }
 
-test('Sprint 24 Wave 3 (1): Base UI ConfirmModal focus/busy boundaries, EvidenceAndDecision Tabs, and OpenInIdeButton Menu', async () => {
+test('Sprint 24 Wave 3 (1): Base UI ConfirmModal focus/busy boundaries, run evidence tabs, and OpenInIdeButton Menu', async () => {
   const env = installDom();
   const { createRoot } = await import('react-dom/client');
   const { ConfirmModal } = await import('../src/components/ConfirmModal.js');
-  const { EvidenceAndDecision } = await import('../src/components/EvidenceAndDecision.js');
+  const { RunEvidence } = await import('../src/components/RunEvidence.js');
   const { OpenInIdeButton } = await import('../src/components/OpenInIdeButton.js');
   const root = createRoot(env.host);
 
@@ -158,45 +158,44 @@ test('Sprint 24 Wave 3 (1): Base UI ConfirmModal focus/busy boundaries, Evidence
     });
     assert.equal(cancelCount, 1, 'Escape must dismiss modal when not busy');
 
-    // 2. EvidenceAndDecision uses Base UI Tabs with tablist/tab/aria-selected and preserves error titles.
+    // 2. Selected-run evidence uses accessible tabs and preserves error titles.
+    function EvidenceTabs() {
+      const [tab, setTab] = React.useState<'metrics' | 'diff' | 'logs'>('metrics');
+      return React.createElement(RunEvidence, {
+        runId: 'run-9',
+        tab,
+        evidence: { diff: null, logs: null, loading: false, diffError: 'Diff 500', logsError: 'Logs 500' },
+        metrics: null,
+        onTabChange: setTab,
+        onRefresh: () => {},
+      });
+    }
     await act(async () => {
       root.render(
-        React.createElement(EvidenceAndDecision, {
-          studyId: 'study-1',
-          selectedRunId: 'run-9',
-          runDiff: null,
-          runLogs: null,
-          runDiffError: 'Diff 500',
-          runLogsError: 'Logs 500',
-          decision: null,
-          busy: false,
-          initialTab: 'decision',
-          onPrepareApplyRun: async () => null,
-          onApplyRun: async () => null,
-        }),
+        React.createElement(EvidenceTabs),
       );
       await new Promise(r => setTimeout(r, 20));
     });
 
     const tablist = env.host.querySelector('[role="tablist"]');
     const tabs = [...env.host.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
-    assert.ok(tablist, 'EvidenceAndDecision must render role="tablist"');
+    assert.ok(tablist, 'Selected-run evidence must render role="tablist"');
     assert.equal(tabs.length, 3);
     assert.equal(tabs[0]!.getAttribute('aria-selected'), 'true');
     assert.equal(tabs[1]!.getAttribute('aria-selected'), 'false');
-
-    await act(async () => {
-      tabs[1]!.click();
-      await new Promise(r => setTimeout(r, 20));
-    });
-    assert.equal(tabs[1]!.getAttribute('aria-selected'), 'true');
-    assert.match(env.host.textContent ?? '', /Failed to load diff for run-9: Diff 500/);
 
     await act(async () => {
       tabs[2]!.click();
       await new Promise(r => setTimeout(r, 20));
     });
     assert.equal(tabs[2]!.getAttribute('aria-selected'), 'true');
+    assert.match(env.host.textContent ?? '', /Failed to load diff for run-9: Diff 500/);
+
+    await act(async () => {
+      tabs[1]!.click();
+      await new Promise(r => setTimeout(r, 20));
+    });
+    assert.equal(tabs[1]!.getAttribute('aria-selected'), 'true');
     assert.match(env.host.textContent ?? '', /Failed to load logs for run-9: Logs 500/);
 
     // 3. OpenInIdeButton uses Base UI Menu with role="menu"/"menuitem" and closes on Escape.

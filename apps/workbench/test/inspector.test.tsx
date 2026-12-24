@@ -688,18 +688,18 @@ test('transient polling failure retries and recovers, 3 consecutive failures pau
 
   const { createRoot } = await import('react-dom/client');
   const { App } = await import('../src/App.js');
-  const { EvidenceAndDecision } = await import('../src/components/EvidenceAndDecision.js');
+  const { RunEvidence } = await import('../src/components/RunEvidence.js');
   const host = document.querySelector('main')!;
   const root = createRoot(host);
 
-  // First verify EvidenceAndDecision handles TieBreakerDiff object when patch is null, plus `bytes` log size.
+  // First verify selected-run evidence handles TieBreakerDiff when patch text is unavailable.
   await act(async () => {
     root.render(
-      <EvidenceAndDecision
-        studyId="study-1"
-        selectedRunId="run-1"
-        initialTab="diff"
-        runDiff={{
+      <RunEvidence
+        runId="run-1"
+        tab="diff"
+        metrics={null}
+        evidence={{ loading: false, diffError: null, logsError: null, diff: {
           run_id: 'run-1',
           parent_run_id: null,
           worktree_branch: 'mlstack/run-1',
@@ -713,16 +713,13 @@ test('transient polling failure retries and recovers, 3 consecutive failures pau
             mutable_paths_only: true,
           },
           patch: null,
-        }}
-        runLogs={{
+        }, logs: {
           run_id: 'run-1',
           stdout: { text: 'hello', bytes: 512, truncated: false },
           stderr: { text: '', bytes: 0 },
-        }}
-        decision={null}
-        busy={false}
-        onPrepareApplyRun={async () => null}
-        onApplyRun={async () => {}}
+        } }}
+        onTabChange={() => {}}
+        onRefresh={() => {}}
       />,
     );
   });
@@ -782,6 +779,9 @@ test('transient polling failure retries and recovers, 3 consecutive failures pau
 
   // Now mount full App to test transient 503 -> recovery -> 3 consecutive failures -> SSE hidden/terminal guards -> close during compare.
   let detailAttempt = 0;
+  let diffRequests = 0;
+  let logRequests = 0;
+  let comparisonQuery = new URLSearchParams();
   let releaseCompare = () => {};
   const originalFetch = globalThis.fetch;
 
@@ -826,6 +826,7 @@ test('transient polling failure retries and recovers, 3 consecutive failures pau
       });
     }
     if (url.includes('/compare')) {
+      comparisonQuery = new URL(url, 'http://localhost').searchParams;
       await new Promise<void>((resolve, reject) => {
         releaseCompare = resolve;
         init?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
@@ -833,10 +834,16 @@ test('transient polling failure retries and recovers, 3 consecutive failures pau
       return Response.json({ error: 'unexpected' }, { status: 500 });
     }
     if (url.includes('/runs/run-1/diff')) {
+      diffRequests += 1;
       return Response.json({ run_id: 'run-1', parent_run_id: null, worktree_branch: null, diff_stats: null, mutable_diff: null, patch: null });
     }
     if (url.includes('/runs/run-1/logs')) {
+      logRequests += 1;
       return Response.json({ run_id: 'run-1', status: 'active', stdout: { text: 'ok', bytes: 2 }, stderr: { text: '', bytes: 0 } });
+    }
+    if (url.includes('/runs/run-2')) {
+      const { run } = makeDetail();
+      return Response.json(makeDetail({ run: { ...run, id: 'run-2', spec: { ...run.spec, name: 'cand' } } }));
     }
     if (url.includes('/runs/run-1')) {
       detailAttempt += 1;
@@ -875,6 +882,17 @@ test('transient polling failure retries and recovers, 3 consecutive failures pau
     // Attempt 1 succeeded -> 1 poll scheduled.
     assert.equal(detailAttempt, 1);
     assert.equal(scheduledPolls.filter(p => !p.cleared).length, 1);
+    assert.equal(host.querySelector('[role="tab"][aria-selected="true"]')?.textContent, 'Metrics');
+    assert.equal(diffRequests, 0);
+    assert.equal(logRequests, 0);
+    await clickButton(b => b.getAttribute('role') === 'tab' && b.textContent === 'Logs', 'Logs');
+    assert.match(host.textContent!, /stdout \(tail\) · run-1 · 2 B/);
+    assert.equal(logRequests, 1);
+    assert.equal(diffRequests, 0);
+    await clickButton(b => b.getAttribute('role') === 'tab' && b.textContent === 'Diff', 'Diff');
+    assert.equal(diffRequests, 1);
+    assert.match(host.textContent!, /No code changes recorded for this run/);
+    await clickButton(b => b.getAttribute('role') === 'tab' && b.textContent === 'Metrics', 'Metrics');
 
     // Attempt 2 returns HTTP 503 -> transient error shown AND retry IS scheduled!
     const p1 = scheduledPolls.find(p => !p.cleared)!;
@@ -917,20 +935,36 @@ test('transient polling failure retries and recovers, 3 consecutive failures pau
     assert.equal(scheduledPolls.filter(p => !p.cleared).length, 0, '3 consecutive failures must stop polling');
 
     // Start comparison, close panel while in-flight, reopen -> Compare button must NOT be stuck on Comparing…
+    const advanced = host.querySelector<HTMLDetailsElement>('[data-testid="run-comparison-panel"] details')!;
+    assert.equal(advanced.open, false);
+    assert.equal(host.querySelectorAll('.run-list-item button[aria-label^="Compare"]').length, 0);
+    await act(async () => advanced.querySelector('summary')!.click());
+    assert.equal(advanced.open, true);
     const selects = host.querySelectorAll<HTMLSelectElement>('select[aria-label^="Comparison "]');
     await act(async () => {
       selects[0]!.value = 'run-1';
       selects[0]!.dispatchEvent(new window.Event('change', { bubbles: true }));
       selects[1]!.value = 'run-2';
       selects[1]!.dispatchEvent(new window.Event('change', { bubbles: true }));
+      selects[2]!.value = 'mean';
+      selects[2]!.dispatchEvent(new window.Event('change', { bubbles: true }));
     });
     await clickButton(b => b.textContent === 'Compare', 'Compare');
+    assert.equal(comparisonQuery.get('aggregation'), 'mean');
     assert.ok([...host.querySelectorAll('button')].some(b => b.textContent === 'Comparing…' && b.disabled));
     await clickButton(b => b.getAttribute('aria-label') === 'Close experiments', 'Close experiments');
     releaseCompare?.();
     await clickButton(b => Boolean(b.textContent?.includes('Experiments')), 'Reopen Experiments');
     const compareBtn = [...host.querySelectorAll('button')].find(b => b.textContent === 'Compare');
     assert.ok(compareBtn && !compareBtn.disabled, 'Compare button must not remain stuck after close/reopen');
+
+    await clickButton(b => b.classList.contains('run-list-row') && Boolean(b.textContent?.includes('cand')), 'candidate');
+    await clickButton(b => b.textContent?.trim() === 'Compare with baseline', 'Compare with baseline');
+    assert.equal(comparisonQuery.get('baseline'), 'run-1');
+    assert.equal(comparisonQuery.get('candidate'), 'run-2');
+    assert.equal(comparisonQuery.get('aggregation'), 'final');
+    await act(async () => releaseCompare());
+    assert.match(host.textContent!, /Comparison error/);
   } finally {
     globalThis.fetch = originalFetch;
     await act(async () => root.unmount());
