@@ -17,6 +17,7 @@ import {
 import { buildDecisionReportPreview, compareRunsStatistical } from '@mlstack/autonomy';
 import { inspectMachineDoctor } from '../doctor.js';
 import {
+  countRunStatuses,
   opAdoptBaseline,
   opCreateStudy,
   opFindPromotableCandidates,
@@ -409,10 +410,15 @@ export async function dispatchMcpRequest(
         const payload = host.withReadStore(resolved.projectRoot, store => {
           const status = opStatus(store, studyId);
           const recent = opListRuns(store, { studyId, limit: 10 });
+          const scopedStudy = studyId ? (status.studies[0] ?? null) : null;
           return {
             initialized: true,
             project_root: resolved.projectRoot,
+            scope: studyId ? ('study' as const) : ('project' as const),
+            study_id: studyId ?? null,
+            ...(scopedStudy ? { study: scopedStudy } : {}),
             ...status,
+            total_runs: status.runs_count,
             recent_runs: recent.runs,
             next_actions: buildNextActions(status, recent.runs),
           };
@@ -453,8 +459,10 @@ export async function dispatchMcpRequest(
           const detail = opShowStudy(store, studyId);
           const readiness = evaluateStudyReadiness(store, studyId);
           const runs = opListRuns(store, { studyId, limit: runsLimit });
-          const activeJobs = runs.runs.filter(r => r.status === 'active').map(r => r.id);
-          return { detail, readiness, runs, activeJobs };
+          const allStudyRuns = store.runsForStudy(studyId);
+          const runStatusCounts = countRunStatuses(allStudyRuns);
+          const activeJobs = allStudyRuns.filter(r => r.status === 'active').map(r => r.id);
+          return { detail, readiness, runs, runStatusCounts, activeJobs };
         });
         const daemonAuto = host.getAutoModeStatus
           ? await host.getAutoModeStatus(resolved.projectRoot, studyId).catch(() => null)
@@ -465,10 +473,12 @@ export async function dispatchMcpRequest(
             : null;
         return okTool({
           project_root: resolved.projectRoot,
+          scope: 'study' as const,
           ...data.detail,
           readiness: data.readiness,
           recent_runs: data.runs.runs,
           total_runs: data.runs.total,
+          run_status_counts: data.runStatusCounts,
           state_summary: {
             study_status: data.detail.study.status ?? 'active',
             study_mode: data.detail.study.mode ?? 'interactive',

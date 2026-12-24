@@ -75,6 +75,35 @@ export function opReconcile(store: Store) {
   return { reconciled_at: new Date().toISOString(), jobs };
 }
 
+export interface RunStatusCounts {
+  active: number;
+  proposed: number;
+  completed: number;
+  failed: number;
+  cancelled: number;
+  unknown: number;
+}
+
+export function countRunStatuses(runs: ReadonlyArray<{ status: string }>): RunStatusCounts {
+  const counts: RunStatusCounts = {
+    active: 0,
+    proposed: 0,
+    completed: 0,
+    failed: 0,
+    cancelled: 0,
+    unknown: 0,
+  };
+  for (const run of runs) {
+    if (run.status === 'active') counts.active += 1;
+    else if (run.status === 'proposed') counts.proposed += 1;
+    else if (run.status === 'completed') counts.completed += 1;
+    else if (run.status === 'failed') counts.failed += 1;
+    else if (run.status === 'cancelled') counts.cancelled += 1;
+    else counts.unknown += 1;
+  }
+  return counts;
+}
+
 export function opStatus(store: Store, studyId?: string) {
   const studies = store
     .list<Study>('studies')
@@ -87,6 +116,7 @@ export function opStatus(store: Store, studyId?: string) {
     read_only_wal: true,
     studies,
     runs_count: runs.length,
+    run_status_counts: countRunStatuses(runs),
     active_runs: runs.filter(r => r.status === 'active').map(r => r.id),
     slot_pool: getSlotPoolStatus(store, studyId),
     jobs,

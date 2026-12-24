@@ -45,11 +45,15 @@ export function renderStudyDashboardHtml(): string {
 `,
     scriptBody: `
 const PALETTE = ['#2563eb', '#16a34a', '#d97706', '#dc2626', '#7c3aed', '#0891b2'];
+const MAX_VISIBLE_RUNS = 12;
 let projectRoot = null;
 let currentStudyId = null;
 let selectedMetric = null;
 let latestData = null;
 let latestSeries = [];
+let knownStudies = [];
+let refreshReqSeq = 0;
+let metricsReqSeq = 0;
 
 const $ = (id) => document.getElementById(id);
 
@@ -129,38 +133,69 @@ function renderData(data) {
     return;
   }
 
-  const study = data.study || (Array.isArray(data.studies) && data.studies[0]) || null;
-  if (Array.isArray(data.studies) && data.studies.length > 1) {
-    const sel = $('study-select');
-    sel.style.display = 'inline-block';
-    sel.innerHTML = data.studies.map(s => '<option value="' + MLStackBridge.esc(s.id) + '">' + MLStackBridge.esc(s.title || s.id) + '</option>').join('');
-    if (currentStudyId) sel.value = currentStudyId;
+  const isStudyScoped = Boolean(data.study)
+    || (data.scope === 'study' && Array.isArray(data.studies) && data.studies.length === 1);
+  const study = data.study || (isStudyScoped && Array.isArray(data.studies) ? data.studies[0] : null);
+  if (Array.isArray(data.studies)) {
+    knownStudies = data.studies;
   }
-  if (study && study.id) currentStudyId = study.id;
-
-  const titleText = study ? (study.title || study.id) : 'MLStack Project';
-  $('title').textContent = titleText;
+  const sel = $('study-select');
+  if (knownStudies.length > 1 || (!isStudyScoped && knownStudies.length === 1)) {
+    sel.style.display = 'inline-block';
+    sel.innerHTML = '<option value="">All studies (Project Overview)</option>'
+      + knownStudies.map(s => '<option value="' + MLStackBridge.esc(s.id) + '">' + MLStackBridge.esc(s.title || s.id) + '</option>').join('');
+    sel.value = isStudyScoped && study && study.id ? study.id : '';
+  } else {
+    sel.style.display = 'none';
+  }
+  currentStudyId = isStudyScoped && study && study.id ? study.id : null;
 
   const stateSummary = data.state_summary || null;
-  const studyStatus = (stateSummary && stateSummary.study_status) || (study && study.status) || 'active';
-  const studyMode = (stateSummary && stateSummary.study_mode) || (study && study.mode) || 'interactive';
   const badge = $('mode-badge');
-  badge.textContent = studyMode + ' · ' + studyStatus;
-  badge.className = 'badge ' + MLStackBridge.statusTone(studyStatus);
+  if (isStudyScoped && study) {
+    $('title').textContent = study.title || study.id;
+    const studyStatus = (stateSummary && stateSummary.study_status) || study.status || 'active';
+    const studyMode = (stateSummary && stateSummary.study_mode) || study.mode || 'interactive';
+    badge.textContent = studyMode + ' · ' + studyStatus;
+    badge.className = 'badge ' + MLStackBridge.statusTone(studyStatus);
+  } else {
+    const projName = data.project && data.project.name ? data.project.name : 'MLStack';
+    $('title').textContent = projName + ' · Project Overview';
+    const studyCount = Array.isArray(data.studies) ? data.studies.length : knownStudies.length;
+    badge.textContent = 'project overview · ' + studyCount + (studyCount === 1 ? ' study' : ' studies');
+    badge.className = 'badge accent';
+  }
 
   const runs = Array.isArray(data.recent_runs) ? data.recent_runs : [];
-  const activeCount = runs.filter(r => r.status === 'active').length;
-  const completedCount = runs.filter(r => r.status === 'completed').length;
-  const proposedCount = runs.filter(r => r.status === 'proposed').length;
-  const budget = data.budget_usage || null;
+  const totalRuns = typeof data.total_runs === 'number'
+    ? data.total_runs
+    : (typeof data.runs_count === 'number' ? data.runs_count : runs.length);
+  const sc = data.run_status_counts && typeof data.run_status_counts === 'object' ? data.run_status_counts : null;
+  const activeCount = sc && typeof sc.active === 'number'
+    ? sc.active
+    : (Array.isArray(data.active_runs) ? data.active_runs.length : runs.filter(r => r.status === 'active').length);
+  const completedCount = sc && typeof sc.completed === 'number'
+    ? sc.completed
+    : runs.filter(r => r.status === 'completed').length;
+  const proposedCount = sc && typeof sc.proposed === 'number'
+    ? sc.proposed
+    : runs.filter(r => r.status === 'proposed').length;
+  const budget = isStudyScoped ? (data.budget_usage || null) : null;
   const slots = data.slot_pool || null;
 
   const kpis = [];
   kpis.push({
-    label: 'Runs',
-    val: String(data.total_runs != null ? data.total_runs : runs.length),
+    label: isStudyScoped ? 'Study Runs' : 'Project Runs',
+    val: String(totalRuns),
     sub: activeCount + ' active · ' + proposedCount + ' proposed · ' + completedCount + ' done',
   });
+  if (!isStudyScoped && Array.isArray(data.studies)) {
+    kpis.push({
+      label: 'Studies',
+      val: String(data.studies.length),
+      sub: 'All studies in project',
+    });
+  }
   if (stateSummary) {
     kpis.push({
       label: 'Auto Controller',
@@ -184,7 +219,7 @@ function renderData(data) {
       sub: (slots.available_slots != null ? slots.available_slots : 0) + ' free',
     });
   }
-  if (study && study.protocol_epoch) {
+  if (isStudyScoped && study && study.protocol_epoch) {
     kpis.push({ label: 'Protocol Epoch', val: 'v' + study.protocol_epoch, sub: study.id });
   }
 
@@ -196,12 +231,15 @@ function renderData(data) {
     + '</div>'
   ).join('');
 
-  $('runs-sub').textContent = runs.length + ' shown';
-  if (runs.length === 0) {
+  const visibleRuns = runs.slice(0, MAX_VISIBLE_RUNS);
+  $('runs-sub').textContent = visibleRuns.length === totalRuns
+    ? (visibleRuns.length + (visibleRuns.length === 1 ? ' run' : ' runs'))
+    : (visibleRuns.length + ' of ' + totalRuns + ' runs');
+  if (visibleRuns.length === 0) {
     $('runs-body').innerHTML = '<div class="muted">No runs recorded yet. Propose a run to begin.</div>';
   } else {
     $('runs-body').innerHTML = '<table class="runs-table"><thead><tr><th>Run</th><th>Status</th><th>Metric</th><th>Value</th><th>Ingestion</th></tr></thead><tbody>'
-      + runs.slice(0, 12).map(r => {
+      + visibleRuns.map(r => {
         const val = r.final_metric && typeof r.final_metric.value === 'number' ? MLStackBridge.fmtNum(r.final_metric.value, 4) : '—';
         return '<tr><td><div><strong>' + MLStackBridge.esc(r.name) + '</strong></div><div class="mono muted">' + MLStackBridge.esc(r.id) + '</div></td>'
           + '<td><span class="badge ' + MLStackBridge.statusTone(r.status) + '">' + MLStackBridge.esc(r.status) + '</span></td>'
@@ -217,6 +255,9 @@ function renderData(data) {
 }
 
 async function loadMetrics(runs) {
+  const mSeq = ++metricsReqSeq;
+  const targetStudyId = currentStudyId;
+  const targetMetric = selectedMetric;
   const candidates = (runs || [])
     .filter(r => r.status === 'completed' || r.status === 'active' || r.status === 'failed')
     .slice(0, 6)
@@ -228,8 +269,9 @@ async function loadMetrics(runs) {
   try {
     const args = { run_ids: candidates, max_points: 120 };
     if (projectRoot) args.project_root = projectRoot;
-    if (selectedMetric) args.metric = selectedMetric;
+    if (targetMetric) args.metric = targetMetric;
     const res = await MLStackBridge.callTool('mlstack_run_metrics', args);
+    if (mSeq !== metricsReqSeq || targetStudyId !== currentStudyId || targetMetric !== selectedMetric) return;
     const series = (res && res.series) || [];
     latestSeries = series;
     const allMetrics = [...new Set(series.flatMap(s => s.available_metrics || []))].sort();
@@ -238,10 +280,13 @@ async function loadMetrics(runs) {
       sel.style.display = 'inline-block';
       sel.innerHTML = allMetrics.map(m => '<option value="' + MLStackBridge.esc(m) + '">' + MLStackBridge.esc(m) + '</option>').join('');
       sel.value = selectedMetric || (series[0] && series[0].metric) || allMetrics[0];
+    } else {
+      sel.style.display = 'none';
     }
     renderSvgChart(series);
     MLStackBridge.reportHeight();
   } catch (err) {
+    if (mSeq !== metricsReqSeq || targetStudyId !== currentStudyId || targetMetric !== selectedMetric) return;
     const msg = String((err && err.message) || err || '');
     if (/stopped|unavailable/i.test(msg)) {
       showNotice('Session stopped — displaying captured study snapshot.', false);
@@ -250,6 +295,8 @@ async function loadMetrics(runs) {
 }
 
 async function refresh() {
+  const targetStudyId = currentStudyId;
+  const reqSeq = ++refreshReqSeq;
   const btn = $('refresh-btn');
   btn.disabled = true;
   btn.textContent = 'Refreshing…';
@@ -258,18 +305,22 @@ async function refresh() {
     const args = {};
     if (projectRoot) args.project_root = projectRoot;
     let res;
-    if (currentStudyId) {
-      args.study_id = currentStudyId;
+    if (targetStudyId) {
+      args.study_id = targetStudyId;
       res = await MLStackBridge.callTool('mlstack_study_show', args);
     } else {
       res = await MLStackBridge.callTool('mlstack_status', args);
     }
+    if (reqSeq !== refreshReqSeq || targetStudyId !== currentStudyId) return;
     renderData(res);
   } catch (err) {
+    if (reqSeq !== refreshReqSeq || targetStudyId !== currentStudyId) return;
     showNotice('Refresh unavailable: ' + ((err && err.message) || String(err)), true);
   } finally {
-    btn.disabled = false;
-    btn.textContent = 'Refresh';
+    if (reqSeq === refreshReqSeq) {
+      btn.disabled = false;
+      btn.textContent = 'Refresh';
+    }
   }
 }
 
@@ -277,6 +328,7 @@ $('refresh-btn').addEventListener('click', () => void refresh());
 $('study-select').addEventListener('change', (e) => {
   currentStudyId = e.target.value || null;
   selectedMetric = null;
+  metricsReqSeq += 1;
   void refresh();
 });
 $('metric-select').addEventListener('change', (e) => {
@@ -286,10 +338,13 @@ $('metric-select').addEventListener('change', (e) => {
 
 MLStackBridge.onToolInput((args) => {
   if (args && args.project_root) projectRoot = args.project_root;
-  if (args && args.study_id) currentStudyId = args.study_id;
+  currentStudyId = args && args.study_id ? args.study_id : null;
 });
 MLStackBridge.onToolResult((payload) => {
-  if (payload) renderData(payload);
+  if (payload) {
+    refreshReqSeq += 1;
+    renderData(payload);
+  }
 });
 `,
   });
