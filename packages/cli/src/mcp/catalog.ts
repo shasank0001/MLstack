@@ -1,4 +1,9 @@
-import { STUDY_DASHBOARD_URI } from './apps/index.js';
+import {
+  COMPARE_VIEW_URI,
+  DECISION_REPORT_URI,
+  LINEAGE_TREE_URI,
+  STUDY_DASHBOARD_URI,
+} from './apps/index.js';
 
 export const MCP_PROTOCOL_VERSION = '2025-03-26';
 export const MCP_SUPPORTED_PROTOCOL_VERSIONS = ['2025-06-18', '2025-03-26'] as const;
@@ -357,7 +362,7 @@ export function buildCoreMcpTools(options: { requireProjectRoot: boolean }): Mcp
         destructiveHint: false,
         idempotentHint: true,
       },
-      _meta: { ui: { visibility: ['model', 'app'] } },
+      _meta: { ui: { resourceUri: LINEAGE_TREE_URI, visibility: ['model', 'app'] } },
       inputSchema: withProjectRootSchema(reqRoot, {
         study_id: { type: 'string', description: 'Optional study ID filter.' },
       }),
@@ -496,7 +501,7 @@ export function buildCoreMcpTools(options: { requireProjectRoot: boolean }): Mcp
         destructiveHint: false,
         idempotentHint: true,
       },
-      _meta: { ui: { visibility: ['model', 'app'] } },
+      _meta: { ui: { resourceUri: COMPARE_VIEW_URI, visibility: ['model', 'app'] } },
       inputSchema: withProjectRootSchema(
         reqRoot,
         {
@@ -519,7 +524,7 @@ export function buildCoreMcpTools(options: { requireProjectRoot: boolean }): Mcp
         destructiveHint: false,
         idempotentHint: true,
       },
-      _meta: { ui: { visibility: ['model', 'app'] } },
+      _meta: { ui: { resourceUri: DECISION_REPORT_URI, visibility: ['model', 'app'] } },
       inputSchema: withProjectRootSchema(
         reqRoot,
         {
@@ -599,7 +604,7 @@ export function buildCoreMcpTools(options: { requireProjectRoot: boolean }): Mcp
         destructiveHint: false,
         idempotentHint: true,
       },
-      _meta: { ui: { visibility: ['model'] } },
+      _meta: { ui: { resourceUri: DECISION_REPORT_URI, visibility: ['model'] } },
       inputSchema: withProjectRootSchema(
         reqRoot,
         {

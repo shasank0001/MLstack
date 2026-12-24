@@ -1,7 +1,17 @@
 import { MCP_APP_EXTENSION_ID, MCP_APP_MIME_TYPE, type McpAppResourceMeta } from './bridge.js';
+import { COMPARE_VIEW_URI, renderCompareViewHtml } from './compare-view.js';
+import { DECISION_REPORT_URI, renderDecisionReportHtml } from './decision-report.js';
+import { LINEAGE_TREE_URI, renderLineageTreeHtml } from './lineage-tree.js';
 import { renderStudyDashboardHtml, STUDY_DASHBOARD_URI } from './study-dashboard.js';
 
-export { MCP_APP_EXTENSION_ID, MCP_APP_MIME_TYPE, STUDY_DASHBOARD_URI };
+export {
+  COMPARE_VIEW_URI,
+  DECISION_REPORT_URI,
+  LINEAGE_TREE_URI,
+  MCP_APP_EXTENSION_ID,
+  MCP_APP_MIME_TYPE,
+  STUDY_DASHBOARD_URI,
+};
 export type { McpAppResourceMeta };
 
 export interface McpAppResourceEntry extends McpAppResourceMeta {
@@ -18,6 +28,34 @@ const APP_RESOURCES: readonly McpAppResourceEntry[] = [
       'Interactive study status, budget & GPU slot summary, run list, and live metric curves with zero-token refresh.',
     mimeType: MCP_APP_MIME_TYPE,
     render: renderStudyDashboardHtml,
+    prefersBorder: true,
+  },
+  {
+    uri: LINEAGE_TREE_URI,
+    name: 'MLStack Experiment Lineage Tree',
+    description:
+      'Interactive SVG hypothesis family tree with clickable node inspection, deltas, and diagnostic flags.',
+    mimeType: MCP_APP_MIME_TYPE,
+    render: renderLineageTreeHtml,
+    prefersBorder: true,
+  },
+  {
+    uri: COMPARE_VIEW_URI,
+    name: 'MLStack Statistical Comparison',
+    description:
+      'Matched-seed comparison view with 95% bootstrap CI plot, P(improve), exact permutation p-value, and replicate table.',
+    mimeType: MCP_APP_MIME_TYPE,
+    render: renderCompareViewHtml,
+    prefersBorder: true,
+  },
+  {
+    uri: DECISION_REPORT_URI,
+    name: 'MLStack Morning-After Decision Report',
+    description:
+      'Winner recommendation card, statistical caveats, code diff preview, and copyable human-only branch apply command.',
+    mimeType: MCP_APP_MIME_TYPE,
+    render: renderDecisionReportHtml,
+    permissions: { clipboardWrite: {} },
     prefersBorder: true,
   },
 ];

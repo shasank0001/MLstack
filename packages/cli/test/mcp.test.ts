@@ -1165,30 +1165,53 @@ test('Phase 8C.1: MCP Apps resources/list, resources/read, offline CSP complianc
       const byName = new Map(tools.map(t => [t.name, t]));
       assert.equal(byName.get('mlstack_status')?._meta?.ui?.resourceUri, 'ui://mlstack/study-dashboard');
       assert.equal(byName.get('mlstack_study_show')?._meta?.ui?.resourceUri, 'ui://mlstack/study-dashboard');
+      assert.equal(byName.get('mlstack_run_tree')?._meta?.ui?.resourceUri, 'ui://mlstack/lineage-tree');
+      assert.equal(byName.get('mlstack_compare')?._meta?.ui?.resourceUri, 'ui://mlstack/compare-view');
+      assert.equal(byName.get('mlstack_decision_preview')?._meta?.ui?.resourceUri, 'ui://mlstack/decision-report');
+      assert.equal(byName.get('mlstack_decision_report')?._meta?.ui?.resourceUri, 'ui://mlstack/decision-report');
 
       const resList = await client.request('resources/list');
       const resources = (
         resList.result as { resources: Array<{ uri: string; mimeType: string; name: string }> }
       ).resources;
-      assert.ok(resources.some(r => r.uri === 'ui://mlstack/study-dashboard' && r.mimeType === 'text/html;profile=mcp-app'));
-
-      const readRes = await client.request('resources/read', { uri: 'ui://mlstack/study-dashboard' });
-      const contents = (
-        readRes.result as {
-          contents: Array<{ uri: string; mimeType: string; text: string; _meta?: { ui?: { csp?: Record<string, unknown> } } }>;
+      const expectedUris = [
+        'ui://mlstack/study-dashboard',
+        'ui://mlstack/lineage-tree',
+        'ui://mlstack/compare-view',
+        'ui://mlstack/decision-report',
+      ];
+      assert.deepEqual(
+        resources.map(r => r.uri),
+        expectedUris,
+      );
+      for (const uri of expectedUris) {
+        assert.ok(resources.some(r => r.uri === uri && r.mimeType === 'text/html;profile=mcp-app'));
+        const readRes = await client.request('resources/read', { uri });
+        const contents = (
+          readRes.result as {
+            contents: Array<{
+              uri: string;
+              mimeType: string;
+              text: string;
+              _meta?: { ui?: { csp?: Record<string, unknown>; permissions?: Record<string, unknown> } };
+            }>;
+          }
+        ).contents;
+        assert.equal(contents.length, 1);
+        const doc = contents[0]!;
+        assert.equal(doc.uri, uri);
+        assert.equal(doc.mimeType, 'text/html;profile=mcp-app');
+        assert.ok(doc.text.startsWith('<!doctype html>'));
+        assert.ok(Buffer.byteLength(doc.text, 'utf8') < 512 * 1024);
+        assert.doesNotMatch(doc.text, /https?:\/\//i, `${uri} HTML must contain zero external URLs`);
+        assert.match(doc.text, /ui\/initialize/);
+        assert.match(doc.text, /ui\/notifications\/initialized/);
+        assert.match(doc.text, /ui\/notifications\/size-changed/);
+        assert.deepEqual(doc._meta?.ui?.csp, {});
+        if (uri === 'ui://mlstack/decision-report') {
+          assert.ok(doc._meta?.ui?.permissions?.clipboardWrite !== undefined);
         }
-      ).contents;
-      assert.equal(contents.length, 1);
-      const doc = contents[0]!;
-      assert.equal(doc.uri, 'ui://mlstack/study-dashboard');
-      assert.equal(doc.mimeType, 'text/html;profile=mcp-app');
-      assert.ok(doc.text.startsWith('<!doctype html>'));
-      assert.ok(Buffer.byteLength(doc.text, 'utf8') < 512 * 1024);
-      assert.doesNotMatch(doc.text, /https?:\/\//i, 'MCP App HTML must contain zero external URLs');
-      assert.match(doc.text, /ui\/initialize/);
-      assert.match(doc.text, /ui\/notifications\/initialized/);
-      assert.match(doc.text, /ui\/notifications\/size-changed/);
-      assert.deepEqual(doc._meta?.ui?.csp, {});
+      }
 
       const missing = await client.request('resources/read', { uri: 'ui://mlstack/does-not-exist' });
       assert.equal((missing.error as { code: number }).code, -32002);
