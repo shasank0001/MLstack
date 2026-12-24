@@ -2049,37 +2049,146 @@ test('MCP dashboard scoping, stale-response guard, accurate row/status counts, a
     assert.equal(dash.getEl('title').textContent, 'Study Alpha', 'stale Study B response must be discarded');
     assert.equal(dash.getEl('study-select').value, studyAId);
 
-    // 5. Verify Decision Report widget surfaces line omission and server truncation
-    const dec = mountWidget(decisionHtml);
-    const lines450 = Array.from({ length: 450 }, (_, i) => `+line ${i}`).join('\n');
-    dec.sendToWidget({
+    // Mid-refresh host tool-result must reset #refresh-btn so it never stays stuck disabled
+    dash.getEl('refresh-btn').dispatch('click');
+    assert.equal(dash.getEl('refresh-btn').disabled, true);
+    assert.equal(dash.getEl('refresh-btn').textContent, 'Refreshing…');
+    const pendingDashRefresh = dash.posted.findLast(m => m.method === 'tools/call');
+    assert.ok(pendingDashRefresh);
+    dash.sendToWidget({
       jsonrpc: '2.0',
       method: 'ui/notifications/tool-result',
       params: {
         structuredContent: {
           project_root: project,
-          report: {
-            study_id: studyAId,
-            title: 'Study Alpha',
-            status: 'active',
-            protocol_epoch: 1,
-            runs_completed: 2,
-            runs_total: 2,
-            runs_failed: 0,
-            recommended_run: { id: bigDiffRunId!, name: 'alpha-run-0', value: 0.9, delta_vs_baseline: 0.1 },
-            caveats: [],
-          },
-          patch: lines450,
-          patch_truncated: true,
-          patch_bytes: 90_000,
-          patch_returned_bytes: 65_536,
+          scope: 'study',
+          study: { id: studyAId, title: 'Study Alpha Live', status: 'active', mode: 'interactive', protocol_epoch: 1 },
+          total_runs: 15,
+          run_status_counts: { active: 0, proposed: 15, completed: 0, failed: 0, cancelled: 0, unknown: 0 },
+          recent_runs: [],
         },
       },
+    });
+    assert.equal(dash.getEl('refresh-btn').disabled, false, 'host tool-result must re-enable Refresh button');
+    assert.equal(dash.getEl('refresh-btn').textContent, 'Refresh');
+    // Late response from superseded manual refresh must not clobber live push
+    dash.sendToWidget({
+      jsonrpc: '2.0',
+      id: pendingDashRefresh.id,
+      result: {
+        structuredContent: {
+          project_root: project,
+          scope: 'study',
+          study: { id: studyAId, title: 'Study Alpha Stale', status: 'active', mode: 'interactive', protocol_epoch: 1 },
+          total_runs: 1,
+          run_status_counts: { active: 0, proposed: 1, completed: 0, failed: 0, cancelled: 0, unknown: 0 },
+          recent_runs: [],
+        },
+      },
+    });
+    await new Promise(r => setImmediate(r));
+    assert.equal(dash.getEl('title').textContent, 'Study Alpha Live');
+
+    // 5. Verify Decision Report widget surfaces line omission, server truncation, cumulative full-patch fetch, and refresh reset
+    const dec = mountWidget(decisionHtml);
+    const lines450 = Array.from({ length: 450 }, (_, i) => `+line ${i}`).join('\n');
+    const baseDecisionPayload = {
+      project_root: project,
+      report: {
+        study_id: studyAId,
+        title: 'Study Alpha',
+        status: 'active',
+        protocol_epoch: 1,
+        runs_completed: 2,
+        runs_total: 2,
+        runs_failed: 0,
+        recommended_run: { id: bigDiffRunId!, name: 'alpha-run-0', value: 0.9, delta_vs_baseline: 0.1 },
+        caveats: [],
+      },
+      patch: lines450,
+      patch_truncated: true,
+      patch_bytes: 90_000,
+      patch_returned_bytes: 65_536,
+    };
+    dec.sendToWidget({
+      jsonrpc: '2.0',
+      method: 'ui/notifications/tool-result',
+      params: { structuredContent: baseDecisionPayload },
     });
     assert.match(dec.getEl('patch-sub').textContent, /showing 400 of 450 lines/);
     assert.match(dec.getEl('patch-sub').textContent, /truncated/);
     assert.match(dec.getEl('patch-trunc').innerHTML, /50 line\(s\) omitted/);
     assert.match(dec.getEl('patch-trunc').innerHTML, /Load full patch/);
+
+    // 5a. Load full patch calls mlstack_decision_preview(full_patch: true) for cumulative diff, and recovers on error
+    dec.getEl('load-full-patch-btn').dispatch('click');
+    const fullReqErr = dec.posted.findLast(m => m.method === 'tools/call');
+    assert.ok(fullReqErr);
+    assert.equal((fullReqErr.params as { name: string }).name, 'mlstack_decision_preview');
+    assert.deepEqual({ ...(fullReqErr.params as { arguments: Record<string, unknown> }).arguments }, {
+      study_id: studyAId,
+      full_patch: true,
+      project_root: project,
+      candidate_run_id: bigDiffRunId!,
+    });
+    assert.equal(dec.getEl('load-full-patch-btn').disabled, true);
+    dec.sendToWidget({
+      jsonrpc: '2.0',
+      id: fullReqErr.id,
+      error: { code: -32000, message: 'temporary rpc failure' },
+    });
+    await new Promise(r => setImmediate(r));
+    assert.equal(dec.getEl('load-full-patch-btn').disabled, false, 'failed full-patch call must re-enable button');
+    assert.equal(dec.getEl('load-full-patch-btn').textContent, 'Load full patch');
+    assert.match(dec.getEl('notice').textContent, /Failed to load full patch/);
+
+    // 5b. Null patch response must NOT dismiss truncation warning
+    dec.getEl('load-full-patch-btn').dispatch('click');
+    const fullReqNull = dec.posted.findLast(m => m.method === 'tools/call');
+    assert.ok(fullReqNull);
+    dec.sendToWidget({
+      jsonrpc: '2.0',
+      id: fullReqNull.id,
+      result: { structuredContent: { ...baseDecisionPayload, patch: null, patch_truncated: false } },
+    });
+    await new Promise(r => setImmediate(r));
+    assert.equal(dec.getEl('load-full-patch-btn').disabled, false);
+    assert.match(dec.getEl('patch-sub').textContent, /truncated/, 'null response must preserve truncation state');
+    assert.match(dec.getEl('notice').textContent, /unavailable/i);
+
+    // 5c. Successful cumulative full patch renders all lines and hides truncation banner
+    const fullCumulative = `${lines450}\n+cumulative-tail-line`;
+    dec.getEl('load-full-patch-btn').dispatch('click');
+    const fullReqOk = dec.posted.findLast(m => m.method === 'tools/call');
+    assert.ok(fullReqOk);
+    dec.sendToWidget({
+      jsonrpc: '2.0',
+      id: fullReqOk.id,
+      result: {
+        structuredContent: {
+          ...baseDecisionPayload,
+          patch: fullCumulative,
+          patch_truncated: false,
+          patch_bytes: Buffer.byteLength(fullCumulative, 'utf8'),
+          patch_returned_bytes: Buffer.byteLength(fullCumulative, 'utf8'),
+        },
+      },
+    });
+    await new Promise(r => setImmediate(r));
+    assert.equal(dec.getEl('patch-trunc').style.display, 'none');
+    assert.match(dec.getEl('patch-box').innerHTML, /cumulative-tail-line/);
+
+    // 5d. Decision Report mid-refresh host tool-result resets #refresh-btn cleanly
+    dec.getEl('refresh-btn').dispatch('click');
+    assert.equal(dec.getEl('refresh-btn').disabled, true);
+    assert.equal(dec.getEl('refresh-btn').textContent, 'Refreshing…');
+    dec.sendToWidget({
+      jsonrpc: '2.0',
+      method: 'ui/notifications/tool-result',
+      params: { structuredContent: baseDecisionPayload },
+    });
+    assert.equal(dec.getEl('refresh-btn').disabled, false);
+    assert.equal(dec.getEl('refresh-btn').textContent, 'Refresh');
   } finally {
     rmSync(work, { recursive: true, force: true });
   }

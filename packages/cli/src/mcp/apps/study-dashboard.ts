@@ -345,6 +345,8 @@ MLStackBridge.onToolInput((args) => {
 MLStackBridge.onToolResult((payload) => {
   if (payload) {
     refreshReqSeq += 1;
+    const btn = $('refresh-btn');
+    if (btn) { btn.disabled = false; btn.textContent = 'Refresh'; }
     renderData(payload);
   }
 });

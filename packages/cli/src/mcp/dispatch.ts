@@ -1106,6 +1106,8 @@ export async function dispatchMcpRequest(
           typeof args.candidate_run_id === 'string' && args.candidate_run_id.trim()
             ? args.candidate_run_id.trim()
             : undefined;
+        const fullPatch = args.full_patch === true;
+        const charLimit = fullPatch ? MAX_FULL_DIFF_PATCH_CHARS : MAX_DIFF_PATCH_CHARS;
         const payload = host.withReadStore(resolved.projectRoot, store => {
           if (candidateRunId && store.run(candidateRunId).study_id !== studyId) {
             throw new Error(`Run ${candidateRunId} does not belong to study ${studyId}`);
@@ -1119,10 +1121,10 @@ export async function dispatchMcpRequest(
             preview.patch !== null ? sanitizePublicLogText(preview.patch) : null;
           const patchBytes = sanitizedPatch !== null ? Buffer.byteLength(sanitizedPatch, 'utf8') : 0;
           const patchTruncated = Boolean(
-            sanitizedPatch && sanitizedPatch.length > MAX_DIFF_PATCH_CHARS,
+            sanitizedPatch && sanitizedPatch.length > charLimit,
           );
           const finalPatch = patchTruncated
-            ? sanitizedPatch!.slice(0, MAX_DIFF_PATCH_CHARS)
+            ? sanitizedPatch!.slice(0, charLimit)
             : sanitizedPatch;
           return {
             project_root: resolved.projectRoot,

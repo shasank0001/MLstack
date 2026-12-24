@@ -80,6 +80,7 @@ let currentPatchTruncated = false;
 let currentPatchBytes = 0;
 let currentPatchReturnedBytes = 0;
 let expandAllPatchLines = false;
+let fullPatchExhausted = false;
 let patchReqSeq = 0;
 let refreshReqSeq = 0;
 const $ = (id) => document.getElementById(id);
@@ -155,7 +156,7 @@ function renderPatch(patch, opts) {
     if (omittedLines > 0) {
       actions += '<button id="expand-patch-btn" class="btn" type="button">Show all ' + totalLines + ' lines</button>';
     }
-    if (currentPatchTruncated && targetDiffRunId) {
+    if (currentPatchTruncated && studyId && !fullPatchExhausted) {
       actions += '<button id="load-full-patch-btn" class="btn" type="button">Load full patch</button>';
     }
     truncEl.innerHTML = '<span>' + MLStackBridge.esc(notes.join(' ')) + '</span>'
@@ -187,27 +188,42 @@ function renderPatch(patch, opts) {
 }
 
 async function loadFullPatch() {
-  if (!targetDiffRunId) return;
+  if (!studyId) return;
+  const targetStudyId = studyId;
   const reqId = ++patchReqSeq;
   const btn = $('load-full-patch-btn');
   if (btn) { btn.disabled = true; btn.textContent = 'Loading…'; }
   try {
-    const args = { run_id: targetDiffRunId, full: true };
+    const args = { study_id: targetStudyId, full_patch: true };
     if (projectRoot) args.project_root = projectRoot;
-    const res = await MLStackBridge.callTool('mlstack_run_diff', args);
-    if (reqId !== patchReqSeq) return;
+    const pinnedCandidate = candidateRunId || targetDiffRunId;
+    if (pinnedCandidate) args.candidate_run_id = pinnedCandidate;
+    const res = await MLStackBridge.callTool('mlstack_decision_preview', args);
+    if (reqId !== patchReqSeq || targetStudyId !== studyId) return;
+    if (!res || typeof res.patch !== 'string') {
+      const curBtn = $('load-full-patch-btn');
+      if (curBtn) { curBtn.disabled = false; curBtn.textContent = 'Load full patch'; }
+      showNotice('Full cumulative patch is unavailable for this study.', true);
+      return;
+    }
     expandAllPatchLines = true;
-    renderPatch(res && res.patch ? res.patch : currentPatchText, {
-      truncated: Boolean(res && res.patch_truncated),
-      totalBytes: res && typeof res.patch_bytes === 'number' ? res.patch_bytes : currentPatchBytes,
-      returnedBytes: res && typeof res.patch_returned_bytes === 'number' ? res.patch_returned_bytes : currentPatchReturnedBytes,
+    fullPatchExhausted = Boolean(res.patch_truncated);
+    renderPatch(res.patch, {
+      truncated: Boolean(res.patch_truncated),
+      totalBytes: typeof res.patch_bytes === 'number' ? res.patch_bytes : currentPatchBytes,
+      returnedBytes: typeof res.patch_returned_bytes === 'number' ? res.patch_returned_bytes : currentPatchReturnedBytes,
     });
-    if (res && res.patch_truncated) {
-      showNotice('Patch exceeds MCP response cap. Run "mlctl diff ' + targetDiffRunId + ' --full" locally for the complete patch.', false);
+    if (res.patch_truncated) {
+      showNotice(
+        'Cumulative patch exceeds MCP response cap. Run "mlctl study report --study ' + targetStudyId + '" or inspect the candidate branch locally for the complete diff.',
+        false
+      );
     }
     MLStackBridge.reportHeight();
   } catch (err) {
     if (reqId !== patchReqSeq) return;
+    const curBtn = $('load-full-patch-btn');
+    if (curBtn) { curBtn.disabled = false; curBtn.textContent = 'Load full patch'; }
     showNotice('Failed to load full patch: ' + ((err && err.message) || String(err)), true);
   }
 }
@@ -283,6 +299,7 @@ function renderData(data) {
 
   targetDiffRunId = (rec && rec.id) || candidateRunId || null;
   expandAllPatchLines = false;
+  fullPatchExhausted = false;
   patchReqSeq += 1;
   renderPatch(data.patch || null, {
     truncated: Boolean(data.patch_truncated),
@@ -336,6 +353,8 @@ MLStackBridge.onToolInput((args) => {
 MLStackBridge.onToolResult((payload) => {
   if (payload) {
     refreshReqSeq += 1;
+    const btn = $('refresh-btn');
+    if (btn) { btn.disabled = false; btn.textContent = 'Refresh'; }
     renderData(payload);
   }
 });

@@ -530,6 +530,10 @@ export function buildCoreMcpTools(options: { requireProjectRoot: boolean }): Mcp
         {
           study_id: { type: 'string', description: 'Target study ID.' },
           candidate_run_id: { type: 'string', description: 'Optional specific candidate run ID to inspect.' },
+          full_patch: {
+            type: 'boolean',
+            description: 'Return the full cumulative patch (up to 4 MiB) instead of the bounded 64 KiB preview.',
+          },
         },
         ['study_id'],
       ),
