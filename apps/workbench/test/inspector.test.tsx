@@ -91,6 +91,7 @@ function makeRunItem(overrides: Partial<RunListItem> = {}): RunListItem {
     protocol_epoch: 1,
     metric: 'val_loss',
     direction: 'minimize',
+    protocol: { dataset: 'tiny', split: 'val', evaluation: 'loss' },
     evidence_provenance: 'managed',
     final_metric: { name: 'val_loss', step: 100, value: 1.25 },
     worktree_branch: null,
@@ -167,16 +168,26 @@ test('final-only, genuine zero, ingestion error, and failed/missing-telemetry ru
         { seq: 2, type: 'checkpoint_saved', aggregate_id: 'run-1', created_at: '2026-12-16T00:00:05Z', step: 100 },
       ],
     }), [
-      makeRunItem(),
+      makeRunItem({ split_digest: 'known-split' }),
       makeRunItem({ id: 'run-2', name: 'Candidate', final_metric: null, final_value: 0 }),
       makeRunItem({ id: 'other-epoch', name: 'Old run', protocol_epoch: 2 }),
+      makeRunItem({ id: 'other-split', name: 'Test split', protocol: { dataset: 'tiny', split: 'test', evaluation: 'loss' } }),
+      makeRunItem({ id: 'other-eval', name: 'Other evaluation', protocol: { dataset: 'tiny', split: 'val', evaluation: 'weighted loss' } }),
+      makeRunItem({ id: 'other-digest', name: 'Other split contents', split_digest: 'changed-split' }),
+      makeRunItem({ id: 'unknown-split', name: 'Unknown split', protocol: { dataset: 'tiny', split: null, evaluation: 'loss' } }),
+      makeRunItem({ id: 'unknown-protocol', name: 'Unknown protocol', protocol: undefined }),
     ]);
-    const [baselineRow, candidateRow, oldRow] = [...host.querySelectorAll('.run-list-row')];
+    const [baselineRow, candidateRow, oldRow, ...incompatibleRows] = [...host.querySelectorAll('.run-list-row')];
     assert.equal(baselineRow?.getAttribute('aria-current'), 'true');
     assert.match(baselineRow?.textContent ?? '', /baseline.*completed.*Baseline.*val_loss=1.25/);
     assert.doesNotMatch(baselineRow?.textContent ?? '', /run-1|managed|ep 1|Inspected|Cmp:|@100/);
     assert.match(candidateRow?.textContent ?? '', /Candidate.*Recommended.*val_loss=0.*-1.25 vs baseline/);
     assert.doesNotMatch(oldRow?.textContent ?? '', /vs baseline/);
+    assert.equal(incompatibleRows.length, 5);
+    for (const row of incompatibleRows) {
+      assert.match(row.textContent ?? '', /val_loss=1.25/);
+      assert.doesNotMatch(row.textContent ?? '', /vs baseline/);
+    }
     const details = host.querySelector<HTMLDetailsElement>('.run-details')!;
     assert.equal(details.open, false);
     const observation = host.querySelector('[data-testid="single-observation"]')!;

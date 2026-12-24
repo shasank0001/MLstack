@@ -191,6 +191,12 @@ export function buildRunsListPayload(
       ...item,
       diff_stats: diffStats,
       direction: full.spec.direction,
+      protocol: {
+        dataset: full.spec.protocol.dataset,
+        split: full.spec.protocol.split,
+        evaluation: full.spec.protocol.evaluation,
+      },
+      split_digest: full.spec.split_digest,
       kind: full.kind,
       evidence_provenance: full.evidence_provenance ?? (full.kind === 'imported' ? 'imported' : 'managed'),
       job_kind: resolveJobKind(full.spec),

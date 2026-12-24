@@ -52,6 +52,13 @@ function primaryValue(run: RunListItem): number | null {
   return run.ingestion !== 'error' && typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
 
+function hasMatchingEvaluation(run: RunListItem, baseline: RunListItem): boolean {
+  const protocol = run.protocol;
+  return Boolean(protocol && (['dataset', 'split', 'evaluation'] as const).every(field =>
+    protocol[field] && protocol[field] === baseline.protocol?.[field]) &&
+    (!run.split_digest || !baseline.split_digest || run.split_digest === baseline.split_digest));
+}
+
 function fmtBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes < 0) return '—';
   if (bytes < 1024) return `${bytes} B`;
@@ -662,7 +669,7 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
   const jobByRunId = useMemo(() => new Map(jobs.map(j => [j.run_id, j])), [jobs]);
   const baseline = runs.find(run => run.id === baselineRunId);
   const baselineInStudy = Boolean(baseline);
-  const baselineValue = baseline?.status === 'completed' ? primaryValue(baseline) : null;
+  const baselineValue = baseline?.status === 'completed' && baseline.ingestion === 'complete' ? primaryValue(baseline) : null;
   const canCompare =
     Boolean(studyId) &&
     Boolean(compareBaselineId) &&
@@ -748,9 +755,11 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
               const isBaseline = baselineRunId === run.id;
               const isRecommended = recommendedRunId === run.id;
               const value = primaryValue(run);
-              const delta = !isBaseline && run.status === 'completed' && baseline && baselineValue !== null &&
+              const delta = !isBaseline && run.status === 'completed' && run.ingestion === 'complete' &&
+                baseline && baselineValue !== null &&
                 value !== null && run.study_id === baseline.study_id && run.protocol_epoch === baseline.protocol_epoch &&
-                run.metric === baseline.metric && run.direction === baseline.direction ? value - baselineValue : null;
+                run.metric === baseline.metric && run.direction === baseline.direction && hasMatchingEvaluation(run, baseline)
+                ? value - baselineValue : null;
               const runJob = jobByRunId.get(run.id);
               const cancelRequested = Boolean(
                 runJob?.cancel_requested ||
