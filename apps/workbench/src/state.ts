@@ -4,7 +4,6 @@ import type {
   ChatMessage,
   ChatSsePayload,
   ComparisonResponse,
-  LedgerEvent,
   LiveAutoModeStatus,
   RunDetailResponse,
   RunDiffResponse,
@@ -224,20 +223,6 @@ export function shouldAcceptPreparedApproval(
   currentToken: number,
 ): boolean {
   return currentStudyId === originStudyId && requestToken === currentToken;
-}
-
-export function filterStudyLedgerEvent(
-  ev: LedgerEvent,
-  selectedStudyId: string | null,
-  studyRunIds: ReadonlySet<string>,
-  studyJobIds: ReadonlySet<string>,
-): boolean {
-  if (!selectedStudyId) return false;
-  return (
-    ev.aggregate_id === selectedStudyId ||
-    studyRunIds.has(ev.aggregate_id) ||
-    studyJobIds.has(ev.aggregate_id)
-  );
 }
 
 export interface RunEvidenceOwner {

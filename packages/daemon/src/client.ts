@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, realpathSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { evaluateStudyReadiness, Store } from '@mlstack/engine';
 import type {
@@ -421,10 +421,6 @@ export async function startHeadlessStudyAuto(options: StudyAutoLaunchOptions, li
   } finally {
     await handle.close();
   }
-}
-
-export function daemonRuntimeFileForDisplay(): string {
-  return join(dirname(resolveDaemonEntrypoint()), 'mlstackd.js');
 }
 
 /**

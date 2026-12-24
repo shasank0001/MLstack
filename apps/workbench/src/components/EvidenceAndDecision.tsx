@@ -30,7 +30,6 @@ export interface EvidenceAndDecisionProps {
   onCompareRuns?: (baselineId: string, candidateId: string) => void;
   onPrepareApplyRun: (studyId: string, runId: string) => Promise<PreparedApplyApprovalResponse | null>;
   onApplyRun: (studyId: string, prepared: PreparedApplyApprovalResponse) => Promise<AppliedBranchResult | null | void>;
-
 }
 
 export function formatBootstrapCi(ci: BootstrapCiSummary | null | undefined): string | null {

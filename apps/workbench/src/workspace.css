@@ -1,4 +1,3 @@
-.topbar a { color: var(--accent); }
 .version-a {
   color-scheme: light;
   --canvas: light-dark(#ffffff, #0c0c0e);

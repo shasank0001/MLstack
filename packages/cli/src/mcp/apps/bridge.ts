@@ -168,8 +168,6 @@ tr:last-child td { border-bottom: none; }
   margin-bottom: 8px;
 }
 .notice.err { background: var(--err-soft); color: var(--err); }
-.bar-track { height: 6px; border-radius: 999px; background: var(--surface-2); overflow: hidden; margin-top: 5px; }
-.bar-fill { height: 100%; background: var(--accent); border-radius: 999px; }
 select {
   background: var(--surface);
   color: var(--text);

@@ -81,6 +81,7 @@ let currentPatchBytes = 0;
 let currentPatchReturnedBytes = 0;
 let expandAllPatchLines = false;
 let patchReqSeq = 0;
+let refreshReqSeq = 0;
 const $ = (id) => document.getElementById(id);
 
 function showNotice(msg, isErr) {
@@ -304,19 +305,25 @@ $('copy-btn').addEventListener('click', async () => {
 
 async function refresh() {
   if (!studyId) return;
+  const targetStudyId = studyId;
+  const reqSeq = ++refreshReqSeq;
   const btn = $('refresh-btn');
   btn.disabled = true; btn.textContent = 'Refreshing…';
   showNotice('', false);
   try {
-    const args = { study_id: studyId };
+    const args = { study_id: targetStudyId };
     if (projectRoot) args.project_root = projectRoot;
     if (candidateRunId) args.candidate_run_id = candidateRunId;
     const res = await MLStackBridge.callTool('mlstack_decision_preview', args);
+    if (reqSeq !== refreshReqSeq || targetStudyId !== studyId) return;
     renderData(res);
   } catch (err) {
+    if (reqSeq !== refreshReqSeq || targetStudyId !== studyId) return;
     showNotice('Refresh unavailable: ' + ((err && err.message) || String(err)), true);
   } finally {
-    btn.disabled = false; btn.textContent = 'Refresh';
+    if (reqSeq === refreshReqSeq) {
+      btn.disabled = false; btn.textContent = 'Refresh';
+    }
   }
 }
 
@@ -326,7 +333,12 @@ MLStackBridge.onToolInput((args) => {
   if (args && args.study_id) studyId = args.study_id;
   if (args && args.candidate_run_id) candidateRunId = args.candidate_run_id;
 });
-MLStackBridge.onToolResult((payload) => { if (payload) renderData(payload); });
+MLStackBridge.onToolResult((payload) => {
+  if (payload) {
+    refreshReqSeq += 1;
+    renderData(payload);
+  }
+});
 `,
   });
 }
