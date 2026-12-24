@@ -159,6 +159,19 @@ export function sanitizeLedgerEventPayload(payload: unknown): Record<string, unk
   return safe;
 }
 
+export function projectLedgerEvent<
+  T extends { seq: number; id: string; type: string; aggregate_id: string; payload: unknown; created_at: string },
+>(ev: T) {
+  return {
+    seq: ev.seq,
+    id: ev.id,
+    type: ev.type,
+    aggregate_id: ev.aggregate_id,
+    payload: sanitizeLedgerEventPayload(ev.payload),
+    created_at: ev.created_at,
+  };
+}
+
 export function resolveStepProvenance(store: Store, run: Run): 'training_step' | 'observation_order' {
   const regexMap = run.spec.metrics_regex;
   if (!regexMap || Object.keys(regexMap).length === 0) return 'training_step';

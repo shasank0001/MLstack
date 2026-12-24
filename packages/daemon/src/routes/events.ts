@@ -2,7 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Run } from '@mlstack/engine';
 import { opListEvents } from '@mlstack/cli';
 import { conflict } from '../history.js';
-import { sanitizeLedgerEventPayload, sendJson } from '../http-utils.js';
+import { projectLedgerEvent, sendJson } from '../http-utils.js';
 import type { AuthenticatedSession } from '../types.js';
 import type { ProjectRouteContext, SseClient } from './context.js';
 
@@ -93,8 +93,9 @@ function handleSseStream(
       for (const ev of result.events) {
         res.write(
           `id: ${ev.seq}\nevent: mlstack\ndata: ${JSON.stringify({
-            ...ev,
-            payload: sanitizeLedgerEventPayload(ev.payload),
+            ...projectLedgerEvent(ev),
+            study_id: ev.study_id,
+            run_id: ev.run_id,
             project_id: ctx.project.id,
             source: 'ledger',
           })}\n\n`,
@@ -177,7 +178,13 @@ export async function handleEventRoutes(
     sendJson(
       res,
       200,
-      ctx.withReadStore(store => opListEvents(store, { limit, since_seq: since, aggregate_id: aggregate, type })),
+      ctx.withReadStore(store => {
+        const listed = opListEvents(store, { limit, since_seq: since, aggregate_id: aggregate, type });
+        return {
+          count: listed.count,
+          events: listed.events.map(projectLedgerEvent),
+        };
+      }),
     );
     return true;
   }
