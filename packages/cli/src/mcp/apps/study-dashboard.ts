@@ -216,7 +216,7 @@ function renderData(data) {
   const slots = data.slot_pool;
   const operations = [];
   if (slots?.active_job_ids?.length > 0 || stateSummary?.controller_loop_active) {
-    if (slots) operations.push(slots.mode.toUpperCase() + ' capacity: ' + slots.free_slots + ' of ' +
+    if (slots) operations.push(String(slots.mode || 'cpu').toUpperCase() + ' capacity: ' + slots.free_slots + ' of ' +
       slots.effective_max_concurrent_runs + ' slots free');
     if (stateSummary?.controller_loop_active) operations.push('Auto Mode is running');
     const budget = data.budget_usage;

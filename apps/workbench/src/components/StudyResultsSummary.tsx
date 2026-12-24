@@ -5,6 +5,7 @@ const formatMetric = new Intl.NumberFormat(undefined, { maximumSignificantDigits
 const formatDelta = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 5, signDisplay: 'exceptZero' });
 
 function metricValue(run: RunListItem): number | null {
+  if (run.ingestion === 'error') return null;
   const value = run.final_metric?.value ?? run.final_value;
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }

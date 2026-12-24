@@ -77,8 +77,12 @@ function dashboardPrimaryResult(store: Store, study: Study | undefined) {
     if (value === null || !Number.isFinite(value)) continue;
     let delta: number | null = null;
     if (study.root_run_id && study.root_run_id !== run.id) {
-      const facts = comparisonFacts(store, study.root_run_id, run.id);
-      if (facts.compatibility === 'comparable' && Number.isFinite(facts.delta)) delta = facts.delta;
+      try {
+        const facts = comparisonFacts(store, study.root_run_id, run.id);
+        if (facts.compatibility === 'comparable' && Number.isFinite(facts.delta)) delta = facts.delta;
+      } catch {
+        // Ignore missing or unreadable baseline references when summarizing dashboard results.
+      }
     }
     return {
       metric: run.spec.metric,
