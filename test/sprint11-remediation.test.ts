@@ -1076,7 +1076,7 @@ test('Sprint 11.1 Remediation (5 & 6): busy-slot pause routes through waitOnPaus
   rmSync(dir, { recursive: true, force: true });
 });
 
-test('Sprint 11.1 Remediation (4, 7 & 8): ReadinessCard renders full commands/limits and untruncated >64KB unlock patch (fail-closed if truncated/oversize); EvidenceAndDecision enforces owner matching', async () => {
+test('Sprint 11.1 Remediation (4, 7 & 8): ReadinessCard renders full commands/limits and untruncated >64KB unlock patch (fail-closed if truncated/oversize); RunEvidence enforces owner matching', async () => {
   const { dir } = setupRepo();
   const store = new Store(dir);
 
@@ -1130,8 +1130,8 @@ test('Sprint 11.1 Remediation (4, 7 & 8): ReadinessCard renders full commands/li
     const { ReadinessCard } = (await vite.ssrLoadModule('/src/components/ReadinessCard.tsx')) as {
       ReadinessCard: React.FC<Record<string, unknown>>;
     };
-    const { EvidenceAndDecision } = (await vite.ssrLoadModule('/src/components/EvidenceAndDecision.tsx')) as {
-      EvidenceAndDecision: React.FC<Record<string, unknown>>;
+    const { RunEvidence } = (await vite.ssrLoadModule('/src/components/RunEvidence.tsx')) as {
+      RunEvidence: React.FC<Record<string, unknown>>;
     };
 
     const mockStudySummary: StudySummary = {
@@ -1336,7 +1336,7 @@ test('Sprint 11.1 Remediation (4, 7 & 8): ReadinessCard renders full commands/li
     assert.equal(validUtf8Prep.patch_truncated, false);
     assert.ok(Buffer.from(validUtf8Prep.patch_preview, 'utf8').equals(validUnicodeBytes), 'valid preview must roundtrip exact bytes');
 
-    // --- Gap 8: Owner-scoped run evidence state, idempotent same-run selection, race/error/clearing, and actual EvidenceAndDecision rendering ---
+    // --- Gap 8: Owner-scoped run evidence state, idempotent same-run selection, race/error/clearing, and actual RunEvidence rendering ---
     const diffA: RunDiffResponse = {
       run_id: 'run-A',
       parent_run_id: null,
@@ -1517,38 +1517,41 @@ test('Sprint 11.1 Remediation (4, 7 & 8): ReadinessCard renders full commands/li
     assert.match(stylesCss, /\.modal-actions\s*\{[^}]*flex-shrink:\s*0/s);
     assert.match(stylesCss, /@media\s*\(max-width:\s*540px\),\s*\(max-height:\s*540px\)/);
 
-    // Actual React SSR rendering of EvidenceAndDecision:
-    // Passing Run A's diff/logs while selectedRunId is Run B MUST NOT render Run A's content!
+    // Actual React SSR rendering of RunEvidence:
+    // Passing Run A's diff/logs while the selected run is Run B MUST NOT render Run A's content!
     const mismatchDiffHtml = renderToStaticMarkup(
-      React.createElement(EvidenceAndDecision, {
-        studyId: study.id,
-        selectedRunId: 'run-B',
-        runDiff: diffA,
-        runLogs: logsA,
-        runEvidenceLoading: true,
-        decision: null,
-        busy: false,
-        onPrepareApplyRun: async () => null,
-        onApplyRun: async () => {},
-        initialTab: 'diff',
+      React.createElement(RunEvidence, {
+        runId: 'run-B',
+        tab: 'diff',
+        metrics: null,
+        evidence: {
+          diff: diffA,
+          logs: logsA,
+          loading: true,
+          diffError: null,
+          logsError: null,
+        },
+        onTabChange: () => {},
+        onRefresh: () => {},
       }),
     );
     assert.ok(!mismatchDiffHtml.includes('PATCH_CONTENT_RUN_A'), 'Run A diff must NEVER render under Run B');
     assert.ok(mismatchDiffHtml.includes('Loading evidence diff for run-B'));
 
     const mismatchLogsHtml = renderToStaticMarkup(
-      React.createElement(EvidenceAndDecision, {
-        studyId: study.id,
-        selectedRunId: 'run-B',
-        runDiff: diffA,
-        runLogs: logsA,
-        runEvidenceLoading: false,
-        runLogsError: 'Logs endpoint 500',
-        decision: null,
-        busy: false,
-        onPrepareApplyRun: async () => null,
-        onApplyRun: async () => {},
-        initialTab: 'logs',
+      React.createElement(RunEvidence, {
+        runId: 'run-B',
+        tab: 'logs',
+        metrics: null,
+        evidence: {
+          diff: diffA,
+          logs: logsA,
+          loading: false,
+          diffError: null,
+          logsError: 'Logs endpoint 500',
+        },
+        onTabChange: () => {},
+        onRefresh: () => {},
       }),
     );
     assert.ok(!mismatchLogsHtml.includes('STDOUT_RUN_A'), 'Run A stdout must NEVER render under Run B');
@@ -1557,31 +1560,37 @@ test('Sprint 11.1 Remediation (4, 7 & 8): ReadinessCard renders full commands/li
 
     // Matching Run B diff and logs render cleanly
     const matchedDiffHtml = renderToStaticMarkup(
-      React.createElement(EvidenceAndDecision, {
-        studyId: study.id,
-        selectedRunId: 'run-B',
-        runDiff: diffB,
-        runLogs: logsB,
-        decision: null,
-        busy: false,
-        onPrepareApplyRun: async () => null,
-        onApplyRun: async () => {},
-        initialTab: 'diff',
+      React.createElement(RunEvidence, {
+        runId: 'run-B',
+        tab: 'diff',
+        metrics: null,
+        evidence: {
+          diff: diffB,
+          logs: logsB,
+          loading: false,
+          diffError: null,
+          logsError: null,
+        },
+        onTabChange: () => {},
+        onRefresh: () => {},
       }),
     );
     assert.ok(matchedDiffHtml.includes('PATCH_CONTENT_RUN_B'));
 
     const matchedLogsHtml = renderToStaticMarkup(
-      React.createElement(EvidenceAndDecision, {
-        studyId: study.id,
-        selectedRunId: 'run-B',
-        runDiff: diffB,
-        runLogs: logsB,
-        decision: null,
-        busy: false,
-        onPrepareApplyRun: async () => null,
-        onApplyRun: async () => {},
-        initialTab: 'logs',
+      React.createElement(RunEvidence, {
+        runId: 'run-B',
+        tab: 'logs',
+        metrics: null,
+        evidence: {
+          diff: diffB,
+          logs: logsB,
+          loading: false,
+          diffError: null,
+          logsError: null,
+        },
+        onTabChange: () => {},
+        onRefresh: () => {},
       }),
     );
     assert.ok(matchedLogsHtml.includes('STDOUT_RUN_B'));
