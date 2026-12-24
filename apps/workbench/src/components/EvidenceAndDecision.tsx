@@ -31,6 +31,7 @@ export interface EvidenceAndDecisionProps {
   runDiffError?: string | null;
   runLogsError?: string | null;
   decision: DecisionReportResponse | null;
+  decisionError?: string | null;
   busy: boolean;
   theme?: 'dark' | 'light';
   onSelectRun?: (runId: string) => void;
@@ -81,6 +82,7 @@ export const EvidenceAndDecision: React.FC<EvidenceAndDecisionProps> = ({
   runDiffError = null,
   runLogsError = null,
   decision,
+  decisionError = null,
   busy,
   theme,
   onSelectRun,
@@ -214,19 +216,44 @@ export const EvidenceAndDecision: React.FC<EvidenceAndDecisionProps> = ({
 
         <Tabs.Panel value="decision">
           {!decision || !report ? (
-            <EmptyState
-              title="No decision report available yet"
-              description="Complete at least one baseline and candidate run in this study to generate a Morning Summary and reviewable patch."
-              action={
-                onRefreshDecision ? (
-                  <button type="button" className="btn-ghost btn-compact" onClick={onRefreshDecision}>
-                    Refresh summary
-                  </button>
-                ) : undefined
-              }
-            />
+            decisionError ? (
+              <EmptyState
+                title={`Failed to load decision report: ${decisionError}`}
+                description="Check the daemon connection and retry loading the Morning Summary."
+                action={
+                  onRefreshDecision ? (
+                    <button type="button" className="btn-primary btn-compact" onClick={onRefreshDecision}>
+                      Retry summary
+                    </button>
+                  ) : undefined
+                }
+              />
+            ) : (
+              <EmptyState
+                title="No decision report available yet"
+                description="Complete at least one baseline and candidate run in this study to generate a Morning Summary and reviewable patch."
+                action={
+                  onRefreshDecision ? (
+                    <button type="button" className="btn-ghost btn-compact" onClick={onRefreshDecision}>
+                      Refresh summary
+                    </button>
+                  ) : undefined
+                }
+              />
+            )
           ) : (
             <>
+              {decisionError && (
+                <div className="check-item" role="alert" style={{ marginBottom: 8 }}>
+                  <span className="badge badge-danger">refresh failed</span>
+                  <span className="muted">Showing last loaded summary — {decisionError}</span>
+                  {onRefreshDecision && (
+                    <button type="button" className="btn-ghost btn-compact" onClick={onRefreshDecision}>
+                      Retry
+                    </button>
+                  )}
+                </div>
+              )}
               <div className="row" style={{ marginBottom: 8, flexWrap: 'wrap' }}>
                 <span className="badge">epoch {report.protocol_epoch}</span>
                 <span className="badge badge-ok">{report.runs_completed} completed</span>
