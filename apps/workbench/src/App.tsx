@@ -1,8 +1,8 @@
 import { ActivityContext } from './workspace-tools.js';
 import { AdaptiveNavigation, useAdaptiveNavigation } from './AdaptiveNavigation.js';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Bell, BellOff, GitBranch, LayoutDashboard, Plus, RefreshCw, X } from 'lucide-react';
-import { VersionA, Icon } from './VersionA.js';
+import { Bell, BellOff, GitBranch, Plus, RefreshCw, X } from 'lucide-react';
+import { VersionA } from './VersionA.js';
 import { getResolvedApiBaseUrl, projectApi, request } from './api.js';
 import { OpenInIdeButton } from './components/OpenInIdeButton.js';
 import { AutoModeBar } from './components/AutoModeBar.js';
@@ -12,7 +12,6 @@ import { ReplicationPlan } from './components/ReplicationPlan.js';
 import { ComparisonMetrics } from './components/ComparisonMetrics.js';
 import { RunLaunch } from './components/RunLaunch.js';
 import { ExperimentInspector } from './components/ExperimentInspector.js';
-import { StudyResultsSummary } from './components/StudyResultsSummary.js';
 import { ReadinessCard } from './components/ReadinessCard.js';
 import { RecoveryBanner } from './components/RecoveryBanner.js';
 import { ErrorBoundary } from './components/ui/ErrorBoundary.js';
@@ -38,7 +37,6 @@ import {
   requestBrowserNotificationPermission,
   type WorkbenchNotification,
 } from './notifications.js';
-import { clampExperimentsWidth, DEFAULT_EXPERIMENTS_WIDTH } from './preferences.js';
 import {
   acceptScopedChatSseEvent,
   applyRunSelectionChange,
@@ -118,7 +116,6 @@ export function App() {
     <VersionA
       render={props => (
         <WorkspaceStage
-          adaptiveLayout={props.adaptiveLayout}
           key={conversationKey(props.thread)}
           projectId={props.thread.project_id}
           projectRoot={props.projectRoot}
@@ -134,8 +131,6 @@ export function App() {
           pending={props.pending}
           steeringDrafts={props.steeringDrafts}
           steeringStatus={props.steeringStatus}
-          panelWidth={props.panelWidth}
-          onPanelWidthChange={props.onPanelWidthChange}
           notificationsEnabled={props.notificationsEnabled}
           onToggleNotifications={props.onToggleNotifications}
           onOpenStudyDashboard={props.onOpenStudyDashboard}
@@ -151,7 +146,6 @@ export function App() {
       )}
       renderStudy={(props: StudyWorkspaceProps) => (
         <WorkspaceStage
-          adaptiveLayout={props.adaptiveLayout}
           remoteMonitor={props.remoteMonitor}
           key={`study-view:${Boolean(props.remoteMonitor)}:${props.projectId}:${props.studyId}`}
           projectId={props.projectId}
@@ -184,7 +178,6 @@ export function App() {
 }
 
 interface WorkspaceStageProps {
-  adaptiveLayout: boolean;
   remoteMonitor?: boolean;
   projectId: string;
   projectRoot?: string;
@@ -201,8 +194,6 @@ interface WorkspaceStageProps {
   pending?: Conversation['pending'];
   steeringDrafts?: Map<string, string>;
   steeringStatus?: Map<string, SteeringSubmitStatus>;
-  panelWidth?: number;
-  onPanelWidthChange?: (width: number) => void;
   notificationsEnabled?: boolean;
   onToggleNotifications?: () => void;
   onOpenStudyDashboard?: (studyId: string) => void;
@@ -217,7 +208,6 @@ interface WorkspaceStageProps {
 }
 
 function WorkspaceStage({
-  adaptiveLayout,
   remoteMonitor = false,
   projectId,
   projectRoot,
@@ -234,8 +224,6 @@ function WorkspaceStage({
   pending,
   steeringDrafts,
   steeringStatus,
-  panelWidth,
-  onPanelWidthChange,
   notificationsEnabled = true,
   onToggleNotifications,
   onOpenStudyDashboard,
@@ -330,14 +318,14 @@ function WorkspaceStage({
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
   const [runEvidenceTab, setRunEvidenceTab] = useState<RunEvidenceTab>('metrics');
   const [runEvidence, setRunEvidence] = useState<ScopedRunEvidenceState>(createEmptyRunEvidenceState);
+  const runEvidenceRef = useRef<ScopedRunEvidenceState>(runEvidence);
+  runEvidenceRef.current = runEvidence;
+  const [fullDiffRequestedRunId, setFullDiffRequestedRunId] = useState<string | null>(null);
   const [runDetailState, setRunDetailState] = useState<ScopedRunDetailState>(createEmptyRunDetailState);
   const [compareBaselineId, setCompareBaselineId] = useState('');
   const [compareCandidateId, setCompareCandidateId] = useState('');
   const [compareAggregation, setCompareAggregation] = useState<AggregationPoint>('final');
   const [comparisonState, setComparisonState] = useState<ScopedComparisonState>(createEmptyComparisonState);
-  const [panel, setPanel] = useState(isStudyFirst);
-  const [full, setFull] = useState(false);
-  const [width, setWidth] = useState(() => clampExperimentsWidth(panelWidth ?? DEFAULT_EXPERIMENTS_WIDTH));
   const [notifications, setNotifications] = useState<WorkbenchNotification[]>([]);
   const [pageVisible, setPageVisible] = useState(
     () => (typeof document === 'undefined' ? true : document.visibilityState !== 'hidden'),
@@ -374,11 +362,11 @@ function WorkspaceStage({
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
 
-  const adaptive = adaptiveLayout && Boolean(selectedStudyId);
+  const hasStudy = Boolean(selectedStudyId);
   const activeAutoMode = selectedStudyId ? (status?.auto_mode[selectedStudyId] ?? null) : null;
   const navigation = useAdaptiveNavigation({
     auto: activeAutoMode,
-    enabled: adaptive, studyId: selectedStudyId, projectId, hasThread: Boolean(thread),
+    enabled: hasStudy, studyId: selectedStudyId, projectId, hasThread: Boolean(thread),
     snapshot: loadedStudyId === selectedStudyId && !runsError ? runs : null,
     occupied: Boolean(busy || remoteBusy || chatState.activeTurnByScope[scope] ||
       chatState.draftByScope[scope] || selectedRunId || compareCandidateId),
@@ -386,13 +374,13 @@ function WorkspaceStage({
   const { page, open } = navigation;
   const reviewRequested = useRef(false);
   useEffect(() => {
-    // Switching adaptive destinations unmounts the dialog. Discard its daemon binding too.
+    // Switching study destinations unmounts the dialog. Discard its daemon binding too.
     if (reviewRequested.current) {
       reviewRequested.current = false;
       void api.invalidate().catch(() => {});
     }
-  }, [adaptive, page, api]);
-  const inspectorVisible = adaptive ? page === 'Runs' : isStudyFirst || panel;
+  }, [hasStudy, page, api]);
+  const inspectorVisible = hasStudy && page === 'Runs';
   const tabClientIdRef = useRef<string>(tab);
   const syncRef = useRef<() => Promise<void>>(async () => {});
   const scheduleRefreshRef = useRef<() => void>(() => {});
@@ -423,10 +411,6 @@ function WorkspaceStage({
   pageVisibleRef.current = pageVisible;
   runDetailStateRef.current = runDetailState;
   notificationsEnabledRef.current = notificationsEnabled;
-
-  useEffect(() => {
-    if (panelWidth !== undefined) setWidth(clampExperimentsWidth(panelWidth));
-  }, [panelWidth]);
 
   const recordActivity = React.useContext(ActivityContext);
   const pushNotification = useCallback((note: WorkbenchNotification | null) => {
@@ -551,6 +535,7 @@ function WorkspaceStage({
     if (!transition.changed) return;
     selectedRunIdRef.current = transition.selectedRunId;
     setSelectedRunId(transition.selectedRunId);
+    setFullDiffRequestedRunId(null);
     setRunEvidence(transition.evidence);
     setRunEvidenceTab('metrics');
   }, []);
@@ -826,7 +811,22 @@ function WorkspaceStage({
     const signal = controller.signal;
     const originStudyId = selectedStudyIdRef.current;
     const req = epochGuardRef.current.begin('runDetails');
-    setRunEvidence(beginRunEvidenceLoad(originStudyId, targetRunId));
+    const prevSameRunDiff =
+      evidenceTab === 'diff' &&
+      options?.fullDiff &&
+      runEvidenceRef.current.owner?.studyId === originStudyId &&
+      runEvidenceRef.current.owner?.runId === targetRunId &&
+      runEvidenceRef.current.diff?.run_id === targetRunId
+        ? runEvidenceRef.current.diff
+        : null;
+    if (evidenceTab === 'diff' && !options?.fullDiff) {
+      setFullDiffRequestedRunId(null);
+    }
+    setRunEvidence(
+      prevSameRunDiff
+        ? { ...beginRunEvidenceLoad(originStudyId, targetRunId), diff: prevSameRunDiff }
+        : beginRunEvidenceLoad(originStudyId, targetRunId),
+    );
 
     let diff = null;
     let logs = null;
@@ -839,6 +839,9 @@ function WorkspaceStage({
     }
     if (evidenceAbortRef.current === controller) evidenceAbortRef.current = null;
     if (signal.aborted || runEvidenceTabRef.current !== evidenceTab) return;
+    if (evidenceTab === 'diff' && options?.fullDiff && !error && diff) {
+      setFullDiffRequestedRunId(targetRunId);
+    }
     const committed = commitRunEvidenceResult({
       currentStudyId: selectedStudyIdRef.current,
       currentRunId: selectedRunIdRef.current,
@@ -846,7 +849,7 @@ function WorkspaceStage({
       targetRunId,
       requestToken: req.token,
       currentToken: epochGuardRef.current.current('runDetails'),
-      diff,
+      diff: diff ?? (evidenceTab === 'diff' ? prevSameRunDiff : null),
       logs,
       diffError: evidenceTab === 'diff' ? error : null,
       logsError: evidenceTab === 'logs' ? error : null,
@@ -1465,7 +1468,7 @@ function WorkspaceStage({
   const visibleComparison = resolveComparisonForSelection(comparisonState, currentCompareOwner);
   const baselineRunId = decision?.report?.baseline_run?.id ?? selectedStudy?.root_run_id ?? null;
   const recommendedRunId = decision?.report?.recommended_run?.id ?? null;
-  const interactive = adaptive && !remoteMonitor && selectedStudy?.mode === 'interactive' && selectedStudy.status === 'active';
+  const interactive = hasStudy && !remoteMonitor && selectedStudy?.mode === 'interactive' && selectedStudy.status === 'active';
   const proposed = interactive && !runsError && runs.find(run =>
     run.id === selectedRunId && run.study_id === selectedStudyId && run.kind === 'managed' &&
     run.status === 'proposed' && run.protocol_epoch === (selectedStudy.protocol_epoch ?? 1));
@@ -1476,10 +1479,9 @@ function WorkspaceStage({
   const inspect = useCallback((id: string, evidenceTab?: RunEvidenceTab) => {
     handleSelectRun(id);
     if (evidenceTab) changeRunEvidenceTab(evidenceTab);
-    if (adaptive) open('Runs');
-    else if (!isStudyFirst) setPanel(true);
+    open('Runs');
     requestAnimationFrame(() => evidenceAnchor.current?.scrollIntoView?.({ block: 'start' }));
-  }, [handleSelectRun, changeRunEvidenceTab, isStudyFirst, adaptive, open]);
+  }, [handleSelectRun, changeRunEvidenceTab, open]);
 
   // Keep the palette action stable as project overviews refresh in the sidebar.
   const openChat = useRef<() => void>(() => {});
@@ -1496,15 +1498,13 @@ function WorkspaceStage({
     if (!onRegisterPaletteActions) return;
     const actions: PaletteWorkspaceAction[] = [];
     if (selectedStudyId) {
-      if (adaptive) {
-        if (!remoteMonitor) actions.push({ id: 'ws:chat', category: 'Navigation', title: 'Open Chat',
-          onSelect: () => openChat.current() });
-        for (const [destination, title] of [
-          ['Runs', 'Open Monitor'], ['Charts', 'Open Charts & lineage'],
-          ['Review', 'Open Review'], ['Automation', 'Open Auto Mode'],
-        ] as const) {
-          actions.push({ id: 'ws:' + destination, category: 'Navigation', title, onSelect: () => open(destination) });
-        }
+      if (!remoteMonitor) actions.push({ id: 'ws:chat', category: 'Navigation', title: 'Open Chat',
+        onSelect: () => openChat.current() });
+      for (const [destination, title] of [
+        ['Runs', 'Open Monitor'], ['Charts', 'Open Charts & lineage'],
+        ['Review', 'Open Review'], ['Automation', 'Open Auto Mode'],
+      ] as const) {
+        actions.push({ id: 'ws:' + destination, category: 'Navigation', title, onSelect: () => open(destination) });
       }
       actions.push(
         {
@@ -1520,8 +1520,7 @@ function WorkspaceStage({
           title: 'Open Morning Summary',
           keywords: ['report', 'decision', 'apply'],
           onSelect: () => {
-            if (adaptive) open('Review');
-            else if (!isStudyFirst) setPanel(true);
+            open('Review');
             requestAnimationFrame(() => reviewAnchor.current?.scrollIntoView?.({ block: 'start' }));
           },
         },
@@ -1533,8 +1532,7 @@ function WorkspaceStage({
           onSelect: () => {
             const runId = selectedRunIdRef.current ?? runs[0]?.id;
             if (runId) inspect(runId, 'diff');
-            else if (adaptive) open('Runs');
-            else if (!isStudyFirst) setPanel(true);
+            else open('Runs');
           },
         },
         {
@@ -1545,8 +1543,7 @@ function WorkspaceStage({
           onSelect: () => {
             const runId = selectedRunIdRef.current ?? runs[0]?.id;
             if (runId) inspect(runId, 'logs');
-            else if (adaptive) open('Runs');
-            else if (!isStudyFirst) setPanel(true);
+            else open('Runs');
           },
         },
       );
@@ -1563,18 +1560,9 @@ function WorkspaceStage({
     }
     onRegisterPaletteActions({ actions });
     return () => onRegisterPaletteActions(null);
-  }, [onRegisterPaletteActions, selectedStudyId, runs, isStudyFirst, inspect, refreshAll, adaptive, open, remoteMonitor]);
+  }, [onRegisterPaletteActions, selectedStudyId, runs, inspect, refreshAll, open, remoteMonitor]);
 
   const shell = useRef<HTMLDivElement>(null);
-  function closePanel() {
-    cancelPendingRunDetail();
-    cancelPendingRunEvidence();
-    cancelPendingComparison();
-    void api.invalidate().catch(() => {});
-    setPanel(false);
-    setFull(false);
-    shell.current?.querySelector('textarea')?.focus();
-  }
 
   const handleToggleNotif = () => {
     if (!notificationsEnabled) {
@@ -1737,7 +1725,7 @@ function WorkspaceStage({
       <LoadingState label="Loading study details…" />
     ) : (
     <>
-      {adaptive && (page === 'Automation' || page === 'Review') && activeAutoMode?.state === 'stopped' &&
+      {(page === 'Automation' || page === 'Review') && activeAutoMode?.state === 'stopped' &&
         !activeAutoMode.loop_active && activeAutoMode.study_id === selectedStudyId && (
         <section className="card auto-outcome" aria-label="Auto Mode outcome">
           <div>
@@ -1750,24 +1738,13 @@ function WorkspaceStage({
           {page === 'Automation' && <button onClick={() => open('Review')}>Review evidence</button>}
         </section>
       )}
-      {adaptive && page === 'Automation' && automationPanels}
-      {!adaptive && (
-        <StudyResultsSummary
-          key={projectId}
-          study={selectedStudy}
-          runs={runs}
-          runsError={runsError}
-          baselineRunId={baselineRunId}
-          fetchCompare={fetchCompare}
-        />
-      )}
+      {page === 'Automation' && automationPanels}
 
       <div ref={evidenceAnchor} className="evidence-anchor" />
 
-      {(!adaptive || page === 'Runs') && (
+      {page === 'Runs' && (
       <ErrorBoundary title="Experiment Inspector" resetKey={selectedStudyId}>
         <ExperimentInspector
-          adaptive={adaptive}
           slotPool={status?.slot_pool}
           projectId={projectId}
           projectRoot={resolvedProjectRoot}
@@ -1788,6 +1765,7 @@ function WorkspaceStage({
             onLoadFullDiff: () => {
               if (selectedRunId && runEvidenceTab === 'diff') void loadRunEvidence(selectedRunId, 'diff', { fullDiff: true });
             },
+            fullDiffRequested: Boolean(selectedRunId && fullDiffRequestedRunId === selectedRunId),
             onRefresh: () => {
               if (selectedRunId && runEvidenceTab !== 'metrics') void loadRunEvidence(selectedRunId, runEvidenceTab);
             },
@@ -1803,7 +1781,7 @@ function WorkspaceStage({
             }}
           />}
           comparisonState={visibleComparison}
-          comparisonMetrics={adaptive && visibleComparison.result && currentCompareOwner && (
+          comparisonMetrics={visibleComparison.result && currentCompareOwner && (
             <ComparisonMetrics key={JSON.stringify(currentCompareOwner)} load={fetchRunDetail}
               studyId={selectedStudyId} baselineId={compareBaselineId} candidateId={compareCandidateId}/>
           )}
@@ -1833,14 +1811,7 @@ function WorkspaceStage({
       </ErrorBoundary>
       )}
 
-      {!adaptive && (selectedStudy?.mode === 'autonomous' || selectedStudy?.pending_unlock ? automationPanels : (
-        <details key={selectedStudyId} className="card">
-          <summary>Auto Mode &amp; study readiness</summary>
-          <div className="column">{automationPanels}</div>
-        </details>
-      ))}
-
-      {(!adaptive || page === 'Charts') && (
+      {page === 'Charts' && (
       <ErrorBoundary title="Charts & Lineage Tree" resetKey={selectedStudyId}>
         <React.Suspense fallback={<LoadingState label="Loading study charts…" />}>
           <StudyCharts key={JSON.stringify([projectId, selectedStudyId])} api={api}
@@ -1849,10 +1820,10 @@ function WorkspaceStage({
       </ErrorBoundary>
       )}
 
-      {(!adaptive || page === 'Review') && (
+      {page === 'Review' && (
       <>
       <div ref={reviewAnchor} className="evidence-anchor" />
-      {adaptive && !remoteMonitor && !runsError && (
+      {!remoteMonitor && !runsError && (
         <ReplicationPlan runs={runs} studyId={selectedStudyId} baselineId={baselineRunId}
           preferredId={selectedRunId ?? recommendedRunId}
           blocked={currentChatDraft ? 'Finish your current draft first.' :
@@ -1875,7 +1846,7 @@ function WorkspaceStage({
             selectedStudyId ? () => void refreshStudyDetails(selectedStudyId) : undefined
           }
           onCompareRuns={(baseId, candId) => {
-            if (adaptive) open('Runs');
+            open('Runs');
             setCompareBaselineId(baseId);
             setCompareCandidateId(candId);
             handleRunCompare([baseId], [candId], compareAggregation);
@@ -1949,7 +1920,7 @@ function WorkspaceStage({
   );
 
   const activeRuns = runs.filter(run => run.study_id === selectedStudyId && ['active', 'running', 'starting', 'queued'].includes(run.status));
-  const workspaceNav = adaptive && selectedStudyId && (
+  const workspaceNav = hasStudy && (
     <AdaptiveNavigation
       navigation={navigation}
       status={selectedStudy?.pending_unlock ? 'Unlock review needed' : activeRuns.length ? activeRuns.length + ' active or queued' :
@@ -1961,7 +1932,7 @@ function WorkspaceStage({
     />
   );
   const studyContent = (
-    <main key={adaptive ? page : 'classic'} className={'main-grid study-main' + (adaptive ? ' adaptive-content' : '')}>
+    <main key={page} className="main-grid study-main adaptive-content">
       <section aria-label="Experiments" className="column study-dashboard">
         {!status && !notice ? <LoadingState label="Loading study dashboard…" /> : experimentPanels}
       </section>
@@ -2033,18 +2004,6 @@ function WorkspaceStage({
           </div>
         )}
 
-        {!adaptive && linkedThreads.length > 0 && onSelectThread && (
-          <div className="study-threads-bar" aria-label="Linked study threads">
-            <small className="muted">Study threads:</small>
-            {linkedThreads.map(t => (
-              <button key={t.id} type="button" className="study-thread-chip" onClick={() => onSelectThread(t.id)}>
-                {t.title}
-                {t.responding && <small> · Responding</small>}
-              </button>
-            ))}
-          </div>
-        )}
-
         {workspaceNav}
         {studyContent}
 
@@ -2085,7 +2044,7 @@ function WorkspaceStage({
     <div className="app-shell" ref={shell}>
       <header className="bar thread-bar">
         <span title={health?.project}>{health?.project.split('/').at(-1)} /</span>
-        {adaptive && thread && selectedStudyId ? (
+        {thread && selectedStudyId ? (
           <div className="conversation-switcher">
             <select aria-label="Study conversation" title={selectedStudy?.title ?? selectedStudyId}
               value={thread.id} onChange={event => onSelectThread?.(event.target.value)}>
@@ -2109,11 +2068,6 @@ function WorkspaceStage({
           editors={editors}
           onError={msg => setNotice({ kind: 'error', text: msg })}
         />
-        {!adaptive && selectedStudyId && onOpenStudyDashboard && (
-          <button type="button" onClick={() => onOpenStudyDashboard(selectedStudyId)}>
-            <LayoutDashboard size={15} aria-hidden="true" /> Study Dashboard
-          </button>
-        )}
         {onToggleNotifications && (
           <button
             type="button"
@@ -2125,9 +2079,6 @@ function WorkspaceStage({
           </button>
         )}
         {save}
-        {!adaptive && <button type="button" aria-expanded={panel} onClick={() => panel ? closePanel() : setPanel(true)}>
-          <Icon kind="chart" />Experiments
-        </button>}
       </header>
 
       <RecoveryBanner
@@ -2151,36 +2102,14 @@ function WorkspaceStage({
       )}
 
       {workspaceNav}
-      {adaptive && page !== 'Chat' && studyContent}
-      <main className="main-grid" hidden={adaptive && page !== 'Chat'}>
+      {hasStudy && page !== 'Chat' && studyContent}
+      <main className="main-grid" hidden={hasStudy && page !== 'Chat'}>
         <section className="column">
-          {!adaptive && selectedStudy && (readiness || readinessError) && (
-            <ErrorBoundary title="Study readiness" resetKey={selectedStudyId}>
-              <ReadinessCard
-                projectRoot={resolvedProjectRoot}
-                compact
-                projectId={projectId}
-                study={selectedStudy}
-                readiness={readiness}
-                readinessError={readinessError}
-                onRetryReadiness={selectedStudyId ? () => void refreshStudyDetails(selectedStudyId) : undefined}
-                busy={busy}
-                theme={theme}
-                onOpenExperiments={() => setPanel(true)}
-                onPrepareApproveStudy={sid => handlePrepare(() => prepareApproveStudy(sid))}
-                onApproveStudy={handleApproveStudy}
-                onPrepareApproveUnlock={sid => handlePrepare(() => prepareApproveUnlock(sid))}
-                onApproveUnlock={handleApproveUnlock}
-                onRejectUnlock={handleRejectUnlock}
-              />
-            </ErrorBoundary>
-          )}
-
           <ErrorBoundary title="Conversation" resetKey={currentScope}>
             <React.Suspense fallback={<LoadingState label="Loading conversation…" />}>
               <AgentChat
                 key={currentScope}
-                studyPreview={adaptive && !runsError && selectedStudyId ? {
+                studyPreview={!runsError && selectedStudyId ? {
                   title: selectedStudy?.title ?? 'Study overview',
                   baseline: runs.find(run => run.id === baselineRunId),
                   recommended: runs.find(run => run.id === recommendedRunId && run.id !== baselineRunId),
@@ -2261,52 +2190,6 @@ function WorkspaceStage({
             </div>
           )}
         </section>
-
-        {!adaptive && panel && (
-          <section
-            aria-label="Experiments"
-            className={'column experiments' + (full ? ' full' : '')}
-            style={{ width }}
-            onKeyDown={e => {
-              if (e.key === 'Escape' && !shell.current?.querySelector('[role="dialog"]')) closePanel();
-            }}
-          >
-            <div
-              className="grip"
-              role="separator"
-              aria-label="Resize experiments"
-              aria-orientation="vertical"
-              tabIndex={0}
-              aria-valuenow={width}
-              aria-valuemin={340}
-              aria-valuemax={1000}
-              onPointerDown={e => e.currentTarget.setPointerCapture(e.pointerId)}
-              onPointerMove={e => {
-                if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-                  const next = clampExperimentsWidth(window.innerWidth - e.clientX);
-                  setWidth(next);
-                  onPanelWidthChange?.(next);
-                }
-              }}
-              onKeyDown={e => {
-                if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-                  setWidth(w => {
-                    const next = clampExperimentsWidth(w + (e.key === 'ArrowLeft' ? 32 : -32));
-                    onPanelWidthChange?.(next);
-                    return next;
-                  });
-                }
-              }}
-            />
-            <div className="bar panel-bar">
-              <b>Experiments</b>
-              <button type="button" className="push" onClick={() => void refreshAll()}>Refresh</button>
-              <button type="button" onClick={() => setFull(!full)}>{full ? 'Restore' : 'Expand'}</button>
-              <button type="button" autoFocus aria-label="Close experiments" onClick={closePanel}>✕</button>
-            </div>
-            {experimentPanels}
-          </section>
-        )}
       </main>
 
       <NotificationToasts

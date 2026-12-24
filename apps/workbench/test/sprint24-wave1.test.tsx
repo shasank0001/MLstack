@@ -214,7 +214,7 @@ test('Sprint 24 Wave 1 (3): AgentChat renders loading/empty/refresh model states
       );
     });
     assert.match(host.textContent ?? '', /Loading models…/);
-    assert.equal(host.querySelector('select[aria-label="Model"]'), null);
+    assert.equal(Boolean(host.querySelector('select[aria-label="Model"]')), false);
 
     // Empty catalog state with working Refresh button
     await act(async () => {

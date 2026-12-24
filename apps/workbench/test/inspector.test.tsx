@@ -200,7 +200,7 @@ test('final-only, genuine zero, ingestion error, and failed/missing-telemetry ru
     assert.doesNotMatch(host.querySelector('.inspector-detail')?.textContent ?? '', /Watchdog Events/);
     await act(async () => { details.querySelector('summary')!.click(); });
     assert.ok(host.querySelector('[data-testid="single-observation"]'));
-    assert.equal(host.querySelector('[data-testid="run-measurements-chart"]'), null);
+    assert.equal(Boolean(host.querySelector('[data-testid="run-measurements-chart"]')), false);
     assert.match(host.textContent!, /1 recorded measurement at step 100/);
     assert.match(host.textContent!, /metrics\.snapshot\.json/);
     assert.match(host.textContent!, /bbbbbbbbbbbb/);
@@ -213,7 +213,7 @@ test('final-only, genuine zero, ingestion error, and failed/missing-telemetry ru
     assert.ok(host.querySelector('[data-testid="single-observation"]'));
     assert.match(host.textContent!, /val_loss = 0/);
     assert.match(host.textContent!, /step 0/);
-    assert.equal(host.querySelector('[data-testid="metrics-unavailable-state"]'), null);
+    assert.equal(Boolean(host.querySelector('[data-testid="metrics-unavailable-state"]')), false);
 
     // 3. Streaming irregular steps (0, 5, 17): actual training step ticks rendered.
     const streamingDetail = makeDetail({
@@ -233,7 +233,7 @@ test('final-only, genuine zero, ingestion error, and failed/missing-telemetry ru
     assert.match(svg.textContent!, /5/);
     assert.match(svg.textContent!, /17/);
     assert.match(host.textContent!, /Live \(2s\)/);
-    assert.equal(svg.closest('details'), null);
+    assert.equal(Boolean(svg.closest('details')), false);
 
     // 4. Ingestion error remains distinguishable from process completion.
     const errDetail = makeDetail({
@@ -243,7 +243,7 @@ test('final-only, genuine zero, ingestion error, and failed/missing-telemetry ru
     });
     await renderInspector(errDetail, [makeRunItem({ ingestion: 'error' })]);
     const metricsError = host.querySelector('[data-testid="metrics-error-state"]')!;
-    assert.equal(metricsError.closest('details'), null);
+    assert.equal(Boolean(metricsError.closest('details')), false);
     assert.match(metricsError.textContent ?? '', /Ingestion error.*Malformed JSONL at line 4.*Metric read error.*Could not read stored points/);
     assert.match(host.querySelector('.run-list-row')?.textContent ?? '', /metrics error/);
     assert.match(host.textContent!, /Malformed JSONL at line 4/);
@@ -634,8 +634,8 @@ test('Version A Experiment Inspector streams sparse steps without overlapping po
     await act(async () => { root.render(<App />); });
     await act(async () => { await Promise.resolve(); });
 
-    // Open Experiments panel and select run-1.
-    await clickButton(b => Boolean(b.textContent?.includes('Experiments')), 'Experiments');
+    // Open Monitor view and select run-1.
+    await clickButton(b => b.textContent?.trim() === 'Monitor', 'Monitor');
     await clickButton(b => Boolean(b.classList.contains('run-list-row')), 'run-1 row');
 
     // Stage 0 arrived: genuine zero at step 0, 1 poll scheduled.
@@ -667,8 +667,8 @@ test('Version A Experiment Inspector streams sparse steps without overlapping po
     assert.match(host.textContent!, /3 samples/);
     assert.equal(scheduledPolls.filter(p => !p.cleared).length, 0, 'Polling must cease after terminal response');
 
-    // Close panel: must never call /cancel.
-    await clickButton(b => b.getAttribute('aria-label') === 'Close experiments', 'Close experiments');
+    // Leave Monitor view: must never call /cancel.
+    await clickButton(b => b.textContent?.trim() === 'Chat', 'Chat');
     assert.equal(cancelCalls, 0);
   } finally {
     globalThis.fetch = originalFetch;
@@ -934,7 +934,7 @@ test('transient polling failure retries and recovers, 3 consecutive failures pau
   try {
     await act(async () => { root.render(<App />); });
     await act(async () => { await Promise.resolve(); });
-    await clickButton(b => Boolean(b.textContent?.includes('Experiments')), 'Experiments');
+    await clickButton(b => b.textContent?.trim() === 'Monitor', 'Monitor');
     await clickButton(b => Boolean(b.classList.contains('run-list-row') && b.textContent?.includes('baseline')), 'baseline row');
 
     // Attempt 1 succeeded -> 1 poll scheduled.
@@ -1016,11 +1016,11 @@ test('transient polling failure retries and recovers, 3 consecutive failures pau
     await clickButton(b => b.textContent === 'Compare', 'Compare');
     assert.equal(comparisonQuery.get('aggregation'), 'mean');
     assert.ok([...host.querySelectorAll('button')].some(b => b.textContent === 'Comparing…' && b.disabled));
-    await clickButton(b => b.getAttribute('aria-label') === 'Close experiments', 'Close experiments');
+    await clickButton(b => b.textContent?.trim() === 'Chat', 'Chat');
     releaseCompare?.();
-    await clickButton(b => Boolean(b.textContent?.includes('Experiments')), 'Reopen Experiments');
+    await clickButton(b => b.textContent?.trim() === 'Monitor', 'Reopen Monitor');
     const compareBtn = [...host.querySelectorAll('button')].find(b => b.textContent === 'Compare');
-    assert.ok(compareBtn && !compareBtn.disabled, 'Compare button must not remain stuck after close/reopen');
+    assert.ok(compareBtn && !compareBtn.disabled, 'Compare button must not remain stuck after leaving and returning to Monitor');
 
     await clickButton(b => b.classList.contains('run-list-row') && Boolean(b.textContent?.includes('cand')), 'candidate');
     await clickButton(b => b.textContent?.trim() === 'Compare with baseline', 'Compare with baseline');

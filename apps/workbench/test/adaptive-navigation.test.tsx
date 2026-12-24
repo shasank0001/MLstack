@@ -230,7 +230,7 @@ test('project and study switches (including same study ID) reset page, pending, 
   });
 });
 
-test('classic to adaptive switch resets stale page/pending, keeps follow preference, and seeds baseline without spurious jump', async () => {
+test('disabling and re-enabling study navigation resets stale page/pending, keeps follow preference, and seeds baseline without spurious jump', async () => {
   await withNavigationHarness(async ({ host, render, selected, followChecked, click, toggleFollow }) => {
     const running = [{ id: 'r1', study_id: 's1', status: 'running' } as RunListItem];
     const completed = [{ id: 'r1', study_id: 's1', status: 'completed' } as RunListItem];
@@ -242,7 +242,7 @@ test('classic to adaptive switch resets stale page/pending, keeps follow prefere
     await toggleFollow();
     assert.equal(followChecked(), false);
 
-    // Switch to classic, then return to adaptive while a run is completed: no jump, reset to Chat, keep follow=false
+    // Leave study context (repo chat), then return to study while a run is completed: no jump, reset to Chat, keep follow=false
     await render({ enabled: false, snapshot: running });
     await render({ enabled: true, snapshot: completed });
     assert.equal(selected(), 'Chat');

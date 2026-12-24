@@ -3,19 +3,14 @@ export type ThemePreference = 'system' | 'light' | 'dark';
 export interface WorkbenchPreferences {
   theme: ThemePreference;
   sidebarHidden: boolean | null;
-  experimentsWidth: number;
   notificationsEnabled: boolean;
 }
 
 export const PREFERENCES_STORAGE_KEY = 'mlstack.workbench.prefs.v1';
-export const DEFAULT_EXPERIMENTS_WIDTH = 460;
-export const MIN_EXPERIMENTS_WIDTH = 340;
-export const MAX_EXPERIMENTS_WIDTH = 1000;
 
 export const DEFAULT_PREFERENCES: WorkbenchPreferences = {
   theme: 'system',
   sidebarHidden: null,
-  experimentsWidth: DEFAULT_EXPERIMENTS_WIDTH,
   notificationsEnabled: true,
 };
 
@@ -34,11 +29,6 @@ function getSafeStorage(override?: StorageLike | null): StorageLike | null {
     // Opaque-origin contexts (e.g. default JSDOM without url) throw SecurityError on localStorage.
     return null;
   }
-}
-
-export function clampExperimentsWidth(width: number): number {
-  if (!Number.isFinite(width)) return DEFAULT_EXPERIMENTS_WIDTH;
-  return Math.min(MAX_EXPERIMENTS_WIDTH, Math.max(MIN_EXPERIMENTS_WIDTH, Math.round(width)));
 }
 
 export function loadPreferences(storageOverride?: StorageLike | null): WorkbenchPreferences {
@@ -63,15 +53,11 @@ export function loadPreferences(storageOverride?: StorageLike | null): Workbench
         : DEFAULT_PREFERENCES.theme;
     const sidebarHidden =
       typeof obj.sidebarHidden === 'boolean' ? obj.sidebarHidden : DEFAULT_PREFERENCES.sidebarHidden;
-    const experimentsWidth =
-      typeof obj.experimentsWidth === 'number'
-        ? clampExperimentsWidth(obj.experimentsWidth)
-        : DEFAULT_PREFERENCES.experimentsWidth;
     const notificationsEnabled =
       typeof obj.notificationsEnabled === 'boolean'
         ? obj.notificationsEnabled
         : DEFAULT_PREFERENCES.notificationsEnabled;
-    return { theme, sidebarHidden, experimentsWidth, notificationsEnabled };
+    return { theme, sidebarHidden, notificationsEnabled };
   } catch {
     try {
       storage.removeItem(PREFERENCES_STORAGE_KEY);
@@ -92,7 +78,6 @@ export function savePreferences(
     const normalized: WorkbenchPreferences = {
       theme: prefs.theme === 'light' || prefs.theme === 'dark' ? prefs.theme : 'system',
       sidebarHidden: typeof prefs.sidebarHidden === 'boolean' ? prefs.sidebarHidden : null,
-      experimentsWidth: clampExperimentsWidth(prefs.experimentsWidth),
       notificationsEnabled: Boolean(prefs.notificationsEnabled),
     };
     storage.setItem(PREFERENCES_STORAGE_KEY, JSON.stringify(normalized));
@@ -118,31 +103,4 @@ export function applyDocumentTheme(theme: ThemePreference, isDark: boolean): voi
   if (typeof document === 'undefined' || !document.documentElement) return;
   document.documentElement.dataset.theme = isDark ? 'dark' : 'light';
   document.documentElement.dataset.themePref = theme;
-}
-
-const PREVIEW_LAYOUT_KEY = 'mlstack.adaptive';
-const layoutKey = (mock: boolean) => mock ? 'mlstack.adaptive.mock' : 'mlstack.adaptive.live';
-
-// Preserve both choices from the opt-in preview. Visiting a link never writes a preference.
-export function readAdaptiveChoice(mock: boolean): boolean | undefined {
-  if (typeof window === 'undefined') return;
-  const ui = new URLSearchParams(window.location.search).get('ui');
-  if (ui === 'adaptive' || ui === 'classic') return ui === 'adaptive';
-  try {
-    const storage = getSafeStorage();
-    const saved = storage?.getItem(layoutKey(mock)) ?? storage?.getItem(PREVIEW_LAYOUT_KEY);
-    if (saved === 'true' || saved === 'false') return saved === 'true';
-  } catch { /* Use the session default when storage is blocked. */ }
-  return undefined;
-}
-
-export function saveAdaptiveChoice(adaptive: boolean, mock: boolean) {
-  try { getSafeStorage()?.setItem(layoutKey(mock), String(adaptive)); } catch { /* Keep the in-memory choice. */ }
-  // Reconcile explicit bookmarks without reloading the composer. Desktop also
-  // uses this parameter to restore layout on a new loopback port.
-  try {
-    const url = new URL(window.location.href);
-    url.searchParams.set('ui', adaptive ? 'adaptive' : 'classic');
-    window.history.replaceState(window.history.state, '', url);
-  } catch { /* Some hosts disallow history changes. */ }
 }

@@ -964,7 +964,6 @@ export type ConversationDraft = {
 };
 
 export interface Conversation {
-  adaptiveLayout: boolean;
   tab: string;
   access: string;
   thread: Thread;
@@ -975,8 +974,6 @@ export interface Conversation {
   steeringDrafts?: Map<string, string>;
   steeringStatus?: Map<string, SteeringSubmitStatus>;
   dark?: boolean;
-  panelWidth?: number;
-  onPanelWidthChange?: (width: number) => void;
   notificationsEnabled?: boolean;
   onToggleNotifications?: () => void;
   onOpenStudyDashboard?: (studyId: string) => void;
@@ -993,7 +990,6 @@ export interface Conversation {
 }
 
 export interface StudyWorkspaceProps {
-  adaptiveLayout: boolean;
   remoteMonitor?: boolean;
   projectId: string;
   projectRoot: string;

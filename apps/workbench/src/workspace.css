@@ -58,13 +58,13 @@
 }
 .version-a :is(small, .thread-bar > span, summary, .search) { color: var(--muted); }
 .version-a :focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
-.version-a .bar, .version-a summary, .version-a :where(button:not(.experiments *):not(.study-dashboard *):not([class*="btn-"])) {
+.version-a .bar, .version-a summary, .version-a :where(button:not(.study-dashboard *):not([class*="btn-"])) {
   display: flex;
   align-items: center;
   gap: 9px;
 }
 .version-a .bar { min-height: 56px; flex-shrink: 0; }
-.version-a :where(button:not(.experiments *):not(.study-dashboard *):not([class*="btn-"])), .version-a summary, .version-a aside a {
+.version-a :where(button:not(.study-dashboard *):not([class*="btn-"])), .version-a summary, .version-a aside a {
   font: inherit;
   font-weight: 500;
   letter-spacing: inherit;
@@ -111,7 +111,7 @@
 .version-a .entry span, .version-a .thread-bar :is(b, span) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .version-a .entry small { margin-left: auto; font-size: .8em; }
 .version-a aside .entry-new { font-size: .87em; }
-.version-a :where(button:not(.experiments *):not(.study-dashboard *):not([class*="btn-"]):hover:not(:disabled)), .version-a :is(summary:hover, aside .entry[aria-current=true]) {
+.version-a :where(button:not(.study-dashboard *):not([class*="btn-"]):hover:not(:disabled)), .version-a :is(summary:hover, aside .entry[aria-current=true]) {
   background: var(--wash); color: var(--text);
 }
 .version-a .stage, .version-a .app-shell, .version-a .main-grid {
@@ -432,16 +432,6 @@
 .version-a .intro strong, .version-a .welcome h1 { font-size: 1.65em; letter-spacing: -.04em; margin: 8px 0; }
 .version-a .conversation .intro button, .version-a .welcome button { border: 1px solid var(--border); }
 .version-a .welcome, .version-a dialog form { display: grid; justify-items: start; gap: 12px; overflow-wrap: anywhere; }
-.version-a .experiments {
-  position: relative; max-width: 65%; overflow: auto; padding: 0 16px 16px;
-  background: var(--surface); border-left: 1px solid var(--border);
-}
-.version-a .experiments.full { position: absolute; inset: 0; width: 100% !important; max-width: none; z-index: 3; }
-.version-a .panel-bar { position: sticky; top: 0; background: var(--surface); z-index: 1; }
-.version-a .grip { position: sticky; top: 0; margin: 0 0 -16px -16px; width: 12px; min-height: 0; height: 0; cursor: ew-resize; touch-action: none; z-index: 2; }
-.version-a .grip::before { content: ""; position: absolute; inset: 0 0 auto; height: 90dvh; }
-.version-a .grip::after { content: ''; position: absolute; top: 40vh; left: 3px; background: var(--muted); width: 4px; height: 46px; border-radius: 6px; }
-.version-a .full .grip { display: none; }
 .version-a .run-links { display: flex; overflow: auto; justify-content: center; color: var(--accent); }
 .version-a dialog { background: var(--bg); color: var(--text); width: min(460px, 96vw); padding: 26px; border: 1px solid var(--border); border-radius: 16px; }
 .version-a dialog::backdrop { background: #0006; }
@@ -454,14 +444,11 @@
 .version-a:not(.dark) .conversation .hljs-keyword { color: #6247a3; }
 .version-a:not(.dark) .conversation :is(.hljs-string, .hljs-number) { color: #17604b; }
 @media (max-width: 1020px) {
-  .version-a .experiments { position: absolute; inset: 0 0 0 auto; z-index: 3; max-width: 100%; }
   .version-a .thread-bar > span { display: none; }
 }
 @media (max-width: 759px) {
   .version-a aside { position: absolute; inset: 0 auto 0 0; z-index: 4; width: min(315px, 96vw); box-shadow: 8px 0 24px #0002; }
   .version-a .sidebar-sheet-popup aside { position: static; width: 100%; height: 100%; box-shadow: none; }
-  .version-a .experiments { width: 100% !important; }
-  .version-a .grip { display: none; }
   .version-a .thread-bar { flex-wrap: wrap; gap: 2px; padding: 6px; }
   .version-a .thread-bar b { width: 100%; }
   .version-a .thread-bar .push { margin: 0 auto 0 0; }
@@ -488,17 +475,12 @@
   outline: none;
 }
 .version-a .evidence-anchor { scroll-margin-top: 58px; }
-.version-a .experiments:not(.full) .chart-grid { grid-template-columns: 1fr; }
-.version-a .experiments :is(.card-header, .tree-row, .run-list-row) { flex-wrap: wrap; overflow-wrap: anywhere; }
-.version-a .experiments .card { min-width: 0; }
 .version-a:not(.dark) .badge-ok { color: #166534; background: rgba(22, 163, 74, 0.12); border-color: rgba(22, 163, 74, 0.35); }
 .version-a:not(.dark) .badge-warn { color: #92400e; background: rgba(217, 119, 6, 0.12); border-color: rgba(217, 119, 6, 0.35); }
 .version-a:not(.dark) .badge-danger { color: #991b1b; background: rgba(220, 38, 38, 0.12); border-color: rgba(220, 38, 38, 0.35); }
 .version-a:not(.dark) .badge-accent { color: #075985; background: rgba(2, 132, 199, 0.12); border-color: rgba(2, 132, 199, 0.35); }
 .version-a:not(.dark) .badge-purple { color: #5b21b6; background: rgba(124, 58, 237, 0.12); border-color: rgba(124, 58, 237, 0.35); }
 .version-a:not(.dark) .tab-btn.active { color: #075985; background: rgba(2, 132, 199, 0.12); }
-.version-a .chat-readiness-strip { margin: 8px 12px 0; padding: 10px 12px; border: 1px solid var(--border); background: var(--surface); border-radius: 10px; flex-shrink: 0; }
-.version-a .chat-readiness-strip button { padding: 4px 10px; font-size: 12px; }
 .version-a:not(.dark) .modal-card { background: #ffffff; color: #0f172a; border-color: var(--border); }
 .version-a:not(.dark) .modal-card p { color: #334155 !important; }
 .version-a:not(.dark) .modal-card .diff-box { background: #f8fafc; color: #0f172a; border-color: var(--border); }
@@ -546,23 +528,6 @@
   border-bottom: 1px solid var(--border);
   background: var(--surface);
   flex-wrap: wrap;
-}
-.version-a .study-threads-bar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 18px;
-  background: var(--surface);
-  border-bottom: 1px solid var(--border);
-  overflow-x: auto;
-  flex-shrink: 0;
-}
-.version-a .study-thread-chip {
-  font-size: 12.5px !important;
-  padding: 4px 10px !important;
-  border: 1px solid var(--border) !important;
-  border-radius: 999px !important;
-  white-space: nowrap;
 }
 .version-a .study-main {
   overflow-y: auto;
@@ -893,9 +858,6 @@
   .version-a .study-header {
     padding: 8px 10px;
     gap: 6px;
-  }
-  .version-a .study-threads-bar {
-    padding: 6px 10px;
   }
   .version-a .browse-row {
     flex-direction: column;

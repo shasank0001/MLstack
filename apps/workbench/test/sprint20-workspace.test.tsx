@@ -2,7 +2,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import React, { act } from 'react';
 import { JSDOM } from 'jsdom';
-import { StudyResultsSummary } from '../src/components/StudyResultsSummary.js';
 import {
   loadPreferences,
   PREFERENCES_STORAGE_KEY,
@@ -15,10 +14,8 @@ import {
   dispatchBrowserNotification,
 } from '../src/notifications.js';
 import type {
-  ComparisonResponse,
   DecisionReportResponse,
   MlstackDesktopBridge,
-  RunListItem,
   StudyReadinessReport,
   StudySummary,
 } from '../src/types.js';
@@ -248,16 +245,25 @@ test('Sprint 20 (1): Study-first navigation opens Study dashboard with 0 chat th
 
     const text = env.host.textContent ?? '';
     assert.match(text, /Primary Sweep/);
-    assert.match(text, /Auto Mode & Slot Pool/);
-    assert.match(text, /Study Contract Readiness/);
-    assert.match(text, /Morning Summary/);
-    assert.match(text, /No completed val_loss result yet/);
-    assert.ok(![...env.host.querySelectorAll('summary')].some(el => el.textContent === 'Auto Mode & study readiness'));
+    assert.ok(env.host.querySelector('nav[aria-label="Study workspace"]'), 'Must render Adaptive study navigation');
     assert.ok(env.host.querySelector('section.study-dashboard'), 'Must open Study Dashboard directly with 0 threads');
     assert.ok(sseUrls.length >= 1);
     assert.match(sseUrls[0]!, /client_id=/);
     assert.match(sseUrls[0]!, /study=study-1/);
     assert.doesNotMatch(sseUrls[0]!, /thread_id=/, 'Study-first SSE must omit thread_id');
+
+    // Switch to Auto Mode and Review destinations in Adaptive study navigation
+    const navButtons = [...env.host.querySelectorAll<HTMLButtonElement>('nav[aria-label="Study workspace"] button')];
+    const autoBtn = navButtons.find(b => b.textContent?.trim() === 'Auto Mode')!;
+    assert.ok(autoBtn);
+    await act(async () => { autoBtn.click(); });
+    assert.match(env.host.textContent ?? '', /Auto Mode & Slot Pool/);
+    assert.match(env.host.textContent ?? '', /Study Contract Readiness/);
+
+    const reviewBtn = navButtons.find(b => b.textContent?.trim() === 'Review')!;
+    assert.ok(reviewBtn);
+    await act(async () => { reviewBtn.click(); });
+    assert.match(env.host.textContent ?? '', /Morning Summary/);
 
     const study2Btn = [...env.host.querySelectorAll<HTMLButtonElement>('button.study-entry')].find(b =>
       b.textContent?.includes('Ablation Study'),
@@ -270,81 +276,6 @@ test('Sprint 20 (1): Study-first navigation opens Study dashboard with 0 chat th
     assert.ok(navigationCalls >= 1, 'Switching studies must invoke POST /api/navigation');
     assert.match(env.host.querySelector('.study-header')?.textContent ?? '', /Ablation Study/);
     assert.ok(sseUrls.some(u => u.includes('study=study-2') && !u.includes('thread_id=')));
-    const dashboard = env.host.querySelector('section.study-dashboard')!;
-    assert.match(dashboard.firstElementChild?.textContent ?? '', /val_loss: 0.25.*-0.25 vs baseline/);
-    const inspector = dashboard.querySelector('[aria-label="Study runs"]')!;
-    const automation = [...dashboard.querySelectorAll('summary')].find(el => el.textContent === 'Auto Mode & study readiness')!.parentElement as HTMLDetailsElement;
-    assert.ok(inspector.compareDocumentPosition(automation) & env.dom.window.Node.DOCUMENT_POSITION_FOLLOWING);
-    assert.equal(automation.open, false);
-    assert.match(automation.textContent ?? '', /Study Contract Readiness/);
-  } finally {
-    await act(async () => root.unmount());
-    env.restore();
-  }
-});
-
-test('Classic study results keep the primary metric visible when baseline comparison is incompatible or unavailable', async () => {
-  const env = installDom();
-  const { createRoot } = await import('react-dom/client');
-  const root = createRoot(env.host);
-  const study = makeStudy('study-1', 'Primary Sweep');
-  const runs = ['candidate', 'run-base'].map((id, index): RunListItem => ({
-    id, study_id: study.id, parent_run_id: null, name: id, status: 'completed', protocol_epoch: 1,
-    metric: 'val_loss', direction: 'minimize', final_metric: null, final_value: index ? 0.5 : 0.25,
-    ingestion: 'complete', worktree_branch: null, diff_stats: null,
-  }));
-  try {
-    for (const comparison of [
-      { compatibility: 'not_directly_comparable', reasons: ['Different split: validation / test'], delta: -0.25 },
-      { compatibility: 'insufficient_information', delta: -0.25 },
-      null,
-    ]) {
-      let requests = 0;
-      await act(async () => root.render(React.createElement(StudyResultsSummary, {
-        study, runs, runsError: null, baselineRunId: 'run-base',
-        fetchCompare: async () => {
-          requests += 1;
-          if (!comparison) throw new Error('Comparison unavailable');
-          return comparison as ComparisonResponse;
-        },
-      })));
-      assert.equal(requests, 1);
-      assert.match(env.host.textContent ?? '', /val_loss: 0.25/);
-      assert.doesNotMatch(env.host.textContent ?? '', /vs baseline/);
-    }
-  } finally {
-    await act(async () => root.unmount());
-    env.restore();
-  }
-});
-
-test('Classic study results compare an adopted baseline without needing it in the current study run list', async () => {
-  const env = installDom();
-  const { createRoot } = await import('react-dom/client');
-  const root = createRoot(env.host);
-  const study = { ...makeStudy('study-2', 'Ablation Study'), root_run_id: 'adopted' };
-  const candidate: RunListItem = {
-    id: 'candidate', study_id: study.id, parent_run_id: null, name: 'Candidate', status: 'completed', protocol_epoch: 1,
-    metric: 'val_loss', direction: 'minimize', final_metric: null, final_value: 0.25,
-    ingestion: 'complete', worktree_branch: null, diff_stats: null,
-  };
-  const calls: Array<{ baseline: string[]; candidates: string[]; studyId: string }> = [];
-  const fetchCompare: React.ComponentProps<typeof StudyResultsSummary>['fetchCompare'] = async (baseline, candidates, options) => {
-    calls.push({ baseline, candidates, studyId: options.studyId });
-    return { compatibility: 'comparable', delta: -0.25 } as ComparisonResponse;
-  };
-  try {
-    await act(async () => root.render(React.createElement(StudyResultsSummary, {
-      study, runs: [candidate], runsError: null, baselineRunId: study.root_run_id, fetchCompare,
-    })));
-    assert.deepEqual(calls, [{ baseline: ['adopted'], candidates: ['candidate'], studyId: 'study-2' }]);
-    assert.match(env.host.textContent ?? '', /val_loss: 0.25.*-0.25 vs baseline/);
-
-    await act(async () => root.render(React.createElement(StudyResultsSummary, {
-      study: makeStudy('study-3', 'Next Study'), runs: [candidate], runsError: null, baselineRunId: 'adopted', fetchCompare,
-    })));
-    assert.equal(calls.length, 1, 'Do not compare a stale run after switching studies');
-    assert.doesNotMatch(env.host.textContent ?? '', /vs baseline/);
   } finally {
     await act(async () => root.unmount());
     env.restore();
@@ -532,8 +463,8 @@ test('Sprint 20 (3): DiffView toggles Unified/Split/Raw losslessly and EvidenceA
     assert.match(text, /95% CI \[0\.08, 0\.19\]/);
     assert.match(text, /n=5 mean \(rep 0\.72\)/);
     assert.match(text, /n=5 mean \(rep 0\.87\)/);
-    assert.equal(env.host.querySelector('.diff-view'), null, 'Review must not mount a diff by default');
-    assert.equal(env.host.querySelector('[aria-label="Selected run evidence"]'), null);
+    assert.equal(Boolean(env.host.querySelector('.diff-view')), false, 'Review must not mount a diff by default');
+    assert.equal(Boolean(env.host.querySelector('[aria-label="Selected run evidence"]')), false);
 
     await t.test('browser and paired Review can open the cumulative patch without approval access', async () => {
       const cumulativePatch = patch +
@@ -558,7 +489,7 @@ test('Sprint 20 (3): DiffView toggles Unified/Split/Raw losslessly and EvidenceA
         const disclosure = findPatch();
         assert.ok(disclosure);
         assert.equal(disclosure.open, false);
-        assert.equal(disclosure.querySelector('.diff-view'), null);
+        assert.equal(Boolean(disclosure.querySelector('.diff-view')), false);
         const toggle = () => act(async () => {
           await new Promise<void>(resolve => {
             disclosure.addEventListener('toggle', () => resolve(), { once: true });
@@ -570,12 +501,12 @@ test('Sprint 20 (3): DiffView toggles Unified/Split/Raw losslessly and EvidenceA
         await act(async () => { btn('Raw').click(); });
         assert.equal(disclosure.querySelector('[data-testid="diff-view-raw"]')?.textContent, cumulativePatch);
         await toggle();
-        assert.equal(disclosure.querySelector('.diff-view'), null);
+        assert.equal(Boolean(disclosure.querySelector('.diff-view')), false);
       }
       await renderReview(true, null);
-      assert.equal(findPatch(), undefined);
+      assert.equal(Boolean(findPatch()), false);
       await renderReview(true, cumulativePatch, 'another-study');
-      assert.equal(findPatch(), undefined);
+      assert.equal(Boolean(findPatch()), false);
     });
   } finally {
     await act(async () => root.unmount());
@@ -739,14 +670,13 @@ test('Sprint 20 (6): persisted preferences validate/clamp values, recover from c
   };
 
   savePreferences(
-    { theme: 'light', sidebarHidden: true, experimentsWidth: 1400, notificationsEnabled: false },
+    { theme: 'light', sidebarHidden: true, notificationsEnabled: false },
     memoryStorage,
   );
   const loaded = loadPreferences(memoryStorage);
   assert.deepEqual(loaded, {
     theme: 'light',
     sidebarHidden: true,
-    experimentsWidth: 1000,
     notificationsEnabled: false,
   });
 
@@ -754,7 +684,7 @@ test('Sprint 20 (6): persisted preferences validate/clamp values, recover from c
   memoryStorage.setItem(PREFERENCES_STORAGE_KEY, '{corrupt json');
   const recovered = loadPreferences(memoryStorage);
   assert.equal(recovered.theme, 'system');
-  assert.equal(recovered.experimentsWidth, 460);
+  assert.equal(recovered.sidebarHidden, null);
   assert.equal(memoryStorage.getItem(PREFERENCES_STORAGE_KEY), null);
 
   // Storage throwing SecurityError degrades safely

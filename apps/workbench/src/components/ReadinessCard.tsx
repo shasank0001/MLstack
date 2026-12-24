@@ -19,9 +19,7 @@ export interface ReadinessCardProps {
   readinessError?: string | null;
   onRetryReadiness?: () => void;
   busy: boolean;
-  compact?: boolean;
   theme?: 'dark' | 'light';
-  onOpenExperiments?: () => void;
   onPrepareApproveStudy: (studyId: string) => Promise<PreparedStudyApprovalResponse | null>;
   onApproveStudy: (studyId: string, prepared: PreparedStudyApprovalResponse) => Promise<void>;
   onPrepareApproveUnlock: (studyId: string) => Promise<PreparedUnlockApprovalResponse | null>;
@@ -224,9 +222,7 @@ export const ReadinessCard: React.FC<ReadinessCardProps> = ({
   readinessError = null,
   onRetryReadiness,
   busy,
-  compact = false,
   theme,
-  onOpenExperiments,
   onPrepareApproveStudy,
   onApproveStudy,
   onPrepareApproveUnlock,
@@ -280,7 +276,6 @@ export const ReadinessCard: React.FC<ReadinessCardProps> = ({
   }, [study?.id, shouldDefaultExpanded]);
 
   if (!study) {
-    if (compact) return null;
     return (
       <div className="card">
         <div className="card-header">
@@ -296,7 +291,7 @@ export const ReadinessCard: React.FC<ReadinessCardProps> = ({
   if (!readiness || readiness.study_id !== study.id) {
     if (readinessError) {
       return (
-        <div className={compact ? 'card chat-readiness-strip' : 'card'} role="alert">
+        <div className="card" role="alert">
           <div className="card-header">
             <h2 className="card-title">Study Contract Readiness</h2>
             <span className="badge badge-danger">unavailable</span>
@@ -312,7 +307,6 @@ export const ReadinessCard: React.FC<ReadinessCardProps> = ({
         </div>
       );
     }
-    if (compact) return null;
     return (
       <div className="card">
         <div className="card-header">
@@ -332,7 +326,6 @@ export const ReadinessCard: React.FC<ReadinessCardProps> = ({
         ? 'badge-warn'
         : 'badge-danger';
 
-  const blockers = readiness.checks.filter(c => c.status === 'fail');
   const desktop = !remoteMonitor && Boolean(getDesktopBridge()?.getBootstrap);
   const needsApproval = study.mode === 'autonomous' && !readiness.approved;
   const dialogCommand = buildDialogApprovalCommand(study);
@@ -347,7 +340,7 @@ export const ReadinessCard: React.FC<ReadinessCardProps> = ({
   };
   const reviewHint = !desktop && (needsApproval || study.pending_unlock) && (remoteMonitor ?
     <p className="muted">Review the {study.pending_unlock ? 'unlock' : 'study contract'} on Desktop. This phone can monitor, pause, steer, resume and stop.</p> :
-    <div className="readiness-cli-hint" style={{ marginTop: 6, marginBottom: compact ? 0 : 10 }}>
+    <div className="readiness-cli-hint" style={{ marginTop: 6, marginBottom: 10 }}>
       <span className="muted">
         Review this {study.pending_unlock ? 'unlock' : 'study'} in MLStack Desktop or run with <code className="mono">--dialog</code>:
       </span>
@@ -369,7 +362,6 @@ export const ReadinessCard: React.FC<ReadinessCardProps> = ({
   const approvalLabel = readiness.approved ? 'Approved' : 'Needs approval';
   const autoModeLabel = readiness.can_start_auto_mode ? 'Auto Mode ready' : 'Auto Mode blocked';
   const isCollapsible =
-    !compact &&
     readiness.approved &&
     !study.pending_unlock &&
     readiness.readiness !== 'blocked' &&
@@ -532,88 +524,6 @@ export const ReadinessCard: React.FC<ReadinessCardProps> = ({
       </ConfirmModal>
     </>
   );
-
-  if (compact) {
-    return (
-      <div className="card chat-readiness-strip" aria-label="Study readiness checklist">
-        <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-          <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
-            <strong style={{ fontSize: 13 }}>Contract: {study.title}</strong>
-            <span className={`badge ${readinessClass}`} data-readiness={readiness.readiness}>
-              {readinessLabel}
-            </span>
-            <span className={`badge ${readiness.approved ? 'badge-ok' : 'badge-warn'}`}>
-              {approvalLabel}
-            </span>
-            <span className={`badge ${readiness.can_start_auto_mode ? 'badge-ok' : 'badge-danger'}`}>
-              {autoModeLabel}
-            </span>
-            <span className="muted" style={{ fontSize: 12 }}>
-              {readiness.summary.pass} pass · {readiness.summary.warn} warn · {readiness.summary.fail} fail
-            </span>
-          </div>
-          <div className="row" style={{ gap: 6 }}>
-            <button type="button" onClick={() => setContractOpen(true)} disabled={busy || preparing}>
-              View full contract
-            </button>
-            {desktop && study.pending_unlock && (
-              <button
-                type="button"
-                className="btn-warn"
-                disabled={busy || preparing}
-                onClick={() => void handleOpenUnlockReview()}
-              >
-                Review Unlock
-              </button>
-            )}
-            {desktop && needsApproval && (
-              <button
-                type="button"
-                className="btn-ok"
-                disabled={busy || preparing || !canApprove}
-                onClick={() => void handleOpenApproveStudy()}
-              >
-                Approve Study
-              </button>
-            )}
-            {onOpenExperiments && (
-              <button type="button" onClick={onOpenExperiments}>
-                Supervise
-              </button>
-            )}
-          </div>
-        </div>
-        {readinessError && (
-          <div className="check-item" role="alert" style={{ marginTop: 6 }}>
-            <span className="badge badge-danger">refresh failed</span>
-            <span className="muted">Showing last loaded readiness — {readinessError}</span>
-            {onRetryReadiness && (
-              <button type="button" className="btn-ghost btn-compact" onClick={onRetryReadiness}>
-                Retry
-              </button>
-            )}
-          </div>
-        )}
-        {reviewHint}
-        {blockers.length > 0 && (
-          <div className="muted" style={{ fontSize: 12, marginTop: 6 }}>
-            <strong>Blockers:</strong>{' '}
-            {blockers
-              .slice(0, 2)
-              .map(b => `${b.label} (${b.message})`)
-              .join(' · ')}
-            {blockers.length > 2 ? ` · +${blockers.length - 2} more` : ''}
-          </div>
-        )}
-        {study.pending_unlock && (
-          <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>
-            <strong>Pending unlock ({study.pending_unlock.id}):</strong> {study.pending_unlock.reason}
-          </div>
-        )}
-        {modals}
-      </div>
-    );
-  }
 
   return (
     <div className="card">

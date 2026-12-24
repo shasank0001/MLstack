@@ -13,7 +13,6 @@ import { RunEvidence, type RunEvidenceProps } from './RunEvidence.js';
 import { EmptyState } from './ui/PanelState.js';
 
 export interface ExperimentInspectorProps {
-  adaptive?: boolean;
   slotPool?: SlotPoolStatus;
   projectId?: string | null;
   projectRoot?: string | null;
@@ -629,7 +628,7 @@ const RunDetailView: React.FC<{
 };
 
 export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
-  adaptive, slotPool,
+  slotPool,
   projectId = null,
   projectRoot = null,
   studyId,
@@ -661,9 +660,9 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState('all');
   const search = query.trim().toLowerCase();
-  const visible = adaptive ? runs.filter(run =>
+  const visible = runs.filter(run =>
     (filter === 'all' || run.status === filter) &&
-    [run.id, run.name, run.metric].some(field => field.toLowerCase().includes(search))) : runs;
+    [run.id, run.name, run.metric].some(field => field.toLowerCase().includes(search)));
   const [cancelTarget, setCancelTarget] = useState<RunListItem | null>(null);
   useEffect(() => {
     setCancelTarget(null);
@@ -681,8 +680,8 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
 
   const comparisonPanel = React.useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (adaptive && comparisonState.loading) comparisonPanel.current?.scrollIntoView?.({ block: 'start' });
-  }, [adaptive, comparisonState.loading]);
+    if (comparisonState.loading) comparisonPanel.current?.scrollIntoView?.({ block: 'start' });
+  }, [comparisonState.loading]);
 
   function compareToBaseline(candidate: string) {
     if (!baselineInStudy || !baselineRunId || candidate === baselineRunId) return;
@@ -720,23 +719,21 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
         <span className="badge">{runs.length} run{runs.length === 1 ? '' : 's'}</span>
       </div>
 
-      {adaptive && <>
-        {slotPool && <div className="pool-summary">
-          <b>{slotPool.mode.toUpperCase()} pool</b>
-          <span>{slotPool.free_slots} of {slotPool.effective_max_concurrent_runs} slots free</span>
-          <span>{slotPool.active_job_ids.length} active jobs</span>
-          {slotPool.leased_device_ids.length > 0 && <span>Leased devices {slotPool.leased_device_ids.join(', ')}</span>}
-        </div>}
-        <div className="run-filters">
-          <input type="search" placeholder="Find a run or metric" aria-label="Find a run or metric"
-            value={query} onChange={e => setQuery(e.target.value)}/>
-          <select aria-label="Run status" value={filter} onChange={e => setFilter(e.target.value)}>
-            <option value="all">All statuses</option>
-            {[...new Set([...runs.map(r => r.status), filter])].filter(v => v !== 'all').map(v => <option key={v}>{v}</option>)}
-          </select>
-          <small role="status">{visible.length} shown</small>
-        </div>
-      </>}
+      {slotPool && <div className="pool-summary">
+        <b>{slotPool.mode.toUpperCase()} pool</b>
+        <span>{slotPool.free_slots} of {slotPool.effective_max_concurrent_runs} slots free</span>
+        <span>{slotPool.active_job_ids.length} active jobs</span>
+        {slotPool.leased_device_ids.length > 0 && <span>Leased devices {slotPool.leased_device_ids.join(', ')}</span>}
+      </div>}
+      <div className="run-filters">
+        <input type="search" placeholder="Find a run or metric" aria-label="Find a run or metric"
+          value={query} onChange={e => setQuery(e.target.value)}/>
+        <select aria-label="Run status" value={filter} onChange={e => setFilter(e.target.value)}>
+          <option value="all">All statuses</option>
+          {[...new Set([...runs.map(r => r.status), filter])].filter(v => v !== 'all').map(v => <option key={v}>{v}</option>)}
+        </select>
+        <small role="status">{visible.length} shown</small>
+      </div>
       {/* Run summary list */}
       <div className="inspector-section" style={{ marginTop: 0 }}>
         <div className="muted" style={{ marginBottom: 6 }}>

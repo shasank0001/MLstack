@@ -106,7 +106,7 @@ test('Sprint 21 (1): api.ts caches window.mlstackDesktop.getBootstrap() in memor
       { url: 'http://127.0.0.1:44444/api/status', token: desktopToken },
     ]);
     assert.equal(env.dom.window.localStorage.length, 0, 'desktop token must never enter localStorage');
-    assert.equal(env.dom.window.document.querySelector('meta[name="mlstack-session-token"]'), null);
+    assert.equal(Boolean(env.dom.window.document.querySelector('meta[name="mlstack-session-token"]')), false);
 
     // Web fallback: removing desktop bridge uses <meta name="mlstack-session-token"> and relative URL.
     delete (env.dom.window as { mlstackDesktop?: MlstackDesktopBridge }).mlstackDesktop;

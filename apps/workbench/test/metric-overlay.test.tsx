@@ -289,7 +289,7 @@ test('MetricOverlay supports hover and keyboard inspection without fabricating m
     await act(async () => {
       svg.dispatchEvent(new env.dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
     });
-    assert.equal(env.host.querySelector('[data-testid="metric-overlay-crosshair"]'), null);
+    assert.equal(Boolean(env.host.querySelector('[data-testid="metric-overlay-crosshair"]')), false);
     assert.match(readout(), /Latest recorded/);
 
     // Pointer hover with mocked bounding rect snaps to step 15 (~75% across plot width)
@@ -317,7 +317,7 @@ test('MetricOverlay supports hover and keyboard inspection without fabricating m
     await act(async () => {
       svg.dispatchEvent(new env.dom.window.MouseEvent('mouseout', { bubbles: true, relatedTarget: env.host }));
     });
-    assert.equal(env.host.querySelector('[data-testid="metric-overlay-crosshair"]'), null);
+    assert.equal(Boolean(env.host.querySelector('[data-testid="metric-overlay-crosshair"]')), false);
   } finally {
     await act(async () => root.unmount());
     env.restore();
@@ -375,7 +375,7 @@ test('MetricOverlay distinguishes observation_order from training_step and block
     await act(async () => {
       root.render(React.createElement(MetricOverlay, { baseline: obsBase, candidate: stepCand }));
     });
-    assert.equal(env.host.querySelector('[data-testid="metric-overlay-svg"]'), null);
+    assert.equal(Boolean(env.host.querySelector('[data-testid="metric-overlay-svg"]')), false);
     assert.match(env.host.querySelector('[data-testid="metric-overlay-guard"]')?.textContent ?? '', /X-axis provenance mismatch/i);
   } finally {
     await act(async () => root.unmount());
@@ -443,7 +443,7 @@ test('MetricOverlay guards mismatched study, protocol, epoch, split_digest, same
       await act(async () => {
         root.render(React.createElement(MetricOverlay, { baseline: c.baseline, candidate: c.candidate }));
       });
-      assert.equal(env.host.querySelector('[data-testid="metric-overlay-svg"]'), null, `${c.label} must not render chart SVG`);
+      assert.equal(Boolean(env.host.querySelector('[data-testid="metric-overlay-svg"]')), false, `${c.label} must not render chart SVG`);
       const guard = env.host.querySelector('[data-testid="metric-overlay-guard"]');
       assert.ok(guard, `${c.label} must render guard block`);
       assert.match(guard.textContent ?? '', c.expectPattern, `${c.label} guard message mismatch`);
@@ -469,7 +469,7 @@ test('MetricOverlay guards empty, invalid, flat (including zero), and sparse sin
         }),
       );
     });
-    assert.equal(env.host.querySelector('[data-testid="metric-overlay-svg"]'), null);
+    assert.equal(Boolean(env.host.querySelector('[data-testid="metric-overlay-svg"]')), false);
     assert.match(env.host.querySelector('[data-testid="metric-overlay-empty"]')?.textContent ?? '', /No shared named metrics/i);
 
     // 2. All-invalid points
@@ -487,7 +487,7 @@ test('MetricOverlay guards empty, invalid, flat (including zero), and sparse sin
         }),
       );
     });
-    assert.equal(env.host.querySelector('[data-testid="metric-overlay-svg"]'), null);
+    assert.equal(Boolean(env.host.querySelector('[data-testid="metric-overlay-svg"]')), false);
     assert.match(env.host.querySelector('[data-testid="metric-overlay-empty"]')?.textContent ?? '', /2 invalid excluded/i);
 
     // 3. Flat series with genuine 0 + mixed invalid point filtered
@@ -528,8 +528,8 @@ test('MetricOverlay guards empty, invalid, flat (including zero), and sparse sin
         }),
       );
     });
-    assert.equal(env.host.querySelector('polyline[data-series="baseline"]'), null);
-    assert.equal(env.host.querySelector('polyline[data-series="candidate"]'), null);
+    assert.equal(Boolean(env.host.querySelector('polyline[data-series="baseline"]')), false);
+    assert.equal(Boolean(env.host.querySelector('polyline[data-series="candidate"]')), false);
     assert.equal(env.host.querySelectorAll('.metric-overlay-x-tick').length, 1);
     assert.equal(env.host.querySelector('.metric-overlay-x-tick text')?.textContent, '50');
     assert.match(env.host.querySelector('[data-testid="metric-overlay-notices"]')?.textContent ?? '', /single recorded observation/i);

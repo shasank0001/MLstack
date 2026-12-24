@@ -3,7 +3,7 @@ import { WorkspaceTools } from './components/WorkspaceTools.js';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Dialog as SheetDialog } from '@base-ui/react/dialog';
 import {
-  BarChart3, Inbox, ListChecks, Settings,
+  Inbox, ListChecks, Settings,
   FolderOpen,
   GitBranch,
   Monitor,
@@ -32,10 +32,7 @@ import {
 import { getDesktopBridge, requestBrowserNotificationPermission } from './notifications.js';
 import {
   applyDocumentTheme,
-  clampExperimentsWidth,
   loadPreferences,
-  readAdaptiveChoice,
-  saveAdaptiveChoice,
   nextThemePreference,
   resolveIsDark,
   savePreferences,
@@ -84,15 +81,13 @@ function createClientTabId(): string {
   return `tab-${Date.now().toString(16)}-${Math.random().toString(16).slice(2, 14)}`;
 }
 
-export function Icon({ kind }: { kind: 'panel' | 'search' | 'add' | 'edit' | 'study' | 'moon' | 'chart' }) {
+function Icon({ kind }: { kind: 'panel' | 'search' | 'add' | 'edit' | 'study' }) {
   switch (kind) {
     case 'panel': return <PanelLeft size={17} aria-hidden="true" />;
     case 'search': return <Search size={16} aria-hidden="true" />;
     case 'add': return <Plus size={17} aria-hidden="true" />;
     case 'edit': return <SquarePen size={16} aria-hidden="true" />;
     case 'study': return <GitBranch size={16} aria-hidden="true" />;
-    case 'moon': return <Moon size={16} aria-hidden="true" />;
-    case 'chart': return <BarChart3 size={16} aria-hidden="true" />;
   }
 }
 
@@ -472,16 +467,6 @@ export function VersionA({
   const initialPrefs = useMemo(() => loadPreferences(), []);
   const [registry, setRegistry] = useState<Registry>();
   const remoteMonitor = registry?.session_role === 'remote-monitor';
-  const mock = registry?.acp_mode === 'mock';
-  const savedLayout = useMemo(() => readAdaptiveChoice(mock), [mock]);
-  const [layoutChoice, setLayoutChoice] = useState<boolean>();
-  const adaptive = remoteMonitor || (layoutChoice ?? savedLayout ?? mock);
-  const layoutAction = adaptive ? 'Use classic layout' : 'Use adaptive layout';
-  const toggleLayout = useCallback(() => {
-    if (remoteMonitor) return;
-    setLayoutChoice(!adaptive);
-    saveAdaptiveChoice(!adaptive, mock);
-  }, [adaptive, remoteMonitor, mock]);
   const [registryFailure, setRegistryFailure] = useState<{ message: string; denied: boolean } | null>(null);
   const pairingEnded = remoteMonitor && registryFailure?.denied;
   const [views, setViews] = useState(new Map<string, Overview>());
@@ -565,10 +550,6 @@ export function VersionA({
       const next: WorkbenchPreferences = {
         ...prev,
         ...patch,
-        experimentsWidth:
-          patch.experimentsWidth !== undefined
-            ? clampExperimentsWidth(patch.experimentsWidth)
-            : prev.experimentsWidth,
       };
       savePreferences(next);
       return next;
@@ -605,13 +586,6 @@ export function VersionA({
   const toggleNotifications = useCallback(() => {
     updatePrefs({ notificationsEnabled: !prefs.notificationsEnabled });
   }, [prefs.notificationsEnabled, updatePrefs]);
-
-  const handlePanelWidthChange = useCallback(
-    (width: number) => {
-      updatePrefs({ experimentsWidth: width });
-    },
-    [updatePrefs],
-  );
 
   const supportsStudies = Boolean(renderStudy);
   const current = registry?.projects.find(p => p.id === project);
@@ -921,21 +895,12 @@ export function VersionA({
         onSelect: () => setSidebarHidden(prev => !prev),
       },
     );
-    if (adaptive) {
-      const tools = remoteMonitor ? ['Inbox'] as const : ['Inbox', 'Settings', 'Setup guide'] as const;
-      for (const target of tools) {
-        items.push({ id: 'nav:' + target, category: 'Navigation', title: 'Open ' + target,
-          onSelect: () => openTool(target) });
-      }
+    const tools = remoteMonitor ? ['Inbox'] as const : ['Inbox', 'Settings', 'Setup guide'] as const;
+    for (const target of tools) {
+      items.push({ id: 'nav:' + target, category: 'Navigation', title: 'Open ' + target,
+        onSelect: () => openTool(target) });
     }
     if (!remoteMonitor && registry) items.push(
-      {
-        id: 'appearance:layout',
-        category: 'Appearance',
-        title: layoutAction,
-        keywords: ['workspace', 'layout', 'version a', 'version c'],
-        onSelect: toggleLayout,
-      },
       {
         id: 'nav:add-project',
         category: 'Navigation',
@@ -1009,7 +974,7 @@ export function VersionA({
       },
     );
     return items;
-  }, [adaptive, registry, openTool, remoteMonitor, layoutAction, toggleLayout, projects, views, workspacePalette, hidden, current, view, study, prefs.theme, desktopEditors, select, selectStudy, renderStudy, setSidebarHidden, setTheme]);
+  }, [registry, openTool, remoteMonitor, projects, views, workspacePalette, hidden, current, view, study, prefs.theme, desktopEditors, select, selectStudy, renderStudy, setSidebarHidden, setTheme]);
 
   const availableThread =
     activeThread && view?.threads.find(t => t.id === activeThread.id && t.study_id === activeThread.study_id);
@@ -1078,8 +1043,8 @@ export function VersionA({
   const themeTitle = `Theme: ${prefs.theme} (click to cycle)`;
 
   const linkedThreadsForStudy = (studyId: string | null) =>
-    adaptive && studyId ? recent.forStudy(project, studyId, view?.threads ?? []) :
-      (view?.threads ?? []).filter(t => t.study_id === studyId);
+    studyId ? recent.forStudy(project, studyId, view?.threads ?? []) :
+      (view?.threads ?? []).filter(t => t.study_id === null);
 
   const guideDialog = (action: Action, target?: Study) => {
     setTool(null);
@@ -1145,7 +1110,7 @@ export function VersionA({
         }}/>
         {!remoteMonitor && <button type="button" aria-label="New thread" disabled={!current?.online || !view} onClick={() => current && create(current, study)}><Icon kind="edit"/></button>}
       </div>
-      {adaptive && projects.some(p => views.get(p.id)?.threads.some(t => t.archived)) && !query &&
+      {projects.some(p => views.get(p.id)?.threads.some(t => t.archived)) && !query &&
         <button type="button" className="archive-toggle" aria-pressed={showArchived}
           onClick={() => setShowArchived(!showArchived)}>{showArchived ? 'Hide' : 'Show'} archived conversations</button>}
       <div className="projects" onKeyDown={e => {
@@ -1157,7 +1122,7 @@ export function VersionA({
         {projects.map(p => {
           const v = views.get(p.id);
           const items = v?.threads.filter(t => matches(t) && (
-            !adaptive || !t.archived || showArchived || query || (activeThread?.id === t.id && project === p.id)
+            !t.archived || showArchived || query || (activeThread?.id === t.id && project === p.id)
           )) ?? [];
           if (query && !items.length && !v?.studies.some(matches)) return null;
           const active = p.id === project;
@@ -1237,13 +1202,12 @@ export function VersionA({
         })}
         {query && ![...views.values()].some(v => v.threads.some(matches) || v.studies.some(matches)) && <p>No matching studies or threads</p>}
       </div>
-      {(adaptive || remoteMonitor) && <div className="workspace-actions">
+      <div className="workspace-actions">
         <button type="button" onClick={() => openTool('Inbox')}><Inbox size={15}/>Inbox</button>
         {!remoteMonitor && <button type="button" onClick={() => openTool('Settings')}><Settings size={15}/>Settings</button>}
-      </div>}
+      </div>
       {remoteMonitor ? <p className="muted">Paired monitor · Use Desktop for chat, setup and approvals.</p> : <>
-      {adaptive && <button type="button" onClick={() => openTool('Setup guide')}><ListChecks size={15}/>Setup guide</button>}
-      <button type="button" disabled={!registry} onClick={toggleLayout}><Icon kind="panel" />{layoutAction}</button>
+      <button type="button" onClick={() => openTool('Setup guide')}><ListChecks size={15}/>Setup guide</button>
       <button type="button" onClick={() => setDialog({ action: 'Add project' })}><Icon kind="add"/>Add project</button>
       {isDesktopApp && (
         <button type="button" onClick={() => setPairModalOpen(true)}>
@@ -1296,7 +1260,6 @@ export function VersionA({
       />
       {activeView?.kind === 'study' && renderStudy && registry && current?.online && availableStudy ? (
         renderStudy({
-          adaptiveLayout: adaptive,
           remoteMonitor,
           projectId: current.id,
           projectRoot: current.root,
@@ -1326,7 +1289,6 @@ export function VersionA({
         })
       ) : resolvedThread && registry && current?.online ? (
         render({
-          adaptiveLayout: adaptive,
           thread: resolvedThread,
           projectRoot: current.root,
           editors: desktopEditors,
@@ -1339,8 +1301,6 @@ export function VersionA({
           temporary: !!registry.warning,
           initialized: view?.initialized ?? false,
           dark,
-          panelWidth: prefs.experimentsWidth,
-          onPanelWidthChange: handlePanelWidthChange,
           notificationsEnabled: prefs.notificationsEnabled,
           onToggleNotifications: toggleNotifications,
           onOpenStudyDashboard: renderStudy ? sid => selectStudy(current.id, sid) : undefined,

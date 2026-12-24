@@ -222,7 +222,7 @@ test('Sprint 24 Wave 3 (1): Base UI ConfirmModal focus/busy boundaries, run evid
         .dispatchEvent(new env.dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
       await new Promise(r => setTimeout(r, 20));
     });
-    assert.equal(env.host.querySelector('[role="menu"]'), null, 'Escape must close IDE menu');
+    assert.equal(Boolean(env.host.querySelector('[role="menu"]')), false, 'Escape must close IDE menu');
   } finally {
     delete (env.dom.window as { mlstackDesktop?: MlstackDesktopBridge }).mlstackDesktop;
     await act(async () => root.unmount());
@@ -259,7 +259,7 @@ test('Sprint 24 Wave 3 (2): Mobile <760px sidebar Sheet with tap-to-dismiss scri
     // At 390px mobile width, sidebar starts collapsed with Show sidebar trigger
     const showBtn = env.host.querySelector<HTMLButtonElement>('button[aria-label="Show sidebar"]')!;
     assert.ok(showBtn, 'Mobile viewport must show sidebar toggle');
-    assert.equal(env.host.querySelector('[data-testid="sidebar-sheet-backdrop"]'), null);
+    assert.equal(Boolean(env.host.querySelector('[data-testid="sidebar-sheet-backdrop"]')), false);
 
     // Opening mobile sidebar mounts Base UI Sheet with backdrop scrim
     await act(async () => {
@@ -276,7 +276,7 @@ test('Sprint 24 Wave 3 (2): Mobile <760px sidebar Sheet with tap-to-dismiss scri
       popup.dispatchEvent(new env.dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
       await new Promise(r => setTimeout(r, 40));
     });
-    assert.equal(env.host.querySelector('[data-testid="sidebar-sheet-backdrop"]'), null);
+    assert.equal(Boolean(env.host.querySelector('[data-testid="sidebar-sheet-backdrop"]')), false);
 
     // CommandPalette strictly strips any governance actions (approve/unlock/apply)
     const filtered = filterSafePaletteItems([

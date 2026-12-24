@@ -15,9 +15,10 @@ export interface RunEvidenceProps {
   onTabChange: (tab: RunEvidenceTab) => void;
   onRefresh: () => void;
   onLoadFullDiff?: () => void;
+  fullDiffRequested?: boolean;
 }
 
-export function RunEvidence({ runId, tab, evidence, metrics, theme, onTabChange, onRefresh, onLoadFullDiff }: RunEvidenceProps) {
+export function RunEvidence({ runId, tab, evidence, metrics, theme, onTabChange, onRefresh, onLoadFullDiff, fullDiffRequested = false }: RunEvidenceProps) {
   const diff = evidence.diff?.run_id === runId ? evidence.diff : null;
   const logs = evidence.logs?.run_id === runId ? evidence.logs : null;
 
@@ -69,8 +70,8 @@ export function RunEvidence({ runId, tab, evidence, metrics, theme, onTabChange,
           )}
       </Tabs.Panel>}
       {tab === 'diff' && <Tabs.Panel value="diff">
-        {evidence.loading ? <p className="muted" role="status">Loading evidence diff for {runId}…</p> :
-          evidence.diffError || !diff ? unavailable('diff', evidence.diffError) : (
+        {evidence.loading && !diff ? <p className="muted" role="status">Loading evidence diff for {runId}…</p> :
+          !diff ? unavailable('diff', evidence.diffError) : (
             <>
               <div className="row" style={{ marginBottom: 8, flexWrap: 'wrap' }}>
                 <span className="mono muted">run: {runId}</span>
@@ -82,8 +83,19 @@ export function RunEvidence({ runId, tab, evidence, metrics, theme, onTabChange,
                     {diff.mutable_diff.mutable_paths_only ? ' · mutable paths' : ''}
                   </span>
                 )}
-                <button type="button" className="btn-compact" onClick={onRefresh}>Refresh diff</button>
+                <button type="button" className="btn-compact" onClick={onRefresh} disabled={evidence.loading}>Refresh diff</button>
               </div>
+              {evidence.diffError && (
+                <div className="check-item" role="alert" style={{ marginBottom: 8 }}>
+                  <span className="badge badge-danger">full diff failed</span>
+                  <span className="muted">{evidence.diffError} (showing cached preview)</span>
+                  {onLoadFullDiff && (
+                    <button type="button" className="btn-ghost btn-compact" onClick={onLoadFullDiff} disabled={evidence.loading}>
+                      Retry full patch
+                    </button>
+                  )}
+                </div>
+              )}
               {diff.patch_truncated && (
                 <div className="check-item" style={{ marginBottom: 8 }}>
                   <span className="badge badge-warn">patch truncated</span>
@@ -91,10 +103,13 @@ export function RunEvidence({ runId, tab, evidence, metrics, theme, onTabChange,
                     {diff.patch_bytes && diff.patch_returned_bytes
                       ? `Showing ${diff.patch_returned_bytes.toLocaleString()} of ${diff.patch_bytes.toLocaleString()} bytes.`
                       : 'Large diff preview was truncated.'}
+                    {fullDiffRequested
+                      ? ` Exceeds Workbench cap — run \`mlctl diff ${runId} --full\` locally for the complete patch.`
+                      : ''}
                   </span>
-                  {onLoadFullDiff && (
-                    <button type="button" className="btn-ghost btn-compact" onClick={onLoadFullDiff}>
-                      Load full patch
+                  {onLoadFullDiff && !fullDiffRequested && (
+                    <button type="button" className="btn-ghost btn-compact" onClick={onLoadFullDiff} disabled={evidence.loading}>
+                      {evidence.loading ? 'Loading full patch…' : 'Load full patch'}
                     </button>
                   )}
                 </div>

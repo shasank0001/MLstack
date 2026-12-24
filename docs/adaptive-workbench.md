@@ -2,9 +2,7 @@
 
 ## Using Version C
 
-Run `node dist/mlctl.js ui --project /absolute/path --mock-acp` after building, or start Desktop with `--mock-acp`. A new offline workspace opens in Version C. Live sessions keep Version A by default. A paired phone always opens the supervision view. Conversations outside a study keep their chat layout.
-
-Choose **Use adaptive layout** or **Use classic layout** in the sidebar or command palette to switch in place. Classic opens Version A. A saved choice from the earlier preview still works. New choices are saved separately for mock and live sessions. Browsers remember them for the current origin. Desktop saves them with its window settings so they survive a new loopback port. A bookmark with `?ui=adaptive` or `?ui=classic` takes precedence for that visit. Opening a bookmark leaves saved choices unchanged.
+Run `node dist/mlctl.js ui --project /absolute/path --mock-acp` after building, or start Desktop. Both live and offline mock sessions use the Adaptive Workbench layout (the legacy Classic layout and `?ui=classic` toggle have been retired). A paired phone opens the supervision view. Conversations outside a study keep their chat layout.
 
 Open the command palette with **Ctrl+K** or **Cmd+K** and type the destination name. In a study, choose **Chat**, **Monitor**, **Review** or **Auto Mode**. Choose **Charts & lineage** for the full study history. **Settings**, **Setup guide** and **Inbox** are also available in the sidebar. Press **Ctrl+Shift+F** to focus search or **Ctrl+B** to toggle the sidebar.
 
@@ -79,6 +77,6 @@ Production should key follow preferences and pending destinations by project and
 
 The offline prototype is a single-study simulation. It uses seeded CIFAR-10 records, scripted replies, sample filenames, synthetic curves, a 20-epoch timer and tab-session storage where available. Budgets and commands are illustrative. There is no actual filesystem access, authentication, provider call, training, permission enforcement, branch creation or pairing. The session selector previews decision boundaries only. Real authorization must stay in the daemon.
 
-The production rollout starts with offline mock sessions. Keep live sessions opt-in and Version A available pending physical phone and network testing, real-provider error and execution checks, and a human-approved Desktop apply walkthrough. The daemon enforces source and command bindings, protocol checks and Desktop-only review decisions in both layouts.
+The Adaptive Workbench is now the sole Workbench layout (Classic layout and `?ui=classic` are retired). The daemon continues to enforce source and command bindings, protocol checks, and Desktop-only review decisions across all sessions.
 
 Run `node --test prototypes/adaptive.test.cjs` for transition coverage. Browser walkthroughs used 1366, 728 and 390 CSS pixel widths. These checks validate interaction behavior only.

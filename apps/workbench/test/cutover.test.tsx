@@ -433,30 +433,15 @@ test('Sprint 17 UI (2): SSE disconnect/reconnect shows Reconnecting and reconcil
       paletteInput.dispatchEvent(new env.dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
       await new Promise(r => setTimeout(r, 40));
     });
-    assert.equal(env.host.querySelector('input[aria-label="Command palette search"]'), null, 'Escape must close Command Palette');
-
-    // Open Experiments panel, then press Escape -> panel closes and focus returns to composer textarea
-    const expBtn = [...env.host.querySelectorAll('button')].find(b => b.textContent?.includes('Experiments'))!;
-    await act(async () => {
-      expBtn.click();
-      await new Promise(r => setTimeout(r, 40));
-    });
-    const expSection = env.host.querySelector('section[aria-label="Experiments"]')!;
-    assert.ok(expSection, 'Experiments panel must open');
-    await act(async () => {
-      expSection.dispatchEvent(new env.dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-      await new Promise(r => setTimeout(r, 20));
-    });
-    assert.equal(env.host.querySelector('section[aria-label="Experiments"]'), null, 'Escape must close Experiments panel');
-    const composer = env.host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]')!;
-    assert.equal(env.dom.window.document.activeElement, composer, 'Closing Experiments must restore focus to composer');
+    assert.equal(Boolean(env.host.querySelector('input[aria-label="Command palette search"]')), false, 'Escape must close Command Palette');
+    assert.ok(env.host.querySelector('nav[aria-label="Study workspace"]'), 'Study thread must render Adaptive study workspace nav');
   } finally {
     await act(async () => root.unmount());
     env.restore();
   }
 });
 
-test('layout defaults, existing choices and bookmarks keep the launch project in the common workspace', async () => {
+test('adaptive layout is always active regardless of legacy ui query params or saved layout keys and keeps the launch project', async () => {
   const { App } = await import('../src/App.js');
 
   const makeMockFetch = (mode?: string) => async (input: string | URL) => {
@@ -541,38 +526,25 @@ test('layout defaults, existing choices and bookmarks keep the launch project in
   }
 
   const { createRoot } = await import('react-dom/client');
-  for (const [mode, ui, saved, expected] of [
-    ['mock', '', null, true],
-    ['antigravity', '', null, false],
-    [undefined, '', null, false],
-    ['mock', '', 'false', false],
-    ['antigravity', '', 'true', true],
-    ['mock', 'classic', 'true', false],
-    ['antigravity', 'adaptive', 'false', true],
-    ['mock', 'unknown', 'broken', true],
+  for (const [mode, ui, saved] of [
+    ['mock', '', null],
+    ['antigravity', '', null],
+    ['mock', 'classic', 'false'],
+    ['antigravity', 'classic', 'false'],
   ] as const) {
     const env = installDom('http://127.0.0.1:4173/?keep=yes' + (ui ? '&ui=' + ui : '') + '#here');
-    const { localStorage, location } = env.dom.window;
+    const { localStorage } = env.dom.window;
     if (saved !== null) localStorage.setItem('mlstack.adaptive', saved);
     Object.assign(globalThis, { EventSource: NoopEventSource, fetch: makeMockFetch(mode) });
     const root = createRoot(env.host);
-    const layoutSwitch = (adaptive: boolean) => Array.from(env.host.querySelectorAll('aside button'))
-      .find(b => b.textContent?.trim() === (adaptive ? 'Use classic layout' : 'Use adaptive layout'));
     try {
       await act(async () => root.render(<App />));
-      const toggle = layoutSwitch(expected);
-      assert.ok(toggle, JSON.stringify({ mode, ui, saved, expected }));
-      assert.equal(localStorage.getItem('mlstack.adaptive'), saved);
-      assert.equal(env.host.querySelector('nav[aria-label="Study workspace"]'), null, 'repo chats stay chat-only');
-      assert.equal(env.host.querySelector('nav[aria-label="Projects and conversations"]'), null);
-      await act(async () => (toggle as HTMLButtonElement).click());
-      assert.ok(layoutSwitch(!expected));
-      const scope = mode === 'mock' ? 'mock' : 'live';
-      assert.equal(localStorage.getItem('mlstack.adaptive.' + scope), String(!expected));
-      assert.equal(localStorage.getItem('mlstack.adaptive.' + (scope === 'mock' ? 'live' : 'mock')), null);
-      assert.equal(new URLSearchParams(location.search).get('ui'), expected ? 'classic' : 'adaptive');
-      assert.equal(new URLSearchParams(location.search).get('keep'), 'yes');
-      assert.equal(location.hash, '#here');
+      const buttons = Array.from(env.host.querySelectorAll('aside button')).map(b => b.textContent?.trim());
+      assert.equal(buttons.includes('Use classic layout'), false, 'Classic layout toggle must be removed');
+      assert.equal(buttons.includes('Use adaptive layout'), false, 'Adaptive layout toggle must be removed');
+      assert.equal(buttons.includes('Inbox'), true, 'Adaptive workspace tools must always be available');
+      assert.equal(buttons.includes('Setup guide'), true, 'Setup guide must always be available');
+      assert.equal(Boolean(env.host.querySelector('nav[aria-label="Study workspace"]')), false, 'repo chats stay chat-only');
       assert.equal(env.host.querySelector('button.project[aria-current="true"]')?.getAttribute('title'), '/tmp/repo-launch');
     } finally {
       await act(async () => root.unmount());
@@ -666,26 +638,9 @@ test('Sprint 17 UI (4): AgentChat renders Model and Effort level selectors filte
         }),
       );
     });
-    assert.equal(env.host.querySelector('select[aria-label="Effort level"]'), null);
+    assert.equal(Boolean(env.host.querySelector('select[aria-label="Effort level"]')), false);
   } finally {
     await act(async () => root.unmount());
-    env.restore();
-  }
-});
-
-test('a layout switch works with blocked storage and leaves other URL state intact', async () => {
-  const env = installDom('http://127.0.0.1:4173/?study=sample#details');
-  const { readAdaptiveChoice, saveAdaptiveChoice } = await import('../src/preferences.js');
-  try {
-    Object.defineProperty(env.dom.window, 'localStorage', { get() { throw new Error('blocked'); } });
-    assert.equal(readAdaptiveChoice(false), undefined);
-    saveAdaptiveChoice(false, false);
-    assert.equal(readAdaptiveChoice(false), false);
-    assert.equal(env.dom.window.location.search, '?study=sample&ui=classic');
-    assert.equal(env.dom.window.location.hash, '#details');
-    saveAdaptiveChoice(true, false);
-    assert.equal(readAdaptiveChoice(false), true);
-  } finally {
     env.restore();
   }
 });

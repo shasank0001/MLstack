@@ -92,11 +92,11 @@ test('workspace.css does not override .btn-* or .study-dashboard buttons with tr
   const workspaceCss = readFileSync(resolve(process.cwd(), 'src/workspace.css'), 'utf8');
   assert.doesNotMatch(
     workspaceCss,
-    /\.version-a\s+button:not\(\.experiments\s+\*\)\s*[,{]/,
-    'High-specificity .version-a button:not(.experiments *) reset must be replaced with :where(...) excluding .study-dashboard and .btn-*',
+    /\.version-a\s+button:not\([^)]+\)\s*[,{]/,
+    'High-specificity .version-a button reset must be replaced with :where(...) excluding .study-dashboard and .btn-*',
   );
   assert.match(
     workspaceCss,
-    /\.version-a\s+:where\(button:not\(\.experiments\s+\*\):not\(\.study-dashboard\s+\*\):not\(\[class\*="btn-"\]\)\)/,
+    /\.version-a\s+:where\(button:not\(\.study-dashboard\s+\*\):not\(\[class\*="btn-"\]\)\)/,
   );
 });

@@ -94,7 +94,7 @@ test('assistant-ui renders scoped turns and routes composer, cancellation and re
     await render();
     assert.match(host.textContent!, /Antigravity · idle/);
     assert.equal(host.textContent!.match(/Final/g)?.length, 1);
-    assert.equal(host.querySelector('script, img, a'), null);
+    assert.equal(Boolean(host.querySelector('script, img, a')), false);
     assert.ok(host.querySelector('table'));
     assert.ok(host.querySelector('pre .hljs-keyword'));
     const proposed: string[] = [];

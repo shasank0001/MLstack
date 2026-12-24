@@ -35,7 +35,7 @@ test('study charts isolate failures, retry on demand and cancel hidden requests'
     await retry();
     assert.match(host.textContent!, /metrics unavailable/);
     assert.match(host.textContent!, /No runs recorded/);
-    assert.equal(host.querySelector('.chart-grid'), null);
+    assert.equal(Boolean(host.querySelector('.chart-grid')), false);
     await retry();
     assert.doesNotMatch(host.textContent!, /unavailable/);
     assert.ok(host.querySelector('.chart-grid'));

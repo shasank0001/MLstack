@@ -148,7 +148,6 @@ test('Sprint 16 UI (1): chat readiness checklist, full contract modal on approve
     act(async () => {
       root.render(
         <ReadinessCard
-          compact
           projectId={projectId}
           study={study}
           projectRoot="/tmp/repo-a"
@@ -171,14 +170,14 @@ test('Sprint 16 UI (1): chat readiness checklist, full contract modal on approve
     await renderCard('proj-1');
     assert.equal(btn('Review Unlock'), undefined);
     assert.match(host.textContent ?? '', /Desktop.*--dialog/);
-    assert.ok(btn('View full contract'));
+    assert.ok(btn('Full Contract'));
     Object.assign(dom.window, { mlstackDesktop: { getBootstrap: async () => ({ role: 'desktop-admin' }) } });
     await renderCard('proj-1');
-    assert.match(host.textContent ?? '', /Contract: LR Sweep/);
+    assert.match(host.textContent ?? '', /Study Contract Readiness/);
     assert.match(host.textContent ?? '', /Partially ready/);
 
     // Open Full Contract modal even though study is already approved
-    await act(async () => { btn('View full contract')!.click(); });
+    await act(async () => { btn('Full Contract')!.click(); });
     assert.match(host.textContent ?? '', /Lower learning rate improves validation accuracy/);
     assert.match(host.textContent ?? '', /run-base/);
     assert.match(host.textContent ?? '', /provenance=managed/);
@@ -203,7 +202,7 @@ test('Sprint 16 UI (1): chat readiness checklist, full contract modal on approve
 
     // Switching projects dismisses the open modal immediately
     await renderCard('proj-2');
-    assert.equal(host.querySelector('[role="dialog"]'), null);
+    assert.equal(Boolean(host.querySelector('[role="dialog"]')), false);
 
     // Re-open on proj-2 and click Confirm & Reject Unlock -> bound to approval_id + unlock_id
     await act(async () => { btn('Review Unlock')!.click(); });

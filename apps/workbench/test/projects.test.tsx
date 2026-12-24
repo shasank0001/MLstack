@@ -146,7 +146,7 @@ test('paired monitoring skips chat selection and hides the workspace when access
   };
   try {
     await act(async () => root.render(<VersionA render={() => <div>Unexpected chat</div>}
-      renderStudy={props => props.remoteMonitor && props.adaptiveLayout && <div>Monitoring {props.studyId}</div>}/>));
+      renderStudy={props => props.remoteMonitor && <div>Monitoring {props.studyId}</div>}/>));
     assert.match(host.textContent!, /Monitoring s/);
     assert.doesNotMatch(host.textContent!, /New thread|Private chat|New study|Add project|Unexpected chat|Setup guide/);
     assert.equal(requests.some(url => url.includes('/threads/')), false);
@@ -194,7 +194,7 @@ test('a temporary outage retries the registry and keeps the mounted conversation
     composer.value = 'unsent';
     await retry('overview');
     assert.match(host.textContent!, /Retrying/);
-    assert.equal(host.querySelector('textarea'), composer);
+    assert.equal(host.querySelector('textarea') === composer, true);
     await retry('');
     assert.doesNotMatch(host.textContent!, /Retrying/);
     assert.equal(host.querySelector('textarea')?.value, 'unsent');
