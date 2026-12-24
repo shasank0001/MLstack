@@ -1147,9 +1147,9 @@ test('MCP Study Dashboard shows a baseline delta only for matching evaluation pr
   try {
     const project = makeTempProject(work, 'proj');
     const store = new Store(project);
-    const addRun = (studyId: string, name: string, split: string, value: number) =>
-      importExternalRun(store, studyId, {
-        name, metric: 'val_acc', direction: 'maximize',
+    const addRun = (target: Store, studyId: string, name: string, split: string, value: number) =>
+      importExternalRun(target, studyId, {
+        schema_version: 1, name, metric: 'val_acc', direction: 'maximize',
         protocol: { dataset: 'data.csv', split, evaluation: 'acc' },
         metrics: [{ name: 'val_acc', step: 1, value }],
       });
@@ -1157,9 +1157,9 @@ test('MCP Study Dashboard shows a baseline delta only for matching evaluation pr
     try {
       opInit(store);
       studyId = createStudy(store, 'Metric sweep', 'Compare like with like').id;
-      const baseline = addRun(studyId, 'Baseline', 'validation', 0.5);
+      const baseline = addRun(store, studyId, 'Baseline', 'validation', 0.5);
       adoptBaselineRun(store, studyId, baseline.id);
-      addRun(studyId, 'Candidate', 'test', 0.75);
+      addRun(store, studyId, 'Candidate', 'test', 0.75);
     } finally {
       store.close();
     }
@@ -1182,11 +1182,7 @@ test('MCP Study Dashboard shows a baseline delta only for matching evaluation pr
       }
       const writer = new Store(project);
       try {
-        importExternalRun(writer, studyId, {
-          name: 'Matching candidate', metric: 'val_acc', direction: 'maximize',
-          protocol: { dataset: 'data.csv', split: 'validation', evaluation: 'acc' },
-          metrics: [{ name: 'val_acc', step: 1, value: 0.75 }],
-        });
+        addRun(writer, studyId, 'Matching candidate', 'validation', 0.75);
       } finally {
         writer.close();
       }
