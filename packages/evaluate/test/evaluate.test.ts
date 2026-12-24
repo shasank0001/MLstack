@@ -427,3 +427,43 @@ test('external experiment import validation surfaces provenance warnings and blo
   assert.equal(gate.eligible, false);
   assert.ok(gate.reasons.some(r => /evidence_provenance=reported/.test(r)));
 });
+
+test('buildReportData computes time/score Pareto frontier only across runs with both measurements', () => {
+  const fixture = loadFixture();
+  const timedFast = makeResult({ id: 'run-timed-fast', studyId: fixture.study.id, seed: 1, value: 1.8 });
+  timedFast.run.summary_metrics = { primary_final: 1.8, primary_best: 1.8, wall_time_sec: 10 };
+  const timedBetter = makeResult({ id: 'run-timed-better', studyId: fixture.study.id, seed: 1, value: 1.5 });
+  timedBetter.run.summary_metrics = { primary_final: 1.5, primary_best: 1.5, wall_time_sec: 25 };
+  const timedDominated = makeResult({ id: 'run-timed-dom', studyId: fixture.study.id, seed: 1, value: 1.9 });
+  timedDominated.run.summary_metrics = { primary_final: 1.9, primary_best: 1.9, wall_time_sec: 30 };
+  const untimedBest = makeResult({ id: 'run-untimed-best', studyId: fixture.study.id, seed: 1, value: 1.0 });
+  // No wall_time_sec on untimedBest (neither diagnostics nor summary_metrics)
+  untimedBest.run.diagnostics = undefined;
+  untimedBest.run.summary_metrics = undefined;
+
+  const report = buildReportData({
+    study: fixture.study,
+    results: [timedFast, timedBetter, timedDominated, untimedBest],
+  });
+
+  // Untimed run is excluded from pareto_points and must not knock measured runs off the frontier
+  assert.equal(report.pareto_points.length, 3);
+  const byId = new Map(report.pareto_points.map(p => [p.runId, p]));
+  assert.equal(byId.get('run-timed-fast')?.isPareto, true);
+  assert.equal(byId.get('run-timed-better')?.isPareto, true);
+  assert.equal(byId.get('run-timed-dom')?.isPareto, false);
+  assert.equal(byId.has('run-untimed-best'), false);
+
+  const rowById = new Map(report.rows.map(r => [r.id, r]));
+  assert.equal(rowById.get('run-timed-fast')?.is_pareto, true);
+  assert.equal(rowById.get('run-timed-better')?.is_pareto, true);
+  assert.equal(rowById.get('run-timed-dom')?.is_pareto, false);
+  assert.equal(rowById.get('run-untimed-best')?.is_pareto, false);
+
+  // Epoch series should match
+  assert.equal(report.epochs.length, 1);
+  const epById = new Map(report.epochs[0]!.pareto_points.map(p => [p.runId, p]));
+  assert.equal(epById.get('run-timed-fast')?.isPareto, true);
+  assert.equal(epById.get('run-timed-better')?.isPareto, true);
+  assert.equal(epById.get('run-timed-dom')?.isPareto, false);
+});
