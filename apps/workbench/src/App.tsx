@@ -11,6 +11,7 @@ import { ReplicationPlan } from './components/ReplicationPlan.js';
 import { ComparisonMetrics } from './components/ComparisonMetrics.js';
 import { RunLaunch } from './components/RunLaunch.js';
 import { ExperimentInspector } from './components/ExperimentInspector.js';
+import { StudyResultsSummary } from './components/StudyResultsSummary.js';
 import { ReadinessCard } from './components/ReadinessCard.js';
 import { RecoveryBanner } from './components/RecoveryBanner.js';
 import { ErrorBoundary } from './components/ui/ErrorBoundary.js';
@@ -1620,28 +1621,8 @@ function WorkspaceStage({
 
   const studyDetailsLoading = Boolean(selectedStudyId) && loadedStudyId !== selectedStudyId;
 
-  const experimentPanels = selectedStudyId ? (
-    studyDetailsLoading ? (
-      <LoadingState label="Loading study details…" />
-    ) : (
+  const automationPanels = selectedStudyId && (
     <>
-      {adaptive && (page === 'Automation' || page === 'Review') && activeAutoMode?.state === 'stopped' &&
-        !activeAutoMode.loop_active && activeAutoMode.study_id === selectedStudyId && (
-        <section className="card auto-outcome" aria-label="Auto Mode outcome">
-          <div>
-            <strong>Auto Mode stopped · {activeAutoMode.turns_executed} turns</strong>
-            <div className="muted">{activeAutoMode.last_error ||
-              activeAutoMode.last_stopped_reason?.replaceAll('_', ' ') || 'No reason reported'}</div>
-          </div>
-          {page === 'Review' && <button onClick={() => open('Automation')}>Coordinator details</button>}
-          <button onClick={() => open('Runs')}>Inspect runs</button>
-          {page === 'Automation' && <button onClick={() => {
-            setEvidenceTab('decision');
-            open('Review');
-          }}>Review evidence</button>}
-        </section>
-      )}
-      {(!adaptive || page === 'Automation') && (
       <ErrorBoundary title="Auto Mode & Slot Pool" resetKey={selectedStudyId}>
         <AutoModeBar
           projectId={projectId}
@@ -1706,9 +1687,6 @@ function WorkspaceStage({
           onCancelRun={handleCancelIndividualRun}
         />
       </ErrorBoundary>
-      )}
-
-      {(!adaptive || page === 'Automation') && (
       <ErrorBoundary title="Study Readiness" resetKey={selectedStudyId}>
         <ReadinessCard
           remoteMonitor={remoteMonitor}
@@ -1725,15 +1703,38 @@ function WorkspaceStage({
           onRejectUnlock={handleRejectUnlock}
         />
       </ErrorBoundary>
-      )}
+    </>
+  );
 
-      {(!adaptive || page === 'Charts') && (
-      <ErrorBoundary title="Charts & Lineage Tree" resetKey={selectedStudyId}>
-        <React.Suspense fallback={<LoadingState label="Loading study charts…" />}>
-          <StudyCharts key={JSON.stringify([projectId, selectedStudyId])} api={api}
-            studyId={selectedStudyId} runs={runs} selectedRunId={selectedRunId} onSelectRun={inspect} />
-        </React.Suspense>
-      </ErrorBoundary>
+  const experimentPanels = selectedStudyId ? (
+    studyDetailsLoading ? (
+      <LoadingState label="Loading study details…" />
+    ) : (
+    <>
+      {adaptive && (page === 'Automation' || page === 'Review') && activeAutoMode?.state === 'stopped' &&
+        !activeAutoMode.loop_active && activeAutoMode.study_id === selectedStudyId && (
+        <section className="card auto-outcome" aria-label="Auto Mode outcome">
+          <div>
+            <strong>Auto Mode stopped · {activeAutoMode.turns_executed} turns</strong>
+            <div className="muted">{activeAutoMode.last_error ||
+              activeAutoMode.last_stopped_reason?.replaceAll('_', ' ') || 'No reason reported'}</div>
+          </div>
+          {page === 'Review' && <button onClick={() => open('Automation')}>Coordinator details</button>}
+          <button onClick={() => open('Runs')}>Inspect runs</button>
+          {page === 'Automation' && <button onClick={() => {
+            setEvidenceTab('decision');
+            open('Review');
+          }}>Review evidence</button>}
+        </section>
+      )}
+      {adaptive && page === 'Automation' && automationPanels}
+      {!adaptive && (
+        <StudyResultsSummary
+          study={selectedStudy}
+          runs={runs}
+          runsError={runsError}
+          baselineRunId={baselineRunId}
+        />
       )}
 
       <div ref={evidenceAnchor} className="evidence-anchor" />
@@ -1793,6 +1794,22 @@ function WorkspaceStage({
           onCompareAggregationChange={handleCompareAggregationChange}
           onRunCompare={handleRunCompare}
         />
+      </ErrorBoundary>
+      )}
+
+      {!adaptive && (selectedStudy?.mode === 'autonomous' || selectedStudy?.pending_unlock ? automationPanels : (
+        <details key={selectedStudyId} className="card">
+          <summary>Auto Mode &amp; study readiness</summary>
+          <div className="column">{automationPanels}</div>
+        </details>
+      ))}
+
+      {(!adaptive || page === 'Charts') && (
+      <ErrorBoundary title="Charts & Lineage Tree" resetKey={selectedStudyId}>
+        <React.Suspense fallback={<LoadingState label="Loading study charts…" />}>
+          <StudyCharts key={JSON.stringify([projectId, selectedStudyId])} api={api}
+            studyId={selectedStudyId} runs={runs} selectedRunId={selectedRunId} onSelectRun={inspect} />
+        </React.Suspense>
       </ErrorBoundary>
       )}
 

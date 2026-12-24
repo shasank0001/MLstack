@@ -2,6 +2,7 @@ import { validateSpec } from '@mlstack/contracts';
 import {
   assertNoSecretPathSegments,
   evaluateStudyReadiness,
+  finalPrimaryMetric,
   hasTrustedRemoteApprovers,
   listRunCheckpoints,
   metricPoints,
@@ -13,6 +14,7 @@ import {
   type RemoteApprovalAction,
   type Run,
   type Store,
+  type Study,
 } from '@mlstack/engine';
 import { buildDecisionReportPreview, compareRunsStatistical } from '@mlstack/autonomy';
 import { inspectMachineDoctor } from '../doctor.js';
@@ -61,6 +63,32 @@ import type { McpHost } from './host.js';
 const MAX_WAIT_SECONDS = 50;
 const MAX_DIFF_PATCH_CHARS = 64 * 1024;
 const MAX_RETURNED_METRIC_POINTS = 250;
+
+function dashboardPrimaryResult(store: Store, study: Study | undefined) {
+  if (!study) return null;
+  const epoch = study.protocol_epoch ?? 1;
+  const metric = study.config?.metric;
+  for (const run of store.runsForStudy(study.id).reverse()) {
+    if (run.status !== 'completed' || (run.protocol_epoch ?? 1) !== epoch || (metric && run.spec.metric !== metric)) continue;
+    const value = finalPrimaryMetric(store, run);
+    if (value === null || !Number.isFinite(value)) continue;
+    let baselineValue: number | null = null;
+    if (study.root_run_id && study.root_run_id !== run.id) {
+      const baseline = store.run(study.root_run_id);
+      if (baseline.status === 'completed' && (baseline.protocol_epoch ?? 1) === epoch &&
+        baseline.spec.metric === run.spec.metric && baseline.spec.direction === run.spec.direction) {
+        baselineValue = finalPrimaryMetric(store, baseline);
+      }
+    }
+    return {
+      metric: run.spec.metric,
+      value,
+      run_name: run.spec.name,
+      delta_vs_baseline: baselineValue !== null && Number.isFinite(baselineValue) ? value - baselineValue : null,
+    };
+  }
+  return null;
+}
 
 function asObject(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value)
@@ -412,6 +440,7 @@ export async function dispatchMcpRequest(
             initialized: true,
             project_root: resolved.projectRoot,
             ...status,
+            primary_result: dashboardPrimaryResult(store, status.studies.length === 1 ? status.studies[0] : undefined),
             recent_runs: recent.runs,
             next_actions: buildNextActions(status, recent.runs),
           };
@@ -453,7 +482,7 @@ export async function dispatchMcpRequest(
           const readiness = evaluateStudyReadiness(store, studyId);
           const runs = opListRuns(store, { studyId, limit: runsLimit });
           const activeJobs = runs.runs.filter(r => r.status === 'active').map(r => r.id);
-          return { detail, readiness, runs, activeJobs };
+          return { detail, readiness, runs, activeJobs, primaryResult: dashboardPrimaryResult(store, detail.study) };
         });
         const daemonAuto = host.getAutoModeStatus
           ? await host.getAutoModeStatus(resolved.projectRoot, studyId).catch(() => null)
@@ -466,6 +495,7 @@ export async function dispatchMcpRequest(
           project_root: resolved.projectRoot,
           ...data.detail,
           readiness: data.readiness,
+          primary_result: data.primaryResult,
           recent_runs: data.runs.runs,
           total_runs: data.runs.total,
           state_summary: {

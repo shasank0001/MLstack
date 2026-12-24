@@ -195,7 +195,9 @@ test('Sprint 20 (1): Study-first navigation opens Study dashboard with 0 chat th
       }
       if (url.includes('/status')) {
         return Response.json({
-          studies: [makeStudy('study-1', 'Primary Sweep'), makeStudy('study-2', 'Ablation Study')],
+          studies: [makeStudy('study-1', 'Primary Sweep'), {
+            ...makeStudy('study-2', 'Ablation Study'), mode: 'interactive', config: undefined,
+          }],
           jobs: [],
           auto_mode: {},
           slot_pool: null,
@@ -214,7 +216,16 @@ test('Sprint 20 (1): Study-first navigation opens Study dashboard with 0 chat th
         return Response.json({ report: { study_id: sid, metric: 'val_loss', direction: 'minimize', epochs: [] }, jobs: [] });
       }
       if (url.includes('/decision')) return Response.json({ report: null, patch: null });
-      if (url.includes('/runs')) return Response.json({ total: 0, runs: [] });
+      if (url.includes('/runs')) {
+        const runs = url.includes('study-2') ? [
+          { id: 'run-new', name: 'Candidate', final_value: 0.25 },
+          { id: 'run-base', name: 'Baseline', final_value: 0.5 },
+        ].map(run => ({
+          ...run, study_id: 'study-2', status: 'completed', protocol_epoch: 1,
+          metric: 'val_loss', final_metric: null, ingestion: 'complete',
+        })) : [];
+        return Response.json({ total: runs.length, runs });
+      }
       return Response.json({});
     },
   });
@@ -233,6 +244,8 @@ test('Sprint 20 (1): Study-first navigation opens Study dashboard with 0 chat th
     assert.match(text, /Auto Mode & Slot Pool/);
     assert.match(text, /Study Contract Readiness/);
     assert.match(text, /Evidence Inspector & Morning Summary/);
+    assert.match(text, /No completed val_loss result yet/);
+    assert.ok(![...env.host.querySelectorAll('summary')].some(el => el.textContent === 'Auto Mode & study readiness'));
     assert.ok(env.host.querySelector('section.study-dashboard'), 'Must open Study Dashboard directly with 0 threads');
     assert.ok(sseUrls.length >= 1);
     assert.match(sseUrls[0]!, /client_id=/);
@@ -250,6 +263,13 @@ test('Sprint 20 (1): Study-first navigation opens Study dashboard with 0 chat th
     assert.ok(navigationCalls >= 1, 'Switching studies must invoke POST /api/navigation');
     assert.match(env.host.querySelector('.study-header')?.textContent ?? '', /Ablation Study/);
     assert.ok(sseUrls.some(u => u.includes('study=study-2') && !u.includes('thread_id=')));
+    const dashboard = env.host.querySelector('section.study-dashboard')!;
+    assert.match(dashboard.firstElementChild?.textContent ?? '', /val_loss: 0.25.*-0.25 vs baseline/);
+    const inspector = dashboard.querySelector('[aria-label="Study runs"]')!;
+    const automation = [...dashboard.querySelectorAll('summary')].find(el => el.textContent === 'Auto Mode & study readiness')!.parentElement as HTMLDetailsElement;
+    assert.ok(inspector.compareDocumentPosition(automation) & env.dom.window.Node.DOCUMENT_POSITION_FOLLOWING);
+    assert.equal(automation.open, false);
+    assert.match(automation.textContent ?? '', /Study Contract Readiness/);
   } finally {
     await act(async () => root.unmount());
     env.restore();

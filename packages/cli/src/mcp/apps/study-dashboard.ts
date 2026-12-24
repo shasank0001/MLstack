@@ -12,6 +12,8 @@ export function renderStudyDashboardHtml(): string {
 .legend-item { display: inline-flex; align-items: center; gap: 5px; }
 .swatch { width: 9px; height: 9px; border-radius: 2px; display: inline-block; }
 .runs-table td.num { font-variant-numeric: tabular-nums; font-family: var(--mono); }
+.operations summary { cursor: pointer; font-weight: 600; }
+.operations ul { margin-bottom: 0; }
 `,
     bodyHtml: `
 <div class="hdr">
@@ -21,19 +23,14 @@ export function renderStudyDashboardHtml(): string {
   </div>
   <div class="hdr-actions">
     <select id="study-select" style="display:none" aria-label="Select study"></select>
-    <select id="metric-select" style="display:none" aria-label="Select metric"></select>
     <button id="refresh-btn" class="btn" type="button">Refresh</button>
   </div>
 </div>
 <div id="notice" class="notice" style="display:none"></div>
-<div id="kpis" class="grid"></div>
-<div id="chart-card" class="card" style="display:none">
-  <div class="hdr" style="margin-bottom:6px">
-    <span style="font-weight:600;font-size:12.5px">Live Metric Curves</span>
-    <span id="chart-sub" class="muted" style="font-size:11px"></span>
-  </div>
-  <div id="chart" class="chart-wrap"></div>
-  <div id="legend" class="legend"></div>
+<div id="primary-result" class="card" style="display:none">
+  <div id="primary-label" class="kpi-label"></div>
+  <div id="primary-value" class="kpi-val"></div>
+  <div id="primary-context" class="kpi-sub"></div>
 </div>
 <div id="runs-card" class="card">
   <div class="hdr" style="margin-bottom:6px">
@@ -42,9 +39,26 @@ export function renderStudyDashboardHtml(): string {
   </div>
   <div id="runs-body" class="muted">Waiting for study snapshot...</div>
 </div>
+<div id="chart-card" class="card" style="display:none">
+  <div class="hdr" style="margin-bottom:6px">
+    <span style="font-weight:600;font-size:12.5px">Live Metric Curves</span>
+    <div class="hdr-actions">
+      <span id="chart-sub" class="muted" style="font-size:11px"></span>
+      <select id="metric-select" style="display:none" aria-label="Select metric"></select>
+    </div>
+  </div>
+  <div id="chart" class="chart-wrap"></div>
+  <div id="legend" class="legend"></div>
+</div>
+<details id="operations" class="card operations" style="display:none">
+  <summary id="operations-title">Study operations</summary>
+  <ul id="operations-items"></ul>
+</details>
 `,
     scriptBody: `
 const PALETTE = ['#2563eb', '#16a34a', '#d97706', '#dc2626', '#7c3aed', '#0891b2'];
+const formatMetric = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 5 });
+const formatDelta = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 5, signDisplay: 'exceptZero' });
 let projectRoot = null;
 let currentStudyId = null;
 let selectedMetric = null;
@@ -122,86 +136,74 @@ function renderData(data) {
     $('mode-badge').textContent = 'uninitialized';
     $('mode-badge').className = 'badge warn';
     showNotice(data.hint || 'Project is not initialized yet. Run mlctl init.', false);
-    $('kpis').innerHTML = '';
+    $('primary-result').style.display = 'none';
+    $('operations').style.display = 'none';
     $('runs-body').innerHTML = '<div class="muted">No ledger initialized yet.</div>';
     $('chart-card').style.display = 'none';
     MLStackBridge.reportHeight();
     return;
   }
 
-  const study = data.study || (Array.isArray(data.studies) && data.studies[0]) || null;
-  if (Array.isArray(data.studies) && data.studies.length > 1) {
+  const studies = Array.isArray(data.studies) ? data.studies : [];
+  const study = data.study || (studies.length === 1 ? studies[0] : null);
+  if (studies.length > 1) {
     const sel = $('study-select');
     sel.style.display = 'inline-block';
-    sel.innerHTML = data.studies.map(s => '<option value="' + MLStackBridge.esc(s.id) + '">' + MLStackBridge.esc(s.title || s.id) + '</option>').join('');
-    if (currentStudyId) sel.value = currentStudyId;
+    sel.innerHTML = '<option value="">Project overview</option>' +
+      studies.map(s => '<option value="' + MLStackBridge.esc(s.id) + '">' + MLStackBridge.esc(s.title || s.id) + '</option>').join('');
+    sel.value = '';
   }
   if (study && study.id) currentStudyId = study.id;
 
-  const titleText = study ? (study.title || study.id) : 'MLStack Project';
+  const titleText = study ? (study.title || study.id) : 'MLStack Project Overview';
   $('title').textContent = titleText;
 
   const stateSummary = data.state_summary || null;
   const studyStatus = (stateSummary && stateSummary.study_status) || (study && study.status) || 'active';
   const studyMode = (stateSummary && stateSummary.study_mode) || (study && study.mode) || 'interactive';
   const badge = $('mode-badge');
-  badge.textContent = studyMode + ' · ' + studyStatus;
-  badge.className = 'badge ' + MLStackBridge.statusTone(studyStatus);
+  badge.textContent = study ? studyMode + ' · ' + studyStatus : 'Project';
+  badge.className = 'badge ' + (study ? MLStackBridge.statusTone(studyStatus) : 'accent');
 
   const runs = Array.isArray(data.recent_runs) ? data.recent_runs : [];
-  const activeCount = runs.filter(r => r.status === 'active').length;
-  const completedCount = runs.filter(r => r.status === 'completed').length;
-  const proposedCount = runs.filter(r => r.status === 'proposed').length;
-  const budget = data.budget_usage || null;
-  const slots = data.slot_pool || null;
-
-  const kpis = [];
-  kpis.push({
-    label: 'Runs',
-    val: String(data.total_runs != null ? data.total_runs : runs.length),
-    sub: activeCount + ' active · ' + proposedCount + ' proposed · ' + completedCount + ' done',
-  });
-  if (stateSummary) {
-    kpis.push({
-      label: 'Auto Controller',
-      val: stateSummary.controller_loop_active ? 'Running' : (stateSummary.controller_daemon_running ? 'Idle' : 'Offline'),
-      sub: stateSummary.controller_daemon_running ? 'mlstackd reachable' : 'No live daemon',
-    });
-  }
-  if (budget && budget.max_runs) {
-    const pct = Math.min(100, Math.round(((budget.runs_used || 0) / budget.max_runs) * 100));
-    kpis.push({
-      label: 'Run Budget',
-      val: (budget.runs_used || 0) + ' / ' + budget.max_runs,
-      sub: pct + '% used',
-      bar: pct,
-    });
-  }
-  if (slots && typeof slots.max_slots === 'number') {
-    kpis.push({
-      label: 'GPU / Exec Slots',
-      val: (slots.occupied_slots || 0) + ' / ' + slots.max_slots,
-      sub: (slots.available_slots != null ? slots.available_slots : 0) + ' free',
-    });
-  }
-  if (study && study.protocol_epoch) {
-    kpis.push({ label: 'Protocol Epoch', val: 'v' + study.protocol_epoch, sub: study.id });
+  const primary = data.primary_result;
+  $('primary-result').style.display = primary ? 'block' : 'none';
+  if (primary) {
+    const delta = primary.delta_vs_baseline;
+    $('primary-label').textContent = 'Primary metric · ' + primary.metric;
+    $('primary-value').textContent = formatMetric.format(primary.value);
+    $('primary-context').textContent = 'Latest completed result · ' + primary.run_name +
+      (Number.isFinite(delta) ? ' · ' + formatDelta.format(delta) + ' vs baseline' : '');
   }
 
-  $('kpis').innerHTML = kpis.map(k =>
-    '<div class="kpi"><div class="kpi-label">' + MLStackBridge.esc(k.label) + '</div>'
-    + '<div class="kpi-val">' + MLStackBridge.esc(k.val) + '</div>'
-    + '<div class="kpi-sub">' + MLStackBridge.esc(k.sub || '') + '</div>'
-    + (k.bar != null ? '<div class="bar-track"><div class="bar-fill" style="width:' + k.bar + '%"></div></div>' : '')
-    + '</div>'
-  ).join('');
+  const slots = data.slot_pool;
+  const operations = [];
+  if (slots?.active_job_ids?.length > 0 || stateSummary?.controller_loop_active) {
+    if (slots) operations.push(slots.mode.toUpperCase() + ' capacity: ' + slots.free_slots + ' of ' +
+      slots.effective_max_concurrent_runs + ' slots free');
+    if (stateSummary?.controller_loop_active) operations.push('Auto Mode is running');
+    const budget = data.budget_usage;
+    if (studyMode === 'autonomous' && budget?.max_runs) {
+      operations.push('Run budget: ' + budget.runs_used + ' of ' + budget.max_runs + ' used');
+    }
+  }
+  const blockers = study && studyMode === 'autonomous' ?
+    (data.readiness?.checks || []).filter(check => check.status === 'fail') : [];
+  for (const blocker of blockers) operations.push(blocker.label + ': ' + blocker.message);
+  $('operations').style.display = operations.length > 0 ? 'block' : 'none';
+  $('operations-title').textContent = blockers.length ?
+    'Study operations · ' + blockers.length + (blockers.length === 1 ? ' setup blocker' : ' setup blockers') :
+    'Study operations';
+  $('operations-items').innerHTML = operations.map(item => '<li>' + MLStackBridge.esc(item) + '</li>').join('');
 
-  $('runs-sub').textContent = runs.length + ' shown';
+  const shown = runs.slice(0, 12);
+  const total = data.total_runs ?? data.runs_count ?? runs.length;
+  $('runs-sub').textContent = shown.length < total ? shown.length + ' of ' + total + ' shown' : shown.length + ' shown';
   if (runs.length === 0) {
     $('runs-body').innerHTML = '<div class="muted">No runs recorded yet. Propose a run to begin.</div>';
   } else {
     $('runs-body').innerHTML = '<table class="runs-table"><thead><tr><th>Run</th><th>Status</th><th>Metric</th><th>Value</th><th>Ingestion</th></tr></thead><tbody>'
-      + runs.slice(0, 12).map(r => {
+      + shown.map(r => {
         const val = r.final_metric && typeof r.final_metric.value === 'number' ? MLStackBridge.fmtNum(r.final_metric.value, 4) : '—';
         return '<tr><td><div><strong>' + MLStackBridge.esc(r.name) + '</strong></div><div class="mono muted">' + MLStackBridge.esc(r.id) + '</div></td>'
           + '<td><span class="badge ' + MLStackBridge.statusTone(r.status) + '">' + MLStackBridge.esc(r.status) + '</span></td>'
