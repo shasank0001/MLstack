@@ -645,8 +645,12 @@ select, input[type='text'], textarea {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  max-height: 220px;
-  overflow-y: auto;
+}
+
+.run-list-item {
+  display: flex;
+  gap: 6px;
+  align-items: center;
 }
 
 .run-list-row {
@@ -654,13 +658,15 @@ select, input[type='text'], textarea {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  width: 100%;
+  flex: 1;
+  min-width: 0;
   text-align: left;
   padding: 7px 9px;
   border-radius: 6px;
   background: var(--surface-alt);
   border: 1px solid var(--border);
   flex-wrap: wrap;
+  overflow-wrap: anywhere;
 }
 
 .run-list-row.selected {
@@ -668,21 +674,29 @@ select, input[type='text'], textarea {
   outline: 1px solid var(--accent);
 }
 
-.outcome-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-  gap: 8px;
-  margin-bottom: 10px;
+.run-list-metric {
+  font-size: 12px;
 }
 
-.outcome-box {
-  background: var(--surface-alt);
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 7px 9px;
-  font-size: 12px;
-  min-width: 0;
+.run-exceptions:not(:empty) {
+  margin-top: 8px;
+}
+
+.inspector-detail .check-item {
+  flex-wrap: wrap;
+}
+
+.inspector-detail {
   overflow-wrap: anywhere;
+}
+
+.run-details > summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.run-details[open] > summary {
+  margin-bottom: 8px;
 }
 
 .single-observation {
