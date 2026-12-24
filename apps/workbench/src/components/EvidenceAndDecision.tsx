@@ -7,6 +7,7 @@ import type {
   PreparedApplyApprovalResponse,
 } from '../types.js';
 import { ConfirmModal } from './ConfirmModal.js';
+import { DiffView } from './DiffView.js';
 import { EmptyState } from './ui/PanelState.js';
 
 export interface AppliedBranchResult {
@@ -50,6 +51,21 @@ function fmtWallSec(sec: number): string {
   const m = Math.floor(sec / 60);
   const s = Math.round(sec % 60);
   return `${m}m ${s}s`;
+}
+
+function StudyBasePatch({ patch, theme }: { patch: string; theme?: 'dark' | 'light' }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <details onToggle={event => setOpen(event.currentTarget.open)}>
+      <summary>Candidate patch against study base</summary>
+      {open && (
+        <>
+          <p className="muted">Includes inherited changes from earlier runs, unlike a parent-relative run diff.</p>
+          <DiffView patch={patch} theme={theme} label="Study-base candidate patch" />
+        </>
+      )}
+    </details>
+  );
 }
 
 export const EvidenceAndDecision: React.FC<EvidenceAndDecisionProps> = ({
@@ -349,6 +365,13 @@ export const EvidenceAndDecision: React.FC<EvidenceAndDecisionProps> = ({
             </div>
           )}
 
+          {recommended && decision.patch && (
+            <StudyBasePatch
+              key={JSON.stringify([projectId, studyId, recommended.id])}
+              patch={decision.patch}
+              theme={theme}
+            />
+          )}
           <details>
             <summary>Full report</summary>
             <pre className="diff-box">{report.markdown}</pre>
