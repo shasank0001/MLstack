@@ -118,7 +118,7 @@ Commands (read-only commands read .mlstack/ledger.db directly in WAL mode):
   mlctl runs [--study <study_id>] [--status <status>] [--limit <n>]
   mlctl runs tree [--study <study_id>]
   mlctl tree [--study <study_id>]
-  mlctl diff <run_id>
+  mlctl diff <run_id> [--full]
   mlctl compare <baseline_id> <candidate_id> [--aggregation final|best|mean] [--seed <int>]
   mlctl compare --baseline <id1,id2,...> --candidate <id3,id4,...> [--aggregation final|best|mean] [--seed <int>]
   mlctl logs <run_id> [--tail <bytes>]
@@ -423,6 +423,7 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
       'passphrase-dialog': { type: 'boolean', default: false },
       'no-passphrase': { type: 'boolean', default: false },
       force: { type: 'boolean', default: false },
+      full: { type: 'boolean', default: false },
       action: { type: 'string' },
       target: { type: 'string' },
       ttl: { type: 'string' },
@@ -947,7 +948,7 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
 
       case 'diff': {
         const runId = required(sub ?? values.run, '<run_id>');
-        return { code: 0, output: opRunDiff(store, runId) };
+        return { code: 0, output: opRunDiff(store, runId, { full: Boolean(values.full) }) };
       }
 
       case 'compare': {

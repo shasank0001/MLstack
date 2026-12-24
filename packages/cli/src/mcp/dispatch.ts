@@ -17,6 +17,7 @@ import {
 import { buildDecisionReportPreview, compareRunsStatistical } from '@mlstack/autonomy';
 import { inspectMachineDoctor } from '../doctor.js';
 import {
+  countRunStatuses,
   opAdoptBaseline,
   opCreateStudy,
   opFindPromotableCandidates,
@@ -60,6 +61,7 @@ import type { McpHost } from './host.js';
 
 const MAX_WAIT_SECONDS = 50;
 const MAX_DIFF_PATCH_CHARS = 64 * 1024;
+const MAX_FULL_DIFF_PATCH_CHARS = 4 * 1024 * 1024;
 const MAX_RETURNED_METRIC_POINTS = 250;
 
 function asObject(value: unknown): Record<string, unknown> {
@@ -408,10 +410,15 @@ export async function dispatchMcpRequest(
         const payload = host.withReadStore(resolved.projectRoot, store => {
           const status = opStatus(store, studyId);
           const recent = opListRuns(store, { studyId, limit: 10 });
+          const scopedStudy = studyId ? (status.studies[0] ?? null) : null;
           return {
             initialized: true,
             project_root: resolved.projectRoot,
+            scope: studyId ? ('study' as const) : ('project' as const),
+            study_id: studyId ?? null,
+            ...(scopedStudy ? { study: scopedStudy } : {}),
             ...status,
+            total_runs: status.runs_count,
             recent_runs: recent.runs,
             next_actions: buildNextActions(status, recent.runs),
           };
@@ -452,8 +459,10 @@ export async function dispatchMcpRequest(
           const detail = opShowStudy(store, studyId);
           const readiness = evaluateStudyReadiness(store, studyId);
           const runs = opListRuns(store, { studyId, limit: runsLimit });
-          const activeJobs = runs.runs.filter(r => r.status === 'active').map(r => r.id);
-          return { detail, readiness, runs, activeJobs };
+          const allStudyRuns = store.runsForStudy(studyId);
+          const runStatusCounts = countRunStatuses(allStudyRuns);
+          const activeJobs = allStudyRuns.filter(r => r.status === 'active').map(r => r.id);
+          return { detail, readiness, runs, runStatusCounts, activeJobs };
         });
         const daemonAuto = host.getAutoModeStatus
           ? await host.getAutoModeStatus(resolved.projectRoot, studyId).catch(() => null)
@@ -464,10 +473,12 @@ export async function dispatchMcpRequest(
             : null;
         return okTool({
           project_root: resolved.projectRoot,
+          scope: 'study' as const,
           ...data.detail,
           readiness: data.readiness,
           recent_runs: data.runs.runs,
           total_runs: data.runs.total,
+          run_status_counts: data.runStatusCounts,
           state_summary: {
             study_status: data.detail.study.status ?? 'active',
             study_mode: data.detail.study.mode ?? 'interactive',
@@ -1074,19 +1085,23 @@ export async function dispatchMcpRequest(
           const promotable = opFindPromotableCandidates(store, studyId);
           const sanitizedPatch =
             preview.patch !== null ? sanitizePublicLogText(preview.patch) : null;
+          const patchBytes = sanitizedPatch !== null ? Buffer.byteLength(sanitizedPatch, 'utf8') : 0;
           const patchTruncated = Boolean(
             sanitizedPatch && sanitizedPatch.length > MAX_DIFF_PATCH_CHARS,
           );
+          const finalPatch = patchTruncated
+            ? sanitizedPatch!.slice(0, MAX_DIFF_PATCH_CHARS)
+            : sanitizedPatch;
           return {
             project_root: resolved.projectRoot,
             read_only: true,
             untrusted_output: true,
             report: preview.report,
             promotable_candidates: promotable.candidates,
-            patch: patchTruncated
-              ? sanitizedPatch!.slice(0, MAX_DIFF_PATCH_CHARS)
-              : sanitizedPatch,
+            patch: finalPatch,
             patch_truncated: patchTruncated,
+            patch_bytes: patchBytes,
+            patch_returned_bytes: finalPatch !== null ? Buffer.byteLength(finalPatch, 'utf8') : 0,
           };
         });
         return okTool(payload);
@@ -1096,15 +1111,23 @@ export async function dispatchMcpRequest(
         const resolved = await host.resolveProject(args);
         const runId = typeof args.run_id === 'string' ? args.run_id.trim() : '';
         if (!runId) return errTool('run_id is required');
-        const diff = host.withReadStore(resolved.projectRoot, store => opRunDiff(store, runId));
-        const sanitizedPatch = diff.patch ? sanitizePublicLogText(diff.patch) : null;
-        const patchTruncated = Boolean(sanitizedPatch && sanitizedPatch.length > MAX_DIFF_PATCH_CHARS);
+        const full = args.full === true;
+        const charLimit = full ? MAX_FULL_DIFF_PATCH_CHARS : MAX_DIFF_PATCH_CHARS;
+        const diff = host.withReadStore(resolved.projectRoot, store =>
+          opRunDiff(store, runId, { full, maxBytes: full ? MAX_FULL_DIFF_PATCH_CHARS : 256 * 1024 }),
+        );
+        const sanitizedPatch = diff.patch !== null ? sanitizePublicLogText(diff.patch) : null;
+        const slicedByChars = Boolean(sanitizedPatch && sanitizedPatch.length > charLimit);
+        const patchTruncated = Boolean(diff.patch_truncated || slicedByChars);
+        const finalPatch = slicedByChars ? sanitizedPatch!.slice(0, charLimit) : sanitizedPatch;
         return okTool({
           project_root: resolved.projectRoot,
           untrusted_output: true,
           ...diff,
-          patch: patchTruncated ? sanitizedPatch!.slice(0, MAX_DIFF_PATCH_CHARS) : sanitizedPatch,
+          patch: finalPatch,
           patch_truncated: patchTruncated,
+          patch_bytes: diff.patch_bytes,
+          patch_returned_bytes: finalPatch !== null ? Buffer.byteLength(finalPatch, 'utf8') : 0,
         });
       }
 

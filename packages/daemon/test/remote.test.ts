@@ -1,9 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createStudy, Store } from '@mlstack/engine';
+import { createStudy, propose, Store } from '@mlstack/engine';
 import { opInit } from '@mlstack/cli';
 import {
   createDaemonServer,
@@ -111,12 +111,22 @@ test('QR pairing enforces desktop-admin issuance, single-use redemption, and str
 
   const projectRoot = join(work, 'repo');
   mkdirSync(projectRoot, { recursive: true });
+  writeFileSync(join(projectRoot, 'train.py'), 'print("hello")\n', 'utf8');
   const store = new Store(projectRoot);
   let studyId: string;
   try {
     opInit(store);
     const study = createStudy(store, 'Overnight GPU Study', 'Mobile supervision test');
     studyId = study.id;
+    propose(store, studyId, {
+      name: 'sensitive-cmd-run',
+      command: ['python3', 'train.py', '--secret-arg', 'RAW_CMD_ARG_LEAK_CHECK'],
+      source_files: ['train.py'],
+      metric: 'val_loss',
+      direction: 'minimize',
+      timeout_seconds: 60,
+      protocol: { dataset: 'bench', split: 'val', evaluation: 'mse' },
+    });
   } finally {
     store.close();
   }
@@ -309,6 +319,30 @@ test('QR pairing enforces desktop-admin issuance, single-use redemption, and str
       body: JSON.stringify({ reason: 'Resuming from phone' }),
     });
     assert.equal(resumeRes.status, 200);
+
+    // 5b. REST /api/events history MUST sanitize payloads using the same allowlist as SSE
+    const eventsRes = await fetch(`${daemon.url}/api/events?limit=50`, {
+      headers: { Cookie: cookiePair },
+    });
+    assert.equal(eventsRes.status, 200);
+    const eventsText = await eventsRes.text();
+    assert.equal(eventsText.includes('RAW_CMD_ARG_LEAK_CHECK'), false, 'REST /api/events must not expose raw command args');
+    assert.equal(eventsText.includes('source_digest'), false, 'REST /api/events must not expose raw provenance');
+    const eventsJson = JSON.parse(eventsText) as {
+      count: number;
+      events: Array<{ type: string; payload: Record<string, unknown> }>;
+    };
+    const proposedEv = eventsJson.events.find(e => e.type === 'run.proposed');
+    assert.ok(proposedEv, 'expected run.proposed event in history');
+    assert.equal('spec' in proposedEv.payload, false);
+    assert.equal('provenance' in proposedEv.payload, false);
+    assert.equal(proposedEv.payload.status, 'proposed');
+    const pausedEv = eventsJson.events.find(e => e.type === 'study.status_changed' && e.payload.status === 'paused');
+    assert.ok(pausedEv, 'expected study.status_changed (paused) event in history');
+    assert.equal(pausedEv.payload.reason, 'Check GPU temps from phone');
+    const steeredEv = eventsJson.events.find(e => e.type === 'study.steered');
+    assert.ok(steeredEv, 'expected study.steered event in history');
+    assert.equal(steeredEv.payload.note, 'Lower learning rate to 1e-4');
 
     // 6. Paired phone cookie MUST receive HTTP 403 on approve, unlock, apply, chat, auto-mode/start, pairing
     for (const [path, payload] of [

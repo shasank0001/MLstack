@@ -41,6 +41,48 @@ export function readTail(path: string, maxBytes = 6000): { text: string; truncat
   } finally { if (fd !== undefined) closeSync(fd); }
 }
 
+export function readHead(
+  path: string,
+  maxBytes = 262144,
+  hardCapBytes = 16 * 1024 * 1024,
+): { text: string; truncated: boolean; bytes: number; returnedBytes: number; error?: string } {
+  let fd: number | undefined;
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    if (realpathSync('/proc/self/fd/' + fd) !== resolve(path)) throw new Error('Linked evidence path');
+    const info = fstatSync(fd);
+    if (!info.isFile() || info.nlink !== 1) throw new Error('File is not a regular file');
+    const bytes = info.size;
+    const cap = Math.max(0, Math.floor(hardCapBytes) || 0);
+    const limit = Math.max(0, Math.min(cap, Math.floor(maxBytes) || 0));
+    const targetLen = Math.min(limit, bytes);
+    const buffer = Buffer.alloc(targetLen);
+    let offset = 0;
+    while (offset < targetLen) {
+      const n = readSync(fd, buffer, offset, targetLen - offset, offset);
+      if (n <= 0) break;
+      offset += n;
+    }
+    return {
+      text: buffer.subarray(0, offset).toString('utf8'),
+      truncated: bytes > limit,
+      bytes,
+      returnedBytes: offset,
+    };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return { text: '', truncated: false, bytes: 0, returnedBytes: 0 };
+    }
+    return {
+      text: '',
+      truncated: false,
+      bytes: 0,
+      returnedBytes: 0,
+      error: error instanceof Error ? error.message : String(error),
+    };
+  } finally { if (fd !== undefined) closeSync(fd); }
+}
+
 export function saveEvidence(store: Store, runId: string, kind: EvidenceRef['kind'], value: unknown): EvidenceRef {
   const content = JSON.stringify(value, null, 2);
   const sha256 = createHash('sha256').update(content).digest('hex');

@@ -321,9 +321,11 @@ function WorkspaceStage({
   const [status, setStatus] = useState<StatusResponse | null>(null);
   const [loadedStudyId, setLoadedStudyId] = useState<string | null>(null);
   const [readiness, setReadiness] = useState<StudyReadinessReport | null>(null);
+  const [readinessError, setReadinessError] = useState<string | null>(null);
   const [runs, setRuns] = useState<RunListItem[]>([]);
   const [runsError, setRunsError] = useState<string | null>(null);
   const [decision, setDecision] = useState<DecisionReportResponse | null>(null);
+  const [decisionError, setDecisionError] = useState<string | null>(null);
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
   const [runEvidenceTab, setRunEvidenceTab] = useState<RunEvidenceTab>('metrics');
   const [runEvidence, setRunEvidence] = useState<ScopedRunEvidenceState>(createEmptyRunEvidenceState);
@@ -466,17 +468,35 @@ function WorkspaceStage({
 
   const refreshStudyDetails = useCallback(async (targetStudyId: string) => {
     const req = epochGuardRef.current.begin('studyDetails');
-    const [r, dec, runListResult] = await Promise.all([
-      fetchReadiness(targetStudyId).catch(() => null),
-      fetchDecisionReport(targetStudyId).catch(() => null),
+    const [readinessResult, decisionResult, runListResult] = await Promise.all([
+      fetchReadiness(targetStudyId).then(
+        data => ({ ok: true as const, data }),
+        err => ({ ok: false as const, error: err instanceof Error ? err.message : String(err) }),
+      ),
+      fetchDecisionReport(targetStudyId).then(
+        data => ({ ok: true as const, data }),
+        err => ({ ok: false as const, error: err instanceof Error ? err.message : String(err) }),
+      ),
       fetchRuns(targetStudyId).then(
         res => ({ ok: true as const, runs: res.runs }),
         err => ({ ok: false as const, error: err instanceof Error ? err.message : String(err) }),
       ),
     ]);
     if (!req.isCurrent() || selectedStudyIdRef.current !== targetStudyId) return;
-    setReadiness(r);
-    setDecision(dec);
+    if (readinessResult.ok) {
+      setReadiness(readinessResult.data);
+      setReadinessError(null);
+    } else {
+      setReadiness(prev => (prev && prev.study_id === targetStudyId ? prev : null));
+      setReadinessError(readinessResult.error);
+    }
+    if (decisionResult.ok) {
+      setDecision(decisionResult.data);
+      setDecisionError(null);
+    } else {
+      setDecision(prev => (prev && prev.report?.study_id === targetStudyId ? prev : null));
+      setDecisionError(decisionResult.error);
+    }
     if (runListResult.ok) {
       setRuns(runListResult.runs);
       setRunsError(null);
@@ -508,9 +528,11 @@ function WorkspaceStage({
         epochGuardRef.current.invalidate('studyDetails');
         setLoadedStudyId(null);
         setReadiness(null);
+        setReadinessError(null);
         setRuns(prev => (prev.length === 0 ? prev : []));
         setRunsError(null);
         setDecision(null);
+        setDecisionError(null);
       }
     } catch (error) {
       if (!req.isCurrent()) return;
@@ -546,6 +568,8 @@ function WorkspaceStage({
   }, [refreshAll]);
 
   useEffect(() => {
+    setReadinessError(null);
+    setDecisionError(null);
     void refreshAll();
   }, [refreshAll]);
 
@@ -794,7 +818,7 @@ function WorkspaceStage({
     [selectedModel, rememberConversationPick],
   );
 
-  const loadRunEvidence = useCallback(async (targetRunId: string, evidenceTab: 'diff' | 'logs') => {
+  const loadRunEvidence = useCallback(async (targetRunId: string, evidenceTab: 'diff' | 'logs', options?: { fullDiff?: boolean }) => {
     evidenceAbortRef.current?.abort();
     const controller = new AbortController();
     evidenceAbortRef.current = controller;
@@ -807,7 +831,7 @@ function WorkspaceStage({
     let logs = null;
     let error = null;
     try {
-      if (evidenceTab === 'diff') diff = await fetchRunDiff(targetRunId, signal);
+      if (evidenceTab === 'diff') diff = await fetchRunDiff(targetRunId, signal, { full: options?.fullDiff });
       else logs = await fetchRunLogs(targetRunId, signal);
     } catch (err) {
       error = err instanceof Error ? err.message : String(err);
@@ -1713,6 +1737,8 @@ function WorkspaceStage({
           projectId={projectId}
           study={selectedStudy}
           readiness={readiness}
+          readinessError={readinessError}
+          onRetryReadiness={selectedStudyId ? () => void refreshStudyDetails(selectedStudyId) : undefined}
           busy={busy}
           theme={theme}
           onPrepareApproveStudy={sid => handlePrepare(() => prepareApproveStudy(sid))}
@@ -1756,6 +1782,9 @@ function WorkspaceStage({
             evidence: visibleRunEvidence,
             theme,
             onTabChange: changeRunEvidenceTab,
+            onLoadFullDiff: () => {
+              if (selectedRunId && runEvidenceTab === 'diff') void loadRunEvidence(selectedRunId, 'diff', { fullDiff: true });
+            },
             onRefresh: () => {
               if (selectedRunId && runEvidenceTab !== 'metrics') void loadRunEvidence(selectedRunId, runEvidenceTab);
             },
@@ -1819,6 +1848,7 @@ function WorkspaceStage({
           studyId={selectedStudyId}
           selectedRunId={selectedRunId}
           decision={decision}
+          decisionError={decisionError}
           busy={busy}
           theme={theme}
           onInspectRun={inspect}
@@ -2105,7 +2135,7 @@ function WorkspaceStage({
       {adaptive && page !== 'Chat' && studyContent}
       <main className="main-grid" hidden={adaptive && page !== 'Chat'}>
         <section className="column">
-          {!adaptive && selectedStudy && readiness && (
+          {!adaptive && selectedStudy && (readiness || readinessError) && (
             <ErrorBoundary title="Study readiness" resetKey={selectedStudyId}>
               <ReadinessCard
                 projectRoot={resolvedProjectRoot}
@@ -2113,6 +2143,8 @@ function WorkspaceStage({
                 projectId={projectId}
                 study={selectedStudy}
                 readiness={readiness}
+                readinessError={readinessError}
+                onRetryReadiness={selectedStudyId ? () => void refreshStudyDetails(selectedStudyId) : undefined}
                 busy={busy}
                 theme={theme}
                 onOpenExperiments={() => setPanel(true)}

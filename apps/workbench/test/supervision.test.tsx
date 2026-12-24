@@ -553,3 +553,190 @@ test('Sprint 16 UI (4): morning summary renders full metrics/caveats/honest miss
     dom.window.close();
   }
 });
+
+test('ReadinessCard and EvidenceAndDecision surface per-panel errors with retry and keep last good data', async () => {
+  const { dom, host } = setupDom();
+  const { createRoot } = await import('react-dom/client');
+  const { ReadinessCard } = await import('../src/components/ReadinessCard.js');
+  const { EvidenceAndDecision } = await import('../src/components/EvidenceAndDecision.js');
+  const { RunEvidence } = await import('../src/components/RunEvidence.js');
+  const root = createRoot(host);
+
+  const study: StudySummary = {
+    id: 'study-err',
+    title: 'Error Handling Study',
+    hypothesis: 'Verify request errors never look like empty state',
+    mode: 'interactive',
+    status: 'active',
+    protocol_epoch: 1,
+    root_run_id: null,
+  };
+
+  const goodReadiness: StudyReadinessReport = {
+    study_id: 'study-err',
+    title: 'Error Handling Study',
+    mode: 'interactive',
+    study_status: 'active',
+    readiness: 'ready',
+    ready_for_auto_mode: true,
+    approved: true,
+    can_start_auto_mode: true,
+    summary: { pass: 4, warn: 0, fail: 0 },
+    configured_max_concurrent_runs: 1,
+    effective_max_concurrent_runs: 1,
+    checks: [],
+    next_steps: [],
+  };
+
+  const goodDecision: DecisionReportResponse = {
+    report: {
+      study_id: 'study-err',
+      title: 'Error Handling Study',
+      status: 'active',
+      protocol_epoch: 1,
+      runs_total: 3,
+      runs_completed: 2,
+      runs_failed: 1,
+      runs_cancelled: 0,
+      baseline_run: null,
+      recommended_run: null,
+      comparison: null,
+      caveats: [],
+      review_patch_path: null,
+      diff_stats: null,
+      apply_command: null,
+      markdown: '# Summary',
+    },
+    patch: null,
+  };
+
+  let readinessRetries = 0;
+  let decisionRetries = 0;
+  let fullDiffClicks = 0;
+
+  try {
+    // 1. Readiness failure with no cached data -> shows error + Retry, NOT "Select or create a study"
+    await act(async () => {
+      root.render(
+        <ReadinessCard
+          study={study}
+          readiness={null}
+          readinessError="HTTP 503: daemon overloaded"
+          onRetryReadiness={() => { readinessRetries += 1; }}
+          busy={false}
+          onPrepareApproveStudy={async () => null}
+          onApproveStudy={async () => {}}
+          onPrepareApproveUnlock={async () => null}
+          onApproveUnlock={async () => {}}
+          onRejectUnlock={async () => {}}
+        />,
+      );
+    });
+    assert.match(host.textContent ?? '', /Failed to load study readiness: HTTP 503: daemon overloaded/);
+    assert.doesNotMatch(host.textContent ?? '', /Select or create a study/);
+    const retryReadinessBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Retry readiness')!;
+    assert.ok(retryReadinessBtn);
+    await act(async () => { retryReadinessBtn.click(); });
+    assert.equal(readinessRetries, 1);
+
+    // 2. Readiness refresh failure WITH cached data -> keeps last good data + inline retry banner
+    await act(async () => {
+      root.render(
+        <ReadinessCard
+          study={study}
+          readiness={goodReadiness}
+          readinessError="Network timeout"
+          onRetryReadiness={() => { readinessRetries += 1; }}
+          busy={false}
+          onPrepareApproveStudy={async () => null}
+          onApproveStudy={async () => {}}
+          onPrepareApproveUnlock={async () => null}
+          onApproveUnlock={async () => {}}
+          onRejectUnlock={async () => {}}
+        />,
+      );
+    });
+    assert.match(host.textContent ?? '', /4 pass/);
+    assert.match(host.textContent ?? '', /Showing last loaded readiness — Network timeout/);
+
+    // 3. Decision failure with no cached data -> shows error + Retry, NOT "No decision report available yet"
+    await act(async () => {
+      root.render(
+        <EvidenceAndDecision
+          studyId="study-err"
+          selectedRunId={null}
+          decision={null}
+          decisionError="HTTP 500: ledger busy"
+          onRefreshDecision={() => { decisionRetries += 1; }}
+          busy={false}
+          onPrepareApplyRun={async () => null}
+          onApplyRun={async () => null}
+        />,
+      );
+    });
+    assert.match(host.textContent ?? '', /Failed to load decision report: HTTP 500: ledger busy/);
+    assert.doesNotMatch(host.textContent ?? '', /No decision report available yet/);
+    const retryDecBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Retry summary')!;
+    assert.ok(retryDecBtn);
+    await act(async () => { retryDecBtn.click(); });
+    assert.equal(decisionRetries, 1);
+
+    // 4. Decision refresh failure WITH cached data -> keeps last good summary + inline retry banner
+    await act(async () => {
+      root.render(
+        <EvidenceAndDecision
+          studyId="study-err"
+          selectedRunId={null}
+          decision={goodDecision}
+          decisionError="Temporary disconnect"
+          onRefreshDecision={() => { decisionRetries += 1; }}
+          busy={false}
+          onPrepareApplyRun={async () => null}
+          onApplyRun={async () => null}
+        />,
+      );
+    });
+    assert.match(host.textContent ?? '', /2 completed/);
+    assert.match(host.textContent ?? '', /Showing last loaded summary — Temporary disconnect/);
+
+    // 5. Run Diff surfaces patch_truncated and offers Load full patch button
+    await act(async () => {
+      root.render(
+        <RunEvidence
+          runId="run-big"
+          tab="diff"
+          metrics={null}
+          evidence={{
+            diff: {
+              run_id: 'run-big',
+              parent_run_id: null,
+              worktree_branch: null,
+              diff_stats: { files_changed: 1, lines_added: 5000, lines_removed: 1 },
+              mutable_diff: null,
+              patch: 'diff --git a/train.py b/train.py\n--- a/train.py\n+++ b/train.py\n@@ -1 +1 @@\n-a\n+b\n',
+              patch_truncated: true,
+              patch_bytes: 400_000,
+              patch_returned_bytes: 262_144,
+            },
+            logs: null,
+            loading: false,
+            diffError: null,
+            logsError: null,
+          }}
+          onLoadFullDiff={() => { fullDiffClicks += 1; }}
+          onTabChange={() => {}}
+          onRefresh={() => {}}
+        />,
+      );
+    });
+    assert.match(host.textContent ?? '', /patch truncated/i);
+    assert.match(host.textContent ?? '', /262,144/);
+    const loadFullBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Load full patch')!;
+    assert.ok(loadFullBtn);
+    await act(async () => { loadFullBtn.click(); });
+    assert.equal(fullDiffClicks, 1);
+  } finally {
+    await act(async () => root.unmount());
+    dom.window.close();
+  }
+});

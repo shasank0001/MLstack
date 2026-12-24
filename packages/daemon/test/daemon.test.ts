@@ -9,7 +9,9 @@ import { randomBytes } from 'node:crypto';
 import {
   approveAutonomousStudy,
   createAutonomousStudy,
+  createStudy,
   importExternalRun,
+  propose,
   proposeStudyUnlock,
   Store,
 } from '@mlstack/engine';
@@ -792,4 +794,85 @@ test('mlstackd bin --no-browser-local suppresses HTML token injection and emits 
     }
   });
   assert.equal(exitCode3, 0);
+});
+
+test('GET /api/runs/:id/diff surfaces truncation metadata and supports ?full=1 retrieval', async t => {
+  const { dir, onCleanup } = withIsolatedState(t);
+  const repo = join(dir, 'repo');
+  mkdirSync(repo, { recursive: true });
+  writeFileSync(join(repo, '.gitignore'), '.mlstack/\n');
+  writeFileSync(join(repo, 'train.py'), 'print(1)\n');
+
+  const store = new Store(repo);
+  let runId: string;
+  const tailMarker = 'DAEMON_FULL_PATCH_TAIL_42';
+  const largePatch = [
+    'diff --git a/train.py b/train.py',
+    '--- a/train.py',
+    '+++ b/train.py',
+    '@@ -1 +1,4500 @@',
+    '-print(1)',
+    ...Array.from({ length: 4498 }, (_, i) => `+v_${i} = "${'b'.repeat(64)}"`),
+    `+# ${tailMarker}`,
+    '',
+  ].join('\n');
+  try {
+    const study = createStudy(store, 'Diff Truncation', 'Verify REST diff truncation');
+    const run = propose(store, study.id, {
+      name: 'large-diff',
+      command: ['python3', 'train.py'],
+      metric: 'val_loss',
+      direction: 'minimize',
+      protocol: { dataset: 'bench', split: 'val', evaluation: 'mse' },
+      timeout_seconds: 60,
+    });
+    runId = run.id;
+    const runDir = join(repo, '.mlstack', 'runs', runId);
+    mkdirSync(runDir, { recursive: true });
+    writeFileSync(join(runDir, 'diff.patch'), largePatch, 'utf8');
+  } finally {
+    store.close();
+  }
+
+  const adminToken = randomBytes(32).toString('hex');
+  const handle = await createDaemonServer({
+    projectRoot: repo,
+    port: 0,
+    adminToken,
+    browserLocal: false,
+    requireAuthForReads: true,
+    mockAcp: true,
+    publishRuntimeFile: false,
+  });
+  onCleanup(async () => {
+    await handle.close();
+  });
+
+  const headers = { 'X-MLStack-Token': adminToken };
+  const previewRes = await fetch(`${handle.url}/api/runs/${runId}/diff`, { headers });
+  assert.equal(previewRes.status, 200);
+  const preview = (await previewRes.json()) as {
+    patch: string;
+    patch_truncated: boolean;
+    patch_bytes: number;
+    patch_returned_bytes: number;
+  };
+  assert.equal(preview.patch_truncated, true);
+  assert.equal(preview.patch_bytes, Buffer.byteLength(largePatch, 'utf8'));
+  assert.equal(preview.patch_returned_bytes, 256 * 1024);
+  assert.ok(preview.patch.startsWith('diff --git a/train.py b/train.py'));
+  assert.equal(preview.patch.includes(tailMarker), false);
+
+  const fullRes = await fetch(`${handle.url}/api/runs/${runId}/diff?full=1`, { headers });
+  assert.equal(fullRes.status, 200);
+  const full = (await fullRes.json()) as {
+    patch: string;
+    patch_truncated: boolean;
+    patch_bytes: number;
+    patch_returned_bytes: number;
+  };
+  assert.equal(full.patch_truncated, false);
+  assert.equal(full.patch_bytes, Buffer.byteLength(largePatch, 'utf8'));
+  assert.equal(full.patch_returned_bytes, Buffer.byteLength(largePatch, 'utf8'));
+  assert.ok(full.patch.includes(tailMarker));
 });

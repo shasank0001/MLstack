@@ -780,6 +780,7 @@ test('transient polling failure retries and recovers, 3 consecutive failures pau
   // Now mount full App to test transient 503 -> recovery -> 3 consecutive failures -> SSE hidden/terminal guards -> close during compare.
   let detailAttempt = 0;
   let diffRequests = 0;
+  let fullDiffRequests = 0;
   let logRequests = 0;
   let comparisonQuery = new URLSearchParams();
   let releaseCompare = () => {};
@@ -835,7 +836,14 @@ test('transient polling failure retries and recovers, 3 consecutive failures pau
     }
     if (url.includes('/runs/run-1/diff')) {
       diffRequests += 1;
-      return Response.json({ run_id: 'run-1', parent_run_id: null, worktree_branch: null, diff_stats: null, mutable_diff: null, patch: null });
+      const full = new URL(url, 'http://localhost').searchParams.get('full') === '1';
+      if (full) fullDiffRequests += 1;
+      const patch = 'diff --git a/train.py b/train.py\n--- a/train.py\n+++ b/train.py\n@@ -1 +1 @@\n-a\n+b\n';
+      return Response.json({
+        run_id: 'run-1', parent_run_id: null, worktree_branch: null, diff_stats: null, mutable_diff: null,
+        patch: diffRequests > 1 ? patch : null,
+        patch_truncated: diffRequests > 1 && !full,
+      });
     }
     if (url.includes('/runs/run-1/logs')) {
       logRequests += 1;
@@ -892,6 +900,12 @@ test('transient polling failure retries and recovers, 3 consecutive failures pau
     await clickButton(b => b.getAttribute('role') === 'tab' && b.textContent === 'Diff', 'Diff');
     assert.equal(diffRequests, 1);
     assert.match(host.textContent!, /No code changes recorded for this run/);
+    await clickButton(b => b.textContent?.trim() === 'Refresh diff', 'Refresh diff');
+    assert.match(host.textContent!, /patch truncated/i);
+    assert.equal(fullDiffRequests, 0);
+    await clickButton(b => b.textContent?.trim() === 'Load full patch', 'Load full patch');
+    assert.equal(fullDiffRequests, 1);
+    assert.doesNotMatch(host.textContent!, /patch truncated/i);
     await clickButton(b => b.getAttribute('role') === 'tab' && b.textContent === 'Metrics', 'Metrics');
 
     // Attempt 2 returns HTTP 503 -> transient error shown AND retry IS scheduled!

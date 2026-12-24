@@ -14,9 +14,10 @@ export interface RunEvidenceProps {
   theme?: 'dark' | 'light';
   onTabChange: (tab: RunEvidenceTab) => void;
   onRefresh: () => void;
+  onLoadFullDiff?: () => void;
 }
 
-export function RunEvidence({ runId, tab, evidence, metrics, theme, onTabChange, onRefresh }: RunEvidenceProps) {
+export function RunEvidence({ runId, tab, evidence, metrics, theme, onTabChange, onRefresh, onLoadFullDiff }: RunEvidenceProps) {
   const diff = evidence.diff?.run_id === runId ? evidence.diff : null;
   const logs = evidence.logs?.run_id === runId ? evidence.logs : null;
 
@@ -83,6 +84,21 @@ export function RunEvidence({ runId, tab, evidence, metrics, theme, onTabChange,
                 )}
                 <button type="button" className="btn-compact" onClick={onRefresh}>Refresh diff</button>
               </div>
+              {diff.patch_truncated && (
+                <div className="check-item" style={{ marginBottom: 8 }}>
+                  <span className="badge badge-warn">patch truncated</span>
+                  <span className="muted">
+                    {diff.patch_bytes && diff.patch_returned_bytes
+                      ? `Showing ${diff.patch_returned_bytes.toLocaleString()} of ${diff.patch_bytes.toLocaleString()} bytes.`
+                      : 'Large diff preview was truncated.'}
+                  </span>
+                  {onLoadFullDiff && (
+                    <button type="button" className="btn-ghost btn-compact" onClick={onLoadFullDiff}>
+                      Load full patch
+                    </button>
+                  )}
+                </div>
+              )}
               {diff.patch ? <DiffView patch={diff.patch} theme={theme} label={`Diff for ${runId}`} /> : (
                 <pre className="diff-box">
                   {(diff.mutable_diff?.files_changed ?? diff.diff_stats?.files_changed ?? 0) > 0
