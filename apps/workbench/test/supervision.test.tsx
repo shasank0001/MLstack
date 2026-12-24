@@ -476,8 +476,6 @@ test('Sprint 16 UI (4): morning summary renders full metrics/caveats/honest miss
           projectId="proj-1"
           studyId="study-1"
           selectedRunId={null}
-          runDiff={null}
-          runLogs={null}
           decision={missingDecision}
           busy={false}
           onPrepareApplyRun={async () => null}
@@ -497,11 +495,9 @@ test('Sprint 16 UI (4): morning summary renders full metrics/caveats/honest miss
           projectRoot="/tmp/repo-a"
           studyId="study-1"
           selectedRunId="run-other"
-          runDiff={null}
-          runLogs={null}
           decision={fullDecision}
           busy={false}
-          onSelectRun={() => {}}
+          onInspectRun={() => {}}
           onCompareRuns={(b, c) => {
             comparedPair = [b, c];
           }}
@@ -563,6 +559,7 @@ test('ReadinessCard and EvidenceAndDecision surface per-panel errors with retry 
   const { createRoot } = await import('react-dom/client');
   const { ReadinessCard } = await import('../src/components/ReadinessCard.js');
   const { EvidenceAndDecision } = await import('../src/components/EvidenceAndDecision.js');
+  const { RunEvidence } = await import('../src/components/RunEvidence.js');
   const root = createRoot(host);
 
   const study: StudySummary = {
@@ -668,13 +665,10 @@ test('ReadinessCard and EvidenceAndDecision surface per-panel errors with retry 
         <EvidenceAndDecision
           studyId="study-err"
           selectedRunId={null}
-          runDiff={null}
-          runLogs={null}
           decision={null}
           decisionError="HTTP 500: ledger busy"
           onRefreshDecision={() => { decisionRetries += 1; }}
           busy={false}
-          initialTab="decision"
           onPrepareApplyRun={async () => null}
           onApplyRun={async () => null}
         />,
@@ -693,13 +687,10 @@ test('ReadinessCard and EvidenceAndDecision surface per-panel errors with retry 
         <EvidenceAndDecision
           studyId="study-err"
           selectedRunId={null}
-          runDiff={null}
-          runLogs={null}
           decision={goodDecision}
           decisionError="Temporary disconnect"
           onRefreshDecision={() => { decisionRetries += 1; }}
           busy={false}
-          initialTab="decision"
           onPrepareApplyRun={async () => null}
           onApplyRun={async () => null}
         />,
@@ -711,27 +702,30 @@ test('ReadinessCard and EvidenceAndDecision surface per-panel errors with retry 
     // 5. Run Diff surfaces patch_truncated and offers Load full patch button
     await act(async () => {
       root.render(
-        <EvidenceAndDecision
-          studyId="study-err"
-          selectedRunId="run-big"
-          runDiff={{
-            run_id: 'run-big',
-            parent_run_id: null,
-            worktree_branch: null,
-            diff_stats: { files_changed: 1, lines_added: 5000, lines_removed: 1 },
-            mutable_diff: null,
-            patch: 'diff --git a/train.py b/train.py\n--- a/train.py\n+++ b/train.py\n@@ -1 +1 @@\n-a\n+b\n',
-            patch_truncated: true,
-            patch_bytes: 400_000,
-            patch_returned_bytes: 262_144,
+        <RunEvidence
+          runId="run-big"
+          tab="diff"
+          metrics={null}
+          evidence={{
+            diff: {
+              run_id: 'run-big',
+              parent_run_id: null,
+              worktree_branch: null,
+              diff_stats: { files_changed: 1, lines_added: 5000, lines_removed: 1 },
+              mutable_diff: null,
+              patch: 'diff --git a/train.py b/train.py\n--- a/train.py\n+++ b/train.py\n@@ -1 +1 @@\n-a\n+b\n',
+              patch_truncated: true,
+              patch_bytes: 400_000,
+              patch_returned_bytes: 262_144,
+            },
+            logs: null,
+            loading: false,
+            diffError: null,
+            logsError: null,
           }}
-          runLogs={null}
-          decision={goodDecision}
           onLoadFullDiff={() => { fullDiffClicks += 1; }}
-          busy={false}
-          activeTab="diff"
-          onPrepareApplyRun={async () => null}
-          onApplyRun={async () => null}
+          onTabChange={() => {}}
+          onRefresh={() => {}}
         />,
       );
     });

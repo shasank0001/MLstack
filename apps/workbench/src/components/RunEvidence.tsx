@@ -1,0 +1,114 @@
+import React from 'react';
+import { Tabs } from '@base-ui/react/tabs';
+import type { ResolvedRunEvidenceView } from '../state.js';
+import { DiffView } from './DiffView.js';
+import { EmptyState } from './ui/PanelState.js';
+
+export type RunEvidenceTab = 'metrics' | 'logs' | 'diff';
+
+export interface RunEvidenceProps {
+  runId: string;
+  tab: RunEvidenceTab;
+  evidence: ResolvedRunEvidenceView;
+  metrics: React.ReactNode;
+  theme?: 'dark' | 'light';
+  onTabChange: (tab: RunEvidenceTab) => void;
+  onRefresh: () => void;
+  onLoadFullDiff?: () => void;
+}
+
+export function RunEvidence({ runId, tab, evidence, metrics, theme, onTabChange, onRefresh, onLoadFullDiff }: RunEvidenceProps) {
+  const diff = evidence.diff?.run_id === runId ? evidence.diff : null;
+  const logs = evidence.logs?.run_id === runId ? evidence.logs : null;
+
+  function unavailable(kind: 'diff' | 'logs', error: string | null) {
+    const description = kind === 'diff'
+      ? 'This run may be external, baseline-only, or still initializing its worktree diff.'
+      : 'Logs appear once the detached worker starts writing output.';
+    return (
+      <EmptyState
+        title={error ? `Failed to load ${kind} for ${runId}: ${error}` :
+          `No ${kind === 'diff' ? 'diff evidence' : kind} available for ${runId}`}
+        description={error ? 'Check the daemon connection and retry.' : description}
+        action={<button type="button" className="btn-compact" onClick={onRefresh}>{error ? 'Retry' : 'Refresh'} {kind}</button>}
+      />
+    );
+  }
+
+  return (
+    <Tabs.Root value={tab} onValueChange={next => {
+      if (next === 'metrics' || next === 'logs' || next === 'diff') onTabChange(next);
+    }}>
+      <Tabs.List className="tabs" aria-label="Selected run evidence">
+        <Tabs.Tab value="metrics" className={`tab-btn ${tab === 'metrics' ? 'active' : ''}`}>Metrics</Tabs.Tab>
+        <Tabs.Tab value="logs" className={`tab-btn ${tab === 'logs' ? 'active' : ''}`}>Logs</Tabs.Tab>
+        <Tabs.Tab value="diff" className={`tab-btn ${tab === 'diff' ? 'active' : ''}`}>Diff</Tabs.Tab>
+      </Tabs.List>
+      <Tabs.Panel value="metrics" keepMounted>{metrics}</Tabs.Panel>
+      {tab === 'logs' && <Tabs.Panel value="logs">
+        {evidence.loading ? <p className="muted" role="status">Loading logs for {runId}…</p> :
+          evidence.logsError || !logs ? unavailable('logs', evidence.logsError) : (
+            <>
+              <button type="button" className="btn-compact" onClick={onRefresh}>Refresh logs</button>
+              {(['stdout', 'stderr', 'supervisor'] as const).map(stream => {
+                const log = logs[stream];
+                if (!log || (stream === 'supervisor' && !log.text && !log.error)) return null;
+                const bytes = log.bytes ?? log.size_bytes;
+                return (
+                  <div key={stream}>
+                    <div className="muted" style={{ marginBlock: 4 }}>
+                      {stream} (tail) · {runId}
+                      {log.truncated ? ' · truncated' : ''}
+                      {bytes !== undefined ? ` · ${bytes} B` : ''}
+                    </div>
+                    <pre className="diff-box">{log.error ? `Log unavailable: ${log.error}` : log.text || '(empty)'}</pre>
+                  </div>
+                );
+              })}
+            </>
+          )}
+      </Tabs.Panel>}
+      {tab === 'diff' && <Tabs.Panel value="diff">
+        {evidence.loading ? <p className="muted" role="status">Loading evidence diff for {runId}…</p> :
+          evidence.diffError || !diff ? unavailable('diff', evidence.diffError) : (
+            <>
+              <div className="row" style={{ marginBottom: 8, flexWrap: 'wrap' }}>
+                <span className="mono muted">run: {runId}</span>
+                {diff.parent_run_id && <span className="mono muted">parent: {diff.parent_run_id}</span>}
+                {diff.worktree_branch && <span className="badge">{diff.worktree_branch}</span>}
+                {diff.mutable_diff && (
+                  <span className="badge badge-accent">
+                    {diff.mutable_diff.files_changed} files (+{diff.mutable_diff.lines_added}/-{diff.mutable_diff.lines_removed})
+                    {diff.mutable_diff.mutable_paths_only ? ' · mutable paths' : ''}
+                  </span>
+                )}
+                <button type="button" className="btn-compact" onClick={onRefresh}>Refresh diff</button>
+              </div>
+              {diff.patch_truncated && (
+                <div className="check-item" style={{ marginBottom: 8 }}>
+                  <span className="badge badge-warn">patch truncated</span>
+                  <span className="muted">
+                    {diff.patch_bytes && diff.patch_returned_bytes
+                      ? `Showing ${diff.patch_returned_bytes.toLocaleString()} of ${diff.patch_bytes.toLocaleString()} bytes.`
+                      : 'Large diff preview was truncated.'}
+                  </span>
+                  {onLoadFullDiff && (
+                    <button type="button" className="btn-ghost btn-compact" onClick={onLoadFullDiff}>
+                      Load full patch
+                    </button>
+                  )}
+                </div>
+              )}
+              {diff.patch ? <DiffView patch={diff.patch} theme={theme} label={`Diff for ${runId}`} /> : (
+                <pre className="diff-box">
+                  {(diff.mutable_diff?.files_changed ?? diff.diff_stats?.files_changed ?? 0) > 0
+                    ? '(Patch text unavailable for this run)'
+                    : '(No code changes recorded for this run)'}
+                </pre>
+              )}
+            </>
+          )}
+      </Tabs.Panel>}
+    </Tabs.Root>
+  );
+}

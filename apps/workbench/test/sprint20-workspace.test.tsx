@@ -250,7 +250,7 @@ test('Sprint 20 (1): Study-first navigation opens Study dashboard with 0 chat th
     assert.match(text, /Primary Sweep/);
     assert.match(text, /Auto Mode & Slot Pool/);
     assert.match(text, /Study Contract Readiness/);
-    assert.match(text, /Evidence Inspector & Morning Summary/);
+    assert.match(text, /Morning Summary/);
     assert.match(text, /No completed val_loss result yet/);
     assert.ok(![...env.host.querySelectorAll('summary')].some(el => el.textContent === 'Auto Mode & study readiness'));
     assert.ok(env.host.querySelector('section.study-dashboard'), 'Must open Study Dashboard directly with 0 threads');
@@ -435,7 +435,7 @@ test('Sprint 20 (2): Folder picker Browse button calls /api/system/pick-folder, 
   }
 });
 
-test('Sprint 20 (3): DiffView toggles Unified/Split/Raw losslessly and EvidenceAndDecision renders bootstrap_ci object and Sprint 19 replicate counts', async () => {
+test('Sprint 20 (3): DiffView toggles Unified/Split/Raw losslessly and EvidenceAndDecision renders bootstrap_ci object and Sprint 19 replicate counts', async t => {
   const env = installDom();
   const { createRoot } = await import('react-dom/client');
   const { DiffView } = await import('../src/components/DiffView.js');
@@ -521,8 +521,6 @@ test('Sprint 20 (3): DiffView toggles Unified/Split/Raw losslessly and EvidenceA
           projectId: 'p1',
           studyId: 's1',
           selectedRunId: null,
-          runDiff: null,
-          runLogs: null,
           decision,
           busy: false,
           onPrepareApplyRun: async () => null,
@@ -534,7 +532,51 @@ test('Sprint 20 (3): DiffView toggles Unified/Split/Raw losslessly and EvidenceA
     assert.match(text, /95% CI \[0\.08, 0\.19\]/);
     assert.match(text, /n=5 mean \(rep 0\.72\)/);
     assert.match(text, /n=5 mean \(rep 0\.87\)/);
-    assert.ok(env.host.querySelector('.diff-view'), 'Morning Summary patch must render via DiffView');
+    assert.equal(env.host.querySelector('.diff-view'), null, 'Review must not mount a diff by default');
+    assert.equal(env.host.querySelector('[aria-label="Selected run evidence"]'), null);
+
+    await t.test('browser and paired Review can open the cumulative patch without approval access', async () => {
+      const cumulativePatch = patch +
+        'diff --git a/config.py b/config.py\n--- a/config.py\n+++ b/config.py\n@@ -1 +1 @@\n-width = 64\n+width = 128 # inherited from parent\n';
+      const findPatch = () => [...env.host.querySelectorAll('details')]
+        .find(details => details.querySelector('summary')?.textContent === 'Candidate patch against study base');
+      const renderReview = (remoteMonitor: boolean, candidatePatch: string | null, studyId = 's1') => act(async () => {
+        root.render(React.createElement(EvidenceAndDecision, {
+          key: String(remoteMonitor),
+          remoteMonitor,
+          studyId,
+          selectedRunId: 'c-1',
+          decision: { ...decision, patch: candidatePatch },
+          busy: false,
+          onPrepareApplyRun: async () => assert.fail('A read-only preview must not prepare approval'),
+          onApplyRun: async () => assert.fail('A read-only preview must not apply the patch'),
+        }));
+      });
+      for (const remoteMonitor of [false, true]) {
+        await renderReview(remoteMonitor, cumulativePatch);
+        assert.doesNotMatch(env.host.textContent ?? '', /Review Change/);
+        const disclosure = findPatch();
+        assert.ok(disclosure);
+        assert.equal(disclosure.open, false);
+        assert.equal(disclosure.querySelector('.diff-view'), null);
+        const toggle = () => act(async () => {
+          await new Promise<void>(resolve => {
+            disclosure.addEventListener('toggle', () => resolve(), { once: true });
+            disclosure.querySelector('summary')!.click();
+          });
+        });
+        await toggle();
+        assert.equal(disclosure.open, true);
+        await act(async () => { btn('Raw').click(); });
+        assert.equal(disclosure.querySelector('[data-testid="diff-view-raw"]')?.textContent, cumulativePatch);
+        await toggle();
+        assert.equal(disclosure.querySelector('.diff-view'), null);
+      }
+      await renderReview(true, null);
+      assert.equal(findPatch(), undefined);
+      await renderReview(true, cumulativePatch, 'another-study');
+      assert.equal(findPatch(), undefined);
+    });
   } finally {
     await act(async () => root.unmount());
     env.restore();

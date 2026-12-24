@@ -7,6 +7,7 @@ import { getResolvedApiBaseUrl, projectApi, request } from './api.js';
 import { OpenInIdeButton } from './components/OpenInIdeButton.js';
 import { AutoModeBar } from './components/AutoModeBar.js';
 import { EvidenceAndDecision } from './components/EvidenceAndDecision.js';
+import type { RunEvidenceTab } from './components/RunEvidence.js';
 import { ReplicationPlan } from './components/ReplicationPlan.js';
 import { ComparisonMetrics } from './components/ComparisonMetrics.js';
 import { RunLaunch } from './components/RunLaunch.js';
@@ -327,7 +328,7 @@ function WorkspaceStage({
   const [decision, setDecision] = useState<DecisionReportResponse | null>(null);
   const [decisionError, setDecisionError] = useState<string | null>(null);
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
-  const [evidenceTab, setEvidenceTab] = useState<'decision' | 'diff' | 'logs'>('decision');
+  const [runEvidenceTab, setRunEvidenceTab] = useState<RunEvidenceTab>('metrics');
   const [runEvidence, setRunEvidence] = useState<ScopedRunEvidenceState>(createEmptyRunEvidenceState);
   const [runDetailState, setRunDetailState] = useState<ScopedRunDetailState>(createEmptyRunDetailState);
   const [compareBaselineId, setCompareBaselineId] = useState('');
@@ -391,7 +392,7 @@ function WorkspaceStage({
       void api.invalidate().catch(() => {});
     }
   }, [adaptive, page, api]);
-  const inspectorVisible = adaptive ? page === 'Runs' || page === 'Review' : isStudyFirst || panel;
+  const inspectorVisible = adaptive ? page === 'Runs' : isStudyFirst || panel;
   const tabClientIdRef = useRef<string>(tab);
   const syncRef = useRef<() => Promise<void>>(async () => {});
   const scheduleRefreshRef = useRef<() => void>(() => {});
@@ -400,6 +401,7 @@ function WorkspaceStage({
   const selectedStudyIdRef = useRef<string | null>(null);
   const selectedRunIdRef = useRef<string | null>(null);
   const inspectorVisibleRef = useRef(inspectorVisible);
+  const runEvidenceTabRef = useRef(runEvidenceTab);
   const pageVisibleRef = useRef(pageVisible);
   const runDetailStateRef = useRef(runDetailState);
   const compareOwnerRef = useRef<ComparisonOwner | null>(null);
@@ -417,6 +419,7 @@ function WorkspaceStage({
   selectedStudyIdRef.current = selectedStudyId;
   selectedRunIdRef.current = selectedRunId;
   inspectorVisibleRef.current = inspectorVisible;
+  runEvidenceTabRef.current = runEvidenceTab;
   pageVisibleRef.current = pageVisible;
   runDetailStateRef.current = runDetailState;
   notificationsEnabledRef.current = notificationsEnabled;
@@ -549,7 +552,12 @@ function WorkspaceStage({
     selectedRunIdRef.current = transition.selectedRunId;
     setSelectedRunId(transition.selectedRunId);
     setRunEvidence(transition.evidence);
-    if (transition.selectedRunId) setEvidenceTab('diff');
+    setRunEvidenceTab('metrics');
+  }, []);
+
+  const changeRunEvidenceTab = useCallback((nextTab: RunEvidenceTab) => {
+    if (runEvidenceTabRef.current !== nextTab) setRunEvidence(clearRunEvidenceState());
+    setRunEvidenceTab(nextTab);
   }, []);
 
   const scheduleRefresh = useCallback(() => {
@@ -811,7 +819,7 @@ function WorkspaceStage({
     [selectedModel, rememberConversationPick],
   );
 
-  const loadRunEvidence = useCallback((targetRunId: string, options?: { fullDiff?: boolean }) => {
+  const loadRunEvidence = useCallback(async (targetRunId: string, evidenceTab: 'diff' | 'logs', options?: { fullDiff?: boolean }) => {
     evidenceAbortRef.current?.abort();
     const controller = new AbortController();
     evidenceAbortRef.current = controller;
@@ -820,34 +828,30 @@ function WorkspaceStage({
     const req = epochGuardRef.current.begin('runDetails');
     setRunEvidence(beginRunEvidenceLoad(originStudyId, targetRunId));
 
-    const diffPromise = fetchRunDiff(targetRunId, signal, { full: options?.fullDiff }).then(
-      diff => ({ diff, error: null as string | null }),
-      err => ({ diff: null, error: signal.aborted ? null : err instanceof Error ? err.message : String(err) }),
-    );
-    const logsPromise = fetchRunLogs(targetRunId, signal).then(
-      logs => ({ logs, error: null as string | null }),
-      err => ({ logs: null, error: signal.aborted ? null : err instanceof Error ? err.message : String(err) }),
-    );
-
-    void Promise.all([diffPromise, logsPromise]).then(([diffRes, logsRes]) => {
-      if (evidenceAbortRef.current === controller) evidenceAbortRef.current = null;
-      if (signal.aborted) return;
-      const committed = commitRunEvidenceResult({
-        currentStudyId: selectedStudyIdRef.current,
-        currentRunId: selectedRunIdRef.current,
-        originStudyId,
-        targetRunId,
-        requestToken: req.token,
-        currentToken: epochGuardRef.current.current('runDetails'),
-        diff: diffRes.diff,
-        logs: logsRes.logs,
-        diffError: diffRes.error,
-        logsError: logsRes.error,
-      });
-      if (committed) {
-        setRunEvidence(committed);
-      }
+    let diff = null;
+    let logs = null;
+    let error = null;
+    try {
+      if (evidenceTab === 'diff') diff = await fetchRunDiff(targetRunId, signal, { full: options?.fullDiff });
+      else logs = await fetchRunLogs(targetRunId, signal);
+    } catch (err) {
+      error = err instanceof Error ? err.message : String(err);
+    }
+    if (evidenceAbortRef.current === controller) evidenceAbortRef.current = null;
+    if (signal.aborted || runEvidenceTabRef.current !== evidenceTab) return;
+    const committed = commitRunEvidenceResult({
+      currentStudyId: selectedStudyIdRef.current,
+      currentRunId: selectedRunIdRef.current,
+      originStudyId,
+      targetRunId,
+      requestToken: req.token,
+      currentToken: epochGuardRef.current.current('runDetails'),
+      diff,
+      logs,
+      diffError: evidenceTab === 'diff' ? error : null,
+      logsError: evidenceTab === 'logs' ? error : null,
     });
+    if (committed) setRunEvidence(committed);
   }, [fetchRunDiff, fetchRunLogs]);
 
   const loadRunDetail = useCallback(
@@ -904,7 +908,8 @@ function WorkspaceStage({
           setRunDetailState(committed);
 
           if (!detail.live && isBackgroundRefresh) {
-            loadRunEvidence(targetRunId);
+            const evidenceTab = runEvidenceTabRef.current;
+            if (evidenceTab !== 'metrics') void loadRunEvidence(targetRunId, evidenceTab);
             scheduleRefresh();
           }
         },
@@ -1011,16 +1016,10 @@ function WorkspaceStage({
   ]);
 
   useEffect(() => {
-    if (!selectedRunId || !inspectorVisible) {
-      cancelPendingRunEvidence();
-      if (!selectedRunId) setRunEvidence(clearRunEvidenceState());
-      return;
-    }
-    loadRunEvidence(selectedRunId);
-    return () => {
-      cancelPendingRunEvidence();
-    };
-  }, [selectedRunId, selectedStudyId, inspectorVisible, loadRunEvidence, cancelPendingRunEvidence]);
+    if (!selectedRunId || !inspectorVisible || runEvidenceTab === 'metrics') return;
+    void loadRunEvidence(selectedRunId, runEvidenceTab);
+    return cancelPendingRunEvidence;
+  }, [selectedRunId, selectedStudyId, inspectorVisible, runEvidenceTab, loadRunEvidence, cancelPendingRunEvidence]);
 
   useEffect(() => {
     if (!selectedRunId || !inspectorVisible) {
@@ -1473,12 +1472,14 @@ function WorkspaceStage({
   const resolvedProjectRoot = health?.project ?? projectRoot ?? null;
 
   const evidenceAnchor = useRef<HTMLDivElement>(null);
-  const inspect = useCallback((id: string) => {
+  const reviewAnchor = useRef<HTMLDivElement>(null);
+  const inspect = useCallback((id: string, evidenceTab?: RunEvidenceTab) => {
     handleSelectRun(id);
+    if (evidenceTab) changeRunEvidenceTab(evidenceTab);
     if (adaptive) open('Runs');
     else if (!isStudyFirst) setPanel(true);
     requestAnimationFrame(() => evidenceAnchor.current?.scrollIntoView?.({ block: 'start' }));
-  }, [handleSelectRun, isStudyFirst, adaptive, open]);
+  }, [handleSelectRun, changeRunEvidenceTab, isStudyFirst, adaptive, open]);
 
   // Keep the palette action stable as project overviews refresh in the sidebar.
   const openChat = useRef<() => void>(() => {});
@@ -1521,8 +1522,7 @@ function WorkspaceStage({
           onSelect: () => {
             if (adaptive) open('Review');
             else if (!isStudyFirst) setPanel(true);
-            setEvidenceTab('decision');
-            requestAnimationFrame(() => evidenceAnchor.current?.scrollIntoView?.({ block: 'start' }));
+            requestAnimationFrame(() => reviewAnchor.current?.scrollIntoView?.({ block: 'start' }));
           },
         },
         {
@@ -1531,10 +1531,10 @@ function WorkspaceStage({
           title: 'Open Run Diff',
           keywords: ['patch', 'git'],
           onSelect: () => {
-            if (adaptive) open('Review');
+            const runId = selectedRunIdRef.current ?? runs[0]?.id;
+            if (runId) inspect(runId, 'diff');
+            else if (adaptive) open('Runs');
             else if (!isStudyFirst) setPanel(true);
-            setEvidenceTab('diff');
-            requestAnimationFrame(() => evidenceAnchor.current?.scrollIntoView?.({ block: 'start' }));
           },
         },
         {
@@ -1543,10 +1543,10 @@ function WorkspaceStage({
           title: 'Open Run Logs',
           keywords: ['stdout', 'stderr'],
           onSelect: () => {
-            if (adaptive) open('Review');
+            const runId = selectedRunIdRef.current ?? runs[0]?.id;
+            if (runId) inspect(runId, 'logs');
+            else if (adaptive) open('Runs');
             else if (!isStudyFirst) setPanel(true);
-            setEvidenceTab('logs');
-            requestAnimationFrame(() => evidenceAnchor.current?.scrollIntoView?.({ block: 'start' }));
           },
         },
       );
@@ -1747,10 +1747,7 @@ function WorkspaceStage({
           </div>
           {page === 'Review' && <button onClick={() => open('Automation')}>Coordinator details</button>}
           <button onClick={() => open('Runs')}>Inspect runs</button>
-          {page === 'Automation' && <button onClick={() => {
-            setEvidenceTab('decision');
-            open('Review');
-          }}>Review evidence</button>}
+          {page === 'Automation' && <button onClick={() => open('Review')}>Review evidence</button>}
         </section>
       )}
       {adaptive && page === 'Automation' && automationPanels}
@@ -1783,6 +1780,18 @@ function WorkspaceStage({
           baselineRunId={baselineRunId}
           recommendedRunId={recommendedRunId}
           runDetailState={visibleRunDetail}
+          runEvidence={{
+            tab: runEvidenceTab,
+            evidence: visibleRunEvidence,
+            theme,
+            onTabChange: changeRunEvidenceTab,
+            onLoadFullDiff: () => {
+              if (selectedRunId && runEvidenceTab === 'diff') void loadRunEvidence(selectedRunId, 'diff', { fullDiff: true });
+            },
+            onRefresh: () => {
+              if (selectedRunId && runEvidenceTab !== 'metrics') void loadRunEvidence(selectedRunId, runEvidenceTab);
+            },
+          }}
           launchAction={proposed && <RunLaunch
             key={JSON.stringify([projectId, selectedStudyId, proposed.id, proposed.protocol_epoch])}
             projectId={projectId} projectRoot={resolvedProjectRoot} run={proposed} busy={busy || currentChatBusy || remoteBusy}
@@ -1805,7 +1814,6 @@ function WorkspaceStage({
           onRefreshRun={() => {
             if (selectedRunId) {
               loadRunDetail(selectedRunId, { isBackgroundRefresh: false, force: true });
-              loadRunEvidence(selectedRunId);
             }
           }}
           onRetryRuns={() => {
@@ -1843,7 +1851,8 @@ function WorkspaceStage({
 
       {(!adaptive || page === 'Review') && (
       <>
-      {adaptive && !remoteMonitor && evidenceTab === 'decision' && !runsError && (
+      <div ref={reviewAnchor} className="evidence-anchor" />
+      {adaptive && !remoteMonitor && !runsError && (
         <ReplicationPlan runs={runs} studyId={selectedStudyId} baselineId={baselineRunId}
           preferredId={selectedRunId ?? recommendedRunId}
           blocked={currentChatDraft ? 'Finish your current draft first.' :
@@ -1854,33 +1863,14 @@ function WorkspaceStage({
         <EvidenceAndDecision
           remoteMonitor={remoteMonitor}
           projectRoot={resolvedProjectRoot}
-          key={selectedRunId}
           projectId={projectId}
-          initialTab={selectedRunId ? 'diff' : 'decision'}
-          activeTab={evidenceTab}
-          onTabChange={setEvidenceTab}
           studyId={selectedStudyId}
           selectedRunId={selectedRunId}
-          availableRunCount={runs.length}
-          runDiff={visibleRunEvidence.diff}
-          runLogs={visibleRunEvidence.logs}
-          runEvidenceLoading={visibleRunEvidence.loading}
-          runDiffError={visibleRunEvidence.diffError}
-          runLogsError={visibleRunEvidence.logsError}
           decision={decision}
           decisionError={decisionError}
           busy={busy}
           theme={theme}
-          onSelectRun={adaptive ? handleSelectRun : inspect}
-          onInspectLatestRun={
-            runs.length > 0 ? () => (adaptive ? handleSelectRun : inspect)(runs[0]!.id) : undefined
-          }
-          onRefreshEvidence={
-            selectedRunId ? () => loadRunEvidence(selectedRunId) : undefined
-          }
-          onLoadFullDiff={
-            selectedRunId ? () => loadRunEvidence(selectedRunId, { fullDiff: true }) : undefined
-          }
+          onInspectRun={inspect}
           onRefreshDecision={
             selectedStudyId ? () => void refreshStudyDetails(selectedStudyId) : undefined
           }
