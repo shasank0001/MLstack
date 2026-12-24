@@ -136,7 +136,7 @@ Commands (read-only commands read .mlstack/ledger.db directly in WAL mode):
   mlctl approve-remote [<challenge-token-or-file>] [--ssh <user@host> --challenge <id> --remote-project <dir> [--remote-mlctl <cmd>]] [--key <path>] [--passphrase-dialog] --dialog
   mlctl mcp [--project <dir>]...
   mlctl integrate antigravity [--scope project|global] [--project <dir>] [--shared] [--enable-training-guard] [--dry-run] [--force]
-  mlctl integrate t3code --print [--project <dir>]
+  mlctl integrate t3code --print [--project <dir>] [--write-t3-json] [--remote] [--dry-run] [--force]
   mlctl integrate --skills codex|claude [--scope project|global] [--project <dir>] [--shared] [--dry-run] [--force]
   mlctl ui [--port <n>] [--host <addr>] [--project <dir>] [--mock-acp]
 `;
@@ -267,6 +267,9 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
         skills: { type: 'string' },
         shared: { type: 'boolean', default: false },
         'enable-training-guard': { type: 'boolean', default: false },
+        'write-t3-json': { type: 'boolean', default: false },
+        remote: { type: 'boolean', default: false },
+        port: { type: 'string' },
         'dry-run': { type: 'boolean', default: false },
         force: { type: 'boolean', default: false },
         print: { type: 'boolean', default: false },
@@ -279,7 +282,7 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
       return {
         code: 0,
         output: {
-          help: `mlctl integrate — Install or print MLStack external host integrations\n\nUsage:\n  mlctl integrate antigravity [--scope project|global] [--project <dir>] [--shared] [--enable-training-guard] [--dry-run] [--force]\n  mlctl integrate t3code --print [--project <dir>]\n  mlctl integrate --skills codex|claude [--scope project|global] [--project <dir>] [--shared] [--dry-run] [--force]\n`,
+          help: `mlctl integrate — Install or print MLStack external host integrations\n\nUsage:\n  mlctl integrate antigravity [--scope project|global] [--project <dir>] [--shared] [--enable-training-guard] [--dry-run] [--force]\n  mlctl integrate t3code --print [--project <dir>] [--write-t3-json] [--remote] [--dry-run] [--force]\n  mlctl integrate --skills codex|claude [--scope project|global] [--project <dir>] [--shared] [--dry-run] [--force]\n`,
         },
       };
     }
@@ -324,15 +327,21 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
       };
     }
     if (hostTarget === 't3code' || hostTarget === 't3-code') {
-      if (!intArgs.values.print) {
+      if (!intArgs.values.print && !intArgs.values['write-t3-json'] && !intArgs.values.remote) {
         throw new Error(
-          'mlctl integrate t3code never edits T3 Code settings directly. Pass --print to emit the MCP config and registration prompt.',
+          'mlctl integrate t3code never edits T3 Code settings directly. Pass --print (and optionally --write-t3-json or --remote) to emit the MCP config and registration prompt.',
         );
       }
+      const dashPort = parseIntFlag(intArgs.values.port, '--port', 1024);
       return {
         code: 0,
         output: integrateT3CodePrint({
           ...(intArgs.values.project ? { projectRoot: intArgs.values.project } : {}),
+          writeT3Json: intArgs.values['write-t3-json'],
+          remote: intArgs.values.remote,
+          dryRun: intArgs.values['dry-run'],
+          force: intArgs.values.force,
+          ...(dashPort !== undefined ? { dashboardPort: dashPort } : {}),
         }),
       };
     }

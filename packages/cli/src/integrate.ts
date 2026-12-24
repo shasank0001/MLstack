@@ -89,6 +89,20 @@ export interface IntegrateAntigravityResult {
 export interface IntegrateT3CodeOptions {
   projectRoot?: string;
   mlctlEntrypoint?: string;
+  writeT3Json?: boolean;
+  dryRun?: boolean;
+  force?: boolean;
+  remote?: boolean;
+  dashboardPort?: number;
+}
+
+export interface T3JsonScriptEntry {
+  name: string;
+  command: string;
+  icon?: string;
+  previewUrl?: string;
+  autoOpenPreview?: boolean;
+  stopOnSettle?: boolean;
 }
 
 export interface IntegrateT3CodeResult {
@@ -103,6 +117,17 @@ export interface IntegrateT3CodeResult {
     env: Record<string, string>;
   };
   register_prompt: string;
+  t3_json?: {
+    path: string;
+    dry_run: boolean;
+    written: boolean;
+    scripts_added: string[];
+    scripts_updated: string[];
+    scripts_preserved: string[];
+  };
+  remote_setup?: {
+    steps: string[];
+  };
   notes: string[];
 }
 
@@ -439,6 +464,113 @@ export function integrateT3CodePrint(options: IntegrateT3CodeOptions = {}): Inte
     : 'environment-wide across my projects';
   const registerPrompt = `Register an MCP server named "mlstack" ${scopePhrase} using t3_mcp_server_update with server=${JSON.stringify(cfg.server)}.`;
 
+  let t3JsonResult: IntegrateT3CodeResult['t3_json'] | undefined;
+  if (options.writeT3Json) {
+    const targetProject = validateCanonicalDirectoryRoot(
+      resolve(options.projectRoot ?? process.cwd()),
+      '--project',
+    );
+    const t3JsonPath = join(targetProject, 't3.json');
+    assertNoSymlinkAncestors(t3JsonPath);
+    if (existsSync(t3JsonPath) && lstatSync(t3JsonPath).isSymbolicLink()) {
+      throw new Error(`Refusing to modify symlinked t3.json: ${t3JsonPath}`);
+    }
+    const port =
+      typeof options.dashboardPort === 'number' &&
+      Number.isInteger(options.dashboardPort) &&
+      options.dashboardPort >= 1024 &&
+      options.dashboardPort <= 65535
+        ? options.dashboardPort
+        : 4173;
+    const mlctlCmd = `${JSON.stringify(cfg.nodeExecutable)} ${JSON.stringify(cfg.mlctlEntrypoint)}`;
+    const mlstackScripts: T3JsonScriptEntry[] = [
+      {
+        name: 'MLStack Dashboard',
+        command: `${mlctlCmd} ui --project . --host 127.0.0.1 --port ${port}`,
+        icon: 'play',
+        previewUrl: `http://127.0.0.1:${port}`,
+        autoOpenPreview: true,
+        stopOnSettle: true,
+      },
+      {
+        name: 'MLStack Status',
+        command: `${mlctlCmd} status --project .`,
+        icon: 'configure',
+      },
+      {
+        name: 'MLStack Doctor',
+        command: `${mlctlCmd} doctor --project .`,
+        icon: 'configure',
+      },
+    ];
+
+    let existingObj: Record<string, unknown> = {
+      $schema: 'https://t3.codes/schema/t3.json',
+      scripts: [],
+    };
+    if (existsSync(t3JsonPath)) {
+      const parsed = JSON.parse(readFileSync(t3JsonPath, 'utf8')) as unknown;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error(`Existing ${t3JsonPath} must be a JSON object`);
+      }
+      existingObj = { ...(parsed as Record<string, unknown>) };
+      if (!existingObj.$schema) {
+        existingObj.$schema = 'https://t3.codes/schema/t3.json';
+      }
+    }
+    const existingScriptsRaw = Array.isArray(existingObj.scripts)
+      ? (existingObj.scripts as Array<Record<string, unknown>>)
+      : [];
+    const mergedScripts: Array<Record<string, unknown>> = existingScriptsRaw.map(s => ({ ...s }));
+    const scriptsAdded: string[] = [];
+    const scriptsUpdated: string[] = [];
+    const scriptsPreserved: string[] = [];
+
+    for (const s of mergedScripts) {
+      const nm = typeof s.name === 'string' ? s.name : '';
+      if (nm && !mlstackScripts.some(m => m.name === nm)) {
+        scriptsPreserved.push(nm);
+      }
+    }
+
+    for (const mlScript of mlstackScripts) {
+      const idx = mergedScripts.findIndex(s => s.name === mlScript.name);
+      if (idx === -1) {
+        mergedScripts.push({ ...mlScript });
+        scriptsAdded.push(mlScript.name);
+      } else if (options.force) {
+        mergedScripts[idx] = { ...mlScript };
+        scriptsUpdated.push(mlScript.name);
+      } else {
+        scriptsPreserved.push(mlScript.name);
+      }
+    }
+
+    existingObj.scripts = mergedScripts;
+    if (!options.dryRun) {
+      writeFileSync(t3JsonPath, `${JSON.stringify(existingObj, null, 2)}\n`, 'utf8');
+    }
+    t3JsonResult = {
+      path: t3JsonPath,
+      dry_run: Boolean(options.dryRun),
+      written: !options.dryRun,
+      scripts_added: scriptsAdded,
+      scripts_updated: scriptsUpdated,
+      scripts_preserved: scriptsPreserved,
+    };
+  }
+
+  const remoteSetup = options.remote
+    ? {
+        steps: [
+          '1. On your local laptop: `mlctl auth keygen --passphrase-dialog` (creates Ed25519 keypair) and copy `mlctl auth pubkey`.',
+          '2. On your remote GPU host: trust the public key (`mlctl auth trust "<pubkey>"`, or place in root-owned `/etc/mlstack/trusted-approvers.pub`), register `mlstack` MCP in that T3 environment, and run `mlctl doctor --project <repo>`.',
+          '3. When an agent on the remote GPU host proposes a run/contract/unlock/apply, approve from your laptop via `mlctl approve-remote --ssh <user@gpu-host> --challenge <id> --remote-project <dir> --dialog` (or pass the `mlch1.` token directly).',
+          '4. For live visuals on a remote host: use MLStack inline MCP App widgets (`ui://mlstack/*`) directly in T3 Code, or forward the dashboard directly over SSH (`ssh -L 4173:127.0.0.1:4173 <user@gpu-host>`) — `mlstackd` intentionally rejects proxied `X-Forwarded-*` browser-local sessions.',
+        ],
+      }
+    : undefined;
+
   return {
     host: 't3code',
     server_name: 'mlstack',
@@ -447,9 +579,12 @@ export function integrateT3CodePrint(options: IntegrateT3CodeOptions = {}): Inte
     pinned_project: cfg.pinnedProject,
     server: cfg.server,
     register_prompt: registerPrompt,
+    ...(t3JsonResult ? { t3_json: t3JsonResult } : {}),
+    ...(remoteSetup ? { remote_setup: remoteSetup } : {}),
     notes: [
       'MLStack never modifies T3 Code settings files directly. Paste register_prompt into T3 Code to register the stdio MCP server via t3_mcp_server_update.',
       'T3 Code threads running Antigravity also load plugins installed by `mlctl integrate antigravity --scope global`. Codex and Claude threads receive MCP initialize.instructions automatically and can also install skills via `mlctl integrate --skills codex|claude`.',
+      'Locally on Desktop, the `MLStack Dashboard` t3.json script opens `mlctl ui` directly in T3 Code preview (direct loopback). For remote SSH hosts, use inline MCP App widgets (`ui://mlstack/*`) or direct `ssh -L 4173:127.0.0.1:4173` forwarding so `mlstackd` browser-local proxy protections stay intact.',
     ],
   };
 }

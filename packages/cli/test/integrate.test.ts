@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
@@ -204,6 +204,53 @@ test('mlctl integrate antigravity supports dry-run, idempotent project install, 
       assert.equal(glob.written, true);
       assert.ok(existsSync(join(customTarget, 'ml-design', 'SKILL.md')));
     }
+
+    // 10. mlctl integrate t3code --write-t3-json preserves existing user scripts & supports --remote + --dry-run
+    const t3Repo = join(work, 't3-proj');
+    mkdirSync(t3Repo, { recursive: true });
+    writeFileSync(
+      join(t3Repo, 't3.json'),
+      JSON.stringify({
+        $schema: 'https://t3.codes/schema/t3.json',
+        scripts: [{ name: 'My Custom Test', command: 'pytest', icon: 'play' }],
+      }),
+    );
+    const t3Dry = await runMlctl([
+      'integrate',
+      't3code',
+      '--print',
+      '--write-t3-json',
+      '--remote',
+      '--dry-run',
+      '--project',
+      t3Repo,
+    ]);
+    assert.equal(t3Dry.code, 0);
+    const t3DryOut = t3Dry.output as {
+      t3_json: { written: boolean; scripts_added: string[]; scripts_preserved: string[] };
+      remote_setup: { steps: string[] };
+    };
+    assert.equal(t3DryOut.t3_json.written, false);
+    assert.ok(t3DryOut.t3_json.scripts_added.includes('MLStack Dashboard'));
+    assert.ok(t3DryOut.t3_json.scripts_preserved.includes('My Custom Test'));
+    assert.ok(t3DryOut.remote_setup.steps.length >= 3);
+
+    const t3Write = await runMlctl([
+      'integrate',
+      't3code',
+      '--print',
+      '--write-t3-json',
+      '--project',
+      t3Repo,
+    ]);
+    assert.equal(t3Write.code, 0);
+    const mergedT3 = JSON.parse(readFileSync(join(t3Repo, 't3.json'), 'utf8')) as {
+      scripts: Array<{ name: string; previewUrl?: string; autoOpenPreview?: boolean }>;
+    };
+    assert.ok(mergedT3.scripts.some(s => s.name === 'My Custom Test'));
+    const dash = mergedT3.scripts.find(s => s.name === 'MLStack Dashboard');
+    assert.equal(dash?.previewUrl, 'http://127.0.0.1:4173');
+    assert.equal(dash?.autoOpenPreview, true);
   } finally {
     rmSync(work, { recursive: true, force: true });
   }

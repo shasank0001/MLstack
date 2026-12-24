@@ -45,8 +45,11 @@ MLStack never edits T3 Code settings files directly. Print the exact stdio MCP c
 # Environment-wide (serves all initialized MLStack projects):
 node dist/mlctl.js integrate t3code --print
 
-# Pinned to one repository:
-node dist/mlctl.js integrate t3code --print --project /abs/path/to/repo
+# Pinned to one repository + scaffold/merge t3.json actions (MLStack Dashboard, Status, Doctor):
+node dist/mlctl.js integrate t3code --print --write-t3-json --project /abs/path/to/repo
+
+# Print remote GPU laptop/server setup steps (Ed25519 keys + SSH approval + dashboard forwarding):
+node dist/mlctl.js integrate t3code --print --remote
 ```
 
 Paste the returned `register_prompt` into T3 Code so it registers the server via `t3_mcp_server_update`. T3 Code threads running Antigravity also load the global `agy` plugin; Codex and Claude threads automatically receive MLStack's operational rules via the MCP `initialize.instructions` handshake.
@@ -63,25 +66,42 @@ node dist/mlctl.js mcp --project /abs/path/to/repo
 
 Stdio MCP speaks newline-delimited JSON-RPC 2.0 (negotiating protocol `2025-06-18` or `2025-03-26`), redirects all console logging to `stderr` so `stdout` carries pure JSON-RPC frames, opens a short-lived SQLite `Store` per call on `.mlstack/ledger.db` (WAL mode), and never touches `workbench.sqlite`.
 
-## Tool surface (`mlstack_*`)
+## Tool surface (`mlstack_*`) & Interactive MCP Apps (`ui://`)
 
-Every stdio tool requires an explicit canonical absolute `project_root` and is prefixed `mlstack_`. Daemon subagent delegation tools (`mlstack_agent_*`) are **not** exposed over stdio, preventing name collisions with T3 Code's built-in orchestration tools (`delegate_task`, `orchestrator_capabilities`).
+Every stdio tool requires an explicit canonical absolute `project_root`, is prefixed `mlstack_`, and declares explicit `annotations.readOnlyHint` and `_meta.ui.visibility` (`["model"]`, `["model", "app"]`, or `["app"]`). Daemon subagent delegation tools (`mlstack_agent_*`) are **not** exposed over stdio, preventing name collisions with T3 Code's built-in orchestration tools (`delegate_task`, `orchestrator_capabilities`).
 
-| Tool | Scope | Behavior |
-| --- | --- | --- |
-| `mlstack_status` | read | Project initialization status, studies, slot pool, 10 recent runs, and `next_actions`. Reports uninitialized repos and git worktrees without creating `.mlstack/`. |
-| `mlstack_study_readiness` | read | Deterministic Study Contract readiness checklist. |
-| `mlstack_study_create` | write | Creates an **interactive** study (`mode: "interactive"` only). |
-| `mlstack_run_propose` | write | Saves a `proposed` run (zero jobs launched) and returns exact absolute `human_approval.argv` and `launch_argv`. |
-| `mlstack_run_show` | read | Run detail, bounded metrics, and separated `outcomes` (`process`, `ingestion`, `capture`, `publication`); optional `wait_seconds` (`0`–`50`). |
-| `mlstack_run_cancel` | write | Request cooperative cancellation of an active managed run (never cancels orphaned process groups, which require `--dialog` confirmation). |
-| `mlstack_compare` | read | Deterministic matched-seed statistical comparison (delta, bootstrap CI, `P(improve)`, permutation p-value). |
-| `mlstack_run_diff` | read | Immutable code diff and mutable-path stats (`untrusted_output: true`). |
-| `mlstack_logs` | read | Bounded, redacted stdout/stderr/supervisor tails (`tail_bytes` `256`–`32768`, `untrusted_output: true`). |
-| `mlstack_study_report` | write | Writes a self-contained offline HTML5 report to `.mlstack/reports/<study_id>.html` and returns its path (render inline in T3 Code with `html_preview` → `html_render`). |
-| `mlstack_dataset_inspect` | write | Strictly read-only dataset preview (size, format, columns/rows, prefix SHA-256), blocking symlinks, FIFOs, and secret files. |
+See [skills/mlstack-external/references/tools.md](../skills/mlstack-external/references/tools.md) for the complete **23-tool** reference covering:
+- **Read-only inspection & widgets:** `mlstack_status`, `mlstack_doctor`, `mlstack_study_readiness`, `mlstack_study_show`, `mlstack_run_show`, `mlstack_run_tree`, `mlstack_run_metrics` (widget-only), `mlstack_compare`, `mlstack_decision_preview`, `mlstack_run_diff`, `mlstack_logs`, `mlstack_events`.
+- **Governed proposals & project state:** `mlstack_study_create` (interactive or unapproved autonomous Study Contract draft), `mlstack_study_control` (`pause`, `steer`, guarded `resume`, daemon-aware `stop`, `adopt_baseline`), `mlstack_study_protocol_change_propose`, `mlstack_run_propose`, `mlstack_run_import` (`reported`/`imported` only), `mlstack_checkpoint_eval`, `mlstack_run_cancel`, `mlstack_decision_report`, `mlstack_memory` (project-only), `mlstack_study_report`, `mlstack_dataset_inspect`.
 
-**Permanently forbidden in MCP:** `approve`, `launch`, `unlock`, `apply`, shell execution, external run import (`opImportRun`), and Auto Mode controls (`study auto`/`step`/`steer`/`pause`/`resume`/`stop`).
+**Permanently forbidden in MCP:** any tool matching `/(?:approve|unlock|apply|launch|exec|shell|bash|delete|rm)/i` (asserted at catalog construction time and dispatch).
+
+### Interactive MCP App views (`ui://mlstack/*`)
+
+`mlctl mcp` advertises `resources` + `io.modelcontextprotocol/ui` and serves 4 offline, CSP-strict (`csp: {}`, zero external URLs, Light/Dark synced) interactive HTML widgets (`text/html;profile=mcp-app`):
+- `ui://mlstack/study-dashboard` (`mlstack_status`, `mlstack_study_show`) — study KPIs, GPU/budget bars, recent runs, live SVG metric curves, and zero-token Refresh via `mlstack_run_metrics`.
+- `ui://mlstack/lineage-tree` (`mlstack_run_tree`) — interactive SVG hypothesis family tree with clickable node details and diagnostic flags.
+- `ui://mlstack/compare-view` (`mlstack_compare`) — matched-seed comparison table, 95% bootstrap CI plot, `P(improve)`, and permutation p-value.
+- `ui://mlstack/decision-report` (`mlstack_decision_preview`, `mlstack_decision_report`) — winner recommendation, caveats, diff preview, and copyable human-only `mlctl study apply ... --dialog` command.
+
+Hosts that do not render MCP Apps automatically receive the exact same JSON `structuredContent` + text fallback and can render offline HTML5 reports via `mlstack_study_report` (`html_preview` → `html_render` in T3 Code).
+
+## Remote Cryptographic TOCTOU Approvals (Second Laptop / Headless GPU Server)
+
+For training on a linked SSH GPU box or second laptop where local Zenity cannot display on your desk:
+1. **Local laptop (once):** `mlctl auth keygen --passphrase-dialog` generates a passphrase-encrypted Ed25519 keypair (`~/.config/mlstack/approver.key`, mode `0600`) and prints the public key line (`mlctl auth pubkey`).
+2. **Remote GPU host (once):** install **only the public key** via `mlctl auth trust "<pubkey>"` (prefer root-owned `/etc/mlstack/trusted-approvers.pub` on shared or shell-capable hosts; `mlctl doctor` warns if the trust store is user-writable).
+3. **Approve from your laptop:** when `mlstack_run_propose`, `mlstack_study_create(mode:"autonomous")`, `mlstack_study_protocol_change_propose`, or `mlstack_decision_report` mints a single-use 5-minute TOCTOU challenge, confirm and sign locally via:
+   ```bash
+   # One-step SSH fetch + local Zenity + Ed25519 sign + remote verify-and-run:
+   mlctl approve-remote --ssh user@gpu-box --challenge chlg-... --remote-project /abs/repo --dialog --passphrase-dialog
+
+   # Or air-gapped / copy-paste with the compact challenge token:
+   mlctl approve-remote mlch1.... --dialog --passphrase-dialog
+   ```
+   The remote host verifies the Ed25519 signature, single-use nonce, 5-minute TTL, machine/project binding, and live on-disk TOCTOU source digest before launching atomically.
+
+> **Remote Dashboard Note:** Locally on Desktop, the `MLStack Dashboard` `t3.json` action opens `mlctl ui` directly in T3 Code's preview tab. On remote SSH hosts, `mlstackd` intentionally rejects proxied `X-Forwarded-*` `browser-local` sessions (`packages/daemon/src/auth.ts`). Use inline MCP App widgets (`ui://mlstack/*`) or direct SSH port forwarding (`ssh -L 4173:127.0.0.1:4173 user@gpu-box`) without weakening authentication.
 
 ## Human approval loop (without Desktop)
 
