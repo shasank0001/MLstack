@@ -1201,20 +1201,27 @@ test('MCP Study Dashboard shows a baseline delta only for matching evaluation pr
   }
 });
 
-function assertStudyDashboardLayout(html: string) {
+async function assertStudyDashboardLayout(html: string) {
   assert.match(html, /id="title"[\s\S]*id="primary-result"[\s\S]*id="runs-card"[\s\S]*id="chart-card"[\s\S]*<details id="operations"/);
+  const listeners = new Map<string, (event: { target: { value: string } }) => void>();
   const elements = new Map(Array.from(html.matchAll(/\bid="([^"]+)"/g), ([, id]) => [id, {
     textContent: '',
     innerHTML: '',
     style: { display: '' },
-    addEventListener() {},
+    addEventListener(type: string, handler: (event: { target: { value: string } }) => void) {
+      listeners.set(id + ':' + type, handler);
+    },
   }]));
   let onMessage: (event: object) => void = () => {};
-  const parent = { postMessage() {} };
+  const metricRequests: Array<{ id: number; params: { arguments: { metric?: string } } }> = [];
+  const parent = { postMessage(msg: typeof metricRequests[number] & { method: string }) {
+    if (msg.method === 'tools/call') metricRequests.push(msg);
+  } };
   runInNewContext(html.match(/<script>([\s\S]*?)<\/script>/)![1]!, {
     window: { parent, addEventListener: (_event: string, handler: typeof onMessage) => { onMessage = handler; } },
     document: { getElementById: (id: string) => elements.get(id), documentElement: { scrollHeight: 120 } },
     setTimeout: () => 0,
+    clearTimeout: () => {},
   });
   const deliver = (structuredContent: object) => onMessage({
     source: parent,
@@ -1238,6 +1245,36 @@ function assertStudyDashboardLayout(html: string) {
   assert.match(elements.get('runs-body')?.innerHTML ?? '', /Candidate/);
   assert.match(elements.get('operations-title')?.textContent ?? '', /1 setup blocker/);
   assert.match(elements.get('operations-items')?.innerHTML ?? '', /CPU capacity: 2 of 2 slots free.*Baseline: Not adopted/);
+  const replyToMetricRequest = async (metric: string | undefined, available: string[], points: object[]) => {
+    const request = metricRequests.shift();
+    assert.ok(request);
+    assert.equal(request.params.arguments.metric, metric);
+    onMessage({
+      source: parent,
+      data: { jsonrpc: '2.0', id: request.id, result: { structuredContent: {
+        series: [{ metric: metric ?? 'loss', available_metrics: available, points, name: 'Candidate' }],
+      } } },
+    });
+    await new Promise<void>(resolve => setImmediate(resolve));
+  };
+  const withCompletedRun = { study: mode, recent_runs: [{ id: 'candidate', name: 'Candidate', status: 'completed', metric: 'loss' }] };
+  deliver(withCompletedRun);
+  await replyToMetricRequest(undefined, ['accuracy', 'latency'], []);
+  assert.equal(elements.get('chart-card')?.style.display, 'block');
+  assert.equal(elements.get('metric-select')?.style.display, 'inline-block');
+  assert.match(elements.get('metric-select')?.innerHTML ?? '', /accuracy.*latency/);
+  assert.match(elements.get('chart')?.innerHTML ?? '', /No samples for this metric/);
+  listeners.get('metric-select:change')!({ target: { value: 'latency' } });
+  await replyToMetricRequest('latency', ['accuracy', 'latency'], [{ step: 1, value: 4 }]);
+  assert.match(elements.get('chart')?.innerHTML ?? '', /<svg/);
+  deliver(withCompletedRun);
+  await replyToMetricRequest('latency', ['accuracy'], []);
+  assert.equal(elements.get('chart-card')?.style.display, 'block');
+  assert.match(elements.get('metric-select')?.innerHTML ?? '', /latency.*accuracy/);
+  assert.equal(elements.get('legend')?.innerHTML, '');
+  deliver(withCompletedRun);
+  await replyToMetricRequest('latency', [], []);
+  assert.equal(elements.get('chart-card')?.style.display, 'none');
   deliver({ initialized: false, hint: 'Project is not initialized yet' });
   assert.equal(elements.get('primary-result')?.style.display, 'none');
   assert.equal(elements.get('operations')?.style.display, 'none');
@@ -1315,7 +1352,7 @@ test('Phase 8C.1: MCP Apps resources/list, resources/read, offline CSP complianc
         assert.match(doc.text, /ui\/notifications\/initialized/);
         assert.match(doc.text, /ui\/notifications\/size-changed/);
         assert.deepEqual(doc._meta?.ui?.csp, {});
-        if (uri === 'ui://mlstack/study-dashboard') assertStudyDashboardLayout(doc.text);
+        if (uri === 'ui://mlstack/study-dashboard') await assertStudyDashboardLayout(doc.text);
         if (uri === 'ui://mlstack/decision-report') {
           assert.ok(doc._meta?.ui?.permissions?.clipboardWrite !== undefined);
         }

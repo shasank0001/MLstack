@@ -63,7 +63,6 @@ let projectRoot = null;
 let currentStudyId = null;
 let selectedMetric = null;
 let latestData = null;
-let latestSeries = [];
 
 const $ = (id) => document.getElementById(id);
 
@@ -75,10 +74,13 @@ function showNotice(msg, isErr) {
   el.textContent = msg;
 }
 
-function renderSvgChart(seriesList) {
+function renderSvgChart(seriesList, canSwitchMetric) {
   const valid = (seriesList || []).filter(s => Array.isArray(s.points) && s.points.length > 0);
   if (valid.length === 0) {
-    $('chart-card').style.display = 'none';
+    $('chart-card').style.display = canSwitchMetric ? 'block' : 'none';
+    $('chart-sub').textContent = '';
+    $('chart').innerHTML = canSwitchMetric ? '<div class="muted">No samples for this metric. Select another metric to plot.</div>' : '';
+    $('legend').innerHTML = '';
     return;
   }
   $('chart-card').style.display = 'block';
@@ -233,15 +235,17 @@ async function loadMetrics(runs) {
     if (selectedMetric) args.metric = selectedMetric;
     const res = await MLStackBridge.callTool('mlstack_run_metrics', args);
     const series = (res && res.series) || [];
-    latestSeries = series;
     const allMetrics = [...new Set(series.flatMap(s => s.available_metrics || []))].sort();
+    const displayedMetric = selectedMetric || series[0]?.metric || allMetrics[0];
+    const options = displayedMetric && allMetrics.length > 0 && !allMetrics.includes(displayedMetric)
+      ? [displayedMetric, ...allMetrics] : allMetrics;
+    const canSwitchMetric = options.length > 1;
     const sel = $('metric-select');
-    if (allMetrics.length > 1) {
-      sel.style.display = 'inline-block';
-      sel.innerHTML = allMetrics.map(m => '<option value="' + MLStackBridge.esc(m) + '">' + MLStackBridge.esc(m) + '</option>').join('');
-      sel.value = selectedMetric || (series[0] && series[0].metric) || allMetrics[0];
-    }
-    renderSvgChart(series);
+    sel.style.display = canSwitchMetric ? 'inline-block' : 'none';
+    sel.innerHTML = canSwitchMetric
+      ? options.map(m => '<option value="' + MLStackBridge.esc(m) + '">' + MLStackBridge.esc(m) + '</option>').join('') : '';
+    if (canSwitchMetric) sel.value = displayedMetric;
+    renderSvgChart(series, canSwitchMetric);
     MLStackBridge.reportHeight();
   } catch (err) {
     const msg = String((err && err.message) || err || '');
