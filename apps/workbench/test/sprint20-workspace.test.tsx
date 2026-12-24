@@ -318,6 +318,39 @@ test('Classic study results keep the primary metric visible when baseline compar
   }
 });
 
+test('Classic study results compare an adopted baseline without needing it in the current study run list', async () => {
+  const env = installDom();
+  const { createRoot } = await import('react-dom/client');
+  const root = createRoot(env.host);
+  const study = { ...makeStudy('study-2', 'Ablation Study'), root_run_id: 'adopted' };
+  const candidate: RunListItem = {
+    id: 'candidate', study_id: study.id, parent_run_id: null, name: 'Candidate', status: 'completed', protocol_epoch: 1,
+    metric: 'val_loss', direction: 'minimize', final_metric: null, final_value: 0.25,
+    ingestion: 'complete', worktree_branch: null, diff_stats: null,
+  };
+  const calls: Array<{ baseline: string[]; candidates: string[]; studyId: string }> = [];
+  const fetchCompare: React.ComponentProps<typeof StudyResultsSummary>['fetchCompare'] = async (baseline, candidates, options) => {
+    calls.push({ baseline, candidates, studyId: options.studyId });
+    return { compatibility: 'comparable', delta: -0.25 } as ComparisonResponse;
+  };
+  try {
+    await act(async () => root.render(React.createElement(StudyResultsSummary, {
+      study, runs: [candidate], runsError: null, baselineRunId: study.root_run_id, fetchCompare,
+    })));
+    assert.deepEqual(calls, [{ baseline: ['adopted'], candidates: ['candidate'], studyId: 'study-2' }]);
+    assert.match(env.host.textContent ?? '', /val_loss: 0.25.*-0.25 vs baseline/);
+
+    await act(async () => root.render(React.createElement(StudyResultsSummary, {
+      study: makeStudy('study-3', 'Next Study'), runs: [candidate], runsError: null, baselineRunId: 'adopted', fetchCompare,
+    })));
+    assert.equal(calls.length, 1, 'Do not compare a stale run after switching studies');
+    assert.doesNotMatch(env.host.textContent ?? '', /vs baseline/);
+  } finally {
+    await act(async () => root.unmount());
+    env.restore();
+  }
+});
+
 test('Sprint 20 (2): Folder picker Browse button calls /api/system/pick-folder, prefers Electron bridge, and handles 503 fallback cleanly', async () => {
   const env = installDom();
   let pickerCalls = 0;

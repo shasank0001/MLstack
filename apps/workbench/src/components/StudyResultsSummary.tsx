@@ -24,6 +24,7 @@ function BaselineDelta({ baselineId, candidateId, studyId, fetchCompare }: {
   const [delta, setDelta] = useState<number | null>(null);
   useEffect(() => {
     const controller = new AbortController();
+    setDelta(null);
     void fetchCompare([baselineId], [candidateId], { studyId, signal: controller.signal }).then(
       result => {
         if (!controller.signal.aborted && result.compatibility === 'comparable' && Number.isFinite(result.delta)) {
@@ -47,9 +48,8 @@ export function StudyResultsSummary({ study, runs, runsError, baselineRunId, fet
   const epoch = study?.protocol_epoch ?? 1;
   const primary = study?.config?.metric;
   const latest = runs.find(run => run.status === 'completed' && run.protocol_epoch === epoch &&
-    (!primary || run.metric === primary) && metricValue(run) !== null);
+    (!study || run.study_id === study.id) && (!primary || run.metric === primary) && metricValue(run) !== null);
   const value = latest ? metricValue(latest) : null;
-  const baseline = runs.find(run => run.id === baselineRunId);
 
   return (
     <section className="card" aria-label="Study results">
@@ -57,10 +57,10 @@ export function StudyResultsSummary({ study, runs, runsError, baselineRunId, fet
       {runsError ? <p className="muted">Recent metrics unavailable.</p> : latest && value !== null ? (
         <div className="row">
           <strong>{latest.metric}: {formatMetric.format(value)}</strong>
-          {study && baseline && baseline.id !== latest.id && (
+          {study && baselineRunId && baselineRunId !== latest.id && (
             <BaselineDelta
-              key={JSON.stringify([study.id, baseline.id, latest.id])}
-              baselineId={baseline.id}
+              key={JSON.stringify([study.id, baselineRunId, latest.id, value])}
+              baselineId={baselineRunId}
               candidateId={latest.id}
               studyId={study.id}
               fetchCompare={fetchCompare}
