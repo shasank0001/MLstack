@@ -25,7 +25,7 @@ const APP_RESOURCES: readonly McpAppResourceEntry[] = [
     uri: STUDY_DASHBOARD_URI,
     name: 'MLStack Study Dashboard',
     description:
-      'Interactive study status, budget & GPU slot summary, run list, and live metric curves with zero-token refresh.',
+      'Study results, baseline delta, recent runs, and live metric curves with zero-token refresh.',
     mimeType: MCP_APP_MIME_TYPE,
     render: renderStudyDashboardHtml,
     prefersBorder: true,

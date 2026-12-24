@@ -12,6 +12,8 @@ export function renderStudyDashboardHtml(): string {
 .legend-item { display: inline-flex; align-items: center; gap: 5px; }
 .swatch { width: 9px; height: 9px; border-radius: 2px; display: inline-block; }
 .runs-table td.num { font-variant-numeric: tabular-nums; font-family: var(--mono); }
+.operations summary { cursor: pointer; font-weight: 600; }
+.operations ul { margin-bottom: 0; }
 `,
     bodyHtml: `
 <div class="hdr">
@@ -21,36 +23,48 @@ export function renderStudyDashboardHtml(): string {
   </div>
   <div class="hdr-actions">
     <select id="study-select" style="display:none" aria-label="Select study"></select>
-    <select id="metric-select" style="display:none" aria-label="Select metric"></select>
     <button id="refresh-btn" class="btn" type="button">Refresh</button>
   </div>
 </div>
 <div id="notice" class="notice" style="display:none"></div>
-<div id="kpis" class="grid"></div>
-<div id="chart-card" class="card" style="display:none">
-  <div class="hdr" style="margin-bottom:6px">
-    <span style="font-weight:600;font-size:12.5px">Live Metric Curves</span>
-    <span id="chart-sub" class="muted" style="font-size:11px"></span>
-  </div>
-  <div id="chart" class="chart-wrap"></div>
-  <div id="legend" class="legend"></div>
+<div id="primary-result" class="card" style="display:none">
+  <div id="primary-label" class="kpi-label"></div>
+  <div id="primary-value" class="kpi-val"></div>
+  <div id="primary-context" class="kpi-sub"></div>
 </div>
 <div id="runs-card" class="card">
   <div class="hdr" style="margin-bottom:6px">
     <span style="font-weight:600;font-size:12.5px">Recent Runs</span>
     <span id="runs-sub" class="muted" style="font-size:11px"></span>
   </div>
+  <div id="run-counts" class="muted" style="font-size:11px;margin-bottom:6px"></div>
   <div id="runs-body" class="muted">Waiting for study snapshot...</div>
 </div>
+<div id="chart-card" class="card" style="display:none">
+  <div class="hdr" style="margin-bottom:6px">
+    <span style="font-weight:600;font-size:12.5px">Live Metric Curves</span>
+    <div class="hdr-actions">
+      <span id="chart-sub" class="muted" style="font-size:11px"></span>
+      <select id="metric-select" style="display:none" aria-label="Select metric"></select>
+    </div>
+  </div>
+  <div id="chart" class="chart-wrap"></div>
+  <div id="legend" class="legend"></div>
+</div>
+<details id="operations" class="card operations" style="display:none">
+  <summary id="operations-title">Study operations</summary>
+  <ul id="operations-items"></ul>
+</details>
 `,
     scriptBody: `
 const PALETTE = ['#2563eb', '#16a34a', '#d97706', '#dc2626', '#7c3aed', '#0891b2'];
+const formatMetric = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 5 });
+const formatDelta = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 5, signDisplay: 'exceptZero' });
 const MAX_VISIBLE_RUNS = 12;
 let projectRoot = null;
 let currentStudyId = null;
 let selectedMetric = null;
 let latestData = null;
-let latestSeries = [];
 let knownStudies = [];
 let refreshReqSeq = 0;
 let metricsReqSeq = 0;
@@ -65,10 +79,13 @@ function showNotice(msg, isErr) {
   el.textContent = msg;
 }
 
-function renderSvgChart(seriesList) {
+function renderSvgChart(seriesList, canSwitchMetric) {
   const valid = (seriesList || []).filter(s => Array.isArray(s.points) && s.points.length > 0);
   if (valid.length === 0) {
-    $('chart-card').style.display = 'none';
+    $('chart-card').style.display = canSwitchMetric ? 'block' : 'none';
+    $('chart-sub').textContent = '';
+    $('chart').innerHTML = canSwitchMetric ? '<div class="muted">No samples for this metric. Select another metric to plot.</div>' : '';
+    $('legend').innerHTML = '';
     return;
   }
   $('chart-card').style.display = 'block';
@@ -126,7 +143,10 @@ function renderData(data) {
     $('mode-badge').textContent = 'uninitialized';
     $('mode-badge').className = 'badge warn';
     showNotice(data.hint || 'Project is not initialized yet. Run mlctl init.', false);
-    $('kpis').innerHTML = '';
+    $('primary-result').style.display = 'none';
+    $('operations').style.display = 'none';
+    $('runs-sub').textContent = '';
+    $('run-counts').textContent = '';
     $('runs-body').innerHTML = '<div class="muted">No ledger initialized yet.</div>';
     $('chart-card').style.display = 'none';
     MLStackBridge.reportHeight();
@@ -180,56 +200,38 @@ function renderData(data) {
   const proposedCount = sc && typeof sc.proposed === 'number'
     ? sc.proposed
     : runs.filter(r => r.status === 'proposed').length;
-  const budget = isStudyScoped ? (data.budget_usage || null) : null;
-  const slots = data.slot_pool || null;
+  $('run-counts').textContent = activeCount + ' active · ' + proposedCount + ' proposed · ' + completedCount + ' done';
 
-  const kpis = [];
-  kpis.push({
-    label: isStudyScoped ? 'Study Runs' : 'Project Runs',
-    val: String(totalRuns),
-    sub: activeCount + ' active · ' + proposedCount + ' proposed · ' + completedCount + ' done',
-  });
-  if (!isStudyScoped && Array.isArray(data.studies)) {
-    kpis.push({
-      label: 'Studies',
-      val: String(data.studies.length),
-      sub: 'All studies in project',
-    });
-  }
-  if (stateSummary) {
-    kpis.push({
-      label: 'Auto Controller',
-      val: stateSummary.controller_loop_active ? 'Running' : (stateSummary.controller_daemon_running ? 'Idle' : 'Offline'),
-      sub: stateSummary.controller_daemon_running ? 'mlstackd reachable' : 'No live daemon',
-    });
-  }
-  if (budget && budget.max_runs) {
-    const pct = Math.min(100, Math.round(((budget.runs_used || 0) / budget.max_runs) * 100));
-    kpis.push({
-      label: 'Run Budget',
-      val: (budget.runs_used || 0) + ' / ' + budget.max_runs,
-      sub: pct + '% used',
-      bar: pct,
-    });
-  }
-  if (slots && typeof slots.max_slots === 'number') {
-    kpis.push({
-      label: 'GPU / Exec Slots',
-      val: (slots.occupied_slots || 0) + ' / ' + slots.max_slots,
-      sub: (slots.available_slots != null ? slots.available_slots : 0) + ' free',
-    });
-  }
-  if (isStudyScoped && study && study.protocol_epoch) {
-    kpis.push({ label: 'Protocol Epoch', val: 'v' + study.protocol_epoch, sub: study.id });
+  const primary = data.primary_result;
+  $('primary-result').style.display = primary ? 'block' : 'none';
+  if (primary) {
+    const delta = primary.delta_vs_baseline;
+    $('primary-label').textContent = 'Primary metric · ' + primary.metric;
+    $('primary-value').textContent = formatMetric.format(primary.value);
+    $('primary-context').textContent = 'Latest completed result · ' + primary.run_name +
+      (Number.isFinite(delta) ? ' · ' + formatDelta.format(delta) + ' vs baseline' : '');
   }
 
-  $('kpis').innerHTML = kpis.map(k =>
-    '<div class="kpi"><div class="kpi-label">' + MLStackBridge.esc(k.label) + '</div>'
-    + '<div class="kpi-val">' + MLStackBridge.esc(k.val) + '</div>'
-    + '<div class="kpi-sub">' + MLStackBridge.esc(k.sub || '') + '</div>'
-    + (k.bar != null ? '<div class="bar-track"><div class="bar-fill" style="width:' + k.bar + '%"></div></div>' : '')
-    + '</div>'
-  ).join('');
+  const studyMode = (stateSummary && stateSummary.study_mode) || study?.mode;
+  const slots = data.slot_pool;
+  const operations = [];
+  if (slots?.active_job_ids?.length > 0 || stateSummary?.controller_loop_active) {
+    if (slots) operations.push(String(slots.mode || 'cpu').toUpperCase() + ' capacity: ' + slots.free_slots + ' of ' +
+      slots.effective_max_concurrent_runs + ' slots free');
+    if (stateSummary?.controller_loop_active) operations.push('Auto Mode is running');
+    const budget = data.budget_usage;
+    if (studyMode === 'autonomous' && budget?.max_runs) {
+      operations.push('Run budget: ' + budget.runs_used + ' of ' + budget.max_runs + ' used');
+    }
+  }
+  const blockers = study && studyMode === 'autonomous' ?
+    (data.readiness?.checks || []).filter(check => check.status === 'fail') : [];
+  for (const blocker of blockers) operations.push(blocker.label + ': ' + blocker.message);
+  $('operations').style.display = operations.length > 0 ? 'block' : 'none';
+  $('operations-title').textContent = blockers.length ?
+    'Study operations · ' + blockers.length + (blockers.length === 1 ? ' setup blocker' : ' setup blockers') :
+    'Study operations';
+  $('operations-items').innerHTML = operations.map(item => '<li>' + MLStackBridge.esc(item) + '</li>').join('');
 
   const visibleRuns = runs.slice(0, MAX_VISIBLE_RUNS);
   $('runs-sub').textContent = visibleRuns.length === totalRuns
@@ -273,17 +275,17 @@ async function loadMetrics(runs) {
     const res = await MLStackBridge.callTool('mlstack_run_metrics', args);
     if (mSeq !== metricsReqSeq || targetStudyId !== currentStudyId || targetMetric !== selectedMetric) return;
     const series = (res && res.series) || [];
-    latestSeries = series;
     const allMetrics = [...new Set(series.flatMap(s => s.available_metrics || []))].sort();
+    const displayedMetric = targetMetric || series[0]?.metric || allMetrics[0];
+    const options = displayedMetric && allMetrics.length > 0 && !allMetrics.includes(displayedMetric)
+      ? [displayedMetric, ...allMetrics] : allMetrics;
+    const canSwitchMetric = options.length > 1;
     const sel = $('metric-select');
-    if (allMetrics.length > 1) {
-      sel.style.display = 'inline-block';
-      sel.innerHTML = allMetrics.map(m => '<option value="' + MLStackBridge.esc(m) + '">' + MLStackBridge.esc(m) + '</option>').join('');
-      sel.value = selectedMetric || (series[0] && series[0].metric) || allMetrics[0];
-    } else {
-      sel.style.display = 'none';
-    }
-    renderSvgChart(series);
+    sel.style.display = canSwitchMetric ? 'inline-block' : 'none';
+    sel.innerHTML = canSwitchMetric
+      ? options.map(m => '<option value="' + MLStackBridge.esc(m) + '">' + MLStackBridge.esc(m) + '</option>').join('') : '';
+    if (canSwitchMetric) sel.value = displayedMetric;
+    renderSvgChart(series, canSwitchMetric);
     MLStackBridge.reportHeight();
   } catch (err) {
     if (mSeq !== metricsReqSeq || targetStudyId !== currentStudyId || targetMetric !== selectedMetric) return;
