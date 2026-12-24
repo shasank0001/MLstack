@@ -37,6 +37,7 @@ export function renderStudyDashboardHtml(): string {
     <span style="font-weight:600;font-size:12.5px">Recent Runs</span>
     <span id="runs-sub" class="muted" style="font-size:11px"></span>
   </div>
+  <div id="run-counts" class="muted" style="font-size:11px;margin-bottom:6px"></div>
   <div id="runs-body" class="muted">Waiting for study snapshot...</div>
 </div>
 <div id="chart-card" class="card" style="display:none">
@@ -59,10 +60,14 @@ export function renderStudyDashboardHtml(): string {
 const PALETTE = ['#2563eb', '#16a34a', '#d97706', '#dc2626', '#7c3aed', '#0891b2'];
 const formatMetric = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 5 });
 const formatDelta = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 5, signDisplay: 'exceptZero' });
+const MAX_VISIBLE_RUNS = 12;
 let projectRoot = null;
 let currentStudyId = null;
 let selectedMetric = null;
 let latestData = null;
+let knownStudies = [];
+let refreshReqSeq = 0;
+let metricsReqSeq = 0;
 
 const $ = (id) => document.getElementById(id);
 
@@ -140,34 +145,63 @@ function renderData(data) {
     showNotice(data.hint || 'Project is not initialized yet. Run mlctl init.', false);
     $('primary-result').style.display = 'none';
     $('operations').style.display = 'none';
+    $('runs-sub').textContent = '';
+    $('run-counts').textContent = '';
     $('runs-body').innerHTML = '<div class="muted">No ledger initialized yet.</div>';
     $('chart-card').style.display = 'none';
     MLStackBridge.reportHeight();
     return;
   }
 
-  const studies = Array.isArray(data.studies) ? data.studies : [];
-  const study = data.study || (studies.length === 1 ? studies[0] : null);
-  if (studies.length > 1) {
-    const sel = $('study-select');
-    sel.style.display = 'inline-block';
-    sel.innerHTML = '<option value="">Project overview</option>' +
-      studies.map(s => '<option value="' + MLStackBridge.esc(s.id) + '">' + MLStackBridge.esc(s.title || s.id) + '</option>').join('');
-    sel.value = '';
+  const isStudyScoped = Boolean(data.study)
+    || (data.scope === 'study' && Array.isArray(data.studies) && data.studies.length === 1);
+  const study = data.study || (isStudyScoped && Array.isArray(data.studies) ? data.studies[0] : null);
+  if (Array.isArray(data.studies)) {
+    knownStudies = data.studies;
   }
-  if (study && study.id) currentStudyId = study.id;
-
-  const titleText = study ? (study.title || study.id) : 'MLStack Project Overview';
-  $('title').textContent = titleText;
+  const sel = $('study-select');
+  if (knownStudies.length > 1 || (!isStudyScoped && knownStudies.length === 1)) {
+    sel.style.display = 'inline-block';
+    sel.innerHTML = '<option value="">All studies (Project Overview)</option>'
+      + knownStudies.map(s => '<option value="' + MLStackBridge.esc(s.id) + '">' + MLStackBridge.esc(s.title || s.id) + '</option>').join('');
+    sel.value = isStudyScoped && study && study.id ? study.id : '';
+  } else {
+    sel.style.display = 'none';
+  }
+  currentStudyId = isStudyScoped && study && study.id ? study.id : null;
 
   const stateSummary = data.state_summary || null;
-  const studyStatus = (stateSummary && stateSummary.study_status) || (study && study.status) || 'active';
-  const studyMode = (stateSummary && stateSummary.study_mode) || (study && study.mode) || 'interactive';
   const badge = $('mode-badge');
-  badge.textContent = study ? studyMode + ' · ' + studyStatus : 'Project';
-  badge.className = 'badge ' + (study ? MLStackBridge.statusTone(studyStatus) : 'accent');
+  if (isStudyScoped && study) {
+    $('title').textContent = study.title || study.id;
+    const studyStatus = (stateSummary && stateSummary.study_status) || study.status || 'active';
+    const studyMode = (stateSummary && stateSummary.study_mode) || study.mode || 'interactive';
+    badge.textContent = studyMode + ' · ' + studyStatus;
+    badge.className = 'badge ' + MLStackBridge.statusTone(studyStatus);
+  } else {
+    const projName = data.project && data.project.name ? data.project.name : 'MLStack';
+    $('title').textContent = projName + ' · Project Overview';
+    const studyCount = Array.isArray(data.studies) ? data.studies.length : knownStudies.length;
+    badge.textContent = 'project overview · ' + studyCount + (studyCount === 1 ? ' study' : ' studies');
+    badge.className = 'badge accent';
+  }
 
   const runs = Array.isArray(data.recent_runs) ? data.recent_runs : [];
+  const totalRuns = typeof data.total_runs === 'number'
+    ? data.total_runs
+    : (typeof data.runs_count === 'number' ? data.runs_count : runs.length);
+  const sc = data.run_status_counts && typeof data.run_status_counts === 'object' ? data.run_status_counts : null;
+  const activeCount = sc && typeof sc.active === 'number'
+    ? sc.active
+    : (Array.isArray(data.active_runs) ? data.active_runs.length : runs.filter(r => r.status === 'active').length);
+  const completedCount = sc && typeof sc.completed === 'number'
+    ? sc.completed
+    : runs.filter(r => r.status === 'completed').length;
+  const proposedCount = sc && typeof sc.proposed === 'number'
+    ? sc.proposed
+    : runs.filter(r => r.status === 'proposed').length;
+  $('run-counts').textContent = activeCount + ' active · ' + proposedCount + ' proposed · ' + completedCount + ' done';
+
   const primary = data.primary_result;
   $('primary-result').style.display = primary ? 'block' : 'none';
   if (primary) {
@@ -178,6 +212,7 @@ function renderData(data) {
       (Number.isFinite(delta) ? ' · ' + formatDelta.format(delta) + ' vs baseline' : '');
   }
 
+  const studyMode = (stateSummary && stateSummary.study_mode) || study?.mode;
   const slots = data.slot_pool;
   const operations = [];
   if (slots?.active_job_ids?.length > 0 || stateSummary?.controller_loop_active) {
@@ -198,14 +233,15 @@ function renderData(data) {
     'Study operations';
   $('operations-items').innerHTML = operations.map(item => '<li>' + MLStackBridge.esc(item) + '</li>').join('');
 
-  const shown = runs.slice(0, 12);
-  const total = data.total_runs ?? data.runs_count ?? runs.length;
-  $('runs-sub').textContent = shown.length < total ? shown.length + ' of ' + total + ' shown' : shown.length + ' shown';
-  if (runs.length === 0) {
+  const visibleRuns = runs.slice(0, MAX_VISIBLE_RUNS);
+  $('runs-sub').textContent = visibleRuns.length === totalRuns
+    ? (visibleRuns.length + (visibleRuns.length === 1 ? ' run' : ' runs'))
+    : (visibleRuns.length + ' of ' + totalRuns + ' runs');
+  if (visibleRuns.length === 0) {
     $('runs-body').innerHTML = '<div class="muted">No runs recorded yet. Propose a run to begin.</div>';
   } else {
     $('runs-body').innerHTML = '<table class="runs-table"><thead><tr><th>Run</th><th>Status</th><th>Metric</th><th>Value</th><th>Ingestion</th></tr></thead><tbody>'
-      + shown.map(r => {
+      + visibleRuns.map(r => {
         const val = r.final_metric && typeof r.final_metric.value === 'number' ? MLStackBridge.fmtNum(r.final_metric.value, 4) : '—';
         return '<tr><td><div><strong>' + MLStackBridge.esc(r.name) + '</strong></div><div class="mono muted">' + MLStackBridge.esc(r.id) + '</div></td>'
           + '<td><span class="badge ' + MLStackBridge.statusTone(r.status) + '">' + MLStackBridge.esc(r.status) + '</span></td>'
@@ -221,6 +257,9 @@ function renderData(data) {
 }
 
 async function loadMetrics(runs) {
+  const mSeq = ++metricsReqSeq;
+  const targetStudyId = currentStudyId;
+  const targetMetric = selectedMetric;
   const candidates = (runs || [])
     .filter(r => r.status === 'completed' || r.status === 'active' || r.status === 'failed')
     .slice(0, 6)
@@ -232,11 +271,12 @@ async function loadMetrics(runs) {
   try {
     const args = { run_ids: candidates, max_points: 120 };
     if (projectRoot) args.project_root = projectRoot;
-    if (selectedMetric) args.metric = selectedMetric;
+    if (targetMetric) args.metric = targetMetric;
     const res = await MLStackBridge.callTool('mlstack_run_metrics', args);
+    if (mSeq !== metricsReqSeq || targetStudyId !== currentStudyId || targetMetric !== selectedMetric) return;
     const series = (res && res.series) || [];
     const allMetrics = [...new Set(series.flatMap(s => s.available_metrics || []))].sort();
-    const displayedMetric = selectedMetric || series[0]?.metric || allMetrics[0];
+    const displayedMetric = targetMetric || series[0]?.metric || allMetrics[0];
     const options = displayedMetric && allMetrics.length > 0 && !allMetrics.includes(displayedMetric)
       ? [displayedMetric, ...allMetrics] : allMetrics;
     const canSwitchMetric = options.length > 1;
@@ -248,6 +288,7 @@ async function loadMetrics(runs) {
     renderSvgChart(series, canSwitchMetric);
     MLStackBridge.reportHeight();
   } catch (err) {
+    if (mSeq !== metricsReqSeq || targetStudyId !== currentStudyId || targetMetric !== selectedMetric) return;
     const msg = String((err && err.message) || err || '');
     if (/stopped|unavailable/i.test(msg)) {
       showNotice('Session stopped — displaying captured study snapshot.', false);
@@ -256,6 +297,8 @@ async function loadMetrics(runs) {
 }
 
 async function refresh() {
+  const targetStudyId = currentStudyId;
+  const reqSeq = ++refreshReqSeq;
   const btn = $('refresh-btn');
   btn.disabled = true;
   btn.textContent = 'Refreshing…';
@@ -264,18 +307,22 @@ async function refresh() {
     const args = {};
     if (projectRoot) args.project_root = projectRoot;
     let res;
-    if (currentStudyId) {
-      args.study_id = currentStudyId;
+    if (targetStudyId) {
+      args.study_id = targetStudyId;
       res = await MLStackBridge.callTool('mlstack_study_show', args);
     } else {
       res = await MLStackBridge.callTool('mlstack_status', args);
     }
+    if (reqSeq !== refreshReqSeq || targetStudyId !== currentStudyId) return;
     renderData(res);
   } catch (err) {
+    if (reqSeq !== refreshReqSeq || targetStudyId !== currentStudyId) return;
     showNotice('Refresh unavailable: ' + ((err && err.message) || String(err)), true);
   } finally {
-    btn.disabled = false;
-    btn.textContent = 'Refresh';
+    if (reqSeq === refreshReqSeq) {
+      btn.disabled = false;
+      btn.textContent = 'Refresh';
+    }
   }
 }
 
@@ -283,6 +330,7 @@ $('refresh-btn').addEventListener('click', () => void refresh());
 $('study-select').addEventListener('change', (e) => {
   currentStudyId = e.target.value || null;
   selectedMetric = null;
+  metricsReqSeq += 1;
   void refresh();
 });
 $('metric-select').addEventListener('change', (e) => {
@@ -292,10 +340,13 @@ $('metric-select').addEventListener('change', (e) => {
 
 MLStackBridge.onToolInput((args) => {
   if (args && args.project_root) projectRoot = args.project_root;
-  if (args && args.study_id) currentStudyId = args.study_id;
+  currentStudyId = args && args.study_id ? args.study_id : null;
 });
 MLStackBridge.onToolResult((payload) => {
-  if (payload) renderData(payload);
+  if (payload) {
+    refreshReqSeq += 1;
+    renderData(payload);
+  }
 });
 `,
   });

@@ -79,8 +79,11 @@ export async function handleRunRoutes(
       return true;
     }
     if (action === 'diff') {
+      const fullParam = urlObj.searchParams.get('full');
+      const full = fullParam === '1' || fullParam === 'true';
       sendJson(res, 200, ctx.withReadStore(store => {
-        const raw = opRunDiff(store, runId);
+        const raw = opRunDiff(store, runId, { full, maxBytes: full ? 8 * 1024 * 1024 : 256 * 1024 });
+        const sanitizedPatch = raw.patch !== null ? sanitizeBrowserText(raw.patch) : null;
         return {
           run_id: raw.run_id,
           parent_run_id: raw.parent_run_id,
@@ -93,7 +96,10 @@ export async function handleRunRoutes(
               }
             : null,
           mutable_diff: raw.mutable_diff,
-          patch: raw.patch !== null ? sanitizeBrowserText(raw.patch) : null,
+          patch: sanitizedPatch,
+          patch_truncated: raw.patch_truncated,
+          patch_bytes: raw.patch_bytes,
+          patch_returned_bytes: raw.patch_returned_bytes,
         };
       }));
       return true;

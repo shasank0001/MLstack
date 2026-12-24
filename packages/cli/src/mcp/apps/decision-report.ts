@@ -64,14 +64,23 @@ export function renderDecisionReportHtml(): string {
     <span style="font-weight:600;font-size:12.5px">Winner Code Diff Preview</span>
     <span id="patch-sub" class="muted" style="font-size:11px">untrusted_output</span>
   </div>
+  <div id="patch-trunc" class="notice" style="display:none;margin-bottom:6px"></div>
   <div id="patch-box" class="patch-box"></div>
 </div>
 `,
     scriptBody: `
+const PATCH_PREVIEW_LINES = 400;
 let projectRoot = null;
 let studyId = null;
 let candidateRunId = null;
+let targetDiffRunId = null;
 let applyCommandText = '';
+let currentPatchText = null;
+let currentPatchTruncated = false;
+let currentPatchBytes = 0;
+let currentPatchReturnedBytes = 0;
+let expandAllPatchLines = false;
+let patchReqSeq = 0;
 const $ = (id) => document.getElementById(id);
 
 function showNotice(msg, isErr) {
@@ -82,17 +91,124 @@ function showNotice(msg, isErr) {
   el.textContent = msg;
 }
 
-function renderPatch(patch) {
-  if (!patch) { $('patch-card').style.display = 'none'; return; }
+function fmtBytes(n) {
+  if (typeof n !== 'number' || !Number.isFinite(n) || n <= 0) return '0 B';
+  if (n >= 1024 * 1024) return (n / (1024 * 1024)).toFixed(2) + ' MiB';
+  if (n >= 1024) return (n / 1024).toFixed(1) + ' KiB';
+  return n + ' B';
+}
+
+function renderPatch(patch, opts) {
+  const options = opts || {};
+  if (patch !== undefined) {
+    currentPatchText = patch;
+    currentPatchTruncated = Boolean(options.truncated);
+    currentPatchBytes = typeof options.totalBytes === 'number' ? options.totalBytes : 0;
+    currentPatchReturnedBytes = typeof options.returnedBytes === 'number' ? options.returnedBytes : 0;
+  }
+  if (!currentPatchText) {
+    $('patch-card').style.display = 'none';
+    $('patch-trunc').style.display = 'none';
+    return;
+  }
   $('patch-card').style.display = 'block';
-  const lines = String(patch).split('\\n').slice(0, 400);
-  $('patch-box').innerHTML = lines.map(line => {
+  const allLines = String(currentPatchText).split('\\n');
+  const totalLines = allLines.length;
+  const shownLines = expandAllPatchLines ? allLines : allLines.slice(0, PATCH_PREVIEW_LINES);
+  const omittedLines = Math.max(0, totalLines - shownLines.length);
+
+  const subParts = ['untrusted_output'];
+  if (omittedLines > 0) {
+    subParts.push('showing ' + shownLines.length + ' of ' + totalLines + ' lines');
+  } else {
+    subParts.push(totalLines + ' lines');
+  }
+  if (currentPatchTruncated) {
+    subParts.push(
+      currentPatchBytes > 0
+        ? 'truncated (' + fmtBytes(currentPatchReturnedBytes) + ' / ' + fmtBytes(currentPatchBytes) + ')'
+        : 'truncated'
+    );
+  }
+  $('patch-sub').textContent = subParts.join(' · ');
+
+  const truncEl = $('patch-trunc');
+  if (omittedLines > 0 || currentPatchTruncated) {
+    truncEl.style.display = 'flex';
+    truncEl.style.alignItems = 'center';
+    truncEl.style.justifyContent = 'space-between';
+    truncEl.style.gap = '8px';
+    truncEl.style.flexWrap = 'wrap';
+    const notes = [];
+    if (omittedLines > 0) {
+      notes.push(omittedLines + ' line(s) omitted in preview (showing first ' + shownLines.length + ' of ' + totalLines + ').');
+    }
+    if (currentPatchTruncated) {
+      notes.push(
+        currentPatchBytes > 0
+          ? 'Patch truncated at ' + fmtBytes(currentPatchReturnedBytes) + ' of ' + fmtBytes(currentPatchBytes) + '.'
+          : 'Patch preview was truncated by server size limit.'
+      );
+    }
+    let actions = '';
+    if (omittedLines > 0) {
+      actions += '<button id="expand-patch-btn" class="btn" type="button">Show all ' + totalLines + ' lines</button>';
+    }
+    if (currentPatchTruncated && targetDiffRunId) {
+      actions += '<button id="load-full-patch-btn" class="btn" type="button">Load full patch</button>';
+    }
+    truncEl.innerHTML = '<span>' + MLStackBridge.esc(notes.join(' ')) + '</span>'
+      + (actions ? '<span style="display:inline-flex;gap:6px">' + actions + '</span>' : '');
+    const expBtn = $('expand-patch-btn');
+    if (expBtn) {
+      expBtn.addEventListener('click', () => {
+        expandAllPatchLines = true;
+        renderPatch(undefined);
+        MLStackBridge.reportHeight();
+      });
+    }
+    const fullBtn = $('load-full-patch-btn');
+    if (fullBtn) {
+      fullBtn.addEventListener('click', () => void loadFullPatch());
+    }
+  } else {
+    truncEl.style.display = 'none';
+    truncEl.innerHTML = '';
+  }
+
+  $('patch-box').innerHTML = shownLines.map(line => {
     const safe = MLStackBridge.esc(line);
     if (line.startsWith('+') && !line.startsWith('+++')) return '<div class="diff-add">' + safe + '</div>';
     if (line.startsWith('-') && !line.startsWith('---')) return '<div class="diff-del">' + safe + '</div>';
     if (line.startsWith('@@')) return '<div class="diff-hunk">' + safe + '</div>';
     return '<div>' + safe + '</div>';
   }).join('');
+}
+
+async function loadFullPatch() {
+  if (!targetDiffRunId) return;
+  const reqId = ++patchReqSeq;
+  const btn = $('load-full-patch-btn');
+  if (btn) { btn.disabled = true; btn.textContent = 'Loading…'; }
+  try {
+    const args = { run_id: targetDiffRunId, full: true };
+    if (projectRoot) args.project_root = projectRoot;
+    const res = await MLStackBridge.callTool('mlstack_run_diff', args);
+    if (reqId !== patchReqSeq) return;
+    expandAllPatchLines = true;
+    renderPatch(res && res.patch ? res.patch : currentPatchText, {
+      truncated: Boolean(res && res.patch_truncated),
+      totalBytes: res && typeof res.patch_bytes === 'number' ? res.patch_bytes : currentPatchBytes,
+      returnedBytes: res && typeof res.patch_returned_bytes === 'number' ? res.patch_returned_bytes : currentPatchReturnedBytes,
+    });
+    if (res && res.patch_truncated) {
+      showNotice('Patch exceeds MCP response cap. Run "mlctl diff ' + targetDiffRunId + ' --full" locally for the complete patch.', false);
+    }
+    MLStackBridge.reportHeight();
+  } catch (err) {
+    if (reqId !== patchReqSeq) return;
+    showNotice('Failed to load full patch: ' + ((err && err.message) || String(err)), true);
+  }
 }
 
 function renderData(data) {
@@ -164,7 +280,14 @@ function renderData(data) {
     $('apply-cmd-row').style.display = 'none';
   }
 
-  renderPatch(data.patch || null);
+  targetDiffRunId = (rec && rec.id) || candidateRunId || null;
+  expandAllPatchLines = false;
+  patchReqSeq += 1;
+  renderPatch(data.patch || null, {
+    truncated: Boolean(data.patch_truncated),
+    totalBytes: typeof data.patch_bytes === 'number' ? data.patch_bytes : 0,
+    returnedBytes: typeof data.patch_returned_bytes === 'number' ? data.patch_returned_bytes : 0,
+  });
   MLStackBridge.reportHeight();
 }
 

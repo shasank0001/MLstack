@@ -16,6 +16,8 @@ export interface ReadinessCardProps {
   remoteMonitor?: boolean;
   study: StudySummary | null;
   readiness: StudyReadinessReport | null;
+  readinessError?: string | null;
+  onRetryReadiness?: () => void;
   busy: boolean;
   compact?: boolean;
   theme?: 'dark' | 'light';
@@ -219,6 +221,8 @@ export const ReadinessCard: React.FC<ReadinessCardProps> = ({
   remoteMonitor = false,
   study,
   readiness,
+  readinessError = null,
+  onRetryReadiness,
   busy,
   compact = false,
   theme,
@@ -275,7 +279,39 @@ export const ReadinessCard: React.FC<ReadinessCardProps> = ({
     setExpanded(shouldDefaultExpanded);
   }, [study?.id, shouldDefaultExpanded]);
 
-  if (!study || !readiness || readiness.study_id !== study.id) {
+  if (!study) {
+    if (compact) return null;
+    return (
+      <div className="card">
+        <div className="card-header">
+          <h2 className="card-title">Study Contract Readiness</h2>
+        </div>
+        <p className="muted" style={{ margin: 0 }}>
+          Select or create a study to inspect readiness checks and human approval gates.
+        </p>
+      </div>
+    );
+  }
+
+  if (!readiness || readiness.study_id !== study.id) {
+    if (readinessError) {
+      return (
+        <div className={compact ? 'card chat-readiness-strip' : 'card'} role="alert">
+          <div className="card-header">
+            <h2 className="card-title">Study Contract Readiness</h2>
+            <span className="badge badge-danger">unavailable</span>
+          </div>
+          <p className="muted" style={{ margin: '0 0 8px' }}>
+            Failed to load study readiness: {readinessError}
+          </p>
+          {onRetryReadiness && (
+            <button type="button" className="btn-primary btn-compact" onClick={onRetryReadiness}>
+              Retry readiness
+            </button>
+          )}
+        </div>
+      );
+    }
     if (compact) return null;
     return (
       <div className="card">
@@ -547,6 +583,17 @@ export const ReadinessCard: React.FC<ReadinessCardProps> = ({
             )}
           </div>
         </div>
+        {readinessError && (
+          <div className="check-item" role="alert" style={{ marginTop: 6 }}>
+            <span className="badge badge-danger">refresh failed</span>
+            <span className="muted">Showing last loaded readiness — {readinessError}</span>
+            {onRetryReadiness && (
+              <button type="button" className="btn-ghost btn-compact" onClick={onRetryReadiness}>
+                Retry
+              </button>
+            )}
+          </div>
+        )}
         {reviewHint}
         {blockers.length > 0 && (
           <div className="muted" style={{ fontSize: 12, marginTop: 6 }}>
@@ -615,6 +662,18 @@ export const ReadinessCard: React.FC<ReadinessCardProps> = ({
           </span>
         )}
       </div>
+
+      {readinessError && (
+        <div className="check-item" role="alert" style={{ marginBottom: 8 }}>
+          <span className="badge badge-danger">refresh failed</span>
+          <span className="muted">Showing last loaded readiness — {readinessError}</span>
+          {onRetryReadiness && (
+            <button type="button" className="btn-ghost btn-compact" onClick={onRetryReadiness}>
+              Retry
+            </button>
+          )}
+        </div>
+      )}
 
       {reviewHint}
       {study.pending_unlock && (

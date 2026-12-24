@@ -1732,3 +1732,355 @@ test('Phase 8B CLI & MCP: mlctl auth keygen/trust, approve-remote --dialog signi
     rmSync(work, { recursive: true, force: true });
   }
 });
+
+test('MCP dashboard scoping, stale-response guard, accurate row/status counts, and decision-report truncation notice', async () => {
+  const work = realpathSync(mkdtempSync(join(tmpdir(), 'mlstack-mcp-dash-')));
+  try {
+    const project = makeTempProject(work, 'dash-proj', false);
+    const store = new Store(project);
+    let studyAId: string;
+    let studyBId: string;
+    let bigDiffRunId: string;
+    const bigTailMarker = 'MCP_FULL_DIFF_TAIL_777';
+    const bigPatch = [
+      'diff --git a/train.mjs b/train.mjs',
+      '--- a/train.mjs',
+      '+++ b/train.mjs',
+      '@@ -1 +1,1200 @@',
+      '-console.log("old")',
+      ...Array.from({ length: 1198 }, (_, i) => `+const v${i} = "${'x'.repeat(64)}";`),
+      `+// ${bigTailMarker}`,
+      '',
+    ].join('\n');
+    assert.ok(bigPatch.length > 70 * 1024);
+
+    try {
+      opInit(store);
+      const studyA = createStudy(store, 'Study Alpha', 'Alpha hypothesis');
+      const studyB = createStudy(store, 'Study Beta', 'Beta hypothesis');
+      studyAId = studyA.id;
+      studyBId = studyB.id;
+
+      // Create 15 runs in Study A and 6 runs in Study B (21 total across project)
+      for (let i = 0; i < 15; i += 1) {
+        const run = opProposeRun(store, studyAId, {
+          name: `alpha-run-${i}`,
+          command: [process.execPath, 'train.mjs'],
+          metric: 'val_acc',
+          direction: 'maximize',
+          protocol: { dataset: 'data.csv', split: 'val', evaluation: 'acc' },
+          source_files: ['train.mjs'],
+          timeout_seconds: 60,
+        });
+        if (i === 0) {
+          bigDiffRunId = run.id;
+          const runDir = join(project, '.mlstack', 'runs', run.id);
+          mkdirSync(runDir, { recursive: true });
+          writeFileSync(join(runDir, 'diff.patch'), bigPatch, 'utf8');
+        }
+      }
+      for (let i = 0; i < 6; i += 1) {
+        opProposeRun(store, studyBId, {
+          name: `beta-run-${i}`,
+          command: [process.execPath, 'train.mjs'],
+          metric: 'val_acc',
+          direction: 'maximize',
+          protocol: { dataset: 'data.csv', split: 'val', evaluation: 'acc' },
+          source_files: ['train.mjs'],
+          timeout_seconds: 60,
+        });
+      }
+    } finally {
+      store.close();
+    }
+
+    const client = new StdioMcpClient(['--project', project]);
+    let dashboardHtml = '';
+    let decisionHtml = '';
+    let unfilteredStatus: Record<string, unknown> = {};
+    let studyAShow: Record<string, unknown> = {};
+    try {
+      await client.request('initialize', {
+        protocolVersion: '2025-11-25',
+        capabilities: {},
+        clientInfo: { name: 'dash-test', version: '1.0.0' },
+      });
+      client.notify('notifications/initialized');
+
+      // 1. Unfiltered mlstack_status returns project scope + full runs_count + full status counts
+      const stRes = await client.request('tools/call', {
+        name: 'mlstack_status',
+        arguments: { project_root: project },
+      });
+      unfilteredStatus = (stRes.result as { structuredContent: Record<string, unknown> }).structuredContent;
+      assert.equal(unfilteredStatus.scope, 'project');
+      assert.equal(unfilteredStatus.study_id, null);
+      assert.equal(unfilteredStatus.runs_count, 21);
+      assert.equal(unfilteredStatus.total_runs, 21);
+      assert.equal((unfilteredStatus.recent_runs as unknown[]).length, 10);
+      assert.equal((unfilteredStatus.run_status_counts as { proposed: number }).proposed, 21);
+
+      // 2. mlstack_study_show returns full-study run_status_counts even when runs_limit < total
+      const showRes = await client.request('tools/call', {
+        name: 'mlstack_study_show',
+        arguments: { project_root: project, study_id: studyAId, runs_limit: 5 },
+      });
+      studyAShow = (showRes.result as { structuredContent: Record<string, unknown> }).structuredContent;
+      assert.equal(studyAShow.scope, 'study');
+      assert.equal(studyAShow.total_runs, 15);
+      assert.equal((studyAShow.recent_runs as unknown[]).length, 5);
+      assert.equal((studyAShow.run_status_counts as { proposed: number }).proposed, 15);
+
+      // 3. mlstack_run_diff preview truncates with metadata, full=true retrieves full patch
+      const diffPreviewRes = await client.request('tools/call', {
+        name: 'mlstack_run_diff',
+        arguments: { project_root: project, run_id: bigDiffRunId! },
+      });
+      const diffPreview = (diffPreviewRes.result as { structuredContent: Record<string, unknown> }).structuredContent;
+      assert.equal(diffPreview.patch_truncated, true);
+      assert.equal(diffPreview.patch_bytes, Buffer.byteLength(bigPatch, 'utf8'));
+      assert.ok(String(diffPreview.patch).startsWith('diff --git a/train.mjs b/train.mjs'));
+      assert.equal(String(diffPreview.patch).includes(bigTailMarker), false);
+
+      const diffFullRes = await client.request('tools/call', {
+        name: 'mlstack_run_diff',
+        arguments: { project_root: project, run_id: bigDiffRunId!, full: true },
+      });
+      const diffFull = (diffFullRes.result as { structuredContent: Record<string, unknown> }).structuredContent;
+      assert.equal(diffFull.patch_truncated, false);
+      assert.equal(diffFull.patch_bytes, Buffer.byteLength(bigPatch, 'utf8'));
+      assert.ok(String(diffFull.patch).includes(bigTailMarker));
+
+      // Read widget HTML documents to execute their scripts in an isolated VM
+      const dashRead = await client.request('resources/read', { uri: 'ui://mlstack/study-dashboard' });
+      dashboardHtml = (dashRead.result as { contents: Array<{ text: string }> }).contents[0]!.text;
+      const decRead = await client.request('resources/read', { uri: 'ui://mlstack/decision-report' });
+      decisionHtml = (decRead.result as { contents: Array<{ text: string }> }).contents[0]!.text;
+    } finally {
+      await client.close();
+    }
+
+    // Helper to execute an MCP App widget script against a minimal DOM harness
+    const mountWidget = (html: string) => {
+      const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
+      assert.ok(scriptMatch, 'widget HTML must contain inline script');
+      type FakeEl = {
+        id: string;
+        textContent: string;
+        innerHTML: string;
+        value: string;
+        className: string;
+        disabled: boolean;
+        style: Record<string, string>;
+        listeners: Record<string, Array<(ev: unknown) => void>>;
+        addEventListener: (ev: string, fn: (e: unknown) => void) => void;
+        dispatch: (ev: string, payload?: unknown) => void;
+      };
+      const elements = new Map<string, FakeEl>();
+      const getEl = (id: string): FakeEl => {
+        let el = elements.get(id);
+        if (!el) {
+          el = {
+            id,
+            textContent: '',
+            innerHTML: '',
+            value: '',
+            className: '',
+            disabled: false,
+            style: {},
+            listeners: {},
+            addEventListener(ev, fn) {
+              (this.listeners[ev] ??= []).push(fn);
+            },
+            dispatch(ev, payload) {
+              for (const fn of this.listeners[ev] ?? []) fn(payload ?? { target: this });
+            },
+          };
+          elements.set(id, el);
+        }
+        return el;
+      };
+      const winListeners: Array<(ev: { source: unknown; data: unknown }) => void> = [];
+      const posted: Array<Record<string, unknown>> = [];
+      const parentWin = {
+        postMessage: (msg: Record<string, unknown>) => {
+          posted.push(msg);
+        },
+      };
+      const sendToWidget = (msg: Record<string, unknown>) => {
+        for (const fn of winListeners) fn({ source: parentWin, data: msg });
+      };
+      const ctx = {
+        document: {
+          documentElement: {
+            dataset: {} as Record<string, string>,
+            scrollHeight: 300,
+          },
+          body: { scrollHeight: 300 },
+          getElementById: (id: string) => getEl(id),
+        },
+        location: { search: '' },
+        URLSearchParams,
+        window: {
+          addEventListener: (ev: string, fn: (e: { source: unknown; data: unknown }) => void) => {
+            if (ev === 'message') winListeners.push(fn);
+          },
+          parent: parentWin,
+        },
+        navigator: { clipboard: { writeText: async () => undefined } },
+        setTimeout: (fn: () => void, ms: number) => {
+          const t = setTimeout(fn, ms);
+          t.unref();
+          return t;
+        },
+        clearTimeout,
+        Math,
+        Number,
+        String,
+        Array,
+        Object,
+        Boolean,
+        JSON,
+        Set,
+        Map,
+        Promise,
+        Infinity,
+        Error,
+      };
+      runInNewContext(scriptMatch[1]!, ctx);
+      const initReq = posted.find(m => m.method === 'ui/initialize');
+      if (initReq && initReq.id !== undefined) {
+        sendToWidget({ jsonrpc: '2.0', id: initReq.id, result: { hostContext: { theme: 'light' } } });
+      }
+      return { getEl, posted, sendToWidget };
+    };
+
+    // 4. Verify Study Dashboard widget behavior
+    const dash = mountWidget(dashboardHtml);
+    // Deliver unfiltered mlstack_status
+    dash.sendToWidget({
+      jsonrpc: '2.0',
+      method: 'ui/notifications/tool-result',
+      params: { structuredContent: unfilteredStatus },
+    });
+    assert.match(dash.getEl('title').textContent, /Project Overview/);
+    assert.doesNotMatch(dash.getEl('title').textContent, /Study Alpha/);
+    assert.equal(dash.getEl('study-select').value, '');
+    assert.equal(dash.getEl('runs-sub').textContent, '10 of 21 runs');
+    assert.match(dash.getEl('run-counts').textContent, /21 proposed/);
+
+    // Deliver a 20-run study snapshot out of 25 total runs -> must show "12 of 25 runs" above 12 rows
+    const twentyRuns = Array.from({ length: 20 }, (_, i) => ({
+      id: `run-${i}`,
+      name: `cand-${i}`,
+      status: i < 2 ? 'active' : 'completed',
+      metric: 'val_acc',
+      final_metric: { step: 1, value: 0.8 + i * 0.001 },
+      ingestion: 'complete',
+    }));
+    dash.sendToWidget({
+      jsonrpc: '2.0',
+      method: 'ui/notifications/tool-result',
+      params: {
+        structuredContent: {
+          project_root: project,
+          scope: 'study',
+          study: { id: studyAId, title: 'Study Alpha', status: 'active', mode: 'interactive', protocol_epoch: 1 },
+          total_runs: 25,
+          run_status_counts: { active: 2, proposed: 3, completed: 20, failed: 0, cancelled: 0, unknown: 0 },
+          recent_runs: twentyRuns,
+        },
+      },
+    });
+    assert.equal(dash.getEl('title').textContent, 'Study Alpha');
+    assert.equal(dash.getEl('runs-sub').textContent, '12 of 25 runs');
+    assert.equal((dash.getEl('runs-body').innerHTML.match(/<tr>/g) ?? []).length, 13); // 1 header + 12 body rows
+    assert.equal(dash.getEl('run-counts').textContent, '2 active · 3 proposed · 20 done');
+
+    // Stale-response race: switch to Study B, then immediately switch to Study A.
+    // Resolve A first, then resolve B late — B's stale response MUST be discarded!
+    const sel = dash.getEl('study-select');
+    sel.value = studyBId;
+    sel.dispatch('change', { target: sel });
+    const reqB = dash.posted.findLast(m => m.method === 'tools/call' && (m.params as { name: string }).name === 'mlstack_study_show');
+    assert.ok(reqB);
+    assert.equal((reqB.params as { arguments: { study_id: string } }).arguments.study_id, studyBId);
+
+    sel.value = studyAId;
+    sel.dispatch('change', { target: sel });
+    const reqA = dash.posted.findLast(m => m.method === 'tools/call' && (m.params as { name: string }).name === 'mlstack_study_show');
+    assert.ok(reqA);
+    assert.equal((reqA.params as { arguments: { study_id: string } }).arguments.study_id, studyAId);
+
+    // Resolve A first
+    dash.sendToWidget({
+      jsonrpc: '2.0',
+      id: reqA.id,
+      result: {
+        structuredContent: {
+          project_root: project,
+          scope: 'study',
+          study: { id: studyAId, title: 'Study Alpha', status: 'active', mode: 'interactive', protocol_epoch: 1 },
+          total_runs: 15,
+          run_status_counts: { active: 0, proposed: 15, completed: 0, failed: 0, cancelled: 0, unknown: 0 },
+          recent_runs: [],
+        },
+      },
+    });
+    await new Promise(r => setImmediate(r));
+    assert.equal(dash.getEl('title').textContent, 'Study Alpha');
+
+    // Now resolve B late (stale!)
+    dash.sendToWidget({
+      jsonrpc: '2.0',
+      id: reqB.id,
+      result: {
+        structuredContent: {
+          project_root: project,
+          scope: 'study',
+          study: { id: studyBId, title: 'Study Beta', status: 'active', mode: 'interactive', protocol_epoch: 1 },
+          total_runs: 6,
+          run_status_counts: { active: 0, proposed: 6, completed: 0, failed: 0, cancelled: 0, unknown: 0 },
+          recent_runs: [],
+        },
+      },
+    });
+    await new Promise(r => setImmediate(r));
+    assert.equal(dash.getEl('title').textContent, 'Study Alpha', 'stale Study B response must be discarded');
+    assert.equal(dash.getEl('study-select').value, studyAId);
+
+    // 5. Verify Decision Report widget surfaces line omission and server truncation
+    const dec = mountWidget(decisionHtml);
+    const lines450 = Array.from({ length: 450 }, (_, i) => `+line ${i}`).join('\n');
+    dec.sendToWidget({
+      jsonrpc: '2.0',
+      method: 'ui/notifications/tool-result',
+      params: {
+        structuredContent: {
+          project_root: project,
+          report: {
+            study_id: studyAId,
+            title: 'Study Alpha',
+            status: 'active',
+            protocol_epoch: 1,
+            runs_completed: 2,
+            runs_total: 2,
+            runs_failed: 0,
+            recommended_run: { id: bigDiffRunId!, name: 'alpha-run-0', value: 0.9, delta_vs_baseline: 0.1 },
+            caveats: [],
+          },
+          patch: lines450,
+          patch_truncated: true,
+          patch_bytes: 90_000,
+          patch_returned_bytes: 65_536,
+        },
+      },
+    });
+    assert.match(dec.getEl('patch-sub').textContent, /showing 400 of 450 lines/);
+    assert.match(dec.getEl('patch-sub').textContent, /truncated/);
+    assert.match(dec.getEl('patch-trunc').innerHTML, /50 line\(s\) omitted/);
+    assert.match(dec.getEl('patch-trunc').innerHTML, /Load full patch/);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});

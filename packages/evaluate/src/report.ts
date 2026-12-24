@@ -13,7 +13,10 @@ function computeParetoRunIds(
   currentEpoch: number,
   direction: 'maximize' | 'minimize',
 ): Set<string> {
-  const candidates = points.filter(p => p.epoch === currentEpoch);
+  const candidates = points.filter(
+    (p): p is { runId: string; value: number; wallSec: number; epoch: number } =>
+      p.epoch === currentEpoch && p.wallSec !== null && Number.isFinite(p.wallSec),
+  );
   const pareto = new Set<string>();
   for (const a of candidates) {
     let dominated = false;
@@ -21,8 +24,8 @@ function computeParetoRunIds(
       if (a.runId === b.runId) continue;
       const bBetterOrEqMetric = direction === 'maximize' ? b.value >= a.value : b.value <= a.value;
       const bStrictlyBetterMetric = direction === 'maximize' ? b.value > a.value : b.value < a.value;
-      const bBetterOrEqWall = a.wallSec === null || b.wallSec === null ? true : b.wallSec <= a.wallSec;
-      const bStrictlyBetterWall = a.wallSec !== null && b.wallSec !== null && b.wallSec < a.wallSec;
+      const bBetterOrEqWall = b.wallSec <= a.wallSec;
+      const bStrictlyBetterWall = b.wallSec < a.wallSec;
       if (bBetterOrEqMetric && bBetterOrEqWall && (bStrictlyBetterMetric || bStrictlyBetterWall)) {
         dominated = true;
         break;
@@ -82,7 +85,7 @@ export function buildReportData(input: ReportInput): ReportData {
     : computeParetoRunIds(completedWithEpoch, currentEpoch, direction);
 
   const paretoPoints: ReportParetoPoint[] = completedPts
-    .filter((p): p is ReportTrajectoryPoint & { wallSec: number } => p.wallSec !== null)
+    .filter((p): p is ReportTrajectoryPoint & { wallSec: number } => p.wallSec !== null && Number.isFinite(p.wallSec))
     .map(p => ({
       runId: p.runId,
       name: p.name,
@@ -104,7 +107,7 @@ export function buildReportData(input: ReportInput): ReportData {
       ? paretoIds
       : computeParetoRunIds(completedWithEpoch, ep, direction);
     const epPareto: ReportParetoPoint[] = epTraj
-      .filter((p): p is ReportTrajectoryPoint & { wallSec: number } => p.wallSec !== null)
+      .filter((p): p is ReportTrajectoryPoint & { wallSec: number } => p.wallSec !== null && Number.isFinite(p.wallSec))
       .map(p => ({
         runId: p.runId,
         name: p.name,

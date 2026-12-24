@@ -266,8 +266,11 @@ export function projectApi(project: string, tab: string, thread: string | null, 
     return apiFetch<ComparisonResponse>(`/api/compare?${params.toString()}`, { signal: options.signal });
   };
 
-  const fetchRunDiff = (runId: string, signal?: AbortSignal) =>
-    apiFetch<RunDiffResponse>(`/api/runs/${encodeURIComponent(runId)}/diff`, { signal });
+  const fetchRunDiff = (runId: string, signal?: AbortSignal, options?: { full?: boolean }) =>
+    apiFetch<RunDiffResponse>(
+      `/api/runs/${encodeURIComponent(runId)}/diff${options?.full ? '?full=1' : ''}`,
+      { signal },
+    );
 
   const fetchRunLogs = (runId: string, signal?: AbortSignal) =>
     apiFetch<RunLogsResponse>(`/api/runs/${encodeURIComponent(runId)}/logs?tail=8192`, { signal });

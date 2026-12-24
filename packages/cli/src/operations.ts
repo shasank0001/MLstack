@@ -32,6 +32,7 @@ import {
   propose,
   proposeStudyUnlock,
   publishToSinks,
+  readHead,
   readLiveMetrics,
   readTail,
   reconcile,
@@ -74,6 +75,35 @@ export function opReconcile(store: Store) {
   return { reconciled_at: new Date().toISOString(), jobs };
 }
 
+export interface RunStatusCounts {
+  active: number;
+  proposed: number;
+  completed: number;
+  failed: number;
+  cancelled: number;
+  unknown: number;
+}
+
+export function countRunStatuses(runs: ReadonlyArray<{ status: string }>): RunStatusCounts {
+  const counts: RunStatusCounts = {
+    active: 0,
+    proposed: 0,
+    completed: 0,
+    failed: 0,
+    cancelled: 0,
+    unknown: 0,
+  };
+  for (const run of runs) {
+    if (run.status === 'active') counts.active += 1;
+    else if (run.status === 'proposed') counts.proposed += 1;
+    else if (run.status === 'completed') counts.completed += 1;
+    else if (run.status === 'failed') counts.failed += 1;
+    else if (run.status === 'cancelled') counts.cancelled += 1;
+    else counts.unknown += 1;
+  }
+  return counts;
+}
+
 export function opStatus(store: Store, studyId?: string) {
   const studies = store
     .list<Study>('studies')
@@ -86,6 +116,7 @@ export function opStatus(store: Store, studyId?: string) {
     read_only_wal: true,
     studies,
     runs_count: runs.length,
+    run_status_counts: countRunStatuses(runs),
     active_runs: runs.filter(r => r.status === 'active').map(r => r.id),
     slot_pool: getSlotPoolStatus(store, studyId),
     jobs,
@@ -474,7 +505,15 @@ export function opRunTree(store: Store, studyId?: string) {
   return { study_id: studyId ?? null, tree };
 }
 
-export function opRunDiff(store: Store, runId: string) {
+export interface OpRunDiffOptions {
+  full?: boolean;
+  maxBytes?: number;
+}
+
+const DEFAULT_DIFF_PREVIEW_BYTES = 256 * 1024;
+const MAX_FULL_DIFF_BYTES = 16 * 1024 * 1024;
+
+export function opRunDiff(store: Store, runId: string, options: OpRunDiffOptions = {}) {
   const run = store.run(runId);
   const runDir = runDirectory(store, runId);
   const patchFile = run.diff_stats?.patch_path
@@ -483,11 +522,23 @@ export function opRunDiff(store: Store, runId: string) {
   if (!patchFile.startsWith(runDir + sep)) {
     throw new Error('Diff patch path escapes run directory');
   }
+  const requestedBytes =
+    typeof options.maxBytes === 'number' && Number.isFinite(options.maxBytes)
+      ? Math.max(1024, Math.min(MAX_FULL_DIFF_BYTES, Math.floor(options.maxBytes)))
+      : options.full
+        ? MAX_FULL_DIFF_BYTES
+        : DEFAULT_DIFF_PREVIEW_BYTES;
   let patch: string | null = null;
+  let patchTruncated = false;
+  let patchBytes = 0;
+  let patchReturnedBytes = 0;
   if (existsSync(patchFile)) {
-    const result = readTail(patchFile, 256 * 1024);
+    const result = readHead(patchFile, requestedBytes, MAX_FULL_DIFF_BYTES);
     if (result.error) throw new Error('Cannot read run patch safely');
     patch = result.text;
+    patchTruncated = result.truncated;
+    patchBytes = result.bytes;
+    patchReturnedBytes = result.returnedBytes;
   }
   const mutableDiff = runMutableDiffVsParent(store, run);
   return {
@@ -497,6 +548,9 @@ export function opRunDiff(store: Store, runId: string) {
     diff_stats: run.diff_stats ?? null,
     mutable_diff: mutableDiff,
     patch,
+    patch_truncated: patchTruncated,
+    patch_bytes: patchBytes,
+    patch_returned_bytes: patchReturnedBytes,
   };
 }
 

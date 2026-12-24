@@ -588,3 +588,73 @@ test('CLI unlock and apply confirmation receives the complete patch', async () =
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
+
+test('opRunDiff and mlctl diff preserve Git headers, surface truncation metadata, and support --full retrieval', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mlstack-cli-large-diff-'));
+  try {
+    writeFileSync(join(dir, '.gitignore'), '.mlstack/\n');
+    writeFileSync(join(dir, 'train.py'), 'x = 1\n');
+    initGitRepo(dir);
+
+    await runMlctl(['init', '--project', dir]);
+    const store = new Store(dir);
+    let runId: string;
+    const tailMarker = 'END_OF_LARGE_PATCH_MARKER_98765';
+    const largePatch = [
+      'diff --git a/train.py b/train.py',
+      '--- a/train.py',
+      '+++ b/train.py',
+      '@@ -1 +1,4500 @@',
+      '-x = 1',
+      ...Array.from({ length: 4498 }, (_, i) => `+line_${i} = "${'a'.repeat(64)}"`),
+      `+# ${tailMarker}`,
+      '',
+    ].join('\n');
+    assert.ok(Buffer.byteLength(largePatch, 'utf8') > 300 * 1024, 'patch fixture must exceed 256 KiB');
+
+    try {
+      const studyRes = await runMlctl(['study', 'create', '--project', dir, '--title', 'Large Diff', '--hypothesis', 'Check truncation']);
+      const studyId = (studyRes.output as { study: { id: string } }).study.id;
+      const run = opProposeRun(store, studyId, {
+        name: 'big-diff-run',
+        command: ['python3', 'train.py'],
+        metric: 'val_loss',
+        direction: 'minimize',
+        protocol: { dataset: 'bench', split: 'val', evaluation: 'mse' },
+        timeout_seconds: 60,
+      });
+      runId = run.id;
+      const runDir = join(dir, '.mlstack', 'runs', runId);
+      mkdirSync(runDir, { recursive: true });
+      writeFileSync(join(runDir, 'diff.patch'), largePatch, 'utf8');
+    } finally {
+      store.close();
+    }
+
+    const preview = (await runMlctl(['diff', runId, '--project', dir])).output as {
+      patch: string;
+      patch_truncated: boolean;
+      patch_bytes: number;
+      patch_returned_bytes: number;
+    };
+    assert.equal(preview.patch_truncated, true);
+    assert.equal(preview.patch_bytes, Buffer.byteLength(largePatch, 'utf8'));
+    assert.equal(preview.patch_returned_bytes, 256 * 1024);
+    assert.ok(preview.patch.startsWith('diff --git a/train.py b/train.py'), 'preview must preserve leading Git diff header');
+    assert.equal(preview.patch.includes(tailMarker), false);
+
+    const full = (await runMlctl(['diff', runId, '--full', '--project', dir])).output as {
+      patch: string;
+      patch_truncated: boolean;
+      patch_bytes: number;
+      patch_returned_bytes: number;
+    };
+    assert.equal(full.patch_truncated, false);
+    assert.equal(full.patch_bytes, Buffer.byteLength(largePatch, 'utf8'));
+    assert.equal(full.patch_returned_bytes, Buffer.byteLength(largePatch, 'utf8'));
+    assert.equal(full.patch, largePatch);
+    assert.ok(full.patch.includes(tailMarker));
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
