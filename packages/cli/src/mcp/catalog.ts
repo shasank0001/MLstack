@@ -5,17 +5,36 @@ export const FORBIDDEN_APPROVAL_TOOL_RE =
   /(?:approve|unlock|apply|launch|exec|shell|bash|delete|rm)/i;
 
 export const EXTERNAL_MCP_INSTRUCTIONS = [
-  'MLStack manages reproducible local ML experiments, metrics, artifacts, and statistical comparisons.',
+  'MLStack manages reproducible local and remote ML experiments, metrics, artifacts, lineage, and statistical comparisons.',
   'Always pass the absolute `project_root` of the active repository on every tool call; never edit `.mlstack/` directly.',
   'Never launch training or evaluation directly via shell commands — propose runs with `mlstack_run_propose` instead.',
-  'Approvals and launches require explicit human confirmation via the `human_approval.argv` command (`mlctl run approve <id> --dialog --launch`); never retry a declined approval in the same turn.',
-  'Use `mlstack_run_show`, `mlstack_run_cancel`, `mlstack_compare`, `mlstack_run_diff`, `mlstack_logs`, and `mlstack_study_report` to monitor and review outcomes (report exit, ingestion, capture, and sink status separately).',
+  'Approvals, unlocks, and branch applies require explicit human confirmation via `mlctl ... --dialog` (or `mlctl approve-remote`); never retry a declined approval in the same turn.',
+  'Use `mlstack_doctor`, `mlstack_status`, `mlstack_study_show`, `mlstack_run_tree`, `mlstack_run_show`, `mlstack_run_cancel`, `mlstack_compare`, `mlstack_decision_preview`, `mlstack_run_diff`, `mlstack_logs`, `mlstack_events`, and `mlstack_study_report` to monitor and review outcomes (report exit, ingestion, capture, and sink status separately).',
 ].join('\n');
+
+export type McpUiVisibility = 'model' | 'app';
+
+export interface McpToolAnnotations {
+  title?: string;
+  readOnlyHint: boolean;
+  destructiveHint?: boolean;
+  idempotentHint?: boolean;
+  openWorldHint?: boolean;
+}
+
+export interface McpToolUiMeta {
+  ui: {
+    resourceUri?: string;
+    visibility: readonly McpUiVisibility[];
+  };
+}
 
 export interface McpToolDefinition {
   name: string;
   description: string;
   requiredScope: 'read' | 'write';
+  annotations: McpToolAnnotations;
+  _meta: McpToolUiMeta;
   inputSchema: Record<string, unknown>;
 }
 
@@ -31,6 +50,35 @@ export interface McpJsonRpcResponse {
   id: string | number | null;
   result?: unknown;
   error?: { code: number; message: string; data?: unknown };
+}
+
+/**
+ * Catalog-level safety invariant enforced whenever tools are built or advertised.
+ * Guarantees no registered MCP tool ever matches FORBIDDEN_APPROVAL_TOOL_RE,
+ * every tool declares explicit MCP App visibility, and write tools are never app-callable.
+ */
+export function assertSafeMcpCatalog(tools: readonly McpToolDefinition[]): void {
+  const seen = new Set<string>();
+  for (const tool of tools) {
+    if (seen.has(tool.name)) {
+      throw new Error(`Duplicate MCP tool name in catalog: ${tool.name}`);
+    }
+    seen.add(tool.name);
+    if (FORBIDDEN_APPROVAL_TOOL_RE.test(tool.name)) {
+      throw new Error(
+        `Unsafe MCP tool name "${tool.name}" matches forbidden approval/execution pattern`,
+      );
+    }
+    const visibility = tool._meta?.ui?.visibility;
+    if (!Array.isArray(visibility) || visibility.length === 0) {
+      throw new Error(`MCP tool "${tool.name}" must declare explicit _meta.ui.visibility`);
+    }
+    if (visibility.includes('app') && (tool.requiredScope !== 'read' || !tool.annotations.readOnlyHint)) {
+      throw new Error(
+        `MCP tool "${tool.name}" is marked app-visible but is not strictly read-only`,
+      );
+    }
+  }
 }
 
 function withProjectRootSchema(
@@ -58,25 +106,53 @@ function withProjectRootSchema(
 
 /**
  * Core MLStack MCP tool catalog shared by `mlctl mcp` (stdio) and `mlstackd` (HTTP).
- * Strictly read-only queries, interactive study creation, run proposals, and HTML report
- * generation — NEVER exposes approval, launch, unlock, apply, or shell execution.
+ * Strictly read-only queries, interactive/draft study operations, run proposals, and HTML report
+ * generation — NEVER exposes approval, launch, unlock-approval, apply, or shell execution.
  */
 export function buildCoreMcpTools(options: { requireProjectRoot: boolean }): McpToolDefinition[] {
   const reqRoot = options.requireProjectRoot;
-  return [
+  const tools: McpToolDefinition[] = [
     {
       name: 'mlstack_status',
       description:
         'Read project initialization state, studies, recent/active runs, slot pool, and next actions (read-only).',
       requiredScope: 'read',
+      annotations: {
+        title: 'MLStack Project Status',
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+      },
+      _meta: { ui: { visibility: ['model', 'app'] } },
       inputSchema: withProjectRootSchema(reqRoot, {
         study_id: { type: 'string', description: 'Optional study ID filter.' },
       }),
     },
     {
+      name: 'mlstack_doctor',
+      description:
+        'Inspect machine identity, canonical project root, git commit/branch, GPU availability, sandbox capabilities, Python environment, daemon reachability, and remote approval trust store (read-only).',
+      requiredScope: 'read',
+      annotations: {
+        title: 'MLStack Environment Doctor',
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+      },
+      _meta: { ui: { visibility: ['model', 'app'] } },
+      inputSchema: withProjectRootSchema(reqRoot, {}),
+    },
+    {
       name: 'mlstack_study_readiness',
       description: 'Evaluate the deterministic Study Contract readiness checklist for a study (read-only).',
       requiredScope: 'read',
+      annotations: {
+        title: 'Study Contract Readiness',
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+      },
+      _meta: { ui: { visibility: ['model', 'app'] } },
       inputSchema: withProjectRootSchema(
         reqRoot,
         {
@@ -86,9 +162,42 @@ export function buildCoreMcpTools(options: { requireProjectRoot: boolean }): Mcp
       ),
     },
     {
+      name: 'mlstack_study_show',
+      description:
+        'Inspect full study details, Study Contract config, budget usage, GPU slot pool, readiness summary, recent runs, and side-effect-free Auto Mode controller status (read-only).',
+      requiredScope: 'read',
+      annotations: {
+        title: 'MLStack Study Details',
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+      },
+      _meta: { ui: { visibility: ['model', 'app'] } },
+      inputSchema: withProjectRootSchema(
+        reqRoot,
+        {
+          study_id: { type: 'string', description: 'Target study ID.' },
+          runs_limit: {
+            type: 'integer',
+            minimum: 1,
+            maximum: 50,
+            description: 'Maximum recent runs to include (default 20).',
+          },
+        },
+        ['study_id'],
+      ),
+    },
+    {
       name: 'mlstack_study_create',
       description: 'Create a new interactive ML study in the project ledger (interactive mode only).',
       requiredScope: 'write',
+      annotations: {
+        title: 'Create MLStack Study',
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+      },
+      _meta: { ui: { visibility: ['model'] } },
       inputSchema: withProjectRootSchema(
         reqRoot,
         {
@@ -103,6 +212,13 @@ export function buildCoreMcpTools(options: { requireProjectRoot: boolean }): Mcp
       description:
         'Propose a managed experiment run in the ledger and return the human-approval command. Never approves or launches execution.',
       requiredScope: 'write',
+      annotations: {
+        title: 'Propose Experiment Run',
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+      },
+      _meta: { ui: { visibility: ['model'] } },
       inputSchema: withProjectRootSchema(
         reqRoot,
         {
@@ -137,6 +253,13 @@ export function buildCoreMcpTools(options: { requireProjectRoot: boolean }): Mcp
       description:
         'Inspect run status, separated outcomes (process, ingestion, capture, sinks), diagnostics, and metrics; optionally wait up to 50 s for completion.',
       requiredScope: 'read',
+      annotations: {
+        title: 'Inspect Experiment Run',
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+      },
+      _meta: { ui: { visibility: ['model', 'app'] } },
       inputSchema: withProjectRootSchema(
         reqRoot,
         {
@@ -152,10 +275,66 @@ export function buildCoreMcpTools(options: { requireProjectRoot: boolean }): Mcp
       ),
     },
     {
+      name: 'mlstack_run_tree',
+      description:
+        'Read the experiment hypothesis lineage tree with parent/child links, provenance, metrics, and diagnostic flags (read-only).',
+      requiredScope: 'read',
+      annotations: {
+        title: 'Experiment Lineage Tree',
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+      },
+      _meta: { ui: { visibility: ['model', 'app'] } },
+      inputSchema: withProjectRootSchema(reqRoot, {
+        study_id: { type: 'string', description: 'Optional study ID filter.' },
+      }),
+    },
+    {
+      name: 'mlstack_run_metrics',
+      description:
+        'Read bounded downsampled metric series for one or more runs (widget-only read helper).',
+      requiredScope: 'read',
+      annotations: {
+        title: 'Run Metric Series',
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+      },
+      _meta: { ui: { visibility: ['app'] } },
+      inputSchema: withProjectRootSchema(
+        reqRoot,
+        {
+          run_ids: {
+            type: 'array',
+            items: { type: 'string' },
+            minItems: 1,
+            maxItems: 20,
+            description: 'Run IDs to fetch metric series for.',
+          },
+          metric: { type: 'string', description: 'Optional metric name filter.' },
+          max_points: {
+            type: 'integer',
+            minimum: 10,
+            maximum: 500,
+            description: 'Maximum points returned per run/metric series (default 200).',
+          },
+        },
+        ['run_ids'],
+      ),
+    },
+    {
       name: 'mlstack_run_cancel',
       description:
         'Request cooperative cancellation of an active managed run (never cancels orphaned process groups, which require --dialog confirmation).',
       requiredScope: 'write',
+      annotations: {
+        title: 'Cancel Active Run',
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+      },
+      _meta: { ui: { visibility: ['model'] } },
       inputSchema: withProjectRootSchema(
         reqRoot,
         {
@@ -169,6 +348,13 @@ export function buildCoreMcpTools(options: { requireProjectRoot: boolean }): Mcp
       description:
         'Compute deterministic matched-seed comparison (delta, bootstrap CI, P(improve), permutation p-value) between baseline and candidate runs.',
       requiredScope: 'read',
+      annotations: {
+        title: 'Statistical Run Comparison',
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+      },
+      _meta: { ui: { visibility: ['model', 'app'] } },
       inputSchema: withProjectRootSchema(
         reqRoot,
         {
@@ -181,9 +367,37 @@ export function buildCoreMcpTools(options: { requireProjectRoot: boolean }): Mcp
       ),
     },
     {
+      name: 'mlstack_decision_preview',
+      description:
+        'Build a strictly read-only morning-after decision preview (recommended winner, promotion eligibility, caveats, sanitized patch preview, and human-only apply command). Never writes files or applies branches.',
+      requiredScope: 'read',
+      annotations: {
+        title: 'Morning Decision Preview',
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+      },
+      _meta: { ui: { visibility: ['model', 'app'] } },
+      inputSchema: withProjectRootSchema(
+        reqRoot,
+        {
+          study_id: { type: 'string', description: 'Target study ID.' },
+          candidate_run_id: { type: 'string', description: 'Optional specific candidate run ID to inspect.' },
+        },
+        ['study_id'],
+      ),
+    },
+    {
       name: 'mlstack_run_diff',
       description: 'Read the immutable code diff and mutable-path diff stats for a run (read-only).',
       requiredScope: 'read',
+      annotations: {
+        title: 'Run Code Diff',
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+      },
+      _meta: { ui: { visibility: ['model', 'app'] } },
       inputSchema: withProjectRootSchema(
         reqRoot,
         {
@@ -196,6 +410,13 @@ export function buildCoreMcpTools(options: { requireProjectRoot: boolean }): Mcp
       name: 'mlstack_logs',
       description: 'Read bounded, sanitized tails of stdout, stderr, and supervisor logs for a run (read-only).',
       requiredScope: 'read',
+      annotations: {
+        title: 'Run Logs',
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+      },
+      _meta: { ui: { visibility: ['model', 'app'] } },
       inputSchema: withProjectRootSchema(
         reqRoot,
         {
@@ -206,10 +427,37 @@ export function buildCoreMcpTools(options: { requireProjectRoot: boolean }): Mcp
       ),
     },
     {
+      name: 'mlstack_events',
+      description:
+        'Read bounded ledger event timeline (watchdog triggers, checkpoint saves, study transitions) and sink publication status (read-only).',
+      requiredScope: 'read',
+      annotations: {
+        title: 'Ledger Events & Sink Status',
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+      },
+      _meta: { ui: { visibility: ['model', 'app'] } },
+      inputSchema: withProjectRootSchema(reqRoot, {
+        aggregate_id: { type: 'string', description: 'Optional study or run ID filter.' },
+        run_id: { type: 'string', description: 'Optional run ID for targeted sink status.' },
+        type: { type: 'string', description: 'Optional event type filter.' },
+        since_seq: { type: 'integer', minimum: 0, description: 'Optional event sequence cursor.' },
+        limit: { type: 'integer', minimum: 1, maximum: 200, description: 'Maximum events (default 50).' },
+      }),
+    },
+    {
       name: 'mlstack_study_report',
       description:
         'Generate a self-contained offline HTML5 study report under .mlstack/reports/ and return its path and summary.',
       requiredScope: 'write',
+      annotations: {
+        title: 'Export Offline Study Report',
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+      },
+      _meta: { ui: { visibility: ['model'] } },
       inputSchema: withProjectRootSchema(
         reqRoot,
         {
@@ -223,6 +471,13 @@ export function buildCoreMcpTools(options: { requireProjectRoot: boolean }): Mcp
       description:
         'Inspect a project-local dataset file or directory (size, format, columns/rows preview, SHA-256) strictly read-only.',
       requiredScope: 'write',
+      annotations: {
+        title: 'Inspect Project Dataset',
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+      },
+      _meta: { ui: { visibility: ['model'] } },
       inputSchema: withProjectRootSchema(
         reqRoot,
         {
@@ -233,4 +488,6 @@ export function buildCoreMcpTools(options: { requireProjectRoot: boolean }): Mcp
       ),
     },
   ];
+  assertSafeMcpCatalog(tools);
+  return tools;
 }

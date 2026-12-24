@@ -4,6 +4,7 @@ import { parseArgs } from 'node:util';
 import { Store } from '@mlstack/engine';
 import type { AggregationPoint } from '@mlstack/evaluate';
 import { resolveMlctlExtensions, workbenchBindAddress, type MlctlExtensions } from './extensions.js';
+import { inspectMachineDoctor } from './doctor.js';
 import {
   invokeTrustedGuiApproval,
   validateHumanApprovalMessage,
@@ -64,6 +65,7 @@ Global flags:
 
 Commands (read-only commands read .mlstack/ledger.db directly in WAL mode):
   mlctl init
+  mlctl doctor [--project <dir>]
   mlctl status [--study <id>]
   mlctl reconcile
   mlctl study create --title <t> --hypothesis <h> [--mode interactive|autonomous] [--config <json>] [--root-run <id>]
@@ -361,6 +363,13 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
   }
 
   const ext = resolveMlctlExtensions(options.extensions);
+  if (cmd === 'doctor') {
+    const root = resolve(values.project ?? process.env.MLSTACK_PROJECT ?? process.cwd());
+    const report = await inspectMachineDoctor(root, {
+      probeDaemon: ext.probeDaemonHealth,
+    });
+    return { code: 0, output: report };
+  }
   if (cmd === 'ui') {
     if (!ext.launchWorkbenchUi) {
       throw new Error('Workbench UI extension is not registered in this CLI runtime');

@@ -7,7 +7,7 @@ import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { createInterface } from 'node:readline';
 import { approve, buildWorkerSpawnSpec, createStudy, probeSandboxCapabilities, Store } from '@mlstack/engine';
-import { opInit, opProposeRun, runMlctl, sanitizePublicLogText } from '@mlstack/cli';
+import { assertSafeMcpCatalog, opInit, opProposeRun, runMlctl, sanitizePublicLogText } from '@mlstack/cli';
 
 const REPO_ROOT = resolve(import.meta.dirname, '../../../..');
 const MLCTL_BIN = join(REPO_ROOT, 'dist', 'mlctl.js');
@@ -151,18 +151,33 @@ test('mlctl mcp stdio enforces tool allowlist, stdout purity, project_root pin, 
 
     // 2. Exact tool allowlist & zero forbidden/delegation tools
     const listed = await client.request('tools/list');
-    const tools = (listed.result as { tools: Array<{ name: string; inputSchema: { required?: string[] } }> }).tools;
+    const tools = (
+      listed.result as {
+        tools: Array<{
+          name: string;
+          inputSchema: { required?: string[] };
+          annotations?: { readOnlyHint?: boolean };
+          _meta?: { ui?: { visibility?: string[] } };
+        }>;
+      }
+    ).tools;
     const names = tools.map(t => t.name);
     assert.deepEqual(names, [
       'mlstack_status',
+      'mlstack_doctor',
       'mlstack_study_readiness',
+      'mlstack_study_show',
       'mlstack_study_create',
       'mlstack_run_propose',
       'mlstack_run_show',
+      'mlstack_run_tree',
+      'mlstack_run_metrics',
       'mlstack_run_cancel',
       'mlstack_compare',
+      'mlstack_decision_preview',
       'mlstack_run_diff',
       'mlstack_logs',
+      'mlstack_events',
       'mlstack_study_report',
       'mlstack_dataset_inspect',
     ]);
@@ -173,6 +188,11 @@ test('mlctl mcp stdio enforces tool allowlist, stdout purity, project_root pin, 
         `Forbidden tool name in stdio MCP: ${tool.name}`,
       );
       assert.ok(tool.inputSchema.required?.includes('project_root'), `${tool.name} must require project_root`);
+      assert.equal(typeof tool.annotations?.readOnlyHint, 'boolean', `${tool.name} must set readOnlyHint`);
+      assert.ok(
+        Array.isArray(tool._meta?.ui?.visibility) && tool._meta.ui.visibility.length > 0,
+        `${tool.name} must declare explicit _meta.ui.visibility`,
+      );
     }
 
     // 3. Project root pin, symlink root, .mlstack root rejections
@@ -932,6 +952,179 @@ test('Phase 7C regressions: roots/list fail-closed & coalescing, command-arg sec
         if (prevScopeEnv === undefined) delete process.env.MLSTACK_WORKER_SYSTEMD_SCOPE;
         else process.env.MLSTACK_WORKER_SYSTEMD_SCOPE = prevScopeEnv;
       }
+    }
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test('Phase 8A.1: read-only MCP tools (doctor, study_show, run_tree, run_metrics, decision_preview, events), visibility & catalog safety', async () => {
+  // Catalog-level guard rejects forbidden names and app-visible write tools
+  assert.throws(
+    () =>
+      assertSafeMcpCatalog([
+        {
+          name: 'mlstack_study_unlock_propose',
+          description: 'bad',
+          requiredScope: 'write',
+          annotations: { readOnlyHint: false },
+          _meta: { ui: { visibility: ['model'] } },
+          inputSchema: { type: 'object' },
+        },
+      ]),
+    /forbidden/i,
+  );
+  assert.throws(
+    () =>
+      assertSafeMcpCatalog([
+        {
+          name: 'mlstack_mutating_widget',
+          description: 'bad',
+          requiredScope: 'write',
+          annotations: { readOnlyHint: false },
+          _meta: { ui: { visibility: ['model', 'app'] } },
+          inputSchema: { type: 'object' },
+        },
+      ]),
+    /strictly read-only/i,
+  );
+
+  const work = realpathSync(mkdtempSync(join(tmpdir(), 'mlstack-8a1-')));
+  try {
+    const project = makeTempProject(work, 'proj', true);
+    const s = new Store(project);
+    let studyId: string;
+    let runId: string;
+    try {
+      opInit(s);
+      studyId = createStudy(s, 'Phase 8A.1 Study', 'Verify read-only MCP tools').id;
+      const proposed = opProposeRun(s, studyId, {
+        name: 'baseline-8a1',
+        command: [process.execPath, 'train.mjs'],
+        metric: 'val_acc',
+        direction: 'maximize',
+        protocol: { dataset: 'data.csv', split: 'val', evaluation: 'acc' },
+        source_files: ['train.mjs'],
+        timeout_seconds: 30,
+        seed: 7,
+      });
+      approve(s, proposed.id);
+      runId = proposed.id;
+    } finally {
+      s.close();
+    }
+
+    // Launch and wait for run completion
+    await runMlctl(['run', 'launch', runId, '--project', project]);
+    const waited = await runMlctl(['run', 'wait', runId, '--project', project, '--timeout', '15']);
+    assert.equal(waited.code, 0);
+
+    // CLI mlctl doctor works read-only
+    const cliDoc = await runMlctl(['doctor', '--project', project]);
+    assert.equal(cliDoc.code, 0);
+    const docOut = cliDoc.output as { machine: { hostname: string }; project: { initialized: boolean }; git: { is_repo: boolean } };
+    assert.ok(docOut.machine.hostname.length > 0);
+    assert.equal(docOut.project.initialized, true);
+    assert.equal(docOut.git.is_repo, true);
+
+    const client = new StdioMcpClient(['--project', project]);
+    try {
+      await client.request('initialize', { protocolVersion: '2025-06-18', capabilities: {} });
+      client.notify('notifications/initialized');
+
+      // Verify visibility contract in tools/list
+      const listRes = await client.request('tools/list');
+      const tools = (
+        listRes.result as {
+          tools: Array<{
+            name: string;
+            annotations: { readOnlyHint: boolean };
+            _meta: { ui: { visibility: string[] } };
+          }>;
+        }
+      ).tools;
+      const byName = new Map(tools.map(t => [t.name, t]));
+      assert.deepEqual(byName.get('mlstack_run_metrics')?._meta.ui.visibility, ['app']);
+      assert.deepEqual(byName.get('mlstack_run_propose')?._meta.ui.visibility, ['model']);
+      assert.deepEqual(byName.get('mlstack_study_show')?._meta.ui.visibility, ['model', 'app']);
+
+      // 1. mlstack_doctor
+      const docRes = await client.request('tools/call', {
+        name: 'mlstack_doctor',
+        arguments: { project_root: project },
+      });
+      const docPayload = (docRes.result as { isError: boolean; structuredContent: { project: { initialized: boolean }; git: { head_sha: string } } });
+      assert.equal(docPayload.isError, false);
+      assert.equal(docPayload.structuredContent.project.initialized, true);
+      assert.ok(docPayload.structuredContent.git.head_sha.length >= 7);
+
+      // 2. mlstack_study_show (with state_summary distinguishing study vs controller vs jobs)
+      const showRes = await client.request('tools/call', {
+        name: 'mlstack_study_show',
+        arguments: { project_root: project, study_id: studyId },
+      });
+      const showPayload = (showRes.result as {
+        isError: boolean;
+        structuredContent: {
+          study: { id: string };
+          total_runs: number;
+          state_summary: { study_status: string; controller_loop_active: boolean; active_run_ids: string[] };
+        };
+      });
+      assert.equal(showPayload.isError, false);
+      assert.equal(showPayload.structuredContent.study.id, studyId);
+      assert.equal(showPayload.structuredContent.total_runs, 1);
+      assert.equal(showPayload.structuredContent.state_summary.study_status, 'active');
+      assert.equal(showPayload.structuredContent.state_summary.controller_loop_active, false);
+
+      // 3. mlstack_run_tree
+      const treeRes = await client.request('tools/call', {
+        name: 'mlstack_run_tree',
+        arguments: { project_root: project, study_id: studyId },
+      });
+      const treePayload = (treeRes.result as { isError: boolean; structuredContent: { study_id: string; tree: unknown[] } });
+      assert.equal(treePayload.isError, false);
+      assert.equal(treePayload.structuredContent.study_id, studyId);
+      assert.equal(treePayload.structuredContent.tree.length, 1);
+
+      // 4. mlstack_run_metrics (bounded widget series)
+      const metricsRes = await client.request('tools/call', {
+        name: 'mlstack_run_metrics',
+        arguments: { project_root: project, run_ids: [runId], max_points: 50 },
+      });
+      const metricsPayload = (metricsRes.result as {
+        isError: boolean;
+        structuredContent: { series: Array<{ run_id: string; metric: string; points: Array<{ step: number; value: number }> }> };
+      });
+      assert.equal(metricsPayload.isError, false);
+      assert.equal(metricsPayload.structuredContent.series.length, 1);
+      assert.equal(metricsPayload.structuredContent.series[0]?.metric, 'val_acc');
+      assert.ok((metricsPayload.structuredContent.series[0]?.points.length ?? 0) >= 1);
+
+      // 5. mlstack_decision_preview (strictly read-only — writes zero decision-report.md files)
+      const decRes = await client.request('tools/call', {
+        name: 'mlstack_decision_preview',
+        arguments: { project_root: project, study_id: studyId },
+      });
+      const decPayload = (decRes.result as {
+        isError: boolean;
+        structuredContent: { read_only: boolean; report: { study_id: string } };
+      });
+      assert.equal(decPayload.isError, false);
+      assert.equal(decPayload.structuredContent.read_only, true);
+      assert.equal(decPayload.structuredContent.report.study_id, studyId);
+      assert.equal(existsSync(join(project, '.mlstack', 'studies', studyId, 'decision-report.md')), false);
+
+      // 6. mlstack_events
+      const evRes = await client.request('tools/call', {
+        name: 'mlstack_events',
+        arguments: { project_root: project, aggregate_id: runId, limit: 20 },
+      });
+      const evPayload = (evRes.result as { isError: boolean; structuredContent: { count: number; events: unknown[] } });
+      assert.equal(evPayload.isError, false);
+      assert.ok(evPayload.structuredContent.count >= 1);
+    } finally {
+      await client.close();
     }
   } finally {
     rmSync(work, { recursive: true, force: true });

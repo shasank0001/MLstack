@@ -1,18 +1,32 @@
 import { validateSpec } from '@mlstack/contracts';
-import { evaluateStudyReadiness, reconcile, requestCancellation, type Run } from '@mlstack/engine';
-import { compareRunsStatistical } from '@mlstack/autonomy';
+import {
+  evaluateStudyReadiness,
+  metricPoints,
+  readLiveMetrics,
+  reconcile,
+  requestCancellation,
+  type Run,
+} from '@mlstack/engine';
+import { buildDecisionReportPreview, compareRunsStatistical } from '@mlstack/autonomy';
+import { inspectMachineDoctor } from '../doctor.js';
 import {
   opCreateStudy,
+  opFindPromotableCandidates,
+  opListEvents,
   opListRuns,
   opProposeRun,
   opRunDiff,
   opRunLogs,
+  opRunTree,
   opShowRun,
+  opShowStudy,
+  opSinkStatus,
   opStatus,
   opStudyReport,
 } from '../operations.js';
 import { sanitizeLogStream, sanitizePublicLogText } from '../log-sanitize.js';
 import {
+  assertSafeMcpCatalog,
   buildCoreMcpTools,
   FORBIDDEN_APPROVAL_TOOL_RE,
   MCP_PROTOCOL_VERSION,
@@ -91,10 +105,37 @@ function buildNextActions(status: ReturnType<typeof opStatus>, recentRuns: Retur
 }
 
 export function listToolsForHost(host: McpHost): McpToolDefinition[] {
-  return [
+  const tools = [
     ...buildCoreMcpTools({ requireProjectRoot: host.requireProjectRoot }),
     ...(host.extraTools ?? []),
   ];
+  assertSafeMcpCatalog(tools);
+  return tools;
+}
+
+function downsampleSeries<T>(points: readonly T[], maxPoints: number): { points: T[]; truncated: boolean } {
+  if (points.length <= maxPoints) return { points: [...points], truncated: false };
+  if (maxPoints <= 2) return { points: [points[0]!, points[points.length - 1]!], truncated: true };
+  const result: T[] = [];
+  const step = (points.length - 1) / (maxPoints - 1);
+  for (let i = 0; i < maxPoints; i++) {
+    const idx = i === maxPoints - 1 ? points.length - 1 : Math.round(i * step);
+    result.push(points[idx]!);
+  }
+  return { points: result, truncated: true };
+}
+
+function sanitizeEventPayload(value: unknown): unknown {
+  if (typeof value === 'string') return sanitizePublicLogText(value);
+  if (Array.isArray(value)) return value.map(v => sanitizeEventPayload(v));
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      out[k] = sanitizeEventPayload(v);
+    }
+    return out;
+  }
+  return value;
 }
 
 /**
@@ -177,6 +218,8 @@ export async function dispatchMcpRequest(
           name: t.name,
           description: t.description,
           inputSchema: t.inputSchema,
+          annotations: t.annotations,
+          _meta: t._meta,
         })),
       },
     };
@@ -278,6 +321,17 @@ export async function dispatchMcpRequest(
         return okTool(payload);
       }
 
+      case 'mlstack_doctor': {
+        const resolved = await host.resolveProject(args, { allowUninitialized: true });
+        const report = await inspectMachineDoctor(resolved.projectRoot, {
+          probeDaemon: host.probeDaemonHealth,
+        });
+        return okTool({
+          ...report,
+          ...(resolved.gitWorktreeOf ? { git_worktree_of: resolved.gitWorktreeOf } : {}),
+        });
+      }
+
       case 'mlstack_study_readiness': {
         const resolved = await host.resolveProject(args);
         const studyId = typeof args.study_id === 'string' ? args.study_id.trim() : '';
@@ -286,6 +340,48 @@ export async function dispatchMcpRequest(
           evaluateStudyReadiness(store, studyId),
         );
         return okTool({ project_root: resolved.projectRoot, ...readiness });
+      }
+
+      case 'mlstack_study_show': {
+        const resolved = await host.resolveProject(args);
+        const studyId = typeof args.study_id === 'string' ? args.study_id.trim() : '';
+        if (!studyId) return errTool('study_id is required');
+        const runsLimit =
+          typeof args.runs_limit === 'number' && Number.isFinite(args.runs_limit)
+            ? Math.max(1, Math.min(50, Math.floor(args.runs_limit)))
+            : 20;
+        const data = host.withReadStore(resolved.projectRoot, store => {
+          const detail = opShowStudy(store, studyId);
+          const readiness = evaluateStudyReadiness(store, studyId);
+          const runs = opListRuns(store, { studyId, limit: runsLimit });
+          const activeJobs = runs.runs.filter(r => r.status === 'active').map(r => r.id);
+          return { detail, readiness, runs, activeJobs };
+        });
+        const daemonAuto = host.getAutoModeStatus
+          ? await host.getAutoModeStatus(resolved.projectRoot, studyId).catch(() => null)
+          : null;
+        const controllerState =
+          daemonAuto?.auto_mode && typeof daemonAuto.auto_mode === 'object'
+            ? daemonAuto.auto_mode
+            : null;
+        return okTool({
+          project_root: resolved.projectRoot,
+          ...data.detail,
+          readiness: data.readiness,
+          recent_runs: data.runs.runs,
+          total_runs: data.runs.total,
+          state_summary: {
+            study_status: data.detail.study.status ?? 'active',
+            study_mode: data.detail.study.mode ?? 'interactive',
+            controller_daemon_running: daemonAuto?.daemon_running ?? false,
+            controller_project_registered: daemonAuto?.project_registered ?? false,
+            controller_loop_active: Boolean(
+              controllerState && (controllerState as { loop_active?: unknown }).loop_active === true,
+            ),
+            controller_state: controllerState,
+            active_run_ids: data.activeJobs,
+          },
+        });
       }
 
       case 'mlstack_study_create': {
@@ -441,6 +537,57 @@ export async function dispatchMcpRequest(
         });
       }
 
+      case 'mlstack_run_tree': {
+        const resolved = await host.resolveProject(args);
+        const studyId =
+          typeof args.study_id === 'string' && args.study_id.trim() ? args.study_id.trim() : undefined;
+        const result = host.withReadStore(resolved.projectRoot, store => opRunTree(store, studyId));
+        return okTool({ project_root: resolved.projectRoot, ...result });
+      }
+
+      case 'mlstack_run_metrics': {
+        const resolved = await host.resolveProject(args);
+        const runIds = asStringArray(args.run_ids, 'run_ids');
+        if (runIds.length > 20) return errTool('run_ids may contain at most 20 run IDs');
+        const metricFilter =
+          typeof args.metric === 'string' && args.metric.trim() ? args.metric.trim() : null;
+        const maxPoints =
+          typeof args.max_points === 'number' && Number.isFinite(args.max_points)
+            ? Math.max(10, Math.min(500, Math.floor(args.max_points)))
+            : 200;
+        const series = host.withReadStore(resolved.projectRoot, store =>
+          runIds.map(runId => {
+            const run = store.run(runId);
+            const raw =
+              run.ingestion === 'complete' ? metricPoints(store, run) : readLiveMetrics(store, run);
+            const metricNames = [...new Set(raw.map(p => p.name))].sort();
+            const targetMetric = metricFilter ?? run.spec.metric;
+            const filtered = raw
+              .filter(p => p.name === targetMetric)
+              .sort((a, b) => a.step - b.step);
+            const sampled = downsampleSeries(filtered, maxPoints);
+            return {
+              run_id: run.id,
+              study_id: run.study_id,
+              name: run.spec.name,
+              status: run.status,
+              primary_metric: run.spec.metric,
+              direction: run.spec.direction,
+              metric: targetMetric,
+              available_metrics: metricNames,
+              total_points: filtered.length,
+              truncated: sampled.truncated,
+              points: sampled.points.map(p => ({
+                step: p.step,
+                value: p.value,
+                timestamp: p.timestamp,
+              })),
+            };
+          }),
+        );
+        return okTool({ project_root: resolved.projectRoot, series });
+      }
+
       case 'mlstack_run_cancel': {
         const resolved = await host.resolveProject(args);
         const runId = typeof args.run_id === 'string' ? args.run_id.trim() : '';
@@ -484,6 +631,43 @@ export async function dispatchMcpRequest(
         return okTool({ project_root: resolved.projectRoot, ...comparison });
       }
 
+      case 'mlstack_decision_preview': {
+        const resolved = await host.resolveProject(args);
+        const studyId = typeof args.study_id === 'string' ? args.study_id.trim() : '';
+        if (!studyId) return errTool('study_id is required');
+        const candidateRunId =
+          typeof args.candidate_run_id === 'string' && args.candidate_run_id.trim()
+            ? args.candidate_run_id.trim()
+            : undefined;
+        const payload = host.withReadStore(resolved.projectRoot, store => {
+          if (candidateRunId && store.run(candidateRunId).study_id !== studyId) {
+            throw new Error(`Run ${candidateRunId} does not belong to study ${studyId}`);
+          }
+          const preview = buildDecisionReportPreview(store, studyId, {
+            candidateRunId,
+            writePatch: false,
+          });
+          const promotable = opFindPromotableCandidates(store, studyId);
+          const sanitizedPatch =
+            preview.patch !== null ? sanitizePublicLogText(preview.patch) : null;
+          const patchTruncated = Boolean(
+            sanitizedPatch && sanitizedPatch.length > MAX_DIFF_PATCH_CHARS,
+          );
+          return {
+            project_root: resolved.projectRoot,
+            read_only: true,
+            untrusted_output: true,
+            report: preview.report,
+            promotable_candidates: promotable.candidates,
+            patch: patchTruncated
+              ? sanitizedPatch!.slice(0, MAX_DIFF_PATCH_CHARS)
+              : sanitizedPatch,
+            patch_truncated: patchTruncated,
+          };
+        });
+        return okTool(payload);
+      }
+
       case 'mlstack_run_diff': {
         const resolved = await host.resolveProject(args);
         const runId = typeof args.run_id === 'string' ? args.run_id.trim() : '';
@@ -522,6 +706,46 @@ export async function dispatchMcpRequest(
           };
         });
         return okTool(logs);
+      }
+
+      case 'mlstack_events': {
+        const resolved = await host.resolveProject(args);
+        const aggregateId =
+          typeof args.aggregate_id === 'string' && args.aggregate_id.trim()
+            ? args.aggregate_id.trim()
+            : undefined;
+        const runId =
+          typeof args.run_id === 'string' && args.run_id.trim() ? args.run_id.trim() : undefined;
+        const type =
+          typeof args.type === 'string' && args.type.trim() ? args.type.trim() : undefined;
+        const sinceSeq =
+          typeof args.since_seq === 'number' && Number.isFinite(args.since_seq)
+            ? Math.max(0, Math.floor(args.since_seq))
+            : undefined;
+        const limit =
+          typeof args.limit === 'number' && Number.isFinite(args.limit)
+            ? Math.max(1, Math.min(200, Math.floor(args.limit)))
+            : 50;
+        const payload = host.withReadStore(resolved.projectRoot, store => {
+          const ev = opListEvents(store, {
+            limit,
+            since_seq: sinceSeq,
+            aggregate_id: aggregateId ?? runId,
+            type,
+          });
+          const sinks = opSinkStatus(store, runId);
+          return {
+            project_root: resolved.projectRoot,
+            untrusted_output: true,
+            count: ev.count,
+            events: ev.events.map(e => ({
+              ...e,
+              payload: sanitizeEventPayload(e.payload),
+            })),
+            sinks,
+          };
+        });
+        return okTool(payload);
       }
 
       case 'mlstack_study_report': {

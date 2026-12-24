@@ -37,12 +37,43 @@ export interface StudyAutoLaunchOptions {
   statusOnly?: boolean;
 }
 
+export interface DaemonAutoModeStatusSnapshot {
+  daemon_running: boolean;
+  daemon_pid: number | null;
+  daemon_url: string | null;
+  project_registered: boolean;
+  auto_mode: Record<string, unknown> | null;
+}
+
+export interface DaemonAutoModeStopResult {
+  daemon_running: boolean;
+  project_registered: boolean;
+  stopped: boolean;
+  auto_mode: Record<string, unknown> | null;
+}
+
+export interface DaemonHealthProbe {
+  running: boolean;
+  pid: number | null;
+  url: string | null;
+}
+
 export interface MlctlExtensions {
   inspectDataset?: (targetPath: string, options?: DatasetInspectOptions) => unknown;
   listProfiles?: () => unknown[];
   loadProfile?: (name?: string) => unknown;
   launchWorkbenchUi?: (options: WorkbenchUiLaunchOptions) => Promise<unknown>;
   startHeadlessStudyAuto?: (options: StudyAutoLaunchOptions) => Promise<unknown>;
+  queryDaemonAutoModeStatus?: (options: {
+    projectRoot: string;
+    studyId: string;
+  }) => Promise<DaemonAutoModeStatusSnapshot>;
+  stopDaemonAutoMode?: (options: {
+    projectRoot: string;
+    studyId: string;
+    reason?: string;
+  }) => Promise<DaemonAutoModeStopResult>;
+  probeDaemonHealth?: () => Promise<DaemonHealthProbe>;
 }
 
 const registeredExtensions: MlctlExtensions = {};
@@ -57,6 +88,9 @@ export function registerMlctlExtensions(extensions: Partial<MlctlExtensions>): v
   if (extensions.loadProfile) registeredExtensions.loadProfile = extensions.loadProfile;
   if (extensions.launchWorkbenchUi) registeredExtensions.launchWorkbenchUi = extensions.launchWorkbenchUi;
   if (extensions.startHeadlessStudyAuto) registeredExtensions.startHeadlessStudyAuto = extensions.startHeadlessStudyAuto;
+  if (extensions.queryDaemonAutoModeStatus) registeredExtensions.queryDaemonAutoModeStatus = extensions.queryDaemonAutoModeStatus;
+  if (extensions.stopDaemonAutoMode) registeredExtensions.stopDaemonAutoMode = extensions.stopDaemonAutoMode;
+  if (extensions.probeDaemonHealth) registeredExtensions.probeDaemonHealth = extensions.probeDaemonHealth;
 }
 
 export function resolveMlctlExtensions(overrides?: Partial<MlctlExtensions>): MlctlExtensions {
@@ -66,5 +100,8 @@ export function resolveMlctlExtensions(overrides?: Partial<MlctlExtensions>): Ml
     loadProfile: overrides?.loadProfile ?? registeredExtensions.loadProfile,
     launchWorkbenchUi: overrides?.launchWorkbenchUi ?? registeredExtensions.launchWorkbenchUi,
     startHeadlessStudyAuto: overrides?.startHeadlessStudyAuto ?? registeredExtensions.startHeadlessStudyAuto,
+    queryDaemonAutoModeStatus: overrides?.queryDaemonAutoModeStatus ?? registeredExtensions.queryDaemonAutoModeStatus,
+    stopDaemonAutoMode: overrides?.stopDaemonAutoMode ?? registeredExtensions.stopDaemonAutoMode,
+    probeDaemonHealth: overrides?.probeDaemonHealth ?? registeredExtensions.probeDaemonHealth,
   };
 }

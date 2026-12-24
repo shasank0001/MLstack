@@ -324,6 +324,34 @@ test('mlstack-mcp exposes read/propose ML tools, blocks approvals/launches, and 
       (diffHttp.json.result as { structuredContent: { untrusted_output: boolean } }).structuredContent.untrusted_output,
       true,
     );
+    const studyShowHttp = await callMcp(daemon.url, adminToken, {
+      jsonrpc: '2.0',
+      id: 73,
+      method: 'tools/call',
+      params: { name: 'mlstack_study_show', arguments: { study_id: studyId } },
+    });
+    const showData = (studyShowHttp.json.result as {
+      isError: boolean;
+      structuredContent: {
+        study: { id: string };
+        state_summary: { controller_daemon_running: boolean; controller_loop_active: boolean };
+      };
+    });
+    assert.equal(showData.isError, false);
+    assert.equal(showData.structuredContent.study.id, studyId);
+    assert.equal(showData.structuredContent.state_summary.controller_daemon_running, true);
+    assert.equal(showData.structuredContent.state_summary.controller_loop_active, false);
+
+    const doctorHttp = await callMcp(daemon.url, adminToken, {
+      jsonrpc: '2.0',
+      id: 74,
+      method: 'tools/call',
+      params: { name: 'mlstack_doctor', arguments: {} },
+    });
+    assert.equal(
+      (doctorHttp.json.result as { structuredContent: { daemon: { running: boolean } } }).structuredContent.daemon.running,
+      true,
+    );
 
     // 5. Cross-provider delegation to Codex (strict read-only, no silent fallback for unavailable Claude)
     const delRes = await callMcp(daemon.url, adminToken, {

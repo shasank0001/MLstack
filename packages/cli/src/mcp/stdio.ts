@@ -3,6 +3,7 @@ import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { Store } from '@mlstack/engine';
+import { resolveMlctlExtensions } from '../extensions.js';
 import {
   EXTERNAL_MCP_INSTRUCTIONS,
   type McpJsonRpcRequest,
@@ -185,6 +186,16 @@ export async function runStdioMcpServer(options: StdioMcpServerOptions = {}): Pr
       } finally {
         store.close();
       }
+    },
+    getAutoModeStatus: async (projectRoot, studyId) => {
+      const ext = resolveMlctlExtensions();
+      if (!ext.queryDaemonAutoModeStatus) return null;
+      return ext.queryDaemonAutoModeStatus({ projectRoot, studyId });
+    },
+    probeDaemonHealth: async () => {
+      const ext = resolveMlctlExtensions();
+      if (!ext.probeDaemonHealth) return null;
+      return ext.probeDaemonHealth();
     },
   };
 

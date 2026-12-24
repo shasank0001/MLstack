@@ -28,6 +28,13 @@ export const DAEMON_DELEGATION_MCP_TOOLS: readonly McpToolDefinition[] = [
     description:
       'List available subscription-backed agent providers, auth states, models, and reasoning effort levels.',
     requiredScope: 'read',
+    annotations: {
+      title: 'Agent Provider Capabilities',
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+    },
+    _meta: { ui: { visibility: ['model'] } },
     inputSchema: {
       type: 'object',
       properties: {
@@ -41,6 +48,13 @@ export const DAEMON_DELEGATION_MCP_TOOLS: readonly McpToolDefinition[] = [
     description:
       'Delegate a bounded read-only research, log-analysis, or code-review subagent task to an explicitly chosen provider and optional model/effort (never silently substitutes providers or grants approval/write access).',
     requiredScope: 'write',
+    annotations: {
+      title: 'Delegate Read-Only Subagent Task',
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+    },
+    _meta: { ui: { visibility: ['model'] } },
     inputSchema: {
       type: 'object',
       required: ['task', 'provider'],
@@ -61,6 +75,13 @@ export const DAEMON_DELEGATION_MCP_TOOLS: readonly McpToolDefinition[] = [
     name: 'mlstack_agent_task_status',
     description: 'Read status, sanitized events, and final summary of a delegated subagent task.',
     requiredScope: 'read',
+    annotations: {
+      title: 'Delegated Subagent Status',
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+    },
+    _meta: { ui: { visibility: ['model'] } },
     inputSchema: {
       type: 'object',
       required: ['task_id'],
@@ -74,6 +95,13 @@ export const DAEMON_DELEGATION_MCP_TOOLS: readonly McpToolDefinition[] = [
     name: 'mlstack_agent_task_cancel',
     description: 'Cancel a running delegated subagent task.',
     requiredScope: 'write',
+    annotations: {
+      title: 'Cancel Delegated Subagent Task',
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+    },
+    _meta: { ui: { visibility: ['model'] } },
     inputSchema: {
       type: 'object',
       required: ['task_id'],
@@ -127,6 +155,22 @@ export async function handleMcpJsonRpcRequest(
     },
     withReadStore: (_projectRoot, fn) => ctx.withReadStore(fn),
     withWriteStore: (_projectRoot, fn) => ctx.withWriteStore(fn),
+    getAutoModeStatus: async (_projectRoot, studyId) => {
+      const study = ctx.withReadStore(store => store.study(studyId));
+      const status = ctx.autoMode.getStatusForStudy(studyId, study.status);
+      return {
+        daemon_running: true,
+        daemon_pid: process.pid,
+        daemon_url: null,
+        project_registered: true,
+        auto_mode: status as unknown as Record<string, unknown>,
+      };
+    },
+    probeDaemonHealth: async () => ({
+      running: true,
+      pid: process.pid,
+      url: null,
+    }),
     handleExtraTool: async (toolName, args, _id, okTool, errTool) => {
       switch (toolName) {
         case 'mlstack_agent_capabilities': {

@@ -19,7 +19,13 @@ import './src/supervisor.js';
 import './src/telemetry-sink.js';
 import { listProfiles, loadProfile } from './workflows/profiles.js';
 import { inspectDataset } from './integrations/dataset-inspect/index.js';
-import { registerDaemonAdapterResolver, startHeadlessStudyAuto } from '@mlstack/daemon';
+import {
+  probeLiveDaemonHealth,
+  queryDaemonAutoModeStatus,
+  registerDaemonAdapterResolver,
+  startHeadlessStudyAuto,
+  stopDaemonAutoMode,
+} from '@mlstack/daemon';
 import { resolveAntigravityDefaultAdapter, startWorkbenchUi } from './apps/workbench/server/index.js';
 
 registerDaemonAdapterResolver(resolveAntigravityDefaultAdapter);
@@ -30,6 +36,9 @@ registerMlctlExtensions({
   inspectDataset,
   launchWorkbenchUi: startWorkbenchUi,
   startHeadlessStudyAuto,
+  queryDaemonAutoModeStatus,
+  stopDaemonAutoMode,
+  probeDaemonHealth: probeLiveDaemonHealth,
 });
 
 export { formatMlctlHelp, runMlctl, type MlctlOptions };

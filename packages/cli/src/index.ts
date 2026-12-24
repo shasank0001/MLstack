@@ -1,4 +1,5 @@
 export * from './extensions.js';
+export * from './doctor.js';
 export * from './human-approval.js';
 export * from './log-sanitize.js';
 export * from './report.js';

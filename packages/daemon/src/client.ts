@@ -3,7 +3,12 @@ import { existsSync, realpathSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { evaluateStudyReadiness, Store } from '@mlstack/engine';
-import type { StudyAutoLaunchOptions } from '@mlstack/cli';
+import type {
+  DaemonAutoModeStatusSnapshot,
+  DaemonAutoModeStopResult,
+  DaemonHealthProbe,
+  StudyAutoLaunchOptions,
+} from '@mlstack/cli';
 import {
   isProcessAlive,
   readDaemonRuntimeFile,
@@ -107,17 +112,26 @@ export async function readDaemonRuntimeMetadata(): Promise<DaemonRuntimeMetadata
   return meta;
 }
 
-async function resolveProjectId(
+async function findRegisteredProjectId(
   baseUrl: string,
   token: string | undefined,
   projectRoot: string,
-): Promise<string> {
+): Promise<string | null> {
   const registry = await fetchDaemonJson<{
     launch: string | null;
     projects: Array<{ id: string; root: string; online: boolean }>;
   }>(baseUrl, '/api/projects', token);
   const existing = registry.projects.find(p => p.root === projectRoot);
-  if (existing) return existing.id;
+  return existing ? existing.id : null;
+}
+
+async function resolveProjectId(
+  baseUrl: string,
+  token: string | undefined,
+  projectRoot: string,
+): Promise<string> {
+  const existing = await findRegisteredProjectId(baseUrl, token, projectRoot);
+  if (existing) return existing;
   const created = await fetchDaemonJson<{ id: string }>(baseUrl, '/api/projects', token, {
     method: 'POST',
     body: JSON.stringify({ root: projectRoot, confirmed: true }),
@@ -270,20 +284,33 @@ export async function startHeadlessStudyAuto(options: StudyAutoLaunchOptions, li
     // A live registered PID with a failed health check must not trigger a second daemon.
     const health = await probeDaemonHealth(attachUrl, attachToken);
     if (!options.statusOnly && !options.stop) assertRequestedAcpMode(options, health, attachUrl);
-    const projectId = await resolveProjectId(attachUrl, attachToken, projectRoot);
-    const basePath = `/api/projects/${encodeURIComponent(projectId)}/studies/${encodeURIComponent(studyId)}/auto-mode`;
-    if (options.statusOnly) {
-      const res = await fetchDaemonJson<{ auto_mode: unknown }>(attachUrl, basePath, attachToken);
-      return {
-        attached: true,
-        spawned: false,
-        daemon_url: attachUrl,
-        ...(matchedDiscovered ? { daemon_pid: matchedDiscovered.pid } : {}),
-        study_id: studyId,
-        auto_mode: res.auto_mode,
-      };
-    }
-    if (options.stop) {
+    if (options.statusOnly || options.stop) {
+      const existingProjectId = await findRegisteredProjectId(attachUrl, attachToken, projectRoot);
+      if (!existingProjectId) {
+        return {
+          attached: true,
+          spawned: false,
+          running: false,
+          ...(options.stop ? { stopped: false } : {}),
+          project_registered: false,
+          daemon_url: attachUrl,
+          ...(matchedDiscovered ? { daemon_pid: matchedDiscovered.pid } : {}),
+          study_id: studyId,
+          auto_mode: null,
+        };
+      }
+      const basePath = `/api/projects/${encodeURIComponent(existingProjectId)}/studies/${encodeURIComponent(studyId)}/auto-mode`;
+      if (options.statusOnly) {
+        const res = await fetchDaemonJson<{ auto_mode: unknown }>(attachUrl, basePath, attachToken);
+        return {
+          attached: true,
+          spawned: false,
+          daemon_url: attachUrl,
+          ...(matchedDiscovered ? { daemon_pid: matchedDiscovered.pid } : {}),
+          study_id: studyId,
+          auto_mode: res.auto_mode,
+        };
+      }
       const res = await fetchDaemonJson<{ stopped: boolean; auto_mode: unknown }>(
         attachUrl,
         `${basePath}/stop`,
@@ -300,6 +327,8 @@ export async function startHeadlessStudyAuto(options: StudyAutoLaunchOptions, li
         auto_mode: res.auto_mode,
       };
     }
+    const projectId = await resolveProjectId(attachUrl, attachToken, projectRoot);
+    const basePath = `/api/projects/${encodeURIComponent(projectId)}/studies/${encodeURIComponent(studyId)}/auto-mode`;
     const res = await fetchDaemonJson<{ auto_mode: unknown }>(attachUrl, `${basePath}/start`, attachToken, startRequest(options));
     return {
       attached: true,
@@ -396,4 +425,113 @@ export async function startHeadlessStudyAuto(options: StudyAutoLaunchOptions, li
 
 export function daemonRuntimeFileForDisplay(): string {
   return join(dirname(resolveDaemonEntrypoint()), 'mlstackd.js');
+}
+
+/**
+ * Strictly read-only daemon probe (never spawns a daemon or registers unknown projects).
+ */
+export async function probeLiveDaemonHealth(): Promise<DaemonHealthProbe> {
+  const meta = await readDaemonRuntimeMetadata();
+  if (!meta) return { running: false, pid: null, url: null };
+  return { running: true, pid: meta.pid, url: meta.url };
+}
+
+/**
+ * Strictly side-effect-free Auto Mode controller status query against a running daemon.
+ * Never spawns a daemon and never POSTs `/api/projects` for unknown projects.
+ */
+export async function queryDaemonAutoModeStatus(options: {
+  projectRoot: string;
+  studyId: string;
+}): Promise<DaemonAutoModeStatusSnapshot> {
+  const meta = await readDaemonRuntimeMetadata();
+  if (!meta) {
+    return {
+      daemon_running: false,
+      daemon_pid: null,
+      daemon_url: null,
+      project_registered: false,
+      auto_mode: null,
+    };
+  }
+  const projectRoot = canonicalProjectRoot(options.projectRoot);
+  try {
+    const projectId = await findRegisteredProjectId(meta.url, meta.coordinator_token, projectRoot);
+    if (!projectId) {
+      return {
+        daemon_running: true,
+        daemon_pid: meta.pid,
+        daemon_url: meta.url,
+        project_registered: false,
+        auto_mode: null,
+      };
+    }
+    const path = `/api/projects/${encodeURIComponent(projectId)}/studies/${encodeURIComponent(options.studyId)}/auto-mode`;
+    const res = await fetchDaemonJson<{ auto_mode: Record<string, unknown> }>(
+      meta.url,
+      path,
+      meta.coordinator_token,
+    );
+    return {
+      daemon_running: true,
+      daemon_pid: meta.pid,
+      daemon_url: meta.url,
+      project_registered: true,
+      auto_mode: res.auto_mode ?? null,
+    };
+  } catch {
+    return {
+      daemon_running: true,
+      daemon_pid: meta.pid,
+      daemon_url: meta.url,
+      project_registered: false,
+      auto_mode: null,
+    };
+  }
+}
+
+/**
+ * Daemon-aware stop for a study: if the daemon is running and knows the project, calls
+ * `POST /api/projects/:id/studies/:studyId/stop` so `AutoModeController.stopAndWait()` runs.
+ */
+export async function stopDaemonAutoMode(options: {
+  projectRoot: string;
+  studyId: string;
+  reason?: string;
+}): Promise<DaemonAutoModeStopResult> {
+  const meta = await readDaemonRuntimeMetadata();
+  if (!meta) {
+    return {
+      daemon_running: false,
+      project_registered: false,
+      stopped: false,
+      auto_mode: null,
+    };
+  }
+  const projectRoot = canonicalProjectRoot(options.projectRoot);
+  const projectId = await findRegisteredProjectId(meta.url, meta.coordinator_token, projectRoot);
+  if (!projectId) {
+    return {
+      daemon_running: true,
+      project_registered: false,
+      stopped: false,
+      auto_mode: null,
+    };
+  }
+  const path = `/api/projects/${encodeURIComponent(projectId)}/studies/${encodeURIComponent(options.studyId)}/stop`;
+  const res = await fetchDaemonJson<{ study: unknown; auto_mode: Record<string, unknown> }>(
+    meta.url,
+    path,
+    meta.coordinator_token,
+    {
+      method: 'POST',
+      body: JSON.stringify(options.reason ? { reason: options.reason } : {}),
+    },
+  );
+  return {
+    daemon_running: true,
+    project_registered: true,
+    stopped: true,
+    auto_mode: res.auto_mode ?? null,
+  };
 }
