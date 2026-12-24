@@ -283,7 +283,6 @@ export function renderStudyReportHtml(store: Store, studyId: string): string {
     results,
     total_wall_time_sec: usage.total_wall_time_sec,
     best_run: packet.best_run ? { metric: packet.best_run.metric, value: packet.best_run.value } : null,
-    pareto_run_ids: packet.search_guidance.pareto_frontier.map(p => p.run_id),
     stagnation_count: packet.search_guidance.stagnation_count,
     eval_peeks: packet.eval_peeks,
     eval_peeks_warning: packet.search_guidance.eval_peeks_warning,

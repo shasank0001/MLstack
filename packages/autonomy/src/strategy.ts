@@ -67,10 +67,14 @@ export function computeParetoFrontier(
       if (a.run.id === b.run.id) continue;
       const bBetterMetric = direction === 'maximize' ? b.val >= a.val : b.val <= a.val;
       const bStrictlyBetterMetric = direction === 'maximize' ? b.val > a.val : b.val < a.val;
-      const bFast = b.wallSec !== null && a.wallSec !== null ? b.wallSec <= a.wallSec : true;
-      const bStrictlyFast = b.wallSec !== null && a.wallSec !== null ? b.wallSec < a.wallSec : false;
-      const bSimple = b.diffLines !== null && a.diffLines !== null ? b.diffLines <= a.diffLines : true;
-      const bStrictlySimple = b.diffLines !== null && a.diffLines !== null ? b.diffLines < a.diffLines : false;
+      const bFast =
+        a.wallSec === null ? true : b.wallSec !== null && b.wallSec <= a.wallSec;
+      const bStrictlyFast =
+        b.wallSec !== null && a.wallSec !== null && b.wallSec < a.wallSec;
+      const bSimple =
+        a.diffLines === null ? true : b.diffLines !== null && b.diffLines <= a.diffLines;
+      const bStrictlySimple =
+        b.diffLines !== null && a.diffLines !== null && b.diffLines < a.diffLines;
       if (bBetterMetric && bFast && bSimple && (bStrictlyBetterMetric || bStrictlyFast || bStrictlySimple)) {
         dominated = true;
         break;

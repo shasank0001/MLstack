@@ -848,3 +848,69 @@ writeFileSync(out, JSON.stringify({ schema_version: 1, metrics: [{ name: 'val_ac
     rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
+
+test('buildStudyStatePacket Pareto frontier prevents untimed runs from dominating timed runs', () => {
+  const root = mkdtempSync(join(tmpdir(), 'mlstack-autonomy-pareto-untimed-'));
+  try {
+    writeFileSync(join(root, '.gitignore'), '.mlstack/\n');
+    writeFileSync(join(root, 'train.mjs'), 'console.log("train");\n');
+    writeFileSync(join(root, 'eval.mjs'), '// locked\n');
+    initGitRepo(root);
+
+    const store = new Store(root);
+    try {
+      const study = createAutonomousStudy(store, {
+        title: 'Untimed Pareto Regression',
+        hypothesis: 'Untimed higher-scoring run must not knock timed run off Pareto frontier',
+        command_template: [process.execPath, 'train.mjs'],
+        metric: 'val_acc',
+        direction: 'maximize',
+        immutable_paths: ['eval.mjs'],
+        mutable_paths: ['train.mjs'],
+        max_runs: 10,
+        max_wall_time_sec: 60,
+        max_total_wall_time_sec: 300,
+      });
+      approveAutonomousStudy(store, study.id);
+
+      const recordCompleted = (name: string, valAcc: number, wallSec: number | null) => {
+        const run = prepareAutonomousRun(store, study.id, {
+          name,
+          metric: 'val_acc',
+          direction: 'maximize',
+          protocol: { dataset: 'synth', split: 'val', evaluation: 'acc' },
+        });
+        const dir = runDirectory(store, run.id);
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(join(dir, 'metrics.jsonl'), JSON.stringify({ name: 'val_acc', value: valAcc, step: 1 }) + '\n');
+        run.status = 'completed';
+        store.put('runs', run);
+        ingest(store, run.id);
+        const saved = store.run(run.id);
+        if (wallSec !== null) {
+          saved.summary_metrics = {
+            primary_final: valAcc,
+            primary_best: valAcc,
+            wall_time_sec: wallSec,
+          };
+          store.put('runs', saved);
+        }
+        return store.run(run.id);
+      };
+
+      const timedFast = recordCompleted('timed-fast', 0.80, 10);
+      const timedDominated = recordCompleted('timed-slow-worse', 0.70, 25);
+      const untimedBest = recordCompleted('untimed-best', 0.95, null);
+
+      const packet = buildStudyStatePacket(store, study.id, { searchStrategy: defaultSearchStrategy });
+      const frontierIds = new Set(packet.search_guidance.pareto_frontier.map(p => p.run_id));
+      assert.equal(frontierIds.has(timedFast.id), true, 'timed run must not be dominated by untimed run');
+      assert.equal(frontierIds.has(untimedBest.id), true, 'best untimed run remains non-dominated');
+      assert.equal(frontierIds.has(timedDominated.id), false, 'slower worse timed run is still dominated');
+    } finally {
+      store.close();
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});

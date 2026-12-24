@@ -658,3 +658,59 @@ test('opRunDiff and mlctl diff preserve Git headers, surface truncation metadata
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
+
+test('mlctl study report keeps timed runs on time/score Pareto frontier despite higher-scoring untimed runs', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mlstack-cli-report-pareto-'));
+  try {
+    writeFileSync(join(dir, '.gitignore'), '.mlstack/\n');
+    writeFileSync(join(dir, 'train.py'), 'print("train")\n');
+    initGitRepo(dir);
+    await runMlctl(['init', '--project', dir]);
+
+    const studyRes = await runMlctl(['study', 'create', '--project', dir, '--title', 'Pareto Report', '--hypothesis', 'H']);
+    const studyId = (studyRes.output as { study: { id: string } }).study.id;
+
+    const store = new Store(dir);
+    let timedId: string;
+    let untimedId: string;
+    try {
+      const timed = importExternalRun(store, studyId, {
+        schema_version: 1,
+        name: 'timed-candidate',
+        evidence_provenance: 'imported',
+        metric: 'val_acc',
+        direction: 'maximize',
+        protocol: { dataset: 'bench', split: 'val', evaluation: 'acc' },
+        metrics: [{ name: 'val_acc', step: 1, value: 0.80 }],
+      });
+      timed.summary_metrics = { primary_final: 0.80, primary_best: 0.80, wall_time_sec: 12 };
+      store.put('runs', timed);
+      timedId = timed.id;
+
+      const untimed = importExternalRun(store, studyId, {
+        schema_version: 1,
+        name: 'untimed-higher',
+        evidence_provenance: 'imported',
+        metric: 'val_acc',
+        direction: 'maximize',
+        protocol: { dataset: 'bench', split: 'val', evaluation: 'acc' },
+        metrics: [{ name: 'val_acc', step: 1, value: 0.95 }],
+      });
+      untimedId = untimed.id;
+    } finally {
+      store.close();
+    }
+
+    const outPath = join(dir, 'report.html');
+    await runMlctl(['study', 'report', studyId, '--project', dir, '--out', outPath]);
+    const html = readFileSync(outPath, 'utf8');
+    const timedRow = html.match(new RegExp(`<tr>\\s*<td><code>${timedId}<\\/code>.*?<\\/tr>`, 's'))?.[0] ?? '';
+    const untimedRow = html.match(new RegExp(`<tr>\\s*<td><code>${untimedId}<\\/code>.*?<\\/tr>`, 's'))?.[0] ?? '';
+    assert.ok(timedRow.length > 0, 'timed run row must appear in HTML report');
+    assert.ok(untimedRow.length > 0, 'untimed run row must appear in HTML report');
+    assert.match(timedRow, /badge pareto/, 'timed run must stay on time/score Pareto frontier');
+    assert.doesNotMatch(untimedRow, /badge pareto/, 'untimed run must not appear on 2D time/score Pareto frontier');
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
