@@ -58,6 +58,24 @@ export interface DaemonHealthProbe {
   url: string | null;
 }
 
+export interface ProjectMemoryRecord {
+  id: string;
+  scope: 'project';
+  key: string;
+  text: string;
+  source?: string;
+  updated_at: string;
+}
+
+export interface ProjectMemoryExtension {
+  list(projectRoot: string): Promise<ProjectMemoryRecord[]>;
+  search(projectRoot: string, query: string): Promise<ProjectMemoryRecord[]>;
+  add(
+    projectRoot: string,
+    input: { key: string; text: string; source?: string },
+  ): Promise<{ ok: boolean; record?: ProjectMemoryRecord; error?: string }>;
+}
+
 export interface MlctlExtensions {
   inspectDataset?: (targetPath: string, options?: DatasetInspectOptions) => unknown;
   listProfiles?: () => unknown[];
@@ -74,6 +92,7 @@ export interface MlctlExtensions {
     reason?: string;
   }) => Promise<DaemonAutoModeStopResult>;
   probeDaemonHealth?: () => Promise<DaemonHealthProbe>;
+  projectMemory?: ProjectMemoryExtension;
 }
 
 const registeredExtensions: MlctlExtensions = {};
@@ -91,6 +110,7 @@ export function registerMlctlExtensions(extensions: Partial<MlctlExtensions>): v
   if (extensions.queryDaemonAutoModeStatus) registeredExtensions.queryDaemonAutoModeStatus = extensions.queryDaemonAutoModeStatus;
   if (extensions.stopDaemonAutoMode) registeredExtensions.stopDaemonAutoMode = extensions.stopDaemonAutoMode;
   if (extensions.probeDaemonHealth) registeredExtensions.probeDaemonHealth = extensions.probeDaemonHealth;
+  if (extensions.projectMemory) registeredExtensions.projectMemory = extensions.projectMemory;
 }
 
 export function resolveMlctlExtensions(overrides?: Partial<MlctlExtensions>): MlctlExtensions {
@@ -103,5 +123,6 @@ export function resolveMlctlExtensions(overrides?: Partial<MlctlExtensions>): Ml
     queryDaemonAutoModeStatus: overrides?.queryDaemonAutoModeStatus ?? registeredExtensions.queryDaemonAutoModeStatus,
     stopDaemonAutoMode: overrides?.stopDaemonAutoMode ?? registeredExtensions.stopDaemonAutoMode,
     probeDaemonHealth: overrides?.probeDaemonHealth ?? registeredExtensions.probeDaemonHealth,
+    projectMemory: overrides?.projectMemory ?? registeredExtensions.projectMemory,
   };
 }

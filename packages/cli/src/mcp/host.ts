@@ -1,5 +1,10 @@
 import type { Store } from '@mlstack/engine';
-import type { DaemonAutoModeStatusSnapshot, DaemonHealthProbe } from '../extensions.js';
+import type {
+  DaemonAutoModeStatusSnapshot,
+  DaemonAutoModeStopResult,
+  DaemonHealthProbe,
+  ProjectMemoryExtension,
+} from '../extensions.js';
 import type { McpJsonRpcResponse, McpToolDefinition } from './catalog.js';
 import type { ResolvedExternalProject } from './project.js';
 
@@ -20,8 +25,16 @@ export interface McpHost {
   withWriteStore<T>(projectRoot: string, fn: (store: Store) => T): T;
   /** Strictly read-only Auto Mode controller snapshot (never registers unknown projects or mutates state). */
   getAutoModeStatus?(projectRoot: string, studyId: string): Promise<DaemonAutoModeStatusSnapshot | null>;
+  /** Daemon-aware study stop (persists stopped AND awaits active AutoModeController.stopAndWait when running). */
+  stopAutoMode?(
+    projectRoot: string,
+    studyId: string,
+    reason?: string,
+  ): Promise<DaemonAutoModeStopResult | null>;
   /** Strictly read-only daemon health check for mlstack_doctor. */
   probeDaemonHealth?(): Promise<DaemonHealthProbe | null>;
+  /** Project-scoped memory store (never exposes cross-project user memory). */
+  readonly projectMemory?: ProjectMemoryExtension;
   handleExtraTool?(
     toolName: string,
     args: Record<string, unknown>,

@@ -17,8 +17,10 @@ import {
 // and built-in MLflow/Trackio sinks in @mlstack/engine.
 import './src/supervisor.js';
 import './src/telemetry-sink.js';
+import { Store } from '@mlstack/engine';
 import { listProfiles, loadProfile } from './workflows/profiles.js';
 import { inspectDataset } from './integrations/dataset-inspect/index.js';
+import { ContextMemory } from './integrations/memory/memory.js';
 import {
   probeLiveDaemonHealth,
   queryDaemonAutoModeStatus,
@@ -30,6 +32,45 @@ import { resolveAntigravityDefaultAdapter, startWorkbenchUi } from './apps/workb
 
 registerDaemonAdapterResolver(resolveAntigravityDefaultAdapter);
 
+const projectMemoryExtension = {
+  async list(projectRoot: string) {
+    const store = new Store(projectRoot, { readOnly: true });
+    try {
+      const records = await new ContextMemory(store).list('project');
+      return records.filter(r => r.scope === 'project').map(r => ({ ...r, scope: 'project' as const }));
+    } finally {
+      store.close();
+    }
+  },
+  async search(projectRoot: string, query: string) {
+    const store = new Store(projectRoot, { readOnly: true });
+    try {
+      const records = await new ContextMemory(store).search(query, 'project');
+      return records.filter(r => r.scope === 'project').map(r => ({ ...r, scope: 'project' as const }));
+    } finally {
+      store.close();
+    }
+  },
+  async add(projectRoot: string, input: { key: string; text: string; source?: string }) {
+    const store = new Store(projectRoot, { readOnly: true });
+    try {
+      const ack = await new ContextMemory(store).record({
+        scope: 'project',
+        key: input.key,
+        text: input.text,
+        source: input.source,
+      });
+      return {
+        ok: ack.ok,
+        ...(ack.record ? { record: { ...ack.record, scope: 'project' as const } } : {}),
+        ...(ack.error ? { error: ack.error } : {}),
+      };
+    } finally {
+      store.close();
+    }
+  },
+};
+
 registerMlctlExtensions({
   listProfiles,
   loadProfile,
@@ -39,6 +80,7 @@ registerMlctlExtensions({
   queryDaemonAutoModeStatus,
   stopDaemonAutoMode,
   probeDaemonHealth: probeLiveDaemonHealth,
+  projectMemory: projectMemoryExtension,
 });
 
 export { formatMlctlHelp, runMlctl, type MlctlOptions };

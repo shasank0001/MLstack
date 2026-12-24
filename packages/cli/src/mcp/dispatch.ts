@@ -1,20 +1,28 @@
 import { validateSpec } from '@mlstack/contracts';
 import {
+  assertNoSecretPathSegments,
   evaluateStudyReadiness,
+  listRunCheckpoints,
   metricPoints,
   readLiveMetrics,
   reconcile,
   requestCancellation,
+  verifyCheckpointRef,
   type Run,
 } from '@mlstack/engine';
 import { buildDecisionReportPreview, compareRunsStatistical } from '@mlstack/autonomy';
 import { inspectMachineDoctor } from '../doctor.js';
 import {
+  opAdoptBaseline,
   opCreateStudy,
   opFindPromotableCandidates,
+  opImportRun,
   opListEvents,
   opListRuns,
+  opPauseStudy,
   opProposeRun,
+  opProposeStudyUnlock,
+  opResumeStudy,
   opRunDiff,
   opRunLogs,
   opRunTree,
@@ -22,6 +30,9 @@ import {
   opShowStudy,
   opSinkStatus,
   opStatus,
+  opSteerStudy,
+  opStopStudy,
+  opStudyDecisionReport,
   opStudyReport,
 } from '../operations.js';
 import { sanitizeLogStream, sanitizePublicLogText } from '../log-sanitize.js';
@@ -447,10 +458,178 @@ export async function dispatchMcpRequest(
         const title = typeof args.title === 'string' ? args.title.trim() : '';
         const hypothesis = typeof args.hypothesis === 'string' ? args.hypothesis.trim() : '';
         if (!title || !hypothesis) return errTool('title and hypothesis are required');
+        const mode = args.mode === 'autonomous' ? 'autonomous' : 'interactive';
+        const config =
+          args.config && typeof args.config === 'object' && !Array.isArray(args.config)
+            ? (args.config as Record<string, unknown>)
+            : undefined;
+        const rootRunId =
+          typeof args.root_run_id === 'string' && args.root_run_id.trim()
+            ? args.root_run_id.trim()
+            : undefined;
+        if (mode === 'autonomous' && !config) {
+          return errTool('config (Study Contract object) is required when mode="autonomous"');
+        }
         const study = host.withWriteStore(resolved.projectRoot, store =>
-          opCreateStudy(store, { title, hypothesis, mode: 'interactive' }),
+          opCreateStudy(store, { title, hypothesis, mode, config, rootRunId }),
         );
+        if (mode === 'autonomous') {
+          const approveStudyArgv = [
+            process.execPath,
+            host.mlctlEntrypoint,
+            'study',
+            'approve',
+            study.id,
+            '--project',
+            resolved.projectRoot,
+            '--dialog',
+          ];
+          const autoStartArgv = [
+            process.execPath,
+            host.mlctlEntrypoint,
+            'study',
+            'auto',
+            study.id,
+            '--project',
+            resolved.projectRoot,
+            '--detach',
+          ];
+          return okTool({
+            project_root: resolved.projectRoot,
+            study,
+            approved: false,
+            human_approval: {
+              required: true,
+              argv: approveStudyArgv,
+              auto_start_argv: autoStartArgv,
+              note: 'Autonomous Study Contract drafted in ledger (unapproved). Human must confirm via `mlctl study approve <id> --dialog` before starting detached Auto Mode.',
+            },
+          });
+        }
         return okTool({ project_root: resolved.projectRoot, study });
+      }
+
+      case 'mlstack_study_control': {
+        const resolved = await host.resolveProject(args);
+        const studyId = typeof args.study_id === 'string' ? args.study_id.trim() : '';
+        const action = typeof args.action === 'string' ? args.action.trim() : '';
+        if (!studyId) return errTool('study_id is required');
+        const reason =
+          typeof args.reason === 'string' && args.reason.trim() ? args.reason.trim() : undefined;
+
+        switch (action) {
+          case 'pause': {
+            const study = host.withWriteStore(resolved.projectRoot, store =>
+              opPauseStudy(store, studyId, reason),
+            );
+            return okTool({ project_root: resolved.projectRoot, action, study });
+          }
+          case 'steer': {
+            const note = typeof args.note === 'string' ? args.note.trim() : '';
+            if (!note) return errTool('note is required for action="steer"');
+            const by =
+              typeof args.by === 'string' && args.by.trim() ? args.by.trim() : 'mcp';
+            const result = host.withWriteStore(resolved.projectRoot, store =>
+              opSteerStudy(store, studyId, note, by),
+            );
+            return okTool({ project_root: resolved.projectRoot, action, ...result });
+          }
+          case 'resume': {
+            const study = host.withWriteStore(resolved.projectRoot, store => {
+              const current = store.study(studyId);
+              if (current.mode === 'autonomous' && !current.config?.approved_at) {
+                throw new Error(
+                  `Cannot resume unapproved autonomous study ${studyId}. Human must approve the Study Contract first via mlctl study approve ${studyId} --dialog.`,
+                );
+              }
+              if (current.pending_unlock) {
+                throw new Error(
+                  `Cannot resume study ${studyId} while protocol change ${current.pending_unlock.id} is pending human approval.`,
+                );
+              }
+              if (current.status !== 'paused') {
+                throw new Error(
+                  `Only paused studies can be resumed via MCP (current status: ${current.status ?? 'active'}).`,
+                );
+              }
+              return opResumeStudy(store, studyId, reason);
+            });
+            return okTool({
+              project_root: resolved.projectRoot,
+              action,
+              study,
+              note: 'Study status transitioned from paused to active. If a waiting Auto Mode controller is attached, it may resume autonomous iterations.',
+            });
+          }
+          case 'stop': {
+            let daemonStop: Awaited<ReturnType<NonNullable<McpHost['stopAutoMode']>>> = null;
+            if (host.stopAutoMode) {
+              daemonStop = await host
+                .stopAutoMode(resolved.projectRoot, studyId, reason)
+                .catch(() => null);
+            }
+            const study =
+              daemonStop && daemonStop.stopped
+                ? host.withReadStore(resolved.projectRoot, store => store.study(studyId))
+                : host.withWriteStore(resolved.projectRoot, store =>
+                    opStopStudy(store, studyId, reason),
+                  );
+            return okTool({
+              project_root: resolved.projectRoot,
+              action,
+              study,
+              controller_stopped: Boolean(daemonStop?.stopped),
+              daemon_running: Boolean(daemonStop?.daemon_running),
+              note: 'Study stopped. Detached active training jobs stay independent and must be cancelled individually via mlstack_run_cancel if desired.',
+            });
+          }
+          case 'adopt_baseline': {
+            const runId = typeof args.run_id === 'string' ? args.run_id.trim() : '';
+            if (!runId) return errTool('run_id is required for action="adopt_baseline"');
+            const study = host.withWriteStore(resolved.projectRoot, store =>
+              opAdoptBaseline(store, studyId, runId),
+            );
+            return okTool({ project_root: resolved.projectRoot, action, study });
+          }
+          default:
+            return errTool(`Unsupported study control action: ${action}`);
+        }
+      }
+
+      case 'mlstack_study_protocol_change_propose': {
+        const resolved = await host.resolveProject(args);
+        const studyId = typeof args.study_id === 'string' ? args.study_id.trim() : '';
+        const patchPath = typeof args.patch_path === 'string' ? args.patch_path.trim() : '';
+        const reason = typeof args.reason === 'string' ? args.reason.trim() : '';
+        if (!studyId || !patchPath || !reason) {
+          return errTool('study_id, patch_path, and reason are required');
+        }
+        assertNoSecretPathSegments(patchPath, 'Patch');
+        const by = typeof args.by === 'string' && args.by.trim() ? args.by.trim() : 'mcp';
+        const study = host.withWriteStore(resolved.projectRoot, store =>
+          opProposeStudyUnlock(store, studyId, patchPath, reason, by),
+        );
+        const approveUnlockArgv = [
+          process.execPath,
+          host.mlctlEntrypoint,
+          'study',
+          'approve-unlock',
+          study.id,
+          '--project',
+          resolved.projectRoot,
+          '--dialog',
+        ];
+        return okTool({
+          project_root: resolved.projectRoot,
+          study_id: study.id,
+          status: study.status,
+          pending_unlock: study.pending_unlock ?? null,
+          human_approval: {
+            required: true,
+            argv: approveUnlockArgv,
+            note: 'Protocol change proposed and study paused awaiting approval. Human must review the patch and confirm via `mlctl study approve-unlock <study_id> --dialog`.',
+          },
+        });
       }
 
       case 'mlstack_run_propose': {
@@ -646,6 +825,145 @@ export async function dispatchMcpRequest(
         return okTool({ project_root: resolved.projectRoot, series });
       }
 
+      case 'mlstack_run_import': {
+        const resolved = await host.resolveProject(args);
+        const studyId = typeof args.study_id === 'string' ? args.study_id.trim() : '';
+        if (!studyId) return errTool('study_id is required');
+        if (!args.run || typeof args.run !== 'object' || Array.isArray(args.run)) {
+          return errTool('run object is required');
+        }
+        const rawInput = { ...(args.run as Record<string, unknown>) };
+        const rawProv =
+          typeof rawInput.evidence_provenance === 'string'
+            ? rawInput.evidence_provenance.trim()
+            : 'reported';
+        if (rawProv === 'managed' || rawProv === 'reproduced') {
+          return errTool(
+            `External imports over MCP cannot claim evidence_provenance="${rawProv}". Use "reported" or "imported".`,
+          );
+        }
+        if (rawProv !== 'reported' && rawProv !== 'imported') {
+          return errTool(`evidence_provenance must be "reported" or "imported" (got "${rawProv}")`);
+        }
+        rawInput.schema_version = rawInput.schema_version ?? 1;
+        rawInput.evidence_provenance = rawProv;
+        if (Array.isArray(rawInput.source_files)) {
+          for (const sf of rawInput.source_files) {
+            if (typeof sf === 'string') assertNoSecretPathSegments(sf, 'Import source_file');
+          }
+        }
+        const imported = host.withWriteStore(resolved.projectRoot, store =>
+          opImportRun(store, studyId, rawInput),
+        );
+        return okTool({
+          project_root: resolved.projectRoot,
+          imported: true,
+          run: imported,
+        });
+      }
+
+      case 'mlstack_checkpoint_eval': {
+        const resolved = await host.resolveProject(args);
+        const action = typeof args.action === 'string' ? args.action.trim() : '';
+        if (action === 'list') {
+          const studyId =
+            typeof args.study_id === 'string' && args.study_id.trim() ? args.study_id.trim() : undefined;
+          const runId =
+            typeof args.run_id === 'string' && args.run_id.trim() ? args.run_id.trim() : undefined;
+          const payload = host.withReadStore(resolved.projectRoot, store => {
+            let runs = store.list<Run>('runs');
+            if (studyId) runs = runs.filter(r => r.study_id === studyId);
+            const targetRuns = runId ? [store.run(runId)] : runs;
+            const checkpoints = targetRuns.flatMap(r =>
+              listRunCheckpoints(store, r.id).map(cp => ({
+                ...cp,
+                integrity: verifyCheckpointRef(store, cp),
+                run_name: r.spec.name,
+              })),
+            );
+            const evalRuns = runs
+              .filter(r => r.spec.job_kind === 'eval')
+              .map(r => ({
+                run_id: r.id,
+                name: r.spec.name,
+                status: r.status,
+                parent_run_id: r.parent_run_id ?? null,
+                checkpoint_ref: r.spec.checkpoint_ref ?? null,
+                metric: r.spec.metric,
+              }));
+            return { project_root: resolved.projectRoot, checkpoints, eval_runs: evalRuns };
+          });
+          return okTool(payload);
+        }
+
+        if (action === 'propose') {
+          const studyId = typeof args.study_id === 'string' ? args.study_id.trim() : '';
+          const sourceRunId = typeof args.run_id === 'string' ? args.run_id.trim() : '';
+          const step = typeof args.checkpoint_step === 'number' ? args.checkpoint_step : NaN;
+          if (!studyId || !sourceRunId || !Number.isInteger(step)) {
+            return errTool('study_id, run_id, and integer checkpoint_step are required for action="propose"');
+          }
+          const proposed = host.withWriteStore(resolved.projectRoot, store => {
+            const sourceRun = store.run(sourceRunId);
+            if (sourceRun.study_id !== studyId) {
+              throw new Error(`Source run ${sourceRunId} belongs to study ${sourceRun.study_id}, not ${studyId}`);
+            }
+            const cps = listRunCheckpoints(store, sourceRunId);
+            const matched = cps.find(c => c.step === step);
+            if (!matched) {
+              throw new Error(`No saved checkpoint at step ${step} for run ${sourceRunId}`);
+            }
+            const integrity = verifyCheckpointRef(store, matched);
+            if (integrity !== 'verified') {
+              throw new Error(`Checkpoint at step ${step} failed integrity check (${integrity})`);
+            }
+            const spec = validateSpec({
+              name: args.name,
+              command: args.command,
+              job_kind: 'eval',
+              checkpoint_ref: matched,
+              parent_run_id: sourceRunId,
+              metric: args.metric,
+              direction: args.direction,
+              protocol: args.protocol,
+              timeout_seconds: args.timeout_seconds ?? 300,
+              ...(args.metrics_file !== undefined ? { metrics_file: args.metrics_file } : {}),
+              ...(args.metrics_regex !== undefined ? { metrics_regex: args.metrics_regex } : {}),
+              ...(args.source_files !== undefined ? { source_files: args.source_files } : {}),
+            });
+            return opProposeRun(store, studyId, spec as unknown as Record<string, unknown>, {
+              autonomousMode: false,
+            });
+          });
+          const approveAndLaunchArgv = [
+            process.execPath,
+            host.mlctlEntrypoint,
+            'run',
+            'approve',
+            proposed.id,
+            '--project',
+            resolved.projectRoot,
+            '--dialog',
+            '--launch',
+          ];
+          return okTool({
+            project_root: resolved.projectRoot,
+            proposed: true,
+            approved: false,
+            launched: false,
+            run_id: proposed.id,
+            study_id: proposed.study_id,
+            checkpoint_ref: proposed.spec.checkpoint_ref ?? null,
+            human_approval: {
+              required: true,
+              argv: approveAndLaunchArgv,
+              note: 'Standalone checkpoint evaluation run proposed. Explicit human confirmation via --dialog --launch is required.',
+            },
+          });
+        }
+        return errTool(`Unsupported checkpoint_eval action: ${action}`);
+      }
+
       case 'mlstack_run_cancel': {
         const resolved = await host.resolveProject(args);
         const runId = typeof args.run_id === 'string' ? args.run_id.trim() : '';
@@ -804,6 +1122,116 @@ export async function dispatchMcpRequest(
           };
         });
         return okTool(payload);
+      }
+
+      case 'mlstack_decision_report': {
+        const resolved = await host.resolveProject(args);
+        const studyId = typeof args.study_id === 'string' ? args.study_id.trim() : '';
+        if (!studyId) return errTool('study_id is required');
+        const candidateRunId =
+          typeof args.candidate_run_id === 'string' && args.candidate_run_id.trim()
+            ? args.candidate_run_id.trim()
+            : undefined;
+        const result = host.withWriteStore(resolved.projectRoot, store => {
+          if (candidateRunId && store.run(candidateRunId).study_id !== studyId) {
+            throw new Error(`Run ${candidateRunId} does not belong to study ${studyId}`);
+          }
+          const written = opStudyDecisionReport(store, studyId, { runId: candidateRunId });
+          const study = store.study(studyId);
+          const recId = written.report.recommended_run?.id ?? null;
+          const canApply = Boolean(
+            recId &&
+              study.mode === 'autonomous' &&
+              study.base_ref &&
+              store.run(recId).worktree_branch,
+          );
+          const applyArgv = canApply && recId
+            ? [
+                process.execPath,
+                host.mlctlEntrypoint,
+                'study',
+                'apply',
+                studyId,
+                '--run',
+                recId,
+                '--project',
+                resolved.projectRoot,
+                '--dialog',
+              ]
+            : null;
+          return {
+            project_root: resolved.projectRoot,
+            untrusted_output: true,
+            markdown_path: written.markdown_path,
+            patch_path: written.patch_path,
+            report: written.report,
+            human_apply: applyArgv
+              ? {
+                  required: true,
+                  eligible: true,
+                  argv: applyArgv,
+                  note: 'Branch apply is human-only and requires confirming the diff via `mlctl study apply ... --dialog`.',
+                }
+              : {
+                  required: true,
+                  eligible: false,
+                  argv: null,
+                  note: 'Branch apply requires an autonomous study with a Git base_ref and a recommended candidate run with a worktree branch.',
+                },
+          };
+        });
+        return okTool(result);
+      }
+
+      case 'mlstack_memory': {
+        const resolved = await host.resolveProject(args);
+        const mem = host.projectMemory;
+        if (!mem) {
+          return errTool('Project memory extension is not registered in this MCP host');
+        }
+        const action = typeof args.action === 'string' ? args.action.trim() : '';
+        if (action === 'list') {
+          const records = await mem.list(resolved.projectRoot);
+          return okTool({
+            project_root: resolved.projectRoot,
+            scope: 'project',
+            count: records.length,
+            records: records.map(r => ({ ...r, text: sanitizePublicLogText(r.text) })),
+          });
+        }
+        if (action === 'search') {
+          const query = typeof args.query === 'string' ? args.query.trim() : '';
+          if (!query) return errTool('query is required for action="search"');
+          const records = await mem.search(resolved.projectRoot, query);
+          return okTool({
+            project_root: resolved.projectRoot,
+            scope: 'project',
+            query,
+            count: records.length,
+            records: records.map(r => ({ ...r, text: sanitizePublicLogText(r.text) })),
+          });
+        }
+        if (action === 'add') {
+          const key = typeof args.key === 'string' ? args.key.trim() : '';
+          const text = typeof args.text === 'string' ? args.text.trim() : '';
+          if (!key || !text) return errTool('key and text are required for action="add"');
+          let source = 'mcp';
+          if (args.evidence_run_ids !== undefined) {
+            const runIds = asStringArray(args.evidence_run_ids, 'evidence_run_ids');
+            host.withReadStore(resolved.projectRoot, store => {
+              for (const rid of runIds) store.run(rid);
+            });
+            source = `mcp:runs=${runIds.join(',')}`;
+          }
+          const ack = await mem.add(resolved.projectRoot, { key, text, source });
+          if (!ack.ok) return errTool(ack.error ?? 'Failed to record project memory');
+          return okTool({
+            project_root: resolved.projectRoot,
+            scope: 'project',
+            record: ack.record,
+          });
+        }
+        return errTool(`Unsupported memory action: ${action}`);
       }
 
       case 'mlstack_study_report': {

@@ -191,7 +191,8 @@ export function buildCoreMcpTools(options: { requireProjectRoot: boolean }): Mcp
     },
     {
       name: 'mlstack_study_create',
-      description: 'Create a new interactive ML study in the project ledger (interactive mode only).',
+      description:
+        'Create a new interactive study or draft an unapproved autonomous Study Contract (never approves or starts Auto Mode; autonomous studies return the human-approval command).',
       requiredScope: 'write',
       annotations: {
         title: 'Create MLStack Study',
@@ -205,8 +206,77 @@ export function buildCoreMcpTools(options: { requireProjectRoot: boolean }): Mcp
         {
           title: { type: 'string', description: 'Short study title.' },
           hypothesis: { type: 'string', description: 'Falsifiable scientific hypothesis.' },
+          mode: {
+            type: 'string',
+            enum: ['interactive', 'autonomous'],
+            description: 'Study mode (default: interactive). Autonomous mode drafts an unapproved Study Contract.',
+          },
+          config: {
+            type: 'object',
+            description:
+              'Required when mode="autonomous": Study Contract configuration ({ command_template, metric, direction, protocol, mutable_paths, immutable_paths, max_runs, max_wall_time_sec, max_total_wall_time_sec, ... }).',
+          },
+          root_run_id: {
+            type: 'string',
+            description: 'Optional existing managed baseline run ID to bind as root_run_id.',
+          },
         },
         ['title', 'hypothesis'],
+      ),
+    },
+    {
+      name: 'mlstack_study_control',
+      description:
+        'Steer, pause, resume (already-approved studies only), stop (daemon-aware), or adopt a baseline run for a study. Never approves studies, unlocks, or applies branches.',
+      requiredScope: 'write',
+      annotations: {
+        title: 'Control MLStack Study',
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+      },
+      _meta: { ui: { visibility: ['model'] } },
+      inputSchema: withProjectRootSchema(
+        reqRoot,
+        {
+          study_id: { type: 'string', description: 'Target study ID.' },
+          action: {
+            type: 'string',
+            enum: ['pause', 'steer', 'resume', 'stop', 'adopt_baseline'],
+            description: 'Study control action.',
+          },
+          reason: { type: 'string', description: 'Optional reason for pause, resume, or stop.' },
+          note: { type: 'string', description: 'Required for action="steer": steering instruction for future turns.' },
+          by: { type: 'string', description: 'Optional author label for steering note.' },
+          run_id: { type: 'string', description: 'Required for action="adopt_baseline": baseline run ID.' },
+        },
+        ['study_id', 'action'],
+      ),
+    },
+    {
+      name: 'mlstack_study_protocol_change_propose',
+      description:
+        'Propose a protocol-epoch immutable-file patch for an autonomous study and return the human approval command (`mlctl study approve-unlock --dialog`). Never approves the protocol change.',
+      requiredScope: 'write',
+      annotations: {
+        title: 'Propose Protocol Change',
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+      },
+      _meta: { ui: { visibility: ['model'] } },
+      inputSchema: withProjectRootSchema(
+        reqRoot,
+        {
+          study_id: { type: 'string', description: 'Target autonomous study ID.' },
+          patch_path: {
+            type: 'string',
+            description: 'Project-relative path to a regular non-secret unified diff patch file.',
+          },
+          reason: { type: 'string', description: 'Scientific justification for modifying immutable files.' },
+          by: { type: 'string', description: 'Optional proposer label (default: mcp).' },
+        },
+        ['study_id', 'patch_path', 'reason'],
       ),
     },
     {
@@ -323,6 +393,76 @@ export function buildCoreMcpTools(options: { requireProjectRoot: boolean }): Mcp
           },
         },
         ['run_ids'],
+      ),
+    },
+    {
+      name: 'mlstack_run_import',
+      description:
+        'Import an external/historical experiment run strictly with evidence_provenance "reported" or "imported" (never "managed" or "reproduced").',
+      requiredScope: 'write',
+      annotations: {
+        title: 'Import External Run',
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+      },
+      _meta: { ui: { visibility: ['model'] } },
+      inputSchema: withProjectRootSchema(
+        reqRoot,
+        {
+          study_id: { type: 'string', description: 'Target study ID.' },
+          run: {
+            type: 'object',
+            description:
+              'External experiment import payload (evidence_provenance defaults to "reported"; "managed" and "reproduced" are rejected).',
+          },
+        },
+        ['study_id', 'run'],
+      ),
+    },
+    {
+      name: 'mlstack_checkpoint_eval',
+      description:
+        'List saved checkpoints and standalone eval jobs for a study/run, or propose a human-gated standalone checkpoint evaluation run (never launches).',
+      requiredScope: 'write',
+      annotations: {
+        title: 'Checkpoint Evaluation',
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+      },
+      _meta: { ui: { visibility: ['model'] } },
+      inputSchema: withProjectRootSchema(
+        reqRoot,
+        {
+          action: { type: 'string', enum: ['list', 'propose'] },
+          study_id: { type: 'string', description: 'Study ID (optional for list when run_id is set; required for propose).' },
+          run_id: { type: 'string', description: 'Source training run ID.' },
+          checkpoint_step: { type: 'integer', description: 'For propose: step of the saved checkpoint on run_id.' },
+          name: { type: 'string', description: 'For propose: short name for the standalone eval run.' },
+          command: {
+            type: 'array',
+            items: { type: 'string' },
+            minItems: 1,
+            description: 'For propose: evaluation command argument array.',
+          },
+          metric: { type: 'string' },
+          direction: { type: 'string', enum: ['maximize', 'minimize'] },
+          protocol: {
+            type: 'object',
+            required: ['dataset', 'split', 'evaluation'],
+            properties: {
+              dataset: { type: 'string' },
+              split: { type: 'string' },
+              evaluation: { type: 'string' },
+            },
+          },
+          timeout_seconds: { type: 'number' },
+          metrics_file: { type: 'string' },
+          metrics_regex: { type: 'object', additionalProperties: { type: 'string' } },
+          source_files: { type: 'array', items: { type: 'string' } },
+        },
+        ['action'],
       ),
     },
     {
@@ -447,6 +587,55 @@ export function buildCoreMcpTools(options: { requireProjectRoot: boolean }): Mcp
         since_seq: { type: 'integer', minimum: 0, description: 'Optional event sequence cursor.' },
         limit: { type: 'integer', minimum: 1, maximum: 200, description: 'Maximum events (default 50).' },
       }),
+    },
+    {
+      name: 'mlstack_decision_report',
+      description:
+        'Generate and persist the morning-after decision report (Markdown + reviewable patch) under .mlstack/studies/<id>/ and return human-only apply instructions. Never applies branches.',
+      requiredScope: 'write',
+      annotations: {
+        title: 'Export Morning Decision Report',
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+      },
+      _meta: { ui: { visibility: ['model'] } },
+      inputSchema: withProjectRootSchema(
+        reqRoot,
+        {
+          study_id: { type: 'string', description: 'Target study ID.' },
+          candidate_run_id: { type: 'string', description: 'Optional candidate run ID.' },
+        },
+        ['study_id'],
+      ),
+    },
+    {
+      name: 'mlstack_memory',
+      description:
+        'List, search, or record project-scoped ML research memory entries (dead ends, verified findings, evidence-linked notes). Never accesses cross-project user memory.',
+      requiredScope: 'write',
+      annotations: {
+        title: 'Project Research Memory',
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+      },
+      _meta: { ui: { visibility: ['model'] } },
+      inputSchema: withProjectRootSchema(
+        reqRoot,
+        {
+          action: { type: 'string', enum: ['list', 'search', 'add'] },
+          query: { type: 'string', description: 'Required for action="search".' },
+          key: { type: 'string', description: 'Required for action="add" (1-120 chars).' },
+          text: { type: 'string', description: 'Required for action="add" (1-4000 chars).' },
+          evidence_run_ids: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Optional run IDs in this project ledger linked as evidence for action="add".',
+          },
+        },
+        ['action'],
+      ),
     },
     {
       name: 'mlstack_study_report',

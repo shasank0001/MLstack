@@ -192,10 +192,18 @@ export async function runStdioMcpServer(options: StdioMcpServerOptions = {}): Pr
       if (!ext.queryDaemonAutoModeStatus) return null;
       return ext.queryDaemonAutoModeStatus({ projectRoot, studyId });
     },
+    stopAutoMode: async (projectRoot, studyId, reason) => {
+      const ext = resolveMlctlExtensions();
+      if (!ext.stopDaemonAutoMode) return null;
+      return ext.stopDaemonAutoMode({ projectRoot, studyId, reason });
+    },
     probeDaemonHealth: async () => {
       const ext = resolveMlctlExtensions();
       if (!ext.probeDaemonHealth) return null;
       return ext.probeDaemonHealth();
+    },
+    get projectMemory() {
+      return resolveMlctlExtensions().projectMemory;
     },
   };
 

@@ -3,7 +3,9 @@ import {
   buildCoreMcpTools,
   dispatchMcpRequest,
   MCP_PROTOCOL_VERSION,
+  opStopStudy,
   resolveMlctlEntrypoint,
+  resolveMlctlExtensions,
   type McpHost,
   type McpJsonRpcRequest,
   type McpJsonRpcResponse,
@@ -166,11 +168,25 @@ export async function handleMcpJsonRpcRequest(
         auto_mode: status as unknown as Record<string, unknown>,
       };
     },
+    stopAutoMode: async (_projectRoot, studyId, reason) => {
+      const study = ctx.withWriteStore(store => opStopStudy(store, studyId, reason));
+      await ctx.autoMode.stopAndWait(studyId);
+      const status = ctx.autoMode.getStatusForStudy(studyId, study.status);
+      return {
+        daemon_running: true,
+        project_registered: true,
+        stopped: true,
+        auto_mode: status as unknown as Record<string, unknown>,
+      };
+    },
     probeDaemonHealth: async () => ({
       running: true,
       pid: process.pid,
       url: null,
     }),
+    get projectMemory() {
+      return resolveMlctlExtensions().projectMemory;
+    },
     handleExtraTool: async (toolName, args, _id, okTool, errTool) => {
       switch (toolName) {
         case 'mlstack_agent_capabilities': {

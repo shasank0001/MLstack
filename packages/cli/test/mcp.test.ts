@@ -168,16 +168,22 @@ test('mlctl mcp stdio enforces tool allowlist, stdout purity, project_root pin, 
       'mlstack_study_readiness',
       'mlstack_study_show',
       'mlstack_study_create',
+      'mlstack_study_control',
+      'mlstack_study_protocol_change_propose',
       'mlstack_run_propose',
       'mlstack_run_show',
       'mlstack_run_tree',
       'mlstack_run_metrics',
+      'mlstack_run_import',
+      'mlstack_checkpoint_eval',
       'mlstack_run_cancel',
       'mlstack_compare',
       'mlstack_decision_preview',
       'mlstack_run_diff',
       'mlstack_logs',
       'mlstack_events',
+      'mlstack_decision_report',
+      'mlstack_memory',
       'mlstack_study_report',
       'mlstack_dataset_inspect',
     ]);
@@ -1190,6 +1196,262 @@ test('Phase 8C.1: MCP Apps resources/list, resources/read, offline CSP complianc
       await client.close();
     }
   } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test('Phase 8A.2: autonomous study draft, study_control guards, protocol change proposal, guarded import, checkpoint eval, project memory, and decision_report', async () => {
+  const work = realpathSync(mkdtempSync(join(tmpdir(), 'mlstack-8a2-')));
+  const prevHome = process.env.MLSTACK_HOME;
+  process.env.MLSTACK_HOME = join(work, 'mlstack-home');
+  try {
+    const project = makeTempProject(work, 'proj', true);
+    rmSync(join(project, '.env'), { force: true });
+    rmSync(join(project, 'id_rsa'), { force: true });
+    writeFileSync(join(project, 'eval.py'), 'print("eval")\n');
+    execFileSync('git', ['add', 'eval.py'], { cwd: project, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'add eval'], { cwd: project, stdio: 'ignore' });
+
+    const s = new Store(project);
+    let interactiveStudyId: string;
+    let baseRunId: string;
+    try {
+      opInit(s);
+      interactiveStudyId = createStudy(s, 'Interactive 8A2', 'Verify 8A2 tools').id;
+      const proposed = opProposeRun(s, interactiveStudyId, {
+        name: 'base-run',
+        command: [process.execPath, 'train.mjs'],
+        metric: 'val_acc',
+        direction: 'maximize',
+        protocol: { dataset: 'data.csv', split: 'val', evaluation: 'acc' },
+        source_files: ['train.mjs'],
+        timeout_seconds: 30,
+        seed: 1,
+      });
+      approve(s, proposed.id);
+      baseRunId = proposed.id;
+    } finally {
+      s.close();
+    }
+    await runMlctl(['run', 'launch', baseRunId, '--project', project]);
+    await runMlctl(['run', 'wait', baseRunId, '--project', project, '--timeout', '15']);
+
+    const client = new StdioMcpClient(['--project', project]);
+    try {
+      await client.request('initialize', { protocolVersion: '2025-06-18', capabilities: {} });
+      client.notify('notifications/initialized');
+
+      // 1. Autonomous study draft (unapproved) + study_control resume guard
+      const autoStudyRes = await client.request('tools/call', {
+        name: 'mlstack_study_create',
+        arguments: {
+          project_root: project,
+          title: 'Auto Study 8A2',
+          hypothesis: 'Improve val_acc via lr sweep',
+          mode: 'autonomous',
+          config: {
+            metric: 'val_acc',
+            direction: 'maximize',
+            protocol: { dataset: 'data.csv', split: 'val', evaluation: 'acc' },
+            command_template: [process.execPath, 'train.mjs'],
+            mutable_paths: ['train.mjs'],
+            immutable_paths: ['eval.py'],
+            max_runs: 4,
+            max_wall_time_sec: 30,
+            max_total_wall_time_sec: 300,
+          },
+        },
+      });
+      const autoStudy = (autoStudyRes.result as {
+        isError: boolean;
+        content?: unknown;
+        structuredContent: {
+          approved: boolean;
+          study: { id: string };
+          human_approval: { argv: string[] };
+        };
+      });
+      assert.equal(autoStudy.isError, false, JSON.stringify(autoStudy));
+      assert.equal(autoStudy.structuredContent.approved, false);
+      assert.ok(autoStudy.structuredContent.human_approval.argv.includes('approve'));
+      const autoStudyId = autoStudy.structuredContent.study.id;
+
+      // Now stage checkpoint & patch files for subsequent checks
+      writeFileSync(join(project, 'ckpt.bin'), 'checkpoint-bytes-step-5');
+      writeFileSync(join(project, 'unlock.patch'), '--- a/eval.py\n+++ b/eval.py\n@@ -1 +1 @@\n-print("eval")\n+print("eval2")\n');
+      writeFileSync(join(project, '.env'), 'SECRET=1\n');
+      await runMlctl(['checkpoint', 'save', baseRunId, '--step', '5', '--file', 'ckpt.bin', '--project', project]);
+
+      // Pause & steer succeed; resume on UNAPPROVED autonomous study must fail
+      const pauseRes = await client.request('tools/call', {
+        name: 'mlstack_study_control',
+        arguments: { project_root: project, study_id: autoStudyId, action: 'pause', reason: 'check' },
+      });
+      assert.equal((pauseRes.result as { isError: boolean }).isError, false);
+
+      const resumeUnapproved = await client.request('tools/call', {
+        name: 'mlstack_study_control',
+        arguments: { project_root: project, study_id: autoStudyId, action: 'resume' },
+      });
+      assert.equal((resumeUnapproved.result as { isError: boolean }).isError, true);
+
+      const steerRes = await client.request('tools/call', {
+        name: 'mlstack_study_control',
+        arguments: { project_root: project, study_id: autoStudyId, action: 'steer', note: 'Try cosine schedule' },
+      });
+      assert.equal((steerRes.result as { isError: boolean }).isError, false);
+
+      // 2. Protocol change proposal rejects .env secret patch & accepts valid patch with `approve-unlock`
+      const badPatch = await client.request('tools/call', {
+        name: 'mlstack_study_protocol_change_propose',
+        arguments: { project_root: project, study_id: autoStudyId, patch_path: '.env', reason: 'bad' },
+      });
+      assert.equal((badPatch.result as { isError: boolean }).isError, true);
+
+      const goodPatch = await client.request('tools/call', {
+        name: 'mlstack_study_protocol_change_propose',
+        arguments: { project_root: project, study_id: autoStudyId, patch_path: 'unlock.patch', reason: 'Fix eval metric' },
+      });
+      const goodPatchData = (goodPatch.result as {
+        isError: boolean;
+        structuredContent: { status: string; human_approval: { argv: string[] } };
+      });
+      assert.equal(goodPatchData.isError, false);
+      assert.equal(goodPatchData.structuredContent.status, 'paused_awaiting_approval');
+      assert.ok(goodPatchData.structuredContent.human_approval.argv.includes('approve-unlock'));
+
+      // 3. Guarded mlstack_run_import: rejects reproduced/managed, defaults to reported
+      const badImport = await client.request('tools/call', {
+        name: 'mlstack_run_import',
+        arguments: {
+          project_root: project,
+          study_id: interactiveStudyId,
+          run: {
+            name: 'spoofed',
+            evidence_provenance: 'reproduced',
+            metric: 'val_acc',
+            direction: 'maximize',
+            protocol: { dataset: 'data.csv', split: 'val', evaluation: 'acc' },
+            metrics: [{ name: 'val_acc', step: 1, value: 0.99 }],
+          },
+        },
+      });
+      assert.equal((badImport.result as { isError: boolean }).isError, true);
+
+      const okImport = await client.request('tools/call', {
+        name: 'mlstack_run_import',
+        arguments: {
+          project_root: project,
+          study_id: interactiveStudyId,
+          run: {
+            name: 'paper-baseline',
+            metric: 'val_acc',
+            direction: 'maximize',
+            protocol: { dataset: 'data.csv', split: 'val', evaluation: 'acc' },
+            metrics: [{ name: 'val_acc', step: 1, value: 0.72 }],
+          },
+        },
+      });
+      const okImportData = (okImport.result as {
+        isError: boolean;
+        structuredContent: { run: { evidence_provenance: string } };
+      });
+      assert.equal(okImportData.isError, false);
+      assert.equal(okImportData.structuredContent.run.evidence_provenance, 'reported');
+
+      // 4. Checkpoint eval list & propose (human-gated)
+      const cpList = await client.request('tools/call', {
+        name: 'mlstack_checkpoint_eval',
+        arguments: { project_root: project, action: 'list', run_id: baseRunId },
+      });
+      const cpListData = (cpList.result as {
+        isError: boolean;
+        structuredContent: { checkpoints: Array<{ step: number; integrity: string }> };
+      });
+      assert.equal(cpListData.isError, false);
+      assert.equal(cpListData.structuredContent.checkpoints.length, 1);
+      assert.equal(cpListData.structuredContent.checkpoints[0]?.integrity, 'verified');
+
+      const cpPropose = await client.request('tools/call', {
+        name: 'mlstack_checkpoint_eval',
+        arguments: {
+          project_root: project,
+          action: 'propose',
+          study_id: interactiveStudyId,
+          run_id: baseRunId,
+          checkpoint_step: 5,
+          name: 'eval-step-5',
+          command: [process.execPath, 'train.mjs'],
+          metric: 'val_acc',
+          direction: 'maximize',
+          protocol: { dataset: 'data.csv', split: 'val', evaluation: 'acc' },
+          source_files: ['train.mjs'],
+        },
+      });
+      const cpPropData = (cpPropose.result as {
+        isError: boolean;
+        structuredContent: { proposed: boolean; launched: boolean; human_approval: { argv: string[] } };
+      });
+      assert.equal(cpPropData.isError, false);
+      assert.equal(cpPropData.structuredContent.proposed, true);
+      assert.equal(cpPropData.structuredContent.launched, false);
+      assert.ok(cpPropData.structuredContent.human_approval.argv.includes('--dialog'));
+
+      // 5. Project-only memory (validates evidence_run_ids)
+      const badMem = await client.request('tools/call', {
+        name: 'mlstack_memory',
+        arguments: {
+          project_root: project,
+          action: 'add',
+          key: 'bad-ref',
+          text: 'Fake ref',
+          evidence_run_ids: ['run-does-not-exist'],
+        },
+      });
+      assert.equal((badMem.result as { isError: boolean }).isError, true);
+
+      const addMem = await client.request('tools/call', {
+        name: 'mlstack_memory',
+        arguments: {
+          project_root: project,
+          action: 'add',
+          key: 'lr-finding',
+          text: 'Baseline achieved 0.85 val_acc',
+          evidence_run_ids: [baseRunId],
+        },
+      });
+      assert.equal((addMem.result as { isError: boolean }).isError, false);
+
+      const searchMem = await client.request('tools/call', {
+        name: 'mlstack_memory',
+        arguments: { project_root: project, action: 'search', query: '0.85' },
+      });
+      const searchData = (searchMem.result as {
+        isError: boolean;
+        structuredContent: { scope: string; count: number };
+      });
+      assert.equal(searchData.isError, false);
+      assert.equal(searchData.structuredContent.scope, 'project');
+      assert.equal(searchData.structuredContent.count, 1);
+
+      // 6. Explicit decision_report export
+      const decExport = await client.request('tools/call', {
+        name: 'mlstack_decision_report',
+        arguments: { project_root: project, study_id: interactiveStudyId },
+      });
+      const decExportData = (decExport.result as {
+        isError: boolean;
+        structuredContent: { markdown_path: string; human_apply: { eligible: boolean } };
+      });
+      assert.equal(decExportData.isError, false);
+      assert.ok(existsSync(join(project, decExportData.structuredContent.markdown_path)));
+      assert.equal(decExportData.structuredContent.human_apply.eligible, false);
+    } finally {
+      await client.close();
+    }
+  } finally {
+    if (prevHome === undefined) delete process.env.MLSTACK_HOME;
+    else process.env.MLSTACK_HOME = prevHome;
     rmSync(work, { recursive: true, force: true });
   }
 });
