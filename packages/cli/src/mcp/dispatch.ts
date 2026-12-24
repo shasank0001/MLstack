@@ -1,6 +1,7 @@
 import { validateSpec } from '@mlstack/contracts';
 import {
   assertNoSecretPathSegments,
+  comparisonFacts,
   evaluateStudyReadiness,
   finalPrimaryMetric,
   hasTrustedRemoteApprovers,
@@ -72,19 +73,16 @@ function dashboardPrimaryResult(store: Store, study: Study | undefined) {
     if (run.status !== 'completed' || (run.protocol_epoch ?? 1) !== epoch || (metric && run.spec.metric !== metric)) continue;
     const value = finalPrimaryMetric(store, run);
     if (value === null || !Number.isFinite(value)) continue;
-    let baselineValue: number | null = null;
+    let delta: number | null = null;
     if (study.root_run_id && study.root_run_id !== run.id) {
-      const baseline = store.run(study.root_run_id);
-      if (baseline.status === 'completed' && (baseline.protocol_epoch ?? 1) === epoch &&
-        baseline.spec.metric === run.spec.metric && baseline.spec.direction === run.spec.direction) {
-        baselineValue = finalPrimaryMetric(store, baseline);
-      }
+      const facts = comparisonFacts(store, study.root_run_id, run.id);
+      if (facts.compatibility === 'comparable' && Number.isFinite(facts.delta)) delta = facts.delta;
     }
     return {
       metric: run.spec.metric,
       value,
       run_name: run.spec.name,
-      delta_vs_baseline: baselineValue !== null && Number.isFinite(baselineValue) ? value - baselineValue : null,
+      delta_vs_baseline: delta,
     };
   }
   return null;

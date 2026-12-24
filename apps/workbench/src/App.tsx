@@ -1730,10 +1730,12 @@ function WorkspaceStage({
       {adaptive && page === 'Automation' && automationPanels}
       {!adaptive && (
         <StudyResultsSummary
+          key={projectId}
           study={selectedStudy}
           runs={runs}
           runsError={runsError}
           baselineRunId={baselineRunId}
+          fetchCompare={fetchCompare}
         />
       )}
 

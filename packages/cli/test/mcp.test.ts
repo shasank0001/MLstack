@@ -7,7 +7,7 @@ import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { createInterface } from 'node:readline';
 import { runInNewContext } from 'node:vm';
-import { approve, buildWorkerSpawnSpec, createStudy, probeSandboxCapabilities, Store } from '@mlstack/engine';
+import { adoptBaselineRun, approve, buildWorkerSpawnSpec, createStudy, importExternalRun, probeSandboxCapabilities, Store } from '@mlstack/engine';
 import { assertSafeMcpCatalog, opInit, opProposeRun, runMlctl, sanitizePublicLogText } from '@mlstack/cli';
 
 const REPO_ROOT = resolve(import.meta.dirname, '../../../..');
@@ -1134,6 +1134,65 @@ test('Phase 8A.1: read-only MCP tools (doctor, study_show, run_tree, run_metrics
       const evPayload = (evRes.result as { isError: boolean; structuredContent: { count: number; events: unknown[] } });
       assert.equal(evPayload.isError, false);
       assert.ok(evPayload.structuredContent.count >= 1);
+    } finally {
+      await client.close();
+    }
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test('MCP Study Dashboard shows a baseline delta only for matching evaluation protocols', async () => {
+  const work = realpathSync(mkdtempSync(join(tmpdir(), 'mlstack-dashboard-comparison-')));
+  try {
+    const project = makeTempProject(work, 'proj');
+    const store = new Store(project);
+    const addRun = (studyId: string, name: string, split: string, value: number) =>
+      importExternalRun(store, studyId, {
+        name, metric: 'val_acc', direction: 'maximize',
+        protocol: { dataset: 'data.csv', split, evaluation: 'acc' },
+        metrics: [{ name: 'val_acc', step: 1, value }],
+      });
+    let studyId: string;
+    try {
+      opInit(store);
+      studyId = createStudy(store, 'Metric sweep', 'Compare like with like').id;
+      const baseline = addRun(studyId, 'Baseline', 'validation', 0.5);
+      adoptBaselineRun(store, studyId, baseline.id);
+      addRun(studyId, 'Candidate', 'test', 0.75);
+    } finally {
+      store.close();
+    }
+    const client = new StdioMcpClient(['--project', project]);
+    const readResult = async (name: string) => {
+      const reply = await client.request('tools/call', { name, arguments: { project_root: project, study_id: studyId } });
+      const result = reply.result as {
+        isError: boolean; structuredContent: { primary_result: { value: number; delta_vs_baseline: number | null } };
+      };
+      assert.equal(result.isError, false);
+      return result.structuredContent.primary_result;
+    };
+    try {
+      await client.request('initialize', { protocolVersion: '2025-06-18', capabilities: {} });
+      client.notify('notifications/initialized');
+      for (const name of ['mlstack_study_show', 'mlstack_status']) {
+        assert.deepEqual(await readResult(name), {
+          metric: 'val_acc', run_name: 'Candidate', value: 0.75, delta_vs_baseline: null,
+        });
+      }
+      const writer = new Store(project);
+      try {
+        importExternalRun(writer, studyId, {
+          name: 'Matching candidate', metric: 'val_acc', direction: 'maximize',
+          protocol: { dataset: 'data.csv', split: 'validation', evaluation: 'acc' },
+          metrics: [{ name: 'val_acc', step: 1, value: 0.75 }],
+        });
+      } finally {
+        writer.close();
+      }
+      assert.deepEqual(await readResult('mlstack_study_show'), {
+        metric: 'val_acc', run_name: 'Matching candidate', value: 0.75, delta_vs_baseline: 0.25,
+      });
     } finally {
       await client.close();
     }

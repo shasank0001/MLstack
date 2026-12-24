@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import React, { act } from 'react';
 import { JSDOM } from 'jsdom';
+import { StudyResultsSummary } from '../src/components/StudyResultsSummary.js';
 import {
   loadPreferences,
   PREFERENCES_STORAGE_KEY,
@@ -14,8 +15,10 @@ import {
   dispatchBrowserNotification,
 } from '../src/notifications.js';
 import type {
+  ComparisonResponse,
   DecisionReportResponse,
   MlstackDesktopBridge,
+  RunListItem,
   StudyReadinessReport,
   StudySummary,
 } from '../src/types.js';
@@ -216,6 +219,10 @@ test('Sprint 20 (1): Study-first navigation opens Study dashboard with 0 chat th
         return Response.json({ report: { study_id: sid, metric: 'val_loss', direction: 'minimize', epochs: [] }, jobs: [] });
       }
       if (url.includes('/decision')) return Response.json({ report: null, patch: null });
+      if (url.includes('/compare?')) {
+        assert.match(url, /baseline=run-base&candidate=run-new&study=study-2/);
+        return Response.json({ compatibility: 'comparable', delta: -0.25 });
+      }
       if (url.includes('/runs')) {
         const runs = url.includes('study-2') ? [
           { id: 'run-new', name: 'Candidate', final_value: 0.25 },
@@ -270,6 +277,41 @@ test('Sprint 20 (1): Study-first navigation opens Study dashboard with 0 chat th
     assert.ok(inspector.compareDocumentPosition(automation) & env.dom.window.Node.DOCUMENT_POSITION_FOLLOWING);
     assert.equal(automation.open, false);
     assert.match(automation.textContent ?? '', /Study Contract Readiness/);
+  } finally {
+    await act(async () => root.unmount());
+    env.restore();
+  }
+});
+
+test('Classic study results keep the primary metric visible when baseline comparison is incompatible or unavailable', async () => {
+  const env = installDom();
+  const { createRoot } = await import('react-dom/client');
+  const root = createRoot(env.host);
+  const study = makeStudy('study-1', 'Primary Sweep');
+  const runs = ['candidate', 'run-base'].map((id, index): RunListItem => ({
+    id, study_id: study.id, parent_run_id: null, name: id, status: 'completed', protocol_epoch: 1,
+    metric: 'val_loss', direction: 'minimize', final_metric: null, final_value: index ? 0.5 : 0.25,
+    ingestion: 'complete', worktree_branch: null, diff_stats: null,
+  }));
+  try {
+    for (const comparison of [
+      { compatibility: 'not_directly_comparable', reasons: ['Different split: validation / test'], delta: -0.25 },
+      { compatibility: 'insufficient_information', delta: -0.25 },
+      null,
+    ]) {
+      let requests = 0;
+      await act(async () => root.render(React.createElement(StudyResultsSummary, {
+        study, runs, runsError: null, baselineRunId: 'run-base',
+        fetchCompare: async () => {
+          requests += 1;
+          if (!comparison) throw new Error('Comparison unavailable');
+          return comparison as ComparisonResponse;
+        },
+      })));
+      assert.equal(requests, 1);
+      assert.match(env.host.textContent ?? '', /val_loss: 0.25/);
+      assert.doesNotMatch(env.host.textContent ?? '', /vs baseline/);
+    }
   } finally {
     await act(async () => root.unmount());
     env.restore();
