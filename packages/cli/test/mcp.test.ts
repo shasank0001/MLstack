@@ -1130,3 +1130,66 @@ test('Phase 8A.1: read-only MCP tools (doctor, study_show, run_tree, run_metrics
     rmSync(work, { recursive: true, force: true });
   }
 });
+
+test('Phase 8C.1: MCP Apps resources/list, resources/read, offline CSP compliance, and tool resourceUri binding', async () => {
+  const work = realpathSync(mkdtempSync(join(tmpdir(), 'mlstack-8c1-')));
+  try {
+    const project = makeTempProject(work, 'proj');
+    const client = new StdioMcpClient(['--project', project]);
+    try {
+      const init = await client.request('initialize', { protocolVersion: '2025-06-18', capabilities: {} });
+      const caps = (
+        init.result as {
+          capabilities: {
+            resources?: { subscribe: boolean; listChanged: boolean };
+            extensions?: Record<string, unknown>;
+          };
+        }
+      ).capabilities;
+      assert.ok(caps.resources, 'initialize must advertise resources capability');
+      assert.ok(caps.extensions?.['io.modelcontextprotocol/ui'], 'initialize must advertise MCP Apps extension');
+      client.notify('notifications/initialized');
+
+      const listTools = await client.request('tools/list');
+      const tools = (
+        listTools.result as {
+          tools: Array<{ name: string; _meta?: { ui?: { resourceUri?: string; visibility?: string[] } } }>;
+        }
+      ).tools;
+      const byName = new Map(tools.map(t => [t.name, t]));
+      assert.equal(byName.get('mlstack_status')?._meta?.ui?.resourceUri, 'ui://mlstack/study-dashboard');
+      assert.equal(byName.get('mlstack_study_show')?._meta?.ui?.resourceUri, 'ui://mlstack/study-dashboard');
+
+      const resList = await client.request('resources/list');
+      const resources = (
+        resList.result as { resources: Array<{ uri: string; mimeType: string; name: string }> }
+      ).resources;
+      assert.ok(resources.some(r => r.uri === 'ui://mlstack/study-dashboard' && r.mimeType === 'text/html;profile=mcp-app'));
+
+      const readRes = await client.request('resources/read', { uri: 'ui://mlstack/study-dashboard' });
+      const contents = (
+        readRes.result as {
+          contents: Array<{ uri: string; mimeType: string; text: string; _meta?: { ui?: { csp?: Record<string, unknown> } } }>;
+        }
+      ).contents;
+      assert.equal(contents.length, 1);
+      const doc = contents[0]!;
+      assert.equal(doc.uri, 'ui://mlstack/study-dashboard');
+      assert.equal(doc.mimeType, 'text/html;profile=mcp-app');
+      assert.ok(doc.text.startsWith('<!doctype html>'));
+      assert.ok(Buffer.byteLength(doc.text, 'utf8') < 512 * 1024);
+      assert.doesNotMatch(doc.text, /https?:\/\//i, 'MCP App HTML must contain zero external URLs');
+      assert.match(doc.text, /ui\/initialize/);
+      assert.match(doc.text, /ui\/notifications\/initialized/);
+      assert.match(doc.text, /ui\/notifications\/size-changed/);
+      assert.deepEqual(doc._meta?.ui?.csp, {});
+
+      const missing = await client.request('resources/read', { uri: 'ui://mlstack/does-not-exist' });
+      assert.equal((missing.error as { code: number }).code, -32002);
+    } finally {
+      await client.close();
+    }
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});

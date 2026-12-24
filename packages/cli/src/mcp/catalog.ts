@@ -1,3 +1,5 @@
+import { STUDY_DASHBOARD_URI } from './apps/index.js';
+
 export const MCP_PROTOCOL_VERSION = '2025-03-26';
 export const MCP_SUPPORTED_PROTOCOL_VERSIONS = ['2025-06-18', '2025-03-26'] as const;
 
@@ -123,7 +125,7 @@ export function buildCoreMcpTools(options: { requireProjectRoot: boolean }): Mcp
         destructiveHint: false,
         idempotentHint: true,
       },
-      _meta: { ui: { visibility: ['model', 'app'] } },
+      _meta: { ui: { resourceUri: STUDY_DASHBOARD_URI, visibility: ['model', 'app'] } },
       inputSchema: withProjectRootSchema(reqRoot, {
         study_id: { type: 'string', description: 'Optional study ID filter.' },
       }),
@@ -172,7 +174,7 @@ export function buildCoreMcpTools(options: { requireProjectRoot: boolean }): Mcp
         destructiveHint: false,
         idempotentHint: true,
       },
-      _meta: { ui: { visibility: ['model', 'app'] } },
+      _meta: { ui: { resourceUri: STUDY_DASHBOARD_URI, visibility: ['model', 'app'] } },
       inputSchema: withProjectRootSchema(
         reqRoot,
         {

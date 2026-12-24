@@ -26,6 +26,11 @@ import {
 } from '../operations.js';
 import { sanitizeLogStream, sanitizePublicLogText } from '../log-sanitize.js';
 import {
+  listMcpAppResources,
+  MCP_APP_EXTENSION_ID,
+  readMcpAppResource,
+} from './apps/index.js';
+import {
   assertSafeMcpCatalog,
   buildCoreMcpTools,
   FORBIDDEN_APPROVAL_TOOL_RE,
@@ -177,7 +182,13 @@ export async function dispatchMcpRequest(
       id,
       result: {
         protocolVersion: negotiateProtocolVersion(rawReq.params),
-        capabilities: { tools: { listChanged: false } },
+        capabilities: {
+          tools: { listChanged: false },
+          resources: { subscribe: false, listChanged: false },
+          extensions: {
+            [MCP_APP_EXTENSION_ID]: {},
+          },
+        },
         serverInfo: { name: 'mlstack-mcp', version: '2.0.0' },
         instructions: host.instructions,
       },
@@ -221,6 +232,53 @@ export async function dispatchMcpRequest(
           annotations: t.annotations,
           _meta: t._meta,
         })),
+      },
+    };
+  }
+
+  if (method === 'resources/list') {
+    try {
+      host.checkScope('read');
+    } catch (error) {
+      return {
+        jsonrpc: '2.0',
+        id,
+        error: { code: -32003, message: error instanceof Error ? error.message : String(error) },
+      };
+    }
+    return {
+      jsonrpc: '2.0',
+      id,
+      result: {
+        resources: listMcpAppResources(),
+      },
+    };
+  }
+
+  if (method === 'resources/read') {
+    try {
+      host.checkScope('read');
+    } catch (error) {
+      return {
+        jsonrpc: '2.0',
+        id,
+        error: { code: -32003, message: error instanceof Error ? error.message : String(error) },
+      };
+    }
+    const readParams = asObject(rawReq.params);
+    const uri = typeof readParams.uri === 'string' ? readParams.uri.trim() : '';
+    if (!uri) {
+      return { jsonrpc: '2.0', id, error: { code: -32602, message: 'uri is required' } };
+    }
+    const resource = readMcpAppResource(uri);
+    if (!resource) {
+      return { jsonrpc: '2.0', id, error: { code: -32002, message: `Unknown MCP resource: ${uri}` } };
+    }
+    return {
+      jsonrpc: '2.0',
+      id,
+      result: {
+        contents: [resource],
       },
     };
   }
