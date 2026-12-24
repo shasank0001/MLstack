@@ -1478,3 +1478,116 @@ test('Phase 8A.2: autonomous study draft, study_control guards, protocol change 
     rmSync(work, { recursive: true, force: true });
   }
 });
+
+test('Phase 8B CLI & MCP: mlctl auth keygen/trust, approve-remote --dialog signing, --yes refusal, and challenge verify-and-run', async () => {
+  const work = realpathSync(mkdtempSync(join(tmpdir(), 'mlstack-8b-cli-')));
+  const keyPath = join(work, 'laptop', 'approver.key');
+  const trustPath = join(work, 'remote', 'trusted-approvers.pub');
+  const prevTrust = process.env.MLSTACK_TRUSTED_APPROVERS_PATH;
+  process.env.MLSTACK_TRUSTED_APPROVERS_PATH = trustPath;
+  try {
+    const project = makeTempProject(work, 'proj', true);
+    const s = new Store(project);
+    let studyId: string;
+    try {
+      opInit(s);
+      studyId = createStudy(s, 'Remote CLI Study', 'Verify CLI remote approval').id;
+    } finally {
+      s.close();
+    }
+
+    // Keygen refuses without explicit --passphrase-dialog or --no-passphrase
+    await assert.rejects(
+      () => runMlctl(['auth', 'keygen', '--key', keyPath]),
+      /--passphrase-dialog|--no-passphrase/,
+    );
+    const gen = await runMlctl(['auth', 'keygen', '--key', keyPath, '--no-passphrase', '--label', 'test-laptop']);
+    assert.equal(gen.code, 0);
+    const pub = await runMlctl(['auth', 'pubkey', '--key', keyPath]);
+    const pubLine = (pub.output as { public_key_line: string }).public_key_line;
+
+    const trusted = await runMlctl(['auth', 'trust', pubLine, '--trust-store', trustPath]);
+    assert.equal(trusted.code, 0);
+
+    // MCP mlstack_run_propose now automatically includes remote_approval challenge
+    const client = new StdioMcpClient(['--project', project]);
+    let challengeToken: string;
+    let runId: string;
+    try {
+      await client.request('initialize', { protocolVersion: '2025-06-18', capabilities: {} });
+      client.notify('notifications/initialized');
+      const prop = await client.request('tools/call', {
+        name: 'mlstack_run_propose',
+        arguments: {
+          project_root: project,
+          study_id: studyId,
+          name: 'remote-mcp-run',
+          command: [process.execPath, 'train.mjs'],
+          metric: 'val_acc',
+          direction: 'maximize',
+          protocol: { dataset: 'data.csv', split: 'val', evaluation: 'acc' },
+          source_files: ['train.mjs'],
+          seed: 3,
+        },
+      });
+      const propData = (prop.result as {
+        isError: boolean;
+        structuredContent: {
+          run_id: string;
+          human_approval: { remote_approval?: { challenge_token: string; challenge_id: string } };
+        };
+      });
+      assert.equal(propData.isError, false);
+      assert.ok(propData.structuredContent.human_approval.remote_approval?.challenge_token);
+      runId = propData.structuredContent.run_id;
+      challengeToken = propData.structuredContent.human_approval.remote_approval!.challenge_token;
+    } finally {
+      await client.close();
+    }
+
+    // approve-remote strictly refuses --yes and requires --dialog
+    await assert.rejects(
+      () => runMlctl(['approve-remote', challengeToken, '--yes', '--key', keyPath]),
+      /Refusing --yes/,
+    );
+    await assert.rejects(
+      () => runMlctl(['approve-remote', challengeToken, '--key', keyPath]),
+      /requires --dialog/,
+    );
+
+    // Sign locally with mocked Zenity dialogRunner verifying exact payload text
+    let sawReview = '';
+    const signed = await runMlctl(['approve-remote', challengeToken, '--key', keyPath, '--dialog'], {
+      dialogRunner: async msg => {
+        sawReview = msg;
+        return true;
+      },
+    });
+    assert.equal(signed.code, 0);
+    assert.match(sawReview, /remote-mcp-run/);
+    assert.match(sawReview, /Canonical Binding SHA-256:/);
+    const receiptToken = (signed.output as { receipt_token: string }).receipt_token;
+
+    // Verify & execute on remote host
+    const verified = await runMlctl([
+      'challenge',
+      'verify-and-run',
+      '--receipt',
+      receiptToken,
+      '--trust-store',
+      trustPath,
+      '--project',
+      project,
+    ]);
+    assert.equal(verified.code, 0);
+    assert.equal((verified.output as { verified: boolean; action: string }).verified, true);
+
+    const waited = await runMlctl(['run', 'wait', runId, '--project', project, '--timeout', '15']);
+    assert.equal((waited.output as { run: { status: string; ingestion: string } }).run.status, 'completed');
+    assert.equal((waited.output as { run: { status: string; ingestion: string } }).run.ingestion, 'complete');
+  } finally {
+    if (prevTrust === undefined) delete process.env.MLSTACK_TRUSTED_APPROVERS_PATH;
+    else process.env.MLSTACK_TRUSTED_APPROVERS_PATH = prevTrust;
+    rmSync(work, { recursive: true, force: true });
+  }
+});

@@ -360,7 +360,7 @@ export function approveAndLaunchInteractiveRun(
   studyId: string,
   runId: string,
   binding: InteractiveRunLaunchBinding,
-  options: LaunchOptions = {},
+  options: LaunchOptions & { onBeforeCommit?: () => void } = {},
 ): InteractiveRunLaunchResult {
   const prepared = withLaunchLock(store, runId, () => {
     return store.transaction(() => {
@@ -413,6 +413,7 @@ export function approveAndLaunchInteractiveRun(
       }
       // Pre-validate worker spawn configuration (e.g. MLSTACK_WORKER_SYSTEMD_SCOPE=1) before committing to SQLite.
       buildWorkerSpawnSpec(resolveWorkerEntrypoint(), store.root, 'preflight');
+      options.onBeforeCommit?.();
       run.provenance = liveProvenance;
       run.approval_digest = liveApprovalDigest;
       run.approved_at = now();

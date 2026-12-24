@@ -1,12 +1,30 @@
-import { readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import { Store } from '@mlstack/engine';
+import {
+  decodeChallengeToken,
+  defaultApproverKeyPath,
+  defaultApproverPubPath,
+  formatRemoteChallengeReview,
+  generateApproverKeypair,
+  getRemoteApprovalChallenge,
+  loadTrustedApproverKeys,
+  mintRemoteApprovalChallenge,
+  revokeApproverKey,
+  signRemoteApprovalChallenge,
+  Store,
+  trustApproverPublicKey,
+  verifyAndExecuteRemoteApproval,
+  type RemoteApprovalAction,
+  type RemoteApprovalChallenge,
+} from '@mlstack/engine';
 import type { AggregationPoint } from '@mlstack/evaluate';
 import { resolveMlctlExtensions, workbenchBindAddress, type MlctlExtensions } from './extensions.js';
 import { inspectMachineDoctor } from './doctor.js';
 import {
   invokeTrustedGuiApproval,
+  invokeTrustedGuiPasswordPrompt,
   validateHumanApprovalMessage,
 } from './human-approval.js';
 import { runStdioMcpServer } from './mcp/stdio.js';
@@ -107,6 +125,15 @@ Commands (read-only commands read .mlstack/ledger.db directly in WAL mode):
   mlctl cancel <run_id> [--orphan] [--dialog]       (--orphan requires --dialog)
   mlctl sink list | status [<run_id>] | retry <run_id> [--sink <name>]
   mlctl events [--limit <n>] [--since <seq>] [--aggregate <id>] [--type <type>]
+  mlctl auth keygen [--key <path>] [--label <name>] [--passphrase-dialog|--no-passphrase] [--force]
+  mlctl auth pubkey [--key <path>]
+  mlctl auth trust <pubkey-or-file> [--trust-store <path>]
+  mlctl auth list-keys [--trust-store <path>]
+  mlctl auth revoke <fingerprint> [--trust-store <path>]
+  mlctl challenge mint --action run_launch|study_approve|study_unlock|study_apply --target <id> [--study <id>] [--branch <name>] [--ttl <sec>]
+  mlctl challenge show <challenge_id>
+  mlctl challenge verify-and-run --receipt <token-or-file> [--trust-store <path>]
+  mlctl approve-remote [<challenge-token-or-file>] [--ssh <user@host> --challenge <id> --remote-project <dir> [--remote-mlctl <cmd>]] [--key <path>] [--passphrase-dialog] --dialog
   mlctl mcp [--project <dir>]...
   mlctl integrate antigravity [--scope project|global] [--project <dir>] [--shared] [--enable-training-guard] [--dry-run] [--force]
   mlctl integrate t3code --print [--project <dir>]
@@ -118,6 +145,34 @@ Commands (read-only commands read .mlstack/ledger.db directly in WAL mode):
 function required(value: string | undefined, label: string): string {
   if (!value || !value.trim()) throw new Error(`Missing required argument: ${label}`);
   return value;
+}
+
+function posixShellQuote(arg: string): string {
+  if (/[\0\r\n]/.test(arg)) throw new Error('SSH remote argument must not contain NUL or newline characters');
+  return `'${arg.replace(/'/g, "'\\''")}'`;
+}
+
+function validateSshTarget(target: string): string {
+  const trimmed = target.trim();
+  if (!trimmed || trimmed.startsWith('-') || !/^[a-zA-Z0-9._@-]+(?::\d+)?$/.test(trimmed)) {
+    throw new Error(`Invalid SSH target "${target}" (use user@host or SSH config alias)`);
+  }
+  return trimmed;
+}
+
+function runRemoteMlctlOverSsh(
+  sshTarget: string,
+  remoteMlctl: string,
+  remoteArgs: string[],
+): unknown {
+  const safeHost = validateSshTarget(sshTarget);
+  const remoteCmd = [remoteMlctl, ...remoteArgs].map(posixShellQuote).join(' ');
+  const stdout = execFileSync(
+    'ssh',
+    ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', '--', safeHost, remoteCmd],
+    { encoding: 'utf8', timeout: 30_000, stdio: ['ignore', 'pipe', 'pipe'] },
+  ).trim();
+  return JSON.parse(stdout);
 }
 
 function parseIntFlag(value: string | undefined, label: string, min = 0): number | undefined {
@@ -354,6 +409,19 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
       stop: { type: 'boolean', default: false },
       'show-status': { type: 'boolean', default: false },
       'wait-on-pause': { type: 'boolean', default: false },
+      key: { type: 'string' },
+      'trust-store': { type: 'string' },
+      'passphrase-dialog': { type: 'boolean', default: false },
+      'no-passphrase': { type: 'boolean', default: false },
+      force: { type: 'boolean', default: false },
+      action: { type: 'string' },
+      target: { type: 'string' },
+      ttl: { type: 'string' },
+      receipt: { type: 'string' },
+      ssh: { type: 'string' },
+      challenge: { type: 'string' },
+      'remote-project': { type: 'string' },
+      'remote-mlctl': { type: 'string' },
     },
   });
 
@@ -369,6 +437,151 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
       probeDaemon: ext.probeDaemonHealth,
     });
     return { code: 0, output: report };
+  }
+  if (cmd === 'auth') {
+    if (sub === 'keygen') {
+      let passphrase: string | undefined;
+      if (values['passphrase-dialog']) {
+        const entered = await invokeTrustedGuiPasswordPrompt('Create Passphrase for MLStack Approver Key');
+        if (!entered) throw new Error('Key generation cancelled: no passphrase entered.');
+        passphrase = entered;
+      } else if (!values['no-passphrase']) {
+        throw new Error(
+          'Specify --passphrase-dialog (recommended, prompts via local Zenity) or explicitly opt into --no-passphrase for an unencrypted mode-0600 key.',
+        );
+      }
+      const generated = generateApproverKeypair({
+        keyPath: values.key,
+        passphrase,
+        label: values.label,
+        force: values.force,
+      });
+      return { code: 0, output: generated };
+    }
+    if (sub === 'pubkey') {
+      const pubPath = defaultApproverPubPath(values.key ?? defaultApproverKeyPath());
+      if (!existsSync(pubPath)) {
+        throw new Error(`No approver public key found at ${pubPath}. Run \`mlctl auth keygen\` first.`);
+      }
+      const line = readFileSync(pubPath, 'utf8').trim();
+      return { code: 0, output: { pub_path: pubPath, public_key_line: line } };
+    }
+    if (sub === 'trust') {
+      const keyInput = required(arg3, '<pubkey-or-file>');
+      const res = trustApproverPublicKey(keyInput, { trustStorePath: values['trust-store'] });
+      return { code: 0, output: res };
+    }
+    if (sub === 'list-keys') {
+      return { code: 0, output: loadTrustedApproverKeys(values['trust-store']) };
+    }
+    if (sub === 'revoke') {
+      const fp = required(arg3, '<fingerprint>');
+      return { code: 0, output: revokeApproverKey(fp, { trustStorePath: values['trust-store'] }) };
+    }
+    throw new Error(`Unknown auth subcommand: ${sub ?? '(none)'}`);
+  }
+  if (cmd === 'approve-remote') {
+    if (values.yes) {
+      throw new Error('Refusing --yes on approve-remote: remote approvals always require local --dialog confirmation.');
+    }
+    if (!values.dialog) {
+      throw new Error('approve-remote requires --dialog to confirm the exact signed challenge in local Zenity.');
+    }
+    let challenge: RemoteApprovalChallenge;
+    const sshHost = values.ssh?.trim();
+    const remoteMlctl = values['remote-mlctl']?.trim() || 'mlctl';
+    const remoteProject = values['remote-project']?.trim();
+    if (sshHost) {
+      const challengeId = required(values.challenge ?? sub, '--challenge <id>');
+      const projectArg = required(remoteProject, '--remote-project <dir>');
+      const fetched = runRemoteMlctlOverSsh(sshHost, remoteMlctl, [
+        'challenge',
+        'show',
+        challengeId,
+        '--project',
+        projectArg,
+        '--json',
+      ]) as { challenge?: RemoteApprovalChallenge; challenge_token?: string };
+      if (fetched.challenge_token) {
+        challenge = decodeChallengeToken(fetched.challenge_token);
+      } else if (fetched.challenge) {
+        challenge = fetched.challenge;
+      } else {
+        throw new Error(`Remote host ${sshHost} did not return a valid challenge payload`);
+      }
+    } else {
+      const rawArg = required(sub, '<challenge-token-or-file>');
+      const tokenText =
+        !rawArg.startsWith('mlch1.') && existsSync(rawArg)
+          ? readFileSync(rawArg, 'utf8').trim()
+          : rawArg.trim();
+      challenge = decodeChallengeToken(tokenText);
+    }
+
+    const reviewText = formatRemoteChallengeReview(challenge);
+    const confirm = makeHumanConfirm(
+      { yes: false, dialog: true, dialogRunner: options.dialogRunner },
+      options.confirm,
+    );
+    const approved = await confirm(reviewText);
+    if (!approved) {
+      return {
+        code: 1,
+        output: { approved: false, signed: false, challenge_id: challenge.challenge_id },
+      };
+    }
+
+    let passphrase: string | undefined;
+    if (values['passphrase-dialog']) {
+      const entered = await invokeTrustedGuiPasswordPrompt('Unlock MLStack Approver Key to Sign Receipt');
+      if (entered === null) {
+        return {
+          code: 1,
+          output: { approved: false, signed: false, challenge_id: challenge.challenge_id, reason: 'passphrase cancelled' },
+        };
+      }
+      passphrase = entered;
+    }
+
+    const signed = signRemoteApprovalChallenge(challenge, {
+      keyPath: values.key,
+      passphrase,
+    });
+
+    if (sshHost && remoteProject) {
+      const remoteExec = runRemoteMlctlOverSsh(sshHost, remoteMlctl, [
+        'challenge',
+        'verify-and-run',
+        '--receipt',
+        signed.receipt_token,
+        '--project',
+        remoteProject,
+        '--json',
+      ]);
+      return {
+        code: 0,
+        output: {
+          approved: true,
+          signed: true,
+          submitted_via_ssh: sshHost,
+          challenge_id: challenge.challenge_id,
+          key_fingerprint: signed.receipt.key_fingerprint,
+          remote_result: remoteExec,
+        },
+      };
+    }
+
+    return {
+      code: 0,
+      output: {
+        approved: true,
+        signed: true,
+        challenge_id: challenge.challenge_id,
+        key_fingerprint: signed.receipt.key_fingerprint,
+        receipt_token: signed.receipt_token,
+        verify_command: `mlctl challenge verify-and-run --receipt ${signed.receipt_token} --project ${challenge.project_root}`,
+      },
+    };
   }
   if (cmd === 'ui') {
     if (!ext.launchWorkbenchUi) {
@@ -448,6 +661,7 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
     cmd === 'logs' ||
     cmd === 'events' ||
     (cmd === 'sink' && (sub === 'list' || sub === 'status')) ||
+    (cmd === 'challenge' && sub === 'show') ||
     (cmd === 'study' && (sub === 'list' || sub === 'show' || sub === 'readiness' || sub === 'step' || sub === 'candidates' || sub === 'report' || sub === 'decision' || (sub === 'prune' && values['dry-run']) || (sub === 'promote' && values['dry-run']))) ||
     (cmd === 'run' && (sub === 'show' || sub === 'wait'));
 
@@ -782,6 +996,43 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
             type: values.type,
           }),
         };
+
+      case 'challenge': {
+        if (sub === 'mint') {
+          const action = required(values.action, '--action') as RemoteApprovalAction;
+          if (!['run_launch', 'study_approve', 'study_unlock', 'study_apply'].includes(action)) {
+            throw new Error('--action must be run_launch, study_approve, study_unlock, or study_apply');
+          }
+          const targetId = required(values.target ?? arg3 ?? values.run ?? values.study, '--target <id>');
+          const ttlSeconds = parseIntFlag(values.ttl, '--ttl', 30);
+          const minted = mintRemoteApprovalChallenge(store, {
+            action,
+            targetId,
+            studyId: values.study,
+            branchName: values.branch,
+            ...(ttlSeconds !== undefined ? { ttlSeconds } : {}),
+          });
+          return { code: 0, output: minted };
+        }
+        if (sub === 'show') {
+          const challengeId = required(arg3 ?? values.challenge, '<challenge_id>');
+          const found = getRemoteApprovalChallenge(store, challengeId);
+          if (!found) throw new Error(`Unknown remote approval challenge: ${challengeId}`);
+          return { code: 0, output: found };
+        }
+        if (sub === 'verify-and-run') {
+          const rawReceipt = required(values.receipt ?? arg3, '--receipt <token-or-file>');
+          const receiptToken =
+            !rawReceipt.startsWith('mlrc1.') && existsSync(rawReceipt)
+              ? readFileSync(rawReceipt, 'utf8').trim()
+              : rawReceipt.trim();
+          const res = verifyAndExecuteRemoteApproval(store, receiptToken, {
+            trustStorePath: values['trust-store'],
+          });
+          return { code: 0, output: res };
+        }
+        throw new Error(`Unknown challenge subcommand: ${sub ?? '(none)'}`);
+      }
 
       default:
         throw new Error(`Unknown command: ${cmd}`);

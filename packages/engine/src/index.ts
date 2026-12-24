@@ -20,5 +20,6 @@ export * from './study.js';
 export * from './scheduler.js';
 export * from './readiness.js';
 export * from './supervisor.js';
+export * from './remote-approval.js';
 export * from './inspection.js';
 export * from './worker.js';

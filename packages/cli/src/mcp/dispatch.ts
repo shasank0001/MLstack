@@ -2,13 +2,17 @@ import { validateSpec } from '@mlstack/contracts';
 import {
   assertNoSecretPathSegments,
   evaluateStudyReadiness,
+  hasTrustedRemoteApprovers,
   listRunCheckpoints,
   metricPoints,
+  mintRemoteApprovalChallenge,
   readLiveMetrics,
   reconcile,
   requestCancellation,
   verifyCheckpointRef,
+  type RemoteApprovalAction,
   type Run,
+  type Store,
 } from '@mlstack/engine';
 import { buildDecisionReportPreview, compareRunsStatistical } from '@mlstack/autonomy';
 import { inspectMachineDoctor } from '../doctor.js';
@@ -152,6 +156,31 @@ function sanitizeEventPayload(value: unknown): unknown {
     return out;
   }
   return value;
+}
+
+function maybeMintRemoteApproval(
+  store: Store,
+  input: { action: RemoteApprovalAction; targetId: string; studyId?: string },
+): {
+  challenge_id: string;
+  challenge_token: string;
+  expires_at: string;
+  local_approve_argv: string[];
+  note: string;
+} | null {
+  if (!hasTrustedRemoteApprovers()) return null;
+  try {
+    const minted = mintRemoteApprovalChallenge(store, input);
+    return {
+      challenge_id: minted.challenge.challenge_id,
+      challenge_token: minted.challenge_token,
+      expires_at: minted.challenge.expires_at,
+      local_approve_argv: ['mlctl', 'approve-remote', minted.challenge_token, '--dialog'],
+      note: 'Run local_approve_argv on your trusted laptop (or use `mlctl approve-remote --ssh <host> --challenge <id> --remote-project <dir> --dialog`) to confirm in local Zenity and sign with your Ed25519 key.',
+    };
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -470,9 +499,14 @@ export async function dispatchMcpRequest(
         if (mode === 'autonomous' && !config) {
           return errTool('config (Study Contract object) is required when mode="autonomous"');
         }
-        const study = host.withWriteStore(resolved.projectRoot, store =>
-          opCreateStudy(store, { title, hypothesis, mode, config, rootRunId }),
-        );
+        const { study, remoteApproval } = host.withWriteStore(resolved.projectRoot, store => {
+          const created = opCreateStudy(store, { title, hypothesis, mode, config, rootRunId });
+          const remote =
+            mode === 'autonomous'
+              ? maybeMintRemoteApproval(store, { action: 'study_approve', targetId: created.id })
+              : null;
+          return { study: created, remoteApproval: remote };
+        });
         if (mode === 'autonomous') {
           const approveStudyArgv = [
             process.execPath,
@@ -502,6 +536,7 @@ export async function dispatchMcpRequest(
               required: true,
               argv: approveStudyArgv,
               auto_start_argv: autoStartArgv,
+              ...(remoteApproval ? { remote_approval: remoteApproval } : {}),
               note: 'Autonomous Study Contract drafted in ledger (unapproved). Human must confirm via `mlctl study approve <id> --dialog` before starting detached Auto Mode.',
             },
           });
@@ -606,9 +641,14 @@ export async function dispatchMcpRequest(
         }
         assertNoSecretPathSegments(patchPath, 'Patch');
         const by = typeof args.by === 'string' && args.by.trim() ? args.by.trim() : 'mcp';
-        const study = host.withWriteStore(resolved.projectRoot, store =>
-          opProposeStudyUnlock(store, studyId, patchPath, reason, by),
-        );
+        const { study, remoteApproval } = host.withWriteStore(resolved.projectRoot, store => {
+          const updated = opProposeStudyUnlock(store, studyId, patchPath, reason, by);
+          const remote = maybeMintRemoteApproval(store, {
+            action: 'study_unlock',
+            targetId: updated.id,
+          });
+          return { study: updated, remoteApproval: remote };
+        });
         const approveUnlockArgv = [
           process.execPath,
           host.mlctlEntrypoint,
@@ -627,6 +667,7 @@ export async function dispatchMcpRequest(
           human_approval: {
             required: true,
             argv: approveUnlockArgv,
+            ...(remoteApproval ? { remote_approval: remoteApproval } : {}),
             note: 'Protocol change proposed and study paused awaiting approval. Human must review the patch and confirm via `mlctl study approve-unlock <study_id> --dialog`.',
           },
         });
@@ -651,11 +692,17 @@ export async function dispatchMcpRequest(
           ...(args.seed !== undefined ? { seed: args.seed } : {}),
           ...(args.parent_run_id !== undefined ? { parent_run_id: args.parent_run_id } : {}),
         });
-        const proposed = host.withWriteStore(resolved.projectRoot, store =>
-          opProposeRun(store, studyId, spec as unknown as Record<string, unknown>, {
+        const { proposed, remoteApproval } = host.withWriteStore(resolved.projectRoot, store => {
+          const p = opProposeRun(store, studyId, spec as unknown as Record<string, unknown>, {
             autonomousMode: false,
-          }),
-        );
+          });
+          const remote = maybeMintRemoteApproval(store, {
+            action: 'run_launch',
+            targetId: p.id,
+            studyId: p.study_id,
+          });
+          return { proposed: p, remoteApproval: remote };
+        });
         const approveAndLaunchArgv = [
           process.execPath,
           host.mlctlEntrypoint,
@@ -700,6 +747,7 @@ export async function dispatchMcpRequest(
             argv: approveAndLaunchArgv,
             approve_only_argv: approveOnlyArgv,
             launch_argv: launchArgv,
+            ...(remoteApproval ? { remote_approval: remoteApproval } : {}),
             note: 'Run argv opens one Zenity dialog that only the human can confirm, then re-verifies the digest and launches the detached worker immediately. If declined, do not retry this turn (cooldown blocks identical retries); revise and re-propose.',
           },
           note: 'Run proposed in ledger. Explicit human approval via MLStack Desktop or mlctl --dialog is required to launch.',
@@ -1159,6 +1207,14 @@ export async function dispatchMcpRequest(
                 '--dialog',
               ]
             : null;
+          const remoteApply =
+            canApply && recId
+              ? maybeMintRemoteApproval(store, {
+                  action: 'study_apply',
+                  targetId: recId,
+                  studyId,
+                })
+              : null;
           return {
             project_root: resolved.projectRoot,
             untrusted_output: true,
@@ -1170,6 +1226,7 @@ export async function dispatchMcpRequest(
                   required: true,
                   eligible: true,
                   argv: applyArgv,
+                  ...(remoteApply ? { remote_approval: remoteApply } : {}),
                   note: 'Branch apply is human-only and requires confirming the diff via `mlctl study apply ... --dialog`.',
                 }
               : {

@@ -99,3 +99,36 @@ export async function invokeTrustedGuiApproval(message: string): Promise<boolean
     });
   });
 }
+
+/** Prompt the local human for a private-key passphrase using trusted system Zenity. */
+export async function invokeTrustedGuiPasswordPrompt(
+  title = 'MLStack Approver Key Passphrase',
+): Promise<string | null> {
+  const env = buildSanitizedGuiEnv();
+  const child = spawn(
+    trustedZenity(),
+    ['--password', `--title=${title}`, '--timeout=120'],
+    { cwd: '/', env, stdio: ['ignore', 'pipe', 'ignore'] },
+  );
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    child.stdout.on('data', (chunk: Buffer) => chunks.push(chunk));
+    const deadline = setTimeout(() => child.kill('SIGKILL'), 125_000);
+    deadline.unref();
+    child.once('error', error => {
+      clearTimeout(deadline);
+      reject(error);
+    });
+    child.once('close', (code, signal) => {
+      clearTimeout(deadline);
+      if (code === 0 && !signal) {
+        const text = Buffer.concat(chunks).toString('utf8').replace(/\r?\n$/, '');
+        resolve(text);
+      } else if (!signal && (code === 1 || code === 5)) {
+        resolve(null);
+      } else {
+        reject(new Error('Passphrase prompt could not complete via /usr/bin/zenity.'));
+      }
+    });
+  });
+}

@@ -504,6 +504,18 @@ export class Store {
       .run(`auto_mode_checkpoint_state:${state.study_id}`, JSON.stringify(state));
   }
 
+  getMeta(key: string): string | null {
+    const row = this.db
+      .prepare('SELECT value FROM meta WHERE key = ?')
+      .get(key) as { value?: string } | undefined;
+    return typeof row?.value === 'string' ? row.value : null;
+  }
+
+  setMeta(key: string, value: string): void {
+    this.assertWritable();
+    this.db.prepare('INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)').run(key, value);
+  }
+
   study(key: string) { return this.get<Study>('studies', key); }
   run(key: string) { return this.get<Run>('runs', key); }
   job(key: string) { return this.get<Job>('jobs', key); }
