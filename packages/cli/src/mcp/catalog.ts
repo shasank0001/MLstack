@@ -549,6 +549,10 @@ export function buildCoreMcpTools(options: { requireProjectRoot: boolean }): Mcp
         reqRoot,
         {
           run_id: { type: 'string', description: 'Target run ID.' },
+          full: {
+            type: 'boolean',
+            description: 'Return the full patch (up to 4 MiB) instead of the bounded 64 KiB preview.',
+          },
         },
         ['run_id'],
       ),

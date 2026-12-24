@@ -36,6 +36,7 @@ export interface EvidenceAndDecisionProps {
   onSelectRun?: (runId: string) => void;
   onInspectLatestRun?: () => void;
   onRefreshEvidence?: () => void;
+  onLoadFullDiff?: () => void;
   onRefreshDecision?: () => void;
   onCompareRuns?: (baselineId: string, candidateId: string) => void;
   onPrepareApplyRun: (studyId: string, runId: string) => Promise<PreparedApplyApprovalResponse | null>;
@@ -85,6 +86,7 @@ export const EvidenceAndDecision: React.FC<EvidenceAndDecisionProps> = ({
   onSelectRun,
   onInspectLatestRun,
   onRefreshEvidence,
+  onLoadFullDiff,
   onRefreshDecision,
   onCompareRuns,
   onPrepareApplyRun,
@@ -474,6 +476,21 @@ export const EvidenceAndDecision: React.FC<EvidenceAndDecisionProps> = ({
                   </span>
                 )}
               </div>
+              {matchedRunDiff.patch_truncated && (
+                <div className="check-item" style={{ marginBottom: 8 }}>
+                  <span className="badge badge-warn">patch truncated</span>
+                  <span className="muted">
+                    {matchedRunDiff.patch_bytes && matchedRunDiff.patch_returned_bytes
+                      ? `Showing ${matchedRunDiff.patch_returned_bytes.toLocaleString()} of ${matchedRunDiff.patch_bytes.toLocaleString()} bytes.`
+                      : 'Large diff preview was truncated.'}
+                  </span>
+                  {onLoadFullDiff && (
+                    <button type="button" className="btn-ghost btn-compact" onClick={onLoadFullDiff}>
+                      Load full patch
+                    </button>
+                  )}
+                </div>
+              )}
               {matchedRunDiff.patch ? (
                 <DiffView patch={matchedRunDiff.patch} theme={theme} label={`Diff for ${matchedRunDiff.run_id}`} />
               ) : (

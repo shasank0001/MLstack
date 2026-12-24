@@ -316,6 +316,9 @@ export interface RunDiffResponse {
   diff_stats: { files_changed: number; lines_added: number; lines_removed: number } | null;
   mutable_diff: TieBreakerDiffSummary | null;
   patch: string | null;
+  patch_truncated?: boolean;
+  patch_bytes?: number;
+  patch_returned_bytes?: number;
 }
 
 export interface DecisionReportRunSummary {

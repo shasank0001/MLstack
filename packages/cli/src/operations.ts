@@ -32,6 +32,7 @@ import {
   propose,
   proposeStudyUnlock,
   publishToSinks,
+  readHead,
   readLiveMetrics,
   readTail,
   reconcile,
@@ -474,7 +475,15 @@ export function opRunTree(store: Store, studyId?: string) {
   return { study_id: studyId ?? null, tree };
 }
 
-export function opRunDiff(store: Store, runId: string) {
+export interface OpRunDiffOptions {
+  full?: boolean;
+  maxBytes?: number;
+}
+
+const DEFAULT_DIFF_PREVIEW_BYTES = 256 * 1024;
+const MAX_FULL_DIFF_BYTES = 16 * 1024 * 1024;
+
+export function opRunDiff(store: Store, runId: string, options: OpRunDiffOptions = {}) {
   const run = store.run(runId);
   const runDir = runDirectory(store, runId);
   const patchFile = run.diff_stats?.patch_path
@@ -483,11 +492,23 @@ export function opRunDiff(store: Store, runId: string) {
   if (!patchFile.startsWith(runDir + sep)) {
     throw new Error('Diff patch path escapes run directory');
   }
+  const requestedBytes =
+    typeof options.maxBytes === 'number' && Number.isFinite(options.maxBytes)
+      ? Math.max(1024, Math.min(MAX_FULL_DIFF_BYTES, Math.floor(options.maxBytes)))
+      : options.full
+        ? MAX_FULL_DIFF_BYTES
+        : DEFAULT_DIFF_PREVIEW_BYTES;
   let patch: string | null = null;
+  let patchTruncated = false;
+  let patchBytes = 0;
+  let patchReturnedBytes = 0;
   if (existsSync(patchFile)) {
-    const result = readTail(patchFile, 256 * 1024);
+    const result = readHead(patchFile, requestedBytes, MAX_FULL_DIFF_BYTES);
     if (result.error) throw new Error('Cannot read run patch safely');
     patch = result.text;
+    patchTruncated = result.truncated;
+    patchBytes = result.bytes;
+    patchReturnedBytes = result.returnedBytes;
   }
   const mutableDiff = runMutableDiffVsParent(store, run);
   return {
@@ -497,6 +518,9 @@ export function opRunDiff(store: Store, runId: string) {
     diff_stats: run.diff_stats ?? null,
     mutable_diff: mutableDiff,
     patch,
+    patch_truncated: patchTruncated,
+    patch_bytes: patchBytes,
+    patch_returned_bytes: patchReturnedBytes,
   };
 }
 

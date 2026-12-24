@@ -786,7 +786,7 @@ function WorkspaceStage({
     [selectedModel, rememberConversationPick],
   );
 
-  const loadRunEvidence = useCallback((targetRunId: string) => {
+  const loadRunEvidence = useCallback((targetRunId: string, options?: { fullDiff?: boolean }) => {
     evidenceAbortRef.current?.abort();
     const controller = new AbortController();
     evidenceAbortRef.current = controller;
@@ -795,7 +795,7 @@ function WorkspaceStage({
     const req = epochGuardRef.current.begin('runDetails');
     setRunEvidence(beginRunEvidenceLoad(originStudyId, targetRunId));
 
-    const diffPromise = fetchRunDiff(targetRunId, signal).then(
+    const diffPromise = fetchRunDiff(targetRunId, signal, { full: options?.fullDiff }).then(
       diff => ({ diff, error: null as string | null }),
       err => ({ diff: null, error: signal.aborted ? null : err instanceof Error ? err.message : String(err) }),
     );
@@ -1831,6 +1831,9 @@ function WorkspaceStage({
           }
           onRefreshEvidence={
             selectedRunId ? () => loadRunEvidence(selectedRunId) : undefined
+          }
+          onLoadFullDiff={
+            selectedRunId ? () => loadRunEvidence(selectedRunId, { fullDiff: true }) : undefined
           }
           onRefreshDecision={
             selectedStudyId ? () => void refreshStudyDetails(selectedStudyId) : undefined

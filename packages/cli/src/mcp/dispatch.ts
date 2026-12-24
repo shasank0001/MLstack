@@ -60,6 +60,7 @@ import type { McpHost } from './host.js';
 
 const MAX_WAIT_SECONDS = 50;
 const MAX_DIFF_PATCH_CHARS = 64 * 1024;
+const MAX_FULL_DIFF_PATCH_CHARS = 4 * 1024 * 1024;
 const MAX_RETURNED_METRIC_POINTS = 250;
 
 function asObject(value: unknown): Record<string, unknown> {
@@ -1074,19 +1075,23 @@ export async function dispatchMcpRequest(
           const promotable = opFindPromotableCandidates(store, studyId);
           const sanitizedPatch =
             preview.patch !== null ? sanitizePublicLogText(preview.patch) : null;
+          const patchBytes = sanitizedPatch !== null ? Buffer.byteLength(sanitizedPatch, 'utf8') : 0;
           const patchTruncated = Boolean(
             sanitizedPatch && sanitizedPatch.length > MAX_DIFF_PATCH_CHARS,
           );
+          const finalPatch = patchTruncated
+            ? sanitizedPatch!.slice(0, MAX_DIFF_PATCH_CHARS)
+            : sanitizedPatch;
           return {
             project_root: resolved.projectRoot,
             read_only: true,
             untrusted_output: true,
             report: preview.report,
             promotable_candidates: promotable.candidates,
-            patch: patchTruncated
-              ? sanitizedPatch!.slice(0, MAX_DIFF_PATCH_CHARS)
-              : sanitizedPatch,
+            patch: finalPatch,
             patch_truncated: patchTruncated,
+            patch_bytes: patchBytes,
+            patch_returned_bytes: finalPatch !== null ? Buffer.byteLength(finalPatch, 'utf8') : 0,
           };
         });
         return okTool(payload);
@@ -1096,15 +1101,23 @@ export async function dispatchMcpRequest(
         const resolved = await host.resolveProject(args);
         const runId = typeof args.run_id === 'string' ? args.run_id.trim() : '';
         if (!runId) return errTool('run_id is required');
-        const diff = host.withReadStore(resolved.projectRoot, store => opRunDiff(store, runId));
-        const sanitizedPatch = diff.patch ? sanitizePublicLogText(diff.patch) : null;
-        const patchTruncated = Boolean(sanitizedPatch && sanitizedPatch.length > MAX_DIFF_PATCH_CHARS);
+        const full = args.full === true;
+        const charLimit = full ? MAX_FULL_DIFF_PATCH_CHARS : MAX_DIFF_PATCH_CHARS;
+        const diff = host.withReadStore(resolved.projectRoot, store =>
+          opRunDiff(store, runId, { full, maxBytes: full ? MAX_FULL_DIFF_PATCH_CHARS : 256 * 1024 }),
+        );
+        const sanitizedPatch = diff.patch !== null ? sanitizePublicLogText(diff.patch) : null;
+        const slicedByChars = Boolean(sanitizedPatch && sanitizedPatch.length > charLimit);
+        const patchTruncated = Boolean(diff.patch_truncated || slicedByChars);
+        const finalPatch = slicedByChars ? sanitizedPatch!.slice(0, charLimit) : sanitizedPatch;
         return okTool({
           project_root: resolved.projectRoot,
           untrusted_output: true,
           ...diff,
-          patch: patchTruncated ? sanitizedPatch!.slice(0, MAX_DIFF_PATCH_CHARS) : sanitizedPatch,
+          patch: finalPatch,
           patch_truncated: patchTruncated,
+          patch_bytes: diff.patch_bytes,
+          patch_returned_bytes: finalPatch !== null ? Buffer.byteLength(finalPatch, 'utf8') : 0,
         });
       }
 
