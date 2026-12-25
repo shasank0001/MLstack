@@ -8,12 +8,19 @@ export function renderStudyDashboardHtml(): string {
     appName: 'mlstack-study-dashboard',
     styles: `
 .chart-wrap { width: 100%; overflow-x: auto; }
-.legend { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 6px; font-size: 11px; color: var(--muted); }
+.legend { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 6px; font-size: 11px; color: var(--muted); font-family: var(--mono); }
 .legend-item { display: inline-flex; align-items: center; gap: 5px; }
-.swatch { width: 9px; height: 9px; border-radius: 2px; display: inline-block; }
+.swatch { width: 8px; height: 2px; border-radius: 1px; display: inline-block; }
 .runs-table td.num { font-variant-numeric: tabular-nums; font-family: var(--mono); }
-.operations summary { cursor: pointer; font-weight: 600; }
-.operations ul { margin-bottom: 0; }
+.primary-strip {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.operations summary { cursor: pointer; font-weight: 600; font-size: 12px; color: var(--text-secondary); }
+.operations ul { margin: 6px 0 0; padding-left: 18px; font-size: 11.5px; color: var(--text-secondary); }
 `,
     bodyHtml: `
 <div class="hdr">
@@ -24,27 +31,30 @@ export function renderStudyDashboardHtml(): string {
   <div class="hdr-actions">
     <select id="study-select" style="display:none" aria-label="Select study"></select>
     <button id="refresh-btn" class="btn" type="button">Refresh</button>
+    <button id="expand-btn" class="btn btn-icon" type="button" aria-label="Toggle fullscreen">⤢</button>
   </div>
 </div>
 <div id="notice" class="notice" style="display:none"></div>
 <div id="primary-result" class="card" style="display:none">
   <div id="primary-label" class="kpi-label"></div>
-  <div id="primary-value" class="kpi-val"></div>
-  <div id="primary-context" class="kpi-sub"></div>
+  <div class="primary-strip">
+    <div id="primary-value" class="kpi-val"></div>
+    <div id="primary-context" class="kpi-sub"></div>
+  </div>
 </div>
 <div id="runs-card" class="card">
   <div class="hdr" style="margin-bottom:6px">
-    <span style="font-weight:600;font-size:12.5px">Recent Runs</span>
-    <span id="runs-sub" class="muted" style="font-size:11px"></span>
+    <span class="sec-title">Recent Runs</span>
+    <span id="runs-sub" class="muted mono" style="font-size:11px"></span>
   </div>
-  <div id="run-counts" class="muted" style="font-size:11px;margin-bottom:6px"></div>
+  <div id="run-counts" class="muted mono" style="font-size:11px;margin-bottom:6px"></div>
   <div id="runs-body" class="muted">Waiting for study snapshot...</div>
 </div>
 <div id="chart-card" class="card" style="display:none">
   <div class="hdr" style="margin-bottom:6px">
-    <span style="font-weight:600;font-size:12.5px">Live Metric Curves</span>
+    <span class="sec-title">Live Metric Curves</span>
     <div class="hdr-actions">
-      <span id="chart-sub" class="muted" style="font-size:11px"></span>
+      <span id="chart-sub" class="muted mono" style="font-size:11px"></span>
       <select id="metric-select" style="display:none" aria-label="Select metric"></select>
     </div>
   </div>
@@ -57,7 +67,7 @@ export function renderStudyDashboardHtml(): string {
 </details>
 `,
     scriptBody: `
-const PALETTE = ['#2563eb', '#16a34a', '#d97706', '#dc2626', '#7c3aed', '#0891b2'];
+const PALETTE = ['var(--series-1)', 'var(--series-2)', 'var(--series-3)', 'var(--series-4)', 'var(--series-5)', 'var(--series-6)'];
 const formatMetric = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 5 });
 const formatDelta = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 5, signDisplay: 'exceptZero' });
 const MAX_VISIBLE_RUNS = 12;
@@ -79,6 +89,19 @@ function showNotice(msg, isErr) {
   el.textContent = msg;
 }
 
+function runEvidenceChecks(r) {
+  const hasMetric = Boolean(r.final_metric && typeof r.final_metric.value === 'number');
+  const doneState = r.status === 'completed' ? 'pass' : (r.status === 'failed' ? 'fail' : (r.status === 'active' ? 'warn' : ''));
+  const ingState = r.ingestion === 'complete' ? 'pass' : (r.ingestion === 'failed' ? 'fail' : (r.ingestion ? 'warn' : ''));
+  const cleanState = r.status === 'completed' && r.ingestion === 'complete' ? 'pass' : (r.status === 'failed' ? 'fail' : '');
+  return [
+    { label: 'Status', state: doneState || 'pending' },
+    { label: 'Metric', state: hasMetric ? 'pass' : '' },
+    { label: 'Ingestion', state: ingState },
+    { label: 'Verified', state: cleanState },
+  ];
+}
+
 function renderSvgChart(seriesList, canSwitchMetric) {
   const valid = (seriesList || []).filter(s => Array.isArray(s.points) && s.points.length > 0);
   if (valid.length === 0) {
@@ -89,7 +112,7 @@ function renderSvgChart(seriesList, canSwitchMetric) {
     return;
   }
   $('chart-card').style.display = 'block';
-  const W = 560, H = 190, PL = 46, PR = 14, PT = 12, PB = 26;
+  const W = 560, H = 184, PL = 12, PR = 58, PT = 12, PB = 24;
   let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
   for (const s of valid) {
     for (const p of s.points) {
@@ -110,8 +133,8 @@ function renderSvgChart(seriesList, canSwitchMetric) {
   for (let i = 0; i <= 4; i++) {
     const val = minY + ((maxY - minY) * i) / 4;
     const y = sy(val).toFixed(1);
-    grid += '<line x1="' + PL + '" y1="' + y + '" x2="' + (W - PR) + '" y2="' + y + '" stroke="var(--border)" stroke-dasharray="2,2" />';
-    grid += '<text x="' + (PL - 6) + '" y="' + (Number(y) + 3) + '" text-anchor="end">' + MLStackBridge.fmtNum(val, 3) + '</text>';
+    grid += '<line x1="' + PL + '" y1="' + y + '" x2="' + (W - PR) + '" y2="' + y + '" stroke="var(--grid)" />';
+    grid += '<text x="' + (W - PR + 6) + '" y="' + (Number(y) + 3) + '" text-anchor="start">' + MLStackBridge.fmtNum(val, 3) + '</text>';
   }
   grid += '<text x="' + PL + '" y="' + (H - 6) + '">step ' + Math.round(minX) + '</text>';
   grid += '<text x="' + (W - PR) + '" y="' + (H - 6) + '" text-anchor="end">step ' + Math.round(maxX) + '</text>';
@@ -121,16 +144,27 @@ function renderSvgChart(seriesList, canSwitchMetric) {
   valid.forEach((s, idx) => {
     const color = PALETTE[idx % PALETTE.length];
     const pts = s.points.map(p => sx(p.step).toFixed(1) + ',' + sy(p.value).toFixed(1)).join(' ');
-    paths += '<polyline fill="none" stroke="' + color + '" stroke-width="2" points="' + pts + '" />';
+    paths += '<polyline fill="none" stroke="' + color + '" stroke-width="1.8" points="' + pts + '" />';
     const last = s.points[s.points.length - 1];
-    paths += '<circle cx="' + sx(last.step).toFixed(1) + '" cy="' + sy(last.value).toFixed(1) + '" r="3.2" fill="' + color + '" />';
+    paths += '<circle cx="' + sx(last.step).toFixed(1) + '" cy="' + sy(last.value).toFixed(1) + '" r="3" fill="' + color + '" />';
     legend += '<span class="legend-item"><span class="swatch" style="background:' + color + '"></span>'
-      + MLStackBridge.esc(s.name || s.run_id) + ' (' + MLStackBridge.fmtNum(last.value, 4) + ')</span>';
+      + MLStackBridge.esc(s.name || s.run_id) + ' ' + MLStackBridge.fmtNum(last.value, 4) + '</span>';
   });
 
   $('chart-sub').textContent = (valid[0].metric || '') + ' · ' + valid.length + ' run(s)';
   $('chart').innerHTML = '<svg viewBox="0 0 ' + W + ' ' + H + '" style="width:100%;height:auto;display:block">' + grid + paths + '</svg>';
   $('legend').innerHTML = legend;
+}
+
+function wireRunInspectLinks() {
+  const body = $('runs-body');
+  if (!body || typeof body.querySelectorAll !== 'function') return;
+  body.querySelectorAll('button[data-run-id]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const id = btn.getAttribute('data-run-id');
+      if (id) void MLStackBridge.inspectRun(id, { projectRoot });
+    });
+  });
 }
 
 function renderData(data) {
@@ -139,6 +173,7 @@ function renderData(data) {
   if (data.project_root) projectRoot = data.project_root;
 
   if (data.initialized === false) {
+    MLStackBridge.closeDrawer();
     $('title').textContent = 'MLStack (Uninitialized)';
     $('mode-badge').textContent = 'uninitialized';
     $('mode-badge').className = 'badge warn';
@@ -240,16 +275,19 @@ function renderData(data) {
   if (visibleRuns.length === 0) {
     $('runs-body').innerHTML = '<div class="muted">No runs recorded yet. Propose a run to begin.</div>';
   } else {
-    $('runs-body').innerHTML = '<table class="runs-table"><thead><tr><th>Run</th><th>Status</th><th>Metric</th><th>Value</th><th>Ingestion</th></tr></thead><tbody>'
+    $('runs-body').innerHTML = '<table class="runs-table"><thead><tr><th>Run</th><th>Status</th><th>Metric</th><th>Value</th><th>Evidence</th></tr></thead><tbody>'
       + visibleRuns.map(r => {
         const val = r.final_metric && typeof r.final_metric.value === 'number' ? MLStackBridge.fmtNum(r.final_metric.value, 4) : '—';
-        return '<tr><td><div><strong>' + MLStackBridge.esc(r.name) + '</strong></div><div class="mono muted">' + MLStackBridge.esc(r.id) + '</div></td>'
-          + '<td><span class="badge ' + MLStackBridge.statusTone(r.status) + '">' + MLStackBridge.esc(r.status) + '</span></td>'
+        return '<tr><td><button class="run-link" type="button" data-run-id="' + MLStackBridge.esc(r.id) + '">'
+          + '<div class="run-link-name"><strong>' + MLStackBridge.esc(r.name) + '</strong></div>'
+          + '<div class="mono muted">' + MLStackBridge.esc(r.id) + '</div></button></td>'
+          + '<td>' + MLStackBridge.statusHtml(r.status, r.status) + '</td>'
           + '<td class="mono">' + MLStackBridge.esc(r.metric || '—') + '</td>'
           + '<td class="num">' + val + '</td>'
-          + '<td class="muted">' + MLStackBridge.esc(r.ingestion || '—') + '</td></tr>';
+          + '<td>' + MLStackBridge.ticksHtml(runEvidenceChecks(r)) + ' <span class="mono muted" style="margin-left:4px">' + MLStackBridge.esc(r.ingestion || '—') + '</span></td></tr>';
       }).join('')
       + '</tbody></table>';
+    wireRunInspectLinks();
   }
 
   MLStackBridge.reportHeight();
@@ -327,7 +365,9 @@ async function refresh() {
 }
 
 $('refresh-btn').addEventListener('click', () => void refresh());
+MLStackBridge.bindExpandButton('expand-btn');
 $('study-select').addEventListener('change', (e) => {
+  MLStackBridge.closeDrawer();
   currentStudyId = e.target.value || null;
   selectedMetric = null;
   metricsReqSeq += 1;

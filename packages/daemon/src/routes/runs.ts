@@ -1,5 +1,7 @@
+import { execFileSync } from 'node:child_process';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { resolveJobKind } from '@mlstack/contracts';
+import { gitRefExists } from '@mlstack/engine';
 import { opCancelRun, opRunDiff, opRunLogs } from '@mlstack/cli';
 import { conflict } from '../history.js';
 import {
@@ -81,13 +83,118 @@ export async function handleRunRoutes(
     if (action === 'diff') {
       const fullParam = urlObj.searchParams.get('full');
       const full = fullParam === '1' || fullParam === 'true';
+      const against = urlObj.searchParams.get('against') === 'base' ? 'base' : 'parent';
+      const maxBytes = full ? 8 * 1024 * 1024 : 256 * 1024;
       sendJson(res, 200, ctx.withReadStore(store => {
-        const raw = opRunDiff(store, runId, { full, maxBytes: full ? 8 * 1024 * 1024 : 256 * 1024 });
+        const run = store.run(runId);
+        let studyBaseRef: string | null = null;
+        try {
+          studyBaseRef = store.study(run.study_id).base_ref ?? null;
+        } catch {
+          studyBaseRef = null;
+        }
+        const canDiffBase = Boolean(
+          studyBaseRef &&
+          run.worktree_branch &&
+          gitRefExists(store.root, studyBaseRef) &&
+          gitRefExists(store.root, run.worktree_branch),
+        );
+        if (against === 'base') {
+          let patch: string | null = null;
+          let patchTruncated = false;
+          let patchBytes = 0;
+          let patchReturnedBytes = 0;
+          let diffStats: { files_changed: number; lines_added: number; lines_removed: number } | null = null;
+          let diffError: string | null = null;
+          if (canDiffBase && studyBaseRef && run.worktree_branch) {
+            try {
+              const resolveCommit = (ref: string): string => {
+                const sha = execFileSync(
+                  'git',
+                  ['rev-parse', '--verify', '--end-of-options', `${ref}^{commit}`],
+                  { cwd: store.root, encoding: 'utf8', timeout: 15_000, stdio: ['ignore', 'pipe', 'pipe'] },
+                ).trim();
+                if (!/^[0-9a-f]{40}$/i.test(sha)) {
+                  throw new Error(`Invalid commit SHA for ref ${ref}`);
+                }
+                return sha;
+              };
+              const baseSha = resolveCommit(studyBaseRef);
+              const branchSha = resolveCommit(run.worktree_branch);
+              const rawBuf = execFileSync(
+                'git',
+                ['diff', '--no-ext-diff', baseSha, branchSha, '--'],
+                { cwd: store.root, maxBuffer: 16 * 1024 * 1024, timeout: 15_000, stdio: ['ignore', 'pipe', 'pipe'] },
+              );
+              patchBytes = rawBuf.byteLength;
+              if (patchBytes > 0) {
+                patchTruncated = patchBytes > maxBytes;
+                let cut = patchTruncated ? maxBytes : patchBytes;
+                // Avoid bisecting a multi-byte UTF-8 sequence when slicing at maxBytes.
+                while (patchTruncated && cut > 0 && (rawBuf[cut]! & 0xc0) === 0x80) {
+                  cut -= 1;
+                }
+                const slice = patchTruncated ? rawBuf.subarray(0, cut) : rawBuf;
+                patchReturnedBytes = slice.byteLength;
+                patch = sanitizeBrowserText(slice.toString('utf8'));
+                const numstat = execFileSync(
+                  'git',
+                  ['diff', '--numstat', '--no-ext-diff', baseSha, branchSha, '--'],
+                  { cwd: store.root, encoding: 'utf8', maxBuffer: 4 * 1024 * 1024, timeout: 15_000, stdio: ['ignore', 'pipe', 'pipe'] },
+                );
+                let filesChanged = 0;
+                let linesAdded = 0;
+                let linesRemoved = 0;
+                for (const line of numstat.split('\n')) {
+                  const trimmed = line.trim();
+                  if (!trimmed) continue;
+                  const parts = trimmed.split('\t');
+                  if (parts.length < 3) continue;
+                  filesChanged += 1;
+                  const add = Number.parseInt(parts[0]!, 10);
+                  const del = Number.parseInt(parts[1]!, 10);
+                  if (Number.isFinite(add)) linesAdded += add;
+                  if (Number.isFinite(del)) linesRemoved += del;
+                }
+                diffStats = { files_changed: filesChanged, lines_added: linesAdded, lines_removed: linesRemoved };
+              } else {
+                diffStats = { files_changed: 0, lines_added: 0, lines_removed: 0 };
+              }
+            } catch (err) {
+              const code = (err as { code?: string })?.code;
+              if (code === 'ENOBUFS') {
+                patchTruncated = true;
+                diffError = 'Diff against study base exceeds 16 MiB cap; inspect locally with git diff.';
+              } else {
+                diffError = 'Unable to compute git diff against study base.';
+              }
+            }
+          }
+          return {
+            run_id: run.id,
+            parent_run_id: run.parent_run_id ?? null,
+            worktree_branch: run.worktree_branch ?? null,
+            against: 'base' as const,
+            base_ref: studyBaseRef,
+            can_diff_base: canDiffBase,
+            diff_stats: diffStats,
+            mutable_diff: null,
+            patch,
+            patch_truncated: patchTruncated,
+            patch_bytes: patchBytes,
+            patch_returned_bytes: patchReturnedBytes,
+            ...(diffError ? { diff_error: diffError } : {}),
+          };
+        }
+        const raw = opRunDiff(store, runId, { full, maxBytes });
         const sanitizedPatch = raw.patch !== null ? sanitizeBrowserText(raw.patch) : null;
         return {
           run_id: raw.run_id,
           parent_run_id: raw.parent_run_id,
           worktree_branch: raw.worktree_branch,
+          against: 'parent' as const,
+          base_ref: studyBaseRef,
+          can_diff_base: canDiffBase,
           diff_stats: raw.diff_stats
             ? {
                 files_changed: raw.diff_stats.files_changed,

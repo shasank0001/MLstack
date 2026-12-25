@@ -33,6 +33,7 @@ test('assistant-ui renders scoped turns and routes composer, cancellation and re
   try {
     await render();
     assert.match(host.textContent!, /Offline mock/);
+    assert.match(host.querySelector('.compose-dock')?.textContent ?? "", /Simulated responses/);
     const input = host.querySelector('textarea')!;
     const enter = (shiftKey: boolean) => input.dispatchEvent(new window.KeyboardEvent('keydown', {
       key: 'Enter', shiftKey, bubbles: true, cancelable: true,
@@ -114,4 +115,15 @@ test('assistant-ui renders scoped turns and routes composer, cancellation and re
     await act(async () => root.unmount());
     window.close();
   }
+});
+
+test('mock provider verification never claims live sign-in', async () => {
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const { ProviderSetupPanel } = await import('../src/components/ProviderSetupPanel.js');
+  const html = renderToStaticMarkup(<ProviderSetupPanel acpMode="mock" providers={[{
+    id: 'demo', label: 'Demo', kind: 'mock', available: true, authState: 'ready',
+    installed: true, signedIn: 'yes', verified: true, detail: 'Offline', action: null, sessionConfig: null,
+  }]} onVerifyProvider={async () => {}} />);
+  assert.match(html, /Simulated verification/);
+  assert.doesNotMatch(html, /Signed in|badge-ok|>Verified</);
 });

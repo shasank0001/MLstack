@@ -213,6 +213,7 @@ const CommandPaletteContent: React.FC<{
           </Autocomplete.List>
         )}
       </Autocomplete.Root>
+      <footer className="palette-help">↑↓ Navigate · ↵ Open · Esc Close</footer>
     </Dialog.Popup>
   );
 };

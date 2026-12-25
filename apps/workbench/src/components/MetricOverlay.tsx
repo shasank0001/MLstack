@@ -478,6 +478,8 @@ export const MetricOverlay: React.FC<MetricOverlayProps> = ({ baseline, candidat
 
   const [inspectedStep, setInspectedStep] = useState<number | null>(null);
   const [inspectSource, setInspectSource] = useState<'pointer' | 'keyboard' | null>(null);
+  const [emaAlpha, setEmaAlpha] = useState<number>(0);
+  const [logScale, setLogScale] = useState<boolean>(false);
 
   const baseRunId = baseline?.run?.id ?? '';
   const candRunId = candidate?.run?.id ?? '';
@@ -498,6 +500,26 @@ export const MetricOverlay: React.FC<MetricOverlayProps> = ({ baseline, candidat
 
   const baseDisplay = useMemo(() => decimateExactMinMax(baseSorted), [baseSorted]);
   const candDisplay = useMemo(() => decimateExactMinMax(candSorted), [candSorted]);
+
+  const computeEma = (pts: PreparedPoint[], alpha: number): PreparedPoint[] => {
+    if (alpha <= 0 || pts.length < 2) return pts;
+    const out: PreparedPoint[] = [];
+    let s = pts[0]!.value;
+    for (let i = 0; i < pts.length; i += 1) {
+      const p = pts[i]!;
+      s = i === 0 ? p.value : alpha * s + (1 - alpha) * p.value;
+      out.push({ step: p.step, value: s });
+    }
+    return out;
+  };
+  const baseEmaPoints = useMemo(
+    () => (emaAlpha > 0 ? decimateExactMinMax(computeEma(baseSorted, emaAlpha)).points : null),
+    [baseSorted, emaAlpha],
+  );
+  const candEmaPoints = useMemo(
+    () => (emaAlpha > 0 ? decimateExactMinMax(computeEma(candSorted, emaAlpha)).points : null),
+    [candSorted, emaAlpha],
+  );
 
   const allUniqueSteps = useMemo(() => mergeUniqueSteps(baseSorted, candSorted), [baseSorted, candSorted]);
   // Keep SVG units close to CSS pixels so labels stay readable on a narrow monitor.
@@ -668,27 +690,32 @@ export const MetricOverlay: React.FC<MetricOverlayProps> = ({ baseline, candidat
   const rawMaxX = Math.max(bBounds.maxX, cBounds.maxX);
   const rawMinY = Math.min(bBounds.minY, cBounds.minY);
   const rawMaxY = Math.max(bBounds.maxY, cBounds.maxY);
+  const canUseLog = rawMinY > 0;
+  const activeLog = logScale && canUseLog;
+  const transformY = (v: number) => (activeLog ? Math.log10(v) : v);
 
   const rawSpanX = rawMaxX - rawMinX;
-  const rawSpanY = rawMaxY - rawMinY;
+  const tMinY = transformY(rawMinY);
+  const tMaxY = transformY(rawMaxY);
+  const rawSpanY = tMaxY - tMinY;
   const isFlatY = rawMinY === rawMaxY;
   const isSingleX = rawMinX === rawMaxX;
 
   let domainMinY: number;
   let domainMaxY: number;
   if (isFlatY) {
-    const center = rawMinY;
+    const center = tMinY;
     const halfSpan = center === 0 ? 1 : Math.max(1e-6, Math.abs(center) * 0.1);
     domainMinY = Math.max(-Number.MAX_VALUE, center - halfSpan);
     domainMaxY = Math.min(Number.MAX_VALUE, center + halfSpan);
   } else if (!Number.isFinite(rawSpanY)) {
-    domainMinY = rawMinY;
-    domainMaxY = rawMaxY;
+    domainMinY = tMinY;
+    domainMaxY = tMaxY;
   } else {
-    domainMinY = rawMinY - rawSpanY * 0.08;
-    domainMaxY = rawMaxY + rawSpanY * 0.08;
-    if (!Number.isFinite(domainMinY)) domainMinY = rawMinY;
-    if (!Number.isFinite(domainMaxY)) domainMaxY = rawMaxY;
+    domainMinY = tMinY - rawSpanY * 0.08;
+    domainMaxY = tMaxY + rawSpanY * 0.08;
+    if (!Number.isFinite(domainMinY)) domainMinY = tMinY;
+    if (!Number.isFinite(domainMaxY)) domainMaxY = tMaxY;
   }
 
   const ticks = buildXTicks(rawMinX, rawMaxX, allStepsInteger);
@@ -707,12 +734,14 @@ export const MetricOverlay: React.FC<MetricOverlayProps> = ({ baseline, candidat
     return PAD.l + Math.max(0, Math.min(1, frac)) * plotWidth;
   };
 
-  const yOf = (val: number): number => {
+  const yOfTransformed = (tv: number): number => {
     const frac = Number.isFinite(yDomainSpan)
-      ? (domainMaxY - val) / yDomainSpan
-      : (domainMaxY / 2 - val / 2) / (domainMaxY / 2 - domainMinY / 2);
+      ? (domainMaxY - tv) / yDomainSpan
+      : (domainMaxY / 2 - tv / 2) / (domainMaxY / 2 - domainMinY / 2);
     return PAD.t + Math.max(0, Math.min(1, frac)) * PLOT_H;
   };
+
+  const yOf = (val: number): number => yOfTransformed(transformY(val));
 
   const basePolyline =
     baseDisplay.points.length >= 2
@@ -722,6 +751,16 @@ export const MetricOverlay: React.FC<MetricOverlayProps> = ({ baseline, candidat
   const candPolyline =
     candDisplay.points.length >= 2
       ? candDisplay.points.map(p => `${xOf(p.step).toFixed(1)},${yOf(p.value).toFixed(1)}`).join(' ')
+      : null;
+
+  const baseEmaPolyline =
+    baseEmaPoints && baseEmaPoints.length >= 2
+      ? baseEmaPoints.map(p => `${xOf(p.step).toFixed(1)},${yOf(p.value).toFixed(1)}`).join(' ')
+      : null;
+
+  const candEmaPolyline =
+    candEmaPoints && candEmaPoints.length >= 2
+      ? candEmaPoints.map(p => `${xOf(p.step).toFixed(1)},${yOf(p.value).toFixed(1)}`).join(' ')
       : null;
 
   const showAllBaseMarkers = baseSorted.length <= SPARSE_MARKER_LIMIT;
@@ -915,6 +954,29 @@ export const MetricOverlay: React.FC<MetricOverlayProps> = ({ baseline, candidat
         </div>
 
         <div className="metric-overlay-controls">
+          <span className="chart-ctrl-group" role="group" aria-label="Overlay curve display">
+            {([0, 0.6, 0.85] as const).map(alpha => (
+              <button
+                key={alpha}
+                type="button"
+                className={`seg-btn${emaAlpha === alpha ? ' active' : ''}`}
+                aria-pressed={emaAlpha === alpha}
+                onClick={() => setEmaAlpha(alpha)}
+              >
+                {alpha === 0 ? 'Raw' : `EMA ${alpha}`}
+              </button>
+            ))}
+            <button
+              type="button"
+              className={`seg-btn${activeLog ? ' active' : ''}`}
+              aria-pressed={activeLog}
+              disabled={!canUseLog}
+              title={canUseLog ? 'Toggle logarithmic Y-axis' : 'Log scale requires strictly positive values'}
+              onClick={() => setLogScale(prev => !prev)}
+            >
+              Log
+            </button>
+          </span>
           <label className="metric-overlay-picker" htmlFor={pickerId}>
             <span className="muted">Metric</span>
             <select
@@ -973,8 +1035,9 @@ export const MetricOverlay: React.FC<MetricOverlayProps> = ({ baseline, candidat
           onKeyDown={handleKeyDown}
         >
           {/* Horizontal gridlines + Y ticks */}
-          {yTicks.map((val, idx) => {
-            const y = yOf(val);
+          {yTicks.map((tv, idx) => {
+            const y = yOfTransformed(tv);
+            const displayVal = activeLog ? 10 ** tv : tv;
             return (
               <g key={`y-${idx}`} className="metric-overlay-y-tick">
                 <line
@@ -982,13 +1045,12 @@ export const MetricOverlay: React.FC<MetricOverlayProps> = ({ baseline, candidat
                   y1={y}
                   x2={chartWidth - PAD.r}
                   y2={y}
-                  stroke="var(--border)"
-                  strokeDasharray="3,3"
-                  strokeOpacity={0.75}
+                  stroke="var(--grid, var(--border))"
+                  strokeWidth={1}
                 />
-                <line x1={PAD.l - 4} y1={y} x2={PAD.l} y2={y} stroke="var(--muted)" />
-                <text x={PAD.l - 7} y={y + 3.5} textAnchor="end" fill="var(--muted)" fontSize="10.5">
-                  {formatAxisValue(val)}
+                <line x1={PAD.l - 4} y1={y} x2={PAD.l} y2={y} stroke="var(--border-strong, var(--muted))" />
+                <text x={PAD.l - 7} y={y + 3.5} textAnchor="end" fill="var(--text-muted, var(--muted))" fontSize="10.5" fontFamily="var(--mono)">
+                  {formatAxisValue(displayVal)}
                 </text>
               </g>
             );
@@ -1041,29 +1103,53 @@ export const MetricOverlay: React.FC<MetricOverlayProps> = ({ baseline, candidat
             {xAxisTitle}
           </text>
 
-          {/* Baseline curve (dashed) */}
+          {/* Baseline curve (dashed; raw dimmed when EMA is active) */}
           {basePolyline && (
             <polyline
               fill="none"
               className="metric-overlay-baseline-line"
-              strokeWidth={1.9}
+              strokeWidth={baseEmaPolyline ? 1.1 : 1.75}
+              strokeOpacity={baseEmaPolyline ? 0.28 : 1}
               strokeDasharray="5 4"
               strokeLinejoin="round"
               points={basePolyline}
               data-series="baseline"
             />
           )}
+          {baseEmaPolyline && (
+            <polyline
+              fill="none"
+              className="metric-overlay-baseline-line"
+              strokeWidth={1.85}
+              strokeDasharray="5 4"
+              strokeLinejoin="round"
+              points={baseEmaPolyline}
+              data-series="baseline-ema"
+            />
+          )}
 
-          {/* Candidate curve (solid) */}
+          {/* Candidate curve (solid; raw dimmed when EMA is active) */}
           {candPolyline && (
             <polyline
               fill="none"
               className="metric-overlay-candidate-line"
-              strokeWidth={2.3}
+              strokeWidth={candEmaPolyline ? 1.1 : 2.1}
+              strokeOpacity={candEmaPolyline ? 0.25 : 1}
               strokeLinejoin="round"
               strokeLinecap="round"
               points={candPolyline}
               data-series="candidate"
+            />
+          )}
+          {candEmaPolyline && (
+            <polyline
+              fill="none"
+              className="metric-overlay-candidate-line"
+              strokeWidth={2.2}
+              strokeLinejoin="round"
+              strokeLinecap="round"
+              points={candEmaPolyline}
+              data-series="candidate-ema"
             />
           )}
 

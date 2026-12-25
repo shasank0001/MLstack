@@ -15,6 +15,7 @@ import { resolveExternalProjectRoot, validateCanonicalDirectoryRoot } from './pr
 
 export interface StdioMcpServerOptions {
   pinnedProjects?: readonly string[];
+  accessMode?: 'read' | 'write';
   mlctlEntrypoint?: string;
   input?: NodeJS.ReadableStream;
   output?: NodeJS.WritableStream;
@@ -77,6 +78,7 @@ export async function runStdioMcpServer(options: StdioMcpServerOptions = {}): Pr
   const pinnedRoots = (options.pinnedProjects ?? []).map(p =>
     validateCanonicalDirectoryRoot(resolve(p), '--project'),
   );
+  const accessMode: 'read' | 'write' = options.accessMode === 'read' ? 'read' : 'write';
   const mlctlEntrypoint = resolveMlctlEntrypoint(options.mlctlEntrypoint);
 
   const origConsole = {
@@ -152,11 +154,19 @@ export async function runStdioMcpServer(options: StdioMcpServerOptions = {}): Pr
 
   const host: McpHost = {
     transport: 'stdio',
+    accessMode,
     requireProjectRoot: true,
-    instructions: EXTERNAL_MCP_INSTRUCTIONS,
+    instructions:
+      accessMode === 'read'
+        ? `${EXTERNAL_MCP_INSTRUCTIONS}\nRead-only MCP profile (--access read): write, proposal, study control, and cancellation tools are disabled.`
+        : EXTERNAL_MCP_INSTRUCTIONS,
     mlctlEntrypoint,
-    checkScope: () => {
-      /* Local stdio session inherits the current OS user; approvals/launches remain permanently disabled in MCP. */
+    checkScope: scope => {
+      if (accessMode === 'read' && scope === 'write') {
+        throw new Error(
+          'MCP server is running in read-only mode (--access read): write, proposal, control, and cancellation tools are disabled.',
+        );
+      }
     },
     resolveProject: async (args, opts) => {
       await ensureClientRootsFresh();
@@ -180,6 +190,11 @@ export async function runStdioMcpServer(options: StdioMcpServerOptions = {}): Pr
       }
     },
     withWriteStore: (projectRoot, fn) => {
+      if (accessMode === 'read') {
+        throw new Error(
+          'MCP server is running in read-only mode (--access read): write store access is disabled.',
+        );
+      }
       const store = new Store(projectRoot);
       try {
         return fn(store);

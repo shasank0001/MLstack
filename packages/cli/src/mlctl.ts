@@ -134,7 +134,7 @@ Commands (read-only commands read .mlstack/ledger.db directly in WAL mode):
   mlctl challenge show <challenge_id>
   mlctl challenge verify-and-run --receipt <token-or-file> [--trust-store <path>]
   mlctl approve-remote [<challenge-token-or-file>] [--ssh <user@host> --challenge <id> --remote-project <dir> [--remote-mlctl <cmd>]] [--key <path>] [--passphrase-dialog] --dialog
-  mlctl mcp [--project <dir>]...
+  mlctl mcp [--project <dir>]... [--access read|write]
   mlctl integrate antigravity [--scope project|global] [--project <dir>] [--shared] [--enable-training-guard] [--dry-run] [--force]
   mlctl integrate t3code --print [--project <dir>] [--write-t3-json] [--remote] [--dry-run] [--force]
   mlctl integrate --skills codex|claude [--scope project|global] [--project <dir>] [--shared] [--dry-run] [--force]
@@ -236,6 +236,7 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
       allowPositionals: true,
       options: {
         project: { type: 'string', multiple: true },
+        access: { type: 'string' },
         help: { type: 'boolean', short: 'h', default: false },
       },
     });
@@ -243,15 +244,20 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
       return {
         code: 0,
         output: {
-          help: `mlctl mcp — MLStack stdio MCP server for external coding agents (T3 Code, Antigravity, CLI)\n\nUsage:\n  mlctl mcp [--project <dir>]...\n\nOptions:\n  --project <dir>   Pin allowed project root (repeatable; exact canonical match)\n  -h, --help        Show this help\n`,
+          help: `mlctl mcp — MLStack stdio MCP server for external coding agents (T3 Code, Antigravity, CLI)\n\nUsage:\n  mlctl mcp [--project <dir>]... [--access read|write]\n\nOptions:\n  --project <dir>         Pin allowed project root (repeatable; exact canonical match)\n  --access <read|write>   Access profile (default: write; "read" disables all write/proposal/control tools)\n  -h, --help              Show this help\n`,
         },
       };
     }
     if (mcpArgs.positionals.length > 0) {
       throw new Error(`Unexpected positional arguments for mlctl mcp: ${mcpArgs.positionals.join(' ')}`);
     }
+    const rawAccess = mcpArgs.values.access?.trim();
+    if (rawAccess !== undefined && rawAccess !== 'read' && rawAccess !== 'write') {
+      throw new Error(`Invalid --access value "${rawAccess}": expected "read" or "write".`);
+    }
     await runStdioMcpServer({
       pinnedProjects: mcpArgs.values.project ?? [],
+      accessMode: rawAccess ?? 'write',
     });
     return { code: 0, output: undefined };
   }
@@ -511,13 +517,41 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
         '--project',
         projectArg,
         '--json',
-      ]) as { challenge?: RemoteApprovalChallenge; challenge_token?: string };
+      ]) as {
+        challenge?: RemoteApprovalChallenge;
+        challenge_token?: string;
+        consumed_at?: string | null;
+        superseded_at?: string | null;
+        superseded_by_challenge_id?: string | null;
+      };
       if (fetched.challenge_token) {
         challenge = decodeChallengeToken(fetched.challenge_token);
       } else if (fetched.challenge) {
         challenge = fetched.challenge;
       } else {
         throw new Error(`Remote host ${sshHost} did not return a valid challenge payload`);
+      }
+      if (challenge.challenge_id !== challengeId) {
+        throw new Error(
+          `Remote host ${sshHost} returned mismatched challenge_id "${challenge.challenge_id}" (expected "${challengeId}"). Refusing to open approval dialog.`,
+        );
+      }
+      const normReqProj = projectArg.replace(/\/+$/, '') || '/';
+      const normGotProj = String(challenge.project_root || '').replace(/\/+$/, '') || '/';
+      if (normGotProj !== normReqProj) {
+        throw new Error(
+          `Remote host ${sshHost} returned challenge for project "${challenge.project_root}", which does not match requested --remote-project "${projectArg}". Refusing to open approval dialog.`,
+        );
+      }
+      if (fetched.consumed_at) {
+        throw new Error(
+          `Remote approval challenge ${challenge.challenge_id} was already consumed at ${fetched.consumed_at}.`,
+        );
+      }
+      if (fetched.superseded_at) {
+        throw new Error(
+          `Remote approval challenge ${challenge.challenge_id} was superseded at ${fetched.superseded_at} by ${fetched.superseded_by_challenge_id ?? 'a newer challenge'}.`,
+        );
       }
     } else {
       const rawArg = required(sub, '<challenge-token-or-file>');
@@ -526,6 +560,13 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
           ? readFileSync(rawArg, 'utf8').trim()
           : rawArg.trim();
       challenge = decodeChallengeToken(tokenText);
+    }
+
+    const expiresMs = Date.parse(challenge.expires_at);
+    if (!Number.isFinite(expiresMs) || Date.now() > expiresMs) {
+      throw new Error(
+        `Remote approval challenge ${challenge.challenge_id} already expired at ${challenge.expires_at}. Mint a fresh challenge and retry.`,
+      );
     }
 
     const reviewText = formatRemoteChallengeReview(challenge);

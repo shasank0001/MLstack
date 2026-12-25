@@ -115,12 +115,12 @@ export function resolveDiffThemeName(theme: 'dark' | 'light'): string {
  * theme-matched fallback plus `minmax(0, 1fr)` split-column sizing so long lines never clip.
  */
 export function buildPierreUnsafeCss(theme: 'dark' | 'light'): string {
-  const fallbackBg = theme === 'light' ? '#f1f1f5' : '#18181d';
-  const fallbackHeaderBg = theme === 'light' ? '#e8e9f0' : '#141418';
-  const fallbackBorder = theme === 'light' ? '#d5d7e0' : '#282830';
+  const fallbackBg = theme === 'light' ? '#efeee9' : '#1a1a18';
+  const fallbackHeaderBg = theme === 'light' ? '#fbfaf8' : '#161615';
+  const fallbackBorder = theme === 'light' ? '#e2e0d9' : '#2b2a27';
   return [
     `:host { --diffs-bg: var(--code-bg, ${fallbackBg}); }`,
-    `[data-diffs-header] { position: sticky; top: 0; z-index: 2; background: var(--surface-alt, ${fallbackHeaderBg}); border-bottom: 1px solid var(--border, ${fallbackBorder}); }`,
+    `[data-diffs-header] { position: sticky; top: 0; z-index: 2; background: var(--surface, ${fallbackHeaderBg}); border-bottom: 1px solid var(--border, ${fallbackBorder}); }`,
     `[data-diffs][data-type="split"] [data-code] { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }`,
   ].join('\n');
 }

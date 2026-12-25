@@ -1056,23 +1056,67 @@ export const completeStudy = (store: Store, studyId: string, reason = 'Completed
 export const resumeStudy = (store: Store, studyId: string, reason = 'Resumed by user'): Study =>
   setStudyStatus(store, studyId, 'active', reason);
 
-/** Attach durable user steering guidance to a study for injection into the next fresh-turn state packet. */
+export interface SteerStudyOptions {
+  source?: SteeringNote['source'];
+  expectedProtocolEpoch?: number;
+  expiresAt?: string;
+  idempotencyKey?: string;
+}
+
+/** Attach durable steering or agent-advisory guidance to a study for injection into the next fresh-turn state packet. */
 export function steerStudy(
   store: Store,
   studyId: string,
   note: string,
   author = 'user',
-): { study: Study; steering_note: SteeringNote } {
+  options: SteerStudyOptions = {},
+): { study: Study; steering_note: SteeringNote; deduplicated?: boolean } {
   const trimmed = note?.trim();
   if (!trimmed) throw new Error('Steering note must be a non-empty string');
+  const source: NonNullable<SteeringNote['source']> =
+    options.source === 'agent_advisory' ? 'agent_advisory' : 'human';
+  const idempotencyKey = options.idempotencyKey?.trim() || undefined;
+  let expiresAt: string | undefined;
+  if (options.expiresAt !== undefined) {
+    const parsed = Date.parse(options.expiresAt);
+    if (!Number.isFinite(parsed)) {
+      throw new Error(`Invalid expiresAt timestamp: ${options.expiresAt}`);
+    }
+    expiresAt = new Date(parsed).toISOString();
+  }
   return store.transaction(() => {
     const study = store.study(studyId);
+    const status = study.status ?? 'active';
+    if (status === 'stopped' || status === 'completed') {
+      throw new Error(`Cannot steer terminal study ${study.id} (status: ${status})`);
+    }
+    const currentEpoch = study.protocol_epoch ?? 1;
+    if (
+      options.expectedProtocolEpoch !== undefined &&
+      options.expectedProtocolEpoch !== currentEpoch
+    ) {
+      throw new Error(
+        `Stale protocol epoch for study ${study.id}: expected epoch ${options.expectedProtocolEpoch}, active epoch is ${currentEpoch}`,
+      );
+    }
+    if (idempotencyKey) {
+      const existing = (study.steering_notes ?? []).find(
+        n => n.idempotency_key === idempotencyKey && (n.source ?? 'human') === source,
+      );
+      if (existing) {
+        return { study, steering_note: existing, deduplicated: true };
+      }
+    }
     const steering_note: SteeringNote = {
       id: id('steer'),
       note: trimmed,
-      author: author.trim() || 'user',
+      author: author.trim() || (source === 'agent_advisory' ? 'mcp' : 'user'),
       created_at: now(),
       consumed_at: null,
+      source,
+      protocol_epoch: currentEpoch,
+      ...(expiresAt ? { expires_at: expiresAt } : {}),
+      ...(idempotencyKey ? { idempotency_key: idempotencyKey } : {}),
     };
     study.steering_notes = [...(study.steering_notes ?? []), steering_note];
     store.put('studies', study);
@@ -1175,7 +1219,12 @@ export function prepareStudyApproval(store: Store, studyId: string): {
 }
 
 /** Study-level approval for autonomous study mode (binds template, locks, caps, base_ref, epoch). */
-export function approveAutonomousStudy(store: Store, studyId: string, expected?: StudyApprovalBinding): Study {
+export function approveAutonomousStudy(
+  store: Store,
+  studyId: string,
+  expected?: StudyApprovalBinding,
+  options?: { onBeforeCommit?: () => void },
+): Study {
   return store.transaction(() => {
     const study = store.study(studyId);
     if (study.mode !== 'autonomous' || !study.config || !study.base_ref) {
@@ -1226,6 +1275,7 @@ export function approveAutonomousStudy(store: Store, studyId: string, expected?:
     }
     study.config.approved_at = now();
     study.config.approval_digest = actualApprovalDigest;
+    options?.onBeforeCommit?.();
     store.put('studies', study);
     store.event('study.approved', study.id, {
       approval_digest: study.config.approval_digest,
@@ -1792,7 +1842,12 @@ function withReviewWorktree(store: Store, kind: 'unlock' | 'apply', base: string
  * bumps protocol_epoch & immutable_digest, and marks pre-fix vs post-fix runs not_directly_comparable.
  * Never resets eval_peeks!
  */
-export function approveStudyUnlock(store: Store, studyId: string, expected?: UnlockApprovalBinding): {
+export function approveStudyUnlock(
+  store: Store,
+  studyId: string,
+  expected?: UnlockApprovalBinding,
+  options?: { onBeforeCommit?: () => void },
+): {
   study: Study;
   old_epoch: number;
   new_epoch: number;
@@ -1885,6 +1940,9 @@ export function approveStudyUnlock(store: Store, studyId: string, expected?: Unl
 
       // Re-verify immediately before ref change that the canonical study branch is not checked out in any worktree.
       assertBranchNotCheckedOutInAnyWorktree(store.root, liveCanonical.fullRef);
+
+      // Run transactional pre-commit checks (e.g. atomic remote challenge consumption) before mutating Git refs.
+      options?.onBeforeCommit?.();
 
       // Atomically compare-and-swap canonical study branch from pinned oldBaseSha to newBaseSha.
       try {

@@ -4,9 +4,8 @@ import {
   AssistantRuntimeProvider, ThreadPrimitive, useAuiState, useExternalStoreRuntime,
   type ThreadMessageLike,
 } from '@assistant-ui/react';
-import { FileText, Paperclip, ShieldAlert, ShieldCheck, Wrench, X } from 'lucide-react';
+import { ChevronDown, FileText, Paperclip, ShieldAlert, ShieldCheck, Wrench, X } from 'lucide-react';
 import type {
-  AgentMode,
   ChatAttachmentInput,
   ChatAttachmentMeta,
   ChatMessage,
@@ -140,6 +139,48 @@ export const ActivityShimmerOverlay: React.FC<{ active: boolean; children: React
 
 const ProposalAction = createContext<ChatPanelProps['onProposeRun']>(undefined);
 
+function extractProposalPreview(
+  text: string,
+  proposal: ChatProposal | undefined,
+): {
+  command?: string[];
+  metric?: string;
+  direction?: 'maximize' | 'minimize';
+  timeout_seconds?: number;
+  source_files?: string[];
+} {
+  if (!proposal) return {};
+  if (proposal.command?.length || proposal.metric || proposal.timeout_seconds || proposal.source_files?.length) {
+    return {
+      command: proposal.command,
+      metric: proposal.metric,
+      direction: proposal.direction,
+      timeout_seconds: proposal.timeout_seconds,
+      source_files: proposal.source_files,
+    };
+  }
+  const matches = [...text.matchAll(/^```mlstack-proposal[ \t]*\r?\n([\s\S]*?)^```[ \t]*\r?$/gim)];
+  const match = matches.length === 1 ? matches[0] : matches[matches.length - 1];
+  if (!match?.[1]) return {};
+  try {
+    const parsed = JSON.parse(match[1]) as Record<string, unknown>;
+    const command = Array.isArray(parsed.command) && parsed.command.every(c => typeof c === 'string')
+      ? (parsed.command as string[])
+      : undefined;
+    const metric = typeof parsed.metric === 'string' ? parsed.metric : undefined;
+    const direction = parsed.direction === 'maximize' || parsed.direction === 'minimize' ? parsed.direction : undefined;
+    const timeout_seconds = typeof parsed.timeout_seconds === 'number' && Number.isFinite(parsed.timeout_seconds)
+      ? parsed.timeout_seconds
+      : undefined;
+    const source_files = Array.isArray(parsed.source_files) && parsed.source_files.every(s => typeof s === 'string')
+      ? (parsed.source_files as string[])
+      : undefined;
+    return { command, metric, direction, timeout_seconds, source_files };
+  } catch {
+    return {};
+  }
+}
+
 function Message() {
   const onPropose = useContext(ProposalAction);
   const message = useAuiState(s => s.message);
@@ -179,6 +220,7 @@ function Message() {
       )}
     </article>;
   }
+  const proposalPreview = extractProposalPreview(text, proposal);
   return <article className="answer">
     {activity.length > 0 && (
       <Disclosure
@@ -210,13 +252,39 @@ function Message() {
       <RichText text={text} />
     </div>
     {proposal && onPropose && custom.mode === 'act' && (
-      <div className="run-action">
-        <div><strong>{proposal.name}</strong>
-          <small>{proposal.run_id ? proposal.run_id : 'Save for review. Training requires Desktop approval.'}</small>
+      <div className="run-action" data-testid="chat-proposal-card">
+        <div className="run-action-head">
+          <div className="run-action-title">
+            <strong>{proposal.name}</strong>
+            <small>{proposal.run_id ? `Proposed run · ${proposal.run_id}` : 'Save for review. Training requires Desktop approval.'}</small>
+          </div>
+          <button type="button" className="btn-primary" onClick={() => void onPropose(proposal)}>
+            {proposal.run_id ? 'View run' : 'Propose run'}
+          </button>
         </div>
-        <button type="button" className="btn-primary" onClick={() => void onPropose(proposal)}>
-          {proposal.run_id ? 'View run' : 'Propose run'}
-        </button>
+        {(proposalPreview.command?.length || proposalPreview.metric || proposalPreview.timeout_seconds || proposalPreview.source_files?.length) && (
+          <div className="run-action-spec">
+            {proposalPreview.command && proposalPreview.command.length > 0 && (
+              <code className="run-action-cmd">$ {proposalPreview.command.join(' ')}</code>
+            )}
+            <div className="run-action-meta">
+              {proposalPreview.metric && (
+                <span>
+                  Metric: <strong className="mono">{proposalPreview.metric}</strong>
+                  {proposalPreview.direction ? ` (${proposalPreview.direction})` : ''}
+                </span>
+              )}
+              {typeof proposalPreview.timeout_seconds === 'number' && (
+                <span>Timeout: <strong className="mono">{proposalPreview.timeout_seconds}s</strong></span>
+              )}
+              {proposalPreview.source_files && proposalPreview.source_files.length > 0 && (
+                <span>
+                  Sources: <strong className="mono">{proposalPreview.source_files.slice(0, 3).join(', ')}{proposalPreview.source_files.length > 3 ? ` +${proposalPreview.source_files.length - 3}` : ''}</strong>
+                </span>
+              )}
+            </div>
+          </div>
+        )}
       </div>
     )}
     <div className="answer-meta">
@@ -540,7 +608,7 @@ export default function AgentChat(props: ChatPanelProps) {
       </ThreadPrimitive.Viewport>
       <div className="compose-dock">
         <ThreadPrimitive.ScrollToBottom className="scroll-to-end" aria-label="Scroll to end">
-          ⌄ Scroll to end
+          <ChevronDown size={13} aria-hidden="true" /> Scroll to end
         </ThreadPrimitive.ScrollToBottom>
         {missing && <div className="chat-alert" role="alert">{missing.message}</div>}
         {interrupted && <div className="chat-alert" role="alert">
@@ -566,6 +634,7 @@ export default function AgentChat(props: ChatPanelProps) {
             {!previous.attachments?.length && !attachments.length && !reading && last.mode === 'discuss' && mode === 'discuss' && last.status !== 'cancelled' &&
               <button disabled={Boolean(blockedFor(previous.text))} onClick={() => runtime.thread.append(previous.text)}>Retry</button>}
           </div>}
+        {acpMode === 'mock' && <small className="mock-note">Simulated responses · --mock-acp</small>}
         <div className="compose"
           onDragOver={event => { if (event.dataTransfer.types.includes('Files')) event.preventDefault(); }}
           onDrop={event => {
@@ -637,12 +706,26 @@ export default function AgentChat(props: ChatPanelProps) {
             >
               <Paperclip size={14} aria-hidden="true" />
             </button>
-            <select aria-label="Permission mode" className="mode-select" disabled={busy} value={mode}
-              onChange={event => props.onModeChange(event.target.value as AgentMode)}>
-              <option value="discuss">Discuss · read only</option>
-              <option value="plan">Plan · planning files</option>
-              <option value="act">Act · runs need approval</option>
-            </select>
+            <div className="mode-segment" role="group" aria-label="Permission mode" data-mode={mode}>
+              {([
+                { id: 'discuss', label: 'Discuss', title: 'Discuss · read only' },
+                { id: 'plan', label: 'Plan', title: 'Plan · planning files' },
+                { id: 'act', label: 'Act', title: 'Act · runs need approval' },
+              ] as const).map(opt => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  className="mode-seg-btn"
+                  data-mode-opt={opt.id}
+                  aria-pressed={mode === opt.id}
+                  title={opt.title}
+                  disabled={busy}
+                  onClick={() => props.onModeChange(opt.id)}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
 
             {props.providers && props.providers.length > 0 && props.onProviderChange && (
               <select
@@ -656,7 +739,7 @@ export default function AgentChat(props: ChatPanelProps) {
                 }}
               >
                 <option value="">
-                  Provider · default{props.defaultProvider ? ` (${props.providers.find(p => p.id === props.defaultProvider)?.label ?? props.defaultProvider})` : ''}
+                  Provider · {props.defaultProvider ? props.providers.find(p => p.id === props.defaultProvider)?.label ?? props.defaultProvider : 'default'}
                 </option>
                 {missing?.field === 'provider' && <option disabled value={props.provider}>{props.provider} (unavailable)</option>}
                 {props.providers.map(p => (
@@ -679,7 +762,7 @@ export default function AgentChat(props: ChatPanelProps) {
                   onChange={event => props.onModelChange?.(event.target.value)}
                 >
                   <option value="">
-                    Model · default{props.agentConfig.currentModel ? ` (${props.agentConfig.models.find(m => m.value === props.agentConfig?.currentModel)?.name ?? props.agentConfig.currentModel})` : ''}
+                    Model · {props.agentConfig.currentModel ? props.agentConfig.models.find(m => m.value === props.agentConfig?.currentModel)?.name ?? props.agentConfig.currentModel : 'default'}
                   </option>
                   {missing?.field === 'model' && <option disabled value={props.model}>{props.model} (unavailable)</option>}
                   {props.agentConfig.models.map(opt => (
@@ -726,7 +809,7 @@ export default function AgentChat(props: ChatPanelProps) {
                     onChange={event => props.onEffortChange?.(event.target.value)}
                   >
                     <option value="">
-                      Effort · default{cfg.currentEffort ? ` (${cfg.efforts.find(e => e.value === cfg.currentEffort)?.name ?? cfg.currentEffort})` : ''}
+                      Effort · {cfg.currentEffort ? cfg.efforts.find(e => e.value === cfg.currentEffort)?.name ?? cfg.currentEffort : 'default'}
                     </option>
                     {missing?.field === 'effort' && <option disabled value={props.effort}>{props.effort} (unavailable)</option>}
                     {visibleEfforts.map(opt => (

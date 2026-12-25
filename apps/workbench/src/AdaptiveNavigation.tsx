@@ -158,7 +158,7 @@ export function AdaptiveNavigation({ navigation, onChat, status }: {
         <button type="button" aria-pressed={page === 'Automation'} onClick={() => open('Automation')}><SlidersHorizontal />Auto Mode</button>
       </nav>
       <div className="adaptive-status">
-        <small role="status">{status}</small>
+        {status && <small role="status">{status}</small>}
         {pending && <button type="button" onClick={() => open(pending)}>Open {pending === 'Runs' ? 'Monitor' : pending === 'Automation' ? 'Auto Mode' : 'Review'}</button>}
         <label><input type="checkbox" checked={follow} onChange={toggleFollow}/>Follow run</label>
       </div>

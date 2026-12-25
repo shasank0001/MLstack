@@ -1,23 +1,31 @@
-import { validateSpec } from '@mlstack/contracts';
+import { createHash } from 'node:crypto';
+import { validateSpec, type SteeringNote } from '@mlstack/contracts';
 import {
   assertNoSecretPathSegments,
   comparisonFacts,
   evaluateStudyReadiness,
   finalPrimaryMetric,
-  hasTrustedRemoteApprovers,
+  getRemoteApprovalChallenge,
   listRunCheckpoints,
+  loadTrustedApproverKeys,
   metricPoints,
   mintRemoteApprovalChallenge,
   readLiveMetrics,
   reconcile,
   requestCancellation,
+  studyBudgetUsage,
   verifyCheckpointRef,
+  type Job,
   type RemoteApprovalAction,
   type Run,
   type Store,
   type Study,
 } from '@mlstack/engine';
-import { buildDecisionReportPreview, compareRunsStatistical } from '@mlstack/autonomy';
+import {
+  buildDecisionReportPreview,
+  buildStudyStatePacket,
+  compareRunsStatistical,
+} from '@mlstack/autonomy';
 import { inspectMachineDoctor } from '../doctor.js';
 import {
   countRunStatuses,
@@ -157,12 +165,15 @@ function buildNextActions(status: ReturnType<typeof opStatus>, recentRuns: Retur
 }
 
 export function listToolsForHost(host: McpHost): McpToolDefinition[] {
-  const tools = [
+  const allTools = [
     ...buildCoreMcpTools({ requireProjectRoot: host.requireProjectRoot }),
     ...(host.extraTools ?? []),
   ];
-  assertSafeMcpCatalog(tools);
-  return tools;
+  assertSafeMcpCatalog(allTools);
+  if (host.accessMode === 'read') {
+    return allTools.filter(t => t.requiredScope === 'read' && t.annotations.readOnlyHint === true);
+  }
+  return allTools;
 }
 
 function downsampleSeries<T>(points: readonly T[], maxPoints: number): { points: T[]; truncated: boolean } {
@@ -190,28 +201,56 @@ function sanitizeEventPayload(value: unknown): unknown {
   return value;
 }
 
-function maybeMintRemoteApproval(
-  store: Store,
-  input: { action: RemoteApprovalAction; targetId: string; studyId?: string },
-): {
+interface MintedRemoteApproval {
   challenge_id: string;
   challenge_token: string;
   expires_at: string;
   local_approve_argv: string[];
   note: string;
-} | null {
-  if (!hasTrustedRemoteApprovers()) return null;
+}
+
+interface RemoteApprovalStatusInfo {
+  status: 'no_trusted_approvers' | 'mint_failed';
+  reason: string;
+}
+
+interface RemoteApprovalMintResult {
+  remote_approval?: MintedRemoteApproval;
+  remote_approval_status?: RemoteApprovalStatusInfo;
+}
+
+function maybeMintRemoteApproval(
+  store: Store,
+  input: { action: RemoteApprovalAction; targetId: string; studyId?: string },
+): RemoteApprovalMintResult {
   try {
+    const loaded = loadTrustedApproverKeys();
+    if (loaded.keys.length === 0) {
+      return {
+        remote_approval_status: {
+          status: 'no_trusted_approvers',
+          reason: 'No trusted Ed25519 approver keys are configured on this host (run `mlctl auth trust <pubkey>` to enable remote cryptographic approval).',
+        },
+      };
+    }
     const minted = mintRemoteApprovalChallenge(store, input);
     return {
-      challenge_id: minted.challenge.challenge_id,
-      challenge_token: minted.challenge_token,
-      expires_at: minted.challenge.expires_at,
-      local_approve_argv: ['mlctl', 'approve-remote', minted.challenge_token, '--dialog'],
-      note: 'Run local_approve_argv on your trusted laptop (or use `mlctl approve-remote --ssh <host> --challenge <id> --remote-project <dir> --dialog`) to confirm in local Zenity and sign with your Ed25519 key.',
+      remote_approval: {
+        challenge_id: minted.challenge.challenge_id,
+        challenge_token: minted.challenge_token,
+        expires_at: minted.challenge.expires_at,
+        local_approve_argv: ['mlctl', 'approve-remote', minted.challenge_token, '--dialog'],
+        note: 'Run local_approve_argv on your trusted laptop (or use `mlctl approve-remote --ssh <host> --challenge <id> --remote-project <dir> --dialog`) to confirm in local Zenity and sign with your Ed25519 key.',
+      },
     };
-  } catch {
-    return null;
+  } catch (err) {
+    const rawMsg = err instanceof Error ? err.message : String(err);
+    return {
+      remote_approval_status: {
+        status: 'mint_failed',
+        reason: sanitizePublicLogText(rawMsg).slice(0, 240) || 'Failed to mint remote approval challenge.',
+      },
+    };
   }
 }
 
@@ -379,6 +418,31 @@ export async function dispatchMcpRequest(
           message: `Tool "${requestedToolName}" is forbidden in mlstack-mcp. Approvals, unlocks, applies, and execution launches require explicit human desktop/CLI confirmation.`,
         },
       };
+    }
+    if (host.accessMode === 'read') {
+      const fullTools = [
+        ...buildCoreMcpTools({ requireProjectRoot: host.requireProjectRoot }),
+        ...(host.extraTools ?? []),
+      ];
+      if (fullTools.some(t => t.name === canonicalToolName)) {
+        try {
+          host.checkScope('write');
+        } catch (error) {
+          return {
+            jsonrpc: '2.0',
+            id,
+            error: { code: -32003, message: error instanceof Error ? error.message : String(error) },
+          };
+        }
+        return {
+          jsonrpc: '2.0',
+          id,
+          error: {
+            code: -32003,
+            message: `Tool "${requestedToolName}" is disabled in read-only MCP mode (--access read).`,
+          },
+        };
+      }
     }
     return {
       jsonrpc: '2.0',
@@ -579,7 +643,7 @@ export async function dispatchMcpRequest(
               required: true,
               argv: approveStudyArgv,
               auto_start_argv: autoStartArgv,
-              ...(remoteApproval ? { remote_approval: remoteApproval } : {}),
+              ...(remoteApproval ?? {}),
               note: 'Autonomous Study Contract drafted in ledger (unapproved). Human must confirm via `mlctl study approve <id> --dialog` before starting detached Auto Mode.',
             },
           });
@@ -605,12 +669,53 @@ export async function dispatchMcpRequest(
           case 'steer': {
             const note = typeof args.note === 'string' ? args.note.trim() : '';
             if (!note) return errTool('note is required for action="steer"');
+            if (note.length > 2000) {
+              return errTool('note must be at most 2000 characters');
+            }
             const by =
               typeof args.by === 'string' && args.by.trim() ? args.by.trim() : 'mcp';
+            let expectedProtocolEpoch: number | undefined;
+            if (args.expected_protocol_epoch !== undefined) {
+              if (
+                typeof args.expected_protocol_epoch !== 'number' ||
+                !Number.isInteger(args.expected_protocol_epoch) ||
+                args.expected_protocol_epoch < 1
+              ) {
+                return errTool('expected_protocol_epoch must be a positive integer >= 1');
+              }
+              expectedProtocolEpoch = args.expected_protocol_epoch;
+            }
+            let expiresAt: string | undefined;
+            if (args.expires_in_seconds !== undefined) {
+              if (
+                typeof args.expires_in_seconds !== 'number' ||
+                !Number.isFinite(args.expires_in_seconds) ||
+                args.expires_in_seconds < 60 ||
+                args.expires_in_seconds > 86400
+              ) {
+                return errTool('expires_in_seconds must be a number between 60 and 86400');
+              }
+              expiresAt = new Date(Date.now() + Math.floor(args.expires_in_seconds) * 1000).toISOString();
+            }
+            const idempotencyKey =
+              typeof args.idempotency_key === 'string' && args.idempotency_key.trim()
+                ? args.idempotency_key.trim().slice(0, 128)
+                : undefined;
+            // Server-enforced provenance: MCP steering is always recorded as agent_advisory, never human.
             const result = host.withWriteStore(resolved.projectRoot, store =>
-              opSteerStudy(store, studyId, note, by),
+              opSteerStudy(store, studyId, note, by, {
+                source: 'agent_advisory',
+                expectedProtocolEpoch,
+                expiresAt,
+                idempotencyKey,
+              }),
             );
-            return okTool({ project_root: resolved.projectRoot, action, ...result });
+            return okTool({
+              project_root: resolved.projectRoot,
+              action,
+              provenance: 'agent_advisory',
+              ...result,
+            });
           }
           case 'resume': {
             const study = host.withWriteStore(resolved.projectRoot, store => {
@@ -710,7 +815,7 @@ export async function dispatchMcpRequest(
           human_approval: {
             required: true,
             argv: approveUnlockArgv,
-            ...(remoteApproval ? { remote_approval: remoteApproval } : {}),
+            ...remoteApproval,
             note: 'Protocol change proposed and study paused awaiting approval. Human must review the patch and confirm via `mlctl study approve-unlock <study_id> --dialog`.',
           },
         });
@@ -783,14 +888,20 @@ export async function dispatchMcpRequest(
           launched: false,
           run_id: proposed.id,
           study_id: proposed.study_id,
+          name: proposed.spec.name,
           status: proposed.status,
+          protocol_epoch: proposed.protocol_epoch ?? 1,
+          metric: proposed.spec.metric,
+          direction: proposed.spec.direction,
+          command: proposed.spec.command,
+          ...(proposed.spec.eval_command ? { eval_command: proposed.spec.eval_command } : {}),
           source_digest: proposed.provenance?.source_digest ?? null,
           human_approval: {
             required: true,
             argv: approveAndLaunchArgv,
             approve_only_argv: approveOnlyArgv,
             launch_argv: launchArgv,
-            ...(remoteApproval ? { remote_approval: remoteApproval } : {}),
+            ...remoteApproval,
             note: 'Run argv opens one Zenity dialog that only the human can confirm, then re-verifies the digest and launches the detached worker immediately. If declined, do not retry this turn (cooldown blocks identical retries); revise and re-propose.',
           },
           note: 'Run proposed in ledger. Explicit human approval via MLStack Desktop or mlctl --dialog is required to launch.',
@@ -1229,6 +1340,512 @@ export async function dispatchMcpRequest(
         return okTool(payload);
       }
 
+      case 'mlstack_challenge_status': {
+        const resolved = await host.resolveProject(args);
+        const challengeId = typeof args.challenge_id === 'string' ? args.challenge_id.trim() : '';
+        if (!challengeId) return errTool('challenge_id is required');
+        const payload = host.withReadStore(resolved.projectRoot, store => {
+          const record = getRemoteApprovalChallenge(store, challengeId) as
+            | (ReturnType<typeof getRemoteApprovalChallenge> & {
+                superseded_at?: string | null;
+                superseded_by_challenge_id?: string | null;
+              })
+            | null;
+          if (!record) {
+            return {
+              project_root: resolved.projectRoot,
+              challenge_id: challengeId,
+              found: false,
+              state: 'not_found' as const,
+            };
+          }
+          const ch = record.challenge;
+          const nowMs = Date.now();
+          const expiresMs = Date.parse(ch.expires_at);
+          const supersededAt = record.superseded_at ?? null;
+          const supersededBy = record.superseded_by_challenge_id ?? null;
+          let state: 'consumed' | 'superseded' | 'expired' | 'pending';
+          if (record.consumed_at) {
+            state = 'consumed';
+          } else if (supersededAt) {
+            state = 'superseded';
+          } else if (!Number.isFinite(expiresMs) || nowMs > expiresMs) {
+            state = 'expired';
+          } else {
+            state = 'pending';
+          }
+          const remainingSeconds =
+            state === 'pending' && Number.isFinite(expiresMs)
+              ? Math.max(0, Math.ceil((expiresMs - nowMs) / 1000))
+              : 0;
+          let targetStatus: string | null = null;
+          let jobId: string | null = null;
+          try {
+            if (ch.action === 'run_launch' || ch.action === 'study_apply') {
+              const targetRun = store.run(ch.target_id);
+              targetStatus = targetRun.status;
+              jobId = store.jobFor(targetRun.id)?.id ?? null;
+            } else {
+              const targetStudy = store.study(ch.target_id);
+              targetStatus = targetStudy.status ?? 'active';
+            }
+          } catch {
+            /* Target may have been omitted or not yet visible; keep null. */
+          }
+          return {
+            project_root: resolved.projectRoot,
+            challenge_id: ch.challenge_id,
+            found: true,
+            state,
+            action: ch.action,
+            study_id: ch.study_id,
+            target_id: ch.target_id,
+            protocol_epoch: ch.protocol_epoch,
+            machine_id: ch.machine_id,
+            issued_at: ch.issued_at,
+            expires_at: ch.expires_at,
+            remaining_seconds: remainingSeconds,
+            consumed_at: record.consumed_at,
+            superseded_at: supersededAt,
+            superseded_by_challenge_id: supersededBy,
+            summary: ch.summary,
+            target_status: targetStatus,
+            job_id: jobId,
+          };
+        });
+        return okTool(payload);
+      }
+
+      case 'mlstack_run_diagnostics': {
+        const resolved = await host.resolveProject(args);
+        const runId = typeof args.run_id === 'string' ? args.run_id.trim() : '';
+        if (!runId) return errTool('run_id is required');
+        const includeWorstExamples = args.include_worst_examples === true;
+        const payload = host.withReadStore(resolved.projectRoot, store => {
+          const run = store.run(runId);
+          const job = store.jobFor(runId) ?? null;
+          const diag = run.diagnostics ?? null;
+          const rawSlices = diag?.error_slices ?? null;
+          const mapSlice = (slice: NonNullable<typeof rawSlices>['slices'][number]) => {
+            const rawExamples = Array.isArray(slice.worst_examples) ? slice.worst_examples : [];
+            return {
+              slice: sanitizePublicLogText(slice.slice),
+              metric: sanitizePublicLogText(slice.metric),
+              value: slice.value,
+              count: slice.count,
+              worst_examples_count: rawExamples.length,
+              ...(includeWorstExamples
+                ? {
+                    worst_examples: rawExamples.slice(0, 3).map(ex => sanitizePublicLogText(ex)),
+                  }
+                : { worst_examples_omitted: rawExamples.length > 0 }),
+            };
+          };
+          const errorSlicesSummary = rawSlices
+            ? {
+                source_path: rawSlices.source_path
+                  ? sanitizePublicLogText(rawSlices.source_path)
+                  : undefined,
+                total_slices: rawSlices.slices.length,
+                slices: rawSlices.slices.map(mapSlice),
+                worst_slices: rawSlices.worst_slices.map(mapSlice),
+              }
+            : null;
+          const aggIds = [run.id, ...(job ? [job.id] : [])];
+          const recentEvents = store.eventsForAggregates(aggIds, { limit: 30 }).events;
+          const watchdogEvents = recentEvents
+            .filter(e => /watchdog|stall|nan|inf|oom|fail|cancel|timeout/i.test(e.type))
+            .map(e => ({ ...e, payload: sanitizeEventPayload(e.payload) }));
+          const cleanDiagnostics = diag
+            ? {
+                ...diag,
+                error_slices: undefined,
+              }
+            : null;
+          return {
+            project_root: resolved.projectRoot,
+            untrusted_output: true,
+            run_id: run.id,
+            study_id: run.study_id,
+            name: run.spec.name,
+            status: run.status,
+            protocol_epoch: run.protocol_epoch ?? 1,
+            outcomes: {
+              process: {
+                status: run.status,
+                exit_code: job?.exit_code ?? null,
+                signal: job?.signal ?? null,
+                reason: job?.reason ?? null,
+              },
+              metrics: {
+                ingestion: run.ingestion,
+                error: run.ingestion_error ?? null,
+              },
+              artifacts: {
+                status: run.capture?.status ?? (run.capture_error ? 'error' : 'not_captured'),
+                captured: Boolean(run.capture && run.capture.status !== 'error' && !run.capture_error),
+                error: run.capture_error ?? null,
+                errors: run.capture?.errors ?? [],
+              },
+              sink: {
+                mlflow: run.mlflow ?? null,
+                mlflow_error: run.mlflow_error ?? null,
+                sink_status: run.sink_status ?? {},
+              },
+            },
+            diagnostics: cleanDiagnostics,
+            error_slices_summary: errorSlicesSummary,
+            watchdog_events: watchdogEvents,
+          };
+        });
+        return okTool(payload);
+      }
+
+      case 'mlstack_study_delta': {
+        const resolved = await host.resolveProject(args);
+        const studyId = typeof args.study_id === 'string' ? args.study_id.trim() : '';
+        if (!studyId) return errTool('study_id is required');
+        const sinceSeq =
+          typeof args.since_seq === 'number' && Number.isFinite(args.since_seq)
+            ? Math.max(0, Math.floor(args.since_seq))
+            : undefined;
+        const limit =
+          typeof args.limit === 'number' && Number.isFinite(args.limit)
+            ? Math.max(1, Math.min(200, Math.floor(args.limit)))
+            : 50;
+
+        let controllerReachability:
+          | 'running'
+          | 'paused'
+          | 'idle'
+          | 'unregistered'
+          | 'unreachable'
+          | 'unknown' = 'unknown';
+        let autoModeState: Record<string, unknown> | null = null;
+        if (host.getAutoModeStatus) {
+          try {
+            const snap = await host.getAutoModeStatus(resolved.projectRoot, studyId);
+            if (!snap || !snap.daemon_running) {
+              controllerReachability = 'unreachable';
+            } else if (!snap.project_registered) {
+              controllerReachability = 'unregistered';
+            } else {
+              autoModeState = snap.auto_mode ?? null;
+              const stateStr = typeof autoModeState?.state === 'string' ? autoModeState.state : '';
+              const loopActive = Boolean(
+                autoModeState &&
+                  (autoModeState.loop_active === true ||
+                    autoModeState.running === true ||
+                    stateStr === 'running' ||
+                    stateStr === 'stopping'),
+              );
+              if (stateStr === 'paused' || stateStr === 'paused_awaiting_approval') {
+                controllerReachability = 'paused';
+              } else if (loopActive) {
+                controllerReachability = 'running';
+              } else {
+                controllerReachability = 'idle';
+              }
+            }
+          } catch {
+            controllerReachability = 'unknown';
+          }
+        }
+
+        const payload = host.withReadStore(resolved.projectRoot, store => {
+          const study = store.study(studyId);
+          const runs = store.runsForStudy(studyId);
+          const jobs: Job[] = [];
+          for (const r of runs) {
+            const j = store.jobFor(r.id);
+            if (j) jobs.push(j);
+          }
+          const aggIds = [
+            studyId,
+            ...(study.root_run_id ? [study.root_run_id] : []),
+            ...runs.map(r => r.id),
+            ...jobs.map(j => j.id),
+          ];
+          const delta = store.eventsForAggregates(aggIds, { since_seq: sinceSeq, limit });
+          const nextSeq =
+            delta.events.length > 0
+              ? delta.events[delta.events.length - 1]!.seq
+              : (sinceSeq ?? delta.high_water_seq);
+          const nowMs = Date.now();
+          const activeJobs = runs
+            .filter(r => r.status === 'active')
+            .map(r => {
+              const j = store.jobFor(r.id) ?? null;
+              const lastTs =
+                (j as (Job & { last_telemetry_at?: string; heartbeat_at?: string }) | null)
+                  ?.last_telemetry_at ??
+                (j as (Job & { heartbeat_at?: string }) | null)?.heartbeat_at ??
+                j?.started_at ??
+                r.created_at;
+              const parsedTs = lastTs ? Date.parse(lastTs) : NaN;
+              const ageSec = Number.isFinite(parsedTs)
+                ? Math.max(0, Math.round((nowMs - parsedTs) / 1000))
+                : null;
+              return {
+                run_id: r.id,
+                run_name: r.spec.name,
+                job_id: j?.id ?? null,
+                status: j?.status ?? r.status,
+                started_at: j?.started_at ?? r.created_at,
+                last_activity_at: lastTs ?? null,
+                heartbeat_age_sec: ageSec,
+                stale_heartbeat: ageSec !== null && ageSec > 120,
+              };
+            });
+          const budget = study.mode === 'autonomous' ? studyBudgetUsage(store, studyId) : null;
+          const runCounts = countRunStatuses(runs);
+          const alerts: Array<{ code: string; severity: 'warn' | 'err'; message: string }> = [];
+          for (const aj of activeJobs) {
+            if (aj.stale_heartbeat) {
+              alerts.push({
+                code: 'stale_heartbeat',
+                severity: 'warn',
+                message: `Active run ${aj.run_id} has no recorded activity for ${aj.heartbeat_age_sec}s.`,
+              });
+            }
+          }
+          if (study.pending_unlock) {
+            alerts.push({
+              code: 'pending_unlock',
+              severity: 'warn',
+              message: `Study is awaiting human approval for protocol unlock ${study.pending_unlock.id}.`,
+            });
+          }
+          if (budget && study.config?.max_runs && budget.runs_used / study.config.max_runs >= 0.8) {
+            alerts.push({
+              code: 'budget_high',
+              severity: 'warn',
+              message: `Run budget ${budget.runs_used}/${study.config.max_runs} (>=80%) consumed.`,
+            });
+          }
+          const failedEvents = delta.events.filter(e => {
+            if (/failed|watchdog|error|unreconciled/i.test(e.type)) return true;
+            if (e.type === 'job.exited' && e.payload && typeof e.payload === 'object') {
+              const p = e.payload as { code?: unknown; exit_code?: unknown; signal?: unknown };
+              const exitCode = typeof p.code === 'number' ? p.code : p.exit_code;
+              if ((typeof exitCode === 'number' && exitCode !== 0) || p.signal != null) {
+                return true;
+              }
+            }
+            return false;
+          });
+          if (failedEvents.length > 0) {
+            alerts.push({
+              code: 'failure_events_in_delta',
+              severity: 'err',
+              message: `${failedEvents.length} failure/crash/watchdog event(s) recorded since seq ${sinceSeq ?? 0}.`,
+            });
+          }
+          return {
+            project_root: resolved.projectRoot,
+            untrusted_output: true,
+            study_id: studyId,
+            study_status: study.status ?? 'active',
+            study_mode: study.mode ?? 'interactive',
+            protocol_epoch: study.protocol_epoch ?? 1,
+            since_seq: sinceSeq ?? 0,
+            next_seq: nextSeq,
+            high_water_seq: delta.high_water_seq,
+            has_more: sinceSeq !== undefined ? delta.has_more : false,
+            ...(sinceSeq === undefined && delta.has_more ? { has_older: true } : {}),
+            event_count: delta.events.length,
+            events: delta.events.map(e => ({ ...e, payload: sanitizeEventPayload(e.payload) })),
+            controller_reachability: controllerReachability,
+            auto_mode: autoModeState,
+            active_jobs: activeJobs,
+            run_status_counts: runCounts,
+            budget_usage: budget,
+            primary_result: dashboardPrimaryResult(store, study),
+            pending_unlock: study.pending_unlock ?? null,
+            alerts,
+          };
+        });
+        return okTool(payload);
+      }
+
+      case 'mlstack_study_next_packet': {
+        const resolved = await host.resolveProject(args);
+        const studyId = typeof args.study_id === 'string' ? args.study_id.trim() : '';
+        if (!studyId) return errTool('study_id is required');
+        const detail: 'compact' | 'standard' = args.detail === 'standard' ? 'standard' : 'compact';
+        const maxBytes =
+          typeof args.max_bytes === 'number' && Number.isFinite(args.max_bytes)
+            ? Math.max(2048, Math.min(65536, Math.floor(args.max_bytes)))
+            : 16384;
+
+        const payload = host.withReadStore(resolved.projectRoot, store => {
+          const packet = buildStudyStatePacket(store, studyId, {
+            promptAudience: 'agent',
+            maxDiffBytes: detail === 'standard' ? 3000 : 1200,
+            maxSummaryBytes: detail === 'standard' ? 3000 : 1200,
+          });
+          const runs = store.runsForStudy(studyId);
+          const aggIds = [studyId, ...runs.map(r => r.id)];
+          const highWaterSeq = store.eventsForAggregates(aggIds, { limit: 1 }).high_water_seq;
+          const nowMs = Date.now();
+          const allUnconsumed = (packet.steering_notes ?? []).filter(note => {
+            const exp = (note as SteeringNote & { expires_at?: string | null }).expires_at;
+            if (exp && Number.isFinite(Date.parse(exp)) && nowMs > Date.parse(exp)) return false;
+            return true;
+          });
+          const humanSteeringNotes = allUnconsumed.filter(
+            n => ((n as SteeringNote & { source?: string }).source ?? 'human') === 'human',
+          );
+          const advisoryNotes = allUnconsumed
+            .filter(n => (n as SteeringNote & { source?: string }).source === 'agent_advisory')
+            .map(n => ({
+              ...n,
+              author: sanitizePublicLogText(n.author).slice(0, 64),
+              note: sanitizePublicLogText(n.note).slice(0, 2000),
+            }));
+
+          const snapshotId = createHash('sha256')
+            .update(
+              JSON.stringify({
+                study_id: packet.study.id,
+                epoch: packet.study.protocol_epoch,
+                total_runs: packet.total_runs_in_study,
+                high_water_seq: highWaterSeq,
+                best_run_id: packet.best_run?.id ?? null,
+                latest_run_id: packet.latest_run?.id ?? null,
+              }),
+            )
+            .digest('hex')
+            .slice(0, 16);
+
+          const sanitizedLatest = packet.latest_run
+            ? {
+                ...packet.latest_run,
+                error_excerpt: packet.latest_run.error_excerpt
+                  ? sanitizePublicLogText(packet.latest_run.error_excerpt)
+                  : null,
+                diff_excerpt: packet.latest_run.diff_excerpt
+                  ? sanitizePublicLogText(packet.latest_run.diff_excerpt)
+                  : null,
+                diagnostics: packet.latest_run.diagnostics
+                  ? {
+                      ...packet.latest_run.diagnostics,
+                      error_slices: undefined,
+                    }
+                  : null,
+              }
+            : null;
+
+          const compactSlicedTree = detail === 'compact' && packet.runs_tree.length > 12;
+          const truncatedFields: string[] = compactSlicedTree ? ['runs_tree'] : [];
+          const projected: Record<string, unknown> = {
+            project_root: resolved.projectRoot,
+            untrusted_output: true,
+            schema_version: packet.schema_version,
+            snapshot_id: snapshotId,
+            high_water_seq: highWaterSeq,
+            detail,
+            iteration: packet.iteration,
+            can_continue: packet.can_continue,
+            next_action: packet.next_action,
+            next_action_reason: packet.next_action_reason,
+            study: packet.study,
+            locks_and_budget: packet.locks_and_budget,
+            active_run_ids: packet.active_run_ids,
+            slot_pool: packet.slot_pool ?? null,
+            human_steering_notes: humanSteeringNotes,
+            advisory_notes: advisoryNotes,
+            recent_checkpoints: packet.recent_checkpoints ?? [],
+            best_run: packet.best_run,
+            latest_run: sanitizedLatest,
+            total_runs_in_study: packet.total_runs_in_study,
+            runs_tree_truncated: Boolean(packet.runs_tree_truncated || compactSlicedTree),
+            runs_tree: detail === 'compact' ? packet.runs_tree.slice(0, 12) : packet.runs_tree,
+            promotable_candidates: packet.promotable_candidates,
+            ...(packet.budget_summary ? { budget_summary: packet.budget_summary } : {}),
+            search_guidance: packet.search_guidance,
+            eval_peeks: packet.eval_peeks,
+            research_summary: packet.research_summary
+              ? sanitizePublicLogText(packet.research_summary)
+              : null,
+            truncated: compactSlicedTree,
+            truncated_fields: truncatedFields,
+          };
+
+          const sizeOf = () => Buffer.byteLength(JSON.stringify(projected), 'utf8');
+          const markTrunc = (field: string) => {
+            if (!truncatedFields.includes(field)) truncatedFields.push(field);
+          };
+          if (sizeOf() > maxBytes && projected.research_summary) {
+            projected.research_summary = null;
+            markTrunc('research_summary');
+          }
+          if (sizeOf() > maxBytes && sanitizedLatest?.diff_excerpt) {
+            sanitizedLatest.diff_excerpt = null;
+            markTrunc('latest_run.diff_excerpt');
+          }
+          if (sizeOf() > maxBytes && sanitizedLatest?.error_excerpt) {
+            sanitizedLatest.error_excerpt = null;
+            markTrunc('latest_run.error_excerpt');
+          }
+          if (sizeOf() > maxBytes && Array.isArray(projected.runs_tree) && projected.runs_tree.length > 0) {
+            projected.runs_tree = [];
+            projected.runs_tree_truncated = true;
+            markTrunc('runs_tree');
+          }
+          if (sizeOf() > maxBytes && Array.isArray(projected.recent_checkpoints) && projected.recent_checkpoints.length > 0) {
+            projected.recent_checkpoints = [];
+            markTrunc('recent_checkpoints');
+          }
+          if (sizeOf() > maxBytes && Array.isArray(projected.eval_peeks) && projected.eval_peeks.length > 0) {
+            projected.eval_peeks = [];
+            markTrunc('eval_peeks');
+          }
+          if (sizeOf() > maxBytes && sanitizedLatest?.diagnostics) {
+            sanitizedLatest.diagnostics = null;
+            markTrunc('latest_run.diagnostics');
+          }
+          if (sizeOf() > maxBytes && projected.search_guidance) {
+            projected.search_guidance = null;
+            markTrunc('search_guidance');
+          }
+          if (sizeOf() > maxBytes && Array.isArray(projected.promotable_candidates) && projected.promotable_candidates.length > 0) {
+            projected.promotable_candidates = [];
+            markTrunc('promotable_candidates');
+          }
+          if (sizeOf() > maxBytes && Array.isArray(projected.advisory_notes) && projected.advisory_notes.length > 0) {
+            projected.advisory_notes = [];
+            markTrunc('advisory_notes');
+          }
+          if (sizeOf() > maxBytes && projected.budget_summary) {
+            projected.budget_summary = null;
+            markTrunc('budget_summary');
+          }
+          if (sizeOf() > maxBytes && Array.isArray(projected.human_steering_notes) && projected.human_steering_notes.length > 0) {
+            projected.human_steering_notes = (projected.human_steering_notes as SteeringNote[])
+              .slice(-3)
+              .map(n => ({
+                ...n,
+                note: n.note.slice(0, 120),
+              }));
+            markTrunc('human_steering_notes');
+          }
+          if (sizeOf() > maxBytes && projected.locks_and_budget) {
+            projected.locks_and_budget = null;
+            markTrunc('locks_and_budget');
+          }
+          if (sizeOf() > maxBytes && Array.isArray(projected.human_steering_notes) && projected.human_steering_notes.length > 0) {
+            projected.human_steering_notes = [];
+            markTrunc('human_steering_notes');
+          }
+          if (truncatedFields.length > 0) {
+            projected.truncated = true;
+          }
+          return projected;
+        });
+        return okTool(payload);
+      }
+
       case 'mlstack_decision_report': {
         const resolved = await host.resolveProject(args);
         const studyId = typeof args.study_id === 'string' ? args.study_id.trim() : '';
@@ -1283,7 +1900,7 @@ export async function dispatchMcpRequest(
                   required: true,
                   eligible: true,
                   argv: applyArgv,
-                  ...(remoteApply ? { remote_approval: remoteApply } : {}),
+                  ...(remoteApply ?? {}),
                   note: 'Branch apply is human-only and requires confirming the diff via `mlctl study apply ... --dialog`.',
                 }
               : {

@@ -2,6 +2,7 @@ import {
   COMPARE_VIEW_URI,
   DECISION_REPORT_URI,
   LINEAGE_TREE_URI,
+  RUN_CARD_URI,
   STUDY_DASHBOARD_URI,
 } from './apps/index.js';
 
@@ -251,8 +252,28 @@ export function buildCoreMcpTools(options: { requireProjectRoot: boolean }): Mcp
             description: 'Study control action.',
           },
           reason: { type: 'string', description: 'Optional reason for pause, resume, or stop.' },
-          note: { type: 'string', description: 'Required for action="steer": steering instruction for future turns.' },
-          by: { type: 'string', description: 'Optional author label for steering note.' },
+          note: {
+            type: 'string',
+            description:
+              'Required for action="steer": advisory steering suggestion (recorded with server-assigned agent_advisory provenance, distinct from human operator steering).',
+          },
+          by: { type: 'string', description: 'Optional author label for advisory steering note.' },
+          expected_protocol_epoch: {
+            type: 'integer',
+            minimum: 1,
+            description: 'Optional guard for action="steer": reject if study protocol_epoch has moved.',
+          },
+          expires_in_seconds: {
+            type: 'integer',
+            minimum: 60,
+            maximum: 86400,
+            description: 'Optional TTL in seconds for action="steer" advisory notes.',
+          },
+          idempotency_key: {
+            type: 'string',
+            maxLength: 128,
+            description: 'Optional deduplication key for action="steer" (safe retries from scheduled monitors).',
+          },
           run_id: { type: 'string', description: 'Required for action="adopt_baseline": baseline run ID.' },
         },
         ['study_id', 'action'],
@@ -269,7 +290,7 @@ export function buildCoreMcpTools(options: { requireProjectRoot: boolean }): Mcp
         destructiveHint: false,
         idempotentHint: false,
       },
-      _meta: { ui: { visibility: ['model'] } },
+      _meta: { ui: { resourceUri: RUN_CARD_URI, visibility: ['model'] } },
       inputSchema: withProjectRootSchema(
         reqRoot,
         {
@@ -295,7 +316,7 @@ export function buildCoreMcpTools(options: { requireProjectRoot: boolean }): Mcp
         destructiveHint: false,
         idempotentHint: false,
       },
-      _meta: { ui: { visibility: ['model'] } },
+      _meta: { ui: { resourceUri: RUN_CARD_URI, visibility: ['model'] } },
       inputSchema: withProjectRootSchema(
         reqRoot,
         {
@@ -336,7 +357,7 @@ export function buildCoreMcpTools(options: { requireProjectRoot: boolean }): Mcp
         destructiveHint: false,
         idempotentHint: true,
       },
-      _meta: { ui: { visibility: ['model', 'app'] } },
+      _meta: { ui: { resourceUri: RUN_CARD_URI, visibility: ['model', 'app'] } },
       inputSchema: withProjectRootSchema(
         reqRoot,
         {
@@ -600,6 +621,103 @@ export function buildCoreMcpTools(options: { requireProjectRoot: boolean }): Mcp
         since_seq: { type: 'integer', minimum: 0, description: 'Optional event sequence cursor.' },
         limit: { type: 'integer', minimum: 1, maximum: 200, description: 'Maximum events (default 50).' },
       }),
+    },
+    {
+      name: 'mlstack_challenge_status',
+      description:
+        'Inspect the lifecycle state (pending, consumed, expired, superseded, or not_found) of a remote approval challenge without exposing tokens, nonces, or receipts (read-only).',
+      requiredScope: 'read',
+      annotations: {
+        title: 'Challenge Lifecycle Status',
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+      },
+      _meta: { ui: { visibility: ['model', 'app'] } },
+      inputSchema: withProjectRootSchema(
+        reqRoot,
+        {
+          challenge_id: { type: 'string', description: 'Remote approval challenge ID (chlg-...).' },
+        },
+        ['challenge_id'],
+      ),
+    },
+    {
+      name: 'mlstack_run_diagnostics',
+      description:
+        'Read structured run diagnostics, ranked error slices (aggregate metadata by default), watchdog events, and independent 4-cell outcomes (read-only).',
+      requiredScope: 'read',
+      annotations: {
+        title: 'Run Diagnostics & Error Slices',
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+      },
+      _meta: { ui: { visibility: ['model', 'app'] } },
+      inputSchema: withProjectRootSchema(
+        reqRoot,
+        {
+          run_id: { type: 'string', description: 'Target run ID.' },
+          include_worst_examples: {
+            type: 'boolean',
+            description: 'Include bounded sanitized worst-example snippets per slice (default: false).',
+          },
+        },
+        ['run_id'],
+      ),
+    },
+    {
+      name: 'mlstack_study_delta',
+      description:
+        'Incremental study-wide monitoring delta across the study, its runs, and its jobs since a sequence cursor, with explicit controller reachability, active job heartbeat freshness, budget usage, and actionable alerts (read-only).',
+      requiredScope: 'read',
+      annotations: {
+        title: 'Study Monitoring Delta',
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+      },
+      _meta: { ui: { visibility: ['model', 'app'] } },
+      inputSchema: withProjectRootSchema(
+        reqRoot,
+        {
+          study_id: { type: 'string', description: 'Target study ID.' },
+          since_seq: { type: 'integer', minimum: 0, description: 'Return events strictly after this event seq.' },
+          limit: { type: 'integer', minimum: 1, maximum: 200, description: 'Maximum events to return (default 50).' },
+        },
+        ['study_id'],
+      ),
+    },
+    {
+      name: 'mlstack_study_next_packet',
+      description:
+        'Build a strictly read-only, sanitized, byte-bounded projection of the context-resetting study state packet (zero side effects: never consumes steering notes, mutates budgets, or creates worktrees).',
+      requiredScope: 'read',
+      annotations: {
+        title: 'Study Next-Turn State Packet',
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+      },
+      _meta: { ui: { visibility: ['model'] } },
+      inputSchema: withProjectRootSchema(
+        reqRoot,
+        {
+          study_id: { type: 'string', description: 'Target study ID.' },
+          detail: {
+            type: 'string',
+            enum: ['compact', 'standard'],
+            description: 'Level of detail (default: compact).',
+          },
+          max_bytes: {
+            type: 'integer',
+            minimum: 2048,
+            maximum: 65536,
+            description: 'Maximum JSON payload size in UTF-8 bytes (default: 16384).',
+          },
+        },
+        ['study_id'],
+      ),
     },
     {
       name: 'mlstack_decision_report',

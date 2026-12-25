@@ -7,20 +7,42 @@ import { EmptyState } from './ui/PanelState.js';
 export type RunEvidenceTab = 'metrics' | 'logs' | 'diff';
 
 export interface RunEvidenceProps {
+  header?: React.ReactNode;
+  runName?: string;
+  parentName?: string;
   runId: string;
   tab: RunEvidenceTab;
   evidence: ResolvedRunEvidenceView;
   metrics: React.ReactNode;
   theme?: 'dark' | 'light';
+  diffAgainst?: 'parent' | 'base';
+  onDiffAgainstChange?: (against: 'parent' | 'base') => void;
   onTabChange: (tab: RunEvidenceTab) => void;
   onRefresh: () => void;
   onLoadFullDiff?: () => void;
   fullDiffRequested?: boolean;
 }
 
-export function RunEvidence({ runId, tab, evidence, metrics, theme, onTabChange, onRefresh, onLoadFullDiff, fullDiffRequested = false }: RunEvidenceProps) {
+export function RunEvidence({
+  header,
+  runName,
+  parentName,
+  runId,
+  tab,
+  evidence,
+  metrics,
+  theme,
+  diffAgainst = 'parent',
+  onDiffAgainstChange,
+  onTabChange,
+  onRefresh,
+  onLoadFullDiff,
+  fullDiffRequested = false,
+}: RunEvidenceProps) {
   const diff = evidence.diff?.run_id === runId ? evidence.diff : null;
   const logs = evidence.logs?.run_id === runId ? evidence.logs : null;
+  const activeAgainst = diff?.against ?? diffAgainst;
+  const canToggleBase = Boolean(onDiffAgainstChange && (diff?.can_diff_base || activeAgainst === 'base'));
 
   function unavailable(kind: 'diff' | 'logs', error: string | null) {
     const description = kind === 'diff'
@@ -40,11 +62,14 @@ export function RunEvidence({ runId, tab, evidence, metrics, theme, onTabChange,
     <Tabs.Root value={tab} onValueChange={next => {
       if (next === 'metrics' || next === 'logs' || next === 'diff') onTabChange(next);
     }}>
-      <Tabs.List className="tabs" aria-label="Selected run evidence">
-        <Tabs.Tab value="metrics" className={`tab-btn ${tab === 'metrics' ? 'active' : ''}`}>Metrics</Tabs.Tab>
-        <Tabs.Tab value="logs" className={`tab-btn ${tab === 'logs' ? 'active' : ''}`}>Logs</Tabs.Tab>
-        <Tabs.Tab value="diff" className={`tab-btn ${tab === 'diff' ? 'active' : ''}`}>Diff</Tabs.Tab>
-      </Tabs.List>
+      <div className="run-heading">
+        {header}
+        <Tabs.List className="tabs" aria-label="Selected run evidence">
+          <Tabs.Tab value="metrics" className={`tab-btn ${tab === 'metrics' ? 'active' : ''}`}>Metrics</Tabs.Tab>
+          <Tabs.Tab value="logs" className={`tab-btn ${tab === 'logs' ? 'active' : ''}`}>Logs</Tabs.Tab>
+          <Tabs.Tab value="diff" className={`tab-btn ${tab === 'diff' ? 'active' : ''}`}>Diff</Tabs.Tab>
+        </Tabs.List>
+      </div>
       <Tabs.Panel value="metrics" keepMounted>{metrics}</Tabs.Panel>
       {tab === 'logs' && <Tabs.Panel value="logs">
         {evidence.loading ? <p className="muted" role="status">Loading logs for {runId}…</p> :
@@ -73,17 +98,53 @@ export function RunEvidence({ runId, tab, evidence, metrics, theme, onTabChange,
         {evidence.loading && !diff ? <p className="muted" role="status">Loading evidence diff for {runId}…</p> :
           !diff ? unavailable('diff', evidence.diffError) : (
             <>
-              <div className="row" style={{ marginBottom: 8, flexWrap: 'wrap' }}>
-                <span className="mono muted">run: {runId}</span>
-                {diff.parent_run_id && <span className="mono muted">parent: {diff.parent_run_id}</span>}
-                {diff.worktree_branch && <span className="badge">{diff.worktree_branch}</span>}
-                {diff.mutable_diff && (
-                  <span className="badge badge-accent">
-                    {diff.mutable_diff.files_changed} files (+{diff.mutable_diff.lines_added}/-{diff.mutable_diff.lines_removed})
-                    {diff.mutable_diff.mutable_paths_only ? ' · mutable paths' : ''}
-                  </span>
-                )}
-                <button type="button" className="btn-compact" onClick={onRefresh} disabled={evidence.loading}>Refresh diff</button>
+              <div className="row" style={{ marginBottom: 10, justifyContent: 'space-between', flexWrap: 'wrap' }}>
+                <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+                  <strong>
+                    {runName ?? runId}
+                    {activeAgainst === 'base'
+                      ? ' compared with study base'
+                      : diff.parent_run_id && ` compared with ${parentName ?? diff.parent_run_id}`}
+                  </strong>
+                  <span className="mono muted">run: {runId}</span>
+                  {activeAgainst === 'base' && diff.base_ref && <span className="mono muted">base: {diff.base_ref}</span>}
+                  {activeAgainst !== 'base' && diff.parent_run_id && <span className="mono muted">parent: {diff.parent_run_id}</span>}
+                  {diff.worktree_branch && <span className="mono muted">{diff.worktree_branch}</span>}
+                  {(diff.mutable_diff || diff.diff_stats) && (() => {
+                    const stats = diff.mutable_diff ?? diff.diff_stats!;
+                    return (
+                      <span className="muted mono">
+                        {stats.files_changed} {stats.files_changed === 1 ? 'file' : 'files'} (+{stats.lines_added}/-{stats.lines_removed})
+                        {diff.mutable_diff?.mutable_paths_only ? ' · mutable paths' : ''}
+                      </span>
+                    );
+                  })()}
+                </div>
+                <div className="row" style={{ gap: 6 }}>
+                  {canToggleBase && (
+                    <span className="chart-ctrl-group" role="group" aria-label="Diff base selector">
+                      <button
+                        type="button"
+                        className={`seg-btn${activeAgainst !== 'base' ? ' active' : ''}`}
+                        aria-pressed={activeAgainst !== 'base'}
+                        disabled={evidence.loading}
+                        onClick={() => onDiffAgainstChange?.('parent')}
+                      >
+                        vs parent
+                      </button>
+                      <button
+                        type="button"
+                        className={`seg-btn${activeAgainst === 'base' ? ' active' : ''}`}
+                        aria-pressed={activeAgainst === 'base'}
+                        disabled={evidence.loading}
+                        onClick={() => onDiffAgainstChange?.('base')}
+                      >
+                        vs study base
+                      </button>
+                    </span>
+                  )}
+                  <button type="button" className="btn-compact" onClick={onRefresh} disabled={evidence.loading}>Refresh diff</button>
+                </div>
               </div>
               {evidence.diffError && (
                 <div className="check-item" role="alert" style={{ marginBottom: 8 }}>
@@ -115,11 +176,30 @@ export function RunEvidence({ runId, tab, evidence, metrics, theme, onTabChange,
                 </div>
               )}
               {diff.patch ? <DiffView patch={diff.patch} theme={theme} label={`Diff for ${runId}`} /> : (
-                <pre className="diff-box">
-                  {(diff.mutable_diff?.files_changed ?? diff.diff_stats?.files_changed ?? 0) > 0
-                    ? '(Patch text unavailable for this run)'
-                    : '(No code changes recorded for this run)'}
-                </pre>
+                <div className="empty-diff-note">
+                  <pre className="diff-box">
+                    {diff.diff_error
+                      ? `(${diff.diff_error})`
+                      : (diff.mutable_diff?.files_changed ?? diff.diff_stats?.files_changed ?? 0) > 0
+                        ? '(Patch text unavailable for this run)'
+                        : activeAgainst === 'base'
+                          ? '(No code changes recorded against study base)'
+                          : '(No code changes recorded for this run)'}
+                  </pre>
+                  {canToggleBase && activeAgainst !== 'base' && (
+                    <div className="row" style={{ marginTop: 8 }}>
+                      <span className="muted">Replicate runs often inherit code from their parent.</span>
+                      <button
+                        type="button"
+                        className="btn-compact"
+                        disabled={evidence.loading}
+                        onClick={() => onDiffAgainstChange?.('base')}
+                      >
+                        View diff vs study base
+                      </button>
+                    </div>
+                  )}
+                </div>
               )}
             </>
           )}

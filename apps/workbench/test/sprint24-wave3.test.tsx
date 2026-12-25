@@ -466,8 +466,8 @@ test('Sprint 24 Wave 3 (3): ReadinessCard collapses when approved, shows human-r
       );
     });
     const barText = env.host.textContent ?? '';
-    assert.match(barText, /1 free slot/);
-    assert.match(barText, /GPUs 0, 1/);
+    assert.match(barText, /1 of 2 slots available/);
+    assert.match(barText, /GPU 1 free.*GPU 0 leased/);
     assert.doesNotMatch(barText, /free_slots=/);
   } finally {
     await act(async () => root.unmount());
@@ -588,13 +588,14 @@ test('Sprint 24 Wave 3 (4): DiffWorkerPoolProvider, ChartsAndTree axes/tooltips,
         ],
         rows: [],
       },
-      jobs: [],
+      jobs: [{ id: 'job-1', run_id: 'run-2', status: 'exited', telemetry: { peak_vram_mib: 679 } }],
     };
     await act(async () => {
       root.render(
         React.createElement(ChartsAndTree, {
           reportData,
-          tree: [],
+          tree: [{ id: 'run-2', name: 'lr-tuned', status: 'completed', metric: 'val_loss',
+            parent_run_id: null, protocol_epoch: 1, diagnostics_flags: ['loss_decreasing'], children: [] }],
           selectedRunId: null,
           onSelectRun: () => {},
         }),
@@ -602,14 +603,19 @@ test('Sprint 24 Wave 3 (4): DiffWorkerPoolProvider, ChartsAndTree axes/tooltips,
     });
     assert.ok(env.host.querySelectorAll('.chart-x-tick').length >= 4, 'Charts must render X-axis ticks');
     assert.ok(env.host.querySelectorAll('.chart-y-tick').length >= 10, 'Charts must render Y-axis ticks');
-    const trajPoint = env.host.querySelector<SVGCircleElement>('circle[aria-label="Select run lr-tuned (run-2)"]')!;
+    const trajPoint = env.host.querySelector<SVGCircleElement>('circle[aria-label^="Select run lr-tuned (run-2)"]')!;
     assert.ok(trajPoint);
+    assert.match(trajPoint.getAttribute('aria-label') ?? '', /val_loss 1.4/);
+    assert.match(env.host.textContent ?? '', /Device assignment unavailable/);
+    assert.equal(env.host.querySelectorAll('.plot-key').length, 2);
+    assert.match(env.host.querySelector('.tree-row')?.textContent ?? '', /loss_decreasing/);
+    assert.equal(Boolean(env.host.querySelector('.tree-row .badge-warn')), false);
     await act(async () => {
       trajPoint.dispatchEvent(new env.dom.window.MouseEvent('mouseover', { bubbles: true }));
     });
     assert.match(env.host.querySelector('[data-testid="trajectory-tooltip"]')?.textContent ?? '', /lr-tuned.*val_loss=1\.4/);
 
-    const paretoPoint = env.host.querySelector<SVGCircleElement>('circle[aria-label="Select Pareto run lr-tuned (run-2)"]')!;
+    const paretoPoint = env.host.querySelector<SVGCircleElement>('circle[aria-label^="Select Pareto run lr-tuned (run-2)"]')!;
     await act(async () => {
       paretoPoint.dispatchEvent(new env.dom.window.MouseEvent('mouseover', { bubbles: true }));
     });

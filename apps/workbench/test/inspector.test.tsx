@@ -235,6 +235,13 @@ test('final-only, genuine zero, ingestion error, and failed/missing-telemetry ru
     assert.match(host.textContent!, /Live \(2s\)/);
     assert.equal(Boolean(svg.closest('details')), false);
 
+    assert.equal(svg.getAttribute('aria-label'), 'val_loss by training step');
+    assert.ok(host.querySelector('.run-workspace .run-browser .run-list'));
+    assert.ok(host.querySelector('.run-inspection .run-heading .selected-run'));
+    assert.ok(host.querySelector('.metric-latest')?.nextElementSibling === svg);
+    await renderInspector({ ...streamingDetail, step_provenance: 'observation_order' }, [makeRunItem()]);
+    assert.equal(host.querySelector('.chart-svg')?.getAttribute('aria-label'), 'val_loss by observation index');
+
     // 4. Ingestion error remains distinguishable from process completion.
     const errDetail = makeDetail({
       run: { ...makeDetail().run, status: 'completed', ingestion: 'error', ingestion_error: 'Malformed JSONL at line 4' },
@@ -324,7 +331,7 @@ test('final-only, genuine zero, ingestion error, and failed/missing-telemetry ru
     assert.ok(cmpEl);
     assert.match(cmpEl.textContent!, /Bootstrap CI requires at least 5 paired seeds/);
     assert.match(cmpEl.textContent!, /delta=-0\.3/);
-    assert.match(cmpEl.textContent!, /1 files \(\+3\/-1\)/);
+    assert.match(cmpEl.textContent!, /1 file \(\+3\/-1\)/);
   } finally {
     await act(async () => root.unmount());
     window.close();

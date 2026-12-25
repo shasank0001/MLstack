@@ -10,6 +10,7 @@ import type { ResolvedExternalProject } from './project.js';
 
 export interface McpHost {
   readonly transport: 'stdio' | 'http';
+  readonly accessMode?: 'read' | 'write';
   readonly requireProjectRoot: boolean;
   readonly instructions: string;
   readonly mlctlEntrypoint: string;

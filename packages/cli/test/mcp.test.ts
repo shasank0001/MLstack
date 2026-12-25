@@ -183,6 +183,10 @@ test('mlctl mcp stdio enforces tool allowlist, stdout purity, project_root pin, 
       'mlstack_run_diff',
       'mlstack_logs',
       'mlstack_events',
+      'mlstack_challenge_status',
+      'mlstack_run_diagnostics',
+      'mlstack_study_delta',
+      'mlstack_study_next_packet',
       'mlstack_decision_report',
       'mlstack_memory',
       'mlstack_study_report',
@@ -1309,6 +1313,9 @@ test('Phase 8C.1: MCP Apps resources/list, resources/read, offline CSP complianc
       assert.equal(byName.get('mlstack_compare')?._meta?.ui?.resourceUri, 'ui://mlstack/compare-view');
       assert.equal(byName.get('mlstack_decision_preview')?._meta?.ui?.resourceUri, 'ui://mlstack/decision-report');
       assert.equal(byName.get('mlstack_decision_report')?._meta?.ui?.resourceUri, 'ui://mlstack/decision-report');
+      assert.equal(byName.get('mlstack_run_propose')?._meta?.ui?.resourceUri, 'ui://mlstack/run-card');
+      assert.equal(byName.get('mlstack_run_show')?._meta?.ui?.resourceUri, 'ui://mlstack/run-card');
+      assert.equal(byName.get('mlstack_study_protocol_change_propose')?._meta?.ui?.resourceUri, 'ui://mlstack/run-card');
 
       const resList = await client.request('resources/list');
       const resources = (
@@ -1319,6 +1326,7 @@ test('Phase 8C.1: MCP Apps resources/list, resources/read, offline CSP complianc
         'ui://mlstack/lineage-tree',
         'ui://mlstack/compare-view',
         'ui://mlstack/decision-report',
+        'ui://mlstack/run-card',
       ];
       assert.deepEqual(
         resources.map(r => r.uri),

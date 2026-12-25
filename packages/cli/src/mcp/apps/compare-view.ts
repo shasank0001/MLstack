@@ -19,28 +19,30 @@ export function renderCompareViewHtml(): string {
   </div>
   <div class="hdr-actions">
     <button id="refresh-btn" class="btn" type="button">Refresh</button>
+    <button id="expand-btn" class="btn btn-icon" type="button" aria-label="Toggle fullscreen">⤢</button>
   </div>
 </div>
 <div id="notice" class="notice" style="display:none"></div>
 <div id="kpis" class="grid"></div>
 <div id="ci-card" class="card" style="display:none">
   <div class="hdr" style="margin-bottom:4px">
-    <span style="font-weight:600;font-size:12.5px">Effect Size &amp; 95% Bootstrap CI</span>
-    <span id="ci-sub" class="muted" style="font-size:11px"></span>
+    <span class="sec-title">Effect Size &amp; 95% Bootstrap CI</span>
+    <span id="ci-sub" class="muted mono" style="font-size:11px"></span>
   </div>
   <div id="ci-plot" class="ci-wrap"></div>
 </div>
 <div id="warn-card" class="card" style="display:none">
-  <div style="font-weight:600;font-size:12px">Comparability Notes</div>
+  <div class="sec-title">Comparability Notes</div>
   <ul id="warn-list" class="warn-list"></ul>
 </div>
 <div class="card">
-  <div style="font-weight:600;font-size:12.5px;margin-bottom:6px">Matched Replicates</div>
+  <div class="sec-title" style="margin-bottom:6px">Matched Replicates</div>
   <div id="runs-table" class="muted">Waiting for comparison result...</div>
 </div>
 `,
     scriptBody: `
 let lastArgs = null;
+let projectRoot = null;
 const $ = (id) => document.getElementById(id);
 
 function showNotice(msg, isErr) {
@@ -64,35 +66,27 @@ function renderCiPlot(data) {
     $('ci-plot').innerHTML = '<div class="muted">' + MLStackBridge.esc(data.ci_omitted_reason || 'Insufficient replicates for 95% CI (point delta: ' + MLStackBridge.fmtNum(delta, 4) + ')') + '</div>';
     return;
   }
-  const lo = ci.lower, hi = ci.upper, pt = typeof delta === 'number' ? delta : (lo + hi) / 2;
-  $('ci-sub').textContent = '[' + MLStackBridge.fmtNum(lo, 4) + ', ' + MLStackBridge.fmtNum(hi, 4) + ']';
-  const minV = Math.min(0, lo, pt);
-  const maxV = Math.max(0, hi, pt);
-  const span = Math.max(1e-6, maxV - minV);
-  const pad = span * 0.15;
-  const domMin = minV - pad, domMax = maxV + pad;
-  const W = 520, H = 68, PL = 28, PR = 28;
-  const sx = (v) => PL + ((v - domMin) / (domMax - domMin)) * (W - PL - PR);
-  const xZero = sx(0).toFixed(1), xLo = sx(lo).toFixed(1), xHi = sx(hi).toFixed(1), xPt = sx(pt).toFixed(1);
-  const improved = data.direction === 'minimize' ? pt < 0 : pt > 0;
-  const col = improved ? 'var(--ok)' : 'var(--err)';
-  $('ci-plot').innerHTML =
-    '<svg viewBox="0 0 ' + W + ' ' + H + '" style="width:100%;height:auto;display:block">'
-    + '<line x1="' + PL + '" y1="30" x2="' + (W - PR) + '" y2="30" stroke="var(--border)" stroke-width="1.5" />'
-    + '<line x1="' + xZero + '" y1="10" x2="' + xZero + '" y2="48" stroke="var(--muted)" stroke-dasharray="3,3" stroke-width="1.2" />'
-    + '<text x="' + xZero + '" y="62" text-anchor="middle">0</text>'
-    + '<line x1="' + xLo + '" y1="30" x2="' + xHi + '" y2="30" stroke="' + col + '" stroke-width="5" stroke-linecap="round" />'
-    + '<circle cx="' + xPt + '" cy="30" r="5.5" fill="' + col + '" stroke="var(--bg)" stroke-width="1.5" />'
-    + '<text x="' + xLo + '" y="16" text-anchor="middle">' + MLStackBridge.fmtNum(lo, 3) + '</text>'
-    + '<text x="' + xHi + '" y="16" text-anchor="middle">' + MLStackBridge.fmtNum(hi, 3) + '</text>'
-    + '</svg>';
+  $('ci-sub').textContent = '[' + MLStackBridge.fmtNum(ci.lower, 4) + ', ' + MLStackBridge.fmtNum(ci.upper, 4) + ']';
+  $('ci-plot').innerHTML = MLStackBridge.forestPlotSvg({ ci, delta, direction: data.direction });
+}
+
+function wireReplicateLinks() {
+  const tbl = $('runs-table');
+  if (!tbl || typeof tbl.querySelectorAll !== 'function') return;
+  tbl.querySelectorAll('button[data-run-id]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const id = btn.getAttribute('data-run-id');
+      if (id) void MLStackBridge.inspectRun(id, { projectRoot });
+    });
+  });
 }
 
 function renderData(data) {
   if (!data || typeof data !== 'object') return;
+  if (data.project_root) projectRoot = data.project_root;
   $('title').textContent = 'Comparison · ' + (data.metric || 'metric') + ' (' + (data.direction || '') + ')';
   const cb = $('compat-badge');
-  cb.textContent = data.compatibility || 'unknown';
+  cb.textContent = MLStackBridge.glyph(data.compatibility) + ' ' + (data.compatibility || 'unknown');
   cb.className = 'badge ' + MLStackBridge.statusTone(data.compatibility === 'comparable' ? 'ok' : (data.compatibility === 'incompatible' ? 'err' : 'warn'));
   if (data.comparability_tier) {
     const tb = $('tier-badge');
@@ -139,19 +133,25 @@ function renderData(data) {
   if (rows === 0) {
     $('runs-table').innerHTML = '<div class="muted">No numeric replicate values recorded.</div>';
   } else {
+    const runBtn = (entry) => {
+      const id = entry && (entry.run_id || entry.id);
+      if (!id) return '—';
+      return '<button class="run-link mono" type="button" data-run-id="' + MLStackBridge.esc(id) + '"><span class="run-link-name">' + MLStackBridge.esc(id) + '</span></button>';
+    };
     let html = '<table><thead><tr><th>#</th><th>Baseline Run</th><th>Base Val</th><th>Candidate Run</th><th>Cand Val</th><th>Delta</th></tr></thead><tbody>';
     for (let i = 0; i < rows; i++) {
       const b = baseVals[i], c = candVals[i];
       const d = b && c && typeof b.value === 'number' && typeof c.value === 'number' ? c.value - b.value : null;
-      html += '<tr><td>' + (i + 1) + '</td>'
-        + '<td class="mono">' + MLStackBridge.esc(b ? (b.run_id || b.id) : '—') + '</td>'
-        + '<td class="mono">' + MLStackBridge.fmtNum(b && b.value, 4) + '</td>'
-        + '<td class="mono">' + MLStackBridge.esc(c ? (c.run_id || c.id) : '—') + '</td>'
-        + '<td class="mono">' + MLStackBridge.fmtNum(c && c.value, 4) + '</td>'
-        + '<td class="mono">' + (d != null ? (d >= 0 ? '+' : '') + MLStackBridge.fmtNum(d, 4) : '—') + '</td></tr>';
+      html += '<tr><td class="num">' + (i + 1) + '</td>'
+        + '<td>' + runBtn(b) + '</td>'
+        + '<td class="num">' + MLStackBridge.fmtNum(b && b.value, 4) + '</td>'
+        + '<td>' + runBtn(c) + '</td>'
+        + '<td class="num">' + MLStackBridge.fmtNum(c && c.value, 4) + '</td>'
+        + '<td class="num">' + (d != null ? (d >= 0 ? '+' : '') + MLStackBridge.fmtNum(d, 4) : '—') + '</td></tr>';
     }
     html += '</tbody></table>';
     $('runs-table').innerHTML = html;
+    wireReplicateLinks();
   }
   MLStackBridge.reportHeight();
 }
@@ -172,7 +172,13 @@ async function refresh() {
 }
 
 $('refresh-btn').addEventListener('click', () => void refresh());
-MLStackBridge.onToolInput((args) => { if (args) lastArgs = args; });
+MLStackBridge.bindExpandButton('expand-btn');
+MLStackBridge.onToolInput((args) => {
+  if (args) {
+    lastArgs = args;
+    if (args.project_root) projectRoot = args.project_root;
+  }
+});
 MLStackBridge.onToolResult((payload) => { if (payload) renderData(payload); });
 `,
   });

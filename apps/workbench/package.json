@@ -12,6 +12,8 @@
   "dependencies": {
     "@assistant-ui/react": "0.15.40",
     "@base-ui/react": "^1.10.0",
+    "@fontsource/ibm-plex-mono": "^5.3.2",
+    "@fontsource/ibm-plex-sans": "^5.3.1",
     "@pierre/diffs": "^1.7.3",
     "highlight.js": "11.13.0",
     "lucide-react": "^1.94.0",

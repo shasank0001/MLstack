@@ -30,7 +30,7 @@ test('shared Auto Mode controls require an agent for Start only', async () => {
     assert.equal(button('Start Auto Mode').disabled, true);
     button('Start Auto Mode').click();
     assert.equal(starts, 0);
-    assert.equal(button('Pause').disabled, false);
+    assert.equal(button('Pause study').disabled, false);
     props.agentAvailable = true;
     await render();
     button('Start Auto Mode').click();
@@ -42,7 +42,8 @@ test('shared Auto Mode controls require an agent for Start only', async () => {
       last_error: null, turns_executed: 1,
     };
     await render();
-    button('Stop Auto Mode').click();
+    assert.match(host.textContent ?? '', /Study · active.*Coordinator · running/);
+    await act(async () => button('Stop Auto Mode').click());
     assert.equal(stops, 1);
   } finally {
     await act(async () => root.unmount());

@@ -337,6 +337,8 @@ test('Sprint 16 UI (3): AutoModeBar displays budget, occupancy, steering status,
     const text = host.textContent ?? '';
     assert.match(text, /Budget runs: 3\/10/);
     assert.match(text, /Queued: Waiting for GPU 0/);
+    assert.equal(host.querySelectorAll('.budget-usage progress').length, 2);
+    assert.match(text, /GPU 0 leased/);
     assert.match(text, /GPU 84%/);
     assert.match(text, /VRAM 4096 MiB/);
     assert.match(text, /Detached jobs continue running independently/);
@@ -421,7 +423,8 @@ test('Sprint 16 UI (4): morning summary renders full metrics/caveats/honest miss
       },
       comparison: {
         compatibility: 'comparable',
-        comparability_tier: 'strict_matched',
+        comparability_tier: 'label_matched_budget_differs',
+        warnings: ['Different evaluation step/budget across runs: 300 vs 500'],
         n: 1,
         paired: true,
         delta: 0.21,
@@ -519,10 +522,13 @@ test('Sprint 16 UI (4): morning summary renders full metrics/caveats/honest miss
     assert.match(text, /epoch 2/);
     assert.match(text, /Inspected: run-other/);
     assert.match(text, /Recommended: run-win/);
+    assert.match(text, /Observed pairwise win rate/);
+    assert.match(host.querySelector('.decision-report .banner-warn')?.textContent ?? '', /300 vs 500/);
+    assert.ok(text.indexOf('300 vs 500') < text.indexOf('Compare representative run'));
     assert.match(text, /CI omitted \(n < 5\)/);
 
     const btn = (label: string) => [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === label)!;
-    await act(async () => { btn('Compare baseline vs recommended').click(); });
+    await act(async () => { btn('Compare representative run').click(); });
     assert.deepEqual(comparedPair, ['run-base', 'run-win']);
 
     const command = fullDecision.report.apply_command;
