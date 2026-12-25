@@ -605,23 +605,36 @@ const MLStackBridge = (() => {
       + '</svg>';
   }
 
+  function shellQuoteArgv(argv) {
+    if (!Array.isArray(argv)) return '';
+    return argv.map(arg => {
+      const s = String(arg == null ? '' : arg);
+      if (/^[A-Za-z0-9_@%+=:,./-]+$/.test(s)) return s;
+      return "'" + s.replace(/'/g, "'\\''") + "'";
+    }).join(' ');
+  }
+
   function outcomesHtml(run, job, outcomes) {
     const r = run || {};
     const j = job || {};
     const out = outcomes || {};
     const procObj = out.process || {};
-    const ingObj = out.metric_ingestion || out.metrics || {};
-    const capObj = out.artifact_capture || out.artifacts || {};
+    const ingObj = out.ingestion || out.metric_ingestion || out.metrics || {};
+    const capObj = out.capture || out.artifact_capture || out.artifacts || {};
     const pubObj = out.publication || out.sink || {};
 
-    const procState = procObj.status || r.status || j.status || 'unknown';
+    const procState = procObj.run_status || procObj.status || r.status || j.status || 'unknown';
     const exitCode = procObj.exit_code != null ? procObj.exit_code : j.exit_code;
     const procLabel = exitCode != null ? procState + ' (' + exitCode + ')' : procState;
 
-    const ingState = ingObj.status || ingObj.ingestion || r.ingestion || 'none';
+    const ingErr = ingObj.error || r.ingestion_error;
+    const ingState = ingErr ? 'error' : (ingObj.status || ingObj.ingestion || r.ingestion || 'none');
 
     const capErr = capObj.error || r.capture_error;
-    const capState = capObj.status || (capErr ? 'failed' : ((capObj.captured || r.capture) ? 'captured' : 'none'));
+    const rawCapStatus = capObj.status || (r.capture && r.capture.status) || null;
+    const capState = (capErr || rawCapStatus === 'error' || rawCapStatus === 'failed')
+      ? 'failed'
+      : (rawCapStatus || ((capObj.captured || r.capture) ? 'captured' : 'none'));
 
     const sinkMap = pubObj.sinks || pubObj.sink_status || r.sink_status || {};
     const sinkStatuses = Object.values(sinkMap).map(v => (v && typeof v === 'object' ? v.status : v)).filter(Boolean);
@@ -688,8 +701,10 @@ const MLStackBridge = (() => {
         document.addEventListener('visibilitychange', onVis);
       }
     } catch {}
+    let unreg = () => {};
     const stop = () => {
       stopped = true;
+      unreg();
       if (timer) { clearTimeout(timer); activeTimers.delete(timer); timer = null; }
       try {
         if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
@@ -697,7 +712,7 @@ const MLStackBridge = (() => {
         }
       } catch {}
     };
-    registerCleanup(stop);
+    unreg = registerCleanup(stop);
     schedule();
     return stop;
   }
@@ -989,6 +1004,7 @@ const MLStackBridge = (() => {
     closeDrawer,
     esc,
     fmtNum,
+    shellQuoteArgv,
     statusTone,
     glyph,
     statusHtml,

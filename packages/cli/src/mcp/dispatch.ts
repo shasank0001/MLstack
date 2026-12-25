@@ -6,8 +6,8 @@ import {
   evaluateStudyReadiness,
   finalPrimaryMetric,
   getRemoteApprovalChallenge,
-  hasTrustedRemoteApprovers,
   listRunCheckpoints,
+  loadTrustedApproverKeys,
   metricPoints,
   mintRemoteApprovalChallenge,
   readLiveMetrics,
@@ -223,15 +223,16 @@ function maybeMintRemoteApproval(
   store: Store,
   input: { action: RemoteApprovalAction; targetId: string; studyId?: string },
 ): RemoteApprovalMintResult {
-  if (!hasTrustedRemoteApprovers()) {
-    return {
-      remote_approval_status: {
-        status: 'no_trusted_approvers',
-        reason: 'No trusted Ed25519 approver keys are configured on this host (run `mlctl auth trust <pubkey>` to enable remote cryptographic approval).',
-      },
-    };
-  }
   try {
+    const loaded = loadTrustedApproverKeys();
+    if (loaded.keys.length === 0) {
+      return {
+        remote_approval_status: {
+          status: 'no_trusted_approvers',
+          reason: 'No trusted Ed25519 approver keys are configured on this host (run `mlctl auth trust <pubkey>` to enable remote cryptographic approval).',
+        },
+      };
+    }
     const minted = mintRemoteApprovalChallenge(store, input);
     return {
       remote_approval: {
@@ -668,22 +669,34 @@ export async function dispatchMcpRequest(
           case 'steer': {
             const note = typeof args.note === 'string' ? args.note.trim() : '';
             if (!note) return errTool('note is required for action="steer"');
+            if (note.length > 2000) {
+              return errTool('note must be at most 2000 characters');
+            }
             const by =
               typeof args.by === 'string' && args.by.trim() ? args.by.trim() : 'mcp';
-            const expectedProtocolEpoch =
-              typeof args.expected_protocol_epoch === 'number' &&
-              Number.isInteger(args.expected_protocol_epoch) &&
-              args.expected_protocol_epoch >= 1
-                ? args.expected_protocol_epoch
-                : undefined;
-            const expiresInSec =
-              typeof args.expires_in_seconds === 'number' && Number.isFinite(args.expires_in_seconds)
-                ? Math.max(60, Math.min(86400, Math.floor(args.expires_in_seconds)))
-                : undefined;
-            const expiresAt =
-              expiresInSec !== undefined
-                ? new Date(Date.now() + expiresInSec * 1000).toISOString()
-                : undefined;
+            let expectedProtocolEpoch: number | undefined;
+            if (args.expected_protocol_epoch !== undefined) {
+              if (
+                typeof args.expected_protocol_epoch !== 'number' ||
+                !Number.isInteger(args.expected_protocol_epoch) ||
+                args.expected_protocol_epoch < 1
+              ) {
+                return errTool('expected_protocol_epoch must be a positive integer >= 1');
+              }
+              expectedProtocolEpoch = args.expected_protocol_epoch;
+            }
+            let expiresAt: string | undefined;
+            if (args.expires_in_seconds !== undefined) {
+              if (
+                typeof args.expires_in_seconds !== 'number' ||
+                !Number.isFinite(args.expires_in_seconds) ||
+                args.expires_in_seconds < 60 ||
+                args.expires_in_seconds > 86400
+              ) {
+                return errTool('expires_in_seconds must be a number between 60 and 86400');
+              }
+              expiresAt = new Date(Date.now() + Math.floor(args.expires_in_seconds) * 1000).toISOString();
+            }
             const idempotencyKey =
               typeof args.idempotency_key === 'string' && args.idempotency_key.trim()
                 ? args.idempotency_key.trim().slice(0, 128)
@@ -1469,8 +1482,10 @@ export async function dispatchMcpRequest(
                 error: run.ingestion_error ?? null,
               },
               artifacts: {
-                captured: Boolean(run.capture),
+                status: run.capture?.status ?? (run.capture_error ? 'error' : 'not_captured'),
+                captured: Boolean(run.capture && run.capture.status !== 'error' && !run.capture_error),
                 error: run.capture_error ?? null,
+                errors: run.capture?.errors ?? [],
               },
               sink: {
                 mlflow: run.mlflow ?? null,
@@ -1499,8 +1514,13 @@ export async function dispatchMcpRequest(
             ? Math.max(1, Math.min(200, Math.floor(args.limit)))
             : 50;
 
-        let controllerReachability: 'running' | 'idle' | 'unregistered' | 'unreachable' | 'unknown' =
-          'unknown';
+        let controllerReachability:
+          | 'running'
+          | 'paused'
+          | 'idle'
+          | 'unregistered'
+          | 'unreachable'
+          | 'unknown' = 'unknown';
         let autoModeState: Record<string, unknown> | null = null;
         if (host.getAutoModeStatus) {
           try {
@@ -1511,11 +1531,21 @@ export async function dispatchMcpRequest(
               controllerReachability = 'unregistered';
             } else {
               autoModeState = snap.auto_mode ?? null;
-              const isRunning = Boolean(
+              const stateStr = typeof autoModeState?.state === 'string' ? autoModeState.state : '';
+              const loopActive = Boolean(
                 autoModeState &&
-                  (autoModeState.running === true || autoModeState.state === 'running'),
+                  (autoModeState.loop_active === true ||
+                    autoModeState.running === true ||
+                    stateStr === 'running' ||
+                    stateStr === 'stopping'),
               );
-              controllerReachability = isRunning ? 'running' : 'idle';
+              if (stateStr === 'paused' || stateStr === 'paused_awaiting_approval') {
+                controllerReachability = 'paused';
+              } else if (loopActive) {
+                controllerReachability = 'running';
+              } else {
+                controllerReachability = 'idle';
+              }
             }
           } catch {
             controllerReachability = 'unknown';
@@ -1593,14 +1623,22 @@ export async function dispatchMcpRequest(
               message: `Run budget ${budget.runs_used}/${study.config.max_runs} (>=80%) consumed.`,
             });
           }
-          const failedEvents = delta.events.filter(e =>
-            /failed|watchdog|error/i.test(e.type),
-          );
+          const failedEvents = delta.events.filter(e => {
+            if (/failed|watchdog|error|unreconciled/i.test(e.type)) return true;
+            if (e.type === 'job.exited' && e.payload && typeof e.payload === 'object') {
+              const p = e.payload as { code?: unknown; exit_code?: unknown; signal?: unknown };
+              const exitCode = typeof p.code === 'number' ? p.code : p.exit_code;
+              if ((typeof exitCode === 'number' && exitCode !== 0) || p.signal != null) {
+                return true;
+              }
+            }
+            return false;
+          });
           if (failedEvents.length > 0) {
             alerts.push({
               code: 'failure_events_in_delta',
               severity: 'err',
-              message: `${failedEvents.length} failure/watchdog event(s) recorded since seq ${sinceSeq ?? 0}.`,
+              message: `${failedEvents.length} failure/crash/watchdog event(s) recorded since seq ${sinceSeq ?? 0}.`,
             });
           }
           return {
@@ -1613,7 +1651,8 @@ export async function dispatchMcpRequest(
             since_seq: sinceSeq ?? 0,
             next_seq: nextSeq,
             high_water_seq: delta.high_water_seq,
-            has_more: delta.has_more,
+            has_more: sinceSeq !== undefined ? delta.has_more : false,
+            ...(sinceSeq === undefined && delta.has_more ? { has_older: true } : {}),
             event_count: delta.events.length,
             events: delta.events.map(e => ({ ...e, payload: sanitizeEventPayload(e.payload) })),
             controller_reachability: controllerReachability,
@@ -1657,9 +1696,13 @@ export async function dispatchMcpRequest(
           const humanSteeringNotes = allUnconsumed.filter(
             n => ((n as SteeringNote & { source?: string }).source ?? 'human') === 'human',
           );
-          const advisoryNotes = allUnconsumed.filter(
-            n => (n as SteeringNote & { source?: string }).source === 'agent_advisory',
-          );
+          const advisoryNotes = allUnconsumed
+            .filter(n => (n as SteeringNote & { source?: string }).source === 'agent_advisory')
+            .map(n => ({
+              ...n,
+              author: sanitizePublicLogText(n.author).slice(0, 64),
+              note: sanitizePublicLogText(n.note).slice(0, 2000),
+            }));
 
           const snapshotId = createHash('sha256')
             .update(
@@ -1693,7 +1736,8 @@ export async function dispatchMcpRequest(
               }
             : null;
 
-          const truncatedFields: string[] = [];
+          const compactSlicedTree = detail === 'compact' && packet.runs_tree.length > 12;
+          const truncatedFields: string[] = compactSlicedTree ? ['runs_tree'] : [];
           const projected: Record<string, unknown> = {
             project_root: resolved.projectRoot,
             untrusted_output: true,
@@ -1715,7 +1759,7 @@ export async function dispatchMcpRequest(
             best_run: packet.best_run,
             latest_run: sanitizedLatest,
             total_runs_in_study: packet.total_runs_in_study,
-            runs_tree_truncated: packet.runs_tree_truncated,
+            runs_tree_truncated: Boolean(packet.runs_tree_truncated || compactSlicedTree),
             runs_tree: detail === 'compact' ? packet.runs_tree.slice(0, 12) : packet.runs_tree,
             promotable_candidates: packet.promotable_candidates,
             ...(packet.budget_summary ? { budget_summary: packet.budget_summary } : {}),
@@ -1724,32 +1768,65 @@ export async function dispatchMcpRequest(
             research_summary: packet.research_summary
               ? sanitizePublicLogText(packet.research_summary)
               : null,
-            truncated: false,
+            truncated: compactSlicedTree,
             truncated_fields: truncatedFields,
           };
 
           const sizeOf = () => Buffer.byteLength(JSON.stringify(projected), 'utf8');
+          const markTrunc = (field: string) => {
+            if (!truncatedFields.includes(field)) truncatedFields.push(field);
+          };
           if (sizeOf() > maxBytes && projected.research_summary) {
             projected.research_summary = null;
-            truncatedFields.push('research_summary');
+            markTrunc('research_summary');
           }
           if (sizeOf() > maxBytes && sanitizedLatest?.diff_excerpt) {
             sanitizedLatest.diff_excerpt = null;
-            truncatedFields.push('latest_run.diff_excerpt');
+            markTrunc('latest_run.diff_excerpt');
           }
           if (sizeOf() > maxBytes && sanitizedLatest?.error_excerpt) {
             sanitizedLatest.error_excerpt = null;
-            truncatedFields.push('latest_run.error_excerpt');
+            markTrunc('latest_run.error_excerpt');
           }
-          if (sizeOf() > maxBytes && Array.isArray(projected.runs_tree)) {
+          if (sizeOf() > maxBytes && Array.isArray(projected.runs_tree) && projected.runs_tree.length > 0) {
             projected.runs_tree = [];
             projected.runs_tree_truncated = true;
-            truncatedFields.push('runs_tree');
+            markTrunc('runs_tree');
           }
-          if (sizeOf() > maxBytes) {
+          if (sizeOf() > maxBytes && Array.isArray(projected.recent_checkpoints) && projected.recent_checkpoints.length > 0) {
             projected.recent_checkpoints = [];
+            markTrunc('recent_checkpoints');
+          }
+          if (sizeOf() > maxBytes && Array.isArray(projected.eval_peeks) && projected.eval_peeks.length > 0) {
             projected.eval_peeks = [];
-            truncatedFields.push('recent_checkpoints', 'eval_peeks');
+            markTrunc('eval_peeks');
+          }
+          if (sizeOf() > maxBytes && sanitizedLatest?.diagnostics) {
+            sanitizedLatest.diagnostics = null;
+            markTrunc('latest_run.diagnostics');
+          }
+          if (sizeOf() > maxBytes && projected.search_guidance) {
+            projected.search_guidance = null;
+            markTrunc('search_guidance');
+          }
+          if (sizeOf() > maxBytes && Array.isArray(projected.promotable_candidates) && projected.promotable_candidates.length > 0) {
+            projected.promotable_candidates = [];
+            markTrunc('promotable_candidates');
+          }
+          if (sizeOf() > maxBytes && Array.isArray(projected.advisory_notes) && projected.advisory_notes.length > 0) {
+            projected.advisory_notes = [];
+            markTrunc('advisory_notes');
+          }
+          if (sizeOf() > maxBytes && Array.isArray(projected.human_steering_notes) && projected.human_steering_notes.length > 0) {
+            projected.human_steering_notes = (projected.human_steering_notes as SteeringNote[]).map(n => ({
+              ...n,
+              note: n.note.slice(0, 120),
+            }));
+            markTrunc('human_steering_notes');
+          }
+          if (sizeOf() > maxBytes && projected.locks_and_budget) {
+            projected.locks_and_budget = null;
+            markTrunc('locks_and_budget');
           }
           if (truncatedFields.length > 0) {
             projected.truncated = true;

@@ -465,6 +465,9 @@ export function formatRemoteChallengeReview(
     (b.eval_command_template as string[]).forEach((arg, idx) => lines.push(`  [${idx}] ${arg}`));
     lines.push('');
   }
+  if (typeof b.metric === 'string') {
+    lines.push(`Primary Metric:  ${b.metric} (${String(b.direction ?? 'n/a')})`);
+  }
   if (Array.isArray(b.immutable_paths)) {
     lines.push(`Immutable Paths: ${(b.immutable_paths as string[]).join(', ') || '(none)'}`);
   }
@@ -481,6 +484,9 @@ export function formatRemoteChallengeReview(
   }
   if (typeof b.reason === 'string') {
     lines.push(`Unlock Reason:   ${b.reason}`);
+  }
+  if (typeof b.proposed_by === 'string') {
+    lines.push(`Proposed By:     ${b.proposed_by}`);
   }
   if (typeof b.expected_source_digest === 'string') {
     lines.push(`Source Digest:   ${b.expected_source_digest}`);
@@ -592,6 +598,8 @@ export function mintRemoteApprovalChallenge(
       binding = {
         ...(cfg
           ? {
+              metric: cfg.metric,
+              direction: cfg.direction,
               command_template: cfg.command_template,
               ...(cfg.eval_command_template
                 ? { eval_command_template: cfg.eval_command_template }
@@ -879,20 +887,26 @@ export function verifyAndExecuteRemoteApproval(
     }
 
     case 'study_approve': {
-      const study = approveAutonomousStudy(store, challenge.target_id, {
-        expectedImmutableDigest: String(b.expected_immutable_digest),
-        expectedApprovalDigest: String(b.expected_approval_digest),
-        expectedBaseRef: typeof b.expected_base_ref === 'string' ? b.expected_base_ref : undefined,
-        expectedBaseRefSha: String(b.expected_base_ref_sha),
-        expectedProtocolEpoch: Number(b.expected_protocol_epoch),
-        expectedStudyStatus: String(b.expected_study_status) as 'active' | 'paused' | 'paused_awaiting_approval' | 'stopped' | 'completed',
-        expectedRootRunId: typeof b.expected_root_run_id === 'string' ? b.expected_root_run_id : null,
-        expectedPriorApprovedAt: typeof b.expected_prior_approved_at === 'string' ? b.expected_prior_approved_at : null,
-        expectedPriorApprovalDigest: typeof b.expected_prior_approval_digest === 'string' ? b.expected_prior_approval_digest : null,
-      });
-      store.transaction(() => {
-        consumeInsideTx();
-      });
+      const study = approveAutonomousStudy(
+        store,
+        challenge.target_id,
+        {
+          expectedImmutableDigest: String(b.expected_immutable_digest),
+          expectedApprovalDigest: String(b.expected_approval_digest),
+          expectedBaseRef: typeof b.expected_base_ref === 'string' ? b.expected_base_ref : undefined,
+          expectedBaseRefSha: String(b.expected_base_ref_sha),
+          expectedProtocolEpoch: Number(b.expected_protocol_epoch),
+          expectedStudyStatus: String(b.expected_study_status) as 'active' | 'paused' | 'paused_awaiting_approval' | 'stopped' | 'completed',
+          expectedRootRunId: typeof b.expected_root_run_id === 'string' ? b.expected_root_run_id : null,
+          expectedPriorApprovedAt: typeof b.expected_prior_approved_at === 'string' ? b.expected_prior_approved_at : null,
+          expectedPriorApprovalDigest: typeof b.expected_prior_approval_digest === 'string' ? b.expected_prior_approval_digest : null,
+        },
+        {
+          onBeforeCommit: () => {
+            consumeInsideTx();
+          },
+        },
+      );
       return {
         verified: true,
         action: 'study_approve',
@@ -903,22 +917,28 @@ export function verifyAndExecuteRemoteApproval(
     }
 
     case 'study_unlock': {
-      const unlockResult = approveStudyUnlock(store, challenge.target_id, {
-        expectedUnlockId: String(b.expected_unlock_id),
-        expectedPatchSha256: String(b.expected_patch_sha256),
-        expectedProtocolEpoch: Number(b.expected_protocol_epoch),
-        expectedBaseRef: typeof b.expected_base_ref === 'string' ? b.expected_base_ref : undefined,
-        expectedBaseRefSha: String(b.expected_base_ref_sha),
-        expectedImmutableDigest: String(b.expected_immutable_digest),
-        expectedPreUnlockApprovalDigest: String(b.expected_pre_unlock_approval_digest),
-        expectedPriorApprovedAt: typeof b.expected_prior_approved_at === 'string' ? b.expected_prior_approved_at : null,
-        expectedPriorApprovalDigest: typeof b.expected_prior_approval_digest === 'string' ? b.expected_prior_approval_digest : null,
-        expectedRootRunId: typeof b.expected_root_run_id === 'string' ? b.expected_root_run_id : null,
-        expectedRootRunSourceDigest: typeof b.expected_root_run_source_digest === 'string' ? b.expected_root_run_source_digest : null,
-      });
-      store.transaction(() => {
-        consumeInsideTx();
-      });
+      const unlockResult = approveStudyUnlock(
+        store,
+        challenge.target_id,
+        {
+          expectedUnlockId: String(b.expected_unlock_id),
+          expectedPatchSha256: String(b.expected_patch_sha256),
+          expectedProtocolEpoch: Number(b.expected_protocol_epoch),
+          expectedBaseRef: typeof b.expected_base_ref === 'string' ? b.expected_base_ref : undefined,
+          expectedBaseRefSha: String(b.expected_base_ref_sha),
+          expectedImmutableDigest: String(b.expected_immutable_digest),
+          expectedPreUnlockApprovalDigest: String(b.expected_pre_unlock_approval_digest),
+          expectedPriorApprovedAt: typeof b.expected_prior_approved_at === 'string' ? b.expected_prior_approved_at : null,
+          expectedPriorApprovalDigest: typeof b.expected_prior_approval_digest === 'string' ? b.expected_prior_approval_digest : null,
+          expectedRootRunId: typeof b.expected_root_run_id === 'string' ? b.expected_root_run_id : null,
+          expectedRootRunSourceDigest: typeof b.expected_root_run_source_digest === 'string' ? b.expected_root_run_source_digest : null,
+        },
+        {
+          onBeforeCommit: () => {
+            consumeInsideTx();
+          },
+        },
+      );
       return {
         verified: true,
         action: 'study_unlock',
@@ -929,15 +949,11 @@ export function verifyAndExecuteRemoteApproval(
     }
 
     case 'study_apply': {
-      // Pre-validate single-use & snapshot before git branch write; mark consumed atomically after git branch creation succeeds.
-      const raw = store.getMeta(metaKey);
-      if (!raw) throw new Error(`Unknown remote approval challenge: ${challenge.challenge_id}`);
-      const preCheck = JSON.parse(raw) as StoredRemoteChallenge;
-      if (preCheck.consumed_at) {
-        throw new Error(
-          `Approval challenge ${challenge.challenge_id} was already consumed at ${preCheck.consumed_at}`,
-        );
-      }
+      // Atomically claim single-use consumption BEFORE git branch creation so concurrent duplicate
+      // receipts or superseding mints can never race and create duplicate branches.
+      store.transaction(() => {
+        consumeInsideTx();
+      });
       const applyResult = applyStudyRunToBranch(store, challenge.study_id, challenge.target_id, {
         branchName: typeof b.branch === 'string' ? b.branch : undefined,
         expectedPatchSha256: String(b.expected_patch_sha256),
@@ -948,9 +964,6 @@ export function verifyAndExecuteRemoteApproval(
         expectedProtocolEpoch: Number(b.expected_protocol_epoch),
         expectedRunSourceDigest:
           typeof b.expected_run_source_digest === 'string' ? b.expected_run_source_digest : null,
-      });
-      store.transaction(() => {
-        consumeInsideTx();
       });
       return {
         verified: true,

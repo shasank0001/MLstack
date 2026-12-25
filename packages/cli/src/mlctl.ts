@@ -553,12 +553,6 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
           `Remote approval challenge ${challenge.challenge_id} was superseded at ${fetched.superseded_at} by ${fetched.superseded_by_challenge_id ?? 'a newer challenge'}.`,
         );
       }
-      const expiresMs = Date.parse(challenge.expires_at);
-      if (!Number.isFinite(expiresMs) || Date.now() > expiresMs) {
-        throw new Error(
-          `Remote approval challenge ${challenge.challenge_id} already expired at ${challenge.expires_at}. Mint a fresh challenge and retry.`,
-        );
-      }
     } else {
       const rawArg = required(sub, '<challenge-token-or-file>');
       const tokenText =
@@ -566,6 +560,13 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
           ? readFileSync(rawArg, 'utf8').trim()
           : rawArg.trim();
       challenge = decodeChallengeToken(tokenText);
+    }
+
+    const expiresMs = Date.parse(challenge.expires_at);
+    if (!Number.isFinite(expiresMs) || Date.now() > expiresMs) {
+      throw new Error(
+        `Remote approval challenge ${challenge.challenge_id} already expired at ${challenge.expires_at}. Mint a fresh challenge and retry.`,
+      );
     }
 
     const reviewText = formatRemoteChallengeReview(challenge);

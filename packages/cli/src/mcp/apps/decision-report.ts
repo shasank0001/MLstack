@@ -305,7 +305,7 @@ function renderData(data) {
     $('caveats-card').style.display = 'none';
   }
 
-  const applyCmd = rep.apply_command || (data.human_apply && Array.isArray(data.human_apply.argv) ? data.human_apply.argv.join(' ') : '');
+  const applyCmd = rep.apply_command || (data.human_apply && Array.isArray(data.human_apply.argv) ? MLStackBridge.shellQuoteArgv(data.human_apply.argv) : '');
   applyCommandText = applyCmd || '';
   $('apply-card').style.display = 'block';
   if (applyCommandText) {

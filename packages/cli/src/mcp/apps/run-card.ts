@@ -97,6 +97,8 @@ let boundSourceDigest = null;
 let currentStatus = null;
 let stopPoll = null;
 let pollReqSeq = 0;
+let curveReqSeq = 0;
+let refreshReqSeq = 0;
 const $ = (id) => document.getElementById(id);
 
 function showNotice(msg, tone) {
@@ -224,7 +226,7 @@ function renderGate(humanApproval, label) {
 
   const rows = [];
   if (Array.isArray(humanApproval.argv) && humanApproval.argv.length > 0) {
-    const cmd = humanApproval.argv.join(' ');
+    const cmd = MLStackBridge.shellQuoteArgv(humanApproval.argv);
     rows.push({ kind: 'Local Zenity', cmd });
   }
   const ra = humanApproval.remote_approval;
@@ -232,7 +234,7 @@ function renderGate(humanApproval, label) {
     challengeId = ra.challenge_id || challengeId;
     challengeExpiresAt = ra.expires_at || challengeExpiresAt;
     if (Array.isArray(ra.local_approve_argv) && ra.local_approve_argv.length > 0) {
-      rows.push({ kind: 'Remote Ed25519', cmd: ra.local_approve_argv.join(' ') });
+      rows.push({ kind: 'Remote Ed25519', cmd: MLStackBridge.shellQuoteArgv(ra.local_approve_argv) });
     }
   }
   const raStatus = humanApproval.remote_approval_status;
@@ -258,6 +260,14 @@ function renderPayload(data) {
 
   // Protocol change unlock proposal payload
   if (data.pending_unlock && !data.run) {
+    stopActivePolling();
+    pollReqSeq += 1;
+    curveReqSeq += 1;
+    refreshReqSeq += 1;
+    challengeId = null;
+    challengeExpiresAt = null;
+    boundSourceDigest = null;
+    showNotice('', '');
     studyId = data.study_id || studyId;
     runId = null;
     currentStatus = data.status || 'paused_awaiting_approval';
@@ -297,7 +307,18 @@ function renderPayload(data) {
   } : null);
   const job = data.job || null;
   if (run) {
-    runId = run.id || data.run_id || runId;
+    const nextRunId = run.id || data.run_id || runId;
+    if (nextRunId && nextRunId !== runId) {
+      stopActivePolling();
+      pollReqSeq += 1;
+      curveReqSeq += 1;
+      refreshReqSeq += 1;
+      challengeId = null;
+      challengeExpiresAt = null;
+      boundSourceDigest = null;
+      showNotice('', '');
+    }
+    runId = nextRunId;
     studyId = run.study_id || studyId;
     currentStatus = run.status || 'proposed';
     const name = (run.spec && run.spec.name) || run.id;
@@ -330,7 +351,7 @@ function renderPayload(data) {
     const cmd = run.spec && Array.isArray(run.spec.command) ? run.spec.command : null;
     if (cmd) {
       $('argv-wrap').style.display = 'block';
-      $('argv-box').textContent = cmd.join(' ');
+      $('argv-box').textContent = MLStackBridge.shellQuoteArgv(cmd);
       $('digest-chip').textContent = digest ? ('digest ' + String(digest).slice(0, 8)) : '';
     } else {
       $('argv-wrap').style.display = 'none';
@@ -345,10 +366,12 @@ function renderPayload(data) {
     if (currentStatus !== 'proposed') {
       $('outcomes-card').style.display = 'block';
       $('outcomes-body').innerHTML = MLStackBridge.outcomesHtml(run, job, data.outcomes);
+      const artFailed = Boolean(run.capture_error || (run.capture && run.capture.status === 'error'));
+      const artState = artFailed ? 'fail' : (run.capture ? 'pass' : '');
       $('ev-ticks-slot').innerHTML = MLStackBridge.ticksHtml([
         { label: 'Process', state: currentStatus === 'completed' ? 'pass' : (currentStatus === 'failed' ? 'fail' : 'warn') },
         { label: 'Ingestion', state: run.ingestion === 'complete' ? 'pass' : (run.ingestion === 'error' ? 'fail' : '') },
-        { label: 'Artifacts', state: run.capture ? 'pass' : (run.capture_error ? 'fail' : '') },
+        { label: 'Artifacts', state: artState },
         { label: 'Diagnostics', state: (run.diagnostics && (!run.diagnostics.flags || run.diagnostics.flags.length === 0)) ? 'pass' : 'warn' },
       ]);
       void loadCurve();
@@ -364,10 +387,13 @@ function renderPayload(data) {
 
 async function loadCurve() {
   if (!runId) return;
+  const targetRunId = runId;
+  const cSeq = ++curveReqSeq;
   try {
-    const args = { run_ids: [runId], max_points: 120 };
+    const args = { run_ids: [targetRunId], max_points: 120 };
     if (projectRoot) args.project_root = projectRoot;
     const res = await MLStackBridge.callTool('mlstack_run_metrics', args);
+    if (cSeq !== curveReqSeq || targetRunId !== runId) return;
     renderMiniCurve(res && res.series);
     MLStackBridge.reportHeight();
   } catch {}
@@ -395,11 +421,21 @@ async function pollTick() {
           return;
         }
         if (st.state === 'consumed') {
-          showNotice('Approved and verified — syncing live run status…', '');
           if (runId) {
+            showNotice('Approved and verified — syncing live run status…', '');
             await refreshRun();
           } else {
+            const nextStatus = st.target_status || 'active';
+            currentStatus = nextStatus;
+            const sb = $('status-badge');
+            if (sb) {
+              sb.textContent = MLStackBridge.glyph(nextStatus) + ' ' + nextStatus;
+              sb.className = 'badge ' + MLStackBridge.statusTone(nextStatus);
+            }
+            $('gate-card').style.display = 'none';
+            showNotice('Protocol unlock approved and applied (study status: ' + nextStatus + ').', '');
             stopActivePolling();
+            MLStackBridge.reportHeight();
           }
           return;
         }
@@ -431,17 +467,21 @@ async function refreshRun() {
     if (challengeId) await pollTick();
     return;
   }
+  const targetRunId = runId;
+  const rSeq = ++refreshReqSeq;
   const btn = $('refresh-btn');
   if (btn) { btn.disabled = true; btn.textContent = 'Refreshing…'; }
   try {
-    const args = { run_id: runId };
+    const args = { run_id: targetRunId };
     if (projectRoot) args.project_root = projectRoot;
     const res = await MLStackBridge.callTool('mlstack_run_show', args);
+    if (rSeq !== refreshReqSeq || targetRunId !== runId) return;
     renderPayload(res);
   } catch (err) {
+    if (rSeq !== refreshReqSeq || targetRunId !== runId) return;
     showNotice('Refresh unavailable: ' + ((err && err.message) || String(err)), 'err');
   } finally {
-    if (btn) { btn.disabled = false; btn.textContent = 'Refresh'; }
+    if (rSeq === refreshReqSeq && btn) { btn.disabled = false; btn.textContent = 'Refresh'; }
   }
 }
 

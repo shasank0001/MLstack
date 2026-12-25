@@ -1219,7 +1219,12 @@ export function prepareStudyApproval(store: Store, studyId: string): {
 }
 
 /** Study-level approval for autonomous study mode (binds template, locks, caps, base_ref, epoch). */
-export function approveAutonomousStudy(store: Store, studyId: string, expected?: StudyApprovalBinding): Study {
+export function approveAutonomousStudy(
+  store: Store,
+  studyId: string,
+  expected?: StudyApprovalBinding,
+  options?: { onBeforeCommit?: () => void },
+): Study {
   return store.transaction(() => {
     const study = store.study(studyId);
     if (study.mode !== 'autonomous' || !study.config || !study.base_ref) {
@@ -1270,6 +1275,7 @@ export function approveAutonomousStudy(store: Store, studyId: string, expected?:
     }
     study.config.approved_at = now();
     study.config.approval_digest = actualApprovalDigest;
+    options?.onBeforeCommit?.();
     store.put('studies', study);
     store.event('study.approved', study.id, {
       approval_digest: study.config.approval_digest,
@@ -1836,7 +1842,12 @@ function withReviewWorktree(store: Store, kind: 'unlock' | 'apply', base: string
  * bumps protocol_epoch & immutable_digest, and marks pre-fix vs post-fix runs not_directly_comparable.
  * Never resets eval_peeks!
  */
-export function approveStudyUnlock(store: Store, studyId: string, expected?: UnlockApprovalBinding): {
+export function approveStudyUnlock(
+  store: Store,
+  studyId: string,
+  expected?: UnlockApprovalBinding,
+  options?: { onBeforeCommit?: () => void },
+): {
   study: Study;
   old_epoch: number;
   new_epoch: number;
@@ -1929,6 +1940,9 @@ export function approveStudyUnlock(store: Store, studyId: string, expected?: Unl
 
       // Re-verify immediately before ref change that the canonical study branch is not checked out in any worktree.
       assertBranchNotCheckedOutInAnyWorktree(store.root, liveCanonical.fullRef);
+
+      // Run transactional pre-commit checks (e.g. atomic remote challenge consumption) before mutating Git refs.
+      options?.onBeforeCommit?.();
 
       // Atomically compare-and-swap canonical study branch from pinned oldBaseSha to newBaseSha.
       try {

@@ -171,7 +171,12 @@ export async function handleStudyRoutes(
       return true;
     }
     const by = typeof body.by === 'string' && body.by.trim() ? body.by.trim() : 'workbench';
-    sendJson(res, 200, ctx.withWriteStore(store => opSteerStudy(store, studyId, note, by)));
+    const source = session?.role === 'coordinator' ? 'agent_advisory' : 'human';
+    sendJson(
+      res,
+      200,
+      ctx.withWriteStore(store => opSteerStudy(store, studyId, note, by, { source })),
+    );
     return true;
   }
   if (method === 'POST' && action === 'resume') {
