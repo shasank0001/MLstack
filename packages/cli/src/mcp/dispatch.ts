@@ -1817,16 +1817,26 @@ export async function dispatchMcpRequest(
             projected.advisory_notes = [];
             markTrunc('advisory_notes');
           }
+          if (sizeOf() > maxBytes && projected.budget_summary) {
+            projected.budget_summary = null;
+            markTrunc('budget_summary');
+          }
           if (sizeOf() > maxBytes && Array.isArray(projected.human_steering_notes) && projected.human_steering_notes.length > 0) {
-            projected.human_steering_notes = (projected.human_steering_notes as SteeringNote[]).map(n => ({
-              ...n,
-              note: n.note.slice(0, 120),
-            }));
+            projected.human_steering_notes = (projected.human_steering_notes as SteeringNote[])
+              .slice(-3)
+              .map(n => ({
+                ...n,
+                note: n.note.slice(0, 120),
+              }));
             markTrunc('human_steering_notes');
           }
           if (sizeOf() > maxBytes && projected.locks_and_budget) {
             projected.locks_and_budget = null;
             markTrunc('locks_and_budget');
+          }
+          if (sizeOf() > maxBytes && Array.isArray(projected.human_steering_notes) && projected.human_steering_notes.length > 0) {
+            projected.human_steering_notes = [];
+            markTrunc('human_steering_notes');
           }
           if (truncatedFields.length > 0) {
             projected.truncated = true;

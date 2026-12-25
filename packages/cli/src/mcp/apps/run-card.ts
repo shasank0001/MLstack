@@ -90,6 +90,8 @@ export function renderRunCardHtml(): string {
     scriptBody: `
 let projectRoot = null;
 let runId = null;
+let renderedRunId = null;
+let renderedKind = null;
 let studyId = null;
 let challengeId = null;
 let challengeExpiresAt = null;
@@ -100,6 +102,25 @@ let pollReqSeq = 0;
 let curveReqSeq = 0;
 let refreshReqSeq = 0;
 const $ = (id) => document.getElementById(id);
+
+function resetCardState() {
+  stopActivePolling();
+  pollReqSeq += 1;
+  curveReqSeq += 1;
+  refreshReqSeq += 1;
+  challengeId = null;
+  challengeExpiresAt = null;
+  boundSourceDigest = null;
+  showNotice('', '');
+  const gateCard = $('gate-card');
+  if (gateCard) gateCard.style.display = 'none';
+  const gateCmds = $('gate-commands');
+  if (gateCmds) gateCmds.innerHTML = '';
+  const cd = $('challenge-countdown');
+  if (cd) { cd.style.display = 'none'; cd.textContent = ''; }
+  const btn = $('refresh-btn');
+  if (btn) { btn.disabled = false; btn.textContent = 'Refresh'; }
+}
 
 function showNotice(msg, tone) {
   const el = $('notice');
@@ -260,14 +281,9 @@ function renderPayload(data) {
 
   // Protocol change unlock proposal payload
   if (data.pending_unlock && !data.run) {
-    stopActivePolling();
-    pollReqSeq += 1;
-    curveReqSeq += 1;
-    refreshReqSeq += 1;
-    challengeId = null;
-    challengeExpiresAt = null;
-    boundSourceDigest = null;
-    showNotice('', '');
+    resetCardState();
+    renderedKind = 'unlock';
+    renderedRunId = null;
     studyId = data.study_id || studyId;
     runId = null;
     currentStatus = data.status || 'paused_awaiting_approval';
@@ -308,16 +324,11 @@ function renderPayload(data) {
   const job = data.job || null;
   if (run) {
     const nextRunId = run.id || data.run_id || runId;
-    if (nextRunId && nextRunId !== runId) {
-      stopActivePolling();
-      pollReqSeq += 1;
-      curveReqSeq += 1;
-      refreshReqSeq += 1;
-      challengeId = null;
-      challengeExpiresAt = null;
-      boundSourceDigest = null;
-      showNotice('', '');
+    if (renderedKind !== 'run' || (nextRunId && nextRunId !== renderedRunId)) {
+      resetCardState();
     }
+    renderedKind = 'run';
+    renderedRunId = nextRunId;
     runId = nextRunId;
     studyId = run.study_id || studyId;
     currentStatus = run.status || 'proposed';
@@ -360,6 +371,8 @@ function renderPayload(data) {
     if (currentStatus === 'proposed' && data.human_approval) {
       renderGate(data.human_approval, 'Run Approval Gate');
     } else if (currentStatus !== 'proposed') {
+      $('gate-card').style.display = 'none';
+    } else if (!challengeId) {
       $('gate-card').style.display = 'none';
     }
 
@@ -492,7 +505,13 @@ $('inspect-btn').addEventListener('click', () => {
 MLStackBridge.bindExpandButton('expand-btn');
 MLStackBridge.onToolInput((args) => {
   if (args && args.project_root) projectRoot = args.project_root;
-  if (args && args.run_id) runId = args.run_id;
+  if (args && args.run_id) {
+    if (renderedRunId && args.run_id !== renderedRunId) {
+      resetCardState();
+      renderedRunId = null;
+    }
+    runId = args.run_id;
+  }
   if (args && args.study_id) studyId = args.study_id;
 });
 MLStackBridge.onToolResult((payload) => {

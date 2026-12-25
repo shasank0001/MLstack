@@ -105,23 +105,42 @@ export async function handleRunRoutes(
           let patchBytes = 0;
           let patchReturnedBytes = 0;
           let diffStats: { files_changed: number; lines_added: number; lines_removed: number } | null = null;
+          let diffError: string | null = null;
           if (canDiffBase && studyBaseRef && run.worktree_branch) {
             try {
+              const resolveCommit = (ref: string): string => {
+                const sha = execFileSync(
+                  'git',
+                  ['rev-parse', '--verify', '--end-of-options', `${ref}^{commit}`],
+                  { cwd: store.root, encoding: 'utf8', timeout: 15_000, stdio: ['ignore', 'pipe', 'pipe'] },
+                ).trim();
+                if (!/^[0-9a-f]{40}$/i.test(sha)) {
+                  throw new Error(`Invalid commit SHA for ref ${ref}`);
+                }
+                return sha;
+              };
+              const baseSha = resolveCommit(studyBaseRef);
+              const branchSha = resolveCommit(run.worktree_branch);
               const rawBuf = execFileSync(
                 'git',
-                ['diff', '--no-ext-diff', studyBaseRef, run.worktree_branch],
-                { cwd: store.root, maxBuffer: 16 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] },
+                ['diff', '--no-ext-diff', baseSha, branchSha, '--'],
+                { cwd: store.root, maxBuffer: 16 * 1024 * 1024, timeout: 15_000, stdio: ['ignore', 'pipe', 'pipe'] },
               );
               patchBytes = rawBuf.byteLength;
               if (patchBytes > 0) {
                 patchTruncated = patchBytes > maxBytes;
-                const slice = patchTruncated ? rawBuf.subarray(0, maxBytes) : rawBuf;
+                let cut = patchTruncated ? maxBytes : patchBytes;
+                // Avoid bisecting a multi-byte UTF-8 sequence when slicing at maxBytes.
+                while (patchTruncated && cut > 0 && (rawBuf[cut]! & 0xc0) === 0x80) {
+                  cut -= 1;
+                }
+                const slice = patchTruncated ? rawBuf.subarray(0, cut) : rawBuf;
                 patchReturnedBytes = slice.byteLength;
                 patch = sanitizeBrowserText(slice.toString('utf8'));
                 const numstat = execFileSync(
                   'git',
-                  ['diff', '--numstat', '--no-ext-diff', studyBaseRef, run.worktree_branch],
-                  { cwd: store.root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+                  ['diff', '--numstat', '--no-ext-diff', baseSha, branchSha, '--'],
+                  { cwd: store.root, encoding: 'utf8', maxBuffer: 4 * 1024 * 1024, timeout: 15_000, stdio: ['ignore', 'pipe', 'pipe'] },
                 );
                 let filesChanged = 0;
                 let linesAdded = 0;
@@ -141,8 +160,14 @@ export async function handleRunRoutes(
               } else {
                 diffStats = { files_changed: 0, lines_added: 0, lines_removed: 0 };
               }
-            } catch {
-              /* Best-effort read-only git diff against study base ref. */
+            } catch (err) {
+              const code = (err as { code?: string })?.code;
+              if (code === 'ENOBUFS') {
+                patchTruncated = true;
+                diffError = 'Diff against study base exceeds 16 MiB cap; inspect locally with git diff.';
+              } else {
+                diffError = 'Unable to compute git diff against study base.';
+              }
             }
           }
           return {
@@ -158,6 +183,7 @@ export async function handleRunRoutes(
             patch_truncated: patchTruncated,
             patch_bytes: patchBytes,
             patch_returned_bytes: patchReturnedBytes,
+            ...(diffError ? { diff_error: diffError } : {}),
           };
         }
         const raw = opRunDiff(store, runId, { full, maxBytes });

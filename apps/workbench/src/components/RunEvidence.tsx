@@ -178,11 +178,13 @@ export function RunEvidence({
               {diff.patch ? <DiffView patch={diff.patch} theme={theme} label={`Diff for ${runId}`} /> : (
                 <div className="empty-diff-note">
                   <pre className="diff-box">
-                    {(diff.mutable_diff?.files_changed ?? diff.diff_stats?.files_changed ?? 0) > 0
-                      ? '(Patch text unavailable for this run)'
-                      : activeAgainst === 'base'
-                        ? '(No code changes recorded against study base)'
-                        : '(No code changes recorded for this run)'}
+                    {diff.diff_error
+                      ? `(${diff.diff_error})`
+                      : (diff.mutable_diff?.files_changed ?? diff.diff_stats?.files_changed ?? 0) > 0
+                        ? '(Patch text unavailable for this run)'
+                        : activeAgainst === 'base'
+                          ? '(No code changes recorded against study base)'
+                          : '(No code changes recorded for this run)'}
                   </pre>
                   {canToggleBase && activeAgainst !== 'base' && (
                     <div className="row" style={{ marginTop: 8 }}>

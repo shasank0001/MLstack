@@ -322,6 +322,7 @@ export interface RunDiffResponse {
   patch_truncated?: boolean;
   patch_bytes?: number;
   patch_returned_bytes?: number;
+  diff_error?: string | null;
 }
 
 export interface DecisionReportRunSummary {

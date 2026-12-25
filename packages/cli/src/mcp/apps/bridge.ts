@@ -826,7 +826,7 @@ const MLStackBridge = (() => {
         const job = (show && show.job) || null;
         const diag = run.diagnostics || {};
         const flags = Array.isArray(diag.flags) ? diag.flags : [];
-        const cmd = run.spec && Array.isArray(run.spec.command) ? run.spec.command.join(' ') : '—';
+        const cmd = run.spec && Array.isArray(run.spec.command) ? shellQuoteArgv(run.spec.command) : '—';
         bodyEl.innerHTML =
           outcomesHtml(run, job, show && show.outcomes)
           + '<div class="mono muted" style="margin:4px 0">cmd: ' + esc(cmd) + '</div>'

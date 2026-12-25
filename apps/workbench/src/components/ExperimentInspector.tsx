@@ -558,8 +558,8 @@ const RunDetailView: React.FC<{
                 </tr>
               </thead>
               <tbody>
-                {ranked.slice(0, 8).map(entry => (
-                  <tr key={`${entry.slice}-${entry.metric}`}>
+                {ranked.slice(0, 8).map((entry, idx) => (
+                  <tr key={`${entry.slice}-${entry.metric}-${idx}`}>
                     <td>
                       <span className="mono">{entry.slice}</span>
                       {entry.worst_examples && entry.worst_examples.length > 0 && (
@@ -812,25 +812,39 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
     (filter === 'all' || run.status === filter) &&
     [run.id, run.name, run.metric, run.seed != null ? `seed ${run.seed}` : ''].some(field => field.toLowerCase().includes(search)));
   const replicateGroups = useMemo(() => {
-    const groups = new Map<string, RunListItem[]>();
+    const groups = new Map<string, { baseName: string; items: RunListItem[] }>();
     for (const run of visible) {
       const baseName = run.name.replace(/(?:[-_\s]+seed[-_\s]*\d+|\s*\(seed\s*\d+\))$/i, '').trim() || run.name;
-      const key = `${baseName}::ep${run.protocol_epoch}`;
-      const list = groups.get(key) ?? [];
-      list.push(run);
-      groups.set(key, list);
+      const protoSig = run.protocol
+        ? `${run.protocol.dataset ?? ''}|${run.protocol.split ?? ''}|${run.protocol.evaluation ?? ''}`
+        : '';
+      const key = `${run.study_id}::ep${run.protocol_epoch}::${baseName}::${run.metric}::${run.direction}::${protoSig}`;
+      const existing = groups.get(key);
+      if (existing) existing.items.push(run);
+      else groups.set(key, { baseName, items: [run] });
     }
-    return [...groups.entries()].map(([key, items]) => {
-      const vals = items.map(primaryValue).filter((v): v is number => v !== null);
-      const mean = vals.length > 0 ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
-      const variance = vals.length > 1 && mean !== null
-        ? vals.reduce((acc, v) => acc + (v - mean) ** 2, 0) / (vals.length - 1)
+    return [...groups.entries()].map(([key, { baseName, items }]) => {
+      const completedVals = items
+        .filter(r => r.status === 'completed' && r.ingestion === 'complete')
+        .map(primaryValue)
+        .filter((v): v is number => v !== null);
+      const mean = completedVals.length > 0
+        ? completedVals.reduce((a, b) => a + b, 0) / completedVals.length
+        : null;
+      const variance = completedVals.length > 1 && mean !== null
+        ? completedVals.reduce((acc, v) => acc + (v - mean) ** 2, 0) / (completedVals.length - 1)
         : null;
       const std = variance !== null ? Math.sqrt(variance) : null;
-      return { key, items, lead: items[0]!, mean, std, count: items.length };
+      return { key, baseName, items, lead: items[0]!, mean, std, count: items.length, completedCount: completedVals.length };
     });
   }, [visible]);
   const hasReplicates = replicateGroups.some(g => g.count > 1);
+  useEffect(() => {
+    if (!selectedRunId) return;
+    const owner = replicateGroups.find(g => g.count > 1 && g.items.some(r => r.id === selectedRunId));
+    if (!owner) return;
+    setExpandedGroups(prev => (prev.has(owner.key) ? prev : new Set([...prev, owner.key])));
+  }, [selectedRunId, replicateGroups]);
   const [cancelTarget, setCancelTarget] = useState<RunListItem | null>(null);
   useEffect(() => {
     setCancelTarget(null);
@@ -983,15 +997,23 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
           ) : runs.length > 0 ? (
             <div className="run-list" role="list" aria-label="Study runs">
               {(() => {
+                const isComparableToBaseline = (candidate: RunListItem): boolean =>
+                  Boolean(
+                    baseline &&
+                    baselineValue !== null &&
+                    candidate.study_id === baseline.study_id &&
+                    candidate.protocol_epoch === baseline.protocol_epoch &&
+                    candidate.metric === baseline.metric &&
+                    candidate.direction === baseline.direction &&
+                    hasMatchingEvaluation(candidate, baseline),
+                  );
                 const renderRunRow = (run: RunListItem, indented = false) => {
                   const isSelected = selectedRunId === run.id;
                   const isBaseline = baselineRunId === run.id;
                   const isRecommended = recommendedRunId === run.id;
                   const value = primaryValue(run);
                   const delta = !isBaseline && run.status === 'completed' && run.ingestion === 'complete' &&
-                    baseline && baselineValue !== null &&
-                    value !== null && run.study_id === baseline.study_id && run.protocol_epoch === baseline.protocol_epoch &&
-                    run.metric === baseline.metric && run.direction === baseline.direction && hasMatchingEvaluation(run, baseline)
+                    value !== null && baselineValue !== null && isComparableToBaseline(run)
                     ? value - baselineValue : null;
                   const runJob = jobByRunId.get(run.id);
                   const cancelRequested = Boolean(
@@ -1057,15 +1079,14 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
 
                 return replicateGroups.map(group => {
                   if (group.count === 1) return renderRunRow(group.lead, false);
-                  const containsSelected = group.items.some(r => r.id === selectedRunId);
-                  const isOpen = expandedGroups.has(group.key) || containsSelected;
+                  const isOpen = expandedGroups.has(group.key);
                   const hasRecommended = group.items.some(r => r.id === recommendedRunId);
                   const hasBaseline = group.items.some(r => r.id === baselineRunId);
-                  const groupDelta = !hasBaseline && group.mean !== null && baselineValue !== null &&
-                    baseline && group.lead.metric === baseline.metric && group.lead.direction === baseline.direction
+                  const groupDelta = !hasBaseline && group.completedCount > 0 && group.mean !== null &&
+                    baselineValue !== null && isComparableToBaseline(group.lead)
                     ? group.mean - baselineValue : null;
                   return (
-                    <div key={group.key} className="replicate-group">
+                    <div key={group.key} role="listitem" className="replicate-group">
                       <button
                         type="button"
                         className="run-list-row replicate-group-row"
@@ -1081,7 +1102,7 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
                       >
                         <span className="run-row-top">
                           <span className="muted mono" aria-hidden="true">{isOpen ? '▾' : '▸'}</span>
-                          <strong className="run-row-name">{group.lead.name}</strong>
+                          <strong className="run-row-name">{group.baseName}</strong>
                           <span className="run-tag mono">n={group.count}</span>
                           {hasBaseline && <span className="run-tag">Baseline</span>}
                           {hasRecommended && <span className="run-tag run-tag-ok">Recommended</span>}
@@ -1093,7 +1114,7 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
                               <span className="metric-val">{fmtNum(group.mean, 4)}</span>
                               {group.std !== null && <span className="muted"> ± {fmtNum(group.std, 4)}</span>}
                             </>
-                          ) : 'no metrics'}
+                          ) : 'no completed metrics'}
                           {groupDelta !== null && Number.isFinite(groupDelta) && (
                             <span className={`run-delta ${(group.lead.direction === 'minimize' ? groupDelta < 0 : groupDelta > 0) ? 'run-delta-good' : 'muted'}`}>
                               {' '}· {groupDelta > 0 ? '+' : ''}{fmtNum(groupDelta, 4)} vs baseline

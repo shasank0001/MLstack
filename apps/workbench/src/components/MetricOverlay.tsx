@@ -501,6 +501,26 @@ export const MetricOverlay: React.FC<MetricOverlayProps> = ({ baseline, candidat
   const baseDisplay = useMemo(() => decimateExactMinMax(baseSorted), [baseSorted]);
   const candDisplay = useMemo(() => decimateExactMinMax(candSorted), [candSorted]);
 
+  const computeEma = (pts: PreparedPoint[], alpha: number): PreparedPoint[] => {
+    if (alpha <= 0 || pts.length < 2) return pts;
+    const out: PreparedPoint[] = [];
+    let s = pts[0]!.value;
+    for (let i = 0; i < pts.length; i += 1) {
+      const p = pts[i]!;
+      s = i === 0 ? p.value : alpha * s + (1 - alpha) * p.value;
+      out.push({ step: p.step, value: s });
+    }
+    return out;
+  };
+  const baseEmaPoints = useMemo(
+    () => (emaAlpha > 0 ? decimateExactMinMax(computeEma(baseSorted, emaAlpha)).points : null),
+    [baseSorted, emaAlpha],
+  );
+  const candEmaPoints = useMemo(
+    () => (emaAlpha > 0 ? decimateExactMinMax(computeEma(candSorted, emaAlpha)).points : null),
+    [candSorted, emaAlpha],
+  );
+
   const allUniqueSteps = useMemo(() => mergeUniqueSteps(baseSorted, candSorted), [baseSorted, candSorted]);
   // Keep SVG units close to CSS pixels so labels stay readable on a narrow monitor.
   useEffect(() => {
@@ -673,20 +693,6 @@ export const MetricOverlay: React.FC<MetricOverlayProps> = ({ baseline, candidat
   const canUseLog = rawMinY > 0;
   const activeLog = logScale && canUseLog;
   const transformY = (v: number) => (activeLog ? Math.log10(v) : v);
-
-  const smoothSeries = (pts: PreparedPoint[]): PreparedPoint[] => {
-    if (emaAlpha <= 0 || pts.length < 2) return pts;
-    const out: PreparedPoint[] = [];
-    let s = pts[0]!.value;
-    for (let i = 0; i < pts.length; i += 1) {
-      const p = pts[i]!;
-      s = i === 0 ? p.value : emaAlpha * s + (1 - emaAlpha) * p.value;
-      out.push({ step: p.step, value: s });
-    }
-    return out;
-  };
-  const baseEmaPoints = emaAlpha > 0 ? smoothSeries(baseDisplay.points) : null;
-  const candEmaPoints = emaAlpha > 0 ? smoothSeries(candDisplay.points) : null;
 
   const rawSpanX = rawMaxX - rawMinX;
   const tMinY = transformY(rawMinY);

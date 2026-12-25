@@ -134,7 +134,8 @@ function readBoundedResearchSummary(root: string, maxBytes: number): string | nu
       (constants.O_NOFOLLOW ?? 0) |
       (constants.O_NONBLOCK ?? 0);
     fd = openSync(canonical, flags);
-    if (!fstatSync(fd).isFile()) return null;
+    const fdStat = fstatSync(fd);
+    if (!fdStat.isFile() || fdStat.ino !== fileStat.ino || fdStat.dev !== fileStat.dev) return null;
     const buf = Buffer.alloc(bounded + 1);
     const bytesRead = readSync(fd, buf, 0, bounded + 1, 0);
     if (bytesRead === 0) return '';

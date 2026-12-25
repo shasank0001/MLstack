@@ -832,6 +832,38 @@ test('Stage 1 & 2B: Run Drawer end-to-end against dispatchMcpRequest, teardown c
     assert.equal(card.getEl('gate-card').style.display, 'block');
     assert.match(card.getEl('gate-commands').innerHTML, /mlctl run approve/);
 
+    // Switching Run Card via onToolInput + tool-result to a second proposed run without human_approval
+    // must reset stale gate commands, digest, and re-enable #refresh-btn
+    card.getEl('refresh-btn').disabled = true;
+    card.getEl('refresh-btn').textContent = 'Refreshing…';
+    card.sendToWidget({
+      jsonrpc: '2.0',
+      method: 'ui/notifications/tool-input',
+      params: { arguments: { project_root: project, run_id: 'run-second-proposed' } },
+    });
+    card.sendToWidget({
+      jsonrpc: '2.0',
+      method: 'ui/notifications/tool-result',
+      params: {
+        structuredContent: {
+          project_root: project,
+          run: {
+            id: 'run-second-proposed',
+            study_id: studyId,
+            status: 'proposed',
+            protocol_epoch: 1,
+            spec: { name: 'second-run', command: ['python', 'train.py'], metric: 'val_acc', direction: 'maximize' },
+            provenance: { source_digest: '9999999900000000' },
+          },
+        },
+      },
+    });
+    assert.equal(card.getEl('title').textContent, 'second-run');
+    assert.equal(card.getEl('gate-card').style.display, 'none', 'stale gate card from prior run must be hidden');
+    assert.equal(card.getEl('notice').style.display, 'none', 'switching runs must not trigger false digest-changed notice');
+    assert.equal(card.getEl('refresh-btn').disabled, false, 'switching runs must re-enable Refresh button');
+    assert.equal(card.getEl('refresh-btn').textContent, 'Refresh');
+
     // 2. Run Drawer opens against REAL dispatchMcpRequest and shows sink failure in overview
     await card.bridge.inspectRun(runId, { projectRoot: project, tab: 'overview' });
     await new Promise(r => setTimeout(r, 50));

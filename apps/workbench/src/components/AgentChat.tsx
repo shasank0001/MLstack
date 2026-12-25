@@ -159,7 +159,8 @@ function extractProposalPreview(
       source_files: proposal.source_files,
     };
   }
-  const match = text.match(/```mlstack-proposal\s*([\s\S]*?)```/i);
+  const matches = [...text.matchAll(/^```mlstack-proposal[ \t]*\r?\n([\s\S]*?)^```[ \t]*\r?$/gim)];
+  const match = matches.length === 1 ? matches[0] : matches[matches.length - 1];
   if (!match?.[1]) return {};
   try {
     const parsed = JSON.parse(match[1]) as Record<string, unknown>;
