@@ -334,7 +334,12 @@ export function buildDecisionReportPreview(
       if (!caveats.includes(w)) caveats.push(w);
     }
   }
-  if (study.config?.promote_after_seeds && study.config.promote_after_seeds > 1 && promotable.length === 0) {
+  if (
+    study.config?.promote_after_seeds &&
+    study.config.promote_after_seeds > 1 &&
+    promotable.length === 0 &&
+    groups.promotedRunIds.length < study.config.promote_after_seeds
+  ) {
     caveats.push(`No candidate met promote_after_seeds=${study.config.promote_after_seeds} confirmation yet.`);
   }
   if (store.listEvalPeeks().length > 0) {

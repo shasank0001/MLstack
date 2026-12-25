@@ -2551,10 +2551,12 @@ export function resolveStudyBaselineAndPromotedGroups(
   const study = store.study(studyId);
   const epoch = study.protocol_epoch ?? 1;
 
-  const isValidEpochRun = (runId: string): boolean => {
+  const isValidEpochRun = (runId: string, allowCrossStudyBaseline = false): boolean => {
     try {
       const r = store.run(runId);
-      if (r.study_id !== studyId && runId !== study.adopted_baseline_run_id) return false;
+      if (!allowCrossStudyBaseline && r.study_id !== studyId && runId !== study.adopted_baseline_run_id) {
+        return false;
+      }
       if ((r.protocol_epoch ?? 1) !== epoch) return false;
       if (resolveJobKind(r.spec) === 'eval') return false;
       return true;
@@ -2563,13 +2565,16 @@ export function resolveStudyBaselineAndPromotedGroups(
     }
   };
 
-  const uniqueValid = (ids: readonly string[] | null | undefined): string[] => {
+  const uniqueValid = (
+    ids: readonly string[] | null | undefined,
+    allowCrossStudyBaseline = false,
+  ): string[] => {
     if (!ids || ids.length === 0) return [];
     const seen = new Set<string>();
     const out: string[] = [];
     for (const runId of ids) {
       if (typeof runId !== 'string' || !runId || seen.has(runId)) continue;
-      if (!isValidEpochRun(runId)) continue;
+      if (!isValidEpochRun(runId, allowCrossStudyBaseline)) continue;
       seen.add(runId);
       out.push(runId);
     }
@@ -2604,10 +2609,11 @@ export function resolveStudyBaselineAndPromotedGroups(
       Array.isArray(earliest.previous_baseline_run_ids)
         ? (earliest.previous_baseline_run_ids as string[])
         : null,
+      true,
     );
     if (baselineRunIds.length === 0 && typeof earliest.previous_root_run_id === 'string') {
       const prevId = earliest.previous_root_run_id;
-      if (isValidEpochRun(prevId)) {
+      if (isValidEpochRun(prevId, true)) {
         const prevRun = store.run(prevId);
         const digest = prevRun.provenance?.source_digest ?? null;
         if (digest) {
@@ -2653,10 +2659,10 @@ export function resolveStudyBaselineAndPromotedGroups(
     }
   }
 
-  let baselineRunIds = uniqueValid(study.baseline_run_ids);
+  let baselineRunIds = uniqueValid(study.baseline_run_ids, true);
   if (baselineRunIds.length === 0) {
     const singleBase = study.root_run_id ?? study.adopted_baseline_run_id ?? null;
-    if (singleBase && isValidEpochRun(singleBase)) {
+    if (singleBase && isValidEpochRun(singleBase, true)) {
       baselineRunIds = [singleBase];
     }
   }
