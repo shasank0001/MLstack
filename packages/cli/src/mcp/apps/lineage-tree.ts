@@ -105,6 +105,7 @@ function renderDetail(id) {
   const n = flatNodes.get(id);
   if (!n) { $('detail-card').style.display = 'none'; return; }
   selectedId = id;
+  void MLStackBridge.updateModelContext({ view: 'lineage-tree', study_id: studyId || n.study_id, run_id: id });
   $('detail-card').style.display = 'block';
   $('detail-name').textContent = (n.name || n.id) + ' (' + n.id + ')';
   const sb = $('detail-status');
@@ -224,7 +225,10 @@ async function refresh() {
 
 $('refresh-btn').addEventListener('click', () => void refresh());
 $('inspect-run-btn').addEventListener('click', () => {
-  if (selectedId) void MLStackBridge.inspectRun(selectedId, { projectRoot });
+  if (selectedId) {
+    const n = flatNodes.get(selectedId);
+    void MLStackBridge.inspectRun(selectedId, { projectRoot, studyId: studyId || (n && n.study_id) || null });
+  }
 });
 MLStackBridge.bindExpandButton('expand-btn');
 MLStackBridge.onToolInput((args) => {

@@ -58,6 +58,11 @@ import {
   readMcpAppResource,
 } from './apps/index.js';
 import {
+  enforcePacketByteBudget,
+  paginateRunTree,
+  summarizeToolPayload,
+} from './payload-budget.js';
+import {
   assertSafeMcpCatalog,
   buildCoreMcpTools,
   FORBIDDEN_APPROVAL_TOOL_RE,
@@ -461,11 +466,11 @@ export async function dispatchMcpRequest(
     };
   }
 
-  const okTool = (payload: unknown): McpJsonRpcResponse => ({
+  const okTool = (payload: unknown, options?: { maxSummaryBytes?: number }): McpJsonRpcResponse => ({
     jsonrpc: '2.0',
     id,
     result: {
-      content: [{ type: 'text', text: JSON.stringify(payload) }],
+      content: [{ type: 'text', text: summarizeToolPayload(canonicalToolName, payload, options?.maxSummaryBytes) }],
       structuredContent: payload,
       isError: false,
     },
@@ -513,6 +518,7 @@ export async function dispatchMcpRequest(
             ...(scopedStudy ? { study: scopedStudy } : {}),
             ...status,
             total_runs: status.runs_count,
+            runs_has_more: status.runs_count > recent.runs.length,
             primary_result: dashboardPrimaryResult(store, status.studies.length === 1 ? status.studies[0] : undefined),
             recent_runs: recent.runs,
             next_actions: buildNextActions(status, recent.runs),
@@ -550,10 +556,14 @@ export async function dispatchMcpRequest(
           typeof args.runs_limit === 'number' && Number.isFinite(args.runs_limit)
             ? Math.max(1, Math.min(50, Math.floor(args.runs_limit)))
             : 20;
+        const runsOffset =
+          typeof args.runs_offset === 'number' && Number.isFinite(args.runs_offset)
+            ? Math.max(0, Math.floor(args.runs_offset))
+            : 0;
         const data = host.withReadStore(resolved.projectRoot, store => {
           const detail = opShowStudy(store, studyId);
           const readiness = evaluateStudyReadiness(store, studyId);
-          const runs = opListRuns(store, { studyId, limit: runsLimit });
+          const runs = opListRuns(store, { studyId, limit: runsLimit, offset: runsOffset });
           const allStudyRuns = store.runsForStudy(studyId);
           const runStatusCounts = countRunStatuses(allStudyRuns);
           const activeJobs = allStudyRuns.filter(r => r.status === 'active').map(r => r.id);
@@ -573,6 +583,9 @@ export async function dispatchMcpRequest(
           readiness: data.readiness,
           primary_result: data.primaryResult,
           recent_runs: data.runs.runs,
+          runs_limit: runsLimit,
+          runs_offset: runsOffset,
+          has_more_runs: runsOffset + data.runs.runs.length < data.runs.total,
           total_runs: data.runs.total,
           run_status_counts: data.runStatusCounts,
           state_summary: {
@@ -980,7 +993,19 @@ export async function dispatchMcpRequest(
         const resolved = await host.resolveProject(args);
         const studyId =
           typeof args.study_id === 'string' && args.study_id.trim() ? args.study_id.trim() : undefined;
-        const result = host.withReadStore(resolved.projectRoot, store => opRunTree(store, studyId));
+        const limit =
+          typeof args.limit === 'number' && Number.isFinite(args.limit)
+            ? Math.max(1, Math.min(500, Math.floor(args.limit)))
+            : 100;
+        const offset =
+          typeof args.offset === 'number' && Number.isFinite(args.offset)
+            ? Math.max(0, Math.floor(args.offset))
+            : 0;
+        const result = host.withReadStore(resolved.projectRoot, store => {
+          const full = opRunTree(store, studyId);
+          const paged = paginateRunTree(full.tree, { limit, offset });
+          return { study_id: full.study_id, ...paged };
+        });
         return okTool({ project_root: resolved.projectRoot, ...result });
       }
 
@@ -1772,78 +1797,9 @@ export async function dispatchMcpRequest(
             truncated_fields: truncatedFields,
           };
 
-          const sizeOf = () => Buffer.byteLength(JSON.stringify(projected), 'utf8');
-          const markTrunc = (field: string) => {
-            if (!truncatedFields.includes(field)) truncatedFields.push(field);
-          };
-          if (sizeOf() > maxBytes && projected.research_summary) {
-            projected.research_summary = null;
-            markTrunc('research_summary');
-          }
-          if (sizeOf() > maxBytes && sanitizedLatest?.diff_excerpt) {
-            sanitizedLatest.diff_excerpt = null;
-            markTrunc('latest_run.diff_excerpt');
-          }
-          if (sizeOf() > maxBytes && sanitizedLatest?.error_excerpt) {
-            sanitizedLatest.error_excerpt = null;
-            markTrunc('latest_run.error_excerpt');
-          }
-          if (sizeOf() > maxBytes && Array.isArray(projected.runs_tree) && projected.runs_tree.length > 0) {
-            projected.runs_tree = [];
-            projected.runs_tree_truncated = true;
-            markTrunc('runs_tree');
-          }
-          if (sizeOf() > maxBytes && Array.isArray(projected.recent_checkpoints) && projected.recent_checkpoints.length > 0) {
-            projected.recent_checkpoints = [];
-            markTrunc('recent_checkpoints');
-          }
-          if (sizeOf() > maxBytes && Array.isArray(projected.eval_peeks) && projected.eval_peeks.length > 0) {
-            projected.eval_peeks = [];
-            markTrunc('eval_peeks');
-          }
-          if (sizeOf() > maxBytes && sanitizedLatest?.diagnostics) {
-            sanitizedLatest.diagnostics = null;
-            markTrunc('latest_run.diagnostics');
-          }
-          if (sizeOf() > maxBytes && projected.search_guidance) {
-            projected.search_guidance = null;
-            markTrunc('search_guidance');
-          }
-          if (sizeOf() > maxBytes && Array.isArray(projected.promotable_candidates) && projected.promotable_candidates.length > 0) {
-            projected.promotable_candidates = [];
-            markTrunc('promotable_candidates');
-          }
-          if (sizeOf() > maxBytes && Array.isArray(projected.advisory_notes) && projected.advisory_notes.length > 0) {
-            projected.advisory_notes = [];
-            markTrunc('advisory_notes');
-          }
-          if (sizeOf() > maxBytes && projected.budget_summary) {
-            projected.budget_summary = null;
-            markTrunc('budget_summary');
-          }
-          if (sizeOf() > maxBytes && Array.isArray(projected.human_steering_notes) && projected.human_steering_notes.length > 0) {
-            projected.human_steering_notes = (projected.human_steering_notes as SteeringNote[])
-              .slice(-3)
-              .map(n => ({
-                ...n,
-                note: n.note.slice(0, 120),
-              }));
-            markTrunc('human_steering_notes');
-          }
-          if (sizeOf() > maxBytes && projected.locks_and_budget) {
-            projected.locks_and_budget = null;
-            markTrunc('locks_and_budget');
-          }
-          if (sizeOf() > maxBytes && Array.isArray(projected.human_steering_notes) && projected.human_steering_notes.length > 0) {
-            projected.human_steering_notes = [];
-            markTrunc('human_steering_notes');
-          }
-          if (truncatedFields.length > 0) {
-            projected.truncated = true;
-          }
-          return projected;
+          return enforcePacketByteBudget(projected, maxBytes);
         });
-        return okTool(payload);
+        return okTool(payload, { maxSummaryBytes: Math.min(1024, maxBytes) });
       }
 
       case 'mlstack_decision_report': {

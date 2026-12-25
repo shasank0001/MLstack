@@ -191,6 +191,11 @@ export function buildCoreMcpTools(options: { requireProjectRoot: boolean }): Mcp
             maximum: 50,
             description: 'Maximum recent runs to include (default 20).',
           },
+          runs_offset: {
+            type: 'integer',
+            minimum: 0,
+            description: 'Pagination offset into newest-first study runs (default 0).',
+          },
         },
         ['study_id'],
       ),
@@ -386,6 +391,17 @@ export function buildCoreMcpTools(options: { requireProjectRoot: boolean }): Mcp
       _meta: { ui: { resourceUri: LINEAGE_TREE_URI, visibility: ['model', 'app'] } },
       inputSchema: withProjectRootSchema(reqRoot, {
         study_id: { type: 'string', description: 'Optional study ID filter.' },
+        limit: {
+          type: 'integer',
+          minimum: 1,
+          maximum: 500,
+          description: 'Maximum lineage nodes returned per page (default 100, max 500).',
+        },
+        offset: {
+          type: 'integer',
+          minimum: 0,
+          description: 'Pre-order node pagination offset (default 0).',
+        },
       }),
     },
     {

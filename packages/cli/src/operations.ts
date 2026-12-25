@@ -479,12 +479,16 @@ export function opShowRun(store: Store, runId: string) {
   return { run, job, metrics, ...(metricError ? { metric_error: metricError } : {}), live: run.status === 'active' };
 }
 
-export function opListRuns(store: Store, options: { studyId?: string; status?: string; limit?: number } = {}) {
+export function opListRuns(
+  store: Store,
+  options: { studyId?: string; status?: string; limit?: number; offset?: number } = {},
+) {
   let runs = store.list<Run>('runs');
   if (options.studyId) runs = runs.filter(r => r.study_id === options.studyId);
   if (options.status) runs = runs.filter(r => r.status === options.status);
+  const offset = Math.max(0, Math.floor(options.offset ?? 0));
   const limit = options.limit ?? runs.length;
-  const sliced = runs.slice(-limit).reverse().map(run => {
+  const sliced = [...runs].reverse().slice(offset, offset + limit).map(run => {
     let pts: ReturnType<typeof metricPoints> = [];
     try {
       pts = run.ingestion === 'complete' ? metricPoints(store, run) : readLiveMetrics(store, run);

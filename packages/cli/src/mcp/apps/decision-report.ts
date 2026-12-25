@@ -28,6 +28,8 @@ export function renderDecisionReportHtml(): string {
     <span id="status-badge" class="badge accent">loading</span>
   </div>
   <div class="hdr-actions">
+    <button id="ask-review-btn" class="btn" type="button" style="display:none">Ask agent to review</button>
+    <button id="ask-replicate-btn" class="btn" type="button" style="display:none">Replicate candidate</button>
     <button id="inspect-winner-btn" class="btn" type="button" style="display:none">Inspect Winner</button>
     <button id="refresh-btn" class="btn" type="button">Refresh</button>
     <button id="expand-btn" class="btn btn-icon" type="button" aria-label="Toggle fullscreen">⤢</button>
@@ -320,6 +322,11 @@ function renderData(data) {
   targetDiffRunId = (rec && rec.id) || candidateRunId || null;
   const inspectBtn = $('inspect-winner-btn');
   if (inspectBtn) inspectBtn.style.display = targetDiffRunId ? 'inline-block' : 'none';
+  const reviewBtn = $('ask-review-btn');
+  if (reviewBtn) reviewBtn.style.display = studyId ? 'inline-block' : 'none';
+  const repBtn = $('ask-replicate-btn');
+  if (repBtn) repBtn.style.display = targetDiffRunId ? 'inline-block' : 'none';
+  void MLStackBridge.updateModelContext({ view: 'decision-report', study_id: studyId, run_id: targetDiffRunId });
   expandAllPatchLines = false;
   fullPatchExhausted = false;
   patchReqSeq += 1;
@@ -367,9 +374,29 @@ async function refresh() {
 }
 
 $('refresh-btn').addEventListener('click', () => void refresh());
+if ($('ask-review-btn')) {
+  $('ask-review-btn').addEventListener('click', async () => {
+    const res = await MLStackBridge.sendTemplatedMessage(
+      'review_decision',
+      { study_id: studyId, run_id: targetDiffRunId },
+      $('ask-review-btn'),
+    );
+    if (!res.sent && !res.copied && res.text) showNotice('Prompt: ' + res.text, false);
+  });
+}
+if ($('ask-replicate-btn')) {
+  $('ask-replicate-btn').addEventListener('click', async () => {
+    const res = await MLStackBridge.sendTemplatedMessage(
+      'replicate_candidate',
+      { study_id: studyId, run_id: targetDiffRunId },
+      $('ask-replicate-btn'),
+    );
+    if (!res.sent && !res.copied && res.text) showNotice('Prompt: ' + res.text, false);
+  });
+}
 if ($('inspect-winner-btn')) {
   $('inspect-winner-btn').addEventListener('click', () => {
-    if (targetDiffRunId) void MLStackBridge.inspectRun(targetDiffRunId, { projectRoot });
+    if (targetDiffRunId) void MLStackBridge.inspectRun(targetDiffRunId, { projectRoot, studyId });
   });
 }
 MLStackBridge.bindExpandButton('expand-btn');

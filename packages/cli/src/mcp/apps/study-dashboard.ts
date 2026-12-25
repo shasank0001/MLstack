@@ -162,7 +162,7 @@ function wireRunInspectLinks() {
   body.querySelectorAll('button[data-run-id]').forEach(btn => {
     btn.addEventListener('click', () => {
       const id = btn.getAttribute('data-run-id');
-      if (id) void MLStackBridge.inspectRun(id, { projectRoot });
+      if (id) void MLStackBridge.inspectRun(id, { projectRoot, studyId: currentStudyId });
     });
   });
 }
@@ -204,6 +204,9 @@ function renderData(data) {
     sel.style.display = 'none';
   }
   currentStudyId = isStudyScoped && study && study.id ? study.id : null;
+  if (currentStudyId) {
+    void MLStackBridge.updateModelContext({ view: 'study-dashboard', study_id: currentStudyId });
+  }
 
   const stateSummary = data.state_summary || null;
   const badge = $('mode-badge');

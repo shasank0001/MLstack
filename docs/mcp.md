@@ -90,7 +90,11 @@ See [skills/mlstack-external/references/tools.md](../skills/mlstack-external/ref
 - `ui://mlstack/decision-report` (`mlstack_decision_preview`, `mlstack_decision_report`) — winner recommendation, Evidence Ticks, inline CI strip, caveats, diff preview, and dashed copy-only human `mlctl study apply ... --dialog` gate.
 - `ui://mlstack/run-card` (`mlstack_run_propose`, `mlstack_run_show`, `mlstack_study_protocol_change_propose`) — run & proposal lifecycle card with bound argv, 8-char source digest, dashed copy-only human approval gate, live challenge expiry countdown via `mlstack_challenge_status`, independent 4-cell outcomes, and live metric curve.
 
-Hosts that do not render MCP Apps automatically receive the exact same JSON `structuredContent` + text fallback and can render offline HTML5 reports via `mlstack_study_report` (`html_preview` → `html_render` in T3 Code).
+Widgets also support safe two-way host handoffs: `ui/update-model-context` publishes strictly ID-only selection state (`view`, `study_id`, `run_id`, `tab`, `metric` — never raw logs or diffs), and allowlisted `ui/message` prompt templates (`diagnose_run`, `replicate_candidate`, `explain_comparison`, `review_decision`) degrade cleanly to clipboard copy when a host does not implement `ui/message`. Human approval/apply gates remain strictly copy-only.
+
+**Payload budgets & pagination:** `content[0].text` carries a concise UTF-8-bounded summary (never duplicating full `structuredContent` JSON), `mlstack_study_next_packet` enforces a hard UTF-8 byte cap (`max_bytes`) with minimal-envelope fallback, and `mlstack_study_show` (`runs_limit`/`runs_offset`) + `mlstack_run_tree` (`limit`/`offset`) paginate cleanly for 100–1,000+ run studies.
+
+Hosts that do not render MCP Apps automatically receive the exact same JSON `structuredContent` + concise text summary and can render offline HTML5 reports via `mlstack_study_report` (`html_preview` → `html_render` in T3 Code).
 
 ## Remote Cryptographic TOCTOU Approvals (Second Laptop / Headless GPU Server)
 
