@@ -3,7 +3,7 @@ import { WorkspaceTools } from './components/WorkspaceTools.js';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Dialog as SheetDialog } from '@base-ui/react/dialog';
 import {
-  Crosshair, Inbox, ListChecks, Settings,
+  ChevronDown, ChevronRight, Crosshair, Inbox, ListChecks, Settings,
   FolderOpen,
   GitBranch,
   Monitor,
@@ -1087,7 +1087,7 @@ export function VersionA({
     <aside aria-label="Workspace sidebar">
       <div className="bar">
         <button type="button" aria-label="Hide sidebar" onClick={() => setSidebarHidden(true)}><Icon kind="panel"/></button>
-        <b>ML<span>Stack</span></b>
+        <b className="brand-mark"><span className="brand-lamp" aria-hidden="true" />ML<span>Stack</span></b>
         <button
           type="button"
           className="push palette-trigger"
@@ -1099,7 +1099,7 @@ export function VersionA({
         </button>
         <button type="button" aria-label="Switch theme" title={themeTitle} onClick={cycleTheme}>{themeIcon}</button>
       </div>
-      <div className="bar search"><Icon kind="search"/><input ref={input} placeholder={remoteMonitor ? 'Search studies' : 'Search studies & threads'} aria-label={remoteMonitor ? 'Search studies' : 'Search studies and threads'}
+      <div className="bar search"><Icon kind="search"/><input ref={input} placeholder="Search" aria-label={remoteMonitor ? 'Search studies' : 'Search studies and threads'}
         value={search} onChange={e => setSearch(e.target.value)} onKeyDown={e => {
           if (e.key === 'Escape') setSearch('');
           if (e.key === 'Enter' || e.key === 'ArrowDown') {
@@ -1134,7 +1134,7 @@ export function VersionA({
               <span className="initial">{short(p)}</span><span>{name(p)}{duplicate && <small>{p.root}</small>}</span>
               <small className="push">{!p.online ? 'Offline' : !v ? 'Unavailable' :
                 v.threads.some(t => t.responding) ? 'Responding' : activity?.review ?? activity?.coordinator ?? (activity ? 'Running' : '')}</small>
-              {active ? '⌄' : '›'}
+              {active ? <ChevronDown size={13} aria-hidden="true" /> : <ChevronRight size={13} aria-hidden="true" />}
             </button>
             {(active || query) && v && (
               <div className="project-tree">
@@ -1174,7 +1174,7 @@ export function VersionA({
                           drafts.get(conversationKey({ ...t, project_id: p.id }))?.draft ? 'Draft' : ''}</small>
                       </button>
                     ))}
-                    {!remoteMonitor && <button type="button" className="entry-new" onClick={() => create(p, s)}>＋ New thread</button>}
+                    {!remoteMonitor && <button type="button" className="entry-new" onClick={() => create(p, s)}><Plus size={13} aria-hidden="true" />New thread</button>}
                   </div>;
                 })}
                 {!remoteMonitor && (!query || repoThreads.length > 0) && (
@@ -1193,7 +1193,7 @@ export function VersionA({
                           drafts.get(conversationKey({ ...t, project_id: p.id }))?.draft ? 'Draft' : ''}</small>
                       </button>
                     ))}
-                    <button type="button" className="entry-new" onClick={() => create(p)}>＋ New thread</button>
+                    <button type="button" className="entry-new" onClick={() => create(p)}><Plus size={13} aria-hidden="true" />New thread</button>
                   </details>
                 )}
               </div>
@@ -1202,33 +1202,41 @@ export function VersionA({
         })}
         {query && ![...views.values()].some(v => v.threads.some(matches) || v.studies.some(matches)) && <p>No matching studies or threads</p>}
       </div>
-      <div className="workspace-actions">
-        <button type="button" onClick={() => openTool('Inbox')}><Inbox size={15}/>Inbox</button>
-        {!remoteMonitor && <button type="button" onClick={() => openTool('Settings')}><Settings size={15}/>Settings</button>}
-      </div>
-      {remoteMonitor ? <p className="muted">Paired monitor · Use Desktop for chat, setup and approvals.</p> : <>
-      <details className="workspace-setup"><summary>Workspace setup</summary>
-        <button type="button" onClick={() => openTool('Setup guide')}><ListChecks size={15}/>Setup guide</button>
-        <button type="button" onClick={() => setDialog({ action: 'Add project' })}><Icon kind="add"/>Add project</button>
-        {isDesktopApp && (
-          <button type="button" onClick={() => setPairModalOpen(true)}>
-            <Smartphone size={16} aria-hidden="true" />
-            Pair Phone
+      <div className="sidebar-footer">
+        <div className="workspace-actions">
+          <button type="button" onClick={() => openTool('Inbox')}><Inbox size={14} aria-hidden="true" />Inbox</button>
+          {!remoteMonitor && <button type="button" onClick={() => openTool('Settings')}><Settings size={14} aria-hidden="true" />Settings</button>}
+        </div>
+        {remoteMonitor ? <p className="muted" style={{ margin: '4px 8px 0' }}>Paired monitor · Use Desktop for chat, setup and approvals.</p> : <>
+        {current && view && (
+          <button type="button" onClick={() => setDialog({ project: current, action: view.initialized ? 'New study' : 'Set up project' })}>
+            <Icon kind="study"/>{view.initialized ? 'New study' : 'Set up project'}
           </button>
         )}
-      </details>
-      {current && <>
-        {view && <button type="button" onClick={() => setDialog({ project: current, action: view.initialized ? 'New study' : 'Set up project' })}>
-          <Icon kind="study"/>{view.initialized ? 'New study' : 'Set up project'}</button>}
-        {study && <button type="button" onClick={() => setDialog({ project: current, study, action: 'Adopt baseline' })}>
-          <Crosshair size={15} aria-hidden="true" />Adopt baseline</button>}
-        <details><summary>Manage workspace</summary>
-          {activeThread && (['Rename', activeThread.archived ? 'Reopen' : 'Archive', 'Clear history'] as const).map(action =>
-            <button type="button" key={action} onClick={() => setDialog({ action, project: current, thread: activeThread })}>{action}</button>)}
-          <button type="button" onClick={() => setDialog({ action: 'Forget project', project: current })}>Forget project</button>
+        {current && study && (
+          <button type="button" onClick={() => setDialog({ project: current, study, action: 'Adopt baseline' })}>
+            <Crosshair size={14} aria-hidden="true" />Adopt baseline
+          </button>
+        )}
+        <details className="workspace-setup"><summary>Workspace setup</summary>
+          <button type="button" onClick={() => openTool('Setup guide')}><ListChecks size={14} aria-hidden="true" />Setup guide</button>
+          <button type="button" onClick={() => setDialog({ action: 'Add project' })}><Icon kind="add"/>Add project</button>
+          {isDesktopApp && (
+            <button type="button" onClick={() => setPairModalOpen(true)}>
+              <Smartphone size={14} aria-hidden="true" />
+              Pair Phone
+            </button>
+          )}
         </details>
-      </>}
-      </>}
+        {current && (
+          <details><summary>Manage workspace</summary>
+            {activeThread && (['Rename', activeThread.archived ? 'Reopen' : 'Archive', 'Clear history'] as const).map(action =>
+              <button type="button" key={action} onClick={() => setDialog({ action, project: current, thread: activeThread })}>{action}</button>)}
+            <button type="button" onClick={() => setDialog({ action: 'Forget project', project: current })}>Forget project</button>
+          </details>
+        )}
+        </>}
+      </div>
     </aside>
   );
 

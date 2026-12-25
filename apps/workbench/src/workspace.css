@@ -155,10 +155,22 @@
 }
 
 .version-a aside .bar b {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   font-size: 14px;
   font-weight: 600;
   letter-spacing: 0;
   color: var(--text);
+}
+
+.version-a .brand-lamp {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 1px;
+  background: var(--accent);
+  flex: none;
 }
 
 .version-a aside .bar b span {
