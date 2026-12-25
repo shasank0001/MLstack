@@ -236,6 +236,7 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
       allowPositionals: true,
       options: {
         project: { type: 'string', multiple: true },
+        access: { type: 'string' },
         help: { type: 'boolean', short: 'h', default: false },
       },
     });
@@ -243,15 +244,20 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
       return {
         code: 0,
         output: {
-          help: `mlctl mcp — MLStack stdio MCP server for external coding agents (T3 Code, Antigravity, CLI)\n\nUsage:\n  mlctl mcp [--project <dir>]...\n\nOptions:\n  --project <dir>   Pin allowed project root (repeatable; exact canonical match)\n  -h, --help        Show this help\n`,
+          help: `mlctl mcp — MLStack stdio MCP server for external coding agents (T3 Code, Antigravity, CLI)\n\nUsage:\n  mlctl mcp [--project <dir>]... [--access read|write]\n\nOptions:\n  --project <dir>         Pin allowed project root (repeatable; exact canonical match)\n  --access <read|write>   Access profile (default: write; "read" disables all write/proposal/control tools)\n  -h, --help              Show this help\n`,
         },
       };
     }
     if (mcpArgs.positionals.length > 0) {
       throw new Error(`Unexpected positional arguments for mlctl mcp: ${mcpArgs.positionals.join(' ')}`);
     }
+    const rawAccess = mcpArgs.values.access?.trim();
+    if (rawAccess !== undefined && rawAccess !== 'read' && rawAccess !== 'write') {
+      throw new Error(`Invalid --access value "${rawAccess}": expected "read" or "write".`);
+    }
     await runStdioMcpServer({
       pinnedProjects: mcpArgs.values.project ?? [],
+      accessMode: rawAccess ?? 'write',
     });
     return { code: 0, output: undefined };
   }

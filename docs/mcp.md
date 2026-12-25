@@ -62,7 +62,12 @@ node dist/mlctl.js mcp
 
 # Pinned mode (exact canonical project allowlist; repeatable):
 node dist/mlctl.js mcp --project /abs/path/to/repo
+
+# Strict read-only profile (for reviewers, auditors, and scheduled monitors):
+node dist/mlctl.js mcp --project /abs/path/to/repo --access read
 ```
+
+With `--access read`, `tools/list` advertises strictly read-only tools (`requiredScope === "read"` and `readOnlyHint === true`), `tools/call` rejects any write/proposal/control/cancel tool with JSON-RPC `-32003`, and write-store access is disabled.
 
 Stdio MCP speaks newline-delimited JSON-RPC 2.0 (negotiating protocol `2025-06-18` or `2025-03-26`), redirects all console logging to `stderr` so `stdout` carries pure JSON-RPC frames, opens a short-lived SQLite `Store` per call on `.mlstack/ledger.db` (WAL mode), and never touches `workbench.sqlite`.
 

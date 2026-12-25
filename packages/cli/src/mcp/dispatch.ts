@@ -157,12 +157,15 @@ function buildNextActions(status: ReturnType<typeof opStatus>, recentRuns: Retur
 }
 
 export function listToolsForHost(host: McpHost): McpToolDefinition[] {
-  const tools = [
+  const allTools = [
     ...buildCoreMcpTools({ requireProjectRoot: host.requireProjectRoot }),
     ...(host.extraTools ?? []),
   ];
-  assertSafeMcpCatalog(tools);
-  return tools;
+  assertSafeMcpCatalog(allTools);
+  if (host.accessMode === 'read') {
+    return allTools.filter(t => t.requiredScope === 'read' && t.annotations.readOnlyHint === true);
+  }
+  return allTools;
 }
 
 function downsampleSeries<T>(points: readonly T[], maxPoints: number): { points: T[]; truncated: boolean } {
@@ -379,6 +382,31 @@ export async function dispatchMcpRequest(
           message: `Tool "${requestedToolName}" is forbidden in mlstack-mcp. Approvals, unlocks, applies, and execution launches require explicit human desktop/CLI confirmation.`,
         },
       };
+    }
+    if (host.accessMode === 'read') {
+      const fullTools = [
+        ...buildCoreMcpTools({ requireProjectRoot: host.requireProjectRoot }),
+        ...(host.extraTools ?? []),
+      ];
+      if (fullTools.some(t => t.name === canonicalToolName)) {
+        try {
+          host.checkScope('write');
+        } catch (error) {
+          return {
+            jsonrpc: '2.0',
+            id,
+            error: { code: -32003, message: error instanceof Error ? error.message : String(error) },
+          };
+        }
+        return {
+          jsonrpc: '2.0',
+          id,
+          error: {
+            code: -32003,
+            message: `Tool "${requestedToolName}" is disabled in read-only MCP mode (--access read).`,
+          },
+        };
+      }
     }
     return {
       jsonrpc: '2.0',
