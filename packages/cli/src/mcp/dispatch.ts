@@ -1474,6 +1474,7 @@ export async function dispatchMcpRequest(
               },
               sink: {
                 mlflow: run.mlflow ?? null,
+                mlflow_error: run.mlflow_error ?? null,
                 sink_status: run.sink_status ?? {},
               },
             },

@@ -75,19 +75,20 @@ Stdio MCP speaks newline-delimited JSON-RPC 2.0 (negotiating protocol `2025-06-1
 
 Every stdio tool requires an explicit canonical absolute `project_root`, is prefixed `mlstack_`, and declares explicit `annotations.readOnlyHint` and `_meta.ui.visibility` (`["model"]`, `["model", "app"]`, or `["app"]`). Daemon subagent delegation tools (`mlstack_agent_*`) are **not** exposed over stdio, preventing name collisions with T3 Code's built-in orchestration tools (`delegate_task`, `orchestrator_capabilities`).
 
-See [skills/mlstack-external/references/tools.md](../skills/mlstack-external/references/tools.md) for the complete **23-tool** reference covering:
-- **Read-only inspection & widgets:** `mlstack_status`, `mlstack_doctor`, `mlstack_study_readiness`, `mlstack_study_show`, `mlstack_run_show`, `mlstack_run_tree`, `mlstack_run_metrics` (widget-only), `mlstack_compare`, `mlstack_decision_preview`, `mlstack_run_diff`, `mlstack_logs`, `mlstack_events`.
+See [skills/mlstack-external/references/tools.md](../skills/mlstack-external/references/tools.md) for the complete **27-tool** reference covering:
+- **Read-only inspection & widgets:** `mlstack_status`, `mlstack_doctor`, `mlstack_study_readiness`, `mlstack_study_show`, `mlstack_run_show`, `mlstack_run_tree`, `mlstack_run_metrics` (widget-only), `mlstack_compare`, `mlstack_decision_preview`, `mlstack_run_diff`, `mlstack_logs`, `mlstack_events`, `mlstack_challenge_status`, `mlstack_run_diagnostics`, `mlstack_study_delta`, `mlstack_study_next_packet`.
 - **Governed proposals & project state:** `mlstack_study_create` (interactive or unapproved autonomous Study Contract draft), `mlstack_study_control` (`pause`, `steer`, guarded `resume`, daemon-aware `stop`, `adopt_baseline`), `mlstack_study_protocol_change_propose`, `mlstack_run_propose`, `mlstack_run_import` (`reported`/`imported` only), `mlstack_checkpoint_eval`, `mlstack_run_cancel`, `mlstack_decision_report`, `mlstack_memory` (project-only), `mlstack_study_report`, `mlstack_dataset_inspect`.
 
 **Permanently forbidden in MCP:** any tool matching `/(?:approve|unlock|apply|launch|exec|shell|bash|delete|rm)/i` (asserted at catalog construction time and dispatch).
 
 ### Interactive MCP App views (`ui://mlstack/*`)
 
-`mlctl mcp` advertises `resources` + `io.modelcontextprotocol/ui` and serves 4 offline, CSP-strict (`csp: {}`, zero external URLs, Light/Dark synced) interactive HTML widgets (`text/html;profile=mcp-app`):
-- `ui://mlstack/study-dashboard` (`mlstack_status`, `mlstack_study_show`) — study KPIs, GPU/budget bars, recent runs, live SVG metric curves, and zero-token Refresh via `mlstack_run_metrics`.
-- `ui://mlstack/lineage-tree` (`mlstack_run_tree`) — interactive SVG hypothesis family tree with clickable node details and diagnostic flags.
-- `ui://mlstack/compare-view` (`mlstack_compare`) — matched-seed comparison table, 95% bootstrap CI plot, `P(improve)`, and permutation p-value.
-- `ui://mlstack/decision-report` (`mlstack_decision_preview`, `mlstack_decision_report`) — winner recommendation, caveats, diff preview, and copyable human-only `mlctl study apply ... --dialog` command.
+`mlctl mcp` advertises `resources` + `io.modelcontextprotocol/ui` and serves 5 offline, CSP-strict (`csp: {}`, zero external URLs, Light/Dark warm-graphite synced, `⤢` fullscreen capable, with a shared zero-token Run Drawer) interactive HTML widgets (`text/html;profile=mcp-app`):
+- `ui://mlstack/study-dashboard` (`mlstack_status`, `mlstack_study_show`) — study KPIs, Evidence Ticks, GPU/budget operations, recent runs (click any run to open the shared Run Drawer), and live oscilloscope SVG metric curves via `mlstack_run_metrics`.
+- `ui://mlstack/lineage-tree` (`mlstack_run_tree`) — interactive SVG hypothesis family tree with clickable node details, diagnostic flags, and Run Drawer inspection.
+- `ui://mlstack/compare-view` (`mlstack_compare`) — matched-seed comparison table with clickable replicate runs, Forest Plot 95% bootstrap CI strip, `P(improve)`, and permutation p-value.
+- `ui://mlstack/decision-report` (`mlstack_decision_preview`, `mlstack_decision_report`) — winner recommendation, Evidence Ticks, inline CI strip, caveats, diff preview, and dashed copy-only human `mlctl study apply ... --dialog` gate.
+- `ui://mlstack/run-card` (`mlstack_run_propose`, `mlstack_run_show`, `mlstack_study_protocol_change_propose`) — run & proposal lifecycle card with bound argv, 8-char source digest, dashed copy-only human approval gate, live challenge expiry countdown via `mlstack_challenge_status`, independent 4-cell outcomes, and live metric curve.
 
 Hosts that do not render MCP Apps automatically receive the exact same JSON `structuredContent` + text fallback and can render offline HTML5 reports via `mlstack_study_report` (`html_preview` → `html_render` in T3 Code).
 

@@ -2,6 +2,8 @@
 
 Every stdio tool requires a canonical absolute `project_root`. All tools declare explicit `annotations.readOnlyHint` and `_meta.ui.visibility` (`["model"]`, `["model", "app"]`, or `["app"]`).
 
+Pass `--access read` to `mlctl mcp` to restrict `tools/list` and `tools/call` strictly to `scope = read` tools (rejecting all `write` tools with JSON-RPC `-32003`).
+
 | Tool | Scope | Visibility | MCP App (`ui://`) | Purpose |
 | --- | --- | --- | --- | --- |
 | `mlstack_status` | read | `model, app` | `ui://mlstack/study-dashboard` | Project init check, studies, slot pool, 10 recent runs, `next_actions`. |
@@ -9,10 +11,10 @@ Every stdio tool requires a canonical absolute `project_root`. All tools declare
 | `mlstack_study_readiness` | read | `model, app` | — | Deterministic Study Contract readiness checklist. |
 | `mlstack_study_show` | read | `model, app` | `ui://mlstack/study-dashboard` | Full study details, contract config, budget, GPU slots, readiness, recent runs, and side-effect-free Auto Mode controller snapshot. |
 | `mlstack_study_create` | write | `model` | — | Create an interactive study or draft an unapproved autonomous Study Contract (returns human approval command; never approves/starts). |
-| `mlstack_study_control` | write | `model` | — | `pause`, `steer`, `resume` (approved paused studies only), `stop` (daemon-aware), or `adopt_baseline`. |
-| `mlstack_study_protocol_change_propose` | write | `model` | — | Propose a protocol-epoch immutable-file patch and return `mlctl study approve-unlock --dialog` command (never approves). |
-| `mlstack_run_propose` | write | `model` | — | Save a proposed managed run and return `human_approval.argv` (plus `remote_approval` challenge when trusted approver keys are configured). |
-| `mlstack_run_show` | read | `model, app` | — | Run detail, separated outcomes (`process`, `ingestion`, `capture`, `publication`), bounded metrics; optional `wait_seconds` (0–50). |
+| `mlstack_study_control` | write | `model` | — | `pause`, `steer` (server-assigned `agent_advisory` provenance with optional epoch/TTL/idempotency), `resume` (approved paused studies only), `stop` (daemon-aware), or `adopt_baseline`. |
+| `mlstack_study_protocol_change_propose` | write | `model` | `ui://mlstack/run-card` | Propose a protocol-epoch immutable-file patch and return `mlctl study approve-unlock --dialog` command (never approves). |
+| `mlstack_run_propose` | write | `model` | `ui://mlstack/run-card` | Save a proposed managed run and return `human_approval.argv` (plus `remote_approval` challenge or typed `remote_approval_status`). |
+| `mlstack_run_show` | read | `model, app` | `ui://mlstack/run-card` | Run detail, separated outcomes (`process`, `ingestion`, `capture`, `publication`), bounded metrics; optional `wait_seconds` (0–50). |
 | `mlstack_run_tree` | read | `model, app` | `ui://mlstack/lineage-tree` | Experiment hypothesis lineage tree with parent deltas, provenance, and diagnostic flags. |
 | `mlstack_run_metrics` | read | `app` | — | Bounded downsampled metric series for interactive MCP App chart refreshes (zero model tokens). |
 | `mlstack_run_import` | write | `model` | — | Import external/historical run strictly as `reported` or `imported` (rejects `managed` and `reproduced`). |
@@ -24,8 +26,12 @@ Every stdio tool requires a canonical absolute `project_root`. All tools declare
 | `mlstack_run_diff` | read | `model, app` | — | Immutable code diff & mutable-path stats (`untrusted_output: true`). |
 | `mlstack_logs` | read | `model, app` | — | Sanitized bounded stdout/stderr/supervisor tails (`untrusted_output: true`). |
 | `mlstack_events` | read | `model, app` | — | Bounded ledger event timeline and MLflow/Trackio sink status (`untrusted_output: true`). |
+| `mlstack_challenge_status` | read | `model, app` | — | Lifecycle state (`pending`, `consumed`, `expired`, `superseded`, `not_found`) and countdown for a remote approval challenge (zero secrets/tokens). |
+| `mlstack_run_diagnostics` | read | `model, app` | — | Structured diagnostics, ranked error slices (aggregate metadata by default; optional sanitized `include_worst_examples`), watchdog events, and 4-cell outcomes. |
+| `mlstack_study_delta` | read | `model, app` | — | Study-wide incremental event delta (`since_seq`, `next_seq`, `high_water_seq`, `has_more`), explicit controller reachability, active job heartbeat freshness, budget usage, and alerts. |
+| `mlstack_study_next_packet` | read | `model` | — | Zero-side-effect, sanitized, byte-bounded (`max_bytes`) projection of `buildStudyStatePacket` separating human steering from advisory notes. |
 | `mlstack_memory` | write | `model` | — | Project-only research memory (`list`, `search`, `add` with validated `evidence_run_ids`). |
 | `mlstack_study_report` | write | `model` | — | Write self-contained offline HTML5 report under `.mlstack/reports/<id>.html`. |
-| `mlstack_dataset_inspect` | write | `model` | — | Read-only dataset size, format, columns/rows preview, prefix SHA-256 (blocks symlinks, FIFOs, secrets). |
+| `mlstack_dataset_inspect` | write | `model` | — | Read-only dataset size, format, columns/rows preview, prefix SHA-256 (blocks symlinks, FIFOs, secrets; excluded from `--access read`). |
 
 **Permanently forbidden in MCP:** any tool matching `/(?:approve|unlock|apply|launch|exec|shell|bash|delete|rm)/i` (enforced at catalog build time and dispatch).
