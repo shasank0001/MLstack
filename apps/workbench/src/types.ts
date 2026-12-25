@@ -136,6 +136,7 @@ export interface StudySummary {
     max_concurrent_runs?: number;
     promote_after_seeds?: number;
     promote_require_ci?: boolean;
+    allow_budget_mismatch?: boolean;
     keep_top_k?: number | null;
     auto_prune?: boolean;
     auto_promote?: boolean;
@@ -674,6 +675,7 @@ export interface PreparedStudyApprovalResponse {
     max_concurrent_runs?: number;
     promote_after_seeds?: number;
     promote_require_ci?: boolean;
+    allow_budget_mismatch?: boolean;
     keep_top_k?: number | null;
     auto_prune?: boolean;
     auto_promote?: boolean;
@@ -720,6 +722,7 @@ export interface PreparedUnlockApprovalResponse {
     max_concurrent_runs?: number;
     promote_after_seeds?: number;
     promote_require_ci?: boolean;
+    allow_budget_mismatch?: boolean;
     keep_top_k?: number | null;
     auto_prune?: boolean;
     auto_promote?: boolean;

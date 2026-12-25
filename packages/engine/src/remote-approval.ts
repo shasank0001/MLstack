@@ -476,7 +476,7 @@ export function formatRemoteChallengeReview(
   }
   if (typeof b.max_runs === 'number' || typeof b.max_wall_time_sec === 'number') {
     lines.push(
-      `Budgets:         max_runs=${String(b.max_runs ?? 'n/a')}, max_wall_time_sec=${String(b.max_wall_time_sec ?? 'n/a')}, max_total_wall_time_sec=${String(b.max_total_wall_time_sec ?? 'n/a')}, promote_after_seeds=${String(b.promote_after_seeds ?? 1)}`,
+      `Budgets:         max_runs=${String(b.max_runs ?? 'n/a')}, max_wall_time_sec=${String(b.max_wall_time_sec ?? 'n/a')}, max_total_wall_time_sec=${String(b.max_total_wall_time_sec ?? 'n/a')}, promote_after_seeds=${String(b.promote_after_seeds ?? 1)}, promote_require_ci=${String(Boolean(b.promote_require_ci))}, auto_promote=${String(Boolean(b.auto_promote))}, allow_budget_mismatch=${String(Boolean(b.allow_budget_mismatch))}`,
     );
   }
   if (typeof b.patch_path === 'string') {
@@ -610,6 +610,9 @@ export function mintRemoteApprovalChallenge(
               max_wall_time_sec: cfg.max_wall_time_sec,
               max_total_wall_time_sec: cfg.max_total_wall_time_sec,
               promote_after_seeds: cfg.promote_after_seeds ?? 1,
+              promote_require_ci: Boolean(cfg.promote_require_ci),
+              auto_promote: Boolean(cfg.auto_promote),
+              allow_budget_mismatch: Boolean(cfg.allow_budget_mismatch),
             }
           : {}),
         expected_immutable_digest: prepared.immutableDigest,
@@ -635,6 +638,17 @@ export function mintRemoteApprovalChallenge(
         proposed_by: prepared.proposal.proposed_by,
         ...(prepared.study.config?.immutable_paths
           ? { immutable_paths: prepared.study.config.immutable_paths }
+          : {}),
+        ...(prepared.study.config
+          ? {
+              max_runs: prepared.study.config.max_runs,
+              max_wall_time_sec: prepared.study.config.max_wall_time_sec,
+              max_total_wall_time_sec: prepared.study.config.max_total_wall_time_sec,
+              promote_after_seeds: prepared.study.config.promote_after_seeds ?? 1,
+              promote_require_ci: Boolean(prepared.study.config.promote_require_ci),
+              auto_promote: Boolean(prepared.study.config.auto_promote),
+              allow_budget_mismatch: Boolean(prepared.study.config.allow_budget_mismatch),
+            }
           : {}),
         expected_unlock_id: prepared.proposal.id,
         expected_patch_sha256: prepared.proposal.patch_sha256,

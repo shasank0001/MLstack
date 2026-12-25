@@ -33,6 +33,24 @@ export function truncateUtf8(input: string, maxBytes: number, suffix = '…'): s
   return input.slice(0, end) + suffix;
 }
 
+/**
+ * Sanitize and JSON-quote an untrusted scalar string so embedded newlines, carriage returns,
+ * tabs, or control characters can never forge extra lines in plain-text model summaries.
+ */
+function safeQuoted(v: unknown, maxBytes = 120): string {
+  const raw = String(v ?? '')
+    .replace(/[\r\n\t\x00-\x1f\x7f]+/g, ' ')
+    .trim();
+  return JSON.stringify(truncateUtf8(raw, maxBytes));
+}
+
+function safeToken(v: unknown, maxBytes = 64): string {
+  const raw = String(v ?? '')
+    .replace(/[\r\n\t\x00-\x1f\x7f]+/g, ' ')
+    .trim();
+  return truncateUtf8(raw, maxBytes);
+}
+
 function fmtNum(v: unknown, digits = 4): string {
   if (typeof v !== 'number' || !Number.isFinite(v)) return '—';
   return Math.abs(v) >= 100 ? v.toFixed(2) : v.toFixed(digits);
@@ -42,7 +60,7 @@ function shellPreview(argv: unknown): string {
   if (!Array.isArray(argv) || argv.length === 0) return '';
   return argv
     .map(arg => {
-      const s = String(arg ?? '');
+      const s = String(arg ?? '').replace(/[\r\n\x00]+/g, ' ');
       if (/^[A-Za-z0-9_@%+=:,./-]+$/.test(s)) return s;
       return `'${s.replace(/'/g, `'\\''`)}'`;
     })
@@ -90,7 +108,6 @@ export function paginateRunTree(
   };
   countAndMark(roots);
 
-  // If the entire forest fits within the window, return as-is.
   if (offset === 0 && total <= limit) {
     return {
       tree: roots,
@@ -103,7 +120,6 @@ export function paginateRunTree(
     };
   }
 
-  // Rebuild pruned forest preserving hierarchy among included nodes; promoted orphans become roots.
   const rebuild = (nodes: RunTreeNode[]): RunTreeNode[] => {
     const out: RunTreeNode[] = [];
     for (const n of nodes) {
@@ -140,7 +156,7 @@ export function enforcePacketByteBudget(
   projected: Record<string, unknown>,
   maxBytes: number,
 ): Record<string, unknown> {
-  const limit = Math.max(256, Math.floor(maxBytes));
+  const limit = Math.max(64, Math.floor(maxBytes));
   const truncatedFields: string[] = Array.isArray(projected.truncated_fields)
     ? [...(projected.truncated_fields as string[])]
     : [];
@@ -217,7 +233,7 @@ export function enforcePacketByteBudget(
     markTrunc('human_steering_notes');
   }
 
-  // Hard tail trimming for required core fields (e.g. very long Unicode hypothesis/title).
+  // Hard tail trimming for core fields (e.g. very long Unicode hypothesis/title).
   if (sizeOf() > limit && out.slot_pool) {
     out.slot_pool = null;
     markTrunc('slot_pool');
@@ -257,7 +273,7 @@ export function enforcePacketByteBudget(
     }
   }
 
-  // Final guaranteed minimal envelope if even trimmed payload still exceeds `limit`.
+  // Final guaranteed minimal envelope strictly bounded `<= limit` (including tiny direct-caller caps like 256 B).
   if (sizeOf() > limit) {
     const studyObj = asObj(out.study);
     const minimal: Record<string, unknown> = {
@@ -278,8 +294,19 @@ export function enforcePacketByteBudget(
     while (sizeOf(minimal) > limit && Array.isArray(minimal.truncated_fields) && minimal.truncated_fields.length > 0) {
       (minimal.truncated_fields as string[]).pop();
     }
+    if (sizeOf(minimal) > limit) delete minimal.truncated_fields;
     if (sizeOf(minimal) > limit && typeof minimal.snapshot_id === 'string') {
-      minimal.snapshot_id = truncateUtf8(minimal.snapshot_id, 24, '');
+      minimal.snapshot_id = truncateUtf8(minimal.snapshot_id, 16, '');
+    }
+    if (sizeOf(minimal) > limit) delete minimal.snapshot_id;
+    if (sizeOf(minimal) > limit) delete minimal.high_water_seq;
+    if (sizeOf(minimal) > limit) delete minimal.schema_version;
+    if (sizeOf(minimal) > limit) {
+      return {
+        study_id: typeof studyObj.id === 'string' ? truncateUtf8(studyObj.id, 32, '') : null,
+        truncated: true,
+        budget_enforced: true,
+      };
     }
     return minimal;
   }
@@ -290,6 +317,8 @@ export function enforcePacketByteBudget(
 /**
  * Produce a concise, model-friendly text summary for MCP `content[0].text` without
  * duplicating the full JSON object already returned in `structuredContent`.
+ * Untrusted experiment-provided scalars are JSON-quoted onto single lines so they cannot
+ * forge synthetic lines or instructions.
  */
 export function summarizeToolPayload(
   toolName: string,
@@ -307,20 +336,20 @@ export function summarizeToolPayload(
   switch (toolName) {
     case 'mlstack_status': {
       if (p.initialized === false) {
-        lines.push(`MLStack uninitialized at ${String(p.project_root ?? '')}`);
-        if (p.git_worktree_of) lines.push(`git_worktree_of: ${String(p.git_worktree_of)}`);
-        if (p.hint) lines.push(String(p.hint));
+        lines.push(`MLStack uninitialized at ${safeQuoted(p.project_root, 160)}`);
+        if (p.git_worktree_of) lines.push(`git_worktree_of: ${safeQuoted(p.git_worktree_of, 160)}`);
+        if (p.hint) lines.push(`hint: ${safeQuoted(p.hint, 240)}`);
         break;
       }
       const studies = asArr(p.studies);
       const activeRuns = asArr(p.active_runs);
       const primary = asObj(p.primary_result);
       lines.push(
-        `MLStack status (${String(p.scope ?? 'project')}): ${studies.length} study(s), ${String(p.total_runs ?? p.runs_count ?? 0)} run(s), ${activeRuns.length} active.`,
+        `MLStack status (${safeToken(p.scope ?? 'project')}): ${studies.length} study(s), ${String(p.total_runs ?? p.runs_count ?? 0)} run(s), ${activeRuns.length} active.`,
       );
       if (primary.metric) {
         lines.push(
-          `Latest primary: ${String(primary.metric)}=${fmtNum(primary.value)} (${String(primary.run_name ?? primary.run_id ?? '')}${typeof primary.delta_vs_baseline === 'number' ? `, delta=${primary.delta_vs_baseline >= 0 ? '+' : ''}${fmtNum(primary.delta_vs_baseline)}` : ''}).`,
+          `Latest primary: ${safeQuoted(primary.metric, 48)}=${fmtNum(primary.value)} (${safeQuoted(primary.run_name ?? primary.run_id ?? '', 64)}${typeof primary.delta_vs_baseline === 'number' ? `, delta=${primary.delta_vs_baseline >= 0 ? '+' : ''}${fmtNum(primary.delta_vs_baseline)}` : ''}).`,
         );
       }
       const recent = asArr(p.recent_runs).slice(0, 5);
@@ -328,10 +357,39 @@ export function summarizeToolPayload(
         const ro = asObj(r);
         const fm = asObj(ro.final_metric);
         lines.push(
-          `- ${String(ro.id ?? '')} ${String(ro.name ?? '')} [${String(ro.status ?? '')}] ${fm.value !== undefined ? `${String(ro.metric ?? '')}=${fmtNum(fm.value)}` : ''}`.trim(),
+          `- ${safeToken(ro.id)} ${safeQuoted(ro.name, 64)} [${safeToken(ro.status)}] ${fm.value !== undefined ? `${safeQuoted(ro.metric, 40)}=${fmtNum(fm.value)}` : ''}`.trim(),
         );
       }
       if (p.runs_has_more) lines.push('More runs exist; see structuredContent or call mlstack_study_show with runs_offset.');
+      break;
+    }
+
+    case 'mlstack_doctor': {
+      const proj = asObj(p.project);
+      const git = asObj(p.git);
+      const daemon = asObj(p.daemon);
+      const gpus = asArr(p.gpus);
+      const trust = asObj(p.remote_approver_trust);
+      lines.push(
+        `Doctor (${safeToken(p.hostname ?? 'host')}): initialized=${String(proj.initialized)} · git=${safeToken(git.branch ?? 'n/a')}@${safeToken(git.head_sha ?? 'n/a', 12)} · gpus=${gpus.length} · daemon=${daemon.running ? 'running' : 'stopped'} · trusted_approvers=${String(trust.key_count ?? 0)}.`,
+      );
+      const warnings = asArr(p.warnings);
+      if (warnings.length > 0) {
+        lines.push(`warnings (${warnings.length}): ${warnings.slice(0, 3).map(w => safeQuoted(w, 120)).join('; ')}`);
+      }
+      break;
+    }
+
+    case 'mlstack_study_readiness': {
+      const checks = asArr(p.checks);
+      const failed = checks.filter(c => asObj(c).status === 'fail');
+      lines.push(
+        `Readiness (${safeToken(p.study_id ?? '')}): ${safeToken(p.readiness ?? 'unknown')} · ready_for_auto_mode=${String(p.ready_for_auto_mode)} · ${failed.length} blocker(s).`,
+      );
+      for (const f of failed.slice(0, 4)) {
+        const fo = asObj(f);
+        lines.push(`- [fail] ${safeQuoted(fo.label ?? fo.id, 48)}: ${safeQuoted(fo.message, 120)}`);
+      }
       break;
     }
 
@@ -342,29 +400,53 @@ export function summarizeToolPayload(
       const primary = asObj(p.primary_result);
       const recent = asArr(p.recent_runs);
       lines.push(
-        `Study ${String(study.id ?? '')} ("${String(study.title ?? '')}") · mode=${String(study.mode ?? '')} · status=${String(study.status ?? '')} · epoch=${String(study.protocol_epoch ?? 1)}`,
+        `Study ${safeToken(study.id)} (${safeQuoted(study.title, 80)}) · mode=${safeToken(study.mode)} · status=${safeToken(study.status)} · epoch=${String(study.protocol_epoch ?? 1)}`,
       );
       lines.push(
         `Runs: ${String(p.total_runs ?? recent.length)} total (${String(counts.completed ?? 0)} completed, ${String(counts.active ?? 0)} active, ${String(counts.proposed ?? 0)} proposed, ${String(counts.failed ?? 0)} failed). Showing ${recent.length} (offset=${String(p.runs_offset ?? 0)}${p.has_more_runs ? ', has_more=true' : ''}).`,
       );
       if (primary.metric) {
-        lines.push(`Primary: ${String(primary.metric)}=${fmtNum(primary.value)} (${String(primary.run_name ?? '')}).`);
+        lines.push(`Primary: ${safeQuoted(primary.metric, 48)}=${fmtNum(primary.value)} (${safeQuoted(primary.run_name ?? '', 64)}).`);
       }
       if (state.controller_loop_active) lines.push('Auto Mode controller loop is active.');
       const readiness = asObj(p.readiness);
-      if (readiness.readiness) lines.push(`Readiness: ${String(readiness.readiness)}`);
+      if (readiness.readiness) lines.push(`Readiness: ${safeToken(readiness.readiness)}`);
+      break;
+    }
+
+    case 'mlstack_study_control': {
+      const study = asObj(p.study);
+      lines.push(
+        `Study control (${safeToken(p.action)}): study=${safeToken(study.id ?? p.study_id)} · status=${safeToken(study.status ?? 'ok')}${p.controller_stopped ? ' · controller_stopped=true' : ''}.`,
+      );
+      if (p.note) lines.push(`note: ${safeQuoted(p.note, 180)}`);
+      break;
+    }
+
+    case 'mlstack_run_cancel': {
+      lines.push(
+        `Cancel requested for run ${safeToken(p.run_id)}: cancel_requested=${String(p.cancel_requested)} · job_status=${safeToken(p.status)}.`,
+      );
+      break;
+    }
+
+    case 'mlstack_run_import': {
+      const run = asObj(p.run);
+      lines.push(
+        `Imported run ${safeToken(run.id)} (${safeQuoted(asObj(run.spec).name, 64)}): provenance=${safeToken(run.evidence_provenance)} · status=${safeToken(run.status)} (not eligible for promotion without reproduction).`,
+      );
       break;
     }
 
     case 'mlstack_run_tree': {
       lines.push(
-        `Lineage tree${p.study_id ? ` for ${String(p.study_id)}` : ''}: ${String(p.returned_nodes ?? 0)} of ${String(p.total_nodes ?? 0)} node(s) (offset=${String(p.offset ?? 0)}, limit=${String(p.limit ?? 100)}${p.has_more ? ', has_more=true' : ''}).`,
+        `Lineage tree${p.study_id ? ` for ${safeToken(p.study_id)}` : ''}: ${String(p.returned_nodes ?? 0)} of ${String(p.total_nodes ?? 0)} node(s) (offset=${String(p.offset ?? 0)}, limit=${String(p.limit ?? 100)}${p.has_more ? ', has_more=true' : ''}).`,
       );
       const roots = asArr(p.tree).slice(0, 8);
       for (const r of roots) {
         const n = asObj(r);
         lines.push(
-          `- ${String(n.id ?? '')} ${String(n.name ?? '')} [${String(n.status ?? '')}] ${n.final_value != null ? `${String(n.metric ?? '')}=${fmtNum(n.final_value)}` : ''}`.trim(),
+          `- ${safeToken(n.id)} ${safeQuoted(n.name, 64)} [${safeToken(n.status)}] ${n.final_value != null ? `${safeQuoted(n.metric, 40)}=${fmtNum(n.final_value)}` : ''}`.trim(),
         );
       }
       if (p.truncated) lines.push('Tree paginated; pass offset/limit to fetch additional nodes.');
@@ -379,11 +461,11 @@ export function summarizeToolPayload(
       const cap = asObj(outcomes.capture);
       const pub = asObj(outcomes.publication);
       lines.push(
-        `Run ${String(p.run_id ?? run.id ?? '')} (${String(asObj(run.spec).name ?? '')}) · settled=${String(p.settled)} · process=${String(proc.run_status ?? run.status ?? '')}${proc.exit_code != null ? `(exit ${String(proc.exit_code)})` : ''} · ingestion=${String(ing.status ?? '')}(${String(ing.points_count ?? 0)} pts) · capture=${String(cap.status ?? '')} · mlflow=${pub.mlflow_error ? 'error' : pub.mlflow ? 'synced' : 'none'}`,
+        `Run ${safeToken(p.run_id ?? run.id)} (${safeQuoted(asObj(run.spec).name, 64)}) · settled=${String(p.settled)} · process=${safeToken(proc.run_status ?? run.status)}${proc.exit_code != null ? `(exit ${String(proc.exit_code)})` : ''} · ingestion=${safeToken(ing.status)}(${String(ing.points_count ?? 0)} pts) · capture=${safeToken(cap.status)} · mlflow=${pub.mlflow_error ? 'error' : pub.mlflow ? 'synced' : 'none'}`,
       );
-      if (ing.error) lines.push(`ingestion_error: ${String(ing.error)}`);
-      if (cap.error) lines.push(`capture_error: ${String(cap.error)}`);
-      if (pub.mlflow_error) lines.push(`mlflow_error: ${String(pub.mlflow_error)}`);
+      if (ing.error) lines.push(`ingestion_error: ${safeQuoted(ing.error, 160)}`);
+      if (cap.error) lines.push(`capture_error: ${safeQuoted(cap.error, 160)}`);
+      if (pub.mlflow_error) lines.push(`mlflow_error: ${safeQuoted(pub.mlflow_error, 160)}`);
       if (p.metrics_truncated) {
         lines.push(`metrics truncated to latest ${asArr(p.metrics).length} of ${String(p.metrics_total_count)} points.`);
       }
@@ -397,43 +479,49 @@ export function summarizeToolPayload(
       const ha = asObj(p.human_approval);
       const ra = asObj(ha.remote_approval);
       const study = asObj(p.study);
-      const targetId = String(p.run_id ?? p.study_id ?? study.id ?? '');
+      const targetId = safeToken(p.run_id ?? p.study_id ?? study.id ?? '');
+      if (toolName === 'mlstack_checkpoint_eval' && Array.isArray(p.checkpoints)) {
+        lines.push(
+          `Checkpoints: ${asArr(p.checkpoints).length} saved, ${asArr(p.eval_runs).length} eval run(s). See structuredContent for full list.`,
+        );
+        break;
+      }
       lines.push(
-        `${toolName}: target=${targetId} · status=${String(p.status ?? study.status ?? 'ok')}${p.source_digest ? ` · source_digest=${String(p.source_digest).slice(0, 12)}` : ''}`,
+        `${toolName}: target=${targetId} · status=${safeToken(p.status ?? study.status ?? 'ok')}${p.source_digest ? ` · source_digest=${safeToken(p.source_digest, 12)}` : ''}`,
       );
       if (Array.isArray(ha.argv) && ha.argv.length > 0) {
         lines.push(`human_approval.argv: ${shellPreview(ha.argv)}`);
       }
       if (ra.challenge_id) {
-        lines.push(`remote_challenge: ${String(ra.challenge_id)} (expires ${String(ra.expires_at ?? '')})`);
+        lines.push(`remote_challenge: ${safeToken(ra.challenge_id)} (expires ${safeToken(ra.expires_at)})`);
         if (Array.isArray(ra.local_approve_argv)) {
           lines.push(`remote_approve.argv: ${shellPreview(ra.local_approve_argv)}`);
         }
       }
-      if (ha.note) lines.push(String(ha.note));
-      else if (p.note) lines.push(String(p.note));
       break;
     }
 
     case 'mlstack_compare': {
       const ci = asObj(p.bootstrap_ci);
+      const nVal = typeof p.n === 'number' ? p.n : 0;
+      const pLabel = nVal > 12 ? 'mc p' : 'exact p';
       const ciStr =
         typeof ci.lower === 'number' && typeof ci.upper === 'number'
           ? `[${fmtNum(ci.lower)}, ${fmtNum(ci.upper)}]`
-          : `omitted (${String(p.ci_omitted_reason ?? 'n < 5')})`;
+          : `omitted (${safeQuoted(p.ci_omitted_reason ?? 'n < 5', 80)})`;
       lines.push(
-        `Compare (${String(p.metric ?? '')}, ${String(p.direction ?? '')}): ${String(p.compatibility ?? '')} · tier=${String(p.comparability_tier ?? '')} · n=${String(p.n ?? 0)} (${p.paired ? 'paired' : 'unpaired'})`,
+        `Compare (${safeQuoted(p.metric, 48)}, ${safeToken(p.direction)}): ${safeToken(p.compatibility)} · tier=${safeToken(p.comparability_tier)} · n=${nVal} (${p.paired ? 'paired' : 'unpaired'})`,
       );
       lines.push(
         `baseline=${fmtNum(p.baseline_mean)} · candidate=${fmtNum(p.candidate_mean)} · delta=${typeof p.delta === 'number' ? `${p.delta >= 0 ? '+' : ''}${fmtNum(p.delta)}` : '—'} · 95% CI=${ciStr}`,
       );
       lines.push(
-        `P(improve)=${fmtNum(p.probability_of_improvement, 3)} · exact p=${fmtNum(p.paired_permutation_p_value, 4)}${p.min_achievable_permutation_p_value != null ? ` (min achievable=${fmtNum(p.min_achievable_permutation_p_value, 4)})` : ''}`,
+        `P(improve)=${fmtNum(p.probability_of_improvement, 3)} · ${pLabel}=${fmtNum(p.paired_permutation_p_value, 4)}${p.min_achievable_permutation_p_value != null ? ` (min achievable=${fmtNum(p.min_achievable_permutation_p_value, 4)})` : ''}`,
       );
-      const warnings = asArr(p.warnings).map(String);
-      const reasons = asArr(p.reasons).map(String);
-      if (reasons.length > 0) lines.push(`reasons: ${reasons.slice(0, 4).join('; ')}`);
-      if (warnings.length > 0) lines.push(`warnings: ${warnings.slice(0, 4).join('; ')}`);
+      const reasons = asArr(p.reasons);
+      const warnings = asArr(p.warnings);
+      if (reasons.length > 0) lines.push(`reasons: ${reasons.slice(0, 4).map(r => safeQuoted(r, 120)).join('; ')}`);
+      if (warnings.length > 0) lines.push(`warnings: ${warnings.slice(0, 4).map(w => safeQuoted(w, 120)).join('; ')}`);
       break;
     }
 
@@ -443,34 +531,40 @@ export function summarizeToolPayload(
       const base = asObj(rep.baseline_run);
       const rec = asObj(rep.recommended_run);
       const cmp = asObj(rep.comparison);
-      const ha = asObj(p.human_approval);
+      const ha = asObj(p.human_apply ?? p.human_approval);
       lines.push(
-        `Decision (${String(rep.study_id ?? '')}): baseline=${base.id ? `${String(base.name ?? base.id)} (${fmtNum(base.value)})` : 'none'} · recommended=${rec.id ? `${String(rec.name ?? rec.id)} (${fmtNum(rec.value)}, delta=${typeof rec.delta_vs_baseline === 'number' ? `${rec.delta_vs_baseline >= 0 ? '+' : ''}${fmtNum(rec.delta_vs_baseline)}` : '—'})` : 'none'}`,
+        `Decision (${safeToken(rep.study_id)}): baseline=${base.id ? `${safeQuoted(base.name ?? base.id, 64)} (${fmtNum(base.value)})` : 'none'} · recommended=${rec.id ? `${safeQuoted(rec.name ?? rec.id, 64)} (${fmtNum(rec.value)}, delta=${typeof rec.delta_vs_baseline === 'number' ? `${rec.delta_vs_baseline >= 0 ? '+' : ''}${fmtNum(rec.delta_vs_baseline)}` : '—'})` : 'none'}`,
       );
       if (cmp.compatibility) {
         lines.push(
-          `Comparison: ${String(cmp.compatibility)} / ${String(cmp.comparability_tier ?? '')} · n=${String(cmp.n ?? 0)} (${cmp.paired ? 'paired' : 'unpaired'})`,
+          `Comparison: ${safeToken(cmp.compatibility)} / ${safeToken(cmp.comparability_tier)} · n=${String(cmp.n ?? 0)} (${cmp.paired ? 'paired' : 'unpaired'})`,
         );
       }
-      const caveats = asArr(rep.caveats).map(String);
-      if (caveats.length > 0) lines.push(`Caveats (${caveats.length}): ${caveats.slice(0, 4).join(' | ')}`);
+      const caveats = asArr(rep.caveats);
+      if (caveats.length > 0) {
+        lines.push(`Caveats (${caveats.length}): ${caveats.slice(0, 4).map(c => safeQuoted(c, 120)).join(' | ')}`);
+      }
       if (p.patch_bytes) {
         lines.push(
-          `Patch: ${String(p.patch_returned_bytes ?? p.patch_bytes)} of ${String(p.patch_bytes)} bytes${p.patch_truncated ? ' (truncated)' : ''} (see structuredContent.patch).`,
+          `Patch (untrusted_output): ${String(p.patch_returned_bytes ?? p.patch_bytes)} of ${String(p.patch_bytes)} bytes${p.patch_truncated ? ' (truncated)' : ''} (see structuredContent.patch).`,
         );
       }
-      if (Array.isArray(ha.argv)) lines.push(`human_approval.argv: ${shellPreview(ha.argv)}`);
-      else if (rep.apply_command) lines.push(`apply_command: ${String(rep.apply_command)}`);
+      if (Array.isArray(ha.argv) && ha.argv.length > 0) {
+        lines.push(`human_apply.argv: ${shellPreview(ha.argv)}`);
+      } else if (rep.apply_command) {
+        lines.push(`apply_command: ${safeToken(rep.apply_command, 220)}`);
+      }
       break;
     }
 
     case 'mlstack_run_diff': {
       const stats = asObj(p.diff_stats);
       lines.push(
-        `Diff for ${String(p.run_id ?? '')} (untrusted_output): files=${String(stats.files_changed ?? '—')} +${String(stats.lines_added ?? 0)}/-${String(stats.lines_removed ?? 0)} · ${String(p.patch_returned_bytes ?? 0)}/${String(p.patch_bytes ?? 0)} bytes${p.patch_truncated ? ' (truncated)' : ''}.`,
+        `Diff for ${safeToken(p.run_id)} [untrusted_output]: files=${String(stats.files_changed ?? '—')} +${String(stats.lines_added ?? 0)}/-${String(stats.lines_removed ?? 0)} · ${String(p.patch_returned_bytes ?? 0)}/${String(p.patch_bytes ?? 0)} bytes${p.patch_truncated ? ' (truncated)' : ''}.`,
       );
       if (typeof p.patch === 'string' && p.patch.length > 0) {
-        lines.push(truncateUtf8(p.patch, Math.max(256, budget - 240)));
+        lines.push('--- begin untrusted_output diff excerpt ---');
+        lines.push(truncateUtf8(p.patch, Math.max(256, budget - 280)));
       } else {
         lines.push('(no diff patch recorded)');
       }
@@ -478,28 +572,47 @@ export function summarizeToolPayload(
     }
 
     case 'mlstack_logs': {
-      lines.push(`Logs for ${String(p.run_id ?? '')} [${String(p.status ?? '')}] (untrusted_output):`);
-      const partBudget = Math.max(200, Math.floor((budget - 200) / 3));
+      lines.push(`Logs for ${safeToken(p.run_id)} [${safeToken(p.status)}] [untrusted_output]:`);
+      const partBudget = Math.max(200, Math.floor((budget - 220) / 3));
       for (const streamName of ['stdout', 'stderr', 'supervisor'] as const) {
         const s = asObj(p[streamName]);
         if (typeof s.text === 'string' && s.text.length > 0) {
-          lines.push(`--- ${streamName} (${String(s.bytes ?? s.text.length)} B) ---`);
+          lines.push(`--- ${streamName} (${String(s.bytes ?? s.text.length)} B, untrusted_output) ---`);
           lines.push(truncateUtf8(s.text, partBudget));
         }
       }
       break;
     }
 
+    case 'mlstack_events': {
+      const evs = asArr(p.events);
+      lines.push(`Events [untrusted_output]: ${String(p.count ?? evs.length)} event(s).`);
+      for (const ev of evs.slice(-6)) {
+        const eo = asObj(ev);
+        lines.push(`- #${String(eo.seq ?? '')} ${safeToken(eo.type)} (${safeToken(eo.aggregate_id)}) @ ${safeToken(eo.created_at)}`);
+      }
+      break;
+    }
+
+    case 'mlstack_challenge_status': {
+      lines.push(
+        `Challenge ${safeToken(p.challenge_id)}: found=${String(p.found)} · state=${safeToken(p.state)}${p.action ? ` · action=${safeToken(p.action)}` : ''}${p.remaining_seconds != null ? ` · remaining=${String(p.remaining_seconds)}s` : ''}${p.target_status ? ` · target_status=${safeToken(p.target_status)}` : ''}.`,
+      );
+      break;
+    }
+
     case 'mlstack_study_delta': {
-      const ctrl = asObj(p.controller);
       const alerts = asArr(p.alerts);
       const events = asArr(p.events);
+      const reachability = p.controller_reachability ?? asObj(p.controller).reachability ?? 'unknown';
       lines.push(
-        `Study delta (${String(p.study_id ?? '')}): controller=${String(ctrl.reachability ?? 'unknown')} · ${events.length} event(s) · next_seq=${String(p.next_seq ?? 0)} / high_water=${String(p.high_water_seq ?? 0)}${p.has_more ? ' (has_more)' : ''} · alerts=${alerts.length}.`,
+        `Study delta (${safeToken(p.study_id)}) [untrusted_output]: controller=${safeToken(reachability)} · ${events.length} event(s) · next_seq=${String(p.next_seq ?? 0)} / high_water=${String(p.high_water_seq ?? 0)}${p.has_more ? ' (has_more)' : ''} · alerts=${alerts.length}.`,
       );
       for (const a of alerts.slice(0, 4)) {
         const ao = asObj(a);
-        lines.push(`! [${String(ao.severity ?? 'warn')}] ${String(ao.kind ?? '')}: ${String(ao.message ?? '')}`);
+        lines.push(
+          `! [${safeToken(ao.severity ?? 'warn')}] ${safeToken(ao.code ?? ao.kind ?? 'alert')}: ${safeQuoted(ao.message ?? '', 120)}`,
+        );
       }
       break;
     }
@@ -507,26 +620,28 @@ export function summarizeToolPayload(
     case 'mlstack_study_next_packet': {
       const study = asObj(p.study);
       const best = asObj(p.best_run);
-      const trunc = asArr(p.truncated_fields).map(String);
+      const trunc = asArr(p.truncated_fields).map(f => safeToken(f, 40));
       lines.push(
-        `Study packet (${String(study.id ?? '')}) · iter=${String(p.iteration ?? 0)} · can_continue=${String(p.can_continue)} · next_action=${String(p.next_action ?? '')}${p.snapshot_id ? ` · snapshot=${String(p.snapshot_id)}` : ''}`,
+        `Study packet (${safeToken(study.id ?? p.study_id)}) [untrusted_output] · iter=${String(p.iteration ?? 0)} · can_continue=${String(p.can_continue)} · next_action=${safeToken(p.next_action)}${p.snapshot_id ? ` · snapshot=${safeToken(p.snapshot_id, 24)}` : ''}`,
       );
-      if (p.next_action_reason) lines.push(`reason: ${String(p.next_action_reason)}`);
-      if (best.id) lines.push(`best_run: ${String(best.id)} (${fmtNum(best.value)})`);
+      if (p.next_action_reason) lines.push(`reason: ${safeQuoted(p.next_action_reason, 160)}`);
+      if (best.id) lines.push(`best_run: ${safeToken(best.id)} (${fmtNum(best.value)})`);
       if (p.truncated) lines.push(`truncated_fields: ${trunc.join(', ')}`);
       break;
     }
 
     case 'mlstack_run_diagnostics': {
       const diag = asObj(p.diagnostics);
-      const flags = asArr(diag.flags).map(String);
+      const flags = asArr(diag.flags).map(f => safeToken(f, 40));
       const slices = asArr(asObj(p.error_slices_summary).slices);
       lines.push(
-        `Diagnostics (${String(p.run_id ?? '')}) [${String(p.status ?? '')}]: flags=[${flags.join(', ')}] · error_slices=${slices.length}.`,
+        `Diagnostics (${safeToken(p.run_id)}) [${safeToken(p.status)}]: flags=[${flags.join(', ')}] · error_slices=${slices.length}.`,
       );
       for (const s of slices.slice(0, 4)) {
         const so = asObj(s);
-        lines.push(`- slice ${String(so.slice ?? so.name ?? '')}: ${String(so.metric ?? '')}=${fmtNum(so.value)} (n=${String(so.count ?? '—')})`);
+        lines.push(
+          `- slice ${safeQuoted(so.slice ?? so.name, 48)}: ${safeQuoted(so.metric, 40)}=${fmtNum(so.value)} (n=${String(so.count ?? '—')})`,
+        );
       }
       break;
     }
@@ -539,21 +654,45 @@ export function summarizeToolPayload(
         const pts = asArr(so.points);
         const last = asObj(pts.at(-1));
         lines.push(
-          `- ${String(so.run_id ?? '')} ${String(so.metric ?? '')}: ${pts.length}/${String(so.total_points ?? pts.length)} pts, latest=${fmtNum(last.value)} @ step ${String(last.step ?? '—')}`,
+          `- ${safeToken(so.run_id)} ${safeQuoted(so.metric, 40)}: ${pts.length}/${String(so.total_points ?? pts.length)} pts, latest=${fmtNum(last.value)} @ step ${String(last.step ?? '—')}`,
         );
       }
       break;
     }
 
+    case 'mlstack_memory': {
+      const recs = asArr(p.records);
+      lines.push(
+        `Memory (${safeToken(p.action ?? 'ok')}): ${p.record ? `saved ${safeToken(asObj(p.record).id)}` : `${recs.length} record(s)`}.`,
+      );
+      break;
+    }
+
+    case 'mlstack_study_report': {
+      lines.push(
+        `Study HTML5 report written: path=${safeQuoted(p.path, 160)} (${String(p.bytes ?? 0)} B).`,
+      );
+      break;
+    }
+
+    case 'mlstack_dataset_inspect': {
+      const cols = asArr(p.columns);
+      lines.push(
+        `Dataset (${safeToken(p.format ?? 'unknown')}): path=${safeQuoted(p.path, 120)} · rows=${String(p.rows ?? '—')} · cols=${cols.length} · sha256_prefix=${safeToken(p.prefix_sha256 ?? p.sha256, 16)}.`,
+      );
+      break;
+    }
+
     default: {
-      // Compact JSON fallback strictly bounded to `budget` bytes.
-      const serialized = JSON.stringify(payload);
-      if (Buffer.byteLength(serialized, 'utf8') <= budget) {
-        return serialized;
-      }
-      const keys = Object.keys(p).slice(0, 12);
-      lines.push(`${toolName}: structuredContent returned (${Buffer.byteLength(serialized, 'utf8')} B; keys: ${keys.join(', ')}).`);
-      lines.push(truncateUtf8(serialized, Math.max(128, budget - 160)));
+      // Never echo raw full JSON verbatim; emit compact key/scalar summary pointing to structuredContent.
+      const entries = Object.entries(p)
+        .filter(([, v]) => v === null || typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean')
+        .slice(0, 8)
+        .map(([k, v]) => `${safeToken(k, 32)}=${typeof v === 'string' ? safeQuoted(v, 64) : String(v)}`);
+      const keys = Object.keys(p).slice(0, 12).map(k => safeToken(k, 32));
+      lines.push(
+        `${safeToken(toolName)}: ${entries.length > 0 ? entries.join(' · ') : `keys=[${keys.join(', ')}]`} (see structuredContent).`,
+      );
       break;
     }
   }

@@ -9,6 +9,7 @@ import {
   hasPendingStudyUnlock,
   projectPath,
   readTail,
+  resolveCurrentEpochBaselineIds,
   resolveStudyConcurrency,
   runDirectory,
   Store,
@@ -290,9 +291,10 @@ export function renderFreshTurnPrompt(
   if (packet.promotable_candidates.length > 0) {
     const top = packet.promotable_candidates[0]!;
     const deltaStr = top.delta === null ? '' : ` delta=${top.delta >= 0 ? '+' : ''}${top.delta}`;
+    const establishFlag = top.promotion_kind === 'baseline_establishment' ? ' --establish-baseline' : '';
     lines.push(
       `READY TO PROMOTE: ${top.representative_name} (${top.run_ids.join(', ')}) has ${top.observed_distinct_seeds}/${top.required_seeds} confirmed seeds (mean ${top.metric}=${top.mean_value}${deltaStr}).` +
-        (audience === 'agent' ? ' Flag this group for review.' : ` Run \`mlctl study promote ${packet.study.id} --runs ${top.run_ids.join(',')} --json\`.`),
+        (audience === 'agent' ? ' Flag this group for review.' : ` Run \`mlctl study promote ${packet.study.id} --runs ${top.run_ids.join(',')}${establishFlag} --json\`.`),
     );
   } else if (
     packet.best_run &&
@@ -539,17 +541,21 @@ export function buildStudyStatePacket(
   for (const r of studyRuns.slice(-8)) addAncestry(r.id);
   const windowed = windowRunTree(fullTree, keepIds, 24);
 
-  const promotableCandidates = findPromotableCandidates(store, studyId);
+  const resolvedBase = resolveCurrentEpochBaselineIds(store, study);
+  const promotableCandidates = findPromotableCandidates(store, studyId, undefined, {
+    allowBaselineEstablishment: resolvedBase.baselineIds.length === 0 && resolvedBase.missingIds.length === 0,
+  });
   let budgetSummary: StudyBudgetSummary | null = null;
   if (nextAction === 'budget_exhausted') {
     if (promotableCandidates.length > 0) {
       const top = promotableCandidates[0]!;
+      const establishFlag = top.promotion_kind === 'baseline_establishment' ? ' --establish-baseline' : '';
       budgetSummary = {
         best_run: bestRun,
         root_run_id: study.root_run_id ?? null,
         unpromoted_eligible_candidates: promotableCandidates,
-        recommended_next_command: `mlctl study promote ${study.id} --runs ${top.run_ids.join(',')} --json`,
-        reconciliation_note: `Budget exhausted with ${promotableCandidates.length} unpromoted eligible candidate group(s); top candidate ${top.representative_name} (${top.representative_run_id}) beats baseline. Promotion is not automatic; review and run the recommended command.`,
+        recommended_next_command: `mlctl study promote ${study.id} --runs ${top.run_ids.join(',')}${establishFlag} --json`,
+        reconciliation_note: `Budget exhausted with ${promotableCandidates.length} unpromoted eligible candidate group(s); top candidate ${top.representative_name} (${top.representative_run_id}) ${top.promotion_kind === 'baseline_establishment' ? 'is ready to establish the initial baseline' : 'beats baseline'}. Promotion is not automatic; review and run the recommended command.`,
       };
     } else if (bestRun && bestRun.id !== study.root_run_id) {
       budgetSummary = {

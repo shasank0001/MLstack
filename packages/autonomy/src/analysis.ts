@@ -152,10 +152,28 @@ export function evaluateStudyPromotionGate(
   if (uniqueCandIds.length === 0) {
     throw new Error('At least one candidate run ID is required for promotion');
   }
-  const currentEpochBaselineIds = resolveCurrentEpochBaselineIds(store, study);
+  const resolvedBase = resolveCurrentEpochBaselineIds(store, study);
+  if (baselineRunIds === undefined && resolvedBase.missingIds.length > 0) {
+    return {
+      eligible: false,
+      promotion_kind: 'competitive_promotion',
+      readiness: 'blocked_integrity_failure',
+      reasons: [
+        `Configured study baseline record(s) are missing or unreadable: ${resolvedBase.missingIds.join(', ')}`,
+      ],
+      warnings: [],
+      warning_codes: [],
+      required_seeds: Math.max(1, study.config?.promote_after_seeds ?? 1),
+      observed_distinct_seeds: 0,
+      candidate_run_ids: uniqueCandIds,
+      baseline_run_ids: [],
+      promoted_run_id: null,
+      delta: null,
+    };
+  }
   const baseIds = baselineRunIds !== undefined
     ? [...new Set(baselineRunIds)]
-    : currentEpochBaselineIds;
+    : resolvedBase.baselineIds;
 
   const candidateResults = uniqueCandIds.map(id => loadExperimentResult(store, store.run(id)));
   const baselineResults = baseIds.map(id => loadExperimentResult(store, store.run(id)));
@@ -164,8 +182,8 @@ export function evaluateStudyPromotionGate(
     study: {
       id: study.id,
       protocol_epoch: currentEpoch,
-      root_run_id: currentEpochBaselineIds[0] ?? null,
-      baseline_run_ids: currentEpochBaselineIds.length > 0 ? currentEpochBaselineIds : null,
+      root_run_id: resolvedBase.baselineIds[0] ?? null,
+      baseline_run_ids: resolvedBase.baselineIds.length > 0 ? resolvedBase.baselineIds : null,
       metric: study.config?.metric,
       direction: study.config?.direction,
       promote_after_seeds: study.config?.promote_after_seeds,

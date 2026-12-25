@@ -19,14 +19,17 @@ export function finalizeWorkerRun(store: Store, run: Run, study: Study): void {
     const freshStudy = store.study(study.id);
     if (freshStudy.config?.auto_promote) {
       try {
-        const hasCurrentBaseline = resolveCurrentEpochBaselineIds(store, freshStudy).length > 0;
-        const autoOpts = {
-          allowBaselineEstablishment: !hasCurrentBaseline,
-          strictAuto: true,
-        };
-        const candidates = findPromotableCandidates(store, freshStudy.id, undefined, autoOpts);
-        const best = candidates[0];
-        if (best) promoteCandidate(store, freshStudy.id, best.run_ids, undefined, undefined, autoOpts);
+        const resolvedBase = resolveCurrentEpochBaselineIds(store, freshStudy);
+        if (resolvedBase.missingIds.length === 0) {
+          const hasCurrentBaseline = resolvedBase.baselineIds.length > 0;
+          const autoOpts = {
+            allowBaselineEstablishment: !hasCurrentBaseline,
+            strictAuto: true,
+          };
+          const candidates = findPromotableCandidates(store, freshStudy.id, undefined, autoOpts);
+          const best = candidates[0];
+          if (best) promoteCandidate(store, freshStudy.id, best.run_ids, undefined, undefined, autoOpts);
+        }
       } catch { /* Best-effort post-run auto-promote. */ }
     }
     if (freshStudy.config?.auto_prune) {

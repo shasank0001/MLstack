@@ -44,7 +44,7 @@ export function renderCompareViewHtml(): string {
     scriptBody: `
 let lastArgs = null;
 let projectRoot = null;
-let lastCompareIds = { studyId: null, baselineIds: [], candidateIds: [] };
+let lastCompareIds = { studyId: null, baselineIds: [], candidateIds: [], aggregation: null };
 const $ = (id) => document.getElementById(id);
 
 function showNotice(msg, isErr) {
@@ -133,8 +133,13 @@ function renderData(data) {
   const candVals = Array.isArray(data.candidate_values) ? data.candidate_values : [];
   lastCompareIds = {
     studyId: (lastArgs && lastArgs.study_id) || null,
-    baselineIds: baseVals.map(v => v && (v.run_id || v.id)).filter(Boolean),
-    candidateIds: candVals.map(v => v && (v.run_id || v.id)).filter(Boolean),
+    baselineIds: (lastArgs && Array.isArray(lastArgs.baseline_run_ids) && lastArgs.baseline_run_ids.length > 0)
+      ? lastArgs.baseline_run_ids
+      : baseVals.map(v => v && (v.run_id || v.id)).filter(Boolean),
+    candidateIds: (lastArgs && Array.isArray(lastArgs.candidate_run_ids) && lastArgs.candidate_run_ids.length > 0)
+      ? lastArgs.candidate_run_ids
+      : candVals.map(v => v && (v.run_id || v.id)).filter(Boolean),
+    aggregation: data.aggregation_point || (lastArgs && lastArgs.aggregation) || null,
   };
   const askCmpBtn = $('ask-compare-btn');
   if (askCmpBtn) {
@@ -195,6 +200,7 @@ if ($('ask-compare-btn')) {
       study_id: lastCompareIds.studyId,
       baseline_run_ids: lastCompareIds.baselineIds,
       candidate_run_ids: lastCompareIds.candidateIds,
+      aggregation: lastCompareIds.aggregation,
     }, $('ask-compare-btn'));
     if (!res.sent && !res.copied && res.text) {
       showNotice('Prompt: ' + res.text, false);

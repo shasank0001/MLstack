@@ -620,4 +620,76 @@ test('evidence integrity & agent-guided promotion: unpaired seeds, missing basel
   assert.equal(gate6.eligible, true);
   assert.equal(gate6.readiness, 'strict_ready');
   assert.deepEqual(gate6.warning_codes, []);
+
+  // 6. R2/R3/R4 regressions: precomputed comparison cannot bypass baseline/pairing/budget/n checks,
+  // missing configured baseline fails closed, and unverified baseline cannot anchor strict_auto or CI promotion
+  const forgedComparison = evaluatePromotionEligibility({
+    study: policyStrict,
+    candidates: [cand6[0]!],
+    baseline: [],
+    comparison: {
+      compatibility: 'comparable',
+      reasons: [],
+      direction: 'minimize',
+      baseline_mean: 2.0,
+      candidate_mean: 1.0,
+      delta: -1.0,
+      n: 6,
+      bootstrap_ci: { lower: -1.1, upper: -0.9 },
+    },
+    strict_auto: true,
+  });
+  assert.equal(forgedComparison.eligible, false);
+  assert.ok(forgedComparison.reasons.some(r => /baseline/i.test(r)));
+
+  const omittedMetaComparison = evaluatePromotionEligibility({
+    study: policyStrict,
+    candidates: cand6,
+    baseline: base6,
+    comparison: {
+      compatibility: 'comparable',
+      reasons: [],
+      direction: 'minimize',
+      baseline_mean: 2.0,
+      candidate_mean: 1.5,
+      delta: -0.5,
+      n: 6,
+      bootstrap_ci: { lower: -0.6, upper: -0.4 },
+    },
+    strict_auto: true,
+  });
+  assert.equal(omittedMetaComparison.eligible, false);
+  assert.ok(omittedMetaComparison.reasons.some(r => /strict_matched/i.test(r)));
+  assert.ok(omittedMetaComparison.reasons.some(r => /Paired baseline and candidate seeds/i.test(r)));
+
+  // R3: missing configured baseline record blocks findPromotableCandidateGroups even with allow_baseline_establishment
+  const missingConfigured = findPromotableCandidateGroups(
+    { ...noBasePolicy, baseline_run_ids: ['run-missing-id'] },
+    cand6,
+    { allow_baseline_establishment: true },
+  );
+  assert.equal(missingConfigured.length, 0);
+
+  // R4: reported baseline cannot anchor promotion even under non-CI strict_auto
+  const reportedBase = validateExternalExperimentResult(
+    {
+      schema_version: 1,
+      name: 'reported-base',
+      evidence_provenance: 'reported',
+      metric: 'val_loss',
+      direction: 'minimize',
+      protocol: { dataset: 'bench-v1', split: 'val', evaluation: 'mse' },
+      metrics: [{ name: 'val_loss', step: 180, value: 2.5 }],
+      seed: 1,
+    },
+    { runId: 'run-rep-base', studyId: 's-int' },
+  );
+  const vsReportedBase = evaluatePromotionEligibility({
+    study: { id: 's-int', protocol_epoch: 1, baseline_run_ids: [reportedBase.run.id], promote_after_seeds: 1 },
+    candidates: [cand6[0]!],
+    baseline: [reportedBase],
+    strict_auto: true,
+  });
+  assert.equal(vsReportedBase.eligible, false);
+  assert.ok(vsReportedBase.reasons.some(r => /Baseline run .* unverified evidence_provenance=reported/i.test(r)));
 });

@@ -16,6 +16,7 @@ import {
   prepareAutonomousRun,
   proposeStudyUnlock,
   reconcile,
+  registerPromotionComparator,
   registerPromotionEvaluator,
   runDirectory,
   saveCheckpoint,
@@ -478,6 +479,16 @@ test('evaluatePromotionGate delegates to canonical @mlstack/evaluate evaluator w
         assert.deepEqual(evalNoBase, fallbackNoBase);
         assert.deepEqual(evalBudgetAgent, fallbackBudgetAgent);
         assert.deepEqual(evalBudgetAuto, fallbackBudgetAuto);
+
+        // N3: Exercise standalone Engine defaultPromotionComparison (no injected statistical comparator)
+        registerPromotionComparator(null);
+        try {
+          const defaultStandalone = evaluatePromotionGate(store, study.id, winners, bases);
+          assert.equal(defaultStandalone.eligible, false);
+          assert.ok(defaultStandalone.reasons.some(r => /Bootstrap 95% CI unavailable/i.test(r)));
+        } finally {
+          registerPromotionComparator(compareRunsStatistical);
+        }
       } finally {
         registerPromotionEvaluator(evaluateStudyPromotionGate);
       }

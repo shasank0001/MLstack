@@ -73,6 +73,8 @@ const formatDelta = new Intl.NumberFormat(undefined, { maximumSignificantDigits:
 const MAX_VISIBLE_RUNS = 12;
 let projectRoot = null;
 let currentStudyId = null;
+let runsLimit = null;
+let runsOffset = null;
 let selectedMetric = null;
 let latestData = null;
 let knownStudies = [];
@@ -171,6 +173,8 @@ function renderData(data) {
   latestData = data;
   if (!data || typeof data !== 'object') return;
   if (data.project_root) projectRoot = data.project_root;
+  if (typeof data.runs_limit === 'number') runsLimit = data.runs_limit;
+  if (typeof data.runs_offset === 'number') runsOffset = data.runs_offset;
 
   if (data.initialized === false) {
     MLStackBridge.closeDrawer();
@@ -350,6 +354,8 @@ async function refresh() {
     let res;
     if (targetStudyId) {
       args.study_id = targetStudyId;
+      if (typeof runsLimit === 'number') args.runs_limit = runsLimit;
+      if (typeof runsOffset === 'number') args.runs_offset = runsOffset;
       res = await MLStackBridge.callTool('mlstack_study_show', args);
     } else {
       res = await MLStackBridge.callTool('mlstack_status', args);
@@ -372,6 +378,7 @@ MLStackBridge.bindExpandButton('expand-btn');
 $('study-select').addEventListener('change', (e) => {
   MLStackBridge.closeDrawer();
   currentStudyId = e.target.value || null;
+  runsOffset = 0;
   selectedMetric = null;
   metricsReqSeq += 1;
   void refresh();
@@ -384,6 +391,8 @@ $('metric-select').addEventListener('change', (e) => {
 MLStackBridge.onToolInput((args) => {
   if (args && args.project_root) projectRoot = args.project_root;
   currentStudyId = args && args.study_id ? args.study_id : null;
+  runsLimit = args && typeof args.runs_limit === 'number' ? args.runs_limit : null;
+  runsOffset = args && typeof args.runs_offset === 'number' ? args.runs_offset : null;
 });
 MLStackBridge.onToolResult((payload) => {
   if (payload) {

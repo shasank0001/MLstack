@@ -131,23 +131,32 @@ export function evaluateStudyReadiness(store: Store, studyId: string): StudyRead
   }
   if (!baseRun) {
     const verifiedCandidate = studyRuns
-      .filter(r =>
-        r.status === 'completed' &&
-        r.ingestion === 'complete' &&
-        (r.protocol_epoch ?? 1) === studyEpoch &&
-        resolveEvidenceProvenance(r) !== 'reported' &&
-        finalPrimaryMetric(store, r) !== null,
-      )
+      .filter(r => {
+        const prov = resolveEvidenceProvenance(r);
+        return (
+          r.status === 'completed' &&
+          r.ingestion === 'complete' &&
+          (r.protocol_epoch ?? 1) === studyEpoch &&
+          prov !== 'reported' &&
+          prov !== 'imported' &&
+          finalPrimaryMetric(store, r) !== null
+        );
+      })
       .at(-1);
-    const hasReportedOnly = !verifiedCandidate && studyRuns.some(r => resolveEvidenceProvenance(r) === 'reported');
+    const hasUnverifiedOnly =
+      !verifiedCandidate &&
+      studyRuns.some(r => {
+        const prov = resolveEvidenceProvenance(r);
+        return prov === 'reported' || prov === 'imported';
+      });
     checks.push({
       id: 'baseline_run',
       label: 'Verified baseline run',
       status: 'fail',
       message: verifiedCandidate
         ? `No baseline run adopted yet (verified completed run ${verifiedCandidate.id} is available).`
-        : hasReportedOnly
-          ? 'Only unverified reported history exists; no Engine-verified baseline run is adopted.'
+        : hasUnverifiedOnly
+          ? 'Only unverified reported/imported history exists; no Engine-verified baseline run is adopted.'
           : 'No completed baseline run is adopted for this study.',
       remediation: verifiedCandidate
         ? `Adopt the verified baseline via: mlctl study adopt-baseline ${studyId} --run ${verifiedCandidate.id}`
@@ -165,12 +174,12 @@ export function evaluateStudyReadiness(store: Store, studyId: string): StudyRead
         remediation: `Run a fresh baseline in protocol_epoch ${studyEpoch} and adopt it via: mlctl study adopt-baseline ${studyId} --run <run_id>`,
         details: { run_id: baseRun.id, run_epoch: baseRun.protocol_epoch ?? 1, study_epoch: studyEpoch },
       });
-    } else if (prov === 'reported') {
+    } else if (prov === 'reported' || prov === 'imported') {
       checks.push({
         id: 'baseline_run',
         label: 'Verified baseline run',
         status: 'fail',
-        message: `Adopted baseline ${baseRun.id} has unverified provenance "reported".`,
+        message: `Adopted baseline ${baseRun.id} has unverified provenance "${prov}".`,
         remediation: `Run a fresh managed baseline to reproduce the result and adopt it via: mlctl study adopt-baseline ${studyId} --run <run_id>`,
         details: { run_id: baseRun.id, provenance: prov },
       });

@@ -1323,7 +1323,8 @@ export function prepareStudyApproval(store: Store, studyId: string): {
   const evalLine = study.config.eval_command_template
     ? `\nEval command: ${JSON.stringify(study.config.eval_command_template)}`
     : '';
-  const prompt = `Approve autonomous study ${studyId} (${study.title})?\nCommand: ${JSON.stringify(study.config.command_template)}${evalLine}\nImmutable: ${JSON.stringify(study.config.immutable_paths)} (sha256: ${immutableDigest})\nMutable: ${JSON.stringify(study.config.mutable_paths)}\nCaps: max_runs=${study.config.max_runs}, max_wall=${study.config.max_wall_time_sec}s, max_total=${study.config.max_total_wall_time_sec}s`;
+  const promoLine = `\nPromotion: promote_after_seeds=${study.config.promote_after_seeds ?? 1}, promote_require_ci=${String(Boolean(study.config.promote_require_ci))}, auto_promote=${String(Boolean(study.config.auto_promote))}, allow_budget_mismatch=${String(Boolean(study.config.allow_budget_mismatch))}`;
+  const prompt = `Approve autonomous study ${studyId} (${study.title})?\nCommand: ${JSON.stringify(study.config.command_template)}${evalLine}\nImmutable: ${JSON.stringify(study.config.immutable_paths)} (sha256: ${immutableDigest})\nMutable: ${JSON.stringify(study.config.mutable_paths)}\nCaps: max_runs=${study.config.max_runs}, max_wall=${study.config.max_wall_time_sec}s, max_total=${study.config.max_total_wall_time_sec}s${promoLine}`;
   return { study, baseRefSha, immutableDigest, approvalDigest, prompt };
 }
 
@@ -2218,17 +2219,33 @@ function addPromotionWarning(
 }
 
 /**
- * Resolve valid current-epoch baseline run IDs for a study.
+ * Resolve valid current-epoch baseline run IDs for a study, distinguishing confirmed
+ * previous-epoch baselines (safely excluded) from missing/unreadable baseline records (fail closed).
  */
-export function resolveCurrentEpochBaselineIds(store: Store, study: Study): string[] {
+export function resolveCurrentEpochBaselineIds(
+  store: Store,
+  study: Study,
+): { baselineIds: string[]; missingIds: string[]; priorEpochIds: string[] } {
   const currentEpoch = study.protocol_epoch ?? 1;
   const implicitBaseIds = study.baseline_run_ids?.length
     ? [...new Set(study.baseline_run_ids)]
     : (study.root_run_id ? [study.root_run_id] : []);
-  return implicitBaseIds.filter(baseId => {
-    try { return (store.run(baseId).protocol_epoch ?? 1) === currentEpoch; }
-    catch { return false; }
-  });
+  const baselineIds: string[] = [];
+  const missingIds: string[] = [];
+  const priorEpochIds: string[] = [];
+  for (const baseId of implicitBaseIds) {
+    try {
+      const r = store.run(baseId);
+      if ((r.protocol_epoch ?? 1) === currentEpoch) {
+        baselineIds.push(baseId);
+      } else {
+        priorEpochIds.push(baseId);
+      }
+    } catch {
+      missingIds.push(baseId);
+    }
+  }
+  return { baselineIds, missingIds, priorEpochIds };
 }
 
 /**
@@ -2294,14 +2311,20 @@ export function evaluatePromotionGate(
     reasons.push(`Multi-seed confirmation requires ${requiredSeeds} distinct seeds (observed ${distinctSeeds.size})`);
   }
 
-  const currentEpochBaselineIds = resolveCurrentEpochBaselineIds(store, study);
+  const resolvedBase = resolveCurrentEpochBaselineIds(store, study);
+  if (baselineRunIds === undefined && resolvedBase.missingIds.length > 0) {
+    reasons.push(
+      `Configured study baseline record(s) are missing or unreadable: ${resolvedBase.missingIds.join(', ')}`,
+    );
+  }
   const baseIds = baselineRunIds !== undefined
     ? [...new Set(baselineRunIds)]
-    : currentEpochBaselineIds;
+    : resolvedBase.baselineIds;
   const isBaselineEstablishment =
     baseIds.length === 0 &&
+    resolvedBase.missingIds.length === 0 &&
     Boolean(options?.allowBaselineEstablishment) &&
-    currentEpochBaselineIds.length === 0;
+    resolvedBase.baselineIds.length === 0;
   const promotionKind: PromotionKind = isBaselineEstablishment
     ? 'baseline_establishment'
     : 'competitive_promotion';
@@ -2315,17 +2338,52 @@ export function evaluatePromotionGate(
       'Initial baseline establishment: no prior current-epoch baseline existed, so no competitive delta or statistical CI was computed',
     );
   } else if (baseIds.length === 0) {
-    reasons.push(
-      'Competitive promotion requires at least one current-epoch baseline run (establish or adopt a baseline first)',
-    );
-  } else if (reasons.length === 0) {
+    if (resolvedBase.missingIds.length === 0) {
+      reasons.push(
+        'Competitive promotion requires at least one current-epoch baseline run (establish or adopt a baseline first)',
+      );
+    }
+  } else {
+    // R4: Validate baseline run provenance & integrity.
+    for (const bId of baseIds) {
+      let bRun: Run;
+      try {
+        bRun = store.run(bId);
+      } catch {
+        reasons.push(`Baseline run ${bId} is missing or unreadable`);
+        continue;
+      }
+      const bProv = resolveEvidenceProvenance(bRun);
+      if (bProv === 'reported' || bProv === 'imported') {
+        if (options?.strictAuto || study.config?.promote_require_ci || bProv === 'reported') {
+          reasons.push(
+            `Baseline run ${bRun.id} has unverified evidence_provenance=${bProv} and cannot anchor promotion without Engine-verified execution or reproduction`,
+          );
+        } else {
+          addPromotionWarning(
+            warnings,
+            warningCodes,
+            'mixed_provenance',
+            `Baseline run ${bRun.id} has external evidence_provenance=${bProv}; reproduce under Engine for strict verification`,
+          );
+        }
+      }
+    }
+  }
+
+  if (!isBaselineEstablishment && baseIds.length > 0 && reasons.length === 0) {
     try {
       const compareFn = comparator ?? registeredPromotionComparator ?? defaultPromotionComparison;
       const cmp = compareFn(store, baseIds, uniqueCandIds);
+      const maxObservableN = Math.min(baseIds.length, uniqueCandIds.length);
       if (cmp.compatibility !== 'comparable') {
         reasons.push(`Not directly comparable to baseline: ${cmp.reasons.join('; ')}`);
       } else if (cmp.delta === null) {
         reasons.push('Unable to compute metric delta against baseline');
+      } else if (cmp.n > maxObservableN) {
+        reasons.push(
+          `Supplied comparison n=${cmp.n} exceeds supplied evidence count (min(baseline=${baseIds.length}, candidate=${uniqueCandIds.length})=${maxObservableN})`,
+        );
       } else {
         delta = cmp.delta;
         const improved = cmp.direction === 'maximize' ? cmp.delta > 0 : cmp.delta < 0;
@@ -2343,7 +2401,12 @@ export function evaluatePromotionGate(
             } else {
               addPromotionWarning(warnings, warningCodes, 'budget_mismatch', budgetWarn);
             }
+          } else if (options?.strictAuto && !study.config?.allow_budget_mismatch && cmp.comparability_tier !== 'strict_matched') {
+            reasons.push(
+              `Unattended auto_promote requires confirmed strict_matched comparability (observed comparability_tier=${String(cmp.comparability_tier ?? 'unknown')})`,
+            );
           }
+
           if (study.config?.promote_require_ci) {
             if (cmp.n < 5) {
               reasons.push(`Bootstrap 95% CI requires n >= 5 (observed n=${cmp.n}) while promote_require_ci=true`);
@@ -2357,9 +2420,9 @@ export function evaluatePromotionGate(
                 reasons.push(`Bootstrap 95% CI [${cmp.bootstrap_ci.lower}, ${cmp.bootstrap_ci.upper}] includes 0 (promote_require_ci=true)`);
               }
             }
-            if (cmp.paired === false) {
+            if (cmp.paired !== true) {
               reasons.push(
-                'Paired baseline and candidate seeds are required when promote_require_ci=true (observed unpaired seed sets)',
+                `Paired baseline and candidate seeds are required when promote_require_ci=true (observed paired=${String(cmp.paired ?? 'unknown')})`,
               );
             }
           } else {
@@ -2435,18 +2498,14 @@ export function promoteCandidate(
   comparator?: PromotionComparator,
   options?: PromotionGateOptions,
 ): { study: Study; gate: PromotionGateResult } {
-  const existingStudy = store.study(studyId);
-  const hasCurrentBaseline = resolveCurrentEpochBaselineIds(store, existingStudy).length > 0;
-  const effectiveOptions: PromotionGateOptions = {
-    ...options,
-    allowBaselineEstablishment:
-      options?.allowBaselineEstablishment ?? (baselineRunIds === undefined && !hasCurrentBaseline),
-  };
-  const gate = evaluatePromotionGate(store, studyId, candidateRunIds, baselineRunIds, comparator, effectiveOptions);
-  if (!gate.eligible || !gate.promoted_run_id) {
-    throw new Error(`Promotion gate failed: ${gate.reasons.join('; ')}`);
-  }
-  const study = store.transaction(() => {
+  // C1 & R1: Evaluate promotion eligibility atomically INSIDE the SQLite write transaction so
+  // concurrent workers or protocol unlocks cannot interleave between eligibility check and write,
+  // and require explicit `allowBaselineEstablishment` intent (never silently diverging from dry-run).
+  return store.transaction(() => {
+    const gate = evaluatePromotionGate(store, studyId, candidateRunIds, baselineRunIds, comparator, options);
+    if (!gate.eligible || !gate.promoted_run_id) {
+      throw new Error(`Promotion gate failed: ${gate.reasons.join('; ')}`);
+    }
     const current = store.study(studyId);
     const previousRoot = current.root_run_id ?? null;
     const previousBaselineRunIds =
@@ -2469,9 +2528,8 @@ export function promoteCandidate(
       required_seeds: gate.required_seeds,
       delta: gate.delta,
     });
-    return current;
+    return { study: current, gate };
   });
-  return { study, gate };
 }
 
 export interface StudyBaselineAndPromotedGroups {
@@ -2639,12 +2697,15 @@ export function findPromotableCandidates(
 ): PromotableCandidate[] {
   const study = store.study(studyId);
   const currentEpoch = study.protocol_epoch ?? 1;
-  const currentBaselineIds = resolveCurrentEpochBaselineIds(store, study);
-  const baselineSet = new Set(currentBaselineIds);
+  const resolvedBase = resolveCurrentEpochBaselineIds(store, study);
+  if (resolvedBase.missingIds.length > 0) {
+    // R3: Missing configured baseline records block promotable discovery rather than appearing baseline-free.
+    return [];
+  }
+  const baselineSet = new Set(resolvedBase.baselineIds);
   const effectiveOptions: PromotionGateOptions = {
     ...options,
-    allowBaselineEstablishment:
-      options?.allowBaselineEstablishment ?? (currentBaselineIds.length === 0),
+    allowBaselineEstablishment: Boolean(options?.allowBaselineEstablishment),
   };
 
   const runs = store.list<Run>('runs').filter(r => {

@@ -756,14 +756,19 @@ const MLStackBridge = (() => {
   }
 
   function sanitizeIdList(list, maxItems) {
-    if (!Array.isArray(list)) return [];
+    if (!Array.isArray(list)) return { ids: [], omitted: 0 };
+    const cap = maxItems || 64;
     const out = [];
+    const seen = new Set();
+    let totalUnique = 0;
     for (const item of list) {
       const id = sanitizeScalarId(item);
-      if (id && !out.includes(id)) out.push(id);
-      if (out.length >= (maxItems || 8)) break;
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      totalUnique += 1;
+      if (out.length < cap) out.push(id);
     }
-    return out;
+    return { ids: out, omitted: Math.max(0, totalUnique - out.length) };
   }
 
   async function updateModelContext(ctx) {
@@ -795,8 +800,9 @@ const MLStackBridge = (() => {
     const p = params || {};
     const runId = sanitizeScalarId(p.run_id);
     const studyId = sanitizeScalarId(p.study_id);
-    const baseIds = sanitizeIdList(p.baseline_run_ids, 6);
-    const candIds = sanitizeIdList(p.candidate_run_ids, 6);
+    const baseInfo = sanitizeIdList(p.baseline_run_ids, 64);
+    const candInfo = sanitizeIdList(p.candidate_run_ids, 64);
+    const agg = sanitizeScalarId(p.aggregation);
     switch (templateKey) {
       case 'diagnose_run':
         if (!runId) return null;
@@ -807,9 +813,12 @@ const MLStackBridge = (() => {
         return 'Propose paired confirmation replicates for candidate run ' + runId
           + (studyId ? ' in study ' + studyId : '') + ' to strengthen statistical evidence.';
       case 'explain_comparison': {
-        if (baseIds.length === 0 || candIds.length === 0) return null;
+        if (baseInfo.ids.length === 0 || candInfo.ids.length === 0) return null;
+        const baseStr = baseInfo.ids.join(', ') + (baseInfo.omitted > 0 ? ' [+' + baseInfo.omitted + ' more omitted; fetch full groups first]' : '');
+        const candStr = candInfo.ids.join(', ') + (candInfo.omitted > 0 ? ' [+' + candInfo.omitted + ' more omitted; fetch full groups first]' : '');
         return 'Review the statistical comparison' + (studyId ? ' in study ' + studyId : '')
-          + ' (baseline: ' + baseIds.join(', ') + ' vs candidate: ' + candIds.join(', ')
+          + (agg ? ' (aggregation=' + agg + ')' : '')
+          + ' (baseline: ' + baseStr + ' vs candidate: ' + candStr
           + ') and recommend whether to promote, run more paired seeds, or discard.';
       }
       case 'review_decision':
@@ -828,7 +837,10 @@ const MLStackBridge = (() => {
     const origLabel = btnEl ? btnEl.textContent : '';
     if (btnEl) { btnEl.disabled = true; btnEl.textContent = 'Sending…'; }
     try {
-      await request('ui/message', { role: 'user', content: [{ type: 'text', text }] });
+      const res = await request('ui/message', { role: 'user', content: [{ type: 'text', text }] });
+      if (res && res.isError === true) {
+        throw new Error('Host rejected ui/message');
+      }
       if (btnEl) {
         btnEl.textContent = 'Sent';
         setTimeout(() => { btnEl.textContent = origLabel; btnEl.disabled = false; }, 1400);

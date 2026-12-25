@@ -98,7 +98,10 @@ export function evaluatePromotionEligibility(input: PromotionEligibilityInput): 
 
   const uniqueBaseline = dedupeResults(input.baseline ?? []);
   const baseIds = uniqueBaseline.map(b => b.run.id);
-  const studyHasConfiguredBaseline = Boolean(study.root_run_id) || Boolean(study.baseline_run_ids && study.baseline_run_ids.length > 0);
+  const configuredBaselineIds = study.baseline_run_ids?.length
+    ? [...new Set(study.baseline_run_ids)]
+    : (study.root_run_id ? [study.root_run_id] : []);
+  const studyHasConfiguredBaseline = configuredBaselineIds.length > 0;
   const isBaselineEstablishment =
     uniqueBaseline.length === 0 &&
     !input.comparison &&
@@ -116,17 +119,46 @@ export function evaluatePromotionEligibility(input: PromotionEligibilityInput): 
       'baseline_establishment',
       'Initial baseline establishment: no prior current-epoch baseline existed, so no competitive delta or statistical CI was computed',
     );
-  } else if (uniqueBaseline.length === 0 && !input.comparison) {
+  } else if (uniqueBaseline.length === 0) {
     reasons.push(
-      'Competitive promotion requires at least one current-epoch baseline run (establish or adopt a baseline first)',
+      studyHasConfiguredBaseline
+        ? 'Configured study baseline record(s) are missing or unreadable; cannot verify competitive promotion'
+        : 'Competitive promotion requires at least one current-epoch baseline run (establish or adopt a baseline first)',
     );
-  } else if (reasons.length === 0) {
+  } else {
+    // R4: Validate baseline run provenance & integrity (never allow unverified baselines to drive unattended or CI-required decisions).
+    for (const baseItem of uniqueBaseline) {
+      const bRun = baseItem.run;
+      const bProv = resolveEvidenceProvenance(bRun);
+      if (bProv === 'reported' || bProv === 'imported') {
+        if (input.strict_auto || study.promote_require_ci || bProv === 'reported') {
+          reasons.push(
+            `Baseline run ${bRun.id} has unverified evidence_provenance=${bProv} and cannot anchor promotion without Engine-verified execution or reproduction`,
+          );
+        } else {
+          addWarning(
+            warnings,
+            warningCodes,
+            'mixed_provenance',
+            `Baseline run ${bRun.id} has external evidence_provenance=${bProv}; reproduce under Engine for strict verification`,
+          );
+        }
+      }
+    }
+  }
+
+  if (!isBaselineEstablishment && uniqueBaseline.length > 0 && reasons.length === 0) {
     try {
       const cmp = input.comparison ?? compareExperimentGroups(uniqueBaseline, uniqueCandidates, input.compareOptions);
+      const maxObservableN = Math.min(uniqueBaseline.length, uniqueCandidates.length);
       if (cmp.compatibility !== 'comparable') {
         reasons.push(`Not directly comparable to baseline: ${cmp.reasons.join('; ')}`);
       } else if (cmp.delta === null) {
         reasons.push('Unable to compute metric delta against baseline');
+      } else if (cmp.n > maxObservableN) {
+        reasons.push(
+          `Supplied comparison n=${cmp.n} exceeds supplied evidence count (min(baseline=${uniqueBaseline.length}, candidate=${uniqueCandidates.length})=${maxObservableN})`,
+        );
       } else {
         delta = cmp.delta;
         const improved = cmp.direction === 'maximize' ? cmp.delta > 0 : cmp.delta < 0;
@@ -144,7 +176,12 @@ export function evaluatePromotionEligibility(input: PromotionEligibilityInput): 
             } else {
               addWarning(warnings, warningCodes, 'budget_mismatch', budgetWarn);
             }
+          } else if (input.strict_auto && !study.allow_budget_mismatch && cmp.comparability_tier !== 'strict_matched') {
+            reasons.push(
+              `Unattended auto_promote requires confirmed strict_matched comparability (observed comparability_tier=${String(cmp.comparability_tier ?? 'unknown')})`,
+            );
           }
+
           if (study.promote_require_ci) {
             if (cmp.n < 5) {
               reasons.push(`Bootstrap 95% CI requires n >= 5 (observed n=${cmp.n}) while promote_require_ci=true`);
@@ -158,9 +195,9 @@ export function evaluatePromotionEligibility(input: PromotionEligibilityInput): 
                 reasons.push(`Bootstrap 95% CI [${cmp.bootstrap_ci.lower}, ${cmp.bootstrap_ci.upper}] includes 0 (promote_require_ci=true)`);
               }
             }
-            if (cmp.paired === false) {
+            if (cmp.paired !== true) {
               reasons.push(
-                'Paired baseline and candidate seeds are required when promote_require_ci=true (observed unpaired seed sets)',
+                `Paired baseline and candidate seeds are required when promote_require_ci=true (observed paired=${String(cmp.paired ?? 'unknown')})`,
               );
             }
           } else {
@@ -247,12 +284,27 @@ export function findPromotableCandidateGroups(
     : (study.root_run_id ? [study.root_run_id] : []);
   const baselineSet = new Set(baselineIdList);
   const resultById = new Map(results.map(r => [r.run.id, r]));
-  const baselineResults = baselineIdList
-    .map(id => resultById.get(id))
-    .filter((r): r is ExperimentResult => !!r && (r.run.protocol_epoch ?? 1) === currentEpoch);
-  const effectivePolicy: PromotionStudyPolicy = baselineResults.length === 0
-    ? { ...study, root_run_id: null, baseline_run_ids: null }
-    : study;
+  const baselineResults: ExperimentResult[] = [];
+  let hasMissingBaselineRecord = false;
+  let allConfiguredArePriorEpoch = baselineIdList.length > 0;
+  for (const id of baselineIdList) {
+    const found = resultById.get(id);
+    if (!found) {
+      hasMissingBaselineRecord = true;
+      allConfiguredArePriorEpoch = false;
+      continue;
+    }
+    if ((found.run.protocol_epoch ?? 1) === currentEpoch) {
+      baselineResults.push(found);
+      allConfiguredArePriorEpoch = false;
+    }
+  }
+  // R3: Only clear configured baseline when every configured baseline is confirmed to be from an earlier epoch.
+  // Missing/unreadable baseline records stay configured so evaluatePromotionEligibility fails closed.
+  const effectivePolicy: PromotionStudyPolicy =
+    baselineResults.length === 0 && !hasMissingBaselineRecord && allConfiguredArePriorEpoch
+      ? { ...study, root_run_id: null, baseline_run_ids: null }
+      : study;
 
   const eligibleRuns = results.filter(item => {
     const r = item.run;

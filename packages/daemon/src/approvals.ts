@@ -50,6 +50,7 @@ export interface StudyApprovalReviewBinding {
   max_concurrent_runs: number;
   promote_after_seeds: number;
   promote_require_ci: boolean;
+  allow_budget_mismatch: boolean;
   keep_top_k: number | null;
   auto_prune: boolean;
   auto_promote: boolean;
@@ -90,6 +91,7 @@ export interface UnlockApprovalReviewBinding {
   max_concurrent_runs: number;
   promote_after_seeds: number;
   promote_require_ci: boolean;
+  allow_budget_mismatch: boolean;
   keep_top_k: number | null;
   auto_prune: boolean;
   auto_promote: boolean;
@@ -400,6 +402,7 @@ export class ApprovalBindingStore {
       max_concurrent_runs: config.max_concurrent_runs ?? 1,
       promote_after_seeds: config.promote_after_seeds ?? 1,
       promote_require_ci: Boolean(config.promote_require_ci),
+      allow_budget_mismatch: Boolean(config.allow_budget_mismatch),
       keep_top_k: config.keep_top_k ?? null,
       auto_prune: Boolean(config.auto_prune),
       auto_promote: Boolean(config.auto_promote),
@@ -493,6 +496,7 @@ export class ApprovalBindingStore {
       max_concurrent_runs: config.max_concurrent_runs ?? 1,
       promote_after_seeds: config.promote_after_seeds ?? 1,
       promote_require_ci: Boolean(config.promote_require_ci),
+      allow_budget_mismatch: Boolean(config.allow_budget_mismatch),
       keep_top_k: config.keep_top_k ?? null,
       auto_prune: Boolean(config.auto_prune),
       auto_promote: Boolean(config.auto_promote),

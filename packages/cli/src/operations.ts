@@ -321,11 +321,18 @@ export function opPromoteCandidate(
   candidateIds: string[],
   baselineIds?: string[],
   dryRun = false,
+  options?: { allowBaselineEstablishment?: boolean },
 ) {
+  const gateOpts = {
+    ...(options?.allowBaselineEstablishment ? { allowBaselineEstablishment: true } : {}),
+  };
   if (dryRun) {
-    return { dry_run: true, gate: evaluatePromotionGate(store, studyId, candidateIds, baselineIds) };
+    return {
+      dry_run: true,
+      gate: evaluatePromotionGate(store, studyId, candidateIds, baselineIds, undefined, gateOpts),
+    };
   }
-  return promoteCandidate(store, studyId, candidateIds, baselineIds);
+  return promoteCandidate(store, studyId, candidateIds, baselineIds, undefined, gateOpts);
 }
 
 export function opPruneStudy(store: Store, studyId: string, options: { keepTopK?: number; dryRun?: boolean } = {}) {

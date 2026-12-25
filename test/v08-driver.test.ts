@@ -192,8 +192,8 @@ test('promotable_candidates surfaces confirmed multi-seed groups and clears once
       assert.match(p2.prompt, /READY TO PROMOTE:/);
       assert.match(p2.prompt, new RegExp(`mlctl study promote ${study.id} --runs ${r2.id},${r1.id}`));
 
-      // Promote it -> promotable_candidates clears for that digest
-      promoteCandidate(store, study.id, cand.run_ids);
+      // Promote it (explicit initial baseline establishment) -> promotable_candidates clears for that digest
+      promoteCandidate(store, study.id, cand.run_ids, undefined, undefined, { allowBaselineEstablishment: true });
       assert.equal(findPromotableCandidates(store, study.id).length, 0);
       const p3 = buildStudyStatePacket(store, study.id);
       assert.equal(p3.promotable_candidates.length, 0);
