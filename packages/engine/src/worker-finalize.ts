@@ -2,7 +2,7 @@ import type { Store } from './store.js';
 import { ingest } from './core.js';
 import { computeAndSaveDiagnostics } from './diagnostics.js';
 import { applyRetentionPolicy } from './retention.js';
-import { findPromotableCandidates, promoteCandidate } from './study.js';
+import { findPromotableCandidates, promoteCandidate, resolveCurrentEpochBaselineIds } from './study.js';
 import { dispatchAsyncSinks } from './telemetry-sink.js';
 import { appendWakeup } from './watchdogs.js';
 import type { Run, Study } from './types.js';
@@ -19,9 +19,17 @@ export function finalizeWorkerRun(store: Store, run: Run, study: Study): void {
     const freshStudy = store.study(study.id);
     if (freshStudy.config?.auto_promote) {
       try {
-        const candidates = findPromotableCandidates(store, freshStudy.id);
-        const best = candidates[0];
-        if (best) promoteCandidate(store, freshStudy.id, best.run_ids);
+        const resolvedBase = resolveCurrentEpochBaselineIds(store, freshStudy);
+        if (resolvedBase.missingIds.length === 0) {
+          const hasCurrentBaseline = resolvedBase.baselineIds.length > 0;
+          const autoOpts = {
+            allowBaselineEstablishment: !hasCurrentBaseline,
+            strictAuto: true,
+          };
+          const candidates = findPromotableCandidates(store, freshStudy.id, undefined, autoOpts);
+          const best = candidates[0];
+          if (best) promoteCandidate(store, freshStudy.id, best.run_ids, undefined, undefined, autoOpts);
+        }
       } catch { /* Best-effort post-run auto-promote. */ }
     }
     if (freshStudy.config?.auto_prune) {

@@ -129,7 +129,7 @@ test('Sprint 17 (1): E2E qualification across two disposable repos (--mock-acp, 
   const candRun = importExternalRun(storeA, autoStudy.id, {
     schema_version: 1,
     name: 'candidate-lr-005',
-    evidence_provenance: 'imported',
+    evidence_provenance: 'reproduced',
     metric: 'accuracy',
     direction: 'maximize',
     protocol: spec().protocol,

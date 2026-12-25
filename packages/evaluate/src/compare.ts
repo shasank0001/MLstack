@@ -193,9 +193,12 @@ export function compareRunPair(
   if (leftRole !== rightRole) {
     warnings.push(`Holdout/split_role mismatch: ${leftRole} / ${rightRole}`);
   }
+  let seedMismatch = false;
   if (left.spec.seed !== undefined && right.spec.seed !== undefined && left.spec.seed !== right.spec.seed) {
+    seedMismatch = true;
     warnings.push(`Different seeds: ${left.spec.seed} / ${right.spec.seed}`);
   } else if ((left.spec.seed !== undefined) !== (right.spec.seed !== undefined)) {
+    seedMismatch = true;
     warnings.push(`Seed mismatch: only one run declares a seed (${left.spec.seed ?? 'none'} / ${right.spec.seed ?? 'none'})`);
   }
 
@@ -234,7 +237,9 @@ export function compareRunPair(
     ? 'unmatched'
     : budgetDiffers
       ? 'label_matched_budget_differs'
-      : 'strict_matched';
+      : seedMismatch
+        ? 'label_matched_unpaired'
+        : 'strict_matched';
   const a = values[0]?.value;
   const b = values[1]?.value;
   const delta = left.spec.metric === right.spec.metric &&
@@ -433,12 +438,16 @@ export function compareExperimentGroups(
   const nBaseline = baseOrdered.length;
   const nCandidate = candOrdered.length;
   const n = Math.min(nBaseline, nCandidate);
+  const anyDeclaredSeed = validBase.some(x => x.seed !== null) || validCand.some(x => x.seed !== null);
+  const unpairedWithSeedsOrMulti = !paired && (nBaseline > 1 || nCandidate > 1 || anyDeclaredSeed);
   const compatibility = mismatch ? 'not_directly_comparable' : missing ? 'insufficient_information' : 'comparable';
   const comparabilityTier: ComparabilityTier = compatibility !== 'comparable'
     ? 'unmatched'
     : budgetDiffers
       ? 'label_matched_budget_differs'
-      : 'strict_matched';
+      : unpairedWithSeedsOrMulti
+        ? 'label_matched_unpaired'
+        : 'strict_matched';
 
   const baselineMean = nBaseline > 0 ? mean(baseOrdered.map(x => x.value)) : null;
   const candidateMean = nCandidate > 0 ? mean(candOrdered.map(x => x.value)) : null;
@@ -451,6 +460,14 @@ export function compareExperimentGroups(
   const permPValue = compatibility !== 'not_directly_comparable' && paired && n >= 2
     ? pairedPermutationPValue(baseOrdered.map(x => x.value), candOrdered.map(x => x.value), rngSeed)
     : null;
+  const minAchievablePermP = compatibility !== 'not_directly_comparable' && paired && n >= 2
+    ? (n <= 12 ? Math.round((2 / (1 << n)) * 1e6) / 1e6 : Math.round((1 / 2001) * 1e6) / 1e6)
+    : null;
+  if (minAchievablePermP !== null && minAchievablePermP >= 0.05) {
+    warnings.push(
+      `Exact two-sided paired permutation test at n=${n} has minimum achievable p=${minAchievablePermP} (>= 0.05); n >= 6 is required for exact p < 0.05`,
+    );
+  }
 
   let bootstrapCi: StatisticalComparison['bootstrap_ci'] = null;
   let ciOmittedReason: string | null = null;
@@ -517,6 +534,7 @@ export function compareExperimentGroups(
     delta,
     probability_of_improvement: probImprove,
     paired_permutation_p_value: permPValue,
+    min_achievable_permutation_p_value: minAchievablePermP,
     bootstrap_ci: bootstrapCi,
     ci_omitted_reason: ciOmittedReason,
     tie_breaker_diff: tieBreakerDiff,

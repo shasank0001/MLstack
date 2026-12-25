@@ -254,8 +254,10 @@ test('@mlstack/engine promotion gate works standalone with default or injected c
     assert.equal(lowNGate.eligible, false);
     assert.ok(lowNGate.reasons.some(r => /requires n >= 5/i.test(r)));
 
-    const gate = evaluatePromotionGate(store, study.id, [cand.id], [base.id], () => ({
+    const gate = evaluatePromotionGate(store, study.id, fiveCands, fiveBases, () => ({
       compatibility: 'comparable',
+      comparability_tier: 'strict_matched',
+      paired: true,
       reasons: [],
       direction: 'minimize',
       baseline_mean: 1.0,
@@ -266,7 +268,37 @@ test('@mlstack/engine promotion gate works standalone with default or injected c
     }));
     assert.equal(gate.eligible, true);
     assert.equal(gate.delta, -0.25);
-    assert.equal(gate.promoted_run_id, cand.id);
+    assert.equal(gate.promoted_run_id, fiveCands[0]);
+
+    // R2: custom comparator cannot forge n=5 over 1 run or omit paired under promote_require_ci=true
+    const forgedN = evaluatePromotionGate(store, study.id, [cand.id], [base.id], () => ({
+      compatibility: 'comparable',
+      comparability_tier: 'strict_matched',
+      paired: true,
+      reasons: [],
+      direction: 'minimize',
+      baseline_mean: 1.0,
+      candidate_mean: 0.75,
+      delta: -0.25,
+      n: 5,
+      bootstrap_ci: { lower: -0.3, upper: -0.2 },
+    }));
+    assert.equal(forgedN.eligible, false);
+    assert.ok(forgedN.reasons.some(r => /exceeds supplied evidence count/i.test(r)));
+
+    const missingPaired = evaluatePromotionGate(store, study.id, fiveCands, fiveBases, () => ({
+      compatibility: 'comparable',
+      comparability_tier: 'strict_matched',
+      reasons: [],
+      direction: 'minimize',
+      baseline_mean: 1.0,
+      candidate_mean: 0.75,
+      delta: -0.25,
+      n: 5,
+      bootstrap_ci: { lower: -0.3, upper: -0.2 },
+    }));
+    assert.equal(missingPaired.eligible, false);
+    assert.ok(missingPaired.reasons.some(r => /Paired baseline and candidate seeds are required/i.test(r)));
   } finally {
     store.close();
     cleanup();

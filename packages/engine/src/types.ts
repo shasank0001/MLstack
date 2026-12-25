@@ -57,6 +57,7 @@ export interface AutonomousStudyConfig {
   max_total_wall_time_sec: number;
   promote_after_seeds?: number;
   promote_require_ci?: boolean;
+  allow_budget_mismatch?: boolean;
   keep_top_k?: number;
   auto_prune?: boolean;
   auto_promote?: boolean;

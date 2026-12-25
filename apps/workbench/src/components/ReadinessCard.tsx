@@ -117,7 +117,7 @@ export function formatStudyApprovalDetails(binding: PreparedStudyApprovalRespons
     `Immutable SHA-256: ${binding.immutable_digest.slice(0, 16)}`,
     `Mutable paths: ${JSON.stringify(binding.mutable_paths)}`,
     `Limits: max_runs=${binding.max_runs}, max_wall_time_sec=${binding.max_wall_time_sec}s, max_total_wall_time_sec=${binding.max_total_wall_time_sec}s, max_concurrent_runs=${binding.max_concurrent_runs ?? 1}`,
-    `Promotion & retention: promote_after_seeds=${binding.promote_after_seeds ?? 1}, promote_require_ci=${String(Boolean(binding.promote_require_ci))}, auto_promote=${String(Boolean(binding.auto_promote))}, auto_prune=${String(Boolean(binding.auto_prune))}${binding.keep_top_k != null ? `, keep_top_k=${binding.keep_top_k}` : ''}${binding.warn_eval_peeks != null ? `, warn_eval_peeks=${binding.warn_eval_peeks}` : ''}`,
+    `Promotion & retention: promote_after_seeds=${binding.promote_after_seeds ?? 1}, promote_require_ci=${String(Boolean(binding.promote_require_ci))}, auto_promote=${String(Boolean(binding.auto_promote))}, allow_budget_mismatch=${String(Boolean(binding.allow_budget_mismatch))}, auto_prune=${String(Boolean(binding.auto_prune))}${binding.keep_top_k != null ? `, keep_top_k=${binding.keep_top_k}` : ''}${binding.warn_eval_peeks != null ? `, warn_eval_peeks=${binding.warn_eval_peeks}` : ''}`,
     formatSandboxLine(binding.sandbox),
   ];
   if (binding.metric || binding.direction || binding.protocol) {
@@ -183,6 +183,9 @@ export function formatUnlockApprovalDetails(prepared: PreparedUnlockApprovalResp
   if (b.max_runs !== undefined && b.max_wall_time_sec !== undefined && b.max_total_wall_time_sec !== undefined) {
     lines.push(
       `Limits: max_runs=${b.max_runs}, max_wall_time_sec=${b.max_wall_time_sec}s, max_total_wall_time_sec=${b.max_total_wall_time_sec}s, max_concurrent_runs=${b.max_concurrent_runs ?? 1}`,
+    );
+    lines.push(
+      `Promotion: promote_after_seeds=${b.promote_after_seeds ?? 1}, promote_require_ci=${String(Boolean(b.promote_require_ci))}, auto_promote=${String(Boolean(b.auto_promote))}, allow_budget_mismatch=${String(Boolean(b.allow_budget_mismatch))}`,
     );
   }
   if (b.pre_unlock_approval_digest) {

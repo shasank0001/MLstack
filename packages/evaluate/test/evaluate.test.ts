@@ -467,3 +467,229 @@ test('buildReportData computes time/score Pareto frontier only across runs with 
   assert.equal(epById.get('run-timed-better')?.isPareto, true);
   assert.equal(epById.get('run-timed-dom')?.isPareto, false);
 });
+
+test('evidence integrity & agent-guided promotion: unpaired seeds, missing baseline, imported provenance, budget mismatch, and n=5 vs n=6 exact p floor', () => {
+  const base5 = [2.0, 2.01, 1.99, 2.02, 1.98].map((v, i) =>
+    makeResult({ id: `b5-${i}`, studyId: 's-int', seed: i + 1, value: v, digest: 'd-base', finalStep: 180 }),
+  );
+  const unpaired5 = [1.4, 1.41, 1.39, 1.42, 1.38].map((v, i) =>
+    makeResult({ id: `u5-${i}`, studyId: 's-int', seed: i + 101, value: v, digest: 'd-unpaired', finalStep: 180 }),
+  );
+  const policyStrict = {
+    id: 's-int',
+    protocol_epoch: 1,
+    baseline_run_ids: base5.map(r => r.run.id),
+    promote_after_seeds: 5,
+    promote_require_ci: true,
+    metric: 'val_loss',
+    direction: 'minimize' as const,
+  };
+
+  // 1. Unpaired 5-seed comparison must NOT be labeled strict_matched and fails closed when promote_require_ci=true
+  const unpairedCmp = compareExperimentGroups(base5, unpaired5);
+  assert.equal(unpairedCmp.paired, false);
+  assert.equal(unpairedCmp.comparability_tier, 'label_matched_unpaired');
+  const unpairedGate = evaluatePromotionEligibility({
+    study: policyStrict,
+    candidates: unpaired5,
+    baseline: base5,
+  });
+  assert.equal(unpairedGate.eligible, false);
+  assert.equal(unpairedGate.readiness, 'blocked_integrity_failure');
+  assert.ok(unpairedGate.reasons.some(r => /Paired baseline and candidate seeds are required/i.test(r)));
+
+  // 2. Missing baseline fails closed by default even with promote_require_ci=true; explicit baseline_establishment succeeds only when study has no configured baseline
+  const noBasePolicy = {
+    id: 's-int',
+    protocol_epoch: 1,
+    promote_after_seeds: 5,
+    promote_require_ci: true,
+    metric: 'val_loss',
+    direction: 'minimize' as const,
+  };
+  const noBaseDefault = evaluatePromotionEligibility({
+    study: noBasePolicy,
+    candidates: base5,
+    baseline: [],
+  });
+  assert.equal(noBaseDefault.eligible, false);
+  assert.equal(noBaseDefault.promotion_kind, 'competitive_promotion');
+  assert.equal(noBaseDefault.readiness, 'blocked_integrity_failure');
+  assert.ok(noBaseDefault.reasons.some(r => /requires at least one current-epoch baseline/i.test(r)));
+
+  const establishGate = evaluatePromotionEligibility({
+    study: noBasePolicy,
+    candidates: base5,
+    baseline: [],
+    allow_baseline_establishment: true,
+  });
+  assert.equal(establishGate.eligible, true);
+  assert.equal(establishGate.promotion_kind, 'baseline_establishment');
+  assert.equal(establishGate.readiness, 'ready_with_warnings');
+  assert.ok(establishGate.warning_codes.includes('baseline_establishment'));
+
+  // Configured baseline on study still blocks baseline_establishment with empty baseline array
+  const staleEstablish = evaluatePromotionEligibility({
+    study: policyStrict,
+    candidates: unpaired5,
+    baseline: [],
+    allow_baseline_establishment: true,
+  });
+  assert.equal(staleEstablish.eligible, false);
+  assert.equal(staleEstablish.promotion_kind, 'competitive_promotion');
+
+  // 3. External imported candidate beating managed baseline is blocked from promotion
+  const imported = validateExternalExperimentResult(
+    {
+      schema_version: 1,
+      name: 'imported-cand',
+      evidence_provenance: 'imported',
+      metric: 'val_loss',
+      direction: 'minimize',
+      protocol: { dataset: 'bench-v1', split: 'val', evaluation: 'mse' },
+      metrics: [{ name: 'val_loss', step: 180, value: 0.9 }],
+      seed: 1,
+    },
+    { runId: 'run-imported-1', studyId: 's-int' },
+  );
+  const importedGate = evaluatePromotionEligibility({
+    study: { id: 's-int', protocol_epoch: 1, baseline_run_ids: [base5[0]!.run.id], promote_after_seeds: 1 },
+    candidates: [imported],
+    baseline: [base5[0]!],
+  });
+  assert.equal(importedGate.eligible, false);
+  assert.equal(importedGate.readiness, 'blocked_integrity_failure');
+  assert.ok(importedGate.reasons.some(r => /evidence_provenance=imported/i.test(r)));
+  const discoveredWithImport = findPromotableCandidateGroups(
+    { id: 's-int', protocol_epoch: 1, baseline_run_ids: [base5[0]!.run.id], promote_after_seeds: 1 },
+    [base5[0]!, imported],
+  );
+  assert.equal(discoveredWithImport.length, 0);
+
+  // 4. Budget mismatch (600 vs 180 steps): agent-guided surfaces warning; strict unattended auto blocks unless opted in
+  const cand600 = [1.2, 1.21, 1.19, 1.22, 1.18].map((v, i) =>
+    makeResult({ id: `c600-${i}`, studyId: 's-int', seed: i + 1, value: v, digest: 'd-600', finalStep: 600 }),
+  );
+  const agentBudgetGate = evaluatePromotionEligibility({
+    study: policyStrict,
+    candidates: cand600,
+    baseline: base5,
+  });
+  assert.equal(agentBudgetGate.eligible, true);
+  assert.equal(agentBudgetGate.readiness, 'ready_with_warnings');
+  assert.ok(agentBudgetGate.warning_codes.includes('budget_mismatch'));
+  assert.ok(agentBudgetGate.warning_codes.includes('low_n_exact_p_floor'));
+
+  const strictAutoBlocked = evaluatePromotionEligibility({
+    study: policyStrict,
+    candidates: cand600,
+    baseline: base5,
+    strict_auto: true,
+  });
+  assert.equal(strictAutoBlocked.eligible, false);
+  assert.ok(strictAutoBlocked.reasons.some(r => /allow_budget_mismatch=true/i.test(r)));
+
+  const strictAutoOptIn = evaluatePromotionEligibility({
+    study: { ...policyStrict, allow_budget_mismatch: true },
+    candidates: cand600,
+    baseline: base5,
+    strict_auto: true,
+  });
+  assert.equal(strictAutoOptIn.eligible, true);
+  assert.ok(strictAutoOptIn.warning_codes.includes('budget_mismatch'));
+
+  // 5. Exact paired permutation floor: n=5 has min p=0.0625 (warning), n=6 reaches 0.03125 (strict_ready)
+  const base6 = [2.0, 2.01, 1.99, 2.02, 1.98, 2.0].map((v, i) =>
+    makeResult({ id: `b6-${i}`, studyId: 's-int', seed: i + 1, value: v, digest: 'd-base6', finalStep: 180 }),
+  );
+  const cand6 = [1.5, 1.51, 1.49, 1.52, 1.48, 1.5].map((v, i) =>
+    makeResult({ id: `c6-${i}`, studyId: 's-int', seed: i + 1, value: v, digest: 'd-cand6', finalStep: 180 }),
+  );
+  const cmp5 = compareExperimentGroups(base5, cand6.slice(0, 5));
+  assert.equal(cmp5.min_achievable_permutation_p_value, 0.0625);
+  assert.ok(cmp5.warnings.some(w => /minimum achievable p=0\.0625/i.test(w)));
+
+  const cmp6 = compareExperimentGroups(base6, cand6);
+  assert.equal(cmp6.min_achievable_permutation_p_value, 0.03125);
+  assert.equal(cmp6.paired_permutation_p_value, 0.03125);
+  const gate6 = evaluatePromotionEligibility({
+    study: { ...policyStrict, baseline_run_ids: base6.map(r => r.run.id) },
+    candidates: cand6,
+    baseline: base6,
+  });
+  assert.equal(gate6.eligible, true);
+  assert.equal(gate6.readiness, 'strict_ready');
+  assert.deepEqual(gate6.warning_codes, []);
+
+  // 6. R2/R3/R4 regressions: precomputed comparison cannot bypass baseline/pairing/budget/n checks,
+  // missing configured baseline fails closed, and unverified baseline cannot anchor strict_auto or CI promotion
+  const forgedComparison = evaluatePromotionEligibility({
+    study: policyStrict,
+    candidates: [cand6[0]!],
+    baseline: [],
+    comparison: {
+      compatibility: 'comparable',
+      reasons: [],
+      direction: 'minimize',
+      baseline_mean: 2.0,
+      candidate_mean: 1.0,
+      delta: -1.0,
+      n: 6,
+      bootstrap_ci: { lower: -1.1, upper: -0.9 },
+    },
+    strict_auto: true,
+  });
+  assert.equal(forgedComparison.eligible, false);
+  assert.ok(forgedComparison.reasons.some(r => /baseline/i.test(r)));
+
+  const omittedMetaComparison = evaluatePromotionEligibility({
+    study: policyStrict,
+    candidates: cand6,
+    baseline: base6,
+    comparison: {
+      compatibility: 'comparable',
+      reasons: [],
+      direction: 'minimize',
+      baseline_mean: 2.0,
+      candidate_mean: 1.5,
+      delta: -0.5,
+      n: 6,
+      bootstrap_ci: { lower: -0.6, upper: -0.4 },
+    },
+    strict_auto: true,
+  });
+  assert.equal(omittedMetaComparison.eligible, false);
+  assert.ok(omittedMetaComparison.reasons.some(r => /strict_matched/i.test(r)));
+  assert.ok(omittedMetaComparison.reasons.some(r => /Paired baseline and candidate seeds/i.test(r)));
+
+  // R3: missing configured baseline record blocks findPromotableCandidateGroups even with allow_baseline_establishment
+  const missingConfigured = findPromotableCandidateGroups(
+    { ...noBasePolicy, baseline_run_ids: ['run-missing-id'] },
+    cand6,
+    { allow_baseline_establishment: true },
+  );
+  assert.equal(missingConfigured.length, 0);
+
+  // R4: reported baseline cannot anchor promotion even under non-CI strict_auto
+  const reportedBase = validateExternalExperimentResult(
+    {
+      schema_version: 1,
+      name: 'reported-base',
+      evidence_provenance: 'reported',
+      metric: 'val_loss',
+      direction: 'minimize',
+      protocol: { dataset: 'bench-v1', split: 'val', evaluation: 'mse' },
+      metrics: [{ name: 'val_loss', step: 180, value: 2.5 }],
+      seed: 1,
+    },
+    { runId: 'run-rep-base', studyId: 's-int' },
+  );
+  const vsReportedBase = evaluatePromotionEligibility({
+    study: { id: 's-int', protocol_epoch: 1, baseline_run_ids: [reportedBase.run.id], promote_after_seeds: 1 },
+    candidates: [cand6[0]!],
+    baseline: [reportedBase],
+    strict_auto: true,
+  });
+  assert.equal(vsReportedBase.eligible, false);
+  assert.ok(vsReportedBase.reasons.some(r => /Baseline run .* unverified evidence_provenance=reported/i.test(r)));
+});

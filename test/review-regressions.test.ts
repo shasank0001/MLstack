@@ -250,7 +250,9 @@ test('real multi-seed autonomous runs receive MLSTACK_SEED, pin protocol/metrics
 
       const beforeUsage = studyBudgetUsage(store, study.id);
       assert.equal(beforeUsage.runs_used, 2);
-      const promoted = promoteCandidate(store, study.id, [r1.id, r2.id]);
+      const promoted = promoteCandidate(store, study.id, [r1.id, r2.id], undefined, undefined, {
+        allowBaselineEstablishment: true,
+      });
       assert.equal(promoted.gate.eligible, true);
       assert.deepEqual(promoted.study.baseline_run_ids, [r1.id, r2.id]);
       // Promoting an autonomous candidate must NOT refund its run count from budget usage.

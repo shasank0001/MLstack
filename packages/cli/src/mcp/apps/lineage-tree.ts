@@ -44,6 +44,8 @@ export function renderLineageTreeHtml(): string {
 let projectRoot = null;
 let studyId = null;
 let selectedId = null;
+let pageLimit = null;
+let pageOffset = null;
 let flatNodes = new Map();
 const $ = (id) => document.getElementById(id);
 
@@ -105,6 +107,7 @@ function renderDetail(id) {
   const n = flatNodes.get(id);
   if (!n) { $('detail-card').style.display = 'none'; return; }
   selectedId = id;
+  void MLStackBridge.updateModelContext({ view: 'lineage-tree', study_id: studyId || n.study_id, run_id: id });
   $('detail-card').style.display = 'block';
   $('detail-name').textContent = (n.name || n.id) + ' (' + n.id + ')';
   const sb = $('detail-status');
@@ -139,11 +142,14 @@ function renderData(data) {
   if (!data || typeof data !== 'object') return;
   if (data.project_root) projectRoot = data.project_root;
   if (data.study_id) studyId = data.study_id;
+  if (typeof data.limit === 'number') pageLimit = data.limit;
+  if (typeof data.offset === 'number') pageOffset = data.offset;
   const roots = Array.isArray(data.tree) ? data.tree : [];
   flatNodes = new Map();
 
   if (roots.length === 0) {
-    $('count-badge').textContent = '0 runs';
+    const tot = typeof data.total_nodes === 'number' ? data.total_nodes : 0;
+    $('count-badge').textContent = tot > 0 ? ('0 of ' + tot + ' runs') : '0 runs';
     $('tree-wrap').innerHTML = '<div class="muted">No runs in this lineage tree yet.</div>';
     $('detail-card').style.display = 'none';
     MLStackBridge.reportHeight();
@@ -151,7 +157,10 @@ function renderData(data) {
   }
 
   const { placed, edges, width, height } = layoutForest(roots);
-  $('count-badge').textContent = placed.length + ' run' + (placed.length === 1 ? '' : 's');
+  const totalNodes = typeof data.total_nodes === 'number' ? data.total_nodes : placed.length;
+  $('count-badge').textContent = totalNodes > placed.length
+    ? (placed.length + ' of ' + totalNodes + ' runs')
+    : (placed.length + ' run' + (placed.length === 1 ? '' : 's'));
   if (!selectedId || !flatNodes.has(selectedId)) {
     selectedId = placed[placed.length - 1].node.id;
   }
@@ -213,6 +222,8 @@ async function refresh() {
     const args = {};
     if (projectRoot) args.project_root = projectRoot;
     if (studyId) args.study_id = studyId;
+    if (typeof pageLimit === 'number') args.limit = pageLimit;
+    if (typeof pageOffset === 'number') args.offset = pageOffset;
     const res = await MLStackBridge.callTool('mlstack_run_tree', args);
     renderData(res);
   } catch (err) {
@@ -224,12 +235,17 @@ async function refresh() {
 
 $('refresh-btn').addEventListener('click', () => void refresh());
 $('inspect-run-btn').addEventListener('click', () => {
-  if (selectedId) void MLStackBridge.inspectRun(selectedId, { projectRoot });
+  if (selectedId) {
+    const n = flatNodes.get(selectedId);
+    void MLStackBridge.inspectRun(selectedId, { projectRoot, studyId: studyId || (n && n.study_id) || null });
+  }
 });
 MLStackBridge.bindExpandButton('expand-btn');
 MLStackBridge.onToolInput((args) => {
   if (args && args.project_root) projectRoot = args.project_root;
   if (args && args.study_id) studyId = args.study_id;
+  if (args && typeof args.limit === 'number') pageLimit = args.limit;
+  if (args && typeof args.offset === 'number') pageOffset = args.offset;
 });
 MLStackBridge.onToolResult((payload) => { if (payload) renderData(payload); });
 `,

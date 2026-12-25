@@ -99,7 +99,7 @@ Commands (read-only commands read .mlstack/ledger.db directly in WAL mode):
   mlctl study approve-unlock <study_id> --dialog
   mlctl study reject-unlock <study_id> --dialog [--reason <text>]
   mlctl study candidates <study_id>
-  mlctl study promote <study_id> --runs <id1,id2,...> [--baseline <id1,...>] [--dry-run]
+  mlctl study promote <study_id> --runs <id1,id2,...> [--baseline <id1,...>] [--establish-baseline] [--dry-run]
   mlctl study prune <study_id> [--keep-top-k <k>] [--dry-run]
   mlctl study readiness <study_id>
   mlctl study auto <study_id> [--max-turns <n>] [--detach|--show-status|--stop] [--daemon-url <url>] [--host <addr>] [--port <n>] [--model <m>] [--effort <e>] [--wait-on-pause] [--mock-acp]
@@ -277,6 +277,7 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
         remote: { type: 'boolean', default: false },
         port: { type: 'string' },
         'dry-run': { type: 'boolean', default: false },
+      'establish-baseline': { type: 'boolean', default: false },
         force: { type: 'boolean', default: false },
         print: { type: 'boolean', default: false },
         json: { type: 'boolean', default: false },
@@ -374,6 +375,7 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
       runs: { type: 'string' },
       'keep-top-k': { type: 'string' },
       'dry-run': { type: 'boolean', default: false },
+      'establish-baseline': { type: 'boolean', default: false },
       prompt: { type: 'boolean', default: false },
       patch: { type: 'string' },
       reason: { type: 'string' },
@@ -837,7 +839,12 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
             const studyId = required(arg3 ?? values.study, '<study_id>');
             const candIds = required(values.runs, '--runs').split(',').map(s => s.trim()).filter(Boolean);
             const baseIds = values.baseline ? values.baseline.split(',').map(s => s.trim()).filter(Boolean) : undefined;
-            return { code: 0, output: opPromoteCandidate(store, studyId, candIds, baseIds, values['dry-run']) };
+            return {
+              code: 0,
+              output: opPromoteCandidate(store, studyId, candIds, baseIds, values['dry-run'], {
+                allowBaselineEstablishment: Boolean(values['establish-baseline']),
+              }),
+            };
           }
           case 'prune': {
             const studyId = required(arg3 ?? values.study, '<study_id>');

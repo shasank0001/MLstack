@@ -18,6 +18,7 @@ export function renderCompareViewHtml(): string {
     <span id="tier-badge" class="badge" style="display:none"></span>
   </div>
   <div class="hdr-actions">
+    <button id="ask-compare-btn" class="btn" type="button" style="display:none">Ask agent to review</button>
     <button id="refresh-btn" class="btn" type="button">Refresh</button>
     <button id="expand-btn" class="btn btn-icon" type="button" aria-label="Toggle fullscreen">⤢</button>
   </div>
@@ -43,6 +44,7 @@ export function renderCompareViewHtml(): string {
     scriptBody: `
 let lastArgs = null;
 let projectRoot = null;
+let lastCompareIds = { studyId: null, baselineIds: [], candidateIds: [], aggregation: null };
 const $ = (id) => document.getElementById(id);
 
 function showNotice(msg, isErr) {
@@ -92,7 +94,7 @@ function renderData(data) {
     const tb = $('tier-badge');
     tb.style.display = 'inline-flex';
     tb.textContent = data.comparability_tier;
-    tb.className = 'badge accent';
+    tb.className = 'badge ' + (data.comparability_tier === 'strict_matched' ? 'accent' : 'warn');
   }
 
   const deltaText = typeof data.delta === 'number'
@@ -129,6 +131,26 @@ function renderData(data) {
 
   const baseVals = Array.isArray(data.baseline_values) ? data.baseline_values : [];
   const candVals = Array.isArray(data.candidate_values) ? data.candidate_values : [];
+  lastCompareIds = {
+    studyId: (lastArgs && lastArgs.study_id) || null,
+    baselineIds: (lastArgs && Array.isArray(lastArgs.baseline_run_ids) && lastArgs.baseline_run_ids.length > 0)
+      ? lastArgs.baseline_run_ids
+      : baseVals.map(v => v && (v.run_id || v.id)).filter(Boolean),
+    candidateIds: (lastArgs && Array.isArray(lastArgs.candidate_run_ids) && lastArgs.candidate_run_ids.length > 0)
+      ? lastArgs.candidate_run_ids
+      : candVals.map(v => v && (v.run_id || v.id)).filter(Boolean),
+    aggregation: data.aggregation_point || (lastArgs && lastArgs.aggregation) || null,
+  };
+  const askCmpBtn = $('ask-compare-btn');
+  if (askCmpBtn) {
+    askCmpBtn.style.display = (lastCompareIds.baselineIds.length > 0 && lastCompareIds.candidateIds.length > 0) ? 'inline-block' : 'none';
+  }
+  void MLStackBridge.updateModelContext({
+    view: 'compare-view',
+    study_id: lastCompareIds.studyId,
+    run_id: lastCompareIds.candidateIds[0] || null,
+    metric: data.metric || null,
+  });
   const rows = Math.max(baseVals.length, candVals.length);
   if (rows === 0) {
     $('runs-table').innerHTML = '<div class="muted">No numeric replicate values recorded.</div>';
@@ -172,6 +194,19 @@ async function refresh() {
 }
 
 $('refresh-btn').addEventListener('click', () => void refresh());
+if ($('ask-compare-btn')) {
+  $('ask-compare-btn').addEventListener('click', async () => {
+    const res = await MLStackBridge.sendTemplatedMessage('explain_comparison', {
+      study_id: lastCompareIds.studyId,
+      baseline_run_ids: lastCompareIds.baselineIds,
+      candidate_run_ids: lastCompareIds.candidateIds,
+      aggregation: lastCompareIds.aggregation,
+    }, $('ask-compare-btn'));
+    if (!res.sent && !res.copied && res.text) {
+      showNotice('Prompt: ' + res.text, false);
+    }
+  });
+}
 MLStackBridge.bindExpandButton('expand-btn');
 MLStackBridge.onToolInput((args) => {
   if (args) {

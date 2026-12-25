@@ -145,12 +145,17 @@ export function buildDecisionReportPreview(
   const promotable = findPromotableCandidates(store, studyId);
   const completedEpochRuns = runs
     .filter(
-      r =>
-        r.status === 'completed' &&
-        r.ingestion === 'complete' &&
-        resolveJobKind(r.spec) !== 'eval' &&
-        (r.protocol_epoch ?? 1) === epoch &&
-        resolveEvidenceProvenance(r) !== 'reported',
+      r => {
+        const prov = resolveEvidenceProvenance(r);
+        return (
+          r.status === 'completed' &&
+          r.ingestion === 'complete' &&
+          resolveJobKind(r.spec) !== 'eval' &&
+          (r.protocol_epoch ?? 1) === epoch &&
+          prov !== 'reported' &&
+          prov !== 'imported'
+        );
+      },
     )
     .map(r => ({ run: r, summary: summarizeRun(store, r) }))
     .filter((x): x is { run: Run; summary: DecisionReportRunSummary } => x.summary !== null);
@@ -167,8 +172,11 @@ export function buildDecisionReportPreview(
     if ((r.protocol_epoch ?? 1) !== epoch) {
       throw new Error(`Candidate run ${r.id} protocol_epoch (${r.protocol_epoch ?? 1}) does not match study epoch (${epoch})`);
     }
-    if (resolveEvidenceProvenance(r) === 'reported') {
-      throw new Error(`Candidate run ${r.id} has evidence_provenance=reported and cannot be recommended for apply`);
+    const prov = resolveEvidenceProvenance(r);
+    if (prov === 'reported' || prov === 'imported') {
+      throw new Error(
+        `Candidate run ${r.id} has evidence_provenance=${prov} and cannot be recommended for apply without Engine-verified execution or reproduction`,
+      );
     }
     if (resolveJobKind(r.spec) === 'eval') {
       throw new Error(`Candidate run ${r.id} is a standalone eval job (job_kind=eval) and cannot be applied`);
@@ -320,6 +328,11 @@ export function buildDecisionReportPreview(
   if (runsCancelled > 0) caveats.push(`${runsCancelled} run(s) were cancelled or stopped by watchdogs.`);
   if (comparison && comparison.n < 5) {
     caveats.push(`Comparison has n=${comparison.n} replicate(s); consider multi-seed confirmation before merging.`);
+  }
+  if (comparison?.warnings?.length) {
+    for (const w of comparison.warnings) {
+      if (!caveats.includes(w)) caveats.push(w);
+    }
   }
   if (study.config?.promote_after_seeds && study.config.promote_after_seeds > 1 && promotable.length === 0) {
     caveats.push(`No candidate met promote_after_seeds=${study.config.promote_after_seeds} confirmation yet.`);

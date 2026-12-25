@@ -251,7 +251,23 @@ export function externalImportToRunRecord(
 }
 
 export type ComparisonCompatibility = 'comparable' | 'not_directly_comparable' | 'insufficient_information';
-export type ComparabilityTier = 'strict_matched' | 'label_matched_budget_differs' | 'unmatched';
+export type ComparabilityTier =
+  | 'strict_matched'
+  | 'label_matched_budget_differs'
+  | 'label_matched_unpaired'
+  | 'unmatched';
+
+export type PromotionKind = 'competitive_promotion' | 'baseline_establishment';
+export type PromotionReadiness = 'strict_ready' | 'ready_with_warnings' | 'blocked_integrity_failure';
+export type PromotionWarningCode =
+  | 'baseline_establishment'
+  | 'budget_mismatch'
+  | 'unpaired_seeds'
+  | 'low_n_no_ci'
+  | 'low_n_exact_p_floor'
+  | 'partial_split_digest'
+  | 'split_role_mismatch'
+  | 'mixed_provenance';
 
 export interface ComparisonValue {
   run_id: string;

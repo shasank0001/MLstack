@@ -270,7 +270,7 @@ test('Sprint 19 P1: Morning Decision Report uses group-level stats across unprom
   });
   approveAutonomousStudy(store, s1.id);
   const baseIds1 = seedGroup(s1.id, 'basea', baseVals, s1.base_ref!);
-  promoteCandidate(store, s1.id, baseIds1);
+  promoteCandidate(store, s1.id, baseIds1, undefined, undefined, { allowBaselineEstablishment: true });
   const candIds1 = seedGroup(s1.id, 'canda', candVals, s1.base_ref!, baseIds1[0]);
 
   const expected1 = compareRunsStatistical(store, baseIds1, candIds1);
@@ -314,7 +314,7 @@ test('Sprint 19 P1: Morning Decision Report uses group-level stats across unprom
   });
   approveAutonomousStudy(store, s2.id);
   const baseIds2 = seedGroup(s2.id, 'baseb', baseVals, s2.base_ref!);
-  promoteCandidate(store, s2.id, baseIds2);
+  promoteCandidate(store, s2.id, baseIds2, undefined, undefined, { allowBaselineEstablishment: true });
   const candIds2 = seedGroup(s2.id, 'candb', candVals, s2.base_ref!, baseIds2[0]);
   promoteCandidate(store, s2.id, candIds2);
 
@@ -350,7 +350,7 @@ test('Sprint 19 P1: Morning Decision Report uses group-level stats across unprom
   });
   approveAutonomousStudy(store, s3.id);
   const baseIds3 = seedGroup(s3.id, 'basec', baseVals, s3.base_ref!);
-  promoteCandidate(store, s3.id, baseIds3);
+  promoteCandidate(store, s3.id, baseIds3, undefined, undefined, { allowBaselineEstablishment: true });
   seedGroup(s3.id, 'candc', regVals, s3.base_ref!, baseIds3[0]);
 
   const preview3 = buildDecisionReportPreview(store, s3.id);

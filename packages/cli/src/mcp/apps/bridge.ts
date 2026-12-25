@@ -746,7 +746,121 @@ const MLStackBridge = (() => {
 
   // Shared Zero-Token Run Drawer (strictly read-only app-visible tools)
   let drawerSeq = 0;
-  let drawerState = { runId: null, projectRoot: null, tab: 'overview', showData: null };
+  let drawerState = { runId: null, studyId: null, projectRoot: null, tab: 'overview', showData: null };
+  let lastModelContextText = null;
+
+  function sanitizeScalarId(v) {
+    if (typeof v !== 'string' && typeof v !== 'number') return '';
+    const cleaned = String(v).trim().replace(/[^A-Za-z0-9._:-]/g, '');
+    return cleaned.slice(0, 96);
+  }
+
+  function sanitizeIdList(list, maxItems) {
+    if (!Array.isArray(list)) return { ids: [], omitted: 0 };
+    const cap = maxItems || 64;
+    const out = [];
+    const seen = new Set();
+    let totalUnique = 0;
+    for (const item of list) {
+      const id = sanitizeScalarId(item);
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      totalUnique += 1;
+      if (out.length < cap) out.push(id);
+    }
+    return { ids: out, omitted: Math.max(0, totalUnique - out.length) };
+  }
+
+  async function updateModelContext(ctx) {
+    if (tornDown || !ctx || typeof ctx !== 'object') return false;
+    const parts = [];
+    const view = sanitizeScalarId(ctx.view);
+    const studyId = sanitizeScalarId(ctx.study_id);
+    const runId = sanitizeScalarId(ctx.run_id);
+    const tab = sanitizeScalarId(ctx.tab);
+    const metric = sanitizeScalarId(ctx.metric);
+    if (view) parts.push('view=' + view);
+    if (studyId) parts.push('study_id=' + studyId);
+    if (runId) parts.push('run_id=' + runId);
+    if (tab) parts.push('tab=' + tab);
+    if (metric) parts.push('metric=' + metric);
+    if (parts.length === 0) return false;
+    const text = 'MLStack UI focus: ' + parts.join(' ');
+    if (text === lastModelContextText) return true;
+    lastModelContextText = text;
+    try {
+      await request('ui/update-model-context', { content: [{ type: 'text', text }] });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function buildTemplatedPrompt(templateKey, params) {
+    const p = params || {};
+    const runId = sanitizeScalarId(p.run_id);
+    const studyId = sanitizeScalarId(p.study_id);
+    const baseInfo = sanitizeIdList(p.baseline_run_ids, 64);
+    const candInfo = sanitizeIdList(p.candidate_run_ids, 64);
+    const agg = sanitizeScalarId(p.aggregation);
+    switch (templateKey) {
+      case 'diagnose_run':
+        if (!runId) return null;
+        return 'Diagnose run ' + runId + (studyId ? ' in study ' + studyId : '')
+          + ' using mlstack_run_diagnostics and mlstack_logs.';
+      case 'replicate_candidate':
+        if (!runId) return null;
+        return 'Propose paired confirmation replicates for candidate run ' + runId
+          + (studyId ? ' in study ' + studyId : '') + ' to strengthen statistical evidence.';
+      case 'explain_comparison': {
+        if (baseInfo.ids.length === 0 || candInfo.ids.length === 0) return null;
+        const baseStr = baseInfo.ids.join(', ') + (baseInfo.omitted > 0 ? ' [+' + baseInfo.omitted + ' more omitted; fetch full groups first]' : '');
+        const candStr = candInfo.ids.join(', ') + (candInfo.omitted > 0 ? ' [+' + candInfo.omitted + ' more omitted; fetch full groups first]' : '');
+        return 'Review the statistical comparison' + (studyId ? ' in study ' + studyId : '')
+          + (agg ? ' (aggregation=' + agg + ')' : '')
+          + ' (baseline: ' + baseStr + ' vs candidate: ' + candStr
+          + ') and recommend whether to promote, run more paired seeds, or discard.';
+      }
+      case 'review_decision':
+        if (!studyId) return null;
+        return 'Review the morning-after decision report for study ' + studyId
+          + (runId ? ' (candidate ' + runId + ')' : '')
+          + ' and summarize evidence, caveats, and trade-offs before I decide on apply.';
+      default:
+        return null;
+    }
+  }
+
+  async function sendTemplatedMessage(templateKey, params, btnEl) {
+    const text = buildTemplatedPrompt(templateKey, params);
+    if (!text) return { sent: false, copied: false, text: null };
+    const origLabel = btnEl ? btnEl.textContent : '';
+    if (btnEl) { btnEl.disabled = true; btnEl.textContent = 'Sending…'; }
+    try {
+      const res = await request('ui/message', { role: 'user', content: [{ type: 'text', text }] });
+      if (res && res.isError === true) {
+        throw new Error('Host rejected ui/message');
+      }
+      if (btnEl) {
+        btnEl.textContent = 'Sent';
+        setTimeout(() => { btnEl.textContent = origLabel; btnEl.disabled = false; }, 1400);
+      }
+      return { sent: true, copied: false, text };
+    } catch {
+      let copied = false;
+      try {
+        if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+          await navigator.clipboard.writeText(text);
+          copied = true;
+        }
+      } catch {}
+      if (btnEl) {
+        btnEl.textContent = copied ? 'Copied prompt' : origLabel;
+        setTimeout(() => { btnEl.textContent = origLabel; btnEl.disabled = false; }, 1600);
+      }
+      return { sent: false, copied, text };
+    }
+  }
 
   function ensureDrawerEl() {
     let el = document.getElementById('mlstack-run-drawer');
@@ -822,6 +936,9 @@ const MLStackBridge = (() => {
         const show = drawerState.showData || await callTool('mlstack_run_show', { ...baseArgs, run_id: runId });
         if (seq !== drawerSeq) return;
         drawerState.showData = show;
+        if (!drawerState.studyId && show && (show.study_id || (show.run && show.run.study_id))) {
+          drawerState.studyId = show.study_id || show.run.study_id;
+        }
         const run = (show && show.run) || {};
         const job = (show && show.job) || null;
         const diag = run.diagnostics || {};
@@ -910,12 +1027,16 @@ const MLStackBridge = (() => {
     if (!el) return;
     const seq = ++drawerSeq;
     const o = opts || {};
-    drawerState = { runId, projectRoot: o.projectRoot || null, tab: o.tab || 'overview', showData: null };
+    drawerState = { runId, studyId: o.studyId || null, projectRoot: o.projectRoot || null, tab: o.tab || 'overview', showData: null };
+    void updateModelContext({ view: 'run-drawer', study_id: drawerState.studyId, run_id: runId, tab: drawerState.tab });
     el.style.display = 'block';
     el.innerHTML =
       '<div class="hdr" style="margin-bottom:4px">'
       + '<div class="hdr-title"><span class="sec-title">Run Inspector</span> <span class="mono">' + esc(runId) + '</span></div>'
+      + '<div class="hdr-actions">'
+      + '<button id="mlstack-drawer-ask" class="btn" type="button">Ask agent to diagnose</button>'
       + '<button id="mlstack-drawer-close" class="btn btn-icon" type="button" aria-label="Close run inspector">×</button>'
+      + '</div>'
       + '</div>'
       + '<div class="drawer-tabs">'
       + ['overview', 'curve', 'diagnostics', 'logs', 'diff', 'events'].map(t =>
@@ -925,12 +1046,19 @@ const MLStackBridge = (() => {
       + '<div id="mlstack-drawer-body"><div class="muted mono">Loading…</div></div>';
     const closeBtn = document.getElementById('mlstack-drawer-close');
     if (closeBtn) closeBtn.addEventListener('click', () => closeDrawer());
+    const askBtn = document.getElementById('mlstack-drawer-ask');
+    if (askBtn) {
+      askBtn.addEventListener('click', () => {
+        void sendTemplatedMessage('diagnose_run', { run_id: drawerState.runId, study_id: drawerState.studyId }, askBtn);
+      });
+    }
     if (typeof el.querySelectorAll === 'function') {
       el.querySelectorAll('.drawer-tab').forEach(btn => {
         btn.addEventListener('click', () => {
           const t = btn.getAttribute('data-tab');
           if (t) {
             const tabSeq = ++drawerSeq;
+            void updateModelContext({ view: 'run-drawer', study_id: drawerState.studyId, run_id: drawerState.runId, tab: t });
             void renderDrawerTab(t, tabSeq);
           }
         });
@@ -1000,6 +1128,8 @@ const MLStackBridge = (() => {
     bindExpandButton,
     registerCleanup,
     startVisibilityPoll,
+    updateModelContext,
+    sendTemplatedMessage,
     inspectRun,
     closeDrawer,
     esc,

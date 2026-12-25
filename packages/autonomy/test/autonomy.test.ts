@@ -16,6 +16,7 @@ import {
   prepareAutonomousRun,
   proposeStudyUnlock,
   reconcile,
+  registerPromotionComparator,
   registerPromotionEvaluator,
   runDirectory,
   saveCheckpoint,
@@ -415,7 +416,7 @@ test('evaluatePromotionGate delegates to canonical @mlstack/evaluate evaluator w
         direction: 'maximize',
         immutable_paths: ['eval.mjs'],
         mutable_paths: ['train.mjs'],
-        max_runs: 15,
+        max_runs: 30,
         max_wall_time_sec: 30,
         max_total_wall_time_sec: 300,
         promote_after_seeds: 5,
@@ -423,7 +424,7 @@ test('evaluatePromotionGate delegates to canonical @mlstack/evaluate evaluator w
       });
       approveAutonomousStudy(store, study.id);
 
-      const finish = (name: string, seed: number, digest: string, val: number) => {
+      const finish = (name: string, seed: number, digest: string, val: number, step = 1) => {
         const run = prepareAutonomousRun(store, study.id, {
           name,
           metric: 'val_acc',
@@ -436,27 +437,58 @@ test('evaluatePromotionGate delegates to canonical @mlstack/evaluate evaluator w
         store.put('runs', run);
         const dir = runDirectory(store, run.id);
         mkdirSync(dir, { recursive: true });
-        writeFileSync(join(dir, 'metrics.jsonl'), JSON.stringify({ name: 'val_acc', value: val, step: 1 }) + '\n');
+        writeFileSync(join(dir, 'metrics.jsonl'), JSON.stringify({ name: 'val_acc', value: val, step }) + '\n');
         ingest(store, run.id);
         return run.id;
       };
 
-      const bases = [0.60, 0.61, 0.59, 0.62, 0.60].map((v, i) => finish(`b-${i + 1}`, i + 1, 'd-base', v));
-      const winners = [0.80, 0.82, 0.79, 0.81, 0.80].map((v, i) => finish(`w-${i + 1}`, i + 1, 'd-win', v));
-      const noisy = [0.62, 0.58, 0.64, 0.57, 0.65].map((v, i) => finish(`n-${i + 1}`, i + 1, 'd-noisy', v));
+      const bases = [0.60, 0.61, 0.59, 0.62, 0.60].map((v, i) => finish(`b-${i + 1}`, i + 1, 'd-base', v, 100));
+      const winners = [0.80, 0.82, 0.79, 0.81, 0.80].map((v, i) => finish(`w-${i + 1}`, i + 1, 'd-win', v, 100));
+      const noisy = [0.62, 0.58, 0.64, 0.57, 0.65].map((v, i) => finish(`n-${i + 1}`, i + 1, 'd-noisy', v, 100));
+      const unpaired = [0.85, 0.86, 0.84, 0.87, 0.85].map((v, i) => finish(`u-${i + 1}`, i + 51, 'd-unpaired', v, 100));
+      const mismatchedBudget = [0.88, 0.89, 0.87, 0.90, 0.88].map((v, i) => finish(`m-${i + 1}`, i + 1, 'd-budget', v, 600));
 
       const evalWinner = evaluatePromotionGate(store, study.id, winners, bases);
       const evalNoisy = evaluatePromotionGate(store, study.id, noisy, bases);
+      const evalUnpaired = evaluatePromotionGate(store, study.id, unpaired, bases);
+      const evalNoBase = evaluatePromotionGate(store, study.id, winners, []);
+      const evalBudgetAgent = evaluatePromotionGate(store, study.id, mismatchedBudget, bases);
+      const evalBudgetAuto = evaluatePromotionGate(store, study.id, mismatchedBudget, bases, undefined, { strictAuto: true });
       assert.equal(evalWinner.eligible, true);
+      assert.equal(evalWinner.readiness, 'ready_with_warnings');
+      assert.ok(evalWinner.warning_codes.includes('low_n_exact_p_floor'));
       assert.equal(evalNoisy.eligible, false);
+      assert.equal(evalUnpaired.eligible, false);
+      assert.equal(evalNoBase.eligible, false);
+      assert.equal(evalBudgetAgent.eligible, true);
+      assert.ok(evalBudgetAgent.warning_codes.includes('budget_mismatch'));
+      assert.equal(evalBudgetAuto.eligible, false);
 
       // Verify exact parity with standalone Engine fallback + compareRunsStatistical
       registerPromotionEvaluator(null);
       try {
         const fallbackWinner = evaluatePromotionGate(store, study.id, winners, bases, compareRunsStatistical);
         const fallbackNoisy = evaluatePromotionGate(store, study.id, noisy, bases, compareRunsStatistical);
+        const fallbackUnpaired = evaluatePromotionGate(store, study.id, unpaired, bases, compareRunsStatistical);
+        const fallbackNoBase = evaluatePromotionGate(store, study.id, winners, [], compareRunsStatistical);
+        const fallbackBudgetAgent = evaluatePromotionGate(store, study.id, mismatchedBudget, bases, compareRunsStatistical);
+        const fallbackBudgetAuto = evaluatePromotionGate(store, study.id, mismatchedBudget, bases, compareRunsStatistical, { strictAuto: true });
         assert.deepEqual(evalWinner, fallbackWinner);
         assert.deepEqual(evalNoisy, fallbackNoisy);
+        assert.deepEqual(evalUnpaired, fallbackUnpaired);
+        assert.deepEqual(evalNoBase, fallbackNoBase);
+        assert.deepEqual(evalBudgetAgent, fallbackBudgetAgent);
+        assert.deepEqual(evalBudgetAuto, fallbackBudgetAuto);
+
+        // N3: Exercise standalone Engine defaultPromotionComparison (no injected statistical comparator)
+        registerPromotionComparator(null);
+        try {
+          const defaultStandalone = evaluatePromotionGate(store, study.id, winners, bases);
+          assert.equal(defaultStandalone.eligible, false);
+          assert.ok(defaultStandalone.reasons.some(r => /Bootstrap 95% CI unavailable/i.test(r)));
+        } finally {
+          registerPromotionComparator(compareRunsStatistical);
+        }
       } finally {
         registerPromotionEvaluator(evaluateStudyPromotionGate);
       }
