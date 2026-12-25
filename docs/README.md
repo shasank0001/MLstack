@@ -2,10 +2,11 @@
 
 ## Operating guides
 
-- [Getting started](../README.md), [Desktop App](../apps/desktop/README.md), and [local projects & private conversations](workbench-history.md)
-- [Provider and interpreter configuration](configuration.md)
-- [Operational CLI, daemon flags, and autonomous studies](mlctl.md), [MCP & External Hosts (T3 Code / Antigravity)](mcp.md), and [workflows & skills](workflows.md)
+- [Getting started (MCP-First)](../README.md) and [MCP & External Hosts (T3 Code / Antigravity)](mcp.md)
+- [Operational CLI, daemon flags, and autonomous studies](mlctl.md) and [workflows & skills](workflows.md)
 - [Metrics and comparison](metrics.md), [metrics schema](metrics.schema.json), [artifact capture](artifacts.md), and [context memory](memory.md)
+- [Provider and interpreter configuration](configuration.md)
+- Frozen local companions: [Desktop App](../apps/desktop/README.md), [Adaptive Workbench](adaptive-workbench.md), and [local projects & private conversations](workbench-history.md)
 - [Contributor setup](../CONTRIBUTING.md), [benchmark entry points](../benchmarks/README.md), [Apache-2.0 license](../LICENSE), and [third-party notices](../THIRD_PARTY_NOTICES.md)
 
 ## Validation

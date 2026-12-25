@@ -1,5 +1,7 @@
 # `@mlstack/desktop` — MLStack Linux Desktop App
 
+> **Status (Phase 8 · MCP-First):** `@mlstack/desktop` and `@mlstack/workbench` are **feature-frozen (P0/P1 bugfixes only)** while MLStack invests in `mlctl mcp` and interactive MCP Apps (`ui://mlstack/*`) for T3 Code and external coding agents. Desktop remains intact as a standalone offline Linux companion, local dashboard, and QR phone-pairing host.
+
 Lean, security-hardened Electron shell wrapping `@mlstack/workbench` and managing headless `mlstackd` as an independent Node 22.19+ child process.
 
 ## Architecture
