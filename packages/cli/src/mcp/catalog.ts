@@ -904,7 +904,7 @@ export function buildCoreMcpTools(options: {
         title: 'Export or List Offline Study Reports',
         readOnlyHint: false,
         destructiveHint: false,
-        idempotentHint: true,
+        idempotentHint: false,
       },
       _meta: { ui: { visibility: ['model'] } },
       inputSchema: withProjectRootSchema(

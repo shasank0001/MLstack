@@ -23,6 +23,7 @@ import {
   opStudyReadiness,
   opStudyReport,
   opStudyStep,
+  validateReportNameSlug,
 } from '@mlstack/cli';
 import { conflict } from '../history.js';
 import { buildStudyReportPayload, decodeSegment, readJsonBody, sendJson } from '../http-utils.js';
@@ -147,14 +148,19 @@ export async function handleStudyRoutes(
   }
   if (method === 'GET' && action === 'report-evidence') {
     checkRead(ctx, session);
+    const hasSections = urlObj.searchParams.has('sections');
     const rawSections = urlObj.searchParams.get('sections');
     let sections: ReportEvidenceSection[] | undefined;
-    if (rawSections && rawSections.trim()) {
+    if (hasSections) {
       const valid = new Set<string>(REPORT_EVIDENCE_SECTIONS);
-      const parsed = rawSections
+      const parsed = (rawSections ?? '')
         .split(',')
         .map(s => s.trim())
         .filter(Boolean);
+      if (parsed.length === 0) {
+        sendJson(res, 400, { error: 'sections query parameter must list at least one valid section' });
+        return true;
+      }
       for (const s of parsed) {
         if (!valid.has(s)) {
           sendJson(res, 400, { error: `Invalid report section: ${s}` });
@@ -163,15 +169,27 @@ export async function handleStudyRoutes(
       }
       sections = parsed as ReportEvidenceSection[];
     }
-    const maxPtsRaw = urlObj.searchParams.get('max_points');
-    const maxPoints = maxPtsRaw ? Number(maxPtsRaw) : undefined;
+    let maxPoints: number | undefined;
+    if (urlObj.searchParams.has('max_points')) {
+      const rawMax = (urlObj.searchParams.get('max_points') ?? '').trim();
+      if (!/^\d+$/.test(rawMax)) {
+        sendJson(res, 400, { error: 'max_points must be an integer between 10 and 500' });
+        return true;
+      }
+      const parsedMax = Number(rawMax);
+      if (!Number.isInteger(parsedMax) || parsedMax < 10 || parsedMax > 500) {
+        sendJson(res, 400, { error: 'max_points must be an integer between 10 and 500' });
+        return true;
+      }
+      maxPoints = parsedMax;
+    }
     sendJson(
       res,
       200,
       ctx.withReadStore(store =>
         buildStructuredReportEvidence(store, studyId, {
           sections,
-          ...(maxPoints && Number.isFinite(maxPoints) ? { maxPoints } : {}),
+          ...(maxPoints !== undefined ? { maxPoints } : {}),
           includeLiveMetrics: true,
           sanitizeText: sanitizeBrowserText,
         }),
@@ -201,18 +219,32 @@ export async function handleStudyRoutes(
   if (method === 'POST' && action === 'report-save') {
     ctx.requireScope(session, 'write');
     const body = await readJsonBody(req);
-    const name = typeof body.name === 'string' && body.name.trim() ? body.name.trim() : undefined;
-    const saved = ctx.withReadStore(store =>
-      opStudyReport(store, studyId, undefined, name ? { name } : undefined),
-    );
+    let safeName: string | undefined;
+    if (body.name !== undefined && body.name !== null) {
+      if (typeof body.name !== 'string') {
+        sendJson(res, 400, { error: 'name must be a string matching [A-Za-z0-9][A-Za-z0-9_-]{0,47}' });
+        return true;
+      }
+      try {
+        safeName = validateReportNameSlug(body.name);
+      } catch (err) {
+        sendJson(res, 400, { error: err instanceof Error ? err.message : 'Invalid report name' });
+        return true;
+      }
+    }
+    const result = ctx.withReadStore(store => {
+      const saved = opStudyReport(store, studyId, undefined, safeName ? { name: safeName } : undefined);
+      const savedReports = opListStudyReports(store, studyId).reports;
+      return { saved, savedReports };
+    });
     sendJson(res, 201, {
-      study_id: saved.study_id,
-      bytes: saved.bytes,
-      runs_included: saved.runs_included,
-      generated_at: saved.generated_at,
-      evidence_digest: saved.evidence_digest,
-      ...(saved.name ? { name: saved.name } : {}),
-      saved_reports: ctx.withReadStore(store => opListStudyReports(store, studyId).reports),
+      study_id: result.saved.study_id,
+      bytes: result.saved.bytes,
+      runs_included: result.saved.runs_included,
+      generated_at: result.saved.generated_at,
+      evidence_digest: result.saved.evidence_digest,
+      ...(result.saved.name ? { name: result.saved.name } : {}),
+      saved_reports: result.savedReports,
     });
     return true;
   }

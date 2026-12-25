@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import {
@@ -796,6 +796,40 @@ test('Phase 3: portable HTML5 report embeds provenance manifest, supports named 
     const listed = (listRes.output as { reports: Array<{ file_name: string; evidence_digest: string | null }> }).reports;
     assert.equal(listed.length, 2);
     assert.ok(listed.some(r => r.file_name.endsWith('-milestone_1.html') && r.evidence_digest === expOut.evidence_digest));
+
+    // 3. Conflicting --out + --name rejected
+    await assert.rejects(
+      () => runMlctl(['study', 'report', studyId, '--project', dir, '--out', join(dir, 'x.html'), '--name', 'snap']),
+      /Cannot specify both --out and --name/,
+    );
+
+    // 4. Dangling symlink target refused without leaking full host path
+    const danglingLink = join(dir, 'dangling-report.html');
+    symlinkSync(join(dir, 'nonexistent-target.html'), danglingLink);
+    await assert.rejects(
+      () => runMlctl(['study', 'report', studyId, '--project', dir, '--out', danglingLink]),
+      /Refusing symlinked report path/,
+    );
+
+    // 5. Ancestor symlink (.mlstack/reports -> outside dir) refused before mkdir
+    const outsideDir = mkdtempSync(join(tmpdir(), 'mlstack-outside-'));
+    try {
+      rmSync(join(dir, '.mlstack', 'reports'), { recursive: true, force: true });
+      symlinkSync(outsideDir, join(dir, '.mlstack', 'reports'));
+      await assert.rejects(
+        () => runMlctl(['study', 'report', studyId, '--project', dir, '--name', 'escaped']),
+        /Refusing symlinked report path/,
+      );
+      assert.equal(existsSync(join(outsideDir, studyId)), false, 'must never create directories through symlinked .mlstack/reports');
+    } finally {
+      rmSync(outsideDir, { recursive: true, force: true });
+    }
+
+    // 6. Regular file at .mlstack/reports returns empty list instead of ENOTDIR
+    rmSync(join(dir, '.mlstack', 'reports'), { force: true });
+    writeFileSync(join(dir, '.mlstack', 'reports'), 'not-a-dir', 'utf8');
+    const nonDirList = await runMlctl(['study', 'report', studyId, '--project', dir, '--list']);
+    assert.deepEqual((nonDirList.output as { reports: unknown[] }).reports, []);
   } finally {
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }

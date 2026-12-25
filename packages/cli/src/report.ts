@@ -1,10 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import {
-  existsSync,
+  closeSync,
   lstatSync,
   mkdirSync,
+  openSync,
   readdirSync,
-  readFileSync,
+  readSync,
+  realpathSync,
   renameSync,
   rmSync,
   writeFileSync,
@@ -226,6 +228,11 @@ function buildPairedDumbbellSvg(cmp: EnrichedStatisticalComparison, asPct: boole
   const padV = (maxV - minV) * 0.12;
   minV -= padV;
   maxV += padV;
+  if (asPct) {
+    minV = Math.max(0, minV);
+    maxV = Math.min(1, maxV);
+    if (maxV - minV < 1e-6) { minV = Math.max(0, minV - 0.05); maxV = Math.min(1, maxV + 0.05); }
+  }
   const x = (v: number) => left + ((v - minV) / (maxV - minV)) * (right - left);
 
   let grid = '';
@@ -241,14 +248,16 @@ function buildPairedDumbbellSvg(cmp: EnrichedStatisticalComparison, asPct: boole
     const b = baseVals[i];
     const c = candVals[i];
     const y = top + i * rowH + rowH / 2;
-    const label = isPaired && b?.seed !== null && b?.seed !== undefined ? `Seed ${b.seed}` : `#${i + 1}`;
+    const rawLabel = isPaired && b?.seed !== null && b?.seed !== undefined ? `s${b.seed}` : `#${i + 1}`;
+    const label = rawLabel.length > 9 ? `${rawLabel.slice(0, 8)}…` : rawLabel;
     body += `<text x="4" y="${(y + 4).toFixed(1)}" font-size="11.5" fill="var(--text-muted)" font-family="var(--mono)">${esc(label)}</text>`;
-    const seedsMatch = isPaired && b && c && (b.seed === c.seed || (b.seed === null && c.seed === null));
+    const seedsMatch = isPaired && Boolean(b && c && b.seed !== null && b.seed === c.seed);
     if (seedsMatch && b && c) {
       const delta = c.value - b.value;
       const improved = cmp.direction === 'maximize' ? delta > 0 : delta < 0;
       const deltaColor = delta === 0 ? 'var(--text-muted)' : improved ? 'var(--ok)' : 'var(--danger)';
-      body += `<line x1="${x(b.value).toFixed(1)}" y1="${y.toFixed(1)}" x2="${x(c.value).toFixed(1)}" y2="${y.toFixed(1)}" stroke="var(--accent)" stroke-width="2.75" stroke-linecap="round"/>`;
+      const barColor = delta === 0 ? 'var(--text-muted)' : improved ? 'var(--accent)' : 'var(--danger)';
+      body += `<line x1="${x(b.value).toFixed(1)}" y1="${y.toFixed(1)}" x2="${x(c.value).toFixed(1)}" y2="${y.toFixed(1)}" stroke="${barColor}" stroke-width="2.75" stroke-linecap="round"/>`;
       body += `<text x="${W - 4}" y="${(y + 4).toFixed(1)}" text-anchor="end" font-size="11.5" font-weight="600" fill="${deltaColor}" font-family="var(--mono)">${esc(fmtDeltaVal(delta, asPct))}</text>`;
     } else {
       body += `<text x="${W - 4}" y="${(y + 4).toFixed(1)}" text-anchor="end" font-size="11" fill="var(--text-muted)" font-family="var(--mono)">unpaired</text>`;
@@ -267,14 +276,20 @@ function buildPairedDumbbellSvg(cmp: EnrichedStatisticalComparison, asPct: boole
 function buildCiStripSvg(cmp: EnrichedStatisticalComparison, asPct: boolean): string {
   const ci = cmp.bootstrap_ci;
   const delta = cmp.delta;
-  if (!ci || typeof delta !== 'number' || !Number.isFinite(delta)) {
+  if (
+    !ci ||
+    typeof delta !== 'number' ||
+    !Number.isFinite(delta) ||
+    !Number.isFinite(ci.lower) ||
+    !Number.isFinite(ci.upper)
+  ) {
     const reason = cmp.ci_omitted_reason ?? 'Confidence interval omitted (insufficient replicates).';
     return `<p class="muted" style="margin:6px 0 0">${esc(reason)}</p>`;
   }
   const W = 680;
   const H = 68;
   const left = 18;
-  const right = 508;
+  const right = 468;
   const y = 26;
   const lo = Math.min(0, ci.lower, delta);
   const hi = Math.max(0, ci.upper, delta);
@@ -283,21 +298,22 @@ function buildCiStripSvg(cmp: EnrichedStatisticalComparison, asPct: boolean): st
   const maxV = hi + span * 0.16;
   const x = (v: number) => left + ((v - minV) / (maxV - minV)) * (right - left);
   const improved = cmp.direction === 'maximize' ? delta > 0 : delta < 0;
-  const col = improved ? 'var(--accent)' : 'var(--danger)';
+  const col = delta === 0 ? 'var(--text-muted)' : improved ? 'var(--accent)' : 'var(--danger)';
+  const ciKindLabel = cmp.paired ? '95% paired bootstrap confidence interval' : '95% unpaired bootstrap confidence interval';
 
   const x0 = x(0);
   const xLo = x(ci.lower);
   const xHi = x(ci.upper);
   const xD = x(delta);
-  return `<svg viewBox="0 0 ${W} ${H}" class="chart" role="img" aria-label="95% paired bootstrap confidence interval">
+  return `<svg viewBox="0 0 ${W} ${H}" class="chart" role="img" aria-label="${ciKindLabel}">
     <line x1="${x0.toFixed(1)}" y1="6" x2="${x0.toFixed(1)}" y2="46" stroke="var(--text-muted)" stroke-width="1.4"/>
     <text x="${x0.toFixed(1)}" y="60" text-anchor="middle" font-size="10.5" fill="var(--text-muted)" font-family="var(--mono)">${asPct ? '0 pp' : '0'}</text>
     <line x1="${xLo.toFixed(1)}" y1="${y}" x2="${xHi.toFixed(1)}" y2="${y}" stroke="${col}" stroke-width="3.5" stroke-linecap="round"/>
     <line x1="${xLo.toFixed(1)}" y1="${y - 6}" x2="${xLo.toFixed(1)}" y2="${y + 6}" stroke="${col}" stroke-width="1.5"/>
     <line x1="${xHi.toFixed(1)}" y1="${y - 6}" x2="${xHi.toFixed(1)}" y2="${y + 6}" stroke="${col}" stroke-width="1.5"/>
     <circle cx="${xD.toFixed(1)}" cy="${y}" r="5.5" fill="${col}"/>
-    <text x="${(right + 10).toFixed(1)}" y="${y + 4}" font-size="11.5" font-weight="600" fill="var(--text)" font-family="var(--mono)">${esc(fmtDeltaVal(delta, asPct))}</text>
-    <text x="${(right + 10).toFixed(1)}" y="${y + 19}" font-size="10.5" fill="var(--text-muted)" font-family="var(--mono)">[${esc(fmtDeltaVal(ci.lower, asPct))}, ${esc(fmtDeltaVal(ci.upper, asPct))}]</text>
+    <text x="${W - 4}" y="${y + 4}" text-anchor="end" font-size="11.5" font-weight="600" fill="var(--text)" font-family="var(--mono)">${esc(fmtDeltaVal(delta, asPct))}</text>
+    <text x="${W - 4}" y="${y + 19}" text-anchor="end" font-size="10.5" fill="var(--text-muted)" font-family="var(--mono)">[${esc(fmtDeltaVal(ci.lower, asPct))}, ${esc(fmtDeltaVal(ci.upper, asPct))}]</text>
   </svg>`;
 }
 
@@ -743,7 +759,7 @@ export function renderStudyReportHtmlFromEvidence(
     </div>
     ${buildPairedDumbbellSvg(cmp, asPct)}
     <div style="margin-top:8px;padding-top:8px;border-top:1px solid var(--r-border)">
-      <div class="sub" style="margin-bottom:4px"><strong>95% Paired Bootstrap Confidence Interval</strong></div>
+      <div class="sub" style="margin-bottom:4px"><strong>${cmp.paired ? '95% Paired Bootstrap Confidence Interval' : '95% Unpaired Bootstrap Confidence Interval'}</strong></div>
       ${buildCiStripSvg(cmp, asPct)}
     </div>
   </section>`
@@ -928,7 +944,7 @@ export function renderStudyReportHtmlFromEvidence(
   </div>
 
   <details>
-    <summary>Reproducibility, Provenance &amp; All ${esc(data.rows.length)} Runs (digest ${esc(evidence.evidence_digest.slice(0, 12))})</summary>
+    <summary>Reproducibility, Provenance &amp; ${evidence.runs?.truncated ? `First ${esc(evidence.runs.returned)} of ${esc(evidence.runs.total)}` : `All ${esc(data.rows.length)}`} Runs (digest ${esc(evidence.evidence_digest.slice(0, 12))})</summary>
     <ul class="plain-list" style="margin-bottom:12px">
       <li><strong>Evidence digest:</strong> <code>${esc(evidence.evidence_digest)}</code> · generated <code>${esc(evidence.generated_at)}</code></li>
       ${repro?.immutable_digest ? `<li><strong>Immutable digest:</strong> <code>${esc(repro.immutable_digest)}</code>${repro.base_ref ? ` · base ref <code>${esc(repro.base_ref)}</code>` : ''}</li>` : ''}
@@ -969,24 +985,72 @@ export function renderStudyReportHtml(store: Store, studyId: string): string {
   return buildStudyReportArtifact(store, studyId).html;
 }
 
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/i;
+const SAFE_STUDY_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+
+function assertNoSymlinkPath(absPath: string, stopAt?: string): void {
+  const stop = stopAt ? resolve(stopAt) : null;
+  let cur = resolve(absPath);
+  const visited = new Set<string>();
+  while (!visited.has(cur)) {
+    visited.add(cur);
+    try {
+      const st = lstatSync(cur);
+      if (st.isSymbolicLink()) {
+        throw new Error('Refusing symlinked report path or ancestor directory');
+      }
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err;
+    }
+    if (stop && cur === stop) break;
+    const parent = dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+}
+
+function assertValidStudyIdForPath(studyId: string): void {
+  if (!SAFE_STUDY_ID_RE.test(studyId) || studyId === '.' || studyId === '..') {
+    throw new Error('Invalid study ID for report path');
+  }
+}
+
 function extractReportMeta(filePath: string): { generated_at: string | null; evidence_digest: string | null } {
+  let fd: number | null = null;
   try {
-    const head = readFileSync(filePath, 'utf8').slice(0, 4096);
+    fd = openSync(filePath, 'r');
+    const buf = Buffer.alloc(4096);
+    const bytesRead = readSync(fd, buf, 0, buf.length, 0);
+    const head = buf.subarray(0, bytesRead).toString('utf8');
     const digestMatch = /<meta\s+name="mlstack-evidence-digest"\s+content="([^"]+)"/i.exec(head);
     const genMatch = /<meta\s+name="mlstack-generated-at"\s+content="([^"]+)"/i.exec(head);
+    const rawDigest = digestMatch?.[1]?.trim() ?? null;
+    const rawGen = genMatch?.[1]?.trim() ?? null;
+    const validDigest = rawDigest && SHA256_HEX_RE.test(rawDigest) ? rawDigest.toLowerCase() : null;
+    const validGen = rawGen && !Number.isNaN(Date.parse(rawGen)) ? new Date(rawGen).toISOString() : null;
     return {
-      generated_at: genMatch?.[1] ?? null,
-      evidence_digest: digestMatch?.[1] ?? null,
+      generated_at: validGen,
+      evidence_digest: validDigest,
     };
   } catch {
     return { generated_at: null, evidence_digest: null };
+  } finally {
+    if (fd !== null) {
+      try { closeSync(fd); } catch { /* ignore */ }
+    }
   }
 }
 
 /** List saved offline HTML reports under `.mlstack/reports/` without following symlinks. */
 export function listSavedStudyReports(store: Store, studyId?: string): SavedStudyReportEntry[] {
   const reportsRoot = resolve(store.state, 'reports');
-  if (!existsSync(reportsRoot) || lstatSync(reportsRoot).isSymbolicLink()) return [];
+  let rootStat;
+  try {
+    rootStat = lstatSync(reportsRoot);
+  } catch {
+    return [];
+  }
+  if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) return [];
   const entries: SavedStudyReportEntry[] = [];
 
   const pushFile = (sid: string, absPath: string) => {
@@ -1009,11 +1073,17 @@ export function listSavedStudyReports(store: Store, studyId?: string): SavedStud
 
   for (const dirent of readdirSync(reportsRoot, { withFileTypes: true })) {
     const full = join(reportsRoot, dirent.name);
-    if (lstatSync(full).isSymbolicLink()) continue;
-    if (dirent.isFile() && dirent.name.endsWith('.html')) {
+    let st;
+    try {
+      st = lstatSync(full);
+    } catch {
+      continue;
+    }
+    if (st.isSymbolicLink()) continue;
+    if (st.isFile() && dirent.name.endsWith('.html')) {
       const sid = dirent.name.slice(0, -'.html'.length);
       if (!studyId || sid === studyId) pushFile(sid, full);
-    } else if (dirent.isDirectory()) {
+    } else if (st.isDirectory()) {
       const sid = dirent.name;
       if (studyId && sid !== studyId) continue;
       for (const child of readdirSync(full, { withFileTypes: true })) {
@@ -1032,32 +1102,45 @@ export function writeStudyReportHtml(
   outPath?: string,
   options: WriteStudyReportOptions = {},
 ): StudyReportResult {
+  if (outPath && options.name) {
+    throw new Error('Cannot specify both --out and --name when exporting a study report');
+  }
+  const safeName = options.name !== undefined ? validateReportNameSlug(options.name) : undefined;
+  const managedPath = !outPath;
+  if (managedPath) assertValidStudyIdForPath(studyId);
+
   const { html, evidence } = buildStudyReportArtifact(store, studyId);
+  const reportsBase = resolve(store.state, 'reports');
   let target: string;
-  let safeName: string | undefined;
   if (outPath) {
     target = resolve(outPath);
-  } else if (options.name) {
-    safeName = validateReportNameSlug(options.name);
+  } else if (safeName) {
     const tsSlug = evidence.generated_at.replace(/[:.]/g, '-').slice(0, 19);
-    const studyReportsDir = resolve(store.state, 'reports', studyId);
-    const reportsBase = resolve(store.state, 'reports');
-    if (!studyReportsDir.startsWith(reportsBase + sep)) {
-      throw new Error(`Invalid study ID for report directory: ${studyId}`);
+    const studyReportsDir = resolve(reportsBase, studyId);
+    if (dirname(studyReportsDir) !== reportsBase) {
+      throw new Error('Invalid study ID for report directory');
     }
     target = resolve(studyReportsDir, `${tsSlug}-${safeName}.html`);
   } else {
-    target = resolve(store.state, 'reports', `${studyId}.html`);
+    target = resolve(reportsBase, `${studyId}.html`);
+    if (dirname(target) !== reportsBase) {
+      throw new Error('Invalid study ID for report file');
+    }
   }
 
-  if (existsSync(target) && lstatSync(target).isSymbolicLink()) {
-    throw new Error(`Refusing to overwrite symlinked report path: ${target}`);
-  }
+  // Reject symlinked target (including dangling symlinks) and any symlinked ancestor before mkdir.
+  assertNoSymlinkPath(target, managedPath ? store.state : undefined);
   const dir = dirname(target);
   mkdirSync(dir, { recursive: true });
-  if (lstatSync(dir).isSymbolicLink()) {
-    throw new Error(`Refusing to write report into symlinked directory: ${dir}`);
+  assertNoSymlinkPath(dir, managedPath ? store.state : undefined);
+  if (managedPath) {
+    const realState = realpathSync(store.state);
+    const realDir = realpathSync(dir);
+    if (realDir !== realState && !realDir.startsWith(realState + sep)) {
+      throw new Error('Refusing to write report outside .mlstack state directory');
+    }
   }
+
   const tmp = join(dir, `.report-${randomUUID()}.tmp`);
   try {
     writeFileSync(tmp, html, { encoding: 'utf8', mode: 0o600 });

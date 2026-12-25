@@ -876,3 +876,95 @@ test('GET /api/runs/:id/diff surfaces truncation metadata and supports ?full=1 r
   assert.equal(full.patch_returned_bytes, Buffer.byteLength(largePatch, 'utf8'));
   assert.ok(full.patch.includes(tailMarker));
 });
+
+test('Phase 3: daemon report-evidence, report-html (JSON-only), and report-save validate inputs and enforce scopes', async t => {
+  const { dir, onCleanup } = withIsolatedState(t);
+  const repo = join(dir, 'repo');
+  mkdirSync(repo, { recursive: true });
+  writeFileSync(join(repo, '.gitignore'), '.mlstack/\n');
+  writeFileSync(join(repo, 'train.py'), 'print(1)\n');
+  const store = new Store(repo);
+  let studyId = '';
+  try {
+    studyId = createStudy(store, 'Daemon Report Study', 'Verify daemon report endpoints').id;
+  } finally {
+    store.close();
+  }
+
+  const adminToken = randomBytes(32).toString('hex');
+  const handle = await createDaemonServer({
+    projectRoot: repo,
+    port: 0,
+    adminToken,
+    browserLocal: false,
+    requireAuthForReads: true,
+    mockAcp: true,
+    publishRuntimeFile: false,
+  });
+  onCleanup(async () => {
+    await handle.close();
+  });
+
+  const remote = handle.issueRemoteMonitorToken();
+  const adminHeaders = { 'X-MLStack-Token': adminToken, 'Content-Type': 'application/json' };
+  const remoteHeaders = { 'X-MLStack-Token': remote.token, 'Content-Type': 'application/json' };
+
+  // 1. report-evidence validates sections and max_points strictly
+  const badSec = await fetch(`${handle.url}/api/studies/${studyId}/report-evidence?sections=,,,`, { headers: adminHeaders });
+  assert.equal(badSec.status, 400);
+  const badMax = await fetch(`${handle.url}/api/studies/${studyId}/report-evidence?max_points=abc`, { headers: adminHeaders });
+  assert.equal(badMax.status, 400);
+  const lowMax = await fetch(`${handle.url}/api/studies/${studyId}/report-evidence?max_points=5`, { headers: adminHeaders });
+  assert.equal(lowMax.status, 400);
+  const okEv = await fetch(`${handle.url}/api/studies/${studyId}/report-evidence?sections=summary,compute&max_points=60`, { headers: adminHeaders });
+  assert.equal(okEv.status, 200);
+  const evJson = (await okEv.json()) as { study_id: string; evidence_digest: string; sections_included: string[] };
+  assert.equal(evJson.study_id, studyId);
+  assert.equal(evJson.evidence_digest.length, 64);
+  assert.deepEqual(evJson.sections_included, ['summary', 'compute']);
+
+  // 2. report-html returns application/json (never raw text/html) and matches evidence_digest
+  const htmlRes = await fetch(`${handle.url}/api/studies/${studyId}/report-html`, { headers: remoteHeaders });
+  assert.equal(htmlRes.status, 200);
+  assert.match(htmlRes.headers.get('content-type') ?? '', /application\/json/i);
+  const htmlJson = (await htmlRes.json()) as { study_id: string; html: string; evidence_digest: string; saved_reports: unknown[] };
+  assert.equal(htmlJson.study_id, studyId);
+  assert.equal(htmlJson.evidence_digest, evJson.evidence_digest);
+  assert.match(htmlJson.html, /<!doctype html>/i);
+  assert.doesNotMatch(htmlJson.html, /<script\b/i);
+
+  // 3. report-save enforces write scope (remote-monitor -> 403), validates name strictly (400), and saves cleanly (201)
+  const forbiddenSave = await fetch(`${handle.url}/api/studies/${studyId}/report-save`, {
+    method: 'POST',
+    headers: remoteHeaders,
+    body: JSON.stringify({ name: 'snap1' }),
+  });
+  assert.equal(forbiddenSave.status, 403);
+
+  for (const badBody of [{ name: 123 }, { name: '   ' }, { name: '../escape' }]) {
+    const badSave = await fetch(`${handle.url}/api/studies/${studyId}/report-save`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify(badBody),
+    });
+    assert.equal(badSave.status, 400);
+  }
+
+  const okSave = await fetch(`${handle.url}/api/studies/${studyId}/report-save`, {
+    method: 'POST',
+    headers: adminHeaders,
+    body: JSON.stringify({ name: 'milestone_1' }),
+  });
+  assert.equal(okSave.status, 201);
+  const saveJson = (await okSave.json()) as {
+    study_id: string;
+    name: string;
+    evidence_digest: string;
+    saved_reports: Array<{ file_name: string; relative_path: string }>;
+  };
+  assert.equal(saveJson.name, 'milestone_1');
+  assert.equal(saveJson.evidence_digest, evJson.evidence_digest);
+  assert.equal('out_path' in saveJson, false, 'must not expose absolute host path');
+  assert.equal(saveJson.saved_reports.length, 1);
+  assert.ok(saveJson.saved_reports[0]!.file_name.endsWith('-milestone_1.html'));
+});
