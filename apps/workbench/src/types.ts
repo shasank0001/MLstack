@@ -313,6 +313,9 @@ export interface RunDiffResponse {
   run_id: string;
   parent_run_id: string | null;
   worktree_branch: string | null;
+  against?: 'parent' | 'base';
+  base_ref?: string | null;
+  can_diff_base?: boolean;
   diff_stats: { files_changed: number; lines_added: number; lines_removed: number } | null;
   mutable_diff: TieBreakerDiffSummary | null;
   patch: string | null;
@@ -505,6 +508,12 @@ export interface RunDetailRecord {
     train_val_gap: number | null;
     loss_slope_overall: number | null;
     watchdog_trigger: { tier: 1 | 2; code: string; reason: string; triggered_at: string } | null;
+    error_slices?: {
+      schema_version: 1;
+      source_path: string;
+      slices: Array<{ slice: string; metric: string; value: number; count: number; worst_examples?: string[] }>;
+      worst_slices: Array<{ slice: string; metric: string; value: number; count: number; worst_examples?: string[] }>;
+    } | null;
     flags: string[];
   } | null;
   metrics_evidence?: { run_id: string; kind: string; artifact: string; sha256: string; captured_at: string };
@@ -801,6 +810,11 @@ export interface ChatProposal {
   turn_id: string;
   name: string;
   run_id?: string;
+  command?: string[];
+  metric?: string;
+  direction?: 'maximize' | 'minimize';
+  timeout_seconds?: number;
+  source_files?: string[];
 }
 
 export interface PreparedLaunch {

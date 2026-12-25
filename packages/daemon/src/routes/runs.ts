@@ -1,5 +1,7 @@
+import { execFileSync } from 'node:child_process';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { resolveJobKind } from '@mlstack/contracts';
+import { gitRefExists } from '@mlstack/engine';
 import { opCancelRun, opRunDiff, opRunLogs } from '@mlstack/cli';
 import { conflict } from '../history.js';
 import {
@@ -81,13 +83,92 @@ export async function handleRunRoutes(
     if (action === 'diff') {
       const fullParam = urlObj.searchParams.get('full');
       const full = fullParam === '1' || fullParam === 'true';
+      const against = urlObj.searchParams.get('against') === 'base' ? 'base' : 'parent';
+      const maxBytes = full ? 8 * 1024 * 1024 : 256 * 1024;
       sendJson(res, 200, ctx.withReadStore(store => {
-        const raw = opRunDiff(store, runId, { full, maxBytes: full ? 8 * 1024 * 1024 : 256 * 1024 });
+        const run = store.run(runId);
+        let studyBaseRef: string | null = null;
+        try {
+          studyBaseRef = store.study(run.study_id).base_ref ?? null;
+        } catch {
+          studyBaseRef = null;
+        }
+        const canDiffBase = Boolean(
+          studyBaseRef &&
+          run.worktree_branch &&
+          gitRefExists(store.root, studyBaseRef) &&
+          gitRefExists(store.root, run.worktree_branch),
+        );
+        if (against === 'base') {
+          let patch: string | null = null;
+          let patchTruncated = false;
+          let patchBytes = 0;
+          let patchReturnedBytes = 0;
+          let diffStats: { files_changed: number; lines_added: number; lines_removed: number } | null = null;
+          if (canDiffBase && studyBaseRef && run.worktree_branch) {
+            try {
+              const rawBuf = execFileSync(
+                'git',
+                ['diff', '--no-ext-diff', studyBaseRef, run.worktree_branch],
+                { cwd: store.root, maxBuffer: 16 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] },
+              );
+              patchBytes = rawBuf.byteLength;
+              if (patchBytes > 0) {
+                patchTruncated = patchBytes > maxBytes;
+                const slice = patchTruncated ? rawBuf.subarray(0, maxBytes) : rawBuf;
+                patchReturnedBytes = slice.byteLength;
+                patch = sanitizeBrowserText(slice.toString('utf8'));
+                const numstat = execFileSync(
+                  'git',
+                  ['diff', '--numstat', '--no-ext-diff', studyBaseRef, run.worktree_branch],
+                  { cwd: store.root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+                );
+                let filesChanged = 0;
+                let linesAdded = 0;
+                let linesRemoved = 0;
+                for (const line of numstat.split('\n')) {
+                  const trimmed = line.trim();
+                  if (!trimmed) continue;
+                  const parts = trimmed.split('\t');
+                  if (parts.length < 3) continue;
+                  filesChanged += 1;
+                  const add = Number.parseInt(parts[0]!, 10);
+                  const del = Number.parseInt(parts[1]!, 10);
+                  if (Number.isFinite(add)) linesAdded += add;
+                  if (Number.isFinite(del)) linesRemoved += del;
+                }
+                diffStats = { files_changed: filesChanged, lines_added: linesAdded, lines_removed: linesRemoved };
+              } else {
+                diffStats = { files_changed: 0, lines_added: 0, lines_removed: 0 };
+              }
+            } catch {
+              /* Best-effort read-only git diff against study base ref. */
+            }
+          }
+          return {
+            run_id: run.id,
+            parent_run_id: run.parent_run_id ?? null,
+            worktree_branch: run.worktree_branch ?? null,
+            against: 'base' as const,
+            base_ref: studyBaseRef,
+            can_diff_base: canDiffBase,
+            diff_stats: diffStats,
+            mutable_diff: null,
+            patch,
+            patch_truncated: patchTruncated,
+            patch_bytes: patchBytes,
+            patch_returned_bytes: patchReturnedBytes,
+          };
+        }
+        const raw = opRunDiff(store, runId, { full, maxBytes });
         const sanitizedPatch = raw.patch !== null ? sanitizeBrowserText(raw.patch) : null;
         return {
           run_id: raw.run_id,
           parent_run_id: raw.parent_run_id,
           worktree_branch: raw.worktree_branch,
+          against: 'parent' as const,
+          base_ref: studyBaseRef,
+          can_diff_base: canDiffBase,
           diff_stats: raw.diff_stats
             ? {
                 files_changed: raw.diff_stats.files_changed,

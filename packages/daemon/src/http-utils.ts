@@ -334,6 +334,32 @@ export function buildRunDetailPayload(store: Store, runId: string) {
                 triggered_at: run.diagnostics.watchdog_trigger.triggered_at,
               }
             : null,
+          ...(run.diagnostics.error_slices
+            ? {
+                error_slices: {
+                  schema_version: run.diagnostics.error_slices.schema_version,
+                  source_path: basename(run.diagnostics.error_slices.source_path),
+                  slices: run.diagnostics.error_slices.slices.slice(0, 64).map(entry => ({
+                    slice: sanitizeBrowserText(entry.slice).slice(0, 120),
+                    metric: sanitizeBrowserText(entry.metric).slice(0, 80),
+                    value: entry.value,
+                    count: entry.count,
+                    ...(entry.worst_examples
+                      ? { worst_examples: entry.worst_examples.slice(0, 5).map(ex => sanitizeBrowserText(ex).slice(0, 160)) }
+                      : {}),
+                  })),
+                  worst_slices: run.diagnostics.error_slices.worst_slices.slice(0, 16).map(entry => ({
+                    slice: sanitizeBrowserText(entry.slice).slice(0, 120),
+                    metric: sanitizeBrowserText(entry.metric).slice(0, 80),
+                    value: entry.value,
+                    count: entry.count,
+                    ...(entry.worst_examples
+                      ? { worst_examples: entry.worst_examples.slice(0, 5).map(ex => sanitizeBrowserText(ex).slice(0, 160)) }
+                      : {}),
+                  })),
+                },
+              }
+            : {}),
           flags: run.diagnostics.flags,
         }
       : null,
