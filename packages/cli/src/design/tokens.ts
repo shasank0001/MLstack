@@ -181,8 +181,16 @@ export function buildStudyReportThemeCss(): string {
     --mono: ${MLSTACK_TOKENS.fonts.mono};
     ${renderThemeVarDecls(MLSTACK_TOKENS.dark)}
   }
+  html[data-theme="light"] {
+    color-scheme: light;
+    ${renderThemeVarDecls(MLSTACK_TOKENS.light)}
+  }
+  html[data-theme="dark"] {
+    color-scheme: dark;
+    ${renderThemeVarDecls(MLSTACK_TOKENS.dark)}
+  }
   @media (prefers-color-scheme: light), print {
-    :root {
+    :root:not([data-theme="dark"]) {
       color-scheme: light;
       ${renderThemeVarDecls(MLSTACK_TOKENS.light)}
     }

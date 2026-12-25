@@ -511,6 +511,7 @@ export const EvidenceAndDecision: React.FC<EvidenceAndDecisionProps> = ({
 
       {studyId && onFetchStudyReportHtml && (
         <StudyReportHost
+          key={`${projectId ?? ''}:${studyId}`}
           studyId={studyId}
           theme={theme}
           remoteMonitor={remoteMonitor}

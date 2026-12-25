@@ -108,12 +108,16 @@ function buildHostThemeStyleTag(theme: 'dark' | 'light'): string {
   --font-sans: "IBM Plex Sans", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;`;
 
-  return `<style data-mlstack-host-theme="${theme}">:root{${vars}}html,body{margin:0;background:var(--background);color:var(--foreground);font-family:var(--font-sans);}</style>`;
+  return `<style data-mlstack-host-theme="${theme}">:root{${vars}}html,body{height:auto;min-height:0;margin:0;background:var(--background);color:var(--foreground);font-family:var(--font-sans);}body{display:flow-root;padding-bottom:12px;}</style>`;
 }
 
+/**
+ * Observe ONLY `document.body` (never `document.documentElement`) and deduplicate reported heights
+ * so growing the iframe viewport never triggers a runaway resize feedback loop.
+ */
 function buildHeightReporterScript(nonce: string): string {
   const safeNonce = JSON.stringify(nonce).replace(/</g, '\\u003c');
-  return `<script>(function(){var n=${safeNonce};function post(){try{var h=Math.max(document.documentElement?document.documentElement.scrollHeight:0,document.body?document.body.scrollHeight:0);if(h>0&&window.parent&&window.parent!==window){window.parent.postMessage({type:"mlstack:html-height",nonce:n,height:h},"*");}}catch(e){}}if(typeof ResizeObserver==="function"){try{var ro=new ResizeObserver(post);if(document.documentElement)ro.observe(document.documentElement);if(document.body)ro.observe(document.body);}catch(e){}}window.addEventListener("load",post);setTimeout(post,40);setTimeout(post,250);})();</script>`;
+  return `<script>(function(){var n=${safeNonce},last=0;function post(){try{var b=document.body;if(!b)return;var h=Math.ceil(Math.max(b.getBoundingClientRect().height,b.scrollHeight));if(h>0&&h!==last&&window.parent&&window.parent!==window){last=h;window.parent.postMessage({type:"mlstack:html-height",nonce:n,height:h},"*");}}catch(e){}}if(typeof ResizeObserver==="function"){try{var ro=new ResizeObserver(post);if(document.body)ro.observe(document.body);}catch(e){}}window.addEventListener("load",post);setTimeout(post,40);setTimeout(post,250);})();</script>`;
 }
 
 function utf8ByteLength(text: string): number {
@@ -121,8 +125,55 @@ function utf8ByteLength(text: string): number {
 }
 
 /**
- * Strip any untrusted CSP or `<base>` overrides, prepend MLStack's strict zero-network
- * CSP + host theme tokens, and optionally append a nonce-bound height reporter.
+ * Strip all `<base ...>` tags and all `<meta ...>` tags carrying an `http-equiv` attribute
+ * (covering CSP, refresh, set-cookie, entity-encoded values, multiline tags, and quoted `>`).
+ */
+function stripUntrustedMetaAndBase(rawHtml: string): string {
+  const withoutBase = rawHtml.replace(/<base\b(?:[^>"']|"[^"]*"|'[^']*')*>/gi, '');
+  return withoutBase.replace(/<meta\b(?:[^>"']|"[^"]*"|'[^']*')*>/gi, tag =>
+    /\bhttp-equiv\s*=/i.test(tag) ? '' : tag,
+  );
+}
+
+/**
+ * Set or replace `data-theme` on an opening `<html ...>` tag without altering other attributes.
+ */
+function setHtmlTagTheme(htmlTag: string, theme: 'dark' | 'light'): string {
+  const stripped = htmlTag.replace(/\s+data-theme\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '');
+  return stripped.replace(/>$/, ` data-theme="${theme}">`);
+}
+
+function insertBeforeLastBodyClose(doc: string, snippet: string): string {
+  if (!snippet) return doc;
+  const lower = doc.toLowerCase();
+  const idx = lower.lastIndexOf('</body>');
+  if (idx >= 0) {
+    return `${doc.slice(0, idx)}${snippet}\n${doc.slice(idx)}`;
+  }
+  return `${doc}\n${snippet}`;
+}
+
+/**
+ * Match ONLY a genuine leading document preamble from index 0 (skipping whitespace & leading
+ * HTML comments) so `<head>`/`<html>` tokens smuggled inside comments or JS string literals
+ * can NEVER capture our CSP injection.
+ */
+const LEADING_DOC_PREAMBLE_RE =
+  /^(?:[\s\uFEFF]|<!--[\s\S]*?-->)*(?:<!doctype\s+html\b[^>]*>(?:[\s\uFEFF]|<!--[\s\S]*?-->)*)?(<html\b(?:[^>"']|"[^"]*"|'[^']*')*>)?(?:[\s\uFEFF]|<!--[\s\S]*?-->)*(<head\b(?:[^>"']|"[^"]*"|'[^']*')*>)?/i;
+
+export function sanitizeDownloadFilename(name: string): string {
+  const base = name.split(/[/\\]/).pop() ?? '';
+  const clean = base
+    .replace(/[:*?"<>|\x00-\x1f\x7f]+/g, '-')
+    .replace(/^\.+/, '')
+    .trim();
+  return clean || 'mlstack-visualization.html';
+}
+
+/**
+ * Strip untrusted `<meta http-equiv>` / `<base>` tags, anchor-inject MLStack's strict
+ * zero-network CSP + host theme tokens at the genuine document head, and optionally append
+ * a nonce-bound height reporter before the last `</body>`.
  */
 export function buildIsolatedVisualizationSrcDoc(
   rawHtml: string,
@@ -145,34 +196,33 @@ export function buildIsolatedVisualizationSrcDoc(
     };
   }
 
-  // Strip untrusted <meta http-equiv="Content-Security-Policy"> and <base> tags before injecting ours.
-  const cleaned = rawHtml
-    .replace(/<meta\b[^>]*http-equiv\s*=\s*["']?\s*content-security-policy\s*["']?[^>]*>/gi, '')
-    .replace(/<base\b[^>]*>/gi, '');
-
+  const cleaned = stripUntrustedMetaAndBase(rawHtml);
   const headInject =
     `<meta http-equiv="Content-Security-Policy" content="${csp}">` +
     buildHostThemeStyleTag(theme);
   const heightScript =
     allowScripts && options.nonce ? buildHeightReporterScript(options.nonce) : '';
 
+  const match = LEADING_DOC_PREAMBLE_RE.exec(cleaned);
+  const hasLeadingHtml = Boolean(match?.[1]);
+  const hasLeadingHead = Boolean(match?.[2]);
+
   let srcDoc: string;
-  if (/<head\b[^>]*>/i.test(cleaned)) {
-    srcDoc = cleaned.replace(/<head\b[^>]*>/i, match => `${match}\n${headInject}`);
-    if (heightScript) {
-      srcDoc = /<\/body>/i.test(srcDoc)
-        ? srcDoc.replace(/<\/body>/i, `${heightScript}\n</body>`)
-        : `${srcDoc}\n${heightScript}`;
+  if (match && (hasLeadingHtml || hasLeadingHead)) {
+    const matchedPrefix = match[0];
+    const rest = cleaned.slice(matchedPrefix.length);
+    const updatedPrefix = hasLeadingHtml
+      ? matchedPrefix.replace(match[1]!, setHtmlTagTheme(match[1]!, theme))
+      : matchedPrefix;
+
+    if (hasLeadingHead) {
+      srcDoc = `${updatedPrefix}\n${headInject}${rest}`;
+    } else {
+      srcDoc = `${updatedPrefix}\n<head>${headInject}</head>${rest}`;
     }
-  } else if (/<html\b[^>]*>/i.test(cleaned)) {
-    srcDoc = cleaned.replace(/<html\b[^>]*>/i, match => `${match}\n<head>${headInject}</head>`);
-    if (heightScript) {
-      srcDoc = /<\/body>/i.test(srcDoc)
-        ? srcDoc.replace(/<\/body>/i, `${heightScript}\n</body>`)
-        : `${srcDoc}\n${heightScript}`;
-    }
+    srcDoc = insertBeforeLastBodyClose(srcDoc, heightScript);
   } else {
-    srcDoc = `<!doctype html><html lang="en"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/>${headInject}</head><body>${cleaned}${heightScript}</body></html>`;
+    srcDoc = `<!doctype html><html lang="en" data-theme="${theme}"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/>${headInject}</head><body>${cleaned}${heightScript}</body></html>`;
   }
 
   return { srcDoc, bytes, csp };
@@ -186,6 +236,8 @@ export interface IsolatedHtmlFrameProps {
   allowScripts?: boolean;
   defaultHeight?: number;
   downloadFileName?: string;
+  /** When true (default for static reports), downloads the exact verbatim `html` preserving evidence digest parity. When false (interactive `mlstack-html`), downloads the CSP-hardened document without height reporter. */
+  downloadVerbatim?: boolean;
   showSourceToggle?: boolean;
   badgeText?: string;
 }
@@ -197,6 +249,7 @@ export const IsolatedHtmlFrame: React.FC<IsolatedHtmlFrameProps> = ({
   allowScripts = false,
   defaultHeight = 460,
   downloadFileName,
+  downloadVerbatim,
   showSourceToggle = false,
   badgeText,
 }) => {
@@ -216,15 +269,16 @@ export const IsolatedHtmlFrame: React.FC<IsolatedHtmlFrameProps> = ({
   useEffect(() => {
     if (!allowScripts) return;
     const onMessage = (event: MessageEvent) => {
-      if (event.source !== iframeRef.current?.contentWindow) return;
+      const win = iframeRef.current?.contentWindow;
+      if (!win || event.source !== win) return;
       const data = event.data as { type?: unknown; nonce?: unknown; height?: unknown } | null;
       if (!data || data.type !== 'mlstack:html-height' || data.nonce !== nonce) return;
       if (typeof data.height !== 'number' || !Number.isFinite(data.height)) return;
       const next = Math.max(
         MIN_ISOLATED_FRAME_HEIGHT,
-        Math.min(MAX_ISOLATED_FRAME_HEIGHT, Math.ceil(data.height) + 12),
+        Math.min(MAX_ISOLATED_FRAME_HEIGHT, Math.ceil(data.height)),
       );
-      setHeight(next);
+      setHeight(prev => (prev === next ? prev : next));
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
@@ -232,11 +286,15 @@ export const IsolatedHtmlFrame: React.FC<IsolatedHtmlFrameProps> = ({
 
   const handleDownload = () => {
     if (!downloadFileName || typeof URL === 'undefined' || typeof Blob === 'undefined') return;
-    const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+    const useVerbatim = downloadVerbatim ?? !allowScripts;
+    const exportHtml = useVerbatim
+      ? html
+      : buildIsolatedVisualizationSrcDoc(html, { theme, allowScripts }).srcDoc;
+    const blob = new Blob([exportHtml], { type: 'text/html;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = downloadFileName;
+    a.download = sanitizeDownloadFilename(downloadFileName);
     a.rel = 'noopener';
     document.body.appendChild(a);
     a.click();
@@ -277,7 +335,10 @@ export const IsolatedHtmlFrame: React.FC<IsolatedHtmlFrameProps> = ({
       >
         <div className="row" style={{ gap: 8 }}>
           <strong>{title}</strong>
-          <span className="badge" title="Sandboxed opaque-origin iframe with zero network access and zero Electron/API privileges">
+          <span
+            className="badge"
+            title="Sandboxed opaque-origin iframe with zero network access and zero Electron/API privileges"
+          >
             {badgeText ?? (allowScripts ? 'Isolated · Offline' : 'Static · Offline')}
           </span>
         </div>

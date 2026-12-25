@@ -5,6 +5,7 @@ import { app, BrowserWindow, dialog, ipcMain, screen } from 'electron';
 import { resolveDesktopRuntimePaths, startDesktopBackend, type DesktopBackendHandle } from './backend.js';
 import { openInEditor, probeEditors } from './editors.js';
 import { registerDesktopIpcHandlers, unregisterDesktopIpcHandlers } from './ipc.js';
+import { isAllowedFrameNavigation, isAllowedWebRequest } from './navigation-policy.js';
 import { showDesktopNotification } from './notifications.js';
 import { loadWindowState, resolveWindowStatePath, saveWindowState } from './window-state.js';
 
@@ -231,37 +232,24 @@ async function bootstrap(): Promise<void> {
     }
   });
   win.webContents.on('will-frame-navigate', details => {
-    if (details.url === 'about:srcdoc' || details.url === 'about:blank') return;
-    try {
-      const parsed = new URL(details.url);
-      if (parsed.origin !== activeBackend.origin) {
-        details.preventDefault();
-      }
-    } catch {
+    if (
+      !isAllowedFrameNavigation({
+        url: details.url,
+        isMainFrame: details.isMainFrame,
+        allowedOrigin: activeBackend.origin,
+      })
+    ) {
       details.preventDefault();
     }
   });
   win.webContents.session.webRequest.onBeforeRequest((details, callback) => {
-    const url = details.url;
-    if (
-      url.startsWith('data:') ||
-      url.startsWith('blob:') ||
-      url.startsWith('about:') ||
-      url.startsWith('devtools:')
-    ) {
-      callback({});
-      return;
-    }
-    try {
-      const parsed = new URL(url);
-      if (parsed.origin === activeBackend.origin) {
-        callback({});
-        return;
-      }
-    } catch {
-      /* block malformed URLs */
-    }
-    callback({ cancel: true });
+    const allowed = isAllowedWebRequest({
+      url: details.url,
+      resourceType: details.resourceType,
+      isChildFrame: details.frame?.parent != null,
+      allowedOrigin: activeBackend.origin,
+    });
+    callback(allowed ? {} : { cancel: true });
   });
   win.webContents.on('will-attach-webview', event => {
     event.preventDefault();

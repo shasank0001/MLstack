@@ -19,7 +19,7 @@ function readActiveTheme(): 'dark' | 'light' {
   return document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
 }
 
-function useDocumentTheme(): 'dark' | 'light' {
+function MlstackHtmlBlock({ html }: { html: string }) {
   const [theme, setTheme] = useState<'dark' | 'light'>(readActiveTheme);
   useEffect(() => {
     if (typeof document === 'undefined' || typeof MutationObserver === 'undefined') return;
@@ -27,7 +27,20 @@ function useDocumentTheme(): 'dark' | 'light' {
     obs.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
     return () => obs.disconnect();
   }, []);
-  return theme;
+  return (
+    <div style={{ margin: '10px 0' }}>
+      <IsolatedHtmlFrame
+        html={html}
+        title="MLStack Visualization"
+        theme={theme}
+        allowScripts={true}
+        downloadVerbatim={false}
+        defaultHeight={420}
+        downloadFileName="mlstack-visualization.html"
+        showSourceToggle={true}
+      />
+    </div>
+  );
 }
 
 export function Copy({ text }: { text: string }) {
@@ -43,7 +56,6 @@ export function Copy({ text }: { text: string }) {
 }
 
 function CodeBlock({ children }: { children?: ReactNode }) {
-  const theme = useDocumentTheme();
   const code = Children.only(children);
   if (!isValidElement<{ className?: string; children?: string }>(code)) return <pre>{children}</pre>;
   const language = /^language-([a-z0-9_-]+)$/i.exec(code.props.className ?? '')?.[1];
@@ -51,19 +63,7 @@ function CodeBlock({ children }: { children?: ReactNode }) {
 
   // Render agent-generated `mlstack-html` visualizations in a zero-network, opaque-origin sandboxed iframe.
   if (language?.toLowerCase() === 'mlstack-html') {
-    return (
-      <div style={{ margin: '10px 0' }}>
-        <IsolatedHtmlFrame
-          html={text}
-          title="MLStack Visualization"
-          theme={theme}
-          allowScripts={true}
-          defaultHeight={420}
-          downloadFileName="mlstack-visualization.html"
-          showSourceToggle={true}
-        />
-      </div>
-    );
+    return <MlstackHtmlBlock html={text} />;
   }
 
   // Only highlight.js escaped output for registered grammars reaches this sink.

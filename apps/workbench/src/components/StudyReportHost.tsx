@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { SavedStudyReportItem, SaveStudyReportResponse, StudyReportHtmlResponse } from '../types.js';
 import { IsolatedHtmlFrame } from './IsolatedHtmlFrame.js';
 import { LoadingState } from './ui/PanelState.js';
@@ -28,57 +28,118 @@ export const StudyReportHost: React.FC<StudyReportHostProps> = ({
   const [saving, setSaving] = useState(false);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
 
-  const load = useCallback(
-    async (signal?: AbortSignal) => {
-      setLoading(true);
-      setError(null);
-      try {
-        const res = await onFetchStudyReportHtml(studyId, signal);
-        if (signal?.aborted) return;
-        setData(res);
-      } catch (err) {
-        if (signal?.aborted) return;
-        setError(err instanceof Error ? err.message : String(err));
-      } finally {
-        if (!signal?.aborted) setLoading(false);
-      }
-    },
-    [onFetchStudyReportHtml, studyId],
-  );
+  // Stabilize callbacks & track active study/mount/request epoch to prevent refetch loops & stale overwrites.
+  const fetchRef = useRef(onFetchStudyReportHtml);
+  fetchRef.current = onFetchStudyReportHtml;
+  const saveRef = useRef(onSaveStudyReportSnapshot);
+  saveRef.current = onSaveStudyReportSnapshot;
+  const studyIdRef = useRef(studyId);
+  studyIdRef.current = studyId;
+  const mountedRef = useRef(true);
+  const reqEpochRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
 
-  // Reset cached report when study changes; fetch lazily only when expanded.
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      reqEpochRef.current += 1;
+      abortRef.current?.abort();
+      abortRef.current = null;
+    };
+  }, []);
+
+  const load = useCallback(async (targetStudyId: string) => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const epoch = ++reqEpochRef.current;
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await fetchRef.current(targetStudyId, controller.signal);
+      if (
+        controller.signal.aborted ||
+        !mountedRef.current ||
+        reqEpochRef.current !== epoch ||
+        studyIdRef.current !== targetStudyId ||
+        res.study_id !== targetStudyId
+      ) {
+        return;
+      }
+      setData(res);
+    } catch (err) {
+      if (
+        controller.signal.aborted ||
+        !mountedRef.current ||
+        reqEpochRef.current !== epoch ||
+        studyIdRef.current !== targetStudyId
+      ) {
+        return;
+      }
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (
+        !controller.signal.aborted &&
+        mountedRef.current &&
+        reqEpochRef.current === epoch &&
+        studyIdRef.current === targetStudyId
+      ) {
+        setLoading(false);
+      }
+    }
+  }, []);
+
+  // Reset cached report when study changes or panel closes; fetch lazily only when expanded.
+  useEffect(() => {
+    reqEpochRef.current += 1;
+    abortRef.current?.abort();
+    abortRef.current = null;
     setData(null);
     setError(null);
     setSaveMessage(null);
+    setLoading(false);
+    setSaving(false);
     if (!open) return;
-    const controller = new AbortController();
-    void load(controller.signal);
-    return () => controller.abort();
+    void load(studyId);
+    return () => {
+      reqEpochRef.current += 1;
+      abortRef.current?.abort();
+      abortRef.current = null;
+    };
   }, [studyId, open, load]);
 
   const handleSaveSnapshot = async () => {
-    if (!onSaveStudyReportSnapshot || remoteMonitor) return;
+    if (!saveRef.current || remoteMonitor) return;
+    const targetStudyId = studyIdRef.current;
     const trimmed = snapshotName.trim();
     if (trimmed && !SNAPSHOT_SLUG_RE.test(trimmed)) {
-      setSaveMessage('Snapshot name must start with a letter or digit and use only letters, digits, hyphens, or underscores.');
+      setSaveMessage(
+        'Snapshot name must start with a letter or digit and use only letters, digits, hyphens, or underscores.',
+      );
       return;
     }
     setSaving(true);
     setSaveMessage(null);
     try {
-      const saved = await onSaveStudyReportSnapshot(studyId, trimmed || undefined);
+      const saved = await saveRef.current(targetStudyId, trimmed || undefined);
+      if (!mountedRef.current || studyIdRef.current !== targetStudyId) return;
       setSnapshotName('');
       setSaveMessage(
         saved.name
           ? `Saved snapshot "${saved.name}" (digest ${saved.evidence_digest.slice(0, 12)}).`
           : `Saved study report (digest ${saved.evidence_digest.slice(0, 12)}).`,
       );
-      setData(prev => (prev ? { ...prev, saved_reports: saved.saved_reports } : prev));
+      setData(prev =>
+        prev && prev.study_id === targetStudyId ? { ...prev, saved_reports: saved.saved_reports } : prev,
+      );
     } catch (err) {
+      if (!mountedRef.current || studyIdRef.current !== targetStudyId) return;
       setSaveMessage(err instanceof Error ? err.message : String(err));
     } finally {
-      setSaving(false);
+      if (mountedRef.current && studyIdRef.current === targetStudyId) {
+        setSaving(false);
+      }
     }
   };
 
@@ -103,7 +164,7 @@ export const StudyReportHost: React.FC<StudyReportHostProps> = ({
                 type="button"
                 className="btn-compact"
                 disabled={loading}
-                onClick={() => void load()}
+                onClick={() => void load(studyId)}
               >
                 {loading ? 'Refreshing…' : 'Refresh report'}
               </button>
@@ -147,7 +208,7 @@ export const StudyReportHost: React.FC<StudyReportHostProps> = ({
           {error && (
             <div className="row" role="alert">
               <span>Failed to load study report: {error}</span>
-              <button type="button" className="btn-compact" onClick={() => void load()}>
+              <button type="button" className="btn-compact" onClick={() => void load(studyId)}>
                 Retry
               </button>
             </div>
@@ -159,6 +220,7 @@ export const StudyReportHost: React.FC<StudyReportHostProps> = ({
               title={`Research Report · ${studyId}`}
               theme={theme}
               allowScripts={false}
+              downloadVerbatim={true}
               defaultHeight={680}
               downloadFileName={`${studyId}-report.html`}
               badgeText="Static · Sandboxed"
