@@ -11,6 +11,7 @@ import type {
 import { ConfirmModal } from './ConfirmModal.js';
 import { RunEvidence, type RunEvidenceProps } from './RunEvidence.js';
 import { EmptyState } from './ui/PanelState.js';
+import { statusGlyphFor, statusToneFor } from './ui/format.js';
 
 export interface ExperimentInspectorProps {
   inspectionRef?: React.Ref<HTMLElement>;
@@ -117,6 +118,7 @@ export const RunMeasurementsChart: React.FC<{
 }> = ({ points, metricName, direction, live, stepProvenance = 'training_step' }) => {
   const stepUnit = stepProvenance === 'observation_order' ? 'observation' : 'step';
   const axisLabel = stepProvenance === 'observation_order' ? 'Observation index' : 'Training step';
+  const [hoveredStep, setHoveredStep] = useState<MetricPointSummary | null>(null);
   const sorted = useMemo(
     () => [...points].filter(p => Number.isFinite(p.step) && Number.isFinite(p.value)).sort((a, b) => a.step - b.step),
     [points],
@@ -146,9 +148,9 @@ export const RunMeasurementsChart: React.FC<{
     );
   }
 
-  const W = 520;
-  const H = 200;
-  const pad = { l: 52, r: 18, t: 16, b: 36 };
+  const W = 560;
+  const H = 216;
+  const pad = { l: 12, r: 62, t: 14, b: 36 };
   const steps = sorted.map(p => p.step);
   const vals = sorted.map(p => p.value);
   let minX = Math.min(...steps);
@@ -178,8 +180,6 @@ export const RunMeasurementsChart: React.FC<{
   const xOf = (step: number) => pad.l + ((step - minX) / (maxX - minX)) * (W - pad.l - pad.r);
   const yOf = (val: number) => pad.t + ((maxY - val) / (maxY - minY)) * (H - pad.t - pad.b);
   const line = sorted.map(p => `${xOf(p.step).toFixed(1)},${yOf(p.value).toFixed(1)}`).join(' ');
-  const area = `${xOf(sorted[0]!.step).toFixed(1)},${(H - pad.b).toFixed(1)} ${line} ${xOf(sorted[sorted.length - 1]!.step).toFixed(1)},${(H - pad.b).toFixed(1)}`;
-  const gradId = `ml-curve-grad-${metricName.replace(/[^a-zA-Z0-9_-]/g, '')}`;
 
   // Pick up to 5 actual step tick labels from the observed domain without inventing points.
   const xTicks =
@@ -190,6 +190,7 @@ export const RunMeasurementsChart: React.FC<{
           return sorted[idx]!.step;
         });
   const uniqueXTicks = [...new Set(xTicks)];
+  const activePt = hoveredStep ?? sorted[sorted.length - 1]!;
 
   return (
     <svg
@@ -199,18 +200,12 @@ export const RunMeasurementsChart: React.FC<{
       aria-label={`${metricName} by ${axisLabel.toLowerCase()}`}
       data-testid="run-measurements-chart"
     >
-      <defs>
-        <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="var(--accent)" stopOpacity="0.22" />
-          <stop offset="100%" stopColor="var(--accent)" stopOpacity="0.0" />
-        </linearGradient>
-      </defs>
       {yTicks.map(v => {
         const y = yOf(v);
         return (
           <g key={v}>
-            <line x1={pad.l} y1={y} x2={W - pad.r} y2={y} stroke="var(--border)" strokeOpacity="0.65" strokeDasharray="2,3" />
-            <text x={pad.l - 8} y={y + 3.5} textAnchor="end" fill="var(--muted)" fontSize="10.5">
+            <line x1={pad.l} y1={y} x2={W - pad.r} y2={y} stroke="var(--grid)" strokeWidth={1} />
+            <text x={W - pad.r + 8} y={y + 3.5} textAnchor="start" fill="var(--text-muted)" fontSize="10.5" fontFamily="var(--mono)">
               {fmtNum(v, 3)}
             </text>
           </g>
@@ -220,25 +215,51 @@ export const RunMeasurementsChart: React.FC<{
         const x = xOf(step);
         return (
           <g key={step}>
-            <line x1={x} y1={H - pad.b} x2={x} y2={H - pad.b + 4} stroke="var(--border)" />
-            <text x={x} y={H - pad.b + 15} textAnchor="middle" fill="var(--muted)" fontSize="10.5">
+            <line x1={x} y1={H - pad.b} x2={x} y2={H - pad.b + 4} stroke="var(--border-strong)" />
+            <text x={x} y={H - pad.b + 15} textAnchor="middle" fill="var(--text-muted)" fontSize="10.5" fontFamily="var(--mono)">
               {step}
             </text>
           </g>
         );
       })}
-      <polygon fill={`url(#${gradId})`} points={area} />
-      <polyline fill="none" stroke="var(--accent)" strokeWidth={1.8} strokeLinejoin="round" strokeLinecap="round" points={line} />
-      {sorted.map(p => (
-        <circle key={`${p.step}-${p.value}`} cx={xOf(p.step)} cy={yOf(p.value)} r={2.8} fill="var(--accent)" stroke="var(--surface)" strokeWidth={1.2}>
-          <title>
-            {stepUnit} {p.step}: {metricName}={fmtNum(p.value, 6)}
-          </title>
-        </circle>
-      ))}
-      <text x={(pad.l + (W - pad.r)) / 2} y={H - 5} textAnchor="middle" fill="var(--muted)" fontSize="10.5">
-        {axisLabel} ({sorted.length} samples · {metricName}
-        {live ? ' · live' : ''})
+      <line x1={pad.l} y1={H - pad.b} x2={W - pad.r} y2={H - pad.b} stroke="var(--border)" strokeWidth={1} />
+      {hoveredStep && (
+        <line
+          x1={xOf(hoveredStep.step)}
+          y1={pad.t}
+          x2={xOf(hoveredStep.step)}
+          y2={H - pad.b}
+          stroke="var(--text-muted)"
+          strokeWidth={1}
+          strokeOpacity={0.5}
+        />
+      )}
+      <polyline fill="none" stroke="var(--accent)" strokeWidth={1.75} strokeLinejoin="round" strokeLinecap="round" points={line} />
+      {sorted.map(p => {
+        const isHov = hoveredStep?.step === p.step && hoveredStep?.value === p.value;
+        return (
+          <circle
+            key={`${p.step}-${p.value}`}
+            cx={xOf(p.step)}
+            cy={yOf(p.value)}
+            r={isHov ? 4.5 : sorted.length <= 24 ? 2.6 : 1.8}
+            fill="var(--accent)"
+            stroke={isHov ? 'var(--text)' : 'var(--surface)'}
+            strokeWidth={isHov ? 1.5 : 1}
+            onMouseEnter={() => setHoveredStep(p)}
+            onMouseLeave={() => setHoveredStep(prev => (prev === p ? null : prev))}
+          >
+            <title>
+              {stepUnit} {p.step}: {metricName}={fmtNum(p.value, 6)}
+            </title>
+          </circle>
+        );
+      })}
+      <text x={pad.l} y={H - 4} textAnchor="start" fill="var(--text-muted)" fontSize="10.5" fontFamily="var(--mono)">
+        {axisLabel} · {sorted.length} samples{live ? ' · live' : ''}
+      </text>
+      <text x={W - pad.r} y={H - 4} textAnchor="end" fill="var(--text-secondary)" fontSize="10.5" fontFamily="var(--mono)">
+        {stepUnit} {activePt.step}: {metricName}={fmtNum(activePt.value, 6)}
       </text>
     </svg>
   );
@@ -480,97 +501,114 @@ const RunDetailView: React.FC<{
 
       <details className="inspector-section run-details">
         <summary>Details</summary>
-        <div className="row muted">
-          <span className="mono">Run ID: {run.id}</span>
-          <span>Epoch {run.protocol_epoch ?? 1}</span>
-          <span>Provenance: {provenanceLabel}</span>
-          {run.spec.job_kind && <span>{run.spec.job_kind}</span>}
-          {run.spec.seed != null && <span>Seed {run.spec.seed}</span>}
-        </div>
-        <p className="muted">
-          Protocol: {run.spec.protocol.dataset} · {run.spec.protocol.split} · {run.spec.protocol.evaluation}
-        </p>
 
-        <div className="check-list" data-testid="run-outcomes">
-          {!hasProcessException && processOutcome}
-          {!hasIngestionError && (
-            <div className="check-item">
-              <strong>Metric ingestion</strong>
-              <span className={`badge ${statusBadgeClass(run.ingestion)}`}>{run.ingestion}</span>
-              <span className="mono muted">{metrics.length} pts</span>
-            </div>
-          )}
-          {(run.capture || captureErrors.length === 0) && (
-            <div className="check-item">
-              <strong>Artifact capture</strong>
-              {!run.capture && <span className="muted">Not captured</span>}
-              {run.capture?.status === 'complete' && <span className="badge badge-ok">complete</span>}
-              {run.capture && <span className="mono muted" title={run.capture.sha256}>{shortHash(run.capture.sha256)}</span>}
-            </div>
-          )}
-          {(run.mlflow || sinkOutcomes.length > 0 || (!run.mlflow_error && sinkEntries.length === 0)) && (
-            <div className="check-item">
-              <strong>Publication</strong>
-              {run.mlflow && (
-                <span className="badge badge-ok" title={run.mlflow.uri}>
-                  mlflow: {shortHash(run.mlflow.run_id)}
-                </span>
-              )}
-              {sinkOutcomes.map(([name, info]) => (
-                <span key={name} className={`badge ${statusBadgeClass(info.status)}`}>
-                  {name}: {info.status}
-                </span>
-              ))}
-              {!run.mlflow && !run.mlflow_error && sinkEntries.length === 0 && <span className="muted">Not published</span>}
-            </div>
-          )}
-        </div>
-
-        {/* Resources & Provenance */}
-        <div className="inspector-section">
-          <div className="row" style={{ marginBottom: 6 }}>
-            <strong>Resources &amp; Provenance</strong>
-            <span className="badge">
-              {job?.device_ids && job.device_ids.length > 0 ? `GPU [${job.device_ids.join(',')}]` : 'CPU / unspecified'}
+        {/* Independent 4-cell outcomes strip (Process, Ingestion, Capture, Publication) */}
+        <div className="outcomes-grid" data-testid="run-outcomes">
+          <div className="outcome-cell">
+            <span className="outcome-cell-label">Process</span>
+            <span className={`status-label status-tone-${statusToneFor(job?.status ?? run.status)}`}>
+              <span className="status-glyph" aria-hidden="true">{statusGlyphFor(statusToneFor(job?.status ?? run.status))}</span>
+              {job?.status ?? run.status}
             </span>
-            {job?.sandbox && <span className="badge">sandbox: {job.sandbox.effective_mode}</span>}
-            {run.provenance?.git_commit && (
-              <span className="mono muted" title={run.provenance.git_commit}>
-                git {shortHash(run.provenance.git_commit)}
-                {run.provenance.git_dirty ? ' (dirty)' : ''}
-              </span>
-            )}
-            {run.provenance?.source_digest && (
-              <span className="mono muted" title={run.provenance.source_digest}>
-                src {shortHash(run.provenance.source_digest)}
-              </span>
-            )}
+            <span className="outcome-cell-detail mono">
+              {job?.exit_code != null ? `exit ${job.exit_code}` : run.kind === 'imported' ? 'imported' : '—'}
+              {job?.signal ? ` · sig ${job.signal}` : ''}
+              {job?.cancel_requested ? (run.status === 'cancelled' || job.status === 'terminated' ? ' · confirmed terminated' : ' · cancellation requested') : ''}
+            </span>
           </div>
+          <div className="outcome-cell">
+            <span className="outcome-cell-label">Metric ingestion</span>
+            <span className={`status-label status-tone-${statusToneFor(run.ingestion)}`}>
+              <span className="status-glyph" aria-hidden="true">{statusGlyphFor(statusToneFor(run.ingestion))}</span>
+              {run.ingestion}
+            </span>
+            <span className="outcome-cell-detail mono">{metrics.length} pts</span>
+          </div>
+          <div className="outcome-cell">
+            <span className="outcome-cell-label">Artifact capture</span>
+            <span className={`status-label status-tone-${run.capture?.status === 'complete' ? 'ok' : run.capture?.status === 'error' ? 'danger' : 'neutral'}`}>
+              <span className="status-glyph" aria-hidden="true">{statusGlyphFor(run.capture?.status === 'complete' ? 'ok' : run.capture?.status === 'error' ? 'danger' : 'neutral')}</span>
+              {run.capture ? run.capture.status : 'Not captured'}
+            </span>
+            <span className="outcome-cell-detail mono" title={run.capture?.sha256}>
+              {run.capture ? shortHash(run.capture.sha256) : '—'}
+            </span>
+          </div>
+          <div className="outcome-cell">
+            <span className="outcome-cell-label">Publication</span>
+            <span className={`status-label status-tone-${run.mlflow ? 'ok' : sinkOutcomes.length > 0 ? statusToneFor(sinkOutcomes[0]![1].status) : 'neutral'}`}>
+              <span className="status-glyph" aria-hidden="true">{statusGlyphFor(run.mlflow ? 'ok' : sinkOutcomes.length > 0 ? statusToneFor(sinkOutcomes[0]![1].status) : 'neutral')}</span>
+              {run.mlflow
+                ? `mlflow: ${shortHash(run.mlflow.run_id)}`
+                : sinkOutcomes.length > 0
+                  ? sinkOutcomes.map(([name, info]) => `${name}: ${info.status}`).join(', ')
+                  : 'Not published'}
+            </span>
+            <span className="outcome-cell-detail mono" title={run.mlflow?.uri}>
+              {run.mlflow ? 'synced' : sinkOutcomes.length > 0 ? 'configured' : '—'}
+            </span>
+          </div>
+        </div>
 
-          {hasTelemetrySamples ? (
-            <div className="row mono" style={{ fontSize: 12 }}>
-              <span>wall: {wallSec !== null ? `${fmtNum(wallSec, 2)}s` : 'n/a'}</span>
-              <span>· vram: {peakVram !== null ? `${Math.round(peakVram)} MiB${totalVram ? ` / ${Math.round(totalVram)} MiB` : ''}` : 'n/a'}</span>
-              <span>· gpu util: {gpuUtil !== null ? `${fmtNum(gpuUtil, 1)}%` : 'n/a'}</span>
-              <span>· steps/s: {stepsPerSec !== null ? fmtNum(stepsPerSec, 2) : 'n/a'}</span>
-              {telemetry && <span>· samples: {telemetry.samples}</span>}
-            </div>
-          ) : (
-            <p className="muted" style={{ margin: 0 }}>
-              No CPU/GPU telemetry samples recorded for this run.
-            </p>
-          )}
-
-          {run.import_source && (
-            <div className="muted mono" style={{ marginTop: 6, fontSize: 11.5 }}>
-              source: {run.import_source.uri} · external_id: {run.import_source.run_id}
-            </div>
-          )}
+        {/* Key-value metadata & resource table */}
+        <div className="inspector-section">
+          <span className="section-label">Resources &amp; provenance</span>
+          <table className="kv-table">
+            <tbody>
+              <tr>
+                <th>Run ID<span className="sr-only">: </span></th>
+                <td className="mono">{run.id}</td>
+              </tr>
+              <tr>
+                <th>Protocol</th>
+                <td>{run.spec.protocol.dataset} · {run.spec.protocol.split} · {run.spec.protocol.evaluation} · Epoch {run.protocol_epoch ?? 1}</td>
+              </tr>
+              <tr>
+                <th>Provenance</th>
+                <td>
+                  {provenanceLabel}
+                  {run.spec.job_kind ? ` · ${run.spec.job_kind}` : ''}
+                  {run.spec.seed != null ? ` · Seed ${run.spec.seed}` : ''}
+                </td>
+              </tr>
+              <tr>
+                <th>Compute &amp; sandbox</th>
+                <td className="mono">
+                  {job?.device_ids && job.device_ids.length > 0 ? `GPU [${job.device_ids.join(',')}]` : 'CPU / unspecified'}
+                  {job?.sandbox ? ` · sandbox: ${job.sandbox.effective_mode}` : ''}
+                </td>
+              </tr>
+              {(run.provenance?.git_commit || run.provenance?.source_digest) && (
+                <tr>
+                  <th>Source binding</th>
+                  <td className="mono">
+                    {run.provenance.git_commit ? `git ${shortHash(run.provenance.git_commit)}${run.provenance.git_dirty ? ' (dirty)' : ''}` : ''}
+                    {run.provenance.git_commit && run.provenance.source_digest ? ' · ' : ''}
+                    {run.provenance.source_digest ? `src ${shortHash(run.provenance.source_digest)}` : ''}
+                  </td>
+                </tr>
+              )}
+              <tr>
+                <th>Telemetry</th>
+                <td className="mono">
+                  {hasTelemetrySamples
+                    ? `wall: ${wallSec !== null ? `${fmtNum(wallSec, 2)}s` : 'n/a'} · vram: ${peakVram !== null ? `${Math.round(peakVram)} MiB${totalVram ? ` / ${Math.round(totalVram)} MiB` : ''}` : 'n/a'} · gpu util: ${gpuUtil !== null ? `${fmtNum(gpuUtil, 1)}%` : 'n/a'} · steps/s: ${stepsPerSec !== null ? fmtNum(stepsPerSec, 2) : 'n/a'}${telemetry ? ` · samples: ${telemetry.samples}` : ''}`
+                    : 'No CPU/GPU telemetry samples recorded for this run.'}
+                </td>
+              </tr>
+              {run.import_source && (
+                <tr>
+                  <th>Import source</th>
+                  <td className="mono">source: {run.import_source.uri} · external_id: {run.import_source.run_id}</td>
+                </tr>
+              )}
+            </tbody>
+          </table>
         </div>
 
         {/* Checkpoints & Captured Artifacts */}
         <div className="inspector-section">
-          <strong style={{ display: 'block', marginBottom: 4 }}>Checkpoints &amp; Artifacts</strong>
+          <span className="section-label">Checkpoints &amp; artifacts</span>
           {job?.checkpoint_ref && (
             <div className="check-item" style={{ marginBottom: 6 }}>
               <span className="badge badge-accent">Eval input checkpoint</span>
@@ -584,7 +622,7 @@ const RunDetailView: React.FC<{
             <div className="check-list" style={{ marginBottom: 6 }}>
               {checkpoints.map(ckpt => (
                 <div key={`${ckpt.step}-${ckpt.sha256}`} className="check-item">
-                  <span className="badge badge-purple">checkpoint</span>
+                  <span className="badge">checkpoint</span>
                   <span className="mono">
                     step {ckpt.step} · {ckpt.path} · src {ckpt.run_id} ·{' '}
                     <span title={ckpt.sha256}>{shortHash(ckpt.sha256)}</span>
@@ -711,12 +749,17 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
         <strong>{selected?.name ?? selectedRunId}</strong>
         {parentId && <small title={parentId}>Parent · {runName(parentId)}</small>}
       </div>
-      {selected && <span className={`badge ${statusBadgeClass(selected.status)}`}>{selected.status}</span>}
+      {selected && (
+        <span className={`status-label status-tone-${statusToneFor(selected.status)}`}>
+          <span className="status-glyph" aria-hidden="true">{statusGlyphFor(statusToneFor(selected.status))}</span>
+          {selected.status}
+        </span>
+      )}
       <div className="row run-actions">
         {selectedRunId && baselineRunId && selectedRunId !== baselineRunId && (
           <button
             type="button"
-            className="btn-primary"
+            className="btn-primary btn-compact"
             disabled={!baselineInStudy || busy || comparisonState.loading}
             aria-describedby={!baselineInStudy ? 'external-baseline-note' : undefined}
             onClick={() => compareToBaseline(selectedRunId)}
@@ -724,7 +767,7 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
             Compare with baseline
           </button>
         )}
-        <button type="button" onClick={onRefreshRun} disabled={runDetailState.loading || runDetailState.refreshing}>
+        <button type="button" className="btn-compact" onClick={onRefreshRun} disabled={runDetailState.loading || runDetailState.refreshing}>
           Refresh run
         </button>
       </div>
@@ -761,13 +804,13 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
         </div>
 
         {slotPool && <div className="pool-summary">
-          <b>{slotPool.mode.toUpperCase()} pool</b>
+          <b>{slotPool.mode === 'gpu' ? 'GPU' : 'CPU'} pool</b>
           <span>{slotPool.free_slots} of {slotPool.effective_max_concurrent_runs} {slotPool.effective_max_concurrent_runs === 1 ? 'slot' : 'slots'} free</span>
           <span>{slotPool.active_job_ids.length} active {slotPool.active_job_ids.length === 1 ? 'job' : 'jobs'}</span>
-          {slotPool.leased_device_ids.length > 0 && <span>Leased devices {slotPool.leased_device_ids.join(', ')}</span>}
+          {slotPool.leased_device_ids.length > 0 && <span>Leased {slotPool.leased_device_ids.join(', ')}</span>}
         </div>}
         <div className="run-filters">
-          <input type="search" placeholder="Find a run or metric" aria-label="Find a run or metric"
+          <input type="search" placeholder="Filter runs or metrics" aria-label="Find a run or metric"
             value={query} onChange={e => setQuery(e.target.value)}/>
           <select aria-label="Run status" value={filter} onChange={e => setFilter(e.target.value)}>
             <option value="all">All statuses</option>
@@ -775,10 +818,7 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
           </select>
         </div>
         {/* Run summary list */}
-        <div className="inspector-section" style={{ marginTop: 0 }}>
-          <div className="muted" style={{ marginBottom: 6 }}>
-            Runs in study (select a run to inspect measurements, resources, and artifacts)
-          </div>
+        <div className="inspector-section" style={{ marginTop: 0, paddingTop: 10 }}>
           {runsError && (
             <div className="check-item" role="alert" style={{ marginBottom: 8 }}>
               <span className="badge badge-danger">Runs error</span>

@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import type { projectApi } from '../api.js';
 import type { JobSummary, ReportDataResponse, ReportEpochSeries, RunListItem, RunTreeNode } from '../types.js';
 import { LoadingState } from './ui/PanelState.js';
+import { humanizeFlag, statusGlyphFor, statusToneFor } from './ui/format.js';
 
 export interface ChartsAndTreeProps {
   reportData: ReportDataResponse | null;
@@ -41,13 +42,11 @@ export default function StudyCharts({ api, studyId, runs, ...selection }: StudyC
     {(!data.tree || !data.reportData) && <div className="row" role="status">
       {!data.tree && <span>Run lineage unavailable.</span>}
       {!data.reportData && <span>Study metrics unavailable.</span>}
-      <button type="button" onClick={() => { setData(null); setAttempt(n => n + 1); }}>Retry charts</button>
+      <button type="button" className="btn-compact" onClick={() => { setData(null); setAttempt(n => n + 1); }}>Retry charts</button>
     </div>}
     {(data.tree || data.reportData) && <ChartsAndTree {...selection} {...data} />}
   </>;
 }
-
-const EPOCH_COLORS = ['light-dark(#0369a1, #38bdf8)', 'light-dark(#6d28d9, #a78bfa)', 'var(--warn)', 'light-dark(#be185d, #ec4899)'];
 
 function fmtNum(v: number | null | undefined, digits = 4): string {
   if (v === null || v === undefined || !Number.isFinite(v)) return '—';
@@ -119,16 +118,16 @@ const TrajectoryChart: React.FC<{
   onSelectRun: (runId: string) => void;
 }> = ({ epochs, metric, direction, selectedRunId, onSelectRun }) => {
   const [hovered, setHovered] = useState<HoveredTrajectoryPoint | null>(null);
-  const W = 520;
-  const H = 228;
-  const pad = { l: 64, r: 18, t: 18, b: 44 };
+  const W = 580;
+  const H = 248;
+  const pad = { l: 12, r: 62, t: 20, b: 34 };
   const allPts = epochs.flatMap(e => e.trajectory_points);
 
   if (allPts.length === 0) {
     return (
       <div className="chart-wrap">
         <svg viewBox={`0 0 ${W} ${H}`} className="chart-svg" role="img" aria-label="Metric trajectory">
-          <text x={W / 2} y={H / 2} textAnchor="middle" fill="var(--muted)" fontSize="12">
+          <text x={W / 2} y={H / 2} textAnchor="middle" fill="var(--text-muted)" fontSize="12">
             No completed runs with primary metric yet
           </text>
         </svg>
@@ -147,74 +146,123 @@ const TrajectoryChart: React.FC<{
     maxIdx === 1 ? (pad.l + (W - pad.r)) / 2 : pad.l + ((idx - 1) / (maxIdx - 1)) * (W - pad.l - pad.r);
   const yOf = (v: number) => pad.t + ((maxY - v) / (maxY - minY)) * (H - pad.t - pad.b);
 
+  const selectedPt = selectedRunId
+    ? epochs.flatMap(ep => ep.trajectory_points.map(p => ({ ...p, epoch: ep.protocol_epoch }))).find(p => p.runId === selectedRunId) ?? null
+    : null;
+  const readout = hovered ?? selectedPt;
+
   return (
     <div className="chart-wrap">
+      <div
+        className="chart-readout-bar mono"
+        role={hovered ? 'tooltip' : undefined}
+        data-testid={hovered ? 'trajectory-tooltip' : 'trajectory-readout'}
+      >
+        {readout ? (
+          <>
+            <span>
+              Run #{readout.idx} · E{readout.epoch} · <strong>{readout.name}</strong>{' '}
+              <span className="muted">({readout.runId})</span>
+            </span>
+            <span>
+              {metric}=<strong>{fmtNum(readout.value, 6)}</strong>
+              {readout.wallSec !== null ? ` · ${fmtWallTick(readout.wallSec)}` : ''}
+            </span>
+          </>
+        ) : (
+          <>
+            <span>{metric} ({direction})</span>
+            <span className="muted">{allPts.length} runs across {epochs.length} {epochs.length === 1 ? 'epoch' : 'epochs'}</span>
+          </>
+        )}
+      </div>
+
       <svg viewBox={`0 0 ${W} ${H}`} className="chart-svg" role="group" aria-label="Epoch-separated metric trajectory">
-        <defs>
-          <linearGradient id="ml-traj-best-grad" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="var(--ok)" stopOpacity="0.16" />
-            <stop offset="100%" stopColor="var(--ok)" stopOpacity="0.0" />
-          </linearGradient>
-        </defs>
-        {/* Horizontal gridlines + Y ticks */}
+        {/* Alternating neutral epoch bands (no rainbow epoch colors) */}
+        {epochs.length > 1 && epochs.map((ep, ei) => {
+          const pts = ep.trajectory_points;
+          if (!pts.length) return null;
+          const xStart = Math.max(pad.l, xOf(pts[0]!.idx) - 10);
+          const xEnd = Math.min(W - pad.r, xOf(pts[pts.length - 1]!.idx) + 10);
+          return (
+            <g key={`band-${ep.protocol_epoch}`}>
+              {ei % 2 === 1 && (
+                <rect x={xStart} y={pad.t} width={Math.max(0, xEnd - xStart)} height={H - pad.t - pad.b} fill="var(--surface-alt)" />
+              )}
+              <text x={xStart + 4} y={pad.t - 6} fill="var(--text-muted)" fontSize="10.5" fontFamily="var(--mono)">
+                E{ep.protocol_epoch}
+              </text>
+            </g>
+          );
+        })}
+
+        {/* Solid horizontal gridlines + right-aligned mono Y ticks */}
         {yAxis.ticks.map(v => {
           const y = yOf(v);
           return (
             <g key={v} className="chart-y-tick">
-              <line x1={pad.l} y1={y} x2={W - pad.r} y2={y} stroke="var(--border)" strokeOpacity="0.65" strokeDasharray="2,3" />
-              <text x={pad.l - 8} y={y + 3.5} textAnchor="end" fill="var(--muted)" fontSize="11.5">
+              <line x1={pad.l} y1={y} x2={W - pad.r} y2={y} stroke="var(--grid)" strokeWidth={1} />
+              <text x={W - pad.r + 8} y={y + 3.5} textAnchor="start" fill="var(--text-muted)" fontSize="11" fontFamily="var(--mono)">
                 {fmtNum(v, 3)}
               </text>
             </g>
           );
         })}
-        {/* X-axis ticks */}
+
+        {/* Baseline axis + mono X ticks */}
+        <line x1={pad.l} y1={H - pad.b} x2={W - pad.r} y2={H - pad.b} stroke="var(--border)" strokeWidth={1} />
         {xTicks.map(tick => {
           const x = xOf(tick);
           return (
             <g key={tick} className="chart-x-tick">
-              <line x1={x} y1={H - pad.b} x2={x} y2={H - pad.b + 4} stroke="var(--muted)" />
-              <text x={x} y={H - pad.b + 15} textAnchor="middle" fill="var(--muted)" fontSize="12">
+              <line x1={x} y1={H - pad.b} x2={x} y2={H - pad.b + 4} stroke="var(--border-strong)" />
+              <text x={x} y={H - pad.b + 16} textAnchor="middle" fill="var(--text-muted)" fontSize="11" fontFamily="var(--mono)">
                 #{tick}
               </text>
             </g>
           );
         })}
-        {/* Axis lines */}
-        <line x1={pad.l} y1={pad.t} x2={pad.l} y2={H - pad.b} stroke="var(--border)" strokeWidth={1.2} />
-        <line x1={pad.l} y1={H - pad.b} x2={W - pad.r} y2={H - pad.b} stroke="var(--border)" strokeWidth={1.2} />
 
-        {/* Rotated Y-axis label */}
-        <text
-          x={14}
-          y={(pad.t + (H - pad.b)) / 2}
-          textAnchor="middle"
-          fill="var(--muted)"
-          fontSize="12"
-          transform={`rotate(-90 14 ${(pad.t + (H - pad.b)) / 2})`}
-        >
-          {metric} ({direction})
-        </text>
+        {/* Vertical crosshair on hover */}
+        {hovered && (
+          <line
+            x1={xOf(hovered.idx)}
+            y1={pad.t}
+            x2={xOf(hovered.idx)}
+            y2={H - pad.b}
+            stroke="var(--text-muted)"
+            strokeWidth={1}
+            strokeOpacity={0.5}
+          />
+        )}
 
-        {epochs.map((ep, ei) => {
-          const color = EPOCH_COLORS[ei % EPOCH_COLORS.length]!;
+        {epochs.map(ep => {
           const pts = ep.trajectory_points;
           if (pts.length === 0) return null;
+          // Quiet neutral observed curve (1px, 35% opacity, solid — no dashed noise)
           const rawLine = pts.map(p => `${xOf(p.idx).toFixed(1)},${yOf(p.value).toFixed(1)}`).join(' ');
+          // Step-after best-so-far frontier in signal orange
           let best = pts[0]!.value;
-          const bestCoords = pts.map(p => {
-            best = direction === 'maximize' ? Math.max(best, p.value) : Math.min(best, p.value);
-            return `${xOf(p.idx).toFixed(1)},${yOf(best).toFixed(1)}`;
-          });
-          const bestLine = bestCoords.join(' ');
-          const bestArea = pts.length > 1
-            ? `${xOf(pts[0]!.idx).toFixed(1)},${(H - pad.b).toFixed(1)} ${bestLine} ${xOf(pts[pts.length - 1]!.idx).toFixed(1)},${(H - pad.b).toFixed(1)}`
-            : null;
+          const stepParts: string[] = [];
+          for (let i = 0; i < pts.length; i += 1) {
+            const p = pts[i]!;
+            const nextBest = direction === 'maximize' ? Math.max(best, p.value) : Math.min(best, p.value);
+            const px = xOf(p.idx).toFixed(1);
+            if (i === 0) {
+              stepParts.push(`M ${px} ${yOf(nextBest).toFixed(1)}`);
+            } else {
+              stepParts.push(`H ${px}`);
+              if (nextBest !== best) {
+                stepParts.push(`V ${yOf(nextBest).toFixed(1)}`);
+              }
+            }
+            best = nextBest;
+          }
+          const bestPath = stepParts.join(' ');
           return (
             <g key={ep.protocol_epoch}>
-              {bestArea && <polygon fill="url(#ml-traj-best-grad)" points={bestArea} />}
-              <polyline fill="none" stroke={color} strokeDasharray="4 4" strokeOpacity={0.85} strokeWidth={1.5} points={rawLine} />
-              <polyline fill="none" stroke="var(--ok)" strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" points={bestLine} />
+              <polyline fill="none" stroke="var(--series-baseline)" strokeOpacity={0.35} strokeWidth={1} points={rawLine} />
+              <path fill="none" stroke="var(--accent)" strokeWidth={1.8} strokeLinejoin="miter" d={bestPath} />
               {pts.map(p => {
                 const selected = selectedRunId === p.runId;
                 const isHovered = hovered?.runId === p.runId;
@@ -223,10 +271,10 @@ const TrajectoryChart: React.FC<{
                     key={p.runId}
                     cx={xOf(p.idx)}
                     cy={yOf(p.value)}
-                    r={selected || isHovered ? 6 : 4.2}
-                    fill={color}
-                    stroke={selected || isHovered ? 'var(--text)' : 'none'}
-                    strokeWidth={selected || isHovered ? 2 : 0}
+                    r={selected || isHovered ? 5 : 3.2}
+                    fill={selected || isHovered ? 'var(--accent)' : 'var(--text-muted)'}
+                    stroke={selected || isHovered ? 'var(--text)' : 'var(--surface)'}
+                    strokeWidth={selected || isHovered ? 1.5 : 1}
                     style={{ cursor: 'pointer' }}
                     role="button"
                     tabIndex={0}
@@ -270,19 +318,7 @@ const TrajectoryChart: React.FC<{
             </g>
           );
         })}
-        <text x={(pad.l + (W - pad.r)) / 2} y={H - 8} textAnchor="middle" fill="var(--muted)" fontSize="12">
-          Run Order (#) · Study Trajectory ({metric}, {direction})
-        </text>
       </svg>
-      {hovered && (
-        <div className="chart-tooltip" role="tooltip" data-testid="trajectory-tooltip">
-          <strong>{hovered.name}</strong> <span className="mono muted">({hovered.runId})</span>
-          <div className="mono">
-            Run #{hovered.idx} · ep {hovered.epoch} · {metric}={fmtNum(hovered.value, 6)}
-            {hovered.wallSec !== null ? ` · ${fmtWallTick(hovered.wallSec)}` : ''}
-          </div>
-        </div>
-      )}
     </div>
   );
 };
@@ -294,16 +330,16 @@ const ParetoChart: React.FC<{
   onSelectRun: (runId: string) => void;
 }> = ({ epochs, metric, selectedRunId, onSelectRun }) => {
   const [hovered, setHovered] = useState<HoveredParetoPoint | null>(null);
-  const W = 520;
-  const H = 228;
-  const pad = { l: 64, r: 18, t: 18, b: 44 };
+  const W = 440;
+  const H = 248;
+  const pad = { l: 12, r: 62, t: 20, b: 34 };
   const allPts = epochs.flatMap(e => e.pareto_points);
 
   if (allPts.length === 0) {
     return (
       <div className="chart-wrap">
         <svg viewBox={`0 0 ${W} ${H}`} className="chart-svg" role="img" aria-label="Pareto frontier">
-          <text x={W / 2} y={H / 2} textAnchor="middle" fill="var(--muted)" fontSize="12">
+          <text x={W / 2} y={H / 2} textAnchor="middle" fill="var(--text-muted)" fontSize="12">
             No wall-time telemetry recorded yet
           </text>
         </svg>
@@ -318,8 +354,8 @@ const ParetoChart: React.FC<{
     maxX += 1;
   }
   const spanX = maxX - minX;
-  minX = Math.max(0, minX - spanX * 0.05);
-  maxX += spanX * 0.05;
+  minX = Math.max(0, minX - spanX * 0.06);
+  maxX += spanX * 0.06;
   const yAxis = buildNiceAxis(Math.min(...allPts.map(p => p.value)), Math.max(...allPts.map(p => p.value)), 4);
   const minY = yAxis.min;
   const maxY = yAxis.max;
@@ -327,67 +363,96 @@ const ParetoChart: React.FC<{
   const xOf = (x: number) => pad.l + ((x - minX) / (maxX - minX)) * (W - pad.l - pad.r);
   const yOf = (y: number) => pad.t + ((maxY - y) / (maxY - minY)) * (H - pad.t - pad.b);
 
+  // Deterministic 2px micro-jitter for colliding wallSec/value points so rings never completely mask each other
+  const seenCoords = new Map<string, number>();
+
   return (
     <div className="chart-wrap">
+      <div
+        className="chart-readout-bar mono"
+        role={hovered ? 'tooltip' : undefined}
+        data-testid={hovered ? 'pareto-tooltip' : 'pareto-readout'}
+      >
+        {hovered ? (
+          <>
+            <span>
+              <strong>{hovered.name}</strong>
+              {hovered.isPareto ? ' · Pareto' : ''}
+              {hovered.isRoot ? ' · Baseline' : ''}
+            </span>
+            <span>
+              {metric}=<strong>{fmtNum(hovered.value, 5)}</strong> · {fmtWallTick(hovered.wallSec)}
+            </span>
+          </>
+        ) : (
+          <>
+            <span>Wall time vs {metric}</span>
+            <span className="muted">
+              {allPts.filter(p => p.isPareto).length} on frontier · {allPts.length} timed
+            </span>
+          </>
+        )}
+      </div>
+
       <svg viewBox={`0 0 ${W} ${H}`} className="chart-svg" role="group" aria-label="Pareto frontier">
-        {/* Horizontal gridlines + Y ticks */}
+        {/* Solid horizontal gridlines + right-aligned mono Y ticks */}
         {yAxis.ticks.map(v => {
           const y = yOf(v);
           return (
             <g key={`py-${v}`} className="chart-y-tick">
-              <line x1={pad.l} y1={y} x2={W - pad.r} y2={y} stroke="var(--border)" strokeOpacity="0.65" strokeDasharray="2,3" />
-              <text x={pad.l - 8} y={y + 3.5} textAnchor="end" fill="var(--muted)" fontSize="11.5">
+              <line x1={pad.l} y1={y} x2={W - pad.r} y2={y} stroke="var(--grid)" strokeWidth={1} />
+              <text x={W - pad.r + 8} y={y + 3.5} textAnchor="start" fill="var(--text-muted)" fontSize="11" fontFamily="var(--mono)">
                 {fmtNum(v, 3)}
               </text>
             </g>
           );
         })}
-        {/* Vertical gridlines + X ticks */}
+
+        {/* Baseline axis + mono X wall-time ticks */}
+        <line x1={pad.l} y1={H - pad.b} x2={W - pad.r} y2={H - pad.b} stroke="var(--border)" strokeWidth={1} />
         {[0, 0.25, 0.5, 0.75, 1].map(f => {
           const v = minX + f * (maxX - minX);
           const x = xOf(v);
           return (
             <g key={`px-${f}`} className="chart-x-tick">
-              <line x1={x} y1={pad.t} x2={x} y2={H - pad.b} stroke="var(--border)" strokeDasharray="3,3" strokeOpacity={0.6} />
-              <line x1={x} y1={H - pad.b} x2={x} y2={H - pad.b + 4} stroke="var(--muted)" />
-              <text x={x} y={H - pad.b + 15} textAnchor="middle" fill="var(--muted)" fontSize="12">
+              <line x1={x} y1={H - pad.b} x2={x} y2={H - pad.b + 4} stroke="var(--border-strong)" />
+              <text x={x} y={H - pad.b + 16} textAnchor="middle" fill="var(--text-muted)" fontSize="11" fontFamily="var(--mono)">
                 {fmtWallTick(v)}
               </text>
             </g>
           );
         })}
-        {/* Axis lines */}
-        <line x1={pad.l} y1={pad.t} x2={pad.l} y2={H - pad.b} stroke="var(--border)" strokeWidth={1.2} />
-        <line x1={pad.l} y1={H - pad.b} x2={W - pad.r} y2={H - pad.b} stroke="var(--border)" strokeWidth={1.2} />
 
-        {/* Rotated Y-axis label */}
-        <text
-          x={14}
-          y={(pad.t + (H - pad.b)) / 2}
-          textAnchor="middle"
-          fill="var(--muted)"
-          fontSize="12"
-          transform={`rotate(-90 14 ${(pad.t + (H - pad.b)) / 2})`}
-        >
-          {metric}
-        </text>
-
-        {epochs.map((ep, ei) => {
-          const color = EPOCH_COLORS[ei % EPOCH_COLORS.length]!;
+        {epochs.map(ep => {
+          const frontierPts = [...ep.pareto_points].filter(p => p.isPareto).sort((a, b) => a.wallSec - b.wallSec);
+          const frontierPath = frontierPts.length > 1
+            ? frontierPts.map((p, i) => `${i === 0 ? 'M' : 'L'} ${xOf(p.wallSec).toFixed(1)} ${yOf(p.value).toFixed(1)}`).join(' ')
+            : null;
           return (
             <g key={ep.protocol_epoch}>
+              {frontierPath && (
+                <path fill="none" stroke="var(--accent)" strokeWidth={1.25} strokeOpacity={0.75} d={frontierPath} />
+              )}
               {ep.pareto_points.map(p => {
                 const selected = selectedRunId === p.runId;
                 const isHovered = hovered?.runId === p.runId;
+                const coordKey = `${Math.round(xOf(p.wallSec) / 3)}:${Math.round(yOf(p.value) / 3)}`;
+                const dupeIdx = seenCoords.get(coordKey) ?? 0;
+                seenCoords.set(coordKey, dupeIdx + 1);
+                const jitterX = dupeIdx === 0 ? 0 : ((dupeIdx % 2 === 1 ? 1 : -1) * Math.ceil(dupeIdx / 2) * 2);
+                const cx = xOf(p.wallSec) + jitterX;
+                const cy = yOf(p.value);
                 return (
                   <circle
                     key={p.runId}
-                    cx={xOf(p.wallSec)}
-                    cy={yOf(p.value)}
-                    r={selected || isHovered ? 6.5 : p.isPareto ? 5.5 : 3.8}
-                    fill={p.isPareto ? 'var(--ok)' : 'var(--bg)'}
-                    stroke={selected || isHovered ? 'var(--text)' : p.isRoot ? 'var(--warn)' : p.isPareto ? 'none' : color}
-                    strokeWidth={selected || isHovered ? 2.2 : 2}
+                    cx={cx}
+                    cy={cy}
+                    r={selected || isHovered ? 5.5 : p.isPareto ? 4.2 : 3.2}
+                    fill={p.isPareto ? 'var(--accent)' : 'var(--surface)'}
+                    fillOpacity={p.isPareto ? 1 : 0.9}
+                    stroke={selected || isHovered ? 'var(--text)' : p.isPareto ? 'var(--surface)' : 'var(--text-muted)'}
+                    strokeOpacity={p.isPareto || selected || isHovered ? 1 : 0.55}
+                    strokeWidth={selected || isHovered ? 1.8 : 1.25}
                     style={{ cursor: 'pointer' }}
                     role="button"
                     tabIndex={0}
@@ -434,34 +499,24 @@ const ParetoChart: React.FC<{
             </g>
           );
         })}
-        <text x={(pad.l + (W - pad.r)) / 2} y={H - 8} textAnchor="middle" fill="var(--muted)" fontSize="12">
-          Wall Time (s) · Per-Epoch Pareto Frontier vs {metric}
-        </text>
       </svg>
-      {hovered && (
-        <div className="chart-tooltip" role="tooltip" data-testid="pareto-tooltip">
-          <strong>{hovered.name}</strong> <span className="mono muted">({hovered.runId})</span>
-          {hovered.isPareto && <span className="badge badge-ok" style={{ marginLeft: 6 }}>Pareto</span>}
-          {hovered.isRoot && <span className="badge badge-warn" style={{ marginLeft: 6 }}>Baseline</span>}
-          <div className="mono">
-            ep {hovered.epoch} · {metric}={fmtNum(hovered.value, 5)} · wall={fmtWallTick(hovered.wallSec)}
-          </div>
-        </div>
-      )}
     </div>
   );
 };
 
 const TreeBranch: React.FC<{
   node: RunTreeNode;
+  depth?: number;
   selectedRunId: string | null;
   onSelectRun: (runId: string) => void;
-}> = ({ node, selectedRunId, onSelectRun }) => {
+}> = ({ node, depth = 0, selectedRunId, onSelectRun }) => {
   const metricValue = node.final_value !== undefined ? node.final_value : (node.value ?? null);
-  const diagnosticFlags = node.diagnostics_summary?.flags ?? node.diagnostics_flags ?? [];
+  const rawFlags = node.diagnostics_summary?.flags ?? node.diagnostics_flags ?? [];
+  const anomalyLabels = rawFlags.map(f => humanizeFlag(f)).filter((label): label is string => Boolean(label));
+  const tone = statusToneFor(node.status);
 
   return (
-    <div className="tree-node">
+    <div className={depth === 0 ? 'tree-node-root' : 'tree-node'}>
       <div
         className={`tree-row ${selectedRunId === node.id ? 'selected' : ''}`}
         role="button"
@@ -474,27 +529,29 @@ const TreeBranch: React.FC<{
           }
         }}
       >
-        <div className="row">
-          <span className={`status-dot status-dot-${node.status}`} aria-hidden="true" />
-          <span className="run-row-status">{node.status}</span>
-          <strong>{node.name}</strong>
-          <span className="mono muted" style={{ fontSize: 11.5 }}>
-            {node.id}
-          </span>
-          <small className="muted">Epoch {node.protocol_epoch}</small>
-          {diagnosticFlags.map(flag => (
-            <span key={flag} className={flag === 'loss_decreasing' ? 'muted' : 'badge badge-warn'}>
-              {flag}
+        <div className="row" style={{ gap: 8, minWidth: 0, flex: 1 }}>
+          <span className={`status-glyph status-tone-${tone}`} aria-hidden="true">{statusGlyphFor(tone)}</span>
+          <span className="mono muted" style={{ fontSize: 11.5 }}>{node.id}</span>
+          <strong style={{ fontWeight: 500, fontSize: 13 }}>{node.name}</strong>
+          <small className="muted mono" style={{ fontSize: 11 }}>E{node.protocol_epoch}</small>
+          {rawFlags.length > 0 && <span className="sr-only">{rawFlags.join(' ')}</span>}
+          {anomalyLabels.length > 0 && (
+            <span
+              className="lineage-flag-count"
+              title={anomalyLabels.join(' · ')}
+              aria-label={`Diagnostics: ${anomalyLabels.join(', ')}`}
+            >
+              ▲ {anomalyLabels.length}
             </span>
-          ))}
+          )}
         </div>
-        <span className="mono" style={{ fontSize: 12.5 }}>
+        <span className="mono" style={{ fontSize: 12, flex: 'none' }}>
           <span className="metric-key">{node.metric}=</span>
           <span className="metric-val">{fmtNum(metricValue, 5)}</span>
         </span>
       </div>
       {node.children.map(child => (
-        <TreeBranch key={child.id} node={child} selectedRunId={selectedRunId} onSelectRun={onSelectRun} />
+        <TreeBranch key={child.id} node={child} depth={depth + 1} selectedRunId={selectedRunId} onSelectRun={onSelectRun} />
       ))}
     </div>
   );
@@ -507,11 +564,9 @@ const LiveTelemetryStrip: React.FC<{ jobs: JobSummary[]; onSelectRun: (runId: st
   const liveJobs = jobs.filter(j => ['queued', 'starting', 'running'].includes(j.status) || j.telemetry || j.watchdog_trigger);
   if (liveJobs.length === 0) return null;
   return (
-    <div style={{ marginTop: 12 }}>
-      <div className="muted" style={{ marginBottom: 6 }}>
-        Recorded GPU / Job Telemetry
-      </div>
-      <div className="telemetry-grid">
+    <div className="inspector-section">
+      <span className="section-label">Recorded GPU &amp; job telemetry</span>
+      <div className="telemetry-strip">
         {liveJobs.slice(-4).map(job => {
           const util = job.telemetry?.last_gpu_util_pct ?? job.telemetry?.mean_gpu_util_pct ?? job.telemetry?.gpu_util_pct ?? null;
           const vram = job.telemetry?.peak_vram_mib ?? job.telemetry?.gpu_mem_mb ?? null;
@@ -526,21 +581,18 @@ const LiveTelemetryStrip: React.FC<{ jobs: JobSummary[]; onSelectRun: (runId: st
             <button
               key={job.id}
               type="button"
-              className="telemetry-card"
+              className="telemetry-row-btn"
               onClick={() => onSelectRun(job.run_id)}
             >
-              <div className="telemetry-card-head">
-                <strong className="mono">{job.run_id}</strong>
-                <span className="muted">{job.status}</span>
-              </div>
-              <div className="telemetry-card-device muted">
+              <strong className="mono" style={{ fontWeight: 500 }}>{job.run_id}</strong>
+              <span className="muted">
                 {job.device_ids && job.device_ids.length > 0 ? `GPU ${job.device_ids.join(', ')}` : 'Device assignment unavailable'}
-              </div>
-              <div className="telemetry-card-stats mono">
+              </span>
+              <span className="mono">
                 {statParts.length > 0 ? statParts.join(' · ') : 'No telemetry samples'}
-              </div>
+              </span>
               {watchdogLabel && (
-                <span className="badge badge-danger" style={{ marginTop: 4 }}>watchdog: {watchdogLabel}</span>
+                <span className="status-label status-tone-danger">■ {watchdogLabel}</span>
               )}
             </button>
           );
@@ -563,12 +615,12 @@ export const ChartsAndTree: React.FC<ChartsAndTreeProps> = ({
   return (
     <div className="card">
       <div className="card-header">
-        <h2 className="card-title">Live Metrics, Pareto Frontier &amp; Experiment Lineage Tree</h2>
+        <h2 className="card-title">Study trajectory &amp; lineage</h2>
         {epochs.length > 0 && (
-          <div className="row">
-            {epochs.map((ep, idx) => (
-              <span key={ep.protocol_epoch} className="badge" style={{ borderColor: EPOCH_COLORS[idx % EPOCH_COLORS.length] }}>
-                Epoch {ep.protocol_epoch} ({ep.trajectory_points.length})
+          <div className="row" style={{ gap: 12 }}>
+            {epochs.map(ep => (
+              <span key={ep.protocol_epoch} className="muted mono" style={{ fontSize: 12 }}>
+                E{ep.protocol_epoch} · {ep.trajectory_points.length} runs
               </span>
             ))}
           </div>
@@ -589,7 +641,7 @@ export const ChartsAndTree: React.FC<ChartsAndTreeProps> = ({
         </section>
         <section>
           <h3>Pareto frontier</h3>
-          <div className="plot-key points"><span>Other runs</span><span>On frontier</span></div>
+          <div className="plot-key points"><span>Dominated</span><span>On frontier</span></div>
           <ParetoChart
             epochs={epochs}
             metric={metric}
@@ -601,10 +653,8 @@ export const ChartsAndTree: React.FC<ChartsAndTreeProps> = ({
 
       {reportData && <LiveTelemetryStrip jobs={reportData.jobs} onSelectRun={onSelectRun} />}
 
-      {tree && <div style={{ marginTop: 14 }}>
-        <div className="muted" style={{ marginBottom: 6 }}>
-          Experiment Lineage Tree (click any run to inspect diff &amp; logs)
-        </div>
+      {tree && <div className="inspector-section">
+        <span className="section-label">Experiment lineage</span>
         {tree.length === 0 ? (
           <p className="muted" style={{ margin: 0 }}>
             No runs recorded in this study yet.
