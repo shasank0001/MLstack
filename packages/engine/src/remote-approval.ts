@@ -70,6 +70,27 @@ interface StoredRemoteChallenge {
   challenge: RemoteApprovalChallenge;
   consumed_at: string | null;
   consumed_by_fingerprint: string | null;
+  superseded_at?: string | null;
+  superseded_by_challenge_id?: string | null;
+}
+
+/**
+ * Resolve a deterministic host machine identity combining hostname with a SHA-256 prefix of
+ * Linux `/etc/machine-id` when available, falling back cleanly to `hostname()`.
+ */
+export function resolveHostMachineId(): string {
+  const host = hostname();
+  try {
+    if (existsSync('/etc/machine-id')) {
+      const raw = readFileSync('/etc/machine-id', 'utf8').trim();
+      if (raw.length >= 16) {
+        return `${host}:${sha256Hex(raw).slice(0, 12)}`;
+      }
+    }
+  } catch {
+    /* Fall back cleanly to hostname when /etc/machine-id is unavailable. */
+  }
+  return host;
 }
 
 export interface SignedApprovalReceipt {
@@ -434,6 +455,33 @@ export function formatRemoteChallengeReview(
     (b.eval_command as string[]).forEach((arg, idx) => lines.push(`  [${idx}] ${arg}`));
     lines.push('');
   }
+  if (Array.isArray(b.command_template)) {
+    lines.push('Command Template (argv):');
+    (b.command_template as string[]).forEach((arg, idx) => lines.push(`  [${idx}] ${arg}`));
+    lines.push('');
+  }
+  if (Array.isArray(b.eval_command_template)) {
+    lines.push('Eval Command Template (argv):');
+    (b.eval_command_template as string[]).forEach((arg, idx) => lines.push(`  [${idx}] ${arg}`));
+    lines.push('');
+  }
+  if (Array.isArray(b.immutable_paths)) {
+    lines.push(`Immutable Paths: ${(b.immutable_paths as string[]).join(', ') || '(none)'}`);
+  }
+  if (Array.isArray(b.mutable_paths)) {
+    lines.push(`Mutable Paths:   ${(b.mutable_paths as string[]).join(', ') || '(none)'}`);
+  }
+  if (typeof b.max_runs === 'number' || typeof b.max_wall_time_sec === 'number') {
+    lines.push(
+      `Budgets:         max_runs=${String(b.max_runs ?? 'n/a')}, max_wall_time_sec=${String(b.max_wall_time_sec ?? 'n/a')}, max_total_wall_time_sec=${String(b.max_total_wall_time_sec ?? 'n/a')}, promote_after_seeds=${String(b.promote_after_seeds ?? 1)}`,
+    );
+  }
+  if (typeof b.patch_path === 'string') {
+    lines.push(`Unlock Patch:    ${b.patch_path}`);
+  }
+  if (typeof b.reason === 'string') {
+    lines.push(`Unlock Reason:   ${b.reason}`);
+  }
   if (typeof b.expected_source_digest === 'string') {
     lines.push(`Source Digest:   ${b.expected_source_digest}`);
   }
@@ -510,7 +558,7 @@ export function mintRemoteApprovalChallenge(
   const challengeId = `chlg-${randomBytes(8).toString('hex')}`;
   const nonce = randomBytes(16).toString('hex');
   const canonicalRoot = realpathSync(store.root);
-  const machineId = input.machineId ?? hostname();
+  const machineId = input.machineId ?? resolveHostMachineId();
 
   let studyId: string;
   let protocolEpoch: number;
@@ -540,7 +588,22 @@ export function mintRemoteApprovalChallenge(
       studyId = prepared.study.id;
       protocolEpoch = prepared.study.protocol_epoch ?? 1;
       summary = `Approve autonomous Study Contract ${studyId} (${prepared.study.title})`;
+      const cfg = prepared.study.config;
       binding = {
+        ...(cfg
+          ? {
+              command_template: cfg.command_template,
+              ...(cfg.eval_command_template
+                ? { eval_command_template: cfg.eval_command_template }
+                : {}),
+              immutable_paths: cfg.immutable_paths,
+              mutable_paths: cfg.mutable_paths,
+              max_runs: cfg.max_runs,
+              max_wall_time_sec: cfg.max_wall_time_sec,
+              max_total_wall_time_sec: cfg.max_total_wall_time_sec,
+              promote_after_seeds: cfg.promote_after_seeds ?? 1,
+            }
+          : {}),
         expected_immutable_digest: prepared.immutableDigest,
         expected_approval_digest: prepared.approvalDigest,
         expected_base_ref: prepared.study.base_ref ?? null,
@@ -559,6 +622,12 @@ export function mintRemoteApprovalChallenge(
       protocolEpoch = prepared.study.protocol_epoch ?? 1;
       summary = `Approve protocol change ${prepared.proposal.id} for study ${studyId} (epoch ${protocolEpoch} -> ${protocolEpoch + 1}): ${prepared.proposal.reason}`;
       binding = {
+        patch_path: prepared.proposal.patch_path,
+        reason: prepared.proposal.reason,
+        proposed_by: prepared.proposal.proposed_by,
+        ...(prepared.study.config?.immutable_paths
+          ? { immutable_paths: prepared.study.config.immutable_paths }
+          : {}),
         expected_unlock_id: prepared.proposal.id,
         expected_patch_sha256: prepared.proposal.patch_sha256,
         expected_protocol_epoch: protocolEpoch,
@@ -616,12 +685,41 @@ export function mintRemoteApprovalChallenge(
     challenge,
     consumed_at: null,
     consumed_by_fingerprint: null,
+    superseded_at: null,
+    superseded_by_challenge_id: null,
   };
-  store.setMeta(`${META_KEY_PREFIX}${challengeId}`, JSON.stringify(record));
-  store.event('remote_approval.challenge_minted', input.targetId, {
-    challenge_id: challengeId,
-    action: input.action,
-    expires_at: expiresAt,
+  const nowIso = nowDate.toISOString();
+  store.transaction(() => {
+    for (const entry of store.listMetaByPrefix(META_KEY_PREFIX)) {
+      try {
+        const prev = JSON.parse(entry.value) as StoredRemoteChallenge;
+        if (
+          prev &&
+          prev.challenge &&
+          prev.challenge.action === input.action &&
+          prev.challenge.target_id === input.targetId &&
+          !prev.consumed_at &&
+          !prev.superseded_at
+        ) {
+          prev.superseded_at = nowIso;
+          prev.superseded_by_challenge_id = challengeId;
+          store.setMeta(entry.key, JSON.stringify(prev));
+          store.event('remote_approval.challenge_superseded', input.targetId, {
+            challenge_id: prev.challenge.challenge_id,
+            superseded_by_challenge_id: challengeId,
+            action: input.action,
+          });
+        }
+      } catch {
+        /* Ignore malformed historical metadata entries. */
+      }
+    }
+    store.setMeta(`${META_KEY_PREFIX}${challengeId}`, JSON.stringify(record));
+    store.event('remote_approval.challenge_minted', input.targetId, {
+      challenge_id: challengeId,
+      action: input.action,
+      expires_at: expiresAt,
+    });
   });
 
   return { challenge, challenge_token: encodeChallengeToken(challenge) };
@@ -630,7 +728,13 @@ export function mintRemoteApprovalChallenge(
 export function getRemoteApprovalChallenge(
   store: Store,
   challengeId: string,
-): { challenge: RemoteApprovalChallenge; challenge_token: string; consumed_at: string | null } | null {
+): {
+  challenge: RemoteApprovalChallenge;
+  challenge_token: string;
+  consumed_at: string | null;
+  superseded_at: string | null;
+  superseded_by_challenge_id: string | null;
+} | null {
   const raw = store.getMeta(`${META_KEY_PREFIX}${challengeId}`);
   if (!raw) return null;
   const parsed = JSON.parse(raw) as StoredRemoteChallenge;
@@ -638,6 +742,8 @@ export function getRemoteApprovalChallenge(
     challenge: parsed.challenge,
     challenge_token: encodeChallengeToken(parsed.challenge),
     consumed_at: parsed.consumed_at,
+    superseded_at: parsed.superseded_at ?? null,
+    superseded_by_challenge_id: parsed.superseded_by_challenge_id ?? null,
   };
 }
 
@@ -655,7 +761,7 @@ export function verifyAndExecuteRemoteApproval(
     typeof receiptInput === 'string' ? decodeReceiptToken(receiptInput) : receiptInput;
   const challenge = receipt.challenge;
   const nowMs = options.nowMs ?? Date.now();
-  const expectedMachine = options.expectedMachineId ?? hostname();
+  const expectedMachine = options.expectedMachineId ?? resolveHostMachineId();
   const canonicalRoot = realpathSync(store.root);
 
   if (challenge.project_root !== canonicalRoot) {
@@ -707,6 +813,11 @@ export function verifyAndExecuteRemoteApproval(
     if (stored.consumed_at) {
       throw new Error(
         `Approval challenge ${challenge.challenge_id} was already consumed at ${stored.consumed_at}`,
+      );
+    }
+    if (stored.superseded_at) {
+      throw new Error(
+        `Approval challenge ${challenge.challenge_id} was superseded at ${stored.superseded_at} by ${stored.superseded_by_challenge_id ?? 'a newer challenge'}. Mint or fetch the latest challenge.`,
       );
     }
     if (canonicalJson(stored.challenge) !== canonicalJson(challenge)) {

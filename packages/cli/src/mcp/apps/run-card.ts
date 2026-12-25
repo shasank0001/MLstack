@@ -281,7 +281,20 @@ function renderPayload(data) {
     return;
   }
 
-  const run = data.run || null;
+  const run = data.run || (data.run_id ? {
+    id: data.run_id,
+    study_id: data.study_id || studyId,
+    status: data.status || 'proposed',
+    protocol_epoch: data.protocol_epoch || 1,
+    spec: {
+      name: data.name || data.run_id,
+      command: data.command,
+      eval_command: data.eval_command,
+      metric: data.metric,
+      direction: data.direction,
+    },
+    provenance: data.source_digest ? { source_digest: data.source_digest } : null,
+  } : null);
   const job = data.job || null;
   if (run) {
     runId = run.id || data.run_id || runId;

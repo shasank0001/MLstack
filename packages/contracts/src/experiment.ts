@@ -11,12 +11,18 @@ export interface Project {
   created_at: string;
 }
 
+export type SteeringNoteSource = 'human' | 'agent_advisory';
+
 export interface SteeringNote {
   id: string;
   note: string;
   author: string;
   created_at: string;
   consumed_at?: string | null;
+  source?: SteeringNoteSource;
+  protocol_epoch?: number;
+  expires_at?: string | null;
+  idempotency_key?: string | null;
 }
 
 export interface StudyRecord {

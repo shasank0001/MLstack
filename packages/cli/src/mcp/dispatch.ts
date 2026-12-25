@@ -201,28 +201,55 @@ function sanitizeEventPayload(value: unknown): unknown {
   return value;
 }
 
-function maybeMintRemoteApproval(
-  store: Store,
-  input: { action: RemoteApprovalAction; targetId: string; studyId?: string },
-): {
+interface MintedRemoteApproval {
   challenge_id: string;
   challenge_token: string;
   expires_at: string;
   local_approve_argv: string[];
   note: string;
-} | null {
-  if (!hasTrustedRemoteApprovers()) return null;
+}
+
+interface RemoteApprovalStatusInfo {
+  status: 'no_trusted_approvers' | 'mint_failed';
+  reason: string;
+}
+
+interface RemoteApprovalMintResult {
+  remote_approval?: MintedRemoteApproval;
+  remote_approval_status?: RemoteApprovalStatusInfo;
+}
+
+function maybeMintRemoteApproval(
+  store: Store,
+  input: { action: RemoteApprovalAction; targetId: string; studyId?: string },
+): RemoteApprovalMintResult {
+  if (!hasTrustedRemoteApprovers()) {
+    return {
+      remote_approval_status: {
+        status: 'no_trusted_approvers',
+        reason: 'No trusted Ed25519 approver keys are configured on this host (run `mlctl auth trust <pubkey>` to enable remote cryptographic approval).',
+      },
+    };
+  }
   try {
     const minted = mintRemoteApprovalChallenge(store, input);
     return {
-      challenge_id: minted.challenge.challenge_id,
-      challenge_token: minted.challenge_token,
-      expires_at: minted.challenge.expires_at,
-      local_approve_argv: ['mlctl', 'approve-remote', minted.challenge_token, '--dialog'],
-      note: 'Run local_approve_argv on your trusted laptop (or use `mlctl approve-remote --ssh <host> --challenge <id> --remote-project <dir> --dialog`) to confirm in local Zenity and sign with your Ed25519 key.',
+      remote_approval: {
+        challenge_id: minted.challenge.challenge_id,
+        challenge_token: minted.challenge_token,
+        expires_at: minted.challenge.expires_at,
+        local_approve_argv: ['mlctl', 'approve-remote', minted.challenge_token, '--dialog'],
+        note: 'Run local_approve_argv on your trusted laptop (or use `mlctl approve-remote --ssh <host> --challenge <id> --remote-project <dir> --dialog`) to confirm in local Zenity and sign with your Ed25519 key.',
+      },
     };
-  } catch {
-    return null;
+  } catch (err) {
+    const rawMsg = err instanceof Error ? err.message : String(err);
+    return {
+      remote_approval_status: {
+        status: 'mint_failed',
+        reason: sanitizePublicLogText(rawMsg).slice(0, 240) || 'Failed to mint remote approval challenge.',
+      },
+    };
   }
 }
 
@@ -615,7 +642,7 @@ export async function dispatchMcpRequest(
               required: true,
               argv: approveStudyArgv,
               auto_start_argv: autoStartArgv,
-              ...(remoteApproval ? { remote_approval: remoteApproval } : {}),
+              ...(remoteApproval ?? {}),
               note: 'Autonomous Study Contract drafted in ledger (unapproved). Human must confirm via `mlctl study approve <id> --dialog` before starting detached Auto Mode.',
             },
           });
@@ -643,10 +670,39 @@ export async function dispatchMcpRequest(
             if (!note) return errTool('note is required for action="steer"');
             const by =
               typeof args.by === 'string' && args.by.trim() ? args.by.trim() : 'mcp';
+            const expectedProtocolEpoch =
+              typeof args.expected_protocol_epoch === 'number' &&
+              Number.isInteger(args.expected_protocol_epoch) &&
+              args.expected_protocol_epoch >= 1
+                ? args.expected_protocol_epoch
+                : undefined;
+            const expiresInSec =
+              typeof args.expires_in_seconds === 'number' && Number.isFinite(args.expires_in_seconds)
+                ? Math.max(60, Math.min(86400, Math.floor(args.expires_in_seconds)))
+                : undefined;
+            const expiresAt =
+              expiresInSec !== undefined
+                ? new Date(Date.now() + expiresInSec * 1000).toISOString()
+                : undefined;
+            const idempotencyKey =
+              typeof args.idempotency_key === 'string' && args.idempotency_key.trim()
+                ? args.idempotency_key.trim().slice(0, 128)
+                : undefined;
+            // Server-enforced provenance: MCP steering is always recorded as agent_advisory, never human.
             const result = host.withWriteStore(resolved.projectRoot, store =>
-              opSteerStudy(store, studyId, note, by),
+              opSteerStudy(store, studyId, note, by, {
+                source: 'agent_advisory',
+                expectedProtocolEpoch,
+                expiresAt,
+                idempotencyKey,
+              }),
             );
-            return okTool({ project_root: resolved.projectRoot, action, ...result });
+            return okTool({
+              project_root: resolved.projectRoot,
+              action,
+              provenance: 'agent_advisory',
+              ...result,
+            });
           }
           case 'resume': {
             const study = host.withWriteStore(resolved.projectRoot, store => {
@@ -746,7 +802,7 @@ export async function dispatchMcpRequest(
           human_approval: {
             required: true,
             argv: approveUnlockArgv,
-            ...(remoteApproval ? { remote_approval: remoteApproval } : {}),
+            ...remoteApproval,
             note: 'Protocol change proposed and study paused awaiting approval. Human must review the patch and confirm via `mlctl study approve-unlock <study_id> --dialog`.',
           },
         });
@@ -819,14 +875,20 @@ export async function dispatchMcpRequest(
           launched: false,
           run_id: proposed.id,
           study_id: proposed.study_id,
+          name: proposed.spec.name,
           status: proposed.status,
+          protocol_epoch: proposed.protocol_epoch ?? 1,
+          metric: proposed.spec.metric,
+          direction: proposed.spec.direction,
+          command: proposed.spec.command,
+          ...(proposed.spec.eval_command ? { eval_command: proposed.spec.eval_command } : {}),
           source_digest: proposed.provenance?.source_digest ?? null,
           human_approval: {
             required: true,
             argv: approveAndLaunchArgv,
             approve_only_argv: approveOnlyArgv,
             launch_argv: launchArgv,
-            ...(remoteApproval ? { remote_approval: remoteApproval } : {}),
+            ...remoteApproval,
             note: 'Run argv opens one Zenity dialog that only the human can confirm, then re-verifies the digest and launches the detached worker immediately. If declined, do not retry this turn (cooldown blocks identical retries); revise and re-propose.',
           },
           note: 'Run proposed in ledger. Explicit human approval via MLStack Desktop or mlctl --dialog is required to launch.',
@@ -1750,7 +1812,7 @@ export async function dispatchMcpRequest(
                   required: true,
                   eligible: true,
                   argv: applyArgv,
-                  ...(remoteApply ? { remote_approval: remoteApply } : {}),
+                  ...(remoteApply ?? {}),
                   note: 'Branch apply is human-only and requires confirming the diff via `mlctl study apply ... --dialog`.',
                 }
               : {

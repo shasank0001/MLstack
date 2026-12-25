@@ -43,6 +43,7 @@ import {
   resolveStudyConcurrency,
   resumeStudy,
   runDirectory,
+  type SteerStudyOptions,
   saveCheckpoint,
   steerStudy,
   stopManagedRun,
@@ -199,8 +200,14 @@ export function opPauseStudy(store: Store, studyId: string, reason?: string): St
   return pauseStudy(store, studyId, reason);
 }
 
-export function opSteerStudy(store: Store, studyId: string, note: string, author?: string) {
-  return steerStudy(store, studyId, note, author);
+export function opSteerStudy(
+  store: Store,
+  studyId: string,
+  note: string,
+  author?: string,
+  options?: SteerStudyOptions,
+) {
+  return steerStudy(store, studyId, note, author, options);
 }
 
 export function opStopStudy(store: Store, studyId: string, reason?: string): Study {

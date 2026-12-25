@@ -252,8 +252,28 @@ export function buildCoreMcpTools(options: { requireProjectRoot: boolean }): Mcp
             description: 'Study control action.',
           },
           reason: { type: 'string', description: 'Optional reason for pause, resume, or stop.' },
-          note: { type: 'string', description: 'Required for action="steer": steering instruction for future turns.' },
-          by: { type: 'string', description: 'Optional author label for steering note.' },
+          note: {
+            type: 'string',
+            description:
+              'Required for action="steer": advisory steering suggestion (recorded with server-assigned agent_advisory provenance, distinct from human operator steering).',
+          },
+          by: { type: 'string', description: 'Optional author label for advisory steering note.' },
+          expected_protocol_epoch: {
+            type: 'integer',
+            minimum: 1,
+            description: 'Optional guard for action="steer": reject if study protocol_epoch has moved.',
+          },
+          expires_in_seconds: {
+            type: 'integer',
+            minimum: 60,
+            maximum: 86400,
+            description: 'Optional TTL in seconds for action="steer" advisory notes.',
+          },
+          idempotency_key: {
+            type: 'string',
+            maxLength: 128,
+            description: 'Optional deduplication key for action="steer" (safe retries from scheduled monitors).',
+          },
           run_id: { type: 'string', description: 'Required for action="adopt_baseline": baseline run ID.' },
         },
         ['study_id', 'action'],
