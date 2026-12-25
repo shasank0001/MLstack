@@ -1,12 +1,19 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Run } from '@mlstack/engine';
 import type { AggregationPoint } from '@mlstack/evaluate';
-import { buildDecisionReportPreview } from '@mlstack/autonomy';
+import {
+  buildDecisionReportPreview,
+  buildStructuredReportEvidence,
+  REPORT_EVIDENCE_SECTIONS,
+  type ReportEvidenceSection,
+} from '@mlstack/autonomy';
 import {
   opAdoptBaseline,
+  opBuildStudyReportArtifact,
   opCompareRuns,
   opCreateStudy,
   opListStudies,
+  opListStudyReports,
   opPauseStudy,
   opResumeStudy,
   opRunTree,
@@ -14,6 +21,7 @@ import {
   opSteerStudy,
   opStopStudy,
   opStudyReadiness,
+  opStudyReport,
   opStudyStep,
 } from '@mlstack/cli';
 import { conflict } from '../history.js';
@@ -135,6 +143,77 @@ export async function handleStudyRoutes(
   if (method === 'GET' && action === 'report-data') {
     checkRead(ctx, session);
     sendJson(res, 200, ctx.withReadStore(store => buildStudyReportPayload(store, studyId)));
+    return true;
+  }
+  if (method === 'GET' && action === 'report-evidence') {
+    checkRead(ctx, session);
+    const rawSections = urlObj.searchParams.get('sections');
+    let sections: ReportEvidenceSection[] | undefined;
+    if (rawSections && rawSections.trim()) {
+      const valid = new Set<string>(REPORT_EVIDENCE_SECTIONS);
+      const parsed = rawSections
+        .split(',')
+        .map(s => s.trim())
+        .filter(Boolean);
+      for (const s of parsed) {
+        if (!valid.has(s)) {
+          sendJson(res, 400, { error: `Invalid report section: ${s}` });
+          return true;
+        }
+      }
+      sections = parsed as ReportEvidenceSection[];
+    }
+    const maxPtsRaw = urlObj.searchParams.get('max_points');
+    const maxPoints = maxPtsRaw ? Number(maxPtsRaw) : undefined;
+    sendJson(
+      res,
+      200,
+      ctx.withReadStore(store =>
+        buildStructuredReportEvidence(store, studyId, {
+          sections,
+          ...(maxPoints && Number.isFinite(maxPoints) ? { maxPoints } : {}),
+          includeLiveMetrics: true,
+          sanitizeText: sanitizeBrowserText,
+        }),
+      ),
+    );
+    return true;
+  }
+  if (method === 'GET' && action === 'report-html') {
+    checkRead(ctx, session);
+    sendJson(
+      res,
+      200,
+      ctx.withReadStore(store => {
+        const { html, evidence } = opBuildStudyReportArtifact(store, studyId);
+        const saved = opListStudyReports(store, studyId).reports;
+        return {
+          study_id: studyId,
+          html,
+          evidence_digest: evidence.evidence_digest,
+          generated_at: evidence.generated_at,
+          saved_reports: saved,
+        };
+      }),
+    );
+    return true;
+  }
+  if (method === 'POST' && action === 'report-save') {
+    ctx.requireScope(session, 'write');
+    const body = await readJsonBody(req);
+    const name = typeof body.name === 'string' && body.name.trim() ? body.name.trim() : undefined;
+    const saved = ctx.withReadStore(store =>
+      opStudyReport(store, studyId, undefined, name ? { name } : undefined),
+    );
+    sendJson(res, 201, {
+      study_id: saved.study_id,
+      bytes: saved.bytes,
+      runs_included: saved.runs_included,
+      generated_at: saved.generated_at,
+      evidence_digest: saved.evidence_digest,
+      ...(saved.name ? { name: saved.name } : {}),
+      saved_reports: ctx.withReadStore(store => opListStudyReports(store, studyId).reports),
+    });
     return true;
   }
   if (method === 'GET' && action === 'step') {

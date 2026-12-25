@@ -714,3 +714,89 @@ test('mlctl study report keeps timed runs on time/score Pareto frontier despite 
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
+
+test('Phase 3: portable HTML5 report embeds provenance manifest, supports named snapshots & listing, and stays strictly offline', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mlstack-cli-phase3-report-'));
+  try {
+    writeFileSync(join(dir, '.gitignore'), '.mlstack/\n');
+    writeFileSync(join(dir, 'train.py'), 'print("train")\n');
+    initGitRepo(dir);
+    await runMlctl(['init', '--project', dir]);
+
+    const studyRes = await runMlctl([
+      'study', 'create', '--project', dir,
+      '--title', 'Phase 3 Report <script>alert(1)</script>',
+      '--hypothesis', 'Verify editorial offline HTML report & saved snapshots',
+    ]);
+    const studyId = (studyRes.output as { study: { id: string } }).study.id;
+
+    const store = new Store(dir);
+    try {
+      const b1 = importExternalRun(store, studyId, {
+        schema_version: 1,
+        name: 'base-s1',
+        metric: 'val_acc',
+        direction: 'maximize',
+        seed: 1,
+        protocol: { dataset: 'cifar10', split: 'val', evaluation: 'acc' },
+        metrics: [{ name: 'val_acc', step: 1, value: 0.85 }],
+      });
+      b1.summary_metrics = { primary_final: 0.85, primary_best: 0.85, wall_time_sec: 10 };
+      store.put('runs', b1);
+      await runMlctl(['study', 'adopt-baseline', studyId, '--run', b1.id, '--project', dir]);
+
+      const c1 = importExternalRun(store, studyId, {
+        schema_version: 1,
+        name: 'cand-s1',
+        metric: 'val_acc',
+        direction: 'maximize',
+        seed: 1,
+        protocol: { dataset: 'cifar10', split: 'val', evaluation: 'acc' },
+        metrics: [{ name: 'val_acc', step: 1, value: 0.90 }],
+      });
+      c1.summary_metrics = { primary_final: 0.90, primary_best: 0.90, wall_time_sec: 11 };
+      store.put('runs', c1);
+    } finally {
+      store.close();
+    }
+
+    // 1. Default export writes .mlstack/reports/<studyId>.html with embedded provenance manifest and zero external URLs
+    const expRes = await runMlctl(['study', 'report', studyId, '--project', dir]);
+    const expOut = expRes.output as { out_path: string; evidence_digest: string; bytes: number };
+    assert.equal(expOut.evidence_digest.length, 64);
+    const html = readFileSync(expOut.out_path, 'utf8');
+    assert.doesNotMatch(html, /https?:\/\/|<script\b|<link\b|@import\b/i, 'Offline report must contain zero external URLs or script tags');
+    assert.doesNotMatch(html, /<script>alert\(1\)<\/script>/i, 'Untrusted study title must be escaped');
+    assert.match(html, /id="mlstack-report-evidence"/);
+    const manifestMatch = html.match(/<template id="mlstack-report-evidence" data-format="application\/json">([\s\S]*?)<\/template>/);
+    assert.ok(manifestMatch, 'Embedded JSON manifest template must be present');
+    const unescapedManifest = manifestMatch[1]!
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;/g, "'")
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&amp;/g, '&');
+    const manifest = JSON.parse(unescapedManifest) as { study_id: string; evidence_digest: string };
+    assert.equal(manifest.study_id, studyId);
+    assert.equal(manifest.evidence_digest, expOut.evidence_digest);
+
+    // 2. Named reproducible snapshot + listing + invalid slug rejection
+    const snapRes = await runMlctl(['study', 'report', studyId, '--project', dir, '--name', 'milestone_1']);
+    const snapOut = snapRes.output as { out_path: string; name: string; evidence_digest: string };
+    assert.equal(snapOut.name, 'milestone_1');
+    assert.equal(snapOut.evidence_digest, expOut.evidence_digest);
+    assert.ok(snapOut.out_path.includes(`reports/${studyId}/`) && snapOut.out_path.endsWith('-milestone_1.html'));
+
+    await assert.rejects(
+      () => runMlctl(['study', 'report', studyId, '--project', dir, '--name', '../escape']),
+      /Invalid report name/,
+    );
+
+    const listRes = await runMlctl(['study', 'report', studyId, '--project', dir, '--list']);
+    const listed = (listRes.output as { reports: Array<{ file_name: string; evidence_digest: string | null }> }).reports;
+    assert.equal(listed.length, 2);
+    assert.ok(listed.some(r => r.file_name.endsWith('-milestone_1.html') && r.evidence_digest === expOut.evidence_digest));
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});

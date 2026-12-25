@@ -38,6 +38,7 @@ import {
   opImportRun,
   opListEvents,
   opListRuns,
+  opListStudyReports,
   opPauseStudy,
   opProposeRun,
   opProposeStudyUnlock,
@@ -2039,7 +2040,20 @@ export async function dispatchMcpRequest(
         const resolved = await host.resolveProject(args);
         const studyId = typeof args.study_id === 'string' ? args.study_id.trim() : '';
         if (!studyId) return errTool('study_id is required');
-        const result = host.withReadStore(resolved.projectRoot, store => opStudyReport(store, studyId));
+        const action = typeof args.action === 'string' && args.action.trim() ? args.action.trim() : 'export';
+        if (action === 'list') {
+          const listed = host.withReadStore(resolved.projectRoot, store =>
+            opListStudyReports(store, studyId),
+          );
+          return okTool({ project_root: resolved.projectRoot, ...listed });
+        }
+        if (action !== 'export') {
+          return errTool(`Unsupported study_report action: ${action}`);
+        }
+        const name = typeof args.name === 'string' && args.name.trim() ? args.name.trim() : undefined;
+        const result = host.withReadStore(resolved.projectRoot, store =>
+          opStudyReport(store, studyId, undefined, name ? { name } : undefined),
+        );
         return okTool({
           project_root: resolved.projectRoot,
           study_id: result.study_id,
@@ -2047,7 +2061,9 @@ export async function dispatchMcpRequest(
           bytes: result.bytes,
           runs_included: result.runs_included,
           generated_at: result.generated_at,
-          hint: 'Self-contained offline HTML5 report written. In T3 Code, render it inline via html_preview and html_render; in Antigravity or CLI, share the file path.',
+          evidence_digest: result.evidence_digest,
+          ...(result.name ? { name: result.name } : {}),
+          hint: 'Self-contained offline HTML5 report written with embedded provenance manifest. In T3 Code, render it inline via html_preview and html_render; in Antigravity or CLI, share the file path.',
         });
       }
 

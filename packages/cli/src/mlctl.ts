@@ -47,6 +47,7 @@ import {
   opListEvents,
   opListRuns,
   opListStudies,
+  opListStudyReports,
   opPauseStudy,
   opPromoteCandidate,
   opProposeRun,
@@ -104,7 +105,7 @@ Commands (read-only commands read .mlstack/ledger.db directly in WAL mode):
   mlctl study readiness <study_id>
   mlctl study auto <study_id> [--max-turns <n>] [--detach|--show-status|--stop] [--daemon-url <url>] [--host <addr>] [--port <n>] [--model <m>] [--effort <e>] [--wait-on-pause] [--mock-acp]
   mlctl study step <study_id> [--prompt]
-  mlctl study report <study_id> [--out <file.html>]
+  mlctl study report <study_id> [--out <file.html>] [--name <slug>] [--list]
   mlctl profile show [name]
   mlctl profile list
   mlctl dataset inspect <path> [--label <col>] [--no-cache]  (alias: mlctl inspect <path>)
@@ -432,6 +433,7 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
       stop: { type: 'boolean', default: false },
       'show-status': { type: 'boolean', default: false },
       'wait-on-pause': { type: 'boolean', default: false },
+      list: { type: 'boolean', default: false },
       key: { type: 'string' },
       'trust-store': { type: 'string' },
       'passphrase-dialog': { type: 'boolean', default: false },
@@ -880,7 +882,13 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
           }
           case 'report': {
             const studyId = required(arg3 ?? values.study, '<study_id>');
-            return { code: 0, output: opStudyReport(store, studyId, values.out) };
+            if (values.list) {
+              return { code: 0, output: opListStudyReports(store, studyId) };
+            }
+            return {
+              code: 0,
+              output: opStudyReport(store, studyId, values.out, values.name ? { name: values.name } : undefined),
+            };
           }
           default:
             throw new Error(`Unknown study subcommand: ${sub ?? '(none)'}`);

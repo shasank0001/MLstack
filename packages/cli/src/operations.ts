@@ -63,7 +63,12 @@ import {
   runMutableDiffVsParent,
   writeDecisionReport,
 } from '@mlstack/autonomy';
-import { writeStudyReportHtml } from './report.js';
+import {
+  buildStudyReportArtifact,
+  listSavedStudyReports,
+  writeStudyReportHtml,
+  type WriteStudyReportOptions,
+} from './report.js';
 
 export type OperationalConfirm = (message: string) => Promise<boolean>;
 
@@ -347,8 +352,24 @@ export function opStudyReadiness(store: Store, studyId: string) {
   return evaluateStudyReadiness(store, studyId);
 }
 
-export function opStudyReport(store: Store, studyId: string, outPath?: string) {
-  return writeStudyReportHtml(store, studyId, outPath ? resolve(outPath) : undefined);
+export function opStudyReport(
+  store: Store,
+  studyId: string,
+  outPath?: string,
+  options?: WriteStudyReportOptions,
+) {
+  return writeStudyReportHtml(store, studyId, outPath ? resolve(outPath) : undefined, options);
+}
+
+export function opListStudyReports(store: Store, studyId?: string) {
+  return {
+    study_id: studyId ?? null,
+    reports: listSavedStudyReports(store, studyId),
+  };
+}
+
+export function opBuildStudyReportArtifact(store: Store, studyId: string) {
+  return buildStudyReportArtifact(store, studyId);
 }
 
 export function opImportRun(store: Store, studyId: string, input: unknown): Run {

@@ -693,9 +693,19 @@ export function summarizeToolPayload(
     }
 
     case 'mlstack_study_report': {
-      lines.push(
-        `Study HTML5 report written: path=${safeQuoted(p.path, 160)} (${String(p.bytes ?? 0)} B).`,
-      );
+      if (Array.isArray(p.reports)) {
+        lines.push(`Saved study reports (${safeToken(p.study_id)}): ${p.reports.length} file(s).`);
+        for (const r of asArr(p.reports).slice(0, 6)) {
+          const ro = asObj(r);
+          lines.push(
+            `- ${safeQuoted(ro.file_name, 80)} (${String(ro.bytes ?? 0)} B · digest=${safeToken(ro.evidence_digest, 12)})`,
+          );
+        }
+      } else {
+        lines.push(
+          `Study HTML5 report written: path=${safeQuoted(p.path, 160)} (${String(p.bytes ?? 0)} B${p.evidence_digest ? ` · digest=${safeToken(p.evidence_digest, 12)}` : ''}).`,
+        );
+      }
       break;
     }
 

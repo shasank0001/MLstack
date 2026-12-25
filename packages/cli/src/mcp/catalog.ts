@@ -898,10 +898,10 @@ export function buildCoreMcpTools(options: {
     {
       name: 'mlstack_study_report',
       description:
-        'Generate a self-contained offline HTML5 study report under .mlstack/reports/ and return its path and summary.',
+        'Generate a reproducible, self-contained offline HTML5 study research report under .mlstack/reports/ (optionally as a named timestamped snapshot) or list saved reports for a study.',
       requiredScope: 'write',
       annotations: {
-        title: 'Export Offline Study Report',
+        title: 'Export or List Offline Study Reports',
         readOnlyHint: false,
         destructiveHint: false,
         idempotentHint: true,
@@ -911,6 +911,16 @@ export function buildCoreMcpTools(options: {
         reqRoot,
         {
           study_id: { type: 'string', description: 'Target study ID.' },
+          action: {
+            type: 'string',
+            enum: ['export', 'list'],
+            description: 'Whether to export a report HTML file (default: "export") or list saved reports.',
+          },
+          name: {
+            type: 'string',
+            description:
+              'Optional snapshot slug (letters, digits, hyphens, underscores, max 48 chars) to save a timestamped snapshot under .mlstack/reports/<study_id>/.',
+          },
         },
         ['study_id'],
       ),
