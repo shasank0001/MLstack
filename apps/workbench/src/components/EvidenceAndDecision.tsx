@@ -9,6 +9,13 @@ import type {
 import { ConfirmModal } from './ConfirmModal.js';
 import { DiffView } from './DiffView.js';
 import { EmptyState } from './ui/PanelState.js';
+import {
+  EvidenceTicks,
+  humanizeComparability,
+  humanizeMetricLabel,
+  statusGlyphFor,
+  statusToneFor,
+} from './ui/format.js';
 
 export interface AppliedBranchResult {
   branch: string;
@@ -33,16 +40,25 @@ export interface EvidenceAndDecisionProps {
   onApplyRun: (studyId: string, prepared: PreparedApplyApprovalResponse) => Promise<AppliedBranchResult | null | void>;
 }
 
-export function formatBootstrapCi(ci: BootstrapCiSummary | null | undefined): string | null {
+function parseBootstrapCiBounds(ci: BootstrapCiSummary | null | undefined): { lower: number; upper: number; pct: number } | null {
   if (!ci) return null;
   if (Array.isArray(ci)) {
-    return ci.length === 2 ? `95% CI [${ci[0]}, ${ci[1]}]` : null;
+    if (ci.length === 2 && Number.isFinite(ci[0]) && Number.isFinite(ci[1])) {
+      return { lower: ci[0]!, upper: ci[1]!, pct: 95 };
+    }
+    return null;
   }
-  if (typeof ci.lower === 'number' && typeof ci.upper === 'number') {
+  if (typeof ci.lower === 'number' && typeof ci.upper === 'number' && Number.isFinite(ci.lower) && Number.isFinite(ci.upper)) {
     const pct = ci.level !== undefined && Number.isFinite(ci.level) ? Math.round(ci.level * 100) : 95;
-    return `${pct}% CI [${ci.lower}, ${ci.upper}]`;
+    return { lower: ci.lower, upper: ci.upper, pct };
   }
   return null;
+}
+
+export function formatBootstrapCi(ci: BootstrapCiSummary | null | undefined): string | null {
+  const bounds = parseBootstrapCiBounds(ci);
+  if (!bounds) return null;
+  return `${bounds.pct}% CI [${bounds.lower}, ${bounds.upper}]`;
 }
 
 function fmtWallSec(sec: number): string {
@@ -52,6 +68,50 @@ function fmtWallSec(sec: number): string {
   const s = Math.round(sec % 60);
   return `${m}m ${s}s`;
 }
+
+/** Inline 28px SVG forest-plot strip plotting delta + 95% CI against a zero line. */
+const ForestPlotStrip: React.FC<{
+  delta: number;
+  lower: number;
+  upper: number;
+}> = ({ delta, lower, upper }) => {
+  const W = 240;
+  const H = 28;
+  const padX = 16;
+  const lo = Math.min(0, lower, delta);
+  const hi = Math.max(0, upper, delta);
+  const span = Math.max(1e-9, hi - lo);
+  const margin = span * 0.12;
+  const minVal = lo - margin;
+  const maxVal = hi + margin;
+  const xOf = (v: number) => padX + ((v - minVal) / (maxVal - minVal)) * (W - padX * 2);
+  const zeroX = xOf(0);
+  const lowX = xOf(lower);
+  const highX = xOf(upper);
+  const deltaX = xOf(delta);
+  const midY = 12;
+
+  return (
+    <svg
+      viewBox={`0 0 ${W} ${H}`}
+      className="forest-svg"
+      role="img"
+      aria-label={`Confidence interval forest plot: delta ${delta}, CI [${lower}, ${upper}] against zero`}
+    >
+      {/* Horizontal axis hairline */}
+      <line x1={padX} y1={midY} x2={W - padX} y2={midY} stroke="var(--border)" strokeWidth={1} />
+      {/* Zero reference tick */}
+      <line x1={zeroX} y1={4} x2={zeroX} y2={20} stroke="var(--text-muted)" strokeWidth={1} strokeDasharray="2,2" />
+      <text x={zeroX} y={H - 1} textAnchor="middle" fill="var(--text-muted)" fontSize="9" fontFamily="var(--mono)">0</text>
+      {/* CI whisker bar */}
+      <line x1={lowX} y1={midY} x2={highX} y2={midY} stroke="var(--text)" strokeWidth={2} />
+      <line x1={lowX} y1={midY - 3.5} x2={lowX} y2={midY + 3.5} stroke="var(--text)" strokeWidth={1.5} />
+      <line x1={highX} y1={midY - 3.5} x2={highX} y2={midY + 3.5} stroke="var(--text)" strokeWidth={1.5} />
+      {/* Point estimate in signal orange */}
+      <circle cx={deltaX} cy={midY} r={3.8} fill="var(--accent)" stroke="var(--surface)" strokeWidth={1.2} />
+    </svg>
+  );
+};
 
 function StudyBasePatch({ patch, theme }: { patch: string; theme?: 'dark' | 'light' }) {
   const [open, setOpen] = useState(false);
@@ -110,6 +170,15 @@ export const EvidenceAndDecision: React.FC<EvidenceAndDecisionProps> = ({
   const candidateId = report?.apply_command ? recommended?.id : undefined;
   const inspectedDiffersFromRecommended = Boolean(selectedRunId && recommended && selectedRunId !== recommended.id);
 
+  const ciBounds = parseBootstrapCiBounds(comparison?.bootstrap_ci);
+  const ciExcludesZero = Boolean(ciBounds && ((ciBounds.lower > 0 && ciBounds.upper > 0) || (ciBounds.lower < 0 && ciBounds.upper < 0)));
+  const evidenceChecks = {
+    sameEpoch: comparison?.compatibility === 'comparable',
+    matchedSeeds: Boolean(comparison?.paired && (comparison.n ?? 0) >= 2),
+    ciExcludesZero,
+    significantP: comparison?.paired_permutation_p_value != null && comparison.paired_permutation_p_value < 0.05,
+  };
+
   const handleOpenApply = async (targetRunId: string) => {
     if (!studyId) return;
     const originStudyId = studyId;
@@ -137,12 +206,32 @@ export const EvidenceAndDecision: React.FC<EvidenceAndDecisionProps> = ({
 
   return (
     <div className="card decision-report">
-      <div className="card-header">
+      <div className="notebook-header">
         <h2 className="card-title">Morning Summary</h2>
+        {report && (
+          <div className="notebook-meta decision-counts mono">
+            <span>epoch {report.protocol_epoch}</span>
+            <span>{report.runs_completed} completed</span>
+            {report.runs_failed > 0 && <span className="status-tone-danger">{report.runs_failed} failed</span>}
+            {report.runs_failed === 0 && <span>0 failed</span>}
+            {report.runs_cancelled > 0 && <span className="status-tone-warn">{report.runs_cancelled} cancelled</span>}
+            {report.runs_cancelled === 0 && <span>0 cancelled</span>}
+            <span>{report.runs_total} total</span>
+            {report.budget_used && (
+              <span>
+                {report.budget_used.runs_used}/{report.budget_used.max_runs ?? '∞'} runs ·{' '}
+                {fmtWallSec(report.budget_used.total_wall_time_sec)}/
+                {report.budget_used.max_total_wall_time_sec !== null
+                  ? fmtWallSec(report.budget_used.max_total_wall_time_sec)
+                  : '∞'}
+              </span>
+            )}
+          </div>
+        )}
       </div>
 
       {lastApplied && (
-        <div className="banner banner-ok" role="status" style={{ marginBottom: 10 }}>
+        <div className="banner banner-ok" role="status" style={{ marginBottom: 14 }}>
           Applied run <span className="mono">{lastApplied.runId}</span> to review branch{' '}
           <strong className="mono">{lastApplied.branch}</strong> at commit{' '}
           <strong className="mono">{lastApplied.commit.slice(0, 12)}</strong> (main untouched).
@@ -178,8 +267,8 @@ export const EvidenceAndDecision: React.FC<EvidenceAndDecisionProps> = ({
       ) : (
         <>
           {decisionError && (
-            <div className="check-item" role="alert" style={{ marginBottom: 8 }}>
-              <span className="badge badge-danger">refresh failed</span>
+            <div className="check-item" role="alert" style={{ marginBottom: 12 }}>
+              <span className="status-label status-tone-danger">■ Refresh failed</span>
               <span className="muted">Showing last loaded summary — {decisionError}</span>
               {onRefreshDecision && (
                 <button type="button" className="btn-ghost btn-compact" onClick={onRefreshDecision}>
@@ -188,204 +277,206 @@ export const EvidenceAndDecision: React.FC<EvidenceAndDecisionProps> = ({
               )}
             </div>
           )}
-          {recommended && <h3 className="decision-title">
-            {comparison?.compatibility !== 'comparable' || comparison.delta == null
-              ? 'Review candidate evidence'
-              : comparison.delta === 0 ? 'No observed difference'
-              : `${comparison.delta < 0 ? 'Lower' : 'Higher'} ${recommended.metric} observed`}
-          </h3>}
-          <div className="row decision-counts" style={{ marginBottom: 8, flexWrap: 'wrap' }}>
-            <span className="badge">epoch {report.protocol_epoch}</span>
-            <span className="badge badge-ok">{report.runs_completed} completed</span>
-            <span className={`badge ${report.runs_failed > 0 ? 'badge-danger' : ''}`}>
-              {report.runs_failed} failed
-            </span>
-            <span className={`badge ${report.runs_cancelled > 0 ? 'badge-warn' : ''}`}>
-              {report.runs_cancelled} cancelled
-            </span>
-            <span className="badge">{report.runs_total} total</span>
-            {report.budget_used && (
-              <span className="badge">
-                budget: {report.budget_used.runs_used}/{report.budget_used.max_runs ?? '∞'} runs ·{' '}
-                {fmtWallSec(report.budget_used.total_wall_time_sec)}/
-                {report.budget_used.max_total_wall_time_sec !== null
-                  ? fmtWallSec(report.budget_used.max_total_wall_time_sec)
-                  : '∞'}
-              </span>
-            )}
-          </div>
 
           {inspectedDiffersFromRecommended && (
-            <div className="check-item" style={{ marginBottom: 8 }}>
-              <span className="badge badge-accent">Inspected: {selectedRunId}</span>
-              <span className="badge badge-ok">Recommended: {recommended!.id}</span>
+            <div className="check-item" style={{ marginBottom: 12 }}>
+              <span className="mono">Inspected: {selectedRunId}</span>
+              <span className="mono status-tone-ok">Recommended: {recommended!.id}</span>
               <span className="muted">
                 You are currently inspecting a different run than the recommended candidate.
               </span>
             </div>
           )}
 
-          <div className="check-list effect-grid" style={{ marginBottom: 14 }}>
-            <div className="check-item effect-card">
-              <strong className="kpi-eyebrow">Evaluation baseline</strong>
-              {baseline ? (
-                <>
-                  <div className="effect-hero mono">
-                    <span className="metric-key">{baseline.metric}=</span>
-                    <span className="effect-num">{baseline.value}</span>
-                    <span className="effect-dir muted">({baseline.direction})</span>
-                  </div>
-                  <div className="effect-meta">
-                    <span className="effect-run-name">{baseline.name}</span>
-                    <span className="mono muted">{baseline.id}</span>
-                    <span className="muted">· {baseline.provenance}</span>
-                    {baseline.replicate_count !== undefined && baseline.replicate_count > 1 && (
-                      <span
-                        className="badge badge-accent"
-                        title={baseline.run_ids?.length ? `Runs: ${baseline.run_ids.join(', ')}` : undefined}
-                      >
-                        n={baseline.replicate_count} mean
-                        {baseline.representative_value !== undefined ? ` (representative run ${baseline.representative_value})` : ''}
-                      </span>
-                    )}
-                  </div>
-                </>
+          {/* Moment 1: The Verdict Block + Forest Plot Strip + Evidence Ticks */}
+          <section className="verdict-block" aria-label="Verdict">
+            <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+              {recommended ? (
+                <h3 className="decision-title">
+                  {comparison?.compatibility !== 'comparable' || comparison.delta == null
+                    ? 'Review candidate evidence'
+                    : comparison.delta === 0
+                      ? 'No observed difference'
+                      : `${comparison.delta < 0 ? 'Lower' : 'Higher'} ${humanizeMetricLabel(recommended.metric)} observed`}
+                </h3>
               ) : (
-                <span className="muted">None recorded in protocol epoch {report.protocol_epoch}</span>
+                <h3 className="decision-title">No candidate recommended</h3>
               )}
+              {comparison && <EvidenceTicks checks={evidenceChecks} />}
             </div>
 
-            <div className="check-item effect-card effect-card-candidate">
-              <strong className="kpi-eyebrow">{(recommended?.replicate_count ?? 0) > 1 ? 'Candidate mean' : 'Recommended candidate'}</strong>
-              {recommended ? (
-                <>
-                  <div className="effect-hero mono">
-                    <span className="metric-key">{recommended.metric}=</span>
-                    <span className="effect-num">{recommended.value}</span>
-                    {recommended.delta_vs_baseline !== null && (
-                      <span className="effect-delta">
-                        Δ={recommended.delta_vs_baseline >= 0 ? '+' : ''}{recommended.delta_vs_baseline}
-                      </span>
-                    )}
-                    <span className="effect-dir muted">({recommended.direction})</span>
-                  </div>
-                  <div className="effect-meta">
-                    <span className="effect-run-name">{recommended.name}</span>
-                    <span className="mono muted">{recommended.id}</span>
-                    <span className="muted">· {recommended.provenance}</span>
-                    {recommended.replicate_count !== undefined && recommended.replicate_count > 1 && (
-                      <span
-                        className="badge badge-accent"
-                        title={recommended.run_ids?.length ? `Runs: ${recommended.run_ids.join(', ')}` : undefined}
-                      >
-                        n={recommended.replicate_count} mean
-                        {recommended.representative_value !== undefined ? ` (representative run ${recommended.representative_value})` : ''}
-                      </span>
-                    )}
-                    {report.diff_stats && (
-                      <span className="muted mono">
-                        {report.diff_stats.files_changed} {report.diff_stats.files_changed === 1 ? 'file' : 'files'} (+{report.diff_stats.lines_added}/-
-                        {report.diff_stats.lines_removed})
-                      </span>
-                    )}
-                  </div>
-                </>
-              ) : (
-                <span className="muted">
-                  No recommendation yet — no completed verified non-reported candidate exists in protocol epoch{' '}
-                  {report.protocol_epoch}.
+            {recommended ? (
+              <div className="verdict-figure-row">
+                <span className="verdict-primary-num tnum">{recommended.value}</span>
+                {recommended.delta_vs_baseline !== null && (
+                  <span className="verdict-delta mono">
+                    Δ {recommended.delta_vs_baseline >= 0 ? '+' : ''}{recommended.delta_vs_baseline} vs baseline
+                  </span>
+                )}
+                <span className="muted mono">
+                  {recommended.metric} · {recommended.direction}
                 </span>
-              )}
+              </div>
+            ) : (
+              <p className="muted" style={{ margin: 0 }}>
+                No recommendation yet — no completed verified non-reported candidate exists in protocol epoch{' '}
+                {report.protocol_epoch}.
+              </p>
+            )}
+
+            <div className="verdict-compare-line">
+              <div className="verdict-endpoint">
+                <span className="verdict-endpoint-label">Evaluation baseline</span>
+                {baseline ? (
+                  <>
+                    <span className="verdict-endpoint-val tnum">{baseline.value}</span>
+                    <div className="verdict-endpoint-meta">
+                      <span>{baseline.name}</span>
+                      <span className="mono">{baseline.id}</span>
+                      <span>· {baseline.provenance}</span>
+                      {baseline.replicate_count !== undefined && baseline.replicate_count > 1 && (
+                        <span
+                          className="mono"
+                          title={baseline.run_ids?.length ? `Runs: ${baseline.run_ids.join(', ')}` : undefined}
+                        >
+                          · n={baseline.replicate_count} mean
+                          {baseline.representative_value !== undefined ? ` (representative run ${baseline.representative_value})` : ''}
+                        </span>
+                      )}
+                    </div>
+                  </>
+                ) : (
+                  <span className="muted">None recorded in protocol epoch {report.protocol_epoch}</span>
+                )}
+              </div>
+
+              <div className="verdict-endpoint">
+                <span className="verdict-endpoint-label">
+                  {(recommended?.replicate_count ?? 0) > 1 ? 'Candidate mean' : 'Recommended candidate'}
+                </span>
+                {recommended ? (
+                  <>
+                    <span className="verdict-endpoint-val tnum">{recommended.value}</span>
+                    <div className="verdict-endpoint-meta">
+                      <span>{recommended.name}</span>
+                      <span className="mono">{recommended.id}</span>
+                      <span>· {recommended.provenance}</span>
+                      {recommended.replicate_count !== undefined && recommended.replicate_count > 1 && (
+                        <span
+                          className="mono"
+                          title={recommended.run_ids?.length ? `Runs: ${recommended.run_ids.join(', ')}` : undefined}
+                        >
+                          · n={recommended.replicate_count} mean
+                          {recommended.representative_value !== undefined ? ` (representative run ${recommended.representative_value})` : ''}
+                        </span>
+                      )}
+                      {report.diff_stats && (
+                        <span className="mono">
+                          · {report.diff_stats.files_changed} {report.diff_stats.files_changed === 1 ? 'file' : 'files'} (+{report.diff_stats.lines_added}/-{report.diff_stats.lines_removed})
+                        </span>
+                      )}
+                    </div>
+                  </>
+                ) : (
+                  <span className="muted">—</span>
+                )}
+              </div>
             </div>
-          </div>
-          <h3>Evidence quality</h3>
-          <div className="check-list">
-            {recommended && report.promotable_candidates && <strong>
-              {report.promotable_candidates.some(group => group.run_ids.includes(recommended.id) || group.representative_run_id === recommended.id)
-                ? 'Eligible for promotion' : 'Promotion criteria unmet'}
-            </strong>}
-            {comparison?.warnings?.map((warning, index) =>
-              <div className="banner banner-warn" key={index}>{warning}</div>)}
+
             {comparison && (
-              <div className="check-item">
-                <strong>Uncertainty &amp; comparability:</strong>
-                <span className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+              <div className="forest-strip">
+                {ciBounds && comparison.delta != null && (
+                  <ForestPlotStrip delta={comparison.delta} lower={ciBounds.lower} upper={ciBounds.upper} />
+                )}
+                <div className="forest-stats mono">
                   <span
-                    className={`badge ${comparison.compatibility === 'comparable' && comparison.comparability_tier !== 'label_matched_budget_differs' ? 'badge-ok' : 'badge-warn'}`}
+                    className={`status-label status-tone-${comparison.compatibility === 'comparable' && comparison.comparability_tier !== 'label_matched_budget_differs' ? 'ok' : 'warn'}`}
                   >
+                    <span className="status-glyph" aria-hidden="true">
+                      {statusGlyphFor(comparison.compatibility === 'comparable' && comparison.comparability_tier !== 'label_matched_budget_differs' ? 'ok' : 'warn')}
+                    </span>
                     {comparison.compatibility}
                   </span>
                   {comparison.comparability_tier && (
-                    <span className="badge">{comparison.comparability_tier === 'label_matched_budget_differs' ? 'Labels match · budgets differ' : comparison.comparability_tier.replaceAll('_', ' ')}</span>
+                    <span>{humanizeComparability(comparison.comparability_tier)}</span>
                   )}
                   {comparison.n !== undefined && (
-                    <span className="mono muted">
-                      n={comparison.n} ({comparison.paired ? 'paired' : 'unpaired'})
-                    </span>
+                    <span>n={comparison.n} ({comparison.paired ? 'paired' : 'unpaired'})</span>
                   )}
                   {formatBootstrapCi(comparison.bootstrap_ci) ? (
-                    <span className="mono muted">
-                      {formatBootstrapCi(comparison.bootstrap_ci)}
-                    </span>
+                    <span>{formatBootstrapCi(comparison.bootstrap_ci)}</span>
                   ) : comparison.n !== undefined && comparison.n < 5 ? (
                     <span className="muted">CI omitted (n &lt; 5)</span>
                   ) : null}
                   {comparison.probability_of_improvement != null && (
-                    <span className="mono muted">
-                      Observed pairwise win rate · P(improve)={Number(comparison.probability_of_improvement).toFixed(3)}
-                    </span>
+                    <span>Observed pairwise win rate · P(improve)={Number(comparison.probability_of_improvement).toFixed(3)}</span>
                   )}
                   {comparison.paired_permutation_p_value != null && (
-                    <span className="mono muted">
-                      p={Number(comparison.paired_permutation_p_value).toFixed(4)}
-                    </span>
+                    <span>p={Number(comparison.paired_permutation_p_value).toFixed(4)}</span>
                   )}
-                </span>
+                </div>
               </div>
             )}
+          </section>
+
+          <h3>Evidence quality</h3>
+          <div className="check-list">
+            {recommended && report.promotable_candidates && (
+              <p style={{ margin: '0 0 6px', fontWeight: 500 }}>
+                {report.promotable_candidates.some(group => group.run_ids.includes(recommended.id) || group.representative_run_id === recommended.id)
+                  ? '● Eligible for promotion'
+                  : '▲ Promotion criteria unmet'}
+              </p>
+            )}
+            {comparison?.warnings?.map((warning, index) => (
+              <div className="banner banner-warn" key={index}>{warning}</div>
+            ))}
           </div>
 
-          {recommended && <h3>Next actions</h3>}
           {recommended && (
-            <div className="row" style={{ marginBottom: 10, gap: 6, flexWrap: 'wrap' }}>
-              {studyId && !candidateId && (
-                <span className="muted">No branch application suggested. Review the evidence and caveats below.</span>
-              )}
-              {candidateId && studyId && (!remoteMonitor && getDesktopBridge()?.getBootstrap ? (
-                <button
-                  type="button"
-                  className="btn-primary"
-                  disabled={busy || preparing}
-                  onClick={() => void handleOpenApply(candidateId)}
-                >
-                  Review Change ({candidateId})
-                </button>
-              ) : (
-                <span className="muted">Review this change on MLStack Desktop{!remoteMonitor && ' or use mlctl with --dialog'}.</span>
-              ))}
-              {baseline && baseline.id !== recommended.id && onCompareRuns && (
-                <button
-                  type="button"
-                  onClick={() => onCompareRuns(baseline.id, recommended.id)}
-                >
-                  Compare representative run
-                </button>
-              )}
-              {onInspectRun && (
-                <button type="button" onClick={() => onInspectRun(recommended.id)}>
-                  Inspect recommended run
-                </button>
-              )}
-            </div>
+            <>
+              <h3>Next actions</h3>
+              <div className="row" style={{ marginBottom: 12, gap: 8, flexWrap: 'wrap' }}>
+                {studyId && !candidateId && (
+                  <span className="muted">No branch application suggested. Review the evidence and caveats below.</span>
+                )}
+                {candidateId && studyId && (!remoteMonitor && getDesktopBridge()?.getBootstrap ? (
+                  <button
+                    type="button"
+                    className="btn-primary"
+                    disabled={busy || preparing}
+                    onClick={() => void handleOpenApply(candidateId)}
+                  >
+                    Review Change ({candidateId})
+                  </button>
+                ) : (
+                  <span className="muted">Review this change on MLStack Desktop{!remoteMonitor && ' or use mlctl with --dialog'}.</span>
+                ))}
+                {baseline && baseline.id !== recommended.id && onCompareRuns && (
+                  <button
+                    type="button"
+                    onClick={() => onCompareRuns(baseline.id, recommended.id)}
+                  >
+                    Compare representative run
+                  </button>
+                )}
+                {onInspectRun && (
+                  <button type="button" onClick={() => onInspectRun(recommended.id)}>
+                    Inspect recommended run
+                  </button>
+                )}
+              </div>
+            </>
           )}
 
           {replication}
+
           <h3>Supporting evidence</h3>
           {report.caveats.length > 0 && (
-            <div className="check-list" style={{ marginBottom: 10 }}>
+            <div className="caveat-list">
               {report.caveats.map((c, idx) => (
-                <div key={idx} className="check-item">
-                  <span className="badge badge-warn">caveat</span>
+                <div key={idx} className="caveat-row">
+                  <span className={`status-glyph status-tone-${statusToneFor('warn')}`} aria-hidden="true">▲</span>
                   <span>{c}</span>
                 </div>
               ))}
@@ -399,7 +490,7 @@ export const EvidenceAndDecision: React.FC<EvidenceAndDecisionProps> = ({
               theme={theme}
             />
           )}
-          <details>
+          <details style={{ marginTop: 8 }}>
             <summary>Full report</summary>
             <pre className="diff-box">{report.markdown}</pre>
           </details>

@@ -560,11 +560,11 @@ const RunDetailView: React.FC<{
                 <td className="mono">{run.id}</td>
               </tr>
               <tr>
-                <th>Protocol</th>
+                <th>Protocol<span className="sr-only">: </span></th>
                 <td>{run.spec.protocol.dataset} · {run.spec.protocol.split} · {run.spec.protocol.evaluation} · Epoch {run.protocol_epoch ?? 1}</td>
               </tr>
               <tr>
-                <th>Provenance</th>
+                <th>Provenance<span className="sr-only">: </span></th>
                 <td>
                   {provenanceLabel}
                   {run.spec.job_kind ? ` · ${run.spec.job_kind}` : ''}

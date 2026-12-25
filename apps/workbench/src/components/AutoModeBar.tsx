@@ -14,6 +14,7 @@ import type {
 import { ConfirmModal } from './ConfirmModal.js';
 import { EffortGlyph, resolveEffortGlyph } from './ui/EffortGlyph.js';
 import { useStopPhase } from './ui/useStopPhase.js';
+import { statusGlyphFor, statusToneFor } from './ui/format.js';
 
 export interface AutoModeBarProps {
   projectId?: string | null;
@@ -140,17 +141,20 @@ export const AutoModeBar: React.FC<AutoModeBarProps> = ({
   return (
     <div className="card">
       <div className="card-header">
-        <div className="row">
+        <div className="row" style={{ gap: 10 }}>
           <h2 className="card-title">Auto Mode &amp; Slot Pool</h2>
-          <span>Study · {study?.status === 'paused_awaiting_approval' ? 'Awaiting unlock approval' : study?.status ?? 'unavailable'}</span>
-          <span className={`badge ${display.badgeClass}`}>Coordinator · {coordinator}</span>
+          <span className="muted">Study · {study?.status === 'paused_awaiting_approval' ? 'Awaiting unlock approval' : study?.status ?? 'unavailable'}</span>
+          <span className={`status-label status-tone-${display.isLoopActive ? 'accent' : statusToneFor(coordinator)}`}>
+            <span className="status-glyph" aria-hidden="true">{statusGlyphFor(display.isLoopActive ? 'accent' : statusToneFor(coordinator))}</span>
+            Coordinator · {coordinator}
+          </span>
           {autoMode?.queue_reason && (
-            <span className="badge badge-warn" role="status">
-              Queued: {autoMode.queue_reason}
+            <span className="status-label status-tone-warn" role="status">
+              ▲ Queued: {autoMode.queue_reason}
             </span>
           )}
           {autoMode?.turns_executed ? (
-            <span className="badge">turns: {autoMode.turns_executed}</span>
+            <span className="muted mono" style={{ fontSize: 12 }}>turns: {autoMode.turns_executed}</span>
           ) : null}
           {autoMode?.last_stopped_reason && !display.isLoopActive ? (
             <span className="muted">last stop: {autoMode.last_stopped_reason}</span>
@@ -317,59 +321,74 @@ export const AutoModeBar: React.FC<AutoModeBarProps> = ({
       )}
 
       {(budget || slotPool) && (
-        <div className="auto-kpi-strip budget-usage">
+        <div className="auto-kpi-bar budget-usage">
           {budget && (
             <>
-              <div className="auto-kpi-tile">
-                <span className="kpi-eyebrow">Budget runs<span className="sr-only">: </span></span>
-                <strong className="kpi-figure mono">
-                  {budget.runs_used}
+              <div className="auto-kpi-segment">
+                <span className="kpi-label">Budget runs<span className="sr-only">: </span></span>
+                <div className="kpi-value-row mono">
+                  <span>{budget.runs_used}</span>
                   <span className="muted">/{typeof maxRuns === 'number' && Number.isFinite(maxRuns) && maxRuns > 0 ? maxRuns : '∞'}</span>
-                </strong>
+                </div>
                 {maxRuns != null && Number.isFinite(maxRuns) && maxRuns > 0 && (
                   <progress aria-label="Run budget used" value={budget.runs_used} max={maxRuns} />
                 )}
               </div>
-              <div className="auto-kpi-tile">
-                <span className="kpi-eyebrow">Wall time<span className="sr-only">: </span></span>
-                <strong className="kpi-figure mono">
-                  {formatWallSec(budget.total_wall_time_sec)}
+              <div className="auto-kpi-segment">
+                <span className="kpi-label">Wall time<span className="sr-only">: </span></span>
+                <div className="kpi-value-row mono">
+                  <span>{formatWallSec(budget.total_wall_time_sec)}</span>
                   <span className="muted">
                     /{typeof maxTotalWallTimeSec === 'number' && Number.isFinite(maxTotalWallTimeSec) && maxTotalWallTimeSec > 0
                       ? formatWallSec(maxTotalWallTimeSec)
                       : '∞'}
                   </span>
-                </strong>
+                </div>
                 {maxTotalWallTimeSec != null && Number.isFinite(maxTotalWallTimeSec) && maxTotalWallTimeSec > 0 && (
                   <progress aria-label="Wall time used" value={budget.total_wall_time_sec} max={maxTotalWallTimeSec} />
                 )}
               </div>
             </>
           )}
-          {slotPool && (
-            <>
-              <div className="auto-kpi-tile">
-                <span className="kpi-eyebrow">Running jobs</span>
-                <strong className="kpi-figure mono">{slotPool.active_job_ids.length}</strong>
-                <span className="muted" style={{ fontSize: 11.5 }}>
-                  Running jobs · {slotPool.active_job_ids.length}
-                </span>
-              </div>
-              <div className="auto-kpi-tile">
-                <span className="kpi-eyebrow">{slotPool.mode.toUpperCase()} pool</span>
-                <strong className="kpi-figure mono">
-                  {slotPool.free_slots}
-                  <span className="muted">/{slotPool.effective_max_concurrent_runs} free</span>
-                </strong>
-                <span className="muted" style={{ fontSize: 11.5 }}>
-                  {slotPool.mode.toUpperCase()} pool · {slotPool.free_slots} of {slotPool.effective_max_concurrent_runs}{' '}
-                  {slotPool.effective_max_concurrent_runs === 1 ? 'slot' : 'slots'} available
-                  {slotPool.mode === 'gpu' && slotPool.free_device_ids.length > 0 ? ` · ${slotPool.free_device_ids.map(id => `GPU ${id} free`).join(', ')}` : ''}
-                  {slotPool.mode === 'gpu' && slotPool.leased_device_ids.length > 0 ? ` · ${slotPool.leased_device_ids.map(id => `GPU ${id} leased`).join(', ')}` : ''}
-                </span>
-              </div>
-            </>
-          )}
+          {slotPool && (() => {
+            const totalSlots = Math.max(1, slotPool.effective_max_concurrent_runs);
+            const busySlots = Math.max(0, totalSlots - slotPool.free_slots);
+            const poolLabel = slotPool.mode === 'gpu' ? 'GPU pool' : 'CPU pool';
+            const deviceSummary = [
+              slotPool.mode === 'gpu' && slotPool.free_device_ids.length > 0
+                ? slotPool.free_device_ids.map(id => `GPU ${id} free`).join(', ')
+                : null,
+              slotPool.mode === 'gpu' && slotPool.leased_device_ids.length > 0
+                ? slotPool.leased_device_ids.map(id => `GPU ${id} leased`).join(', ')
+                : null,
+            ].filter(Boolean).join(' · ');
+            return (
+              <>
+                <div className="auto-kpi-segment">
+                  <span className="kpi-label">Running jobs</span>
+                  <div className="kpi-value-row mono">
+                    <span>{slotPool.active_job_ids.length}</span>
+                  </div>
+                </div>
+                <div className="auto-kpi-segment">
+                  <span className="kpi-label">{poolLabel}</span>
+                  <div className="kpi-value-row mono">
+                    <span className="gpu-pips" aria-hidden="true">
+                      {Array.from({ length: Math.min(totalSlots, 8) }, (_, idx) => (
+                        <span key={idx} className={`gpu-pip ${idx < busySlots ? 'gpu-pip-busy' : 'gpu-pip-free'}`} />
+                      ))}
+                    </span>
+                    <span>{slotPool.free_slots}/{slotPool.effective_max_concurrent_runs} free</span>
+                    <span className="sr-only">
+                      {slotPool.free_slots} of {slotPool.effective_max_concurrent_runs}{' '}
+                      {slotPool.effective_max_concurrent_runs === 1 ? 'slot' : 'slots'} available
+                    </span>
+                  </div>
+                  {deviceSummary && <span className="muted" style={{ fontSize: 11.5 }}>{deviceSummary}</span>}
+                </div>
+              </>
+            );
+          })()}
         </div>
       )}
 

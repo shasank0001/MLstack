@@ -4,7 +4,7 @@ import {
   AssistantRuntimeProvider, ThreadPrimitive, useAuiState, useExternalStoreRuntime,
   type ThreadMessageLike,
 } from '@assistant-ui/react';
-import { FileText, Paperclip, ShieldAlert, ShieldCheck, Wrench, X } from 'lucide-react';
+import { ChevronDown, FileText, Paperclip, ShieldAlert, ShieldCheck, Wrench, X } from 'lucide-react';
 import type {
   AgentMode,
   ChatAttachmentInput,
@@ -540,7 +540,7 @@ export default function AgentChat(props: ChatPanelProps) {
       </ThreadPrimitive.Viewport>
       <div className="compose-dock">
         <ThreadPrimitive.ScrollToBottom className="scroll-to-end" aria-label="Scroll to end">
-          ⌄ Scroll to end
+          <ChevronDown size={13} aria-hidden="true" /> Scroll to end
         </ThreadPrimitive.ScrollToBottom>
         {missing && <div className="chat-alert" role="alert">{missing.message}</div>}
         {interrupted && <div className="chat-alert" role="alert">
@@ -638,7 +638,7 @@ export default function AgentChat(props: ChatPanelProps) {
             >
               <Paperclip size={14} aria-hidden="true" />
             </button>
-            <select aria-label="Permission mode" className="mode-select permission-mode" disabled={busy} value={mode}
+            <select aria-label="Permission mode" className="mode-select permission-mode" data-mode={mode} disabled={busy} value={mode}
               onChange={event => props.onModeChange(event.target.value as AgentMode)}>
               <option value="discuss">Discuss · read only</option>
               <option value="plan">Plan · planning files</option>

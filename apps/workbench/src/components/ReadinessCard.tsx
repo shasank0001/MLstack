@@ -9,6 +9,7 @@ import type {
   StudySummary,
 } from '../types.js';
 import { ConfirmModal } from './ConfirmModal.js';
+import { statusGlyphFor, statusToneFor } from './ui/format.js';
 
 export interface ReadinessCardProps {
   projectId?: string | null;
@@ -319,13 +320,6 @@ export const ReadinessCard: React.FC<ReadinessCardProps> = ({
     );
   }
 
-  const readinessClass =
-    readiness.readiness === 'ready'
-      ? 'badge-ok'
-      : readiness.readiness === 'partially_ready'
-        ? 'badge-warn'
-        : 'badge-danger';
-
   const desktop = !remoteMonitor && Boolean(getDesktopBridge()?.getBootstrap);
   const needsApproval = study.mode === 'autonomous' && !readiness.approved;
   const dialogCommand = buildDialogApprovalCommand(study);
@@ -525,10 +519,16 @@ export const ReadinessCard: React.FC<ReadinessCardProps> = ({
     </>
   );
 
+  const readinessTone = statusToneFor(readiness.readiness);
+  const sortedChecks = [...readiness.checks].sort((a, b) => {
+    const rank = (s: string) => (s === 'fail' ? 0 : s === 'warn' ? 1 : 2);
+    return rank(a.status) - rank(b.status);
+  });
+
   return (
     <div className="card">
       <div className="card-header">
-        <div className="row" style={{ gap: 6 }}>
+        <div className="row" style={{ gap: 8 }}>
           <h2 className="card-title">Study Contract Readiness</h2>
           {isCollapsible && (
             <button
@@ -542,28 +542,31 @@ export const ReadinessCard: React.FC<ReadinessCardProps> = ({
             </button>
           )}
         </div>
-        <div className="row">
-          <span className={`badge ${readinessClass}`} data-readiness={readiness.readiness}>
+        <div className="row" style={{ gap: 12 }}>
+          <span className={`status-label status-tone-${readinessTone}`} data-readiness={readiness.readiness}>
+            <span className="status-glyph" aria-hidden="true">{statusGlyphFor(readinessTone)}</span>
             {readinessLabel}
           </span>
-          <span className={`badge ${readiness.approved ? 'badge-ok' : 'badge-warn'}`}>
+          <span className={`status-label status-tone-${readiness.approved ? 'ok' : 'warn'}`}>
+            <span className="status-glyph" aria-hidden="true">{statusGlyphFor(readiness.approved ? 'ok' : 'warn')}</span>
             {approvalLabel}
           </span>
-          <span className={`badge ${readiness.can_start_auto_mode ? 'badge-ok' : 'badge-danger'}`}>
+          <span className={`status-label status-tone-${readiness.can_start_auto_mode ? 'ok' : 'danger'}`}>
+            <span className="status-glyph" aria-hidden="true">{statusGlyphFor(readiness.can_start_auto_mode ? 'ok' : 'danger')}</span>
             {autoModeLabel}
           </span>
-          <button type="button" onClick={() => setContractOpen(true)} disabled={busy || preparing}>
+          <button type="button" className="btn-compact" onClick={() => setContractOpen(true)} disabled={busy || preparing}>
             Full Contract
           </button>
         </div>
       </div>
 
-      <div className="row" style={{ marginBottom: expanded || reviewHint || study.pending_unlock ? 10 : 0 }}>
-        <span className="muted">
-          Checks: <strong>{readiness.summary.pass}</strong> pass · <strong>{readiness.summary.warn}</strong> warn ·{' '}
-          <strong>{readiness.summary.fail}</strong> fail
+      <div className="readiness-summary-row" style={{ marginBottom: expanded || reviewHint || study.pending_unlock ? 10 : 0 }}>
+        <span>
+          Checks: <strong className="tnum">{readiness.summary.pass}</strong> pass · <strong className="tnum">{readiness.summary.warn}</strong> warn ·{' '}
+          <strong className="tnum">{readiness.summary.fail}</strong> fail
         </span>
-        <span className="muted">
+        <span className="muted mono">
           Slots: {readiness.effective_max_concurrent_runs}/{readiness.configured_max_concurrent_runs}
         </span>
         {study.baseline_run && (
@@ -575,7 +578,7 @@ export const ReadinessCard: React.FC<ReadinessCardProps> = ({
 
       {readinessError && (
         <div className="check-item" role="alert" style={{ marginBottom: 8 }}>
-          <span className="badge badge-danger">refresh failed</span>
+          <span className="status-label status-tone-danger">■ Refresh failed</span>
           <span className="muted">Showing last loaded readiness — {readinessError}</span>
           {onRetryReadiness && (
             <button type="button" className="btn-ghost btn-compact" onClick={onRetryReadiness}>
@@ -590,8 +593,8 @@ export const ReadinessCard: React.FC<ReadinessCardProps> = ({
         <div
           className="check-item"
           style={{
-            border: '1px solid rgba(245, 158, 11, 0.5)',
-            background: 'rgba(245, 158, 11, 0.1)',
+            borderColor: 'var(--warn)',
+            background: 'var(--warn-tint)',
             marginBottom: 10,
             justifyContent: 'space-between',
           }}
@@ -617,28 +620,29 @@ export const ReadinessCard: React.FC<ReadinessCardProps> = ({
       )}
 
       {expanded && (
-        <div className="check-list">
-          {readiness.checks.map(check => (
-            <div key={check.id} className="check-item">
-              <span
-                className={`badge ${
-                  check.status === 'pass' ? 'badge-ok' : check.status === 'warn' ? 'badge-warn' : 'badge-danger'
-                }`}
-              >
-                {check.status}
-              </span>
-              <div style={{ flex: 1, minWidth: 0 }}>
-                <div>
-                  <strong>{check.label}</strong>: {check.message}
-                </div>
-                {check.remediation && (
-                  <div className="muted mono" style={{ fontSize: 11.5, marginTop: 2 }}>
-                    {check.remediation}
+        <div className="readiness-checklist">
+          {sortedChecks.map(check => {
+            const cTone = statusToneFor(check.status);
+            return (
+              <div key={check.id} className="readiness-check-row">
+                <div className="readiness-check-main">
+                  <span className={`status-glyph status-tone-${cTone}`} aria-hidden="true">{statusGlyphFor(cTone)}</span>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div>
+                      <strong style={{ fontWeight: 500 }}>{check.label}</strong>
+                      <span className="muted">: {check.message}</span>
+                    </div>
+                    {check.remediation && (
+                      <div className="muted mono" style={{ fontSize: 11.5, marginTop: 2 }}>
+                        {check.remediation}
+                      </div>
+                    )}
                   </div>
-                )}
+                </div>
+                <span className={`status-label status-tone-${cTone}`}>{check.status}</span>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
 
