@@ -20,6 +20,7 @@ For focused tasks, load the single relevant standalone skill directly:
 | `ml-debug` | Evidence-driven debugging for crashes, NaN/Inf, OOM, stalls, and metric ingestion | [../ml-debug/SKILL.md](../ml-debug/SKILL.md) |
 | `ml-evaluate` | Leakage audit, comparability tiers, provenance, multi-seed stats, error slices | [../ml-evaluate/SKILL.md](../ml-evaluate/SKILL.md) |
 | `ml-review` | Pre-promotion & morning-after study review, diff audit, simplicity, decision reports | [../ml-review/SKILL.md](../ml-review/SKILL.md) |
+| `ml-visualization` | Publication-quality self-contained HTML charts & research reports from verified MLStack evidence | [../ml-visualization/SKILL.md](../ml-visualization/SKILL.md) |
 
 ## Load only the reference needed (compatibility index)
 

@@ -23,13 +23,40 @@ export const skillsRoot = fileURLToPath(new URL('../../skills/', import.meta.url
 export const bundledSkillDirectory = join(skillsRoot, 'ml-research/');
 export const bundledSkillPath = join(bundledSkillDirectory, 'SKILL.md');
 export const planningDocuments = ['plan.md', 'docs/ml-project.md', 'docs/ml-report.md', '.mlstack/project.md', '.mlstack/research.md'] as const;
-export const PORTABLE_SKILL_NAMES = ['ml-onboard', 'ml-design', 'ml-debug', 'ml-evaluate', 'ml-review'] as const;
+export const PORTABLE_SKILL_NAMES = [
+  'ml-onboard',
+  'ml-design',
+  'ml-debug',
+  'ml-evaluate',
+  'ml-review',
+  'ml-visualization',
+] as const;
 export type PortableSkillName = typeof PORTABLE_SKILL_NAMES[number];
+const PORTABLE_SKILL_META: Record<PortableSkillName, { references: readonly string[]; extraFiles: readonly string[] }> = {
+  'ml-onboard': { references: [], extraFiles: [] },
+  'ml-design': { references: [], extraFiles: [] },
+  'ml-debug': { references: [], extraFiles: [] },
+  'ml-evaluate': { references: [], extraFiles: [] },
+  'ml-review': { references: [], extraFiles: [] },
+  'ml-visualization': {
+    references: [
+      'chart-selection.md',
+      'scientific-reporting.md',
+      'visual-design.md',
+      'statistical-communication.md',
+    ],
+    extraFiles: [
+      'examples/comparison.html',
+      'examples/training-curves.html',
+      'examples/research-report.html',
+    ],
+  },
+};
 export const portableSkills = PORTABLE_SKILL_NAMES.map(name => ({
   name,
   path: join(skillsRoot, name, 'SKILL.md'),
-  references: [] as readonly string[],
-  extraFiles: [] as readonly string[],
+  references: PORTABLE_SKILL_META[name].references,
+  extraFiles: PORTABLE_SKILL_META[name].extraFiles,
 } as const));
 export const bundledSkills = [
   { name: 'ml-research', path: join(skillsRoot, 'ml-research', 'SKILL.md'), references: ['define.md', 'onboard.md', 'experiment.md', 'review.md', 'resume.md', 'debugging.md'], extraFiles: [] as readonly string[] },

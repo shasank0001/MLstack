@@ -5,7 +5,7 @@ description: Use MLStack from external coding-agent hosts (T3 Code, Antigravity 
 
 # MLStack External Host Workflow (MCP + CLI)
 
-Use this skill when driving MLStack from **T3 Code**, **Antigravity (`agy`)**, or a terminal coding agent — not inside MLStack Desktop/Workbench chat (for Desktop chat, use [mlstack-workflows](../mlstack-workflows/SKILL.md)). Keep ML methodology in [ml-onboard](../ml-onboard/SKILL.md), [ml-design](../ml-design/SKILL.md), [ml-debug](../ml-debug/SKILL.md), [ml-evaluate](../ml-evaluate/SKILL.md), and [ml-review](../ml-review/SKILL.md).
+Use this skill when driving MLStack from **T3 Code**, **Antigravity (`agy`)**, or a terminal coding agent — not inside MLStack Desktop/Workbench chat (for Desktop chat, use [mlstack-workflows](../mlstack-workflows/SKILL.md)). Keep ML methodology in [ml-onboard](../ml-onboard/SKILL.md), [ml-design](../ml-design/SKILL.md), [ml-debug](../ml-debug/SKILL.md), [ml-evaluate](../ml-evaluate/SKILL.md), [ml-review](../ml-review/SKILL.md), and [ml-visualization](../ml-visualization/SKILL.md).
 
 ## Core rules
 
@@ -41,10 +41,13 @@ See [references/tools.md](references/tools.md) for the complete 27-tool MCP refe
 - Inspect full study status, GPU slots, and Auto Mode controller state with `mlstack_study_show({ project_root, study_id })`, lineage with `mlstack_run_tree`, timeline/sinks with `mlstack_events`, and project memory with `mlstack_memory`.
 - Use `mlstack_study_control` (`pause`, `steer`, `resume` for approved paused studies, daemon-aware `stop`, `adopt_baseline`) and `mlstack_study_protocol_change_propose` (returns `mlctl study approve-unlock --dialog`) for governed study management.
 - Poll runs with `mlstack_run_show({ project_root, run_id, wait_seconds: 45 })`. Report **process exit**, **metric ingestion**, **artifact capture**, and **sink publication** separately (`outcomes`).
-- Compare runs deterministically with `mlstack_compare`, preview morning decisions read-only with `mlstack_decision_preview`, or export Markdown + patch with `mlstack_decision_report` (branch apply requires an autonomous study and human `mlctl study apply ... --dialog`).
-- On hosts supporting MCP Apps (`io.modelcontextprotocol/ui`), `mlstack_status`/`mlstack_study_show`, `mlstack_run_tree`, `mlstack_compare`, `mlstack_decision_preview`/`mlstack_decision_report`, and `mlstack_run_propose`/`mlstack_run_show`/`mlstack_study_protocol_change_propose` render interactive `ui://mlstack/*` widgets inline (clicking any run row, lineage node, replicate, or winner opens the shared zero-token Run Drawer); on hosts without MCP Apps, use `mlstack_study_report` + `html_preview`/`html_render` (in T3 Code) or share the offline HTML path.
-  - **In T3 Code:** pass the returned absolute `.html` file path to `html_preview`, then call `html_render` so the user sees the study trajectory, Pareto frontier, and metrics inline without starting a server.
-  - **In Antigravity (`agy`) or CLI:** share the returned file path for the user to open.
+- Compare runs deterministically with `mlstack_compare`, preview morning decisions read-only with `mlstack_decision_preview`, fetch bounded training curves with `mlstack_run_metrics`, or fetch consolidated structured evidence (summary, comparisons, curves, compute/integrity, caveats, lineage, runs, reproducibility) in read-only sessions with `mlstack_report_data`.
+- Export a standalone offline HTML5 study report with `mlstack_study_report` or Markdown + patch with `mlstack_decision_report` (branch apply requires an autonomous study and human `mlctl study apply ... --dialog`).
+- **Presentation modes (`--ui minimal|full|none`):**
+  - `--ui minimal` **(default, recommended for T3 Code):** automatically attaches compact `ui://mlstack/*` monitoring widgets only to live status and operational run cards (`mlstack_status`, `mlstack_study_show`, `mlstack_run_show`, `mlstack_run_propose`, `mlstack_study_protocol_change_propose`). For comparisons, training curves, decision memos, and research reports, fetch structured evidence via `mlstack_report_data` / `mlstack_compare` / `mlstack_run_metrics` and render tailored self-contained HTML inline via `html_preview` + `html_render` following [ml-visualization](../ml-visualization/SKILL.md).
+  - `--ui full`: attaches all 5 interactive MCP App widgets (`study-dashboard`, `run-card`, `lineage-tree`, `compare-view`, `decision-report`).
+  - `--ui none`: disables all automatic MCP App widgets and returns structured data only.
+  - **In Antigravity (`agy`) or CLI:** share the offline `.html` file path returned by `mlstack_study_report` for the user to open.
 
 ## 4. Multi-provider T3 Code workflows (delegation & scheduled monitoring)
 

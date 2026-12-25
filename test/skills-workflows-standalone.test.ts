@@ -40,9 +40,9 @@ test('bundled skills (ml-research router + 5 standalone portable skills) and pro
     assert.match(content, /^#\s+\S+/m, `Reference ${ref} must start with a Markdown heading`);
   }
 
-  // Validate 5 top-level standalone portable skills + router references + Pi allowlist
-  assert.deepEqual([...PORTABLE_SKILL_NAMES], ['ml-onboard', 'ml-design', 'ml-debug', 'ml-evaluate', 'ml-review']);
-  assert.equal(portableSkills.length, 5);
+  // Validate 6 top-level standalone portable skills + router references + allowlist
+  assert.deepEqual([...PORTABLE_SKILL_NAMES], ['ml-onboard', 'ml-design', 'ml-debug', 'ml-evaluate', 'ml-review', 'ml-visualization']);
+  assert.equal(portableSkills.length, 6);
   for (const skill of portableSkills) {
     assert.ok(existsSync(skill.path), `Missing standalone skill ${skill.name} at ${skill.path}`);
     const content = readFileSync(skill.path, 'utf8');
@@ -52,6 +52,16 @@ test('bundled skills (ml-research router + 5 standalone portable skills) and pro
     assert.ok(mainSkill.includes(`../${skill.name}/SKILL.md`), `ml-research router must link to ${skill.name}`);
     assert.ok(bundledSkills.some(entry => entry.name === skill.name && entry.path === skill.path), `bundledSkills must include ${skill.name}`);
     assert.equal(resolveBundledSkillRead(skill.path), skill.path, `Bundled skill allowlist must permit reading ${skill.name}`);
+    for (const ref of skill.references) {
+      const refPath = join(skillsRoot, skill.name, 'references', ref);
+      assert.ok(existsSync(refPath), `Missing reference ${skill.name}/references/${ref}`);
+      assert.equal(resolveBundledSkillRead(refPath), refPath, `Allowlist must permit reading ${skill.name}/references/${ref}`);
+    }
+    for (const extra of skill.extraFiles) {
+      const extraPath = join(skillsRoot, skill.name, extra);
+      assert.ok(existsSync(extraPath), `Missing extra file ${skill.name}/${extra}`);
+      assert.equal(resolveBundledSkillRead(extraPath), extraPath, `Allowlist must permit reading ${skill.name}/${extra}`);
+    }
   }
 
   // ml-onboard must explicitly cover all 3 repo archetypes + imported/reported history + zero-edit adoption + readiness gate

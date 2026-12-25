@@ -1,0 +1,498 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Study 4 — Training Curves &amp; Compute Efficiency</title>
+<style>
+:root {
+  --ml-fg: var(--foreground, #1f1d1a);
+  --ml-muted: var(--muted-foreground, #655f56);
+  --ml-card: var(--card, rgba(128,120,108,0.06));
+  --ml-border: var(--border, rgba(128,120,108,0.22));
+  --ml-accent: var(--chart-1, #d96b27);
+  --ml-secondary: var(--chart-2, #3b7ea1);
+  --ml-baseline: var(--muted-foreground, #7a746b);
+  --ml-ok: var(--success, #2f855a);
+  --ml-warn: var(--warning, #b7791f);
+  --ml-warn-bg: var(--warning-surface, rgba(183,121,31,0.12));
+  --ml-danger: var(--destructive, #c53030);
+  --ml-code-bg: var(--code-background, rgba(128,120,108,0.09));
+  --ml-radius: var(--radius, 8px);
+  --ml-sans: var(--font-sans, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
+  --ml-mono: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ml-fg: var(--foreground, #f2efe9);
+    --ml-muted: var(--muted-foreground, #a39c92);
+    --ml-card: var(--card, rgba(255,255,255,0.04));
+    --ml-border: var(--border, rgba(255,255,255,0.14));
+    --ml-code-bg: var(--code-background, rgba(255,255,255,0.06));
+  }
+}
+* { box-sizing: border-box; }
+html, body {
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--ml-fg);
+  font-family: var(--ml-sans);
+  font-size: 14px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+.wrap { display: flex; flex-direction: column; gap: 16px; width: 100%; }
+.eyebrow {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ml-muted);
+  margin: 0 0 4px 0;
+}
+h1 { font-size: 20px; line-height: 1.25; font-weight: 650; letter-spacing: -0.015em; margin: 0 0 6px 0; }
+h2 { font-size: 15px; line-height: 1.3; font-weight: 620; margin: 0 0 4px 0; }
+.subtitle { margin: 0; color: var(--ml-muted); font-size: 13px; }
+.callout-warn {
+  display: block;
+  padding: 10px 14px;
+  border-radius: var(--ml-radius);
+  background: var(--ml-warn-bg);
+  border: 1px solid color-mix(in srgb, var(--ml-warn) 35%, transparent);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+.callout-warn strong { color: var(--ml-warn); font-weight: 620; }
+.panel {
+  background: var(--ml-card);
+  border: 1px solid var(--ml-border);
+  border-radius: var(--ml-radius);
+  padding: 16px;
+}
+.panel-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.controls { display: inline-flex; gap: 4px; flex-wrap: wrap; }
+.btn {
+  appearance: none;
+  border: 1px solid var(--ml-border);
+  background: transparent;
+  color: var(--ml-muted);
+  font-family: var(--ml-sans);
+  font-size: 12px;
+  font-weight: 550;
+  padding: 4px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.btn.active {
+  color: var(--ml-fg);
+  border-color: var(--ml-accent);
+  background: color-mix(in srgb, var(--ml-accent) 16%, transparent);
+}
+.kpi-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+.kpi { background: var(--ml-card); border: 1px solid var(--ml-border); border-radius: var(--ml-radius); padding: 12px 14px; }
+.kpi-label { font-size: 11.5px; color: var(--ml-muted); margin-bottom: 4px; }
+.kpi-val { font-size: 20px; font-weight: 680; font-family: var(--ml-mono); letter-spacing: -0.02em; }
+.kpi-val.accent { color: var(--ml-accent); }
+.kpi-val.ok { color: var(--ml-ok); }
+.kpi-sub { font-size: 11.5px; color: var(--ml-muted); margin-top: 2px; }
+.chart-box { width: 100%; }
+svg.chart { display: block; width: 100%; height: auto; font-family: var(--ml-sans); }
+.mono { font-family: var(--ml-mono); }
+.num { font-family: var(--ml-mono); text-align: right; font-variant-numeric: tabular-nums; }
+.legend-inline { display: flex; flex-wrap: wrap; gap: 12px; font-size: 12px; color: var(--ml-muted); margin-bottom: 8px; }
+.dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; vertical-align: middle; }
+.table-wrap { width: 100%; overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-size: 12.5px; min-width: 480px; }
+th, td { padding: 7px 10px; border-bottom: 1px solid var(--ml-border); text-align: left; white-space: nowrap; }
+th { font-size: 11px; font-weight: 620; color: var(--ml-muted); text-transform: uppercase; letter-spacing: 0.04em; }
+details { border: 1px solid var(--ml-border); border-radius: var(--ml-radius); padding: 10px 14px; background: var(--ml-card); }
+summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ml-fg);
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+summary::-webkit-details-marker { display: none; }
+summary::after { content: "Show"; font-size: 11.5px; color: var(--ml-muted); font-weight: 500; flex-shrink: 0; }
+details[open] summary::after { content: "Hide"; }
+details[open] summary { margin-bottom: 10px; }
+pre.code {
+  margin: 0;
+  padding: 12px;
+  border-radius: 6px;
+  background: var(--ml-code-bg);
+  font-family: var(--ml-mono);
+  font-size: 11.5px;
+  overflow-x: auto;
+  line-height: 1.45;
+}
+.diff-add { color: var(--ml-ok); }
+.diff-del { color: var(--ml-danger); }
+.timeline { display: flex; flex-direction: column; gap: 8px; }
+.t-item {
+  display: grid;
+  grid-template-columns: 72px 1fr auto;
+  gap: 10px;
+  align-items: baseline;
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--ml-border);
+  font-size: 12.5px;
+}
+.t-tag { font-family: var(--ml-mono); font-size: 11px; color: var(--ml-muted); }
+.pill { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; font-family: var(--ml-mono); }
+.pill-win { background: color-mix(in srgb, var(--ml-accent) 22%, transparent); border: 1px solid color-mix(in srgb, var(--ml-accent) 50%, transparent); color: var(--ml-fg); }
+.pill-muted { background: var(--ml-code-bg); color: var(--ml-muted); }
+.tooltip {
+  position: fixed;
+  pointer-events: none;
+  z-index: 50;
+  padding: 6px 10px;
+  border-radius: 6px;
+  font-size: 12px;
+  max-width: min(280px, calc(100vw - 24px));
+  white-space: normal;
+  word-break: break-word;
+  background: var(--popover, #1f1d1a);
+  color: var(--popover-foreground, #f7f4ee);
+  border: 1px solid var(--ml-border);
+  box-shadow: 0 4px 14px rgba(0,0,0,0.22);
+  display: none;
+}
+@media (max-width: 480px) {
+  h1 { font-size: 17px; }
+  .panel { padding: 12px; }
+  .t-item { grid-template-columns: 1fr; gap: 4px; }
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <p class="eyebrow">Study 4 · Optimization dynamics &amp; GPU compute (RTX 5060 · 20 epochs)</p>
+    <h1>OneCycle + Cutout reached 91.60% on identical 77 s/run compute</h1>
+    <p class="subtitle">Arm 3 matched Arm 1 wall-time (76.8 s vs 76.6 s/run) and avoided the 133–138 s slow trials seen in random search, achieving higher accuracy in 3 search trials instead of 8.</p>
+  </header>
+
+  <section class="panel">
+    <div class="panel-head">
+      <div>
+        <h2 id="curve-title">Training loss across 20 epochs (6-seed mean ± min–max)</h2>
+        <p class="subtitle" id="curve-sub">Label smoothing (0.1) + Cutout raise regularized train loss while improving generalization.</p>
+      </div>
+      <div class="controls" role="group" aria-label="Metric switcher">
+        <button class="btn active" data-metric="train_loss" type="button">Train Loss</button>
+        <button class="btn" data-metric="train_acc" type="button">Train Acc</button>
+        <button class="btn" data-metric="lr" type="button">LR Schedule</button>
+        <button class="btn" id="log-btn" type="button" style="display:none">Log Y</button>
+      </div>
+    </div>
+    <div class="legend-inline">
+      <span><i class="dot" style="background:var(--ml-accent)"></i>Arm 3 Vibe (6-seed mean)</span>
+      <span><i class="dot" style="background:var(--ml-secondary)"></i>Arm 2 Random (6-seed mean)</span>
+      <span><i class="dot" style="background:var(--ml-baseline)"></i>Arm 1 Baseline (6-seed mean)</span>
+      <span><i class="dot" style="background:var(--ml-warn)"></i>Turn 2 Mixup ablation (1 seed)</span>
+    </div>
+    <div class="chart-box"><svg id="curves" class="chart" role="img" aria-label="20-epoch training curve comparison"></svg></div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-head">
+      <div>
+        <h2>Validation accuracy vs wall-clock compute (all 29 runs)</h2>
+        <p class="subtitle">Upper-left is better: higher accuracy at lower wall time. Hover any point for exact metrics.</p>
+      </div>
+    </div>
+    <div class="legend-inline">
+      <span><i class="dot" style="background:var(--ml-accent)"></i>Vibe confirm (n=6)</span>
+      <span><i class="dot" style="border:2px solid var(--ml-accent);background:transparent"></i>Vibe trials (n=3)</span>
+      <span><i class="dot" style="background:var(--ml-secondary)"></i>Random confirm (n=6)</span>
+      <span><i class="dot" style="border:2px solid var(--ml-secondary);background:transparent"></i>Random trials (n=8)</span>
+      <span><i class="dot" style="background:var(--ml-baseline)"></i>Baseline (n=6)</span>
+    </div>
+    <div class="chart-box"><svg id="scatter" class="chart" role="img" aria-label="Validation accuracy versus wall clock time scatter plot"></svg></div>
+  </section>
+
+  <details>
+    <summary>Compute &amp; GPU telemetry summary (29 runs · 0.689 GPU-hours total)</summary>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th>Arm / Group</th><th class="num">Runs</th><th class="num">Mean Val Acc</th><th class="num">Mean Wall Time</th><th class="num">Group Peak VRAM</th><th class="num">Mean GPU Util</th></tr>
+        </thead>
+        <tbody id="compute-rows"></tbody>
+      </table>
+    </div>
+  </details>
+</div>
+<div id="tip" class="tooltip"></div>
+<script>
+const DATA = {"curves":{"train_loss":{"label":"Training loss","unit":"","scale":1,"baseline":[{"step":1,"mean":1.516774,"min":1.507079,"max":1.527396},{"step":2,"mean":1.023187,"min":1.016877,"max":1.029557},{"step":3,"mean":0.815286,"min":0.798028,"max":0.829587},{"step":4,"mean":0.6924,"min":0.680584,"max":0.707487},{"step":5,"mean":0.609373,"min":0.597512,"max":0.619003},{"step":6,"mean":0.546175,"min":0.537214,"max":0.55262},{"step":7,"mean":0.495038,"min":0.488767,"max":0.505947},{"step":8,"mean":0.456123,"min":0.451433,"max":0.462236},{"step":9,"mean":0.417959,"min":0.413351,"max":0.42432},{"step":10,"mean":0.385742,"min":0.381704,"max":0.392182},{"step":11,"mean":0.35578,"min":0.353122,"max":0.359949},{"step":12,"mean":0.327957,"min":0.322451,"max":0.333661},{"step":13,"mean":0.30109,"min":0.295453,"max":0.305657},{"step":14,"mean":0.279006,"min":0.273397,"max":0.285089},{"step":15,"mean":0.25613,"min":0.250766,"max":0.261259},{"step":16,"mean":0.237525,"min":0.230167,"max":0.242013},{"step":17,"mean":0.223292,"min":0.218809,"max":0.226892},{"step":18,"mean":0.211055,"min":0.207565,"max":0.21368},{"step":19,"mean":0.203035,"min":0.198106,"max":0.207534},{"step":20,"mean":0.197809,"min":0.192172,"max":0.202238}],"random":[{"step":1,"mean":1.752818,"min":1.737542,"max":1.766193},{"step":2,"mean":1.364751,"min":1.349274,"max":1.377665},{"step":3,"mean":1.14697,"min":1.129702,"max":1.163017},{"step":4,"mean":0.989547,"min":0.975116,"max":1.008049},{"step":5,"mean":0.877135,"min":0.866397,"max":0.884603},{"step":6,"mean":0.799242,"min":0.790951,"max":0.809684},{"step":7,"mean":0.741519,"min":0.737081,"max":0.752107},{"step":8,"mean":0.693849,"min":0.688466,"max":0.697536},{"step":9,"mean":0.656957,"min":0.646995,"max":0.663852},{"step":10,"mean":0.620527,"min":0.616626,"max":0.626289},{"step":11,"mean":0.590693,"min":0.587629,"max":0.59612},{"step":12,"mean":0.558493,"min":0.555704,"max":0.561428},{"step":13,"mean":0.529189,"min":0.523661,"max":0.534521},{"step":14,"mean":0.50264,"min":0.496016,"max":0.508696},{"step":15,"mean":0.474377,"min":0.469172,"max":0.478606},{"step":16,"mean":0.451546,"min":0.445694,"max":0.456119},{"step":17,"mean":0.432058,"min":0.428349,"max":0.435946},{"step":18,"mean":0.417044,"min":0.413608,"max":0.420086},{"step":19,"mean":0.408105,"min":0.40252,"max":0.412792},{"step":20,"mean":0.402533,"min":0.396932,"max":0.406705}],"vibe":[{"step":1,"mean":1.886417,"min":1.877051,"max":1.893676},{"step":2,"mean":1.580125,"min":1.567438,"max":1.593468},{"step":3,"mean":1.393998,"min":1.389265,"max":1.397344},{"step":4,"mean":1.257736,"min":1.249421,"max":1.264732},{"step":5,"mean":1.169044,"min":1.158798,"max":1.181027},{"step":6,"mean":1.113327,"min":1.107526,"max":1.124366},{"step":7,"mean":1.072193,"min":1.066932,"max":1.084234},{"step":8,"mean":1.039543,"min":1.035399,"max":1.049192},{"step":9,"mean":1.011724,"min":1.004672,"max":1.023561},{"step":10,"mean":0.991249,"min":0.98341,"max":0.999982},{"step":11,"mean":0.969777,"min":0.961266,"max":0.980253},{"step":12,"mean":0.947264,"min":0.940742,"max":0.952685},{"step":13,"mean":0.92705,"min":0.921057,"max":0.935906},{"step":14,"mean":0.904971,"min":0.89821,"max":0.910355},{"step":15,"mean":0.878964,"min":0.875061,"max":0.884505},{"step":16,"mean":0.850547,"min":0.849039,"max":0.852273},{"step":17,"mean":0.81852,"min":0.812077,"max":0.822579},{"step":18,"mean":0.784395,"min":0.781594,"max":0.787504},{"step":19,"mean":0.755092,"min":0.753957,"max":0.75816},{"step":20,"mean":0.737319,"min":0.731207,"max":0.739707}],"mixup":[{"step":1,"mean":1.990946,"min":1.990946,"max":1.990946},{"step":2,"mean":1.781288,"min":1.781288,"max":1.781288},{"step":3,"mean":1.600696,"min":1.600696,"max":1.600696},{"step":4,"mean":1.491006,"min":1.491006,"max":1.491006},{"step":5,"mean":1.41763,"min":1.41763,"max":1.41763},{"step":6,"mean":1.340502,"min":1.340502,"max":1.340502},{"step":7,"mean":1.36023,"min":1.36023,"max":1.36023},{"step":8,"mean":1.382673,"min":1.382673,"max":1.382673},{"step":9,"mean":1.306951,"min":1.306951,"max":1.306951},{"step":10,"mean":1.258782,"min":1.258782,"max":1.258782},{"step":11,"mean":1.265777,"min":1.265777,"max":1.265777},{"step":12,"mean":1.228998,"min":1.228998,"max":1.228998},{"step":13,"mean":1.165937,"min":1.165937,"max":1.165937},{"step":14,"mean":1.192524,"min":1.192524,"max":1.192524},{"step":15,"mean":1.142842,"min":1.142842,"max":1.142842},{"step":16,"mean":1.109145,"min":1.109145,"max":1.109145},{"step":17,"mean":1.107934,"min":1.107934,"max":1.107934},{"step":18,"mean":1.097191,"min":1.097191,"max":1.097191},{"step":19,"mean":1.056848,"min":1.056848,"max":1.056848},{"step":20,"mean":1.019757,"min":1.019757,"max":1.019757}]},"train_acc":{"label":"Training accuracy","unit":"%","scale":100,"baseline":[{"step":1,"mean":0.439519,"min":0.435178,"max":0.445089},{"step":2,"mean":0.632467,"min":0.628511,"max":0.634356},{"step":3,"mean":0.710533,"min":0.7038,"max":0.715289},{"step":4,"mean":0.755515,"min":0.749356,"max":0.759911},{"step":5,"mean":0.786107,"min":0.782467,"max":0.789689},{"step":6,"mean":0.809526,"min":0.807533,"max":0.813111},{"step":7,"mean":0.827378,"min":0.824689,"max":0.828867},{"step":8,"mean":0.840944,"min":0.838422,"max":0.8426},{"step":9,"mean":0.854293,"min":0.852067,"max":0.857711},{"step":10,"mean":0.865185,"min":0.863489,"max":0.866578},{"step":11,"mean":0.875607,"min":0.873578,"max":0.878333},{"step":12,"mean":0.885563,"min":0.882822,"max":0.887133},{"step":13,"mean":0.895337,"min":0.893978,"max":0.8968},{"step":14,"mean":0.902271,"min":0.898756,"max":0.904378},{"step":15,"mean":0.910126,"min":0.907756,"max":0.914178},{"step":16,"mean":0.9171,"min":0.914867,"max":0.919622},{"step":17,"mean":0.922404,"min":0.921756,"max":0.924356},{"step":18,"mean":0.927163,"min":0.925444,"max":0.928689},{"step":19,"mean":0.929715,"min":0.927444,"max":0.932178},{"step":20,"mean":0.931663,"min":0.930511,"max":0.933733}],"random":[{"step":1,"mean":0.379011,"min":0.374044,"max":0.384089},{"step":2,"mean":0.553996,"min":0.5482,"max":0.560333},{"step":3,"mean":0.650993,"min":0.641356,"max":0.6576},{"step":4,"mean":0.719752,"min":0.712289,"max":0.724311},{"step":5,"mean":0.766485,"min":0.762689,"max":0.770733},{"step":6,"mean":0.799596,"min":0.793533,"max":0.803533},{"step":7,"mean":0.821537,"min":0.816133,"max":0.824667},{"step":8,"mean":0.840933,"min":0.839178,"max":0.842622},{"step":9,"mean":0.855352,"min":0.851911,"max":0.859956},{"step":10,"mean":0.869556,"min":0.8662,"max":0.872667},{"step":11,"mean":0.881367,"min":0.879133,"max":0.883511},{"step":12,"mean":0.894841,"min":0.893933,"max":0.896267},{"step":13,"mean":0.906159,"min":0.903733,"max":0.909267},{"step":14,"mean":0.916989,"min":0.914689,"max":0.920111},{"step":15,"mean":0.927904,"min":0.926311,"max":0.929244},{"step":16,"mean":0.937948,"min":0.936267,"max":0.940133},{"step":17,"mean":0.945778,"min":0.944222,"max":0.946911},{"step":18,"mean":0.952326,"min":0.950178,"max":0.953067},{"step":19,"mean":0.955859,"min":0.953689,"max":0.958511},{"step":20,"mean":0.958622,"min":0.957044,"max":0.960689}],"vibe":[{"step":1,"mean":0.340145,"min":0.334044,"max":0.343689},{"step":2,"mean":0.502722,"min":0.496978,"max":0.509556},{"step":3,"mean":0.595452,"min":0.5916,"max":0.600022},{"step":4,"mean":0.660367,"min":0.656867,"max":0.665844},{"step":5,"mean":0.701804,"min":0.695844,"max":0.705489},{"step":6,"mean":0.728207,"min":0.723244,"max":0.730667},{"step":7,"mean":0.746459,"min":0.740178,"max":0.750489},{"step":8,"mean":0.760552,"min":0.756244,"max":0.762711},{"step":9,"mean":0.7737,"min":0.766756,"max":0.777844},{"step":10,"mean":0.782392,"min":0.777956,"max":0.786133},{"step":11,"mean":0.791615,"min":0.7858,"max":0.795067},{"step":12,"mean":0.802026,"min":0.799489,"max":0.805378},{"step":13,"mean":0.811063,"min":0.806844,"max":0.813778},{"step":14,"mean":0.820737,"min":0.815733,"max":0.824444},{"step":15,"mean":0.832189,"min":0.829733,"max":0.834244},{"step":16,"mean":0.845296,"min":0.843822,"max":0.846711},{"step":17,"mean":0.859667,"min":0.856578,"max":0.864133},{"step":18,"mean":0.875252,"min":0.873956,"max":0.877533},{"step":19,"mean":0.888771,"min":0.888,"max":0.889822},{"step":20,"mean":0.896196,"min":0.894933,"max":0.898822}],"mixup":[{"step":1,"mean":0.208289,"min":0.208289,"max":0.208289},{"step":2,"mean":0.275622,"min":0.275622,"max":0.275622},{"step":3,"mean":0.349333,"min":0.349333,"max":0.349333},{"step":4,"mean":0.374,"min":0.374,"max":0.374},{"step":5,"mean":0.387222,"min":0.387222,"max":0.387222},{"step":6,"mean":0.415956,"min":0.415956,"max":0.415956},{"step":7,"mean":0.437956,"min":0.437956,"max":0.437956},{"step":8,"mean":0.4202,"min":0.4202,"max":0.4202},{"step":9,"mean":0.472378,"min":0.472378,"max":0.472378},{"step":10,"mean":0.406622,"min":0.406622,"max":0.406622},{"step":11,"mean":0.460489,"min":0.460489,"max":0.460489},{"step":12,"mean":0.479911,"min":0.479911,"max":0.479911},{"step":13,"mean":0.461844,"min":0.461844,"max":0.461844},{"step":14,"mean":0.467244,"min":0.467244,"max":0.467244},{"step":15,"mean":0.456489,"min":0.456489,"max":0.456489},{"step":16,"mean":0.4798,"min":0.4798,"max":0.4798},{"step":17,"mean":0.502467,"min":0.502467,"max":0.502467},{"step":18,"mean":0.5084,"min":0.5084,"max":0.5084},{"step":19,"mean":0.481667,"min":0.481667,"max":0.481667},{"step":20,"mean":0.536267,"min":0.536267,"max":0.536267}]},"lr":{"label":"Learning rate schedule","unit":"","scale":1,"baseline":[{"step":1,"mean":0.049692,"min":0.049692,"max":0.049692},{"step":2,"mean":0.048776,"min":0.048776,"max":0.048776},{"step":3,"mean":0.047275,"min":0.047275,"max":0.047275},{"step":4,"mean":0.045225,"min":0.045225,"max":0.045225},{"step":5,"mean":0.042678,"min":0.042678,"max":0.042678},{"step":6,"mean":0.039695,"min":0.039695,"max":0.039695},{"step":7,"mean":0.03635,"min":0.03635,"max":0.03635},{"step":8,"mean":0.032725,"min":0.032725,"max":0.032725},{"step":9,"mean":0.028911,"min":0.028911,"max":0.028911},{"step":10,"mean":0.025,"min":0.025,"max":0.025},{"step":11,"mean":0.021089,"min":0.021089,"max":0.021089},{"step":12,"mean":0.017275,"min":0.017275,"max":0.017275},{"step":13,"mean":0.01365,"min":0.01365,"max":0.01365},{"step":14,"mean":0.010305,"min":0.010305,"max":0.010305},{"step":15,"mean":0.007322,"min":0.007322,"max":0.007322},{"step":16,"mean":0.004775,"min":0.004775,"max":0.004775},{"step":17,"mean":0.002725,"min":0.002725,"max":0.002725},{"step":18,"mean":0.001224,"min":0.001224,"max":0.001224},{"step":19,"mean":0.000308,"min":0.000308,"max":0.000308},{"step":20,"mean":0,"min":0,"max":0}],"random":[{"step":1,"mean":0.000543,"min":0.000543,"max":0.000543},{"step":2,"mean":0.001563,"min":0.001563,"max":0.001563},{"step":3,"mean":0.002582,"min":0.002582,"max":0.002582},{"step":4,"mean":0.003,"min":0.003,"max":0.003},{"step":5,"mean":0.002971,"min":0.002971,"max":0.002971},{"step":6,"mean":0.002885,"min":0.002885,"max":0.002885},{"step":7,"mean":0.002746,"min":0.002746,"max":0.002746},{"step":8,"mean":0.002559,"min":0.002559,"max":0.002559},{"step":9,"mean":0.002332,"min":0.002332,"max":0.002332},{"step":10,"mean":0.002072,"min":0.002072,"max":0.002072},{"step":11,"mean":0.001791,"min":0.001791,"max":0.001791},{"step":12,"mean":0.001498,"min":0.001498,"max":0.001498},{"step":13,"mean":0.001206,"min":0.001206,"max":0.001206},{"step":14,"mean":0.000924,"min":0.000924,"max":0.000924},{"step":15,"mean":0.000665,"min":0.000665,"max":0.000665},{"step":16,"mean":0.000438,"min":0.000438,"max":0.000438},{"step":17,"mean":0.000252,"min":0.000252,"max":0.000252},{"step":18,"mean":0.000114,"min":0.000114,"max":0.000114},{"step":19,"mean":0.000029,"min":0.000029,"max":0.000029},{"step":20,"mean":0,"min":0,"max":0}],"vibe":[{"step":1,"mean":0.036194,"min":0.036194,"max":0.036194},{"step":2,"mean":0.104215,"min":0.104215,"max":0.104215},{"step":3,"mean":0.172109,"min":0.172109,"max":0.172109},{"step":4,"mean":0.2,"min":0.2,"max":0.2},{"step":5,"mean":0.198057,"min":0.198057,"max":0.198057},{"step":6,"mean":0.192345,"min":0.192345,"max":0.192345},{"step":7,"mean":0.183085,"min":0.183085,"max":0.183085},{"step":8,"mean":0.170632,"min":0.170632,"max":0.170632},{"step":9,"mean":0.155464,"min":0.155464,"max":0.155464},{"step":10,"mean":0.138165,"min":0.138166,"max":0.138166},{"step":11,"mean":0.1194,"min":0.1194,"max":0.1194},{"step":12,"mean":0.099889,"min":0.099889,"max":0.099889},{"step":13,"mean":0.080382,"min":0.080382,"max":0.080382},{"step":14,"mean":0.061629,"min":0.061629,"max":0.061629},{"step":15,"mean":0.044351,"min":0.044351,"max":0.044351},{"step":16,"mean":0.029211,"min":0.029211,"max":0.029211},{"step":17,"mean":0.016792,"min":0.016792,"max":0.016792},{"step":18,"mean":0.00757,"min":0.00757,"max":0.00757},{"step":19,"mean":0.001901,"min":0.001901,"max":0.001901},{"step":20,"mean":0.000001,"min":0.000001,"max":0.000001}],"mixup":[{"step":1,"mean":0.03619363,"min":0.03619363,"max":0.03619363},{"step":2,"mean":0.1042145,"min":0.1042145,"max":0.1042145},{"step":3,"mean":0.17210939,"min":0.17210939,"max":0.17210939},{"step":4,"mean":0.19999994,"min":0.19999994,"max":0.19999994},{"step":5,"mean":0.19805671,"min":0.19805671,"max":0.19805671},{"step":6,"mean":0.19234523,"min":0.19234523,"max":0.19234523},{"step":7,"mean":0.183085,"min":0.183085,"max":0.183085},{"step":8,"mean":0.17063187,"min":0.17063187,"max":0.17063187},{"step":9,"mean":0.15546441,"min":0.15546441,"max":0.15546441},{"step":10,"mean":0.1381655,"min":0.1381655,"max":0.1381655},{"step":11,"mean":0.11939992,"min":0.11939992,"max":0.11939992},{"step":12,"mean":0.09988884,"min":0.09988884,"max":0.09988884},{"step":13,"mean":0.08038204,"min":0.08038204,"max":0.08038204},{"step":14,"mean":0.06162916,"min":0.06162916,"max":0.06162916},{"step":15,"mean":0.04435087,"min":0.04435087,"max":0.04435087},{"step":16,"mean":0.02921116,"min":0.02921116,"max":0.02921116},{"step":17,"mean":0.01679184,"min":0.01679184,"max":0.01679184},{"step":18,"mean":0.00757018,"min":0.00757018,"max":0.00757018},{"step":19,"mean":0.00190056,"min":0.00190056,"max":0.00190056},{"step":20,"mean":8.6e-7,"min":8.6e-7,"max":8.6e-7}]}},"runs":[{"id":"run-6d89ecb6-b54","name":"baseline-resnet18-s101","arm":"Arm 1 · Baseline","role":"baseline","seed":101,"val_acc":0.8878,"wall_time_sec":76.23,"peak_vram_mib":669,"mean_gpu_util_pct":84.5,"source_digest":"4ca99c11ba","sandbox":"none","network_isolated":false},{"id":"run-87ae343a-af0","name":"baseline-resnet18-s102","arm":"Arm 1 · Baseline","role":"baseline","seed":102,"val_acc":0.887,"wall_time_sec":76.26,"peak_vram_mib":669,"mean_gpu_util_pct":85.4,"source_digest":"154fd39f27","sandbox":"bwrap","network_isolated":true},{"id":"run-c27d1728-029","name":"baseline-resnet18-s103","arm":"Arm 1 · Baseline","role":"baseline","seed":103,"val_acc":0.8862,"wall_time_sec":76.71,"peak_vram_mib":669,"mean_gpu_util_pct":84.3,"source_digest":"154fd39f27","sandbox":"bwrap","network_isolated":true},{"id":"run-421b7a2d-78f","name":"baseline-resnet18-s104","arm":"Arm 1 · Baseline","role":"baseline","seed":104,"val_acc":0.8842,"wall_time_sec":76.37,"peak_vram_mib":669,"mean_gpu_util_pct":84.2,"source_digest":"154fd39f27","sandbox":"bwrap","network_isolated":true},{"id":"run-5f13092a-0d8","name":"baseline-resnet18-s105","arm":"Arm 1 · Baseline","role":"baseline","seed":105,"val_acc":0.889,"wall_time_sec":77.02,"peak_vram_mib":669,"mean_gpu_util_pct":87.3,"source_digest":"154fd39f27","sandbox":"bwrap","network_isolated":true},{"id":"run-5a7f5ffb-772","name":"baseline-resnet18-s106","arm":"Arm 1 · Baseline","role":"baseline","seed":106,"val_acc":0.8884,"wall_time_sec":77.04,"peak_vram_mib":669,"mean_gpu_util_pct":85.5,"source_digest":"154fd39f27","sandbox":"bwrap","network_isolated":true},{"id":"run-dd852a98-eb7","name":"arm2-rand-01-s1","arm":"Arm 2 · Random trial","role":"random_trial","seed":1,"val_acc":0.8814,"wall_time_sec":82.86,"peak_vram_mib":539,"mean_gpu_util_pct":84.3,"source_digest":"98262e0257","sandbox":"bwrap","network_isolated":true},{"id":"run-d9b0162b-643","name":"arm2-rand-02-s1","arm":"Arm 2 · Random trial","role":"random_trial","seed":1,"val_acc":0.8962,"wall_time_sec":138.07,"peak_vram_mib":617,"mean_gpu_util_pct":90.4,"source_digest":"bb52dc14b4","sandbox":"bwrap","network_isolated":true},{"id":"run-976fc347-821","name":"arm2-rand-03-s1","arm":"Arm 2 · Random trial","role":"random_trial","seed":1,"val_acc":0.9112,"wall_time_sec":137.73,"peak_vram_mib":617,"mean_gpu_util_pct":90,"source_digest":"74c245274e","sandbox":"bwrap","network_isolated":true},{"id":"run-25291647-608","name":"arm2-rand-04-s1","arm":"Arm 2 · Random trial","role":"random_trial","seed":1,"val_acc":0.9116,"wall_time_sec":78.32,"peak_vram_mib":695,"mean_gpu_util_pct":86.7,"source_digest":"947b66657b","sandbox":"bwrap","network_isolated":true},{"id":"run-31dc929d-12d","name":"arm2-rand-05-s1","arm":"Arm 2 · Random trial","role":"random_trial","seed":1,"val_acc":0.8944,"wall_time_sec":134.75,"peak_vram_mib":789,"mean_gpu_util_pct":91,"source_digest":"1243ae2508","sandbox":"bwrap","network_isolated":true},{"id":"run-1127a9d0-ef1","name":"arm2-rand-06-s1","arm":"Arm 2 · Random trial","role":"random_trial","seed":1,"val_acc":0.8964,"wall_time_sec":132.91,"peak_vram_mib":617,"mean_gpu_util_pct":91.4,"source_digest":"dfcd96e69f","sandbox":"bwrap","network_isolated":true},{"id":"run-a1e45ccc-3ac","name":"arm2-rand-07-s1","arm":"Arm 2 · Random trial","role":"random_trial","seed":1,"val_acc":0.9044,"wall_time_sec":82.41,"peak_vram_mib":539,"mean_gpu_util_pct":83.7,"source_digest":"39f2a08a2c","sandbox":"bwrap","network_isolated":true},{"id":"run-119d86aa-da5","name":"arm2-rand-08-s1","arm":"Arm 2 · Random trial","role":"random_trial","seed":1,"val_acc":0.8998,"wall_time_sec":77.54,"peak_vram_mib":713,"mean_gpu_util_pct":85.6,"source_digest":"fd1c4daed0","sandbox":"bwrap","network_isolated":true},{"id":"run-c0161e8f-78a","name":"arm2-best-confirm-s101","arm":"Arm 2 · Random confirm","role":"random_confirm","seed":101,"val_acc":0.9086,"wall_time_sec":77.12,"peak_vram_mib":695,"mean_gpu_util_pct":86.9,"source_digest":"947b66657b","sandbox":"bwrap","network_isolated":true},{"id":"run-4287535a-3b4","name":"arm2-best-confirm-s102","arm":"Arm 2 · Random confirm","role":"random_confirm","seed":102,"val_acc":0.907,"wall_time_sec":77.3,"peak_vram_mib":695,"mean_gpu_util_pct":86.6,"source_digest":"947b66657b","sandbox":"bwrap","network_isolated":true},{"id":"run-b73dad04-9e7","name":"arm2-best-confirm-s103","arm":"Arm 2 · Random confirm","role":"random_confirm","seed":103,"val_acc":0.9138,"wall_time_sec":77.05,"peak_vram_mib":695,"mean_gpu_util_pct":85.7,"source_digest":"947b66657b","sandbox":"bwrap","network_isolated":true},{"id":"run-138ea482-da3","name":"arm2-best-confirm-s104","arm":"Arm 2 · Random confirm","role":"random_confirm","seed":104,"val_acc":0.9084,"wall_time_sec":77.39,"peak_vram_mib":695,"mean_gpu_util_pct":87,"source_digest":"947b66657b","sandbox":"bwrap","network_isolated":true},{"id":"run-1c5c8d75-e77","name":"arm2-best-confirm-s105","arm":"Arm 2 · Random confirm","role":"random_confirm","seed":105,"val_acc":0.9146,"wall_time_sec":76.94,"peak_vram_mib":695,"mean_gpu_util_pct":86.1,"source_digest":"947b66657b","sandbox":"bwrap","network_isolated":true},{"id":"run-534b2ef1-edf","name":"arm2-best-confirm-s106","arm":"Arm 2 · Random confirm","role":"random_confirm","seed":106,"val_acc":0.9082,"wall_time_sec":77.11,"peak_vram_mib":695,"mean_gpu_util_pct":85,"source_digest":"947b66657b","sandbox":"bwrap","network_isolated":true},{"id":"run-41c8c302-132","name":"t1-onecycle-lr0.2-wd5e-4-ls0.1-cutout16","arm":"Arm 3 · Vibe trial","role":"vibe_trial","seed":1,"val_acc":0.916,"wall_time_sec":77.81,"peak_vram_mib":669,"mean_gpu_util_pct":84.3,"source_digest":"8b238fc320","sandbox":"bwrap","network_isolated":true},{"id":"run-7f52a252-99e","name":"t2-onecycle-lr0.2-wd5e-4-ls0.1-cutout16-mixup0.2","arm":"Arm 3 · Vibe trial","role":"vibe_trial","seed":7,"val_acc":0.9088,"wall_time_sec":78.54,"peak_vram_mib":693,"mean_gpu_util_pct":85.8,"source_digest":"e8d497f814","sandbox":"bwrap","network_isolated":true},{"id":"run-998e845d-380","name":"t3-onecycle-lr0.2-wd5e-4-ls0.1-cutout16-ema0.999","arm":"Arm 3 · Vibe trial","role":"vibe_trial","seed":103,"val_acc":0.8886,"wall_time_sec":76.55,"peak_vram_mib":669,"mean_gpu_util_pct":84.8,"source_digest":"154fd39f27","sandbox":"bwrap","network_isolated":true},{"id":"run-d8bff51a-960","name":"arm3-vibe-confirm-s101","arm":"Arm 3 · Vibe confirm","role":"vibe_confirm","seed":101,"val_acc":0.9132,"wall_time_sec":76.77,"peak_vram_mib":669,"mean_gpu_util_pct":85.8,"source_digest":"8b238fc320","sandbox":"bwrap","network_isolated":true},{"id":"run-49519abd-2a4","name":"arm3-vibe-confirm-s102","arm":"Arm 3 · Vibe confirm","role":"vibe_confirm","seed":102,"val_acc":0.9142,"wall_time_sec":77.02,"peak_vram_mib":669,"mean_gpu_util_pct":85.7,"source_digest":"8b238fc320","sandbox":"bwrap","network_isolated":true},{"id":"run-5d73d257-5ac","name":"arm3-vibe-confirm-s103","arm":"Arm 3 · Vibe confirm","role":"vibe_confirm","seed":103,"val_acc":0.9178,"wall_time_sec":76.52,"peak_vram_mib":669,"mean_gpu_util_pct":84.3,"source_digest":"8b238fc320","sandbox":"bwrap","network_isolated":true},{"id":"run-83440905-c29","name":"arm3-vibe-confirm-s104","arm":"Arm 3 · Vibe confirm","role":"vibe_confirm","seed":104,"val_acc":0.9172,"wall_time_sec":77,"peak_vram_mib":669,"mean_gpu_util_pct":85.7,"source_digest":"8b238fc320","sandbox":"bwrap","network_isolated":true},{"id":"run-a03da53e-050","name":"arm3-vibe-confirm-s105","arm":"Arm 3 · Vibe confirm","role":"vibe_confirm","seed":105,"val_acc":0.9146,"wall_time_sec":77.04,"peak_vram_mib":669,"mean_gpu_util_pct":84.7,"source_digest":"8b238fc320","sandbox":"bwrap","network_isolated":true},{"id":"run-158de771-fac","name":"arm3-vibe-confirm-s106","arm":"Arm 3 · Vibe confirm","role":"vibe_confirm","seed":106,"val_acc":0.9188,"wall_time_sec":76.7,"peak_vram_mib":669,"mean_gpu_util_pct":85,"source_digest":"8b238fc320","sandbox":"bwrap","network_isolated":true}]};
+
+function escHtml(v) {
+  return String(v ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+const tip = document.getElementById("tip");
+function showTip(e, text) {
+  if (!tip) return;
+  tip.textContent = String(text ?? "");
+  tip.style.display = "block";
+  const w = Math.min(280, window.innerWidth - 24);
+  const left = Math.max(8, Math.min(window.innerWidth - w - 12, e.clientX + 12));
+  const top = Math.max(8, e.clientY - 40);
+  tip.style.left = left + "px";
+  tip.style.top = top + "px";
+}
+function hideTip() { if (tip) tip.style.display = "none"; }
+function pct(v) { return (v * 100).toFixed(2) + "%"; }
+function pp(v) { return (v >= 0 ? "+" : "") + (v * 100).toFixed(2) + " pp"; }
+function boxWidth(el) {
+  const w = el && el.parentElement ? el.parentElement.clientWidth : 680;
+  return Math.max(300, Math.min(720, Math.floor(w || 680)));
+}
+
+
+const subtitles = {
+  train_loss: "Label smoothing (0.1) + Cutout raise regularized train loss while improving generalization; Mixup raises loss further and hurts val_acc.",
+  train_acc: "Baseline overfits training data faster (higher train accuracy) yet finishes 2.89 pp lower on validation.",
+  lr: "Arm 3 peaks at lr=0.20 on epoch 4 via OneCycle (Mixup shares the identical schedule); Baseline decays from lr=0.05; Random (AdamW) peaks at 0.003 (toggle Log Y to inspect)."
+};
+
+let metric = "train_loss";
+let logScale = false;
+
+function decollideLabels(items, minGap, minY, maxY) {
+  const sorted = items.slice().sort((a, b) => a.y - b.y);
+  for (let i = 1; i < sorted.length; i++) {
+    if (sorted[i].y - sorted[i - 1].y < minGap) {
+      sorted[i].y = sorted[i - 1].y + minGap;
+    }
+  }
+  for (let i = sorted.length - 1; i >= 0; i--) {
+    if (sorted[i].y > maxY) sorted[i].y = maxY;
+    if (i > 0 && sorted[i].y - sorted[i - 1].y < minGap) {
+      sorted[i - 1].y = Math.max(minY, sorted[i].y - minGap);
+    }
+  }
+  return sorted;
+}
+
+function renderCurves() {
+  const svg = document.getElementById("curves");
+  const cfg = DATA.curves[metric];
+  document.getElementById("curve-title").textContent = cfg.label + " across 20 epochs (6-seed mean ± min–max)";
+  document.getElementById("curve-sub").textContent = subtitles[metric];
+  const logBtn = document.getElementById("log-btn");
+  logBtn.style.display = metric === "lr" ? "inline-block" : "none";
+  logBtn.classList.toggle("active", logScale);
+
+  const W = boxWidth(svg);
+  const narrow = W < 480;
+  const H = 250;
+  svg.setAttribute("viewBox", "0 0 " + W + " " + H);
+  svg.style.height = H + "px";
+
+  const scale = cfg.scale || 1;
+  const allPts = [...cfg.baseline, ...cfg.random, ...cfg.vibe, ...cfg.mixup];
+  const rawMin = Math.min(...allPts.map(p => p.min * scale));
+  const rawMax = Math.max(...allPts.map(p => p.max * scale));
+  const useLog = metric === "lr" && logScale;
+  const left = narrow ? 44 : 52;
+  const right = narrow ? W - 20 : W - 72;
+  const top = 16, bottom = 216;
+  const x = s => left + ((s - 1) / 19) * (right - left);
+
+  let yTicks, yFn, fmtTick;
+  if (useLog) {
+    const minExp = -6, maxExp = -0.5;
+    yTicks = [1e-5, 1e-4, 1e-3, 1e-2, 1e-1];
+    yFn = v => {
+      const lv = Math.log10(Math.max(1e-6, v));
+      return bottom - ((lv - minExp) / (maxExp - minExp)) * (bottom - top);
+    };
+    fmtTick = v => v >= 0.01 ? v.toFixed(2) : v.toExponential(0);
+  } else {
+    const step = metric === "train_acc" ? 25 : (metric === "lr" ? 0.05 : 0.5);
+    const y0 = Math.max(0, Math.floor(rawMin / step) * step);
+    const y1 = Math.max(step, Math.ceil((rawMax * 1.03) / step) * step);
+    yTicks = [];
+    for (let v = y0; v <= y1 + step * 0.01; v += step) yTicks.push(Math.round(v * 1000) / 1000);
+    yFn = v => bottom - ((v - y0) / (y1 - y0)) * (bottom - top);
+    fmtTick = v => metric === "train_acc" ? v.toFixed(0) + "%" : (metric === "lr" ? v.toFixed(2) : v.toFixed(1));
+  }
+
+  let out = '<defs><clipPath id="plot-clip"><rect x="' + left + '" y="' + (top - 2) + '" width="' + (right - left) + '" height="' + (bottom - top + 4) + '"/></clipPath></defs>';
+  yTicks.forEach(v => {
+    const py = yFn(v);
+    if (py < top - 4 || py > bottom + 4) return;
+    out += '<line x1="' + left + '" y1="' + py.toFixed(1) + '" x2="' + right + '" y2="' + py.toFixed(1) + '" stroke="var(--ml-border)" stroke-dasharray="2 3"/>';
+    out += '<text x="' + (left - 7) + '" y="' + (py + 4).toFixed(1) + '" text-anchor="end" font-size="10.5" fill="var(--ml-muted)" class="mono">' + escHtml(fmtTick(v)) + '</text>';
+  });
+  [1, 5, 10, 15, 20].forEach(ep => {
+    out += '<text x="' + x(ep).toFixed(1) + '" y="' + (bottom + 18) + '" text-anchor="middle" font-size="10.5" fill="var(--ml-muted)" class="mono">Ep ' + ep + '</text>';
+  });
+
+  const seriesMeta = [
+    { key: "mixup", pts: cfg.mixup, color: "var(--ml-warn)", width: 1.6, dash: "4 3", label: "Mixup", band: false },
+    { key: "baseline", pts: cfg.baseline, color: "var(--ml-baseline)", width: 2, dash: "", label: "Baseline", band: true },
+    { key: "random", pts: cfg.random, color: "var(--ml-secondary)", width: 2, dash: "", label: "Random", band: true },
+    { key: "vibe", pts: cfg.vibe, color: "var(--ml-accent)", width: 2.6, dash: "", label: "Vibe", band: true },
+  ];
+
+  out += '<g clip-path="url(#plot-clip)">';
+  seriesMeta.forEach(s => {
+    if (!s.pts.length) return;
+    if (s.band) {
+      const upper = s.pts.map(p => x(p.step).toFixed(1) + "," + yFn(p.max * scale).toFixed(1)).join(" ");
+      const lower = [...s.pts].reverse().map(p => x(p.step).toFixed(1) + "," + yFn(p.min * scale).toFixed(1)).join(" ");
+      out += '<polygon points="' + upper + " " + lower + '" fill="' + s.color + '" fill-opacity="0.16"/>';
+    }
+    const d = s.pts.map((p, i) => (i === 0 ? "M" : "L") + x(p.step).toFixed(1) + "," + yFn(p.mean * scale).toFixed(1)).join(" ");
+    out += '<path d="' + d + '" fill="none" stroke="' + s.color + '" stroke-width="' + s.width + '"' + (s.dash ? ' stroke-dasharray="' + s.dash + '"' : '') + ' stroke-linecap="round" stroke-linejoin="round"/>';
+  });
+  out += '</g>';
+
+  // Direct labels (de-collided on desktop; skip right gutter on narrow screens since inline legend is above)
+  if (!narrow) {
+    if (metric === "lr") {
+      // Anchor LR callouts at peak epochs since all schedules decay to ~0 at epoch 20
+      out += '<text x="' + (x(4) + 8).toFixed(1) + '" y="' + (yFn(0.20) + 4).toFixed(1) + '" font-size="10.5" font-weight="600" fill="var(--ml-accent)">Vibe &amp; Mixup · peak 0.20 (Ep 4)</text>';
+      out += '<text x="' + (x(1) + 8).toFixed(1) + '" y="' + (yFn(0.05) - 6).toFixed(1) + '" font-size="10.5" fill="var(--ml-baseline)">Baseline · 0.05 cosine</text>';
+      out += '<text x="' + (x(10)).toFixed(1) + '" y="' + (yFn(0.003) - 6).toFixed(1) + '" font-size="10.5" fill="var(--ml-secondary)">Random (AdamW) · 0.003</text>';
+    } else {
+      const endLabels = seriesMeta.filter(s => s.pts.length > 0).map(s => {
+        const last = s.pts[s.pts.length - 1];
+        return { label: s.label, color: s.color, y: yFn(last.mean * scale) + 4, rawY: yFn(last.mean * scale) };
+      });
+      const placed = decollideLabels(endLabels, 14, top + 6, bottom);
+      placed.forEach(l => {
+        out += '<circle cx="' + right.toFixed(1) + '" cy="' + l.rawY.toFixed(1) + '" r="3" fill="' + l.color + '"/>';
+        out += '<text x="' + (right + 7).toFixed(1) + '" y="' + l.y.toFixed(1) + '" font-size="11" font-weight="600" fill="' + l.color + '">' + escHtml(l.label) + '</text>';
+      });
+    }
+  }
+
+  // Hover bands per epoch
+  for (let ep = 1; ep <= 20; ep++) {
+    const px = x(ep);
+    const bw = (right - left) / 19;
+    const v = cfg.vibe.find(p => p.step === ep);
+    const b = cfg.baseline.find(p => p.step === ep);
+    const r = cfg.random.find(p => p.step === ep);
+    const fmtVal = pt => !pt ? "—" : (metric === "train_acc" ? (pt.mean * 100).toFixed(1) + "%" : pt.mean.toFixed(4));
+    const tipText = "Epoch " + ep + " · Vibe " + fmtVal(v) + " · Random " + fmtVal(r) + " · Baseline " + fmtVal(b);
+    out += '<rect x="' + (px - bw / 2).toFixed(1) + '" y="' + top + '" width="' + bw.toFixed(1) + '" height="' + (bottom - top) + '" fill="transparent" data-tip="' + escHtml(tipText) + '"/>';
+  }
+
+  svg.innerHTML = out;
+  svg.querySelectorAll("rect[data-tip]").forEach(r => {
+    r.style.cursor = "crosshair";
+    r.addEventListener("mousemove", e => showTip(e, r.getAttribute("data-tip")));
+    r.addEventListener("mouseleave", hideTip);
+  });
+}
+
+function renderScatter() {
+  const svg = document.getElementById("scatter");
+  const W = boxWidth(svg);
+  const narrow = W < 480;
+  const H = 224;
+  svg.setAttribute("viewBox", "0 0 " + W + " " + H);
+  svg.style.height = H + "px";
+  const left = narrow ? 42 : 52, right = W - 16, top = 16, bottom = 190;
+  const minX = 70, maxX = 145, minY = 0.878, maxY = 0.922;
+  const x = v => left + ((v - minX) / (maxX - minX)) * (right - left);
+  const y = v => bottom - ((v - minY) / (maxY - minY)) * (bottom - top);
+  let out = "";
+  [0.88, 0.89, 0.90, 0.91, 0.92].forEach(t => {
+    const py = y(t);
+    out += '<line x1="' + left + '" y1="' + py.toFixed(1) + '" x2="' + right + '" y2="' + py.toFixed(1) + '" stroke="var(--ml-border)" stroke-dasharray="2 3"/>';
+    out += '<text x="' + (left - 7) + '" y="' + (py + 4).toFixed(1) + '" text-anchor="end" font-size="10.5" fill="var(--ml-muted)" class="mono">' + (t * 100).toFixed(0) + '%</text>';
+  });
+  (narrow ? [75, 105, 135] : [75, 90, 105, 120, 135]).forEach(s => {
+    const px = x(s);
+    out += '<line x1="' + px.toFixed(1) + '" y1="' + top + '" x2="' + px.toFixed(1) + '" y2="' + bottom + '" stroke="var(--ml-border)" stroke-dasharray="2 3"/>';
+    out += '<text x="' + px.toFixed(1) + '" y="' + (bottom + 18) + '" text-anchor="middle" font-size="10.5" fill="var(--ml-muted)" class="mono">' + s + 's</text>';
+  });
+  out += '<line x1="' + left + '" y1="' + y(0.8871).toFixed(1) + '" x2="' + right + '" y2="' + y(0.8871).toFixed(1) + '" stroke="var(--ml-baseline)" stroke-dasharray="4 3" stroke-width="1"/>';
+  out += '<text x="' + (right - 4) + '" y="' + (y(0.8871) - 5).toFixed(1) + '" text-anchor="end" font-size="10.5" fill="var(--ml-muted)">Baseline mean 88.71%</text>';
+  out += '<text x="' + (x(77) + 10).toFixed(1) + '" y="' + (y(0.9188) + 4).toFixed(1) + '" font-size="10.5" font-weight="600" fill="var(--ml-accent)">Vibe · 91.60% @ 76.8s</text>';
+  if (!narrow) {
+    out += '<text x="' + x(135).toFixed(1) + '" y="' + y(0.9145).toFixed(1) + '" text-anchor="middle" font-size="10.5" fill="var(--ml-muted)">4 slow random trials (133–138s)</text>';
+  }
+
+  const colorMap = {
+    baseline: "var(--ml-baseline)",
+    random_trial: "var(--ml-secondary)",
+    random_confirm: "var(--ml-secondary)",
+    vibe_trial: "var(--ml-accent)",
+    vibe_confirm: "var(--ml-accent)",
+  };
+  DATA.runs.forEach(r => {
+    if (r.val_acc == null || r.wall_time_sec == null) return;
+    const isTrial = r.role.endsWith("_trial");
+    const col = colorMap[r.role];
+    const tipText = r.name + " · " + pct(r.val_acc) + " · " + r.wall_time_sec + "s · " + r.peak_vram_mib + " MiB";
+    out += '<circle cx="' + x(r.wall_time_sec).toFixed(1) + '" cy="' + y(r.val_acc).toFixed(1) + '" r="' + (isTrial ? 4.5 : 5.2) + '" fill="' + (isTrial ? 'none' : col) + '" stroke="' + col + '" stroke-width="2" fill-opacity="0.82" data-tip="' + escHtml(tipText) + '"/>';
+  });
+  svg.innerHTML = out;
+  svg.querySelectorAll("circle[data-tip]").forEach(c => {
+    c.style.cursor = "pointer";
+    c.addEventListener("mousemove", e => showTip(e, c.getAttribute("data-tip")));
+    c.addEventListener("mouseleave", hideTip);
+  });
+}
+
+const groups = [
+  ["Arm 1 · Baseline (6 confirm seeds)", DATA.runs.filter(r => r.role === "baseline")],
+  ["Arm 2 · Random search trials (seed 1)", DATA.runs.filter(r => r.role === "random_trial")],
+  ["Arm 2 · Random best (6 confirm seeds)", DATA.runs.filter(r => r.role === "random_confirm")],
+  ["Arm 3 · Vibe search trials (seeds 1, 7, 103)", DATA.runs.filter(r => r.role === "vibe_trial")],
+  ["Arm 3 · Vibe winner (6 confirm seeds)", DATA.runs.filter(r => r.role === "vibe_confirm")],
+];
+const cbody = document.getElementById("compute-rows");
+groups.forEach(([label, rs]) => {
+  const meanAcc = rs.reduce((s, r) => s + r.val_acc, 0) / rs.length;
+  const meanWall = rs.reduce((s, r) => s + r.wall_time_sec, 0) / rs.length;
+  const maxVram = Math.max(...rs.map(r => r.peak_vram_mib || 0));
+  const meanGpu = rs.reduce((s, r) => s + (r.mean_gpu_util_pct || 0), 0) / rs.length;
+  const tr = document.createElement("tr");
+  tr.innerHTML = '<td>' + escHtml(label) + '</td><td class="num">' + rs.length + '</td><td class="num">' + escHtml(pct(meanAcc)) + '</td><td class="num">' + meanWall.toFixed(1) + ' s</td><td class="num">' + maxVram + ' MiB</td><td class="num">' + meanGpu.toFixed(1) + '%</td>';
+  cbody.appendChild(tr);
+});
+
+document.querySelectorAll(".btn[data-metric]").forEach(b => {
+  b.addEventListener("click", () => {
+    metric = b.getAttribute("data-metric");
+    document.querySelectorAll(".btn[data-metric]").forEach(x => x.classList.toggle("active", x === b));
+    renderCurves();
+  });
+});
+document.getElementById("log-btn").addEventListener("click", () => {
+  logScale = !logScale;
+  renderCurves();
+});
+function renderAll() { renderCurves(); renderScatter(); }
+window.addEventListener("resize", renderAll);
+renderAll();
+</script>
+</body>
+</html>

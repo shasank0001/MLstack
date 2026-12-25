@@ -26,6 +26,7 @@ export const INTEGRATED_SKILL_NAMES = [
   'ml-debug',
   'ml-evaluate',
   'ml-review',
+  'ml-visualization',
 ] as const;
 
 export interface IntegrateAntigravityOptions {

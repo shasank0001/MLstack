@@ -1,0 +1,473 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Study 4 — CIFAR-10 Autonomous Research Report</title>
+<style>
+:root {
+  --ml-fg: var(--foreground, #1f1d1a);
+  --ml-muted: var(--muted-foreground, #655f56);
+  --ml-card: var(--card, rgba(128,120,108,0.06));
+  --ml-border: var(--border, rgba(128,120,108,0.22));
+  --ml-accent: var(--chart-1, #d96b27);
+  --ml-secondary: var(--chart-2, #3b7ea1);
+  --ml-baseline: var(--muted-foreground, #7a746b);
+  --ml-ok: var(--success, #2f855a);
+  --ml-warn: var(--warning, #b7791f);
+  --ml-warn-bg: var(--warning-surface, rgba(183,121,31,0.12));
+  --ml-danger: var(--destructive, #c53030);
+  --ml-code-bg: var(--code-background, rgba(128,120,108,0.09));
+  --ml-radius: var(--radius, 8px);
+  --ml-sans: var(--font-sans, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
+  --ml-mono: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ml-fg: var(--foreground, #f2efe9);
+    --ml-muted: var(--muted-foreground, #a39c92);
+    --ml-card: var(--card, rgba(255,255,255,0.04));
+    --ml-border: var(--border, rgba(255,255,255,0.14));
+    --ml-code-bg: var(--code-background, rgba(255,255,255,0.06));
+  }
+}
+* { box-sizing: border-box; }
+html, body {
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--ml-fg);
+  font-family: var(--ml-sans);
+  font-size: 14px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+.wrap { display: flex; flex-direction: column; gap: 16px; width: 100%; }
+.eyebrow {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ml-muted);
+  margin: 0 0 4px 0;
+}
+h1 { font-size: 20px; line-height: 1.25; font-weight: 650; letter-spacing: -0.015em; margin: 0 0 6px 0; }
+h2 { font-size: 15px; line-height: 1.3; font-weight: 620; margin: 0 0 4px 0; }
+.subtitle { margin: 0; color: var(--ml-muted); font-size: 13px; }
+.callout-warn {
+  display: block;
+  padding: 10px 14px;
+  border-radius: var(--ml-radius);
+  background: var(--ml-warn-bg);
+  border: 1px solid color-mix(in srgb, var(--ml-warn) 35%, transparent);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+.callout-warn strong { color: var(--ml-warn); font-weight: 620; }
+.panel {
+  background: var(--ml-card);
+  border: 1px solid var(--ml-border);
+  border-radius: var(--ml-radius);
+  padding: 16px;
+}
+.panel-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.controls { display: inline-flex; gap: 4px; flex-wrap: wrap; }
+.btn {
+  appearance: none;
+  border: 1px solid var(--ml-border);
+  background: transparent;
+  color: var(--ml-muted);
+  font-family: var(--ml-sans);
+  font-size: 12px;
+  font-weight: 550;
+  padding: 4px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.btn.active {
+  color: var(--ml-fg);
+  border-color: var(--ml-accent);
+  background: color-mix(in srgb, var(--ml-accent) 16%, transparent);
+}
+.kpi-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+.kpi { background: var(--ml-card); border: 1px solid var(--ml-border); border-radius: var(--ml-radius); padding: 12px 14px; }
+.kpi-label { font-size: 11.5px; color: var(--ml-muted); margin-bottom: 4px; }
+.kpi-val { font-size: 20px; font-weight: 680; font-family: var(--ml-mono); letter-spacing: -0.02em; }
+.kpi-val.accent { color: var(--ml-accent); }
+.kpi-val.ok { color: var(--ml-ok); }
+.kpi-sub { font-size: 11.5px; color: var(--ml-muted); margin-top: 2px; }
+.chart-box { width: 100%; }
+svg.chart { display: block; width: 100%; height: auto; font-family: var(--ml-sans); }
+.mono { font-family: var(--ml-mono); }
+.num { font-family: var(--ml-mono); text-align: right; font-variant-numeric: tabular-nums; }
+.legend-inline { display: flex; flex-wrap: wrap; gap: 12px; font-size: 12px; color: var(--ml-muted); margin-bottom: 8px; }
+.dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; vertical-align: middle; }
+.table-wrap { width: 100%; overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-size: 12.5px; min-width: 480px; }
+th, td { padding: 7px 10px; border-bottom: 1px solid var(--ml-border); text-align: left; white-space: nowrap; }
+th { font-size: 11px; font-weight: 620; color: var(--ml-muted); text-transform: uppercase; letter-spacing: 0.04em; }
+details { border: 1px solid var(--ml-border); border-radius: var(--ml-radius); padding: 10px 14px; background: var(--ml-card); }
+summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ml-fg);
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+summary::-webkit-details-marker { display: none; }
+summary::after { content: "Show"; font-size: 11.5px; color: var(--ml-muted); font-weight: 500; flex-shrink: 0; }
+details[open] summary::after { content: "Hide"; }
+details[open] summary { margin-bottom: 10px; }
+pre.code {
+  margin: 0;
+  padding: 12px;
+  border-radius: 6px;
+  background: var(--ml-code-bg);
+  font-family: var(--ml-mono);
+  font-size: 11.5px;
+  overflow-x: auto;
+  line-height: 1.45;
+}
+.diff-add { color: var(--ml-ok); }
+.diff-del { color: var(--ml-danger); }
+.timeline { display: flex; flex-direction: column; gap: 8px; }
+.t-item {
+  display: grid;
+  grid-template-columns: 72px 1fr auto;
+  gap: 10px;
+  align-items: baseline;
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--ml-border);
+  font-size: 12.5px;
+}
+.t-tag { font-family: var(--ml-mono); font-size: 11px; color: var(--ml-muted); }
+.pill { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; font-family: var(--ml-mono); }
+.pill-win { background: color-mix(in srgb, var(--ml-accent) 22%, transparent); border: 1px solid color-mix(in srgb, var(--ml-accent) 50%, transparent); color: var(--ml-fg); }
+.pill-muted { background: var(--ml-code-bg); color: var(--ml-muted); }
+.tooltip {
+  position: fixed;
+  pointer-events: none;
+  z-index: 50;
+  padding: 6px 10px;
+  border-radius: 6px;
+  font-size: 12px;
+  max-width: min(280px, calc(100vw - 24px));
+  white-space: normal;
+  word-break: break-word;
+  background: var(--popover, #1f1d1a);
+  color: var(--popover-foreground, #f7f4ee);
+  border: 1px solid var(--ml-border);
+  box-shadow: 0 4px 14px rgba(0,0,0,0.22);
+  display: none;
+}
+@media (max-width: 480px) {
+  h1 { font-size: 17px; }
+  .panel { padding: 12px; }
+  .t-item { grid-template-columns: 1fr; gap: 4px; }
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <p class="eyebrow">MLStack Research Report · Study 4 · CIFAR-10 ResNet-18-32 (20-epoch locked budget)</p>
+    <h1>Autonomous search improved validation accuracy by +2.89 pp over baseline and +0.59 pp over random search</h1>
+    <p class="subtitle">Controlled 3-arm RTX 5060 benchmark (29/29 completed runs, 28/29 sandboxed in <code>bwrap --unshare-net</code>, 9/9 Arm 3 autonomous runs isolated). All primary comparisons use 6 fresh matched confirmation seeds (101–106).</p>
+  </header>
+
+  <div class="callout-warn">
+    <strong>Final holdout evaluation pending:</strong> All numbers below are on the 5k validation split (29 recorded validation peeks across search + confirmation). The official 10k CIFAR-10 test holdout remains untouched (<code>final-holdout-10k-18ckpts</code> proposed).
+  </div>
+
+  <section class="kpi-row" aria-label="Key metrics">
+    <div class="kpi">
+      <div class="kpi-label">Arm 3 · Mistral Vibe (n=6)</div>
+      <div class="kpi-val accent">91.60%</div>
+      <div class="kpi-sub">±0.23 pp SD (ddof=1) · 3 trials</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">Gain vs Baseline</div>
+      <div class="kpi-val ok">+2.89 pp</div>
+      <div class="kpi-sub">95% CI [+2.66, +3.11] · p = 0.03125</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">Gain vs Random Search</div>
+      <div class="kpi-val ok">+0.59 pp</div>
+      <div class="kpi-sub">95% CI [+0.32, +0.87] · 5W / 1T</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">Total Benchmark Compute</div>
+      <div class="kpi-val">0.689 h</div>
+      <div class="kpi-sub">29 runs · 76.8 s/run (Vibe)</div>
+    </div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-head">
+      <div>
+        <h2>1. Matched-seed comparison &amp; reliability</h2>
+        <p class="subtitle">Arm 3 beat Baseline on 6/6 seeds (+2.54 pp to +3.30 pp) and beat Random Search on 5/6 seeds (tied seed 105 at 91.46%).</p>
+      </div>
+    </div>
+    <div class="legend-inline">
+      <span><i class="dot" style="background:var(--ml-baseline)"></i>Baseline 88.71%</span>
+      <span><i class="dot" style="background:var(--ml-secondary)"></i>Random 91.01%</span>
+      <span><i class="dot" style="background:var(--ml-accent)"></i>Mistral Vibe 91.60%</span>
+    </div>
+    <div class="chart-box"><svg id="rep-dumbbell" class="chart" role="img" aria-label="Matched seed dumbbell plot"></svg></div>
+    <div class="chart-box" style="margin-top:10px"><svg id="rep-ci" class="chart" role="img" aria-label="95% paired bootstrap confidence intervals"></svg></div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-head">
+      <div>
+        <h2>2. Search efficiency &amp; compute cost</h2>
+        <p class="subtitle">Mistral Vibe found the winning +5/−5 line recipe on Turn 1 (77.8 s) and kept confirmation runs at 76.8 s/run, versus Random Search spending 8 search runs including 4 slower 133–138 s trials.</p>
+      </div>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th>Arm</th><th class="num">Search runs</th><th class="num">Confirm seeds</th><th class="num">Confirm mean</th><th class="num">Mean confirm time</th><th class="num">Overall Peak VRAM</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Arm 1 · Fixed Baseline</td><td class="num">0</td><td class="num">6</td><td class="num">88.71%</td><td class="num">76.6 s</td><td class="num">669 MiB</td></tr>
+          <tr><td>Arm 2 · Random Search</td><td class="num">8</td><td class="num">6</td><td class="num">91.01%</td><td class="num">77.2 s</td><td class="num">789 MiB</td></tr>
+          <tr><td><strong>Arm 3 · Mistral Vibe</strong></td><td class="num"><strong>3</strong></td><td class="num"><strong>6</strong></td><td class="num"><strong>91.60%</strong></td><td class="num"><strong>76.8 s</strong></td><td class="num"><strong>693 MiB</strong></td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-head">
+      <div>
+        <h2>3. Autonomous research journey (Arm 3)</h2>
+        <p class="subtitle">Every turn ran inside an isolated worktree under locked <code>immutable_paths</code> (trial seeds: 1, 7, 103; fresh confirm seeds: 101–106).</p>
+      </div>
+    </div>
+    <div class="timeline">
+      <div class="t-item">
+        <span class="t-tag">Turn 1 · s1</span>
+        <div><strong>OneCycle (lr=0.2) + wd=5e-4 + label smoothing 0.1 + cutout 16</strong> — +5/−5 lines in <code>train.py</code> (trial s1: 91.60%); replicated across 6 fresh confirm seeds (mean 91.60% ± 0.23 pp).</div>
+        <span class="pill pill-win">91.60% · promoted</span>
+      </div>
+      <div class="t-item">
+        <span class="t-tag">Turn 2 · s7</span>
+        <div><strong>Added Mixup (alpha=0.2)</strong> — honest negative ablation; over-regularized within 20 epochs.</div>
+        <span class="pill pill-muted">90.88% · discarded</span>
+      </div>
+      <div class="t-item">
+        <span class="t-tag">Turn 3 · s103</span>
+        <div><strong>EMA 0.999 proposal (0/0 diff lines)</strong> — model emitted no code edit; recorded honestly as <code>0/0</code> diff.</div>
+        <span class="pill pill-muted">88.86% · discarded</span>
+      </div>
+      <div class="t-item">
+        <span class="t-tag">Turn 4</span>
+        <div><strong>ACP turn hit 120 s timeout</strong> — AutoModeController halted cleanly (<code>adapter_stopped</code>), zero partial mutations.</div>
+        <span class="pill pill-muted">halted cleanly</span>
+      </div>
+    </div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-head"><div><h2>4. Scientific caveats &amp; integrity checks</h2></div></div>
+    <ul style="margin:0;padding-left:18px;font-size:13px;color:var(--ml-fg);display:flex;flex-direction:column;gap:5px">
+      <li><strong>Validation peeks (29):</strong> Search and confirmation both used the 5k validation split. Final generalization requires running the untouched 10k test holdout.</li>
+      <li><strong>Exact permutation p-value floor:</strong> With <code>n = 6</code> paired seeds, the minimum achievable two-sided exact permutation p-value is <code>2 / 2⁶ = 0.03125</code>. Arm 3 vs Random (5 wins, 1 tie) gives <code>p = 0.0625</code> despite a 95% bootstrap CI excluding 0 (<code>[+0.32, +0.87 pp]</code>).</li>
+      <li><strong>Representative branch run vs group mean:</strong> The promoted branch candidate is <code>arm3-vibe-confirm-s101</code> (individual score <code>91.32%</code>); the headline <code>91.60% ± 0.23 pp</code> is the 6-seed confirmation mean across identical source digest <code>8b238fc3</code>.</li>
+      <li><strong>Execution integrity:</strong> 28/29 completed runs (and 9/9 Arm 3 autonomous runs) executed in <code>bwrap --unshare-net</code> (initial anchor <code>baseline-resnet18-s101</code> ran unsandboxed).</li>
+    </ul>
+  </section>
+
+  <details>
+    <summary>5. Reproducibility: winning diff (+5/−5 train.py), source digests &amp; all 29 runs</summary>
+    <p class="subtitle" style="margin-bottom:8px">Winning patch (<code>untrusted_output</code> from <code>run-41c8c302-132</code>):</p>
+    <pre class="code">diff --git a/train.py b/train.py
+index cd49433..9f7bbd7 100644
+--- a/train.py
++++ b/train.py
+@@ -68,12 +68,12 @@ def parse_args() -&gt; argparse.Namespace:
+     p.add_argument("--epochs", type=int, default=BUDGET_EPOCHS)
+     p.add_argument("--batch-size", type=int, default=256)
+     p.add_argument("--optimizer", choices=["sgd", "adamw"], default="sgd")
+<span class="diff-del">-    p.add_argument("--lr", type=float, default=0.05)</span>
+<span class="diff-add">+    p.add_argument("--lr", type=float, default=0.2)</span>
+     p.add_argument("--momentum", type=float, default=0.9)
+<span class="diff-del">-    p.add_argument("--weight-decay", type=float, default=1e-4)</span>
+<span class="diff-del">-    p.add_argument("--scheduler", choices=["cosine", "onecycle"], default="cosine")</span>
+<span class="diff-del">-    p.add_argument("--label-smoothing", type=float, default=0.0)</span>
+<span class="diff-del">-    p.add_argument("--cutout", type=int, default=0)</span>
+<span class="diff-add">+    p.add_argument("--weight-decay", type=float, default=5e-4)</span>
+<span class="diff-add">+    p.add_argument("--scheduler", choices=["cosine", "onecycle"], default="onecycle")</span>
+<span class="diff-add">+    p.add_argument("--label-smoothing", type=float, default=0.1)</span>
+<span class="diff-add">+    p.add_argument("--cutout", type=int, default=16)</span>
+     p.add_argument("--mixup-alpha", type=float, default=0.0)
+     p.add_argument("--ema-decay", type=float, default=0.0)
+     p.add_argument("--dropout", type=float, default=0.0)
+</pre>
+    <p class="subtitle" style="margin:12px 0 6px 0">All 29 completed runs:</p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th>Run</th><th>Arm</th><th class="num">Seed</th><th class="num">Val Acc</th><th class="num">Wall</th><th class="num">VRAM</th><th>Source Digest</th></tr>
+        </thead>
+        <tbody id="all-runs"></tbody>
+      </table>
+    </div>
+  </details>
+</div>
+<div id="tip" class="tooltip"></div>
+<script>
+const DATA = {"seeds":[{"seed":101,"baseline":0.8878,"random":0.9086,"vibe":0.9132,"deltaVsBase":0.025399999999999978,"deltaVsRand":0.0046000000000000485,"baseId":"run-6d89ecb6-b54","randId":"run-c0161e8f-78a","vibeId":"run-d8bff51a-960"},{"seed":102,"baseline":0.887,"random":0.907,"vibe":0.9142,"deltaVsBase":0.027200000000000002,"deltaVsRand":0.007199999999999984,"baseId":"run-87ae343a-af0","randId":"run-4287535a-3b4","vibeId":"run-49519abd-2a4"},{"seed":103,"baseline":0.8862,"random":0.9138,"vibe":0.9178,"deltaVsBase":0.03159999999999996,"deltaVsRand":0.0040000000000000036,"baseId":"run-c27d1728-029","randId":"run-b73dad04-9e7","vibeId":"run-5d73d257-5ac"},{"seed":104,"baseline":0.8842,"random":0.9084,"vibe":0.9172,"deltaVsBase":0.03300000000000003,"deltaVsRand":0.00880000000000003,"baseId":"run-421b7a2d-78f","randId":"run-138ea482-da3","vibeId":"run-83440905-c29"},{"seed":105,"baseline":0.889,"random":0.9146,"vibe":0.9146,"deltaVsBase":0.025599999999999956,"deltaVsRand":0,"baseId":"run-5f13092a-0d8","randId":"run-1c5c8d75-e77","vibeId":"run-a03da53e-050"},{"seed":106,"baseline":0.8884,"random":0.9082,"vibe":0.9188,"deltaVsBase":0.030399999999999983,"deltaVsRand":0.010599999999999943,"baseId":"run-5a7f5ffb-772","randId":"run-534b2ef1-edf","vibeId":"run-158de771-fac"}],"runs":[{"id":"run-6d89ecb6-b54","name":"baseline-resnet18-s101","arm":"Arm 1 · Baseline","role":"baseline","seed":101,"val_acc":0.8878,"wall_time_sec":76.23,"peak_vram_mib":669,"mean_gpu_util_pct":84.5,"source_digest":"4ca99c11ba","sandbox":"none","network_isolated":false},{"id":"run-87ae343a-af0","name":"baseline-resnet18-s102","arm":"Arm 1 · Baseline","role":"baseline","seed":102,"val_acc":0.887,"wall_time_sec":76.26,"peak_vram_mib":669,"mean_gpu_util_pct":85.4,"source_digest":"154fd39f27","sandbox":"bwrap","network_isolated":true},{"id":"run-c27d1728-029","name":"baseline-resnet18-s103","arm":"Arm 1 · Baseline","role":"baseline","seed":103,"val_acc":0.8862,"wall_time_sec":76.71,"peak_vram_mib":669,"mean_gpu_util_pct":84.3,"source_digest":"154fd39f27","sandbox":"bwrap","network_isolated":true},{"id":"run-421b7a2d-78f","name":"baseline-resnet18-s104","arm":"Arm 1 · Baseline","role":"baseline","seed":104,"val_acc":0.8842,"wall_time_sec":76.37,"peak_vram_mib":669,"mean_gpu_util_pct":84.2,"source_digest":"154fd39f27","sandbox":"bwrap","network_isolated":true},{"id":"run-5f13092a-0d8","name":"baseline-resnet18-s105","arm":"Arm 1 · Baseline","role":"baseline","seed":105,"val_acc":0.889,"wall_time_sec":77.02,"peak_vram_mib":669,"mean_gpu_util_pct":87.3,"source_digest":"154fd39f27","sandbox":"bwrap","network_isolated":true},{"id":"run-5a7f5ffb-772","name":"baseline-resnet18-s106","arm":"Arm 1 · Baseline","role":"baseline","seed":106,"val_acc":0.8884,"wall_time_sec":77.04,"peak_vram_mib":669,"mean_gpu_util_pct":85.5,"source_digest":"154fd39f27","sandbox":"bwrap","network_isolated":true},{"id":"run-dd852a98-eb7","name":"arm2-rand-01-s1","arm":"Arm 2 · Random trial","role":"random_trial","seed":1,"val_acc":0.8814,"wall_time_sec":82.86,"peak_vram_mib":539,"mean_gpu_util_pct":84.3,"source_digest":"98262e0257","sandbox":"bwrap","network_isolated":true},{"id":"run-d9b0162b-643","name":"arm2-rand-02-s1","arm":"Arm 2 · Random trial","role":"random_trial","seed":1,"val_acc":0.8962,"wall_time_sec":138.07,"peak_vram_mib":617,"mean_gpu_util_pct":90.4,"source_digest":"bb52dc14b4","sandbox":"bwrap","network_isolated":true},{"id":"run-976fc347-821","name":"arm2-rand-03-s1","arm":"Arm 2 · Random trial","role":"random_trial","seed":1,"val_acc":0.9112,"wall_time_sec":137.73,"peak_vram_mib":617,"mean_gpu_util_pct":90,"source_digest":"74c245274e","sandbox":"bwrap","network_isolated":true},{"id":"run-25291647-608","name":"arm2-rand-04-s1","arm":"Arm 2 · Random trial","role":"random_trial","seed":1,"val_acc":0.9116,"wall_time_sec":78.32,"peak_vram_mib":695,"mean_gpu_util_pct":86.7,"source_digest":"947b66657b","sandbox":"bwrap","network_isolated":true},{"id":"run-31dc929d-12d","name":"arm2-rand-05-s1","arm":"Arm 2 · Random trial","role":"random_trial","seed":1,"val_acc":0.8944,"wall_time_sec":134.75,"peak_vram_mib":789,"mean_gpu_util_pct":91,"source_digest":"1243ae2508","sandbox":"bwrap","network_isolated":true},{"id":"run-1127a9d0-ef1","name":"arm2-rand-06-s1","arm":"Arm 2 · Random trial","role":"random_trial","seed":1,"val_acc":0.8964,"wall_time_sec":132.91,"peak_vram_mib":617,"mean_gpu_util_pct":91.4,"source_digest":"dfcd96e69f","sandbox":"bwrap","network_isolated":true},{"id":"run-a1e45ccc-3ac","name":"arm2-rand-07-s1","arm":"Arm 2 · Random trial","role":"random_trial","seed":1,"val_acc":0.9044,"wall_time_sec":82.41,"peak_vram_mib":539,"mean_gpu_util_pct":83.7,"source_digest":"39f2a08a2c","sandbox":"bwrap","network_isolated":true},{"id":"run-119d86aa-da5","name":"arm2-rand-08-s1","arm":"Arm 2 · Random trial","role":"random_trial","seed":1,"val_acc":0.8998,"wall_time_sec":77.54,"peak_vram_mib":713,"mean_gpu_util_pct":85.6,"source_digest":"fd1c4daed0","sandbox":"bwrap","network_isolated":true},{"id":"run-c0161e8f-78a","name":"arm2-best-confirm-s101","arm":"Arm 2 · Random confirm","role":"random_confirm","seed":101,"val_acc":0.9086,"wall_time_sec":77.12,"peak_vram_mib":695,"mean_gpu_util_pct":86.9,"source_digest":"947b66657b","sandbox":"bwrap","network_isolated":true},{"id":"run-4287535a-3b4","name":"arm2-best-confirm-s102","arm":"Arm 2 · Random confirm","role":"random_confirm","seed":102,"val_acc":0.907,"wall_time_sec":77.3,"peak_vram_mib":695,"mean_gpu_util_pct":86.6,"source_digest":"947b66657b","sandbox":"bwrap","network_isolated":true},{"id":"run-b73dad04-9e7","name":"arm2-best-confirm-s103","arm":"Arm 2 · Random confirm","role":"random_confirm","seed":103,"val_acc":0.9138,"wall_time_sec":77.05,"peak_vram_mib":695,"mean_gpu_util_pct":85.7,"source_digest":"947b66657b","sandbox":"bwrap","network_isolated":true},{"id":"run-138ea482-da3","name":"arm2-best-confirm-s104","arm":"Arm 2 · Random confirm","role":"random_confirm","seed":104,"val_acc":0.9084,"wall_time_sec":77.39,"peak_vram_mib":695,"mean_gpu_util_pct":87,"source_digest":"947b66657b","sandbox":"bwrap","network_isolated":true},{"id":"run-1c5c8d75-e77","name":"arm2-best-confirm-s105","arm":"Arm 2 · Random confirm","role":"random_confirm","seed":105,"val_acc":0.9146,"wall_time_sec":76.94,"peak_vram_mib":695,"mean_gpu_util_pct":86.1,"source_digest":"947b66657b","sandbox":"bwrap","network_isolated":true},{"id":"run-534b2ef1-edf","name":"arm2-best-confirm-s106","arm":"Arm 2 · Random confirm","role":"random_confirm","seed":106,"val_acc":0.9082,"wall_time_sec":77.11,"peak_vram_mib":695,"mean_gpu_util_pct":85,"source_digest":"947b66657b","sandbox":"bwrap","network_isolated":true},{"id":"run-41c8c302-132","name":"t1-onecycle-lr0.2-wd5e-4-ls0.1-cutout16","arm":"Arm 3 · Vibe trial","role":"vibe_trial","seed":1,"val_acc":0.916,"wall_time_sec":77.81,"peak_vram_mib":669,"mean_gpu_util_pct":84.3,"source_digest":"8b238fc320","sandbox":"bwrap","network_isolated":true},{"id":"run-7f52a252-99e","name":"t2-onecycle-lr0.2-wd5e-4-ls0.1-cutout16-mixup0.2","arm":"Arm 3 · Vibe trial","role":"vibe_trial","seed":7,"val_acc":0.9088,"wall_time_sec":78.54,"peak_vram_mib":693,"mean_gpu_util_pct":85.8,"source_digest":"e8d497f814","sandbox":"bwrap","network_isolated":true},{"id":"run-998e845d-380","name":"t3-onecycle-lr0.2-wd5e-4-ls0.1-cutout16-ema0.999","arm":"Arm 3 · Vibe trial","role":"vibe_trial","seed":103,"val_acc":0.8886,"wall_time_sec":76.55,"peak_vram_mib":669,"mean_gpu_util_pct":84.8,"source_digest":"154fd39f27","sandbox":"bwrap","network_isolated":true},{"id":"run-d8bff51a-960","name":"arm3-vibe-confirm-s101","arm":"Arm 3 · Vibe confirm","role":"vibe_confirm","seed":101,"val_acc":0.9132,"wall_time_sec":76.77,"peak_vram_mib":669,"mean_gpu_util_pct":85.8,"source_digest":"8b238fc320","sandbox":"bwrap","network_isolated":true},{"id":"run-49519abd-2a4","name":"arm3-vibe-confirm-s102","arm":"Arm 3 · Vibe confirm","role":"vibe_confirm","seed":102,"val_acc":0.9142,"wall_time_sec":77.02,"peak_vram_mib":669,"mean_gpu_util_pct":85.7,"source_digest":"8b238fc320","sandbox":"bwrap","network_isolated":true},{"id":"run-5d73d257-5ac","name":"arm3-vibe-confirm-s103","arm":"Arm 3 · Vibe confirm","role":"vibe_confirm","seed":103,"val_acc":0.9178,"wall_time_sec":76.52,"peak_vram_mib":669,"mean_gpu_util_pct":84.3,"source_digest":"8b238fc320","sandbox":"bwrap","network_isolated":true},{"id":"run-83440905-c29","name":"arm3-vibe-confirm-s104","arm":"Arm 3 · Vibe confirm","role":"vibe_confirm","seed":104,"val_acc":0.9172,"wall_time_sec":77,"peak_vram_mib":669,"mean_gpu_util_pct":85.7,"source_digest":"8b238fc320","sandbox":"bwrap","network_isolated":true},{"id":"run-a03da53e-050","name":"arm3-vibe-confirm-s105","arm":"Arm 3 · Vibe confirm","role":"vibe_confirm","seed":105,"val_acc":0.9146,"wall_time_sec":77.04,"peak_vram_mib":669,"mean_gpu_util_pct":84.7,"source_digest":"8b238fc320","sandbox":"bwrap","network_isolated":true},{"id":"run-158de771-fac","name":"arm3-vibe-confirm-s106","arm":"Arm 3 · Vibe confirm","role":"vibe_confirm","seed":106,"val_acc":0.9188,"wall_time_sec":76.7,"peak_vram_mib":669,"mean_gpu_util_pct":85,"source_digest":"8b238fc320","sandbox":"bwrap","network_isolated":true}],"comparisons":[{"label":"Arm 3 (Vibe) vs Baseline","delta":0.028866666666666818,"lower":0.026566666666666645,"upper":0.03113333333333333,"highlight":true,"note":"6/6 wins · exact p = 0.03125","shortNote":"6/6 wins · p=0.03125"},{"label":"Arm 2 (Random) vs Baseline","delta":0.02300000000000002,"lower":0.020733333333333343,"upper":0.025399999999999978,"highlight":false,"note":"6/6 wins · exact p = 0.03125","shortNote":"6/6 wins · p=0.03125"},{"label":"Arm 3 (Vibe) vs Random","delta":0.005866666666666798,"lower":0.0031666666666666696,"upper":0.008700000000000005,"highlight":true,"note":"5 wins, 1 tie · exact p = 0.0625","shortNote":"5W 1T · p=0.0625"}]};
+
+function escHtml(v) {
+  return String(v ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+const tip = document.getElementById("tip");
+function showTip(e, text) {
+  if (!tip) return;
+  tip.textContent = String(text ?? "");
+  tip.style.display = "block";
+  const w = Math.min(280, window.innerWidth - 24);
+  const left = Math.max(8, Math.min(window.innerWidth - w - 12, e.clientX + 12));
+  const top = Math.max(8, e.clientY - 40);
+  tip.style.left = left + "px";
+  tip.style.top = top + "px";
+}
+function hideTip() { if (tip) tip.style.display = "none"; }
+function pct(v) { return (v * 100).toFixed(2) + "%"; }
+function pp(v) { return (v >= 0 ? "+" : "") + (v * 100).toFixed(2) + " pp"; }
+function boxWidth(el) {
+  const w = el && el.parentElement ? el.parentElement.clientWidth : 680;
+  return Math.max(300, Math.min(720, Math.floor(w || 680)));
+}
+
+
+function drawDumbbell(svgId, seeds, mode) {
+  const svg = document.getElementById(svgId);
+  if (!svg) return;
+  const W = boxWidth(svg);
+  const narrow = W < 480;
+  const left = narrow ? 46 : 68;
+  const rightPad = narrow ? 64 : 84;
+  const right = Math.max(left + 140, W - rightPad);
+  const top = 14, rowH = narrow ? 30 : 31;
+  const H = top + seeds.length * rowH + 26;
+  svg.setAttribute("viewBox", "0 0 " + W + " " + H);
+  svg.style.height = H + "px";
+  const minV = 0.880, maxV = 0.922;
+  const x = v => left + ((v - minV) / (maxV - minV)) * (right - left);
+  const ticks = narrow ? [0.88, 0.90, 0.92] : [0.88, 0.89, 0.90, 0.91, 0.92];
+  let out = "";
+  ticks.forEach(t => {
+    const px = x(t);
+    out += '<line x1="' + px.toFixed(1) + '" y1="' + top + '" x2="' + px.toFixed(1) + '" y2="' + (top + seeds.length * rowH) + '" stroke="var(--ml-border)" stroke-dasharray="2 3"/>';
+    out += '<text x="' + px.toFixed(1) + '" y="' + (top + seeds.length * rowH + 17) + '" text-anchor="middle" font-size="11" fill="var(--ml-muted)" class="mono">' + (t * 100).toFixed(0) + '%</text>';
+  });
+  seeds.forEach((s, i) => {
+    const y = top + i * rowH + rowH / 2;
+    const fromVal = mode === "rand" ? s.random : s.baseline;
+    const delta = mode === "rand" ? s.deltaVsRand : s.deltaVsBase;
+    const lbl = narrow ? ("s" + s.seed) : ("Seed " + s.seed);
+    out += '<text x="2" y="' + (y + 4) + '" font-size="' + (narrow ? 11 : 12) + '" fill="var(--ml-muted)" class="mono">' + escHtml(lbl) + '</text>';
+    out += '<line x1="' + x(s.baseline).toFixed(1) + '" y1="' + y + '" x2="' + x(s.vibe).toFixed(1) + '" y2="' + y + '" stroke="var(--ml-border)" stroke-width="2"/>';
+    out += '<line x1="' + x(fromVal).toFixed(1) + '" y1="' + y + '" x2="' + x(s.vibe).toFixed(1) + '" y2="' + y + '" stroke="var(--ml-accent)" stroke-width="3" stroke-linecap="round"/>';
+    out += '<circle cx="' + x(s.baseline).toFixed(1) + '" cy="' + y + '" r="' + (mode === "base" ? 4.8 : 3.8) + '" fill="var(--ml-baseline)" data-tip="' + escHtml("Seed " + s.seed + " · Baseline: " + pct(s.baseline)) + '"/>';
+    out += '<circle cx="' + x(s.random).toFixed(1) + '" cy="' + y + '" r="' + (mode === "rand" ? 5.2 : 4.2) + '" fill="var(--ml-secondary)" data-tip="' + escHtml("Seed " + s.seed + " · Random: " + pct(s.random)) + '"/>';
+    out += '<circle cx="' + x(s.vibe).toFixed(1) + '" cy="' + y + '" r="5.5" fill="var(--ml-accent)" data-tip="' + escHtml("Seed " + s.seed + " · Mistral Vibe: " + pct(s.vibe) + " (" + pp(delta) + ")") + '"/>';
+    out += '<text x="' + (W - 2) + '" y="' + (y + 4) + '" text-anchor="end" font-size="' + (narrow ? 11 : 12) + '" font-weight="600" fill="' + (delta > 0 ? 'var(--ml-ok)' : 'var(--ml-muted)') + '" class="mono">' + escHtml(pp(delta)) + '</text>';
+  });
+  svg.innerHTML = out;
+  svg.querySelectorAll("circle[data-tip]").forEach(c => {
+    c.style.cursor = "pointer";
+    c.addEventListener("mousemove", e => showTip(e, c.getAttribute("data-tip")));
+    c.addEventListener("mouseleave", hideTip);
+  });
+}
+function drawCI(svgId, comparisons) {
+  const svg = document.getElementById(svgId);
+  if (!svg) return;
+  const W = boxWidth(svg);
+  const stacked = W < 520;
+  const left = stacked ? 14 : 220;
+  const right = W - 70;
+  const top = 12;
+  const rowH = stacked ? 54 : 38;
+  const H = top + comparisons.length * rowH + 26;
+  svg.setAttribute("viewBox", "0 0 " + W + " " + H);
+  svg.style.height = H + "px";
+  const minV = -0.002, maxV = 0.036;
+  const x = v => left + ((v - minV) / (maxV - minV)) * (right - left);
+  let out = "";
+  [0, 0.01, 0.02, 0.03].forEach(t => {
+    const px = x(t);
+    const isZero = t === 0;
+    out += '<line x1="' + px.toFixed(1) + '" y1="' + top + '" x2="' + px.toFixed(1) + '" y2="' + (top + comparisons.length * rowH) + '" stroke="' + (isZero ? 'var(--ml-muted)' : 'var(--ml-border)') + '" stroke-width="' + (isZero ? 1.5 : 1) + '" stroke-dasharray="' + (isZero ? 'none' : '2 3') + '"/>';
+    out += '<text x="' + px.toFixed(1) + '" y="' + (top + comparisons.length * rowH + 16) + '" text-anchor="middle" font-size="11" fill="var(--ml-muted)" class="mono">' + (t === 0 ? '0 pp' : '+' + (t * 100).toFixed(0) + ' pp') + '</text>';
+  });
+  comparisons.forEach((c, i) => {
+    const col = c.highlight ? "var(--ml-accent)" : "var(--ml-secondary)";
+    if (stacked) {
+      const yLbl = top + i * rowH + 12;
+      const yBar = top + i * rowH + 34;
+      out += '<text x="2" y="' + yLbl + '" font-size="11.5" font-weight="600" fill="var(--ml-fg)">' + escHtml(c.label) + '</text>';
+      out += '<text x="' + (W - 2) + '" y="' + yLbl + '" text-anchor="end" font-size="10.5" fill="var(--ml-muted)">' + escHtml(c.shortNote || c.note) + '</text>';
+      out += '<line x1="' + x(c.lower).toFixed(1) + '" y1="' + yBar + '" x2="' + x(c.upper).toFixed(1) + '" y2="' + yBar + '" stroke="' + col + '" stroke-width="3.5" stroke-linecap="round"/>';
+      out += '<circle cx="' + x(c.delta).toFixed(1) + '" cy="' + yBar + '" r="5" fill="' + col + '"/>';
+      out += '<text x="' + (W - 2) + '" y="' + (yBar + 4) + '" text-anchor="end" font-size="11" font-weight="600" fill="var(--ml-fg)" class="mono">' + escHtml(pp(c.delta)) + '</text>';
+    } else {
+      const y = top + i * rowH + 14;
+      out += '<text x="2" y="' + (y + 2) + '" font-size="12" font-weight="' + (c.highlight ? 620 : 500) + '" fill="var(--ml-fg)">' + escHtml(c.label) + '</text>';
+      out += '<text x="2" y="' + (y + 16) + '" font-size="10.5" fill="var(--ml-muted)">' + escHtml(c.note) + '</text>';
+      out += '<line x1="' + x(c.lower).toFixed(1) + '" y1="' + y + '" x2="' + x(c.upper).toFixed(1) + '" y2="' + y + '" stroke="' + col + '" stroke-width="3.5" stroke-linecap="round"/>';
+      out += '<line x1="' + x(c.lower).toFixed(1) + '" y1="' + (y - 5) + '" x2="' + x(c.lower).toFixed(1) + '" y2="' + (y + 5) + '" stroke="' + col + '" stroke-width="1.5"/>';
+      out += '<line x1="' + x(c.upper).toFixed(1) + '" y1="' + (y - 5) + '" x2="' + x(c.upper).toFixed(1) + '" y2="' + (y + 5) + '" stroke="' + col + '" stroke-width="1.5"/>';
+      out += '<circle cx="' + x(c.delta).toFixed(1) + '" cy="' + y + '" r="5.5" fill="' + col + '"/>';
+      out += '<text x="' + (x(c.upper) + 8).toFixed(1) + '" y="' + (y + 4) + '" font-size="11.5" font-weight="600" fill="var(--ml-fg)" class="mono">' + escHtml(pp(c.delta)) + '</text>';
+    }
+  });
+  svg.innerHTML = out;
+}
+
+
+const tbody = document.getElementById("all-runs");
+DATA.runs.forEach(r => {
+  const tr = document.createElement("tr");
+  tr.innerHTML =
+    '<td class="mono">' + escHtml(r.name) + '</td>' +
+    '<td>' + escHtml(r.arm) + '</td>' +
+    '<td class="num">' + escHtml(r.seed) + '</td>' +
+    '<td class="num">' + escHtml(r.val_acc != null ? pct(r.val_acc) : "—") + '</td>' +
+    '<td class="num">' + escHtml(r.wall_time_sec != null ? r.wall_time_sec.toFixed(1) + "s" : "—") + '</td>' +
+    '<td class="num">' + escHtml(r.peak_vram_mib != null ? r.peak_vram_mib + " MiB" : "—") + '</td>' +
+    '<td class="mono">' + escHtml(r.source_digest || "—") + '</td>';
+  tbody.appendChild(tr);
+});
+
+function renderAll() {
+  drawDumbbell("rep-dumbbell", DATA.seeds, "base");
+  drawCI("rep-ci", DATA.comparisons);
+}
+window.addEventListener("resize", renderAll);
+renderAll();
+</script>
+</body>
+</html>
