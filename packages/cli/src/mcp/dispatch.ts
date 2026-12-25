@@ -1,9 +1,11 @@
-import { validateSpec } from '@mlstack/contracts';
+import { createHash } from 'node:crypto';
+import { validateSpec, type SteeringNote } from '@mlstack/contracts';
 import {
   assertNoSecretPathSegments,
   comparisonFacts,
   evaluateStudyReadiness,
   finalPrimaryMetric,
+  getRemoteApprovalChallenge,
   hasTrustedRemoteApprovers,
   listRunCheckpoints,
   metricPoints,
@@ -11,13 +13,19 @@ import {
   readLiveMetrics,
   reconcile,
   requestCancellation,
+  studyBudgetUsage,
   verifyCheckpointRef,
+  type Job,
   type RemoteApprovalAction,
   type Run,
   type Store,
   type Study,
 } from '@mlstack/engine';
-import { buildDecisionReportPreview, compareRunsStatistical } from '@mlstack/autonomy';
+import {
+  buildDecisionReportPreview,
+  buildStudyStatePacket,
+  compareRunsStatistical,
+} from '@mlstack/autonomy';
 import { inspectMachineDoctor } from '../doctor.js';
 import {
   countRunStatuses,
@@ -1253,6 +1261,437 @@ export async function dispatchMcpRequest(
             })),
             sinks,
           };
+        });
+        return okTool(payload);
+      }
+
+      case 'mlstack_challenge_status': {
+        const resolved = await host.resolveProject(args);
+        const challengeId = typeof args.challenge_id === 'string' ? args.challenge_id.trim() : '';
+        if (!challengeId) return errTool('challenge_id is required');
+        const payload = host.withReadStore(resolved.projectRoot, store => {
+          const record = getRemoteApprovalChallenge(store, challengeId) as
+            | (ReturnType<typeof getRemoteApprovalChallenge> & {
+                superseded_at?: string | null;
+                superseded_by_challenge_id?: string | null;
+              })
+            | null;
+          if (!record) {
+            return {
+              project_root: resolved.projectRoot,
+              challenge_id: challengeId,
+              found: false,
+              state: 'not_found' as const,
+            };
+          }
+          const ch = record.challenge;
+          const nowMs = Date.now();
+          const expiresMs = Date.parse(ch.expires_at);
+          const supersededAt = record.superseded_at ?? null;
+          const supersededBy = record.superseded_by_challenge_id ?? null;
+          let state: 'consumed' | 'superseded' | 'expired' | 'pending';
+          if (record.consumed_at) {
+            state = 'consumed';
+          } else if (supersededAt) {
+            state = 'superseded';
+          } else if (!Number.isFinite(expiresMs) || nowMs > expiresMs) {
+            state = 'expired';
+          } else {
+            state = 'pending';
+          }
+          const remainingSeconds =
+            state === 'pending' && Number.isFinite(expiresMs)
+              ? Math.max(0, Math.ceil((expiresMs - nowMs) / 1000))
+              : 0;
+          let targetStatus: string | null = null;
+          let jobId: string | null = null;
+          try {
+            if (ch.action === 'run_launch' || ch.action === 'study_apply') {
+              const targetRun = store.run(ch.target_id);
+              targetStatus = targetRun.status;
+              jobId = store.jobFor(targetRun.id)?.id ?? null;
+            } else {
+              const targetStudy = store.study(ch.target_id);
+              targetStatus = targetStudy.status ?? 'active';
+            }
+          } catch {
+            /* Target may have been omitted or not yet visible; keep null. */
+          }
+          return {
+            project_root: resolved.projectRoot,
+            challenge_id: ch.challenge_id,
+            found: true,
+            state,
+            action: ch.action,
+            study_id: ch.study_id,
+            target_id: ch.target_id,
+            protocol_epoch: ch.protocol_epoch,
+            machine_id: ch.machine_id,
+            issued_at: ch.issued_at,
+            expires_at: ch.expires_at,
+            remaining_seconds: remainingSeconds,
+            consumed_at: record.consumed_at,
+            superseded_at: supersededAt,
+            superseded_by_challenge_id: supersededBy,
+            summary: ch.summary,
+            target_status: targetStatus,
+            job_id: jobId,
+          };
+        });
+        return okTool(payload);
+      }
+
+      case 'mlstack_run_diagnostics': {
+        const resolved = await host.resolveProject(args);
+        const runId = typeof args.run_id === 'string' ? args.run_id.trim() : '';
+        if (!runId) return errTool('run_id is required');
+        const includeWorstExamples = args.include_worst_examples === true;
+        const payload = host.withReadStore(resolved.projectRoot, store => {
+          const run = store.run(runId);
+          const job = store.jobFor(runId) ?? null;
+          const diag = run.diagnostics ?? null;
+          const rawSlices = diag?.error_slices ?? null;
+          const mapSlice = (slice: NonNullable<typeof rawSlices>['slices'][number]) => {
+            const rawExamples = Array.isArray(slice.worst_examples) ? slice.worst_examples : [];
+            return {
+              slice: sanitizePublicLogText(slice.slice),
+              metric: sanitizePublicLogText(slice.metric),
+              value: slice.value,
+              count: slice.count,
+              worst_examples_count: rawExamples.length,
+              ...(includeWorstExamples
+                ? {
+                    worst_examples: rawExamples.slice(0, 3).map(ex => sanitizePublicLogText(ex)),
+                  }
+                : { worst_examples_omitted: rawExamples.length > 0 }),
+            };
+          };
+          const errorSlicesSummary = rawSlices
+            ? {
+                source_path: rawSlices.source_path
+                  ? sanitizePublicLogText(rawSlices.source_path)
+                  : undefined,
+                total_slices: rawSlices.slices.length,
+                slices: rawSlices.slices.map(mapSlice),
+                worst_slices: rawSlices.worst_slices.map(mapSlice),
+              }
+            : null;
+          const aggIds = [run.id, ...(job ? [job.id] : [])];
+          const recentEvents = store.eventsForAggregates(aggIds, { limit: 30 }).events;
+          const watchdogEvents = recentEvents
+            .filter(e => /watchdog|stall|nan|inf|oom|fail|cancel|timeout/i.test(e.type))
+            .map(e => ({ ...e, payload: sanitizeEventPayload(e.payload) }));
+          const cleanDiagnostics = diag
+            ? {
+                ...diag,
+                error_slices: undefined,
+              }
+            : null;
+          return {
+            project_root: resolved.projectRoot,
+            untrusted_output: true,
+            run_id: run.id,
+            study_id: run.study_id,
+            name: run.spec.name,
+            status: run.status,
+            protocol_epoch: run.protocol_epoch ?? 1,
+            outcomes: {
+              process: {
+                status: run.status,
+                exit_code: job?.exit_code ?? null,
+                signal: job?.signal ?? null,
+                reason: job?.reason ?? null,
+              },
+              metrics: {
+                ingestion: run.ingestion,
+                error: run.ingestion_error ?? null,
+              },
+              artifacts: {
+                captured: Boolean(run.capture),
+                error: run.capture_error ?? null,
+              },
+              sink: {
+                mlflow: run.mlflow ?? null,
+                sink_status: run.sink_status ?? {},
+              },
+            },
+            diagnostics: cleanDiagnostics,
+            error_slices_summary: errorSlicesSummary,
+            watchdog_events: watchdogEvents,
+          };
+        });
+        return okTool(payload);
+      }
+
+      case 'mlstack_study_delta': {
+        const resolved = await host.resolveProject(args);
+        const studyId = typeof args.study_id === 'string' ? args.study_id.trim() : '';
+        if (!studyId) return errTool('study_id is required');
+        const sinceSeq =
+          typeof args.since_seq === 'number' && Number.isFinite(args.since_seq)
+            ? Math.max(0, Math.floor(args.since_seq))
+            : undefined;
+        const limit =
+          typeof args.limit === 'number' && Number.isFinite(args.limit)
+            ? Math.max(1, Math.min(200, Math.floor(args.limit)))
+            : 50;
+
+        let controllerReachability: 'running' | 'idle' | 'unregistered' | 'unreachable' | 'unknown' =
+          'unknown';
+        let autoModeState: Record<string, unknown> | null = null;
+        if (host.getAutoModeStatus) {
+          try {
+            const snap = await host.getAutoModeStatus(resolved.projectRoot, studyId);
+            if (!snap || !snap.daemon_running) {
+              controllerReachability = 'unreachable';
+            } else if (!snap.project_registered) {
+              controllerReachability = 'unregistered';
+            } else {
+              autoModeState = snap.auto_mode ?? null;
+              const isRunning = Boolean(
+                autoModeState &&
+                  (autoModeState.running === true || autoModeState.state === 'running'),
+              );
+              controllerReachability = isRunning ? 'running' : 'idle';
+            }
+          } catch {
+            controllerReachability = 'unknown';
+          }
+        }
+
+        const payload = host.withReadStore(resolved.projectRoot, store => {
+          const study = store.study(studyId);
+          const runs = store.runsForStudy(studyId);
+          const jobs: Job[] = [];
+          for (const r of runs) {
+            const j = store.jobFor(r.id);
+            if (j) jobs.push(j);
+          }
+          const aggIds = [
+            studyId,
+            ...(study.root_run_id ? [study.root_run_id] : []),
+            ...runs.map(r => r.id),
+            ...jobs.map(j => j.id),
+          ];
+          const delta = store.eventsForAggregates(aggIds, { since_seq: sinceSeq, limit });
+          const nextSeq =
+            delta.events.length > 0
+              ? delta.events[delta.events.length - 1]!.seq
+              : (sinceSeq ?? delta.high_water_seq);
+          const nowMs = Date.now();
+          const activeJobs = runs
+            .filter(r => r.status === 'active')
+            .map(r => {
+              const j = store.jobFor(r.id) ?? null;
+              const lastTs =
+                (j as (Job & { last_telemetry_at?: string; heartbeat_at?: string }) | null)
+                  ?.last_telemetry_at ??
+                (j as (Job & { heartbeat_at?: string }) | null)?.heartbeat_at ??
+                j?.started_at ??
+                r.created_at;
+              const parsedTs = lastTs ? Date.parse(lastTs) : NaN;
+              const ageSec = Number.isFinite(parsedTs)
+                ? Math.max(0, Math.round((nowMs - parsedTs) / 1000))
+                : null;
+              return {
+                run_id: r.id,
+                run_name: r.spec.name,
+                job_id: j?.id ?? null,
+                status: j?.status ?? r.status,
+                started_at: j?.started_at ?? r.created_at,
+                last_activity_at: lastTs ?? null,
+                heartbeat_age_sec: ageSec,
+                stale_heartbeat: ageSec !== null && ageSec > 120,
+              };
+            });
+          const budget = study.mode === 'autonomous' ? studyBudgetUsage(store, studyId) : null;
+          const runCounts = countRunStatuses(runs);
+          const alerts: Array<{ code: string; severity: 'warn' | 'err'; message: string }> = [];
+          for (const aj of activeJobs) {
+            if (aj.stale_heartbeat) {
+              alerts.push({
+                code: 'stale_heartbeat',
+                severity: 'warn',
+                message: `Active run ${aj.run_id} has no recorded activity for ${aj.heartbeat_age_sec}s.`,
+              });
+            }
+          }
+          if (study.pending_unlock) {
+            alerts.push({
+              code: 'pending_unlock',
+              severity: 'warn',
+              message: `Study is awaiting human approval for protocol unlock ${study.pending_unlock.id}.`,
+            });
+          }
+          if (budget && study.config?.max_runs && budget.runs_used / study.config.max_runs >= 0.8) {
+            alerts.push({
+              code: 'budget_high',
+              severity: 'warn',
+              message: `Run budget ${budget.runs_used}/${study.config.max_runs} (>=80%) consumed.`,
+            });
+          }
+          const failedEvents = delta.events.filter(e =>
+            /failed|watchdog|error/i.test(e.type),
+          );
+          if (failedEvents.length > 0) {
+            alerts.push({
+              code: 'failure_events_in_delta',
+              severity: 'err',
+              message: `${failedEvents.length} failure/watchdog event(s) recorded since seq ${sinceSeq ?? 0}.`,
+            });
+          }
+          return {
+            project_root: resolved.projectRoot,
+            untrusted_output: true,
+            study_id: studyId,
+            study_status: study.status ?? 'active',
+            study_mode: study.mode ?? 'interactive',
+            protocol_epoch: study.protocol_epoch ?? 1,
+            since_seq: sinceSeq ?? 0,
+            next_seq: nextSeq,
+            high_water_seq: delta.high_water_seq,
+            has_more: delta.has_more,
+            event_count: delta.events.length,
+            events: delta.events.map(e => ({ ...e, payload: sanitizeEventPayload(e.payload) })),
+            controller_reachability: controllerReachability,
+            auto_mode: autoModeState,
+            active_jobs: activeJobs,
+            run_status_counts: runCounts,
+            budget_usage: budget,
+            primary_result: dashboardPrimaryResult(store, study),
+            pending_unlock: study.pending_unlock ?? null,
+            alerts,
+          };
+        });
+        return okTool(payload);
+      }
+
+      case 'mlstack_study_next_packet': {
+        const resolved = await host.resolveProject(args);
+        const studyId = typeof args.study_id === 'string' ? args.study_id.trim() : '';
+        if (!studyId) return errTool('study_id is required');
+        const detail: 'compact' | 'standard' = args.detail === 'standard' ? 'standard' : 'compact';
+        const maxBytes =
+          typeof args.max_bytes === 'number' && Number.isFinite(args.max_bytes)
+            ? Math.max(2048, Math.min(65536, Math.floor(args.max_bytes)))
+            : 16384;
+
+        const payload = host.withReadStore(resolved.projectRoot, store => {
+          const packet = buildStudyStatePacket(store, studyId, {
+            promptAudience: 'agent',
+            maxDiffBytes: detail === 'standard' ? 3000 : 1200,
+            maxSummaryBytes: detail === 'standard' ? 3000 : 1200,
+          });
+          const runs = store.runsForStudy(studyId);
+          const aggIds = [studyId, ...runs.map(r => r.id)];
+          const highWaterSeq = store.eventsForAggregates(aggIds, { limit: 1 }).high_water_seq;
+          const nowMs = Date.now();
+          const allUnconsumed = (packet.steering_notes ?? []).filter(note => {
+            const exp = (note as SteeringNote & { expires_at?: string | null }).expires_at;
+            if (exp && Number.isFinite(Date.parse(exp)) && nowMs > Date.parse(exp)) return false;
+            return true;
+          });
+          const humanSteeringNotes = allUnconsumed.filter(
+            n => ((n as SteeringNote & { source?: string }).source ?? 'human') === 'human',
+          );
+          const advisoryNotes = allUnconsumed.filter(
+            n => (n as SteeringNote & { source?: string }).source === 'agent_advisory',
+          );
+
+          const snapshotId = createHash('sha256')
+            .update(
+              JSON.stringify({
+                study_id: packet.study.id,
+                epoch: packet.study.protocol_epoch,
+                total_runs: packet.total_runs_in_study,
+                high_water_seq: highWaterSeq,
+                best_run_id: packet.best_run?.id ?? null,
+                latest_run_id: packet.latest_run?.id ?? null,
+              }),
+            )
+            .digest('hex')
+            .slice(0, 16);
+
+          const sanitizedLatest = packet.latest_run
+            ? {
+                ...packet.latest_run,
+                error_excerpt: packet.latest_run.error_excerpt
+                  ? sanitizePublicLogText(packet.latest_run.error_excerpt)
+                  : null,
+                diff_excerpt: packet.latest_run.diff_excerpt
+                  ? sanitizePublicLogText(packet.latest_run.diff_excerpt)
+                  : null,
+                diagnostics: packet.latest_run.diagnostics
+                  ? {
+                      ...packet.latest_run.diagnostics,
+                      error_slices: undefined,
+                    }
+                  : null,
+              }
+            : null;
+
+          const truncatedFields: string[] = [];
+          const projected: Record<string, unknown> = {
+            project_root: resolved.projectRoot,
+            untrusted_output: true,
+            schema_version: packet.schema_version,
+            snapshot_id: snapshotId,
+            high_water_seq: highWaterSeq,
+            detail,
+            iteration: packet.iteration,
+            can_continue: packet.can_continue,
+            next_action: packet.next_action,
+            next_action_reason: packet.next_action_reason,
+            study: packet.study,
+            locks_and_budget: packet.locks_and_budget,
+            active_run_ids: packet.active_run_ids,
+            slot_pool: packet.slot_pool ?? null,
+            human_steering_notes: humanSteeringNotes,
+            advisory_notes: advisoryNotes,
+            recent_checkpoints: packet.recent_checkpoints ?? [],
+            best_run: packet.best_run,
+            latest_run: sanitizedLatest,
+            total_runs_in_study: packet.total_runs_in_study,
+            runs_tree_truncated: packet.runs_tree_truncated,
+            runs_tree: detail === 'compact' ? packet.runs_tree.slice(0, 12) : packet.runs_tree,
+            promotable_candidates: packet.promotable_candidates,
+            ...(packet.budget_summary ? { budget_summary: packet.budget_summary } : {}),
+            search_guidance: packet.search_guidance,
+            eval_peeks: packet.eval_peeks,
+            research_summary: packet.research_summary
+              ? sanitizePublicLogText(packet.research_summary)
+              : null,
+            truncated: false,
+            truncated_fields: truncatedFields,
+          };
+
+          const sizeOf = () => Buffer.byteLength(JSON.stringify(projected), 'utf8');
+          if (sizeOf() > maxBytes && projected.research_summary) {
+            projected.research_summary = null;
+            truncatedFields.push('research_summary');
+          }
+          if (sizeOf() > maxBytes && sanitizedLatest?.diff_excerpt) {
+            sanitizedLatest.diff_excerpt = null;
+            truncatedFields.push('latest_run.diff_excerpt');
+          }
+          if (sizeOf() > maxBytes && sanitizedLatest?.error_excerpt) {
+            sanitizedLatest.error_excerpt = null;
+            truncatedFields.push('latest_run.error_excerpt');
+          }
+          if (sizeOf() > maxBytes && Array.isArray(projected.runs_tree)) {
+            projected.runs_tree = [];
+            projected.runs_tree_truncated = true;
+            truncatedFields.push('runs_tree');
+          }
+          if (sizeOf() > maxBytes) {
+            projected.recent_checkpoints = [];
+            projected.eval_peeks = [];
+            truncatedFields.push('recent_checkpoints', 'eval_peeks');
+          }
+          if (truncatedFields.length > 0) {
+            projected.truncated = true;
+          }
+          return projected;
         });
         return okTool(payload);
       }

@@ -2,6 +2,7 @@ import { MCP_APP_EXTENSION_ID, MCP_APP_MIME_TYPE, type McpAppResourceMeta } from
 import { COMPARE_VIEW_URI, renderCompareViewHtml } from './compare-view.js';
 import { DECISION_REPORT_URI, renderDecisionReportHtml } from './decision-report.js';
 import { LINEAGE_TREE_URI, renderLineageTreeHtml } from './lineage-tree.js';
+import { renderRunCardHtml, RUN_CARD_URI } from './run-card.js';
 import { renderStudyDashboardHtml, STUDY_DASHBOARD_URI } from './study-dashboard.js';
 
 export {
@@ -10,6 +11,7 @@ export {
   LINEAGE_TREE_URI,
   MCP_APP_EXTENSION_ID,
   MCP_APP_MIME_TYPE,
+  RUN_CARD_URI,
   STUDY_DASHBOARD_URI,
 };
 export type { McpAppResourceMeta };
@@ -55,6 +57,16 @@ const APP_RESOURCES: readonly McpAppResourceEntry[] = [
       'Winner recommendation card, statistical caveats, code diff preview, and copyable human-only branch apply command.',
     mimeType: MCP_APP_MIME_TYPE,
     render: renderDecisionReportHtml,
+    permissions: { clipboardWrite: {} },
+    prefersBorder: true,
+  },
+  {
+    uri: RUN_CARD_URI,
+    name: 'MLStack Run Lifecycle Card',
+    description:
+      'Live run & proposal card with bound argv, source digest, copy-only human approval gate, challenge countdown, 4-cell outcomes, and live metric curve.',
+    mimeType: MCP_APP_MIME_TYPE,
+    render: renderRunCardHtml,
     permissions: { clipboardWrite: {} },
     prefersBorder: true,
   },

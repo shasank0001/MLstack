@@ -756,12 +756,37 @@ const MLStackBridge = (() => {
         const res = await callTool('mlstack_run_metrics', { ...baseArgs, run_ids: [runId], max_points: 120 });
         if (seq !== drawerSeq) return;
         bodyEl.innerHTML = renderDrawerMiniCurve(res && res.series);
-      } else if (tab === 'logs') {
-        const res = await callTool('mlstack_logs', { ...baseArgs, run_id: runId, stream: 'both', max_bytes: 16384 });
+      } else if (tab === 'diagnostics') {
+        const res = await callTool('mlstack_run_diagnostics', { ...baseArgs, run_id: runId });
         if (seq !== drawerSeq) return;
-        const txt = (res && (res.content || res.logs || res.text)) || (typeof res === 'string' ? res : JSON.stringify(res || {}, null, 2));
+        const diag = (res && res.diagnostics) || {};
+        const flags = Array.isArray(diag.flags) ? diag.flags : [];
+        const slices = res && res.error_slices_summary && Array.isArray(res.error_slices_summary.slices)
+          ? res.error_slices_summary.slices
+          : [];
+        let html = flags.length > 0
+          ? '<div style="margin-bottom:6px">' + flags.map(f => '<span class="badge warn" style="margin-right:4px">' + esc(f) + '</span>').join('') + '</div>'
+          : '<div class="muted" style="margin-bottom:6px">No diagnostic warning flags.</div>';
+        if (slices.length > 0) {
+          html += '<table><thead><tr><th>Slice</th><th>Metric</th><th>Value</th><th>Count</th></tr></thead><tbody>'
+            + slices.slice(0, 8).map(s =>
+              '<tr><td class="mono">' + esc(s.slice || s.name || '—') + '</td><td class="mono">' + esc(s.metric || '—') + '</td><td class="num">' + fmtNum(s.value, 4) + '</td><td class="num">' + esc(s.count ?? '—') + '</td></tr>'
+            ).join('')
+            + '</tbody></table>';
+        } else {
+          html += '<div class="muted mono">No error slices recorded for this run.</div>';
+        }
+        bodyEl.innerHTML = html;
+      } else if (tab === 'logs') {
+        const res = await callTool('mlstack_logs', { ...baseArgs, run_id: runId, tail_bytes: 16384 });
+        if (seq !== drawerSeq) return;
+        const parts = [];
+        if (res && res.stdout && res.stdout.text) parts.push('=== stdout ===\\n' + res.stdout.text);
+        if (res && res.stderr && res.stderr.text) parts.push('=== stderr ===\\n' + res.stderr.text);
+        if (res && res.supervisor && res.supervisor.text) parts.push('=== supervisor ===\\n' + res.supervisor.text);
+        const txt = parts.length > 0 ? parts.join('\\n\\n') : '(no logs yet)';
         bodyEl.innerHTML = '<div class="untrusted-frame"><div class="untrusted-bar"><span>untrusted_output · run logs</span><span>' + esc(runId) + '</span></div>'
-          + '<pre class="untrusted-pre">' + esc(txt || '(no logs yet)') + '</pre></div>';
+          + '<pre class="untrusted-pre">' + esc(txt) + '</pre></div>';
       } else if (tab === 'diff') {
         const res = await callTool('mlstack_run_diff', { ...baseArgs, run_id: runId });
         if (seq !== drawerSeq) return;
@@ -778,13 +803,13 @@ const MLStackBridge = (() => {
             }).join('\\n') + '</pre>';
         bodyEl.innerHTML = '<div class="untrusted-frame"><div class="untrusted-bar"><span>untrusted_output · run diff</span><span>' + esc(runId) + '</span></div>' + rendered + '</div>';
       } else if (tab === 'events') {
-        const res = await callTool('mlstack_events', { ...baseArgs, entity_id: runId, limit: 25 });
+        const res = await callTool('mlstack_events', { ...baseArgs, aggregate_id: runId, limit: 25 });
         if (seq !== drawerSeq) return;
         const evs = (res && Array.isArray(res.events) ? res.events : []);
         bodyEl.innerHTML = evs.length === 0
           ? '<div class="muted">No events recorded for this run.</div>'
-          : '<table><thead><tr><th>Seq</th><th>Kind</th><th>Time</th></tr></thead><tbody>'
-            + evs.map(e => '<tr><td class="num">' + esc(e.seq) + '</td><td class="mono">' + esc(e.kind) + '</td><td class="mono muted">' + esc(e.ts || e.created_at || '') + '</td></tr>').join('')
+          : '<table><thead><tr><th>Seq</th><th>Type</th><th>Time</th></tr></thead><tbody>'
+            + evs.map(e => '<tr><td class="num">' + esc(e.seq) + '</td><td class="mono">' + esc(e.type || e.kind || '') + '</td><td class="mono muted">' + esc(e.created_at || e.ts || '') + '</td></tr>').join('')
             + '</tbody></table>';
       }
     } catch (err) {
@@ -808,7 +833,7 @@ const MLStackBridge = (() => {
       + '<button id="mlstack-drawer-close" class="btn btn-icon" type="button" aria-label="Close run inspector">×</button>'
       + '</div>'
       + '<div class="drawer-tabs">'
-      + ['overview', 'curve', 'logs', 'diff', 'events'].map(t =>
+      + ['overview', 'curve', 'diagnostics', 'logs', 'diff', 'events'].map(t =>
           '<button class="drawer-tab' + (t === drawerState.tab ? ' active' : '') + '" data-tab="' + t + '" type="button">' + t + '</button>'
         ).join('')
       + '</div>'

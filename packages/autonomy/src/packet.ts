@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, readFileSync } from 'node:fs';
+import { closeSync, existsSync, lstatSync, openSync, readSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
 import type { CheckpointRef, EvalPeek, RunDiagnostics, SteeringNote } from '@mlstack/contracts';
 import {
@@ -114,13 +114,28 @@ export interface BuildStudyStatePacketOptions {
 }
 
 function readBoundedResearchSummary(root: string, maxBytes: number): string | null {
+  let fd: number | null = null;
   try {
     const p = projectPath(root, 'research/summary.md');
-    if (!existsSync(p) || lstatSync(p).isSymbolicLink() || !lstatSync(p).isFile()) return null;
-    const raw = readFileSync(p, 'utf8');
-    return raw.length > maxBytes ? `${raw.slice(0, maxBytes)}\n... [truncated]` : raw;
+    if (!existsSync(p)) return null;
+    const st = lstatSync(p);
+    if (st.isSymbolicLink() || !st.isFile()) return null;
+    const bounded = Math.max(0, Math.floor(maxBytes));
+    if (bounded === 0) return null;
+    fd = openSync(p, 'r');
+    const buf = Buffer.alloc(bounded + 1);
+    const bytesRead = readSync(fd, buf, 0, bounded + 1, 0);
+    if (bytesRead === 0) return '';
+    if (bytesRead > bounded) {
+      return `${buf.subarray(0, bounded).toString('utf8')}\n... [truncated]`;
+    }
+    return buf.subarray(0, bytesRead).toString('utf8');
   } catch {
     return null;
+  } finally {
+    if (fd !== null) {
+      try { closeSync(fd); } catch { /* ignore */ }
+    }
   }
 }
 

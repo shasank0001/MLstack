@@ -416,6 +416,59 @@ export class Store {
   }
 
   /**
+   * Read study-wide events across a set of aggregate IDs (e.g. study + runs + jobs) with
+   * accurate high-water sequence tracking and pagination indicator. Strictly read-only.
+   */
+  eventsForAggregates(
+    aggregateIds: readonly string[],
+    options: { limit?: number; since_seq?: number; type?: string } = {},
+  ): { events: EventRecord[]; high_water_seq: number; has_more: boolean } {
+    const unique = [...new Set(aggregateIds.filter(a => typeof a === 'string' && a.length > 0))];
+    const maxRow = this.db.prepare('SELECT COALESCE(MAX(seq), 0) AS max_seq FROM events').get() as
+      | { max_seq?: number }
+      | undefined;
+    const highWaterSeq = typeof maxRow?.max_seq === 'number' ? maxRow.max_seq : 0;
+    if (unique.length === 0) {
+      return { events: [], high_water_seq: highWaterSeq, has_more: false };
+    }
+    const placeholders = unique.map(() => '?').join(',');
+    const clauses: string[] = [`aggregate_id IN (${placeholders})`];
+    const params: (string | number)[] = [...unique];
+    if (options.since_seq !== undefined) {
+      clauses.push('seq > ?');
+      params.push(options.since_seq);
+    }
+    if (options.type) {
+      clauses.push('type = ?');
+      params.push(options.type);
+    }
+    const where = `WHERE ${clauses.join(' AND ')}`;
+    const limit = Math.max(1, Math.min(500, options.limit ?? 100));
+    const ascending = options.since_seq !== undefined;
+    const order = ascending ? 'ASC' : 'DESC';
+    const rows = this.db
+      .prepare(
+        `SELECT seq, id, type, aggregate_id, payload, created_at FROM events ${where} ORDER BY seq ${order} LIMIT ?`,
+      )
+      .all(...params, limit + 1) as {
+      seq: number;
+      id: string;
+      type: string;
+      aggregate_id: string;
+      payload: string;
+      created_at: string;
+    }[];
+    const hasMore = rows.length > limit;
+    const page = hasMore ? rows.slice(0, limit) : rows;
+    const ordered = ascending ? page : page.reverse();
+    return {
+      events: ordered.map(row => ({ ...row, payload: JSON.parse(row.payload) })),
+      high_water_seq: highWaterSeq,
+      has_more: hasMore,
+    };
+  }
+
+  /**
    * Track evaluation split peeks keyed to (dataset_version, split_digest, split_role).
    * Never reset on protocol_epoch bumps; tracks validation vs holdout/test separately.
    * Note: ad-hoc project_bash runs bypass this counter.
@@ -514,6 +567,14 @@ export class Store {
   setMeta(key: string, value: string): void {
     this.assertWritable();
     this.db.prepare('INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)').run(key, value);
+  }
+
+  listMetaByPrefix(prefix: string): Array<{ key: string; value: string }> {
+    const escaped = prefix.replace(/[\\%_]/g, ch => `\\${ch}`);
+    const rows = this.db
+      .prepare(`SELECT key, value FROM meta WHERE key LIKE ? ESCAPE '\\' ORDER BY key ASC`)
+      .all(`${escaped}%`) as Array<{ key: string; value: string }>;
+    return rows;
   }
 
   study(key: string) { return this.get<Study>('studies', key); }
