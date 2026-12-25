@@ -1035,6 +1035,71 @@ input[type='text'], input[type='search'] {
   overflow-wrap: anywhere;
 }
 
+.error-slices-table thead th {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-muted);
+  padding: 4px 0 6px;
+  border-bottom: 1px solid var(--border);
+  width: auto;
+}
+
+.error-slices-table tbody td:first-child {
+  text-align: left;
+  padding-left: 0;
+}
+
+.chart-ctrl-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--r-1);
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+}
+
+button.seg-btn {
+  height: 22px;
+  padding: 0 7px;
+  font-size: 11.5px;
+  font-weight: 500;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text-muted);
+}
+
+button.seg-btn:hover:not(:disabled) {
+  color: var(--text);
+  background: var(--surface-raised);
+  border-color: transparent;
+}
+
+button.seg-btn.active {
+  background: var(--surface-raised);
+  color: var(--text);
+  box-shadow: 0 0 0 1px var(--border-strong);
+}
+
+.run-row-seed {
+  font-size: 11px;
+  color: var(--text-muted);
+  flex: none;
+}
+
+.replicate-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.run-list-item-nested {
+  padding-left: 14px;
+  border-left: 1px solid var(--border);
+  margin-left: 8px;
+}
+
 /* Morning Summary notebook page */
 .decision-report {
   overflow-wrap: anywhere;

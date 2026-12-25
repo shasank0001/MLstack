@@ -321,6 +321,9 @@ function WorkspaceStage({
   const runEvidenceRef = useRef<ScopedRunEvidenceState>(runEvidence);
   runEvidenceRef.current = runEvidence;
   const [fullDiffRequestedRunId, setFullDiffRequestedRunId] = useState<string | null>(null);
+  const [diffAgainst, setDiffAgainst] = useState<'parent' | 'base'>('parent');
+  const diffAgainstRef = useRef<'parent' | 'base'>(diffAgainst);
+  diffAgainstRef.current = diffAgainst;
   const [runDetailState, setRunDetailState] = useState<ScopedRunDetailState>(createEmptyRunDetailState);
   const [compareBaselineId, setCompareBaselineId] = useState('');
   const [compareCandidateId, setCompareCandidateId] = useState('');
@@ -536,6 +539,7 @@ function WorkspaceStage({
     selectedRunIdRef.current = transition.selectedRunId;
     setSelectedRunId(transition.selectedRunId);
     setFullDiffRequestedRunId(null);
+    setDiffAgainst('parent');
     setRunEvidence(transition.evidence);
     setRunEvidenceTab('metrics');
   }, []);
@@ -804,19 +808,25 @@ function WorkspaceStage({
     [selectedModel, rememberConversationPick],
   );
 
-  const loadRunEvidence = useCallback(async (targetRunId: string, evidenceTab: 'diff' | 'logs', options?: { fullDiff?: boolean }) => {
+  const loadRunEvidence = useCallback(async (
+    targetRunId: string,
+    evidenceTab: 'diff' | 'logs',
+    options?: { fullDiff?: boolean; against?: 'parent' | 'base' },
+  ) => {
     evidenceAbortRef.current?.abort();
     const controller = new AbortController();
     evidenceAbortRef.current = controller;
     const signal = controller.signal;
     const originStudyId = selectedStudyIdRef.current;
+    const against = options?.against ?? diffAgainstRef.current;
     const req = epochGuardRef.current.begin('runDetails');
     const prevSameRunDiff =
       evidenceTab === 'diff' &&
       options?.fullDiff &&
       runEvidenceRef.current.owner?.studyId === originStudyId &&
       runEvidenceRef.current.owner?.runId === targetRunId &&
-      runEvidenceRef.current.diff?.run_id === targetRunId
+      runEvidenceRef.current.diff?.run_id === targetRunId &&
+      (runEvidenceRef.current.diff?.against ?? 'parent') === against
         ? runEvidenceRef.current.diff
         : null;
     if (evidenceTab === 'diff' && !options?.fullDiff) {
@@ -832,7 +842,7 @@ function WorkspaceStage({
     let logs = null;
     let error = null;
     try {
-      if (evidenceTab === 'diff') diff = await fetchRunDiff(targetRunId, signal, { full: options?.fullDiff });
+      if (evidenceTab === 'diff') diff = await fetchRunDiff(targetRunId, signal, { full: options?.fullDiff, against });
       else logs = await fetchRunLogs(targetRunId, signal);
     } catch (err) {
       error = err instanceof Error ? err.message : String(err);
@@ -1760,6 +1770,14 @@ function WorkspaceStage({
             tab: runEvidenceTab,
             evidence: visibleRunEvidence,
             theme,
+            diffAgainst,
+            onDiffAgainstChange: nextAgainst => {
+              setDiffAgainst(nextAgainst);
+              diffAgainstRef.current = nextAgainst;
+              if (selectedRunId && runEvidenceTab === 'diff') {
+                void loadRunEvidence(selectedRunId, 'diff', { against: nextAgainst });
+              }
+            },
             onTabChange: changeRunEvidenceTab,
             onLoadFullDiff: () => {
               if (selectedRunId && runEvidenceTab === 'diff') void loadRunEvidence(selectedRunId, 'diff', { fullDiff: true });

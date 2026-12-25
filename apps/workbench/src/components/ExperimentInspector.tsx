@@ -115,7 +115,9 @@ export const RunMeasurementsChart: React.FC<{
   direction?: 'maximize' | 'minimize';
   live: boolean;
   stepProvenance?: 'training_step' | 'observation_order';
-}> = ({ points, metricName, direction, live, stepProvenance = 'training_step' }) => {
+  emaAlpha?: number;
+  logScale?: boolean;
+}> = ({ points, metricName, direction, live, stepProvenance = 'training_step', emaAlpha = 0, logScale = false }) => {
   const stepUnit = stepProvenance === 'observation_order' ? 'observation' : 'step';
   const axisLabel = stepProvenance === 'observation_order' ? 'Observation index' : 'Training step';
   const [hoveredStep, setHoveredStep] = useState<MetricPointSummary | null>(null);
@@ -123,6 +125,17 @@ export const RunMeasurementsChart: React.FC<{
     () => [...points].filter(p => Number.isFinite(p.step) && Number.isFinite(p.value)).sort((a, b) => a.step - b.step),
     [points],
   );
+  const emaPoints = useMemo(() => {
+    if (emaAlpha <= 0 || sorted.length < 2) return null;
+    const out: MetricPointSummary[] = [];
+    let smoothed = sorted[0]!.value;
+    for (let i = 0; i < sorted.length; i += 1) {
+      const pt = sorted[i]!;
+      smoothed = i === 0 ? pt.value : emaAlpha * smoothed + (1 - emaAlpha) * pt.value;
+      out.push({ ...pt, value: smoothed });
+    }
+    return out;
+  }, [sorted, emaAlpha]);
 
   if (sorted.length === 0) {
     return null;
@@ -152,7 +165,9 @@ export const RunMeasurementsChart: React.FC<{
   const H = 216;
   const pad = { l: 12, r: 62, t: 14, b: 36 };
   const steps = sorted.map(p => p.step);
-  const vals = sorted.map(p => p.value);
+  const canLog = logScale && sorted.every(p => p.value > 0);
+  const transformY = (v: number) => (canLog ? Math.log10(v) : v);
+  const vals = sorted.map(p => transformY(p.value));
   let minX = Math.min(...steps);
   let maxX = Math.max(...steps);
   const rawMinY = Math.min(...vals);
@@ -178,8 +193,10 @@ export const RunMeasurementsChart: React.FC<{
   }
 
   const xOf = (step: number) => pad.l + ((step - minX) / (maxX - minX)) * (W - pad.l - pad.r);
-  const yOf = (val: number) => pad.t + ((maxY - val) / (maxY - minY)) * (H - pad.t - pad.b);
-  const line = sorted.map(p => `${xOf(p.step).toFixed(1)},${yOf(p.value).toFixed(1)}`).join(' ');
+  const yOf = (val: number) => pad.t + ((maxY - transformY(val)) / (maxY - minY)) * (H - pad.t - pad.b);
+  const yTickPos = (tv: number) => pad.t + ((maxY - tv) / (maxY - minY)) * (H - pad.t - pad.b);
+  const rawLine = sorted.map(p => `${xOf(p.step).toFixed(1)},${yOf(p.value).toFixed(1)}`).join(' ');
+  const emaLine = emaPoints ? emaPoints.map(p => `${xOf(p.step).toFixed(1)},${yOf(p.value).toFixed(1)}`).join(' ') : null;
 
   // Pick up to 5 actual step tick labels from the observed domain without inventing points.
   const xTicks =
@@ -200,13 +217,14 @@ export const RunMeasurementsChart: React.FC<{
       aria-label={`${metricName} by ${axisLabel.toLowerCase()}`}
       data-testid="run-measurements-chart"
     >
-      {yTicks.map(v => {
-        const y = yOf(v);
+      {yTicks.map(tv => {
+        const y = yTickPos(tv);
+        const displayVal = canLog ? 10 ** tv : tv;
         return (
-          <g key={v}>
+          <g key={tv}>
             <line x1={pad.l} y1={y} x2={W - pad.r} y2={y} stroke="var(--grid)" strokeWidth={1} />
             <text x={W - pad.r + 8} y={y + 3.5} textAnchor="start" fill="var(--text-muted)" fontSize="10.5" fontFamily="var(--mono)">
-              {fmtNum(v, 3)}
+              {fmtNum(displayVal, canLog && displayVal < 0.01 ? 4 : 3)}
             </text>
           </g>
         );
@@ -234,7 +252,14 @@ export const RunMeasurementsChart: React.FC<{
           strokeOpacity={0.5}
         />
       )}
-      <polyline fill="none" stroke="var(--accent)" strokeWidth={1.75} strokeLinejoin="round" strokeLinecap="round" points={line} />
+      {emaLine ? (
+        <>
+          <polyline fill="none" stroke="var(--series-baseline)" strokeOpacity={0.3} strokeWidth={1} points={rawLine} />
+          <polyline fill="none" stroke="var(--accent)" strokeWidth={1.85} strokeLinejoin="round" strokeLinecap="round" points={emaLine} />
+        </>
+      ) : (
+        <polyline fill="none" stroke="var(--accent)" strokeWidth={1.75} strokeLinejoin="round" strokeLinecap="round" points={rawLine} />
+      )}
       {sorted.map(p => {
         const isHov = hoveredStep?.step === p.step && hoveredStep?.value === p.value;
         return (
@@ -243,7 +268,8 @@ export const RunMeasurementsChart: React.FC<{
             cx={xOf(p.step)}
             cy={yOf(p.value)}
             r={isHov ? 4.5 : sorted.length <= 24 ? 2.6 : 1.8}
-            fill="var(--accent)"
+            fill={emaLine && !isHov ? 'var(--series-baseline)' : 'var(--accent)'}
+            fillOpacity={emaLine && !isHov ? 0.45 : 1}
             stroke={isHov ? 'var(--text)' : 'var(--surface)'}
             strokeWidth={isHov ? 1.5 : 1}
             onMouseEnter={() => setHoveredStep(p)}
@@ -256,7 +282,7 @@ export const RunMeasurementsChart: React.FC<{
         );
       })}
       <text x={pad.l} y={H - 4} textAnchor="start" fill="var(--text-muted)" fontSize="10.5" fontFamily="var(--mono)">
-        {axisLabel} · {sorted.length} samples{live ? ' · live' : ''}
+        {axisLabel} · {sorted.length} samples{canLog ? ' · log' : ''}{emaLine ? ` · EMA ${emaAlpha}` : ''}{live ? ' · live' : ''}
       </text>
       <text x={W - pad.r} y={H - 4} textAnchor="end" fill="var(--text-secondary)" fontSize="10.5" fontFamily="var(--mono)">
         {stepUnit} {activePt.step}: {metricName}={fmtNum(activePt.value, 6)}
@@ -281,6 +307,8 @@ const RunDetailView: React.FC<{
   }, [metrics, run.spec.metric]);
 
   const [activeMetric, setActiveMetric] = useState<string>(run.spec.metric);
+  const [emaAlpha, setEmaAlpha] = useState<number>(0);
+  const [logScale, setLogScale] = useState<boolean>(false);
   useEffect(() => {
     setActiveMetric(run.spec.metric);
   }, [run.id, run.spec.metric]);
@@ -290,6 +318,7 @@ const RunDetailView: React.FC<{
     () => metrics.filter(p => p.name === selectedMetricName).sort((a, b) => a.step - b.step),
     [metrics, selectedMetricName],
   );
+  const canUseLog = selectedPoints.length >= 2 && selectedPoints.every(p => p.value > 0);
 
   const provenanceLabel = run.evidence_provenance ?? (run.kind === 'imported' ? 'imported' : 'managed');
   const telemetry = job?.telemetry ?? null;
@@ -434,13 +463,38 @@ const RunDetailView: React.FC<{
         ) : (
           <>
             {latestSelectedPoint && (
-              <div className="row metric-latest">
+              <div className="row metric-latest" style={{ justifyContent: 'space-between' }}>
                 <span>
                   Latest ({selectedMetricName}): <strong className="mono">{fmtNum(latestSelectedPoint.value, 6)}</strong>{' '}
                   at {detail.step_provenance === 'observation_order' ? 'observation' : 'step'}{' '}
                   <span className="mono">{latestSelectedPoint.step}</span>
+                  <span> · {selectedPoints.length} point{selectedPoints.length === 1 ? '' : 's'}</span>
                 </span>
-                <span>· {selectedPoints.length} point{selectedPoints.length === 1 ? '' : 's'}</span>
+                {selectedPoints.length >= 2 && (
+                  <span className="chart-ctrl-group" role="group" aria-label="Curve display controls">
+                    {([0, 0.6, 0.85] as const).map(alpha => (
+                      <button
+                        key={alpha}
+                        type="button"
+                        className={`seg-btn${emaAlpha === alpha ? ' active' : ''}`}
+                        aria-pressed={emaAlpha === alpha}
+                        onClick={() => setEmaAlpha(alpha)}
+                      >
+                        {alpha === 0 ? 'Raw' : `EMA ${alpha}`}
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      className={`seg-btn${logScale && canUseLog ? ' active' : ''}`}
+                      aria-pressed={logScale && canUseLog}
+                      disabled={!canUseLog}
+                      title={canUseLog ? 'Toggle logarithmic Y-axis' : 'Log scale requires strictly positive values'}
+                      onClick={() => setLogScale(prev => !prev)}
+                    >
+                      Log
+                    </button>
+                  </span>
+                )}
               </div>
             )}
             <RunMeasurementsChart
@@ -449,6 +503,8 @@ const RunDetailView: React.FC<{
               direction={selectedMetricName === run.spec.metric ? run.spec.direction : undefined}
               live={live}
               stepProvenance={detail.step_provenance}
+              emaAlpha={emaAlpha}
+              logScale={logScale && canUseLog}
             />
           </>
         )}
@@ -481,6 +537,47 @@ const RunDetailView: React.FC<{
           </div>
         ))}
       </div>
+
+      {diag?.error_slices && (diag.error_slices.worst_slices.length > 0 || diag.error_slices.slices.length > 0) && (() => {
+        const ranked = diag.error_slices.worst_slices.length > 0 ? diag.error_slices.worst_slices : diag.error_slices.slices;
+        return (
+          <div className="inspector-section" data-testid="error-slices-panel">
+            <div className="row" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
+              <span className="section-label" style={{ margin: 0 }}>Error slices</span>
+              <span className="muted mono" style={{ fontSize: 11.5 }}>
+                {diag.error_slices.slices.length} slices · {diag.error_slices.source_path}
+              </span>
+            </div>
+            <table className="kv-table error-slices-table">
+              <thead>
+                <tr>
+                  <th>Slice</th>
+                  <th style={{ textAlign: 'right' }}>Count</th>
+                  <th style={{ textAlign: 'right' }}>Metric</th>
+                  <th style={{ textAlign: 'right' }}>Value</th>
+                </tr>
+              </thead>
+              <tbody>
+                {ranked.slice(0, 8).map(entry => (
+                  <tr key={`${entry.slice}-${entry.metric}`}>
+                    <td>
+                      <span className="mono">{entry.slice}</span>
+                      {entry.worst_examples && entry.worst_examples.length > 0 && (
+                        <div className="muted mono" style={{ fontSize: 11 }}>
+                          {entry.worst_examples.slice(0, 2).join(' · ')}
+                        </div>
+                      )}
+                    </td>
+                    <td className="mono">{entry.count}</td>
+                    <td className="mono muted">{entry.metric}</td>
+                    <td className="mono">{fmtNum(entry.value, 4)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        );
+      })()}
 
       {(watchdogTrigger || watchdogEvents.length > 0) && (
         <div className="inspector-section">
@@ -708,10 +805,31 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
 }) => {
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState('all');
+  const [groupReplicates, setGroupReplicates] = useState(false);
+  const [expandedGroups, setExpandedGroups] = useState<Set<string>>(() => new Set());
   const search = query.trim().toLowerCase();
   const visible = runs.filter(run =>
     (filter === 'all' || run.status === filter) &&
-    [run.id, run.name, run.metric].some(field => field.toLowerCase().includes(search)));
+    [run.id, run.name, run.metric, run.seed != null ? `seed ${run.seed}` : ''].some(field => field.toLowerCase().includes(search)));
+  const replicateGroups = useMemo(() => {
+    const groups = new Map<string, RunListItem[]>();
+    for (const run of visible) {
+      const key = `${run.name}::ep${run.protocol_epoch}`;
+      const list = groups.get(key) ?? [];
+      list.push(run);
+      groups.set(key, list);
+    }
+    return [...groups.entries()].map(([key, items]) => {
+      const vals = items.map(primaryValue).filter((v): v is number => v !== null);
+      const mean = vals.length > 0 ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
+      const variance = vals.length > 1 && mean !== null
+        ? vals.reduce((acc, v) => acc + (v - mean) ** 2, 0) / (vals.length - 1)
+        : null;
+      const std = variance !== null ? Math.sqrt(variance) : null;
+      return { key, items, lead: items[0]!, mean, std, count: items.length };
+    });
+  }, [visible]);
+  const hasReplicates = replicateGroups.some(g => g.count > 1);
   const [cancelTarget, setCancelTarget] = useState<RunListItem | null>(null);
   useEffect(() => {
     setCancelTarget(null);
@@ -810,13 +928,25 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
           {slotPool.leased_device_ids.length > 0 && <span>Leased {slotPool.leased_device_ids.join(', ')}</span>}
         </div>}
         <div className="run-filters">
-          <input type="search" placeholder="Filter runs or metrics" aria-label="Find a run or metric"
+          <input type="search" placeholder="Filter runs, metrics, or seed" aria-label="Find a run or metric"
             value={query} onChange={e => setQuery(e.target.value)}/>
           <select aria-label="Run status" value={filter} onChange={e => setFilter(e.target.value)}>
             <option value="all">All statuses</option>
             {[...new Set([...runs.map(r => r.status), filter])].filter(v => v !== 'all').map(v => <option key={v}>{v}</option>)}
           </select>
         </div>
+        {hasReplicates && (
+          <div className="row" style={{ marginBottom: 8, justifyContent: 'space-between' }}>
+            <button
+              type="button"
+              className={`seg-btn${groupReplicates ? ' active' : ''}`}
+              aria-pressed={groupReplicates}
+              onClick={() => setGroupReplicates(prev => !prev)}
+            >
+              {groupReplicates ? `Grouped (${replicateGroups.length})` : `Group replicates (${replicateGroups.length} groups)`}
+            </button>
+          </div>
+        )}
         {/* Run summary list */}
         <div className="inspector-section" style={{ marginTop: 0, paddingTop: 10 }}>
           {runsError && (
@@ -851,72 +981,130 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
             />
           ) : runs.length > 0 ? (
             <div className="run-list" role="list" aria-label="Study runs">
-              {visible.map(run => {
-                const isSelected = selectedRunId === run.id;
-                const isBaseline = baselineRunId === run.id;
-                const isRecommended = recommendedRunId === run.id;
-                const value = primaryValue(run);
-                const delta = !isBaseline && run.status === 'completed' && run.ingestion === 'complete' &&
-                  baseline && baselineValue !== null &&
-                  value !== null && run.study_id === baseline.study_id && run.protocol_epoch === baseline.protocol_epoch &&
-                  run.metric === baseline.metric && run.direction === baseline.direction && hasMatchingEvaluation(run, baseline)
-                  ? value - baselineValue : null;
-                const runJob = jobByRunId.get(run.id);
-                const cancelRequested = Boolean(
-                  runJob?.cancel_requested ||
-                    (runDetailState.detail?.run.id === run.id && runDetailState.detail.job?.cancel_requested),
-                );
-                const eligibleForCancel = run.status === 'active' || run.status === 'queued' || run.status === 'starting' || run.status === 'running';
-                return (
-                  <div key={run.id} role="listitem" className="run-list-item">
-                    <button
-                      type="button"
-                      aria-current={isSelected ? 'true' : undefined}
-                      className={`run-list-row ${isSelected ? 'selected' : ''}`}
-                      onClick={() => onSelectRun(run.id)}
-                    >
-                      <span className="run-row-top">
-                        <span className={`status-dot status-dot-${run.status}`} aria-hidden="true" />
-                        <strong className="run-row-name">{run.name}</strong>
-                        <span className="run-row-status">{run.status}</span>
-                        {cancelRequested && eligibleForCancel && !onCancelRun && (
-                          <span className="muted">cancel requested</span>
-                        )}
-                        {isBaseline && <span className="run-tag">Baseline</span>}
-                        {isRecommended && <span className="run-tag run-tag-ok">Recommended</span>}
-                      </span>
-                      <span className="run-list-metric mono">
-                        {value !== null ? (
-                          <>
-                            <span className="metric-key">{run.metric}=</span>
-                            <span className="metric-val">{fmtNum(value, 5)}</span>
-                          </>
-                        ) : run.ingestion === 'error'
-                          ? 'metrics error'
-                          : eligibleForCancel
-                            ? 'waiting…'
-                            : 'no metrics'}
-                        {delta !== null && Number.isFinite(delta) && (
-                          <span className={`run-delta ${(run.direction === 'minimize' ? delta < 0 : delta > 0) ? 'run-delta-good' : 'muted'}`}>
-                            {' '}· {delta > 0 ? '+' : ''}{fmtNum(delta, 5)} vs baseline
-                          </span>
-                        )}
-                      </span>
-                    </button>
-                    {onCancelRun && eligibleForCancel && (
+              {(() => {
+                const renderRunRow = (run: RunListItem, indented = false) => {
+                  const isSelected = selectedRunId === run.id;
+                  const isBaseline = baselineRunId === run.id;
+                  const isRecommended = recommendedRunId === run.id;
+                  const value = primaryValue(run);
+                  const delta = !isBaseline && run.status === 'completed' && run.ingestion === 'complete' &&
+                    baseline && baselineValue !== null &&
+                    value !== null && run.study_id === baseline.study_id && run.protocol_epoch === baseline.protocol_epoch &&
+                    run.metric === baseline.metric && run.direction === baseline.direction && hasMatchingEvaluation(run, baseline)
+                    ? value - baselineValue : null;
+                  const runJob = jobByRunId.get(run.id);
+                  const cancelRequested = Boolean(
+                    runJob?.cancel_requested ||
+                      (runDetailState.detail?.run.id === run.id && runDetailState.detail.job?.cancel_requested),
+                  );
+                  const eligibleForCancel = run.status === 'active' || run.status === 'queued' || run.status === 'starting' || run.status === 'running';
+                  return (
+                    <div key={run.id} role="listitem" className={`run-list-item${indented ? ' run-list-item-nested' : ''}`}>
                       <button
                         type="button"
-                        className="btn-danger"
-                        aria-label={`Cancel run ${run.id}`}
-                        disabled={busy || cancelRequested}
-                        onClick={() => setCancelTarget(run)}
+                        aria-current={isSelected ? 'true' : undefined}
+                        className={`run-list-row ${isSelected ? 'selected' : ''}`}
+                        onClick={() => onSelectRun(run.id)}
                       >
-                        {cancelRequested ? 'Requested' : 'Cancel'}
+                        <span className="run-row-top">
+                          <span className={`status-dot status-dot-${run.status}`} aria-hidden="true" />
+                          <strong className="run-row-name">{run.name}</strong>
+                          {run.seed != null && <span className="run-row-seed mono">s{run.seed}</span>}
+                          <span className="run-row-status">{run.status}</span>
+                          {cancelRequested && eligibleForCancel && !onCancelRun && (
+                            <span className="muted">cancel requested</span>
+                          )}
+                          {isBaseline && <span className="run-tag">Baseline</span>}
+                          {isRecommended && <span className="run-tag run-tag-ok">Recommended</span>}
+                        </span>
+                        <span className="run-list-metric mono">
+                          {value !== null ? (
+                            <>
+                              <span className="metric-key">{run.metric}=</span>
+                              <span className="metric-val">{fmtNum(value, 5)}</span>
+                            </>
+                          ) : run.ingestion === 'error'
+                            ? 'metrics error'
+                            : eligibleForCancel
+                              ? 'waiting…'
+                              : 'no metrics'}
+                          {delta !== null && Number.isFinite(delta) && (
+                            <span className={`run-delta ${(run.direction === 'minimize' ? delta < 0 : delta > 0) ? 'run-delta-good' : 'muted'}`}>
+                              {' '}· {delta > 0 ? '+' : ''}{fmtNum(delta, 5)} vs baseline
+                            </span>
+                          )}
+                        </span>
                       </button>
-                    )}
-                  </div>
-                );
-              })}
+                      {onCancelRun && eligibleForCancel && (
+                        <button
+                          type="button"
+                          className="btn-danger"
+                          aria-label={`Cancel run ${run.id}`}
+                          disabled={busy || cancelRequested}
+                          onClick={() => setCancelTarget(run)}
+                        >
+                          {cancelRequested ? 'Requested' : 'Cancel'}
+                        </button>
+                      )}
+                    </div>
+                  );
+                };
+
+                if (!groupReplicates) {
+                  return visible.map(run => renderRunRow(run, false));
+                }
+
+                return replicateGroups.map(group => {
+                  if (group.count === 1) return renderRunRow(group.lead, false);
+                  const containsSelected = group.items.some(r => r.id === selectedRunId);
+                  const isOpen = expandedGroups.has(group.key) || containsSelected;
+                  const hasRecommended = group.items.some(r => r.id === recommendedRunId);
+                  const hasBaseline = group.items.some(r => r.id === baselineRunId);
+                  const groupDelta = !hasBaseline && group.mean !== null && baselineValue !== null &&
+                    baseline && group.lead.metric === baseline.metric && group.lead.direction === baseline.direction
+                    ? group.mean - baselineValue : null;
+                  return (
+                    <div key={group.key} className="replicate-group">
+                      <button
+                        type="button"
+                        className="run-list-row replicate-group-row"
+                        aria-expanded={isOpen}
+                        onClick={() => {
+                          setExpandedGroups(prev => {
+                            const next = new Set(prev);
+                            if (next.has(group.key)) next.delete(group.key);
+                            else next.add(group.key);
+                            return next;
+                          });
+                        }}
+                      >
+                        <span className="run-row-top">
+                          <span className="muted mono" aria-hidden="true">{isOpen ? '▾' : '▸'}</span>
+                          <strong className="run-row-name">{group.lead.name}</strong>
+                          <span className="run-tag mono">n={group.count}</span>
+                          {hasBaseline && <span className="run-tag">Baseline</span>}
+                          {hasRecommended && <span className="run-tag run-tag-ok">Recommended</span>}
+                        </span>
+                        <span className="run-list-metric mono">
+                          {group.mean !== null ? (
+                            <>
+                              <span className="metric-key">{group.lead.metric}=</span>
+                              <span className="metric-val">{fmtNum(group.mean, 4)}</span>
+                              {group.std !== null && <span className="muted"> ± {fmtNum(group.std, 4)}</span>}
+                            </>
+                          ) : 'no metrics'}
+                          {groupDelta !== null && Number.isFinite(groupDelta) && (
+                            <span className={`run-delta ${(group.lead.direction === 'minimize' ? groupDelta < 0 : groupDelta > 0) ? 'run-delta-good' : 'muted'}`}>
+                              {' '}· {groupDelta > 0 ? '+' : ''}{fmtNum(groupDelta, 4)} vs baseline
+                            </span>
+                          )}
+                        </span>
+                      </button>
+                      {isOpen && group.items.map(run => renderRunRow(run, true))}
+                    </div>
+                  );
+                });
+              })()}
             </div>
           ) : null}
         </div>
