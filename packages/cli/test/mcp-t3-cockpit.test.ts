@@ -1088,7 +1088,8 @@ test('Stage 3: hard UTF-8 packet byte budgets, non-duplicated text summaries, 10
     assert.ok(Buffer.byteLength(tp1.content[0]!.text, 'utf8') <= 2048);
 
     // 3. Two-way widget handoffs: ui/update-model-context (strict ID sanitization) & templated ui/message + Copy fallback
-    const resRead = await dispatchMcpRequest(host, {
+    const fullHost: McpHost = { ...host, uiMode: 'full' };
+    const resRead = await dispatchMcpRequest(fullHost, {
       jsonrpc: '2.0',
       id: 6,
       method: 'resources/read',

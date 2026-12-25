@@ -256,19 +256,33 @@ function renderData(data) {
     { label: 'Caveats', state: (!rep.caveats || rep.caveats.length === 0) ? 'pass' : 'warn' },
   ]);
 
+  const recIsGroup = rec && typeof rec.replicate_count === 'number' && rec.replicate_count > 1;
+  const recSub = rec
+    ? (recIsGroup
+        ? (rec.replicate_count + '-seed mean · Δ ' + delta + ' · branch ' + rec.name
+            + (typeof rec.representative_value === 'number' ? ' (' + MLStackBridge.fmtNum(rec.representative_value, 4) + ')' : ''))
+        : (rec.name + ' · Δ ' + delta))
+    : 'No eligible winner';
+  const baseIsGroup = base && typeof base.replicate_count === 'number' && base.replicate_count > 1;
+  const baseSub = base
+    ? (baseIsGroup
+        ? (base.replicate_count + '-seed mean · ' + base.name + ' (' + base.provenance + ')')
+        : (base.name + ' (' + base.provenance + ')'))
+    : 'No baseline';
+
   const kpis = [
     {
-      label: 'Baseline',
+      label: baseIsGroup ? ('Baseline (' + base.replicate_count + ' seeds)') : 'Baseline',
       val: base ? MLStackBridge.fmtNum(base.value, 4) : '—',
-      sub: base ? (base.name + ' (' + base.provenance + ')') : 'No baseline',
+      sub: baseSub,
     },
     {
-      label: 'Recommended',
+      label: recIsGroup ? ('Recommended (' + rec.replicate_count + ' seeds)') : 'Recommended',
       val: rec ? MLStackBridge.fmtNum(rec.value, 4) : 'None yet',
-      sub: rec ? (rec.name + ' · Δ ' + delta) : 'No eligible winner',
+      sub: recSub,
     },
     {
-      label: 'Statistical Proof',
+      label: 'Statistical Evidence',
       val: cmp && typeof cmp.probability_of_improvement === 'number'
         ? 'P=' + (cmp.probability_of_improvement * 100).toFixed(1) + '%'
         : '—',

@@ -1,18 +1,15 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import type { MetricPoint } from '@mlstack/contracts';
-import { metricPoints, Store, studyBudgetUsage, type Run } from '@mlstack/engine';
+import { Store } from '@mlstack/engine';
 import {
   buildReportData,
-  type ExperimentResult,
   type ReportData,
   type ReportInput,
   type ReportParetoPoint,
-  type ReportPromotionRecord,
   type ReportTrajectoryPoint,
 } from '@mlstack/evaluate';
-import { buildStudyStatePacket } from '@mlstack/autonomy';
+import { assembleStudyReportData } from '@mlstack/autonomy';
 import { buildStudyReportThemeCss } from './design/tokens.js';
 
 export { buildReportData };
@@ -447,44 +444,7 @@ export function renderStudyReportHtmlFromData(data: ReportData): string {
 
 /** Generate a self-contained offline HTML5 study report directly from `ledger.db`. */
 export function renderStudyReportHtml(store: Store, studyId: string): string {
-  const study = store.study(studyId);
-  const runs = store.runsForStudy(studyId);
-  const usage = studyBudgetUsage(store, studyId);
-  const packet = buildStudyStatePacket(store, studyId);
-
-  const results: ExperimentResult[] = runs.map((run: Run) => {
-    const hasSummary = run.summary_metrics && run.summary_metrics.primary_final !== undefined;
-    let metrics: MetricPoint[] | undefined;
-    if (!hasSummary && run.ingestion === 'complete') {
-      try { metrics = metricPoints(store, run); } catch { metrics = []; }
-    }
-    return { run, ...(metrics !== undefined ? { metrics } : {}) };
-  });
-
-  const promotions: ReportPromotionRecord[] = store
-    .events({ aggregate_id: studyId, type: 'study.candidate_promoted', limit: 50 })
-    .map(e => {
-      const p = (e.payload ?? {}) as Record<string, unknown>;
-      return {
-        promoted_run_id: typeof p.promoted_run_id === 'string' ? p.promoted_run_id : null,
-        observed_distinct_seeds: typeof p.observed_distinct_seeds === 'number' ? p.observed_distinct_seeds : null,
-        required_seeds: typeof p.required_seeds === 'number' ? p.required_seeds : null,
-        delta: typeof p.delta === 'number' ? p.delta : null,
-        created_at: e.created_at,
-      };
-    });
-
-  const data = buildReportData({
-    study,
-    results,
-    total_wall_time_sec: usage.total_wall_time_sec,
-    best_run: packet.best_run ? { metric: packet.best_run.metric, value: packet.best_run.value } : null,
-    stagnation_count: packet.search_guidance.stagnation_count,
-    eval_peeks: packet.eval_peeks,
-    eval_peeks_warning: packet.search_guidance.eval_peeks_warning,
-    promotions,
-  });
-
+  const data = assembleStudyReportData(store, studyId);
   return renderStudyReportHtmlFromData(data);
 }
 

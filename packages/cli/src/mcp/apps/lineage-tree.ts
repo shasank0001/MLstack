@@ -193,7 +193,7 @@ function renderData(data) {
       + '</g>';
   }).join('');
 
-  $('tree-wrap').innerHTML = '<svg viewBox="0 0 ' + width + ' ' + height + '" style="min-width:' + Math.min(width, 640) + 'px;width:100%;height:auto;display:block">'
+  $('tree-wrap').innerHTML = '<svg viewBox="0 0 ' + width + ' ' + height + '" width="' + width + '" height="' + height + '" style="width:' + width + 'px;max-width:none;height:' + height + 'px;display:block">'
     + edgeSvg + nodeSvg + '</svg>';
 
   if (typeof $('tree-wrap').querySelectorAll === 'function') {

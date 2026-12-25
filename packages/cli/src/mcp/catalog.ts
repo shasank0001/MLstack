@@ -1,10 +1,23 @@
 import {
   COMPARE_VIEW_URI,
   DECISION_REPORT_URI,
+  isMcpAppUriEnabled,
   LINEAGE_TREE_URI,
   RUN_CARD_URI,
   STUDY_DASHBOARD_URI,
+  type McpAppUiMode,
 } from './apps/index.js';
+
+export type McpUiMode = McpAppUiMode;
+export const DEFAULT_MCP_UI_MODE: McpUiMode = 'minimal';
+
+export function parseMcpUiMode(raw: unknown): McpUiMode {
+  if (raw === undefined || raw === null || raw === '') return DEFAULT_MCP_UI_MODE;
+  if (raw === 'minimal' || raw === 'full' || raw === 'none') return raw;
+  throw new Error(
+    `Invalid MCP UI mode "${String(raw)}": expected "minimal", "full", or "none".`,
+  );
+}
 
 export const MCP_PROTOCOL_VERSION = '2025-03-26';
 export const MCP_SUPPORTED_PROTOCOL_VERSIONS = ['2025-06-18', '2025-03-26'] as const;
@@ -17,7 +30,8 @@ export const EXTERNAL_MCP_INSTRUCTIONS = [
   'Always pass the absolute `project_root` of the active repository on every tool call; never edit `.mlstack/` directly.',
   'Never launch training or evaluation directly via shell commands — propose runs with `mlstack_run_propose` instead.',
   'Approvals, unlocks, and branch applies require explicit human confirmation via `mlctl ... --dialog` (or `mlctl approve-remote`); never retry a declined approval in the same turn.',
-  'Use `mlstack_doctor`, `mlstack_status`, `mlstack_study_show`, `mlstack_run_tree`, `mlstack_run_show`, `mlstack_run_cancel`, `mlstack_compare`, `mlstack_decision_preview`, `mlstack_run_diff`, `mlstack_logs`, `mlstack_events`, and `mlstack_study_report` to monitor and review outcomes (report exit, ingestion, capture, and sink status separately).',
+  'Use `mlstack_doctor`, `mlstack_status`, `mlstack_study_show`, `mlstack_run_tree`, `mlstack_run_show`, `mlstack_run_cancel`, `mlstack_compare`, `mlstack_decision_preview`, `mlstack_run_metrics`, `mlstack_report_data`, `mlstack_run_diff`, `mlstack_logs`, `mlstack_events`, and `mlstack_study_report` to monitor and review outcomes (report exit, ingestion, capture, and sink status separately).',
+  'For visual analysis and research reports, fetch deterministic evidence via `mlstack_report_data`, `mlstack_compare`, and `mlstack_run_metrics`, then render clean self-contained HTML visualizations via the host HTML viewer (`html_preview` + `html_render` in T3 Code) following the `ml-visualization` skill.',
 ].join('\n');
 
 export type McpUiVisibility = 'model' | 'app';
@@ -112,13 +126,30 @@ function withProjectRootSchema(
   };
 }
 
+function uiMetaForMode(
+  uiMode: McpUiMode,
+  visibility: readonly McpUiVisibility[],
+  resourceUri?: string,
+): McpToolUiMeta {
+  if (resourceUri && isMcpAppUriEnabled(resourceUri, uiMode)) {
+    return { ui: { resourceUri, visibility } };
+  }
+  return { ui: { visibility } };
+}
+
 /**
  * Core MLStack MCP tool catalog shared by `mlctl mcp` (stdio) and `mlstackd` (HTTP).
  * Strictly read-only queries, interactive/draft study operations, run proposals, and HTML report
  * generation — NEVER exposes approval, launch, unlock-approval, apply, or shell execution.
  */
-export function buildCoreMcpTools(options: { requireProjectRoot: boolean }): McpToolDefinition[] {
+export function buildCoreMcpTools(options: {
+  requireProjectRoot: boolean;
+  uiMode?: McpUiMode;
+}): McpToolDefinition[] {
   const reqRoot = options.requireProjectRoot;
+  const uiMode: McpUiMode = options.uiMode ?? DEFAULT_MCP_UI_MODE;
+  const ui = (visibility: readonly McpUiVisibility[], resourceUri?: string) =>
+    uiMetaForMode(uiMode, visibility, resourceUri);
   const tools: McpToolDefinition[] = [
     {
       name: 'mlstack_status',
@@ -131,7 +162,7 @@ export function buildCoreMcpTools(options: { requireProjectRoot: boolean }): Mcp
         destructiveHint: false,
         idempotentHint: true,
       },
-      _meta: { ui: { resourceUri: STUDY_DASHBOARD_URI, visibility: ['model', 'app'] } },
+      _meta: ui(['model', 'app'], STUDY_DASHBOARD_URI),
       inputSchema: withProjectRootSchema(reqRoot, {
         study_id: { type: 'string', description: 'Optional study ID filter.' },
       }),
@@ -180,7 +211,7 @@ export function buildCoreMcpTools(options: { requireProjectRoot: boolean }): Mcp
         destructiveHint: false,
         idempotentHint: true,
       },
-      _meta: { ui: { resourceUri: STUDY_DASHBOARD_URI, visibility: ['model', 'app'] } },
+      _meta: ui(['model', 'app'], STUDY_DASHBOARD_URI),
       inputSchema: withProjectRootSchema(
         reqRoot,
         {
@@ -295,7 +326,7 @@ export function buildCoreMcpTools(options: { requireProjectRoot: boolean }): Mcp
         destructiveHint: false,
         idempotentHint: false,
       },
-      _meta: { ui: { resourceUri: RUN_CARD_URI, visibility: ['model'] } },
+      _meta: ui(['model'], RUN_CARD_URI),
       inputSchema: withProjectRootSchema(
         reqRoot,
         {
@@ -321,7 +352,7 @@ export function buildCoreMcpTools(options: { requireProjectRoot: boolean }): Mcp
         destructiveHint: false,
         idempotentHint: false,
       },
-      _meta: { ui: { resourceUri: RUN_CARD_URI, visibility: ['model'] } },
+      _meta: ui(['model'], RUN_CARD_URI),
       inputSchema: withProjectRootSchema(
         reqRoot,
         {
@@ -362,7 +393,7 @@ export function buildCoreMcpTools(options: { requireProjectRoot: boolean }): Mcp
         destructiveHint: false,
         idempotentHint: true,
       },
-      _meta: { ui: { resourceUri: RUN_CARD_URI, visibility: ['model', 'app'] } },
+      _meta: ui(['model', 'app'], RUN_CARD_URI),
       inputSchema: withProjectRootSchema(
         reqRoot,
         {
@@ -388,7 +419,7 @@ export function buildCoreMcpTools(options: { requireProjectRoot: boolean }): Mcp
         destructiveHint: false,
         idempotentHint: true,
       },
-      _meta: { ui: { resourceUri: LINEAGE_TREE_URI, visibility: ['model', 'app'] } },
+      _meta: ui(['model', 'app'], LINEAGE_TREE_URI),
       inputSchema: withProjectRootSchema(reqRoot, {
         study_id: { type: 'string', description: 'Optional study ID filter.' },
         limit: {
@@ -407,7 +438,7 @@ export function buildCoreMcpTools(options: { requireProjectRoot: boolean }): Mcp
     {
       name: 'mlstack_run_metrics',
       description:
-        'Read bounded downsampled metric series for one or more runs (widget-only read helper).',
+        'Read bounded downsampled metric series for one or more runs (read-only; usable directly by agents for custom visualizations and by live monitoring widgets).',
       requiredScope: 'read',
       annotations: {
         title: 'Run Metric Series',
@@ -415,7 +446,7 @@ export function buildCoreMcpTools(options: { requireProjectRoot: boolean }): Mcp
         destructiveHint: false,
         idempotentHint: true,
       },
-      _meta: { ui: { visibility: ['app'] } },
+      _meta: { ui: { visibility: ['model', 'app'] } },
       inputSchema: withProjectRootSchema(
         reqRoot,
         {
@@ -427,14 +458,94 @@ export function buildCoreMcpTools(options: { requireProjectRoot: boolean }): Mcp
             description: 'Run IDs to fetch metric series for.',
           },
           metric: { type: 'string', description: 'Optional metric name filter.' },
+          all_metrics: {
+            type: 'boolean',
+            description:
+              'When true and `metric` is omitted, return bounded series for up to 8 recorded metrics per run (default: false).',
+          },
           max_points: {
             type: 'integer',
             minimum: 10,
             maximum: 500,
-            description: 'Maximum points returned per run/metric series (default 200).',
+            description: 'Maximum points returned per run/metric series (default 120, max 500).',
           },
         },
         ['run_ids'],
+      ),
+    },
+    {
+      name: 'mlstack_report_data',
+      description:
+        'Assemble bounded, strictly read-only structured study report evidence (summary, matched-seed comparisons, training curves, compute/integrity stats, caveats, lineage, enriched runs, and reproducibility metadata) without writing any files. Ideal for generating custom HTML visualizations and research reports.',
+      requiredScope: 'read',
+      annotations: {
+        title: 'Structured Study Report Data',
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+      },
+      _meta: { ui: { visibility: ['model', 'app'] } },
+      inputSchema: withProjectRootSchema(
+        reqRoot,
+        {
+          study_id: { type: 'string', description: 'Target study ID.' },
+          sections: {
+            type: 'array',
+            items: {
+              type: 'string',
+              enum: [
+                'summary',
+                'comparisons',
+                'training_curves',
+                'compute',
+                'caveats',
+                'lineage',
+                'runs',
+                'reproducibility',
+              ],
+            },
+            minItems: 1,
+            maxItems: 8,
+            description:
+              'Report sections to include (default: ["summary","comparisons","training_curves","compute","caveats"]).',
+          },
+          max_points: {
+            type: 'integer',
+            minimum: 10,
+            maximum: 500,
+            description: 'Maximum downsampled points per training curve series (default 120, max 500).',
+          },
+          max_runs: {
+            type: 'integer',
+            minimum: 1,
+            maximum: 200,
+            description: 'Maximum run rows returned when the `runs` section is selected (default 60).',
+          },
+          baseline_run_ids: {
+            type: 'array',
+            items: { type: 'string' },
+            minItems: 1,
+            maxItems: 50,
+            description: 'Optional explicit baseline run IDs for a custom matched comparison.',
+          },
+          candidate_run_ids: {
+            type: 'array',
+            items: { type: 'string' },
+            minItems: 1,
+            maxItems: 50,
+            description: 'Optional explicit candidate run IDs for a custom matched comparison.',
+          },
+          aggregation: {
+            type: 'string',
+            enum: ['final', 'best', 'mean'],
+            description: 'Aggregation point for optional custom comparison (default: final).',
+          },
+          metric: {
+            type: 'string',
+            description: 'Optional metric name filter for `training_curves`.',
+          },
+        },
+        ['study_id'],
       ),
     },
     {
@@ -538,7 +649,7 @@ export function buildCoreMcpTools(options: { requireProjectRoot: boolean }): Mcp
         destructiveHint: false,
         idempotentHint: true,
       },
-      _meta: { ui: { resourceUri: COMPARE_VIEW_URI, visibility: ['model', 'app'] } },
+      _meta: ui(['model', 'app'], COMPARE_VIEW_URI),
       inputSchema: withProjectRootSchema(
         reqRoot,
         {
@@ -561,7 +672,7 @@ export function buildCoreMcpTools(options: { requireProjectRoot: boolean }): Mcp
         destructiveHint: false,
         idempotentHint: true,
       },
-      _meta: { ui: { resourceUri: DECISION_REPORT_URI, visibility: ['model', 'app'] } },
+      _meta: ui(['model', 'app'], DECISION_REPORT_URI),
       inputSchema: withProjectRootSchema(
         reqRoot,
         {
@@ -746,7 +857,7 @@ export function buildCoreMcpTools(options: { requireProjectRoot: boolean }): Mcp
         destructiveHint: false,
         idempotentHint: true,
       },
-      _meta: { ui: { resourceUri: DECISION_REPORT_URI, visibility: ['model'] } },
+      _meta: ui(['model'], DECISION_REPORT_URI),
       inputSchema: withProjectRootSchema(
         reqRoot,
         {

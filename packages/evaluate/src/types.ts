@@ -219,6 +219,7 @@ export interface ReportEpochSeries {
 export interface ReportRunRow {
   id: string;
   name: string;
+  seed?: number | null;
   parent_run_id: string | null;
   protocol_epoch: number;
   status: RunStatus;
@@ -226,6 +227,8 @@ export interface ReportRunRow {
   delta_vs_parent: number | null;
   wall_time_sec: number | null;
   peak_vram_mib: number | null;
+  source_digest?: string | null;
+  evidence_provenance?: string | null;
   diff_stats: DiffStats | null;
   flags: string[];
   is_root: boolean;

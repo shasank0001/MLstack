@@ -23,8 +23,11 @@ import {
 } from '@mlstack/engine';
 import {
   buildDecisionReportPreview,
+  buildStructuredReportEvidence,
   buildStudyStatePacket,
   compareRunsStatistical,
+  REPORT_EVIDENCE_SECTIONS,
+  type ReportEvidenceSection,
 } from '@mlstack/autonomy';
 import { inspectMachineDoctor } from '../doctor.js';
 import {
@@ -65,6 +68,7 @@ import {
 import {
   assertSafeMcpCatalog,
   buildCoreMcpTools,
+  DEFAULT_MCP_UI_MODE,
   FORBIDDEN_APPROVAL_TOOL_RE,
   MCP_PROTOCOL_VERSION,
   MCP_SUPPORTED_PROTOCOL_VERSIONS,
@@ -170,8 +174,9 @@ function buildNextActions(status: ReturnType<typeof opStatus>, recentRuns: Retur
 }
 
 export function listToolsForHost(host: McpHost): McpToolDefinition[] {
+  const uiMode = host.uiMode ?? DEFAULT_MCP_UI_MODE;
   const allTools = [
-    ...buildCoreMcpTools({ requireProjectRoot: host.requireProjectRoot }),
+    ...buildCoreMcpTools({ requireProjectRoot: host.requireProjectRoot, uiMode }),
     ...(host.extraTools ?? []),
   ];
   assertSafeMcpCatalog(allTools);
@@ -293,6 +298,7 @@ export async function dispatchMcpRequest(
         error: { code: -32003, message: error instanceof Error ? error.message : String(error) },
       };
     }
+    const uiMode = host.uiMode ?? DEFAULT_MCP_UI_MODE;
     return {
       jsonrpc: '2.0',
       id,
@@ -301,9 +307,13 @@ export async function dispatchMcpRequest(
         capabilities: {
           tools: { listChanged: false },
           resources: { subscribe: false, listChanged: false },
-          extensions: {
-            [MCP_APP_EXTENSION_ID]: {},
-          },
+          ...(uiMode !== 'none'
+            ? {
+                extensions: {
+                  [MCP_APP_EXTENSION_ID]: {},
+                },
+              }
+            : {}),
         },
         serverInfo: { name: 'mlstack-mcp', version: '2.0.0' },
         instructions: host.instructions,
@@ -362,11 +372,12 @@ export async function dispatchMcpRequest(
         error: { code: -32003, message: error instanceof Error ? error.message : String(error) },
       };
     }
+    const uiMode = host.uiMode ?? DEFAULT_MCP_UI_MODE;
     return {
       jsonrpc: '2.0',
       id,
       result: {
-        resources: listMcpAppResources(),
+        resources: listMcpAppResources(uiMode),
       },
     };
   }
@@ -386,7 +397,8 @@ export async function dispatchMcpRequest(
     if (!uri) {
       return { jsonrpc: '2.0', id, error: { code: -32602, message: 'uri is required' } };
     }
-    const resource = readMcpAppResource(uri);
+    const uiMode = host.uiMode ?? DEFAULT_MCP_UI_MODE;
+    const resource = readMcpAppResource(uri, uiMode);
     if (!resource) {
       return { jsonrpc: '2.0', id, error: { code: -32002, message: `Unknown MCP resource: ${uri}` } };
     }
@@ -1015,41 +1027,120 @@ export async function dispatchMcpRequest(
         if (runIds.length > 20) return errTool('run_ids may contain at most 20 run IDs');
         const metricFilter =
           typeof args.metric === 'string' && args.metric.trim() ? args.metric.trim() : null;
+        const allMetrics = args.all_metrics === true && !metricFilter;
         const maxPoints =
           typeof args.max_points === 'number' && Number.isFinite(args.max_points)
             ? Math.max(10, Math.min(500, Math.floor(args.max_points)))
-            : 200;
+            : 120;
         const series = host.withReadStore(resolved.projectRoot, store =>
-          runIds.map(runId => {
+          runIds.flatMap(runId => {
             const run = store.run(runId);
             const raw =
               run.ingestion === 'complete' ? metricPoints(store, run) : readLiveMetrics(store, run);
             const metricNames = [...new Set(raw.map(p => p.name))].sort();
-            const targetMetric = metricFilter ?? run.spec.metric;
-            const filtered = raw
-              .filter(p => p.name === targetMetric)
-              .sort((a, b) => a.step - b.step);
-            const sampled = downsampleSeries(filtered, maxPoints);
-            return {
-              run_id: run.id,
-              study_id: run.study_id,
-              name: run.spec.name,
-              status: run.status,
-              primary_metric: run.spec.metric,
-              direction: run.spec.direction,
-              metric: targetMetric,
-              available_metrics: metricNames,
-              total_points: filtered.length,
-              truncated: sampled.truncated,
-              points: sampled.points.map(p => ({
-                step: p.step,
-                value: p.value,
-                timestamp: p.timestamp,
-              })),
-            };
+            const targetMetrics = allMetrics
+              ? (metricNames.length > 0 ? metricNames.slice(0, 8) : [run.spec.metric])
+              : [metricFilter ?? run.spec.metric];
+            return targetMetrics.map(targetMetric => {
+              const filtered = raw
+                .filter(p => p.name === targetMetric)
+                .sort((a, b) => a.step - b.step);
+              const sampled = downsampleSeries(filtered, maxPoints);
+              return {
+                run_id: run.id,
+                study_id: run.study_id,
+                name: run.spec.name,
+                seed: run.spec.seed ?? null,
+                status: run.status,
+                primary_metric: run.spec.metric,
+                direction: run.spec.direction,
+                metric: targetMetric,
+                available_metrics: metricNames,
+                total_points: filtered.length,
+                truncated: sampled.truncated,
+                points: sampled.points.map(p => ({
+                  step: p.step,
+                  value: p.value,
+                  timestamp: p.timestamp,
+                })),
+              };
+            });
           }),
         );
         return okTool({ project_root: resolved.projectRoot, series });
+      }
+
+      case 'mlstack_report_data': {
+        const resolved = await host.resolveProject(args);
+        const studyId = typeof args.study_id === 'string' ? args.study_id.trim() : '';
+        if (!studyId) return errTool('study_id is required');
+
+        let sections: ReportEvidenceSection[] | undefined;
+        if (args.sections !== undefined) {
+          if (!Array.isArray(args.sections) || args.sections.length === 0) {
+            return errTool('sections must be a non-empty array of valid section names');
+          }
+          const validSet = new Set<string>(REPORT_EVIDENCE_SECTIONS);
+          const parsed: ReportEvidenceSection[] = [];
+          for (const entry of args.sections) {
+            if (typeof entry !== 'string' || !validSet.has(entry.trim())) {
+              return errTool(
+                `Invalid report section "${String(entry)}": expected one of ${REPORT_EVIDENCE_SECTIONS.join(', ')}`,
+              );
+            }
+            parsed.push(entry.trim() as ReportEvidenceSection);
+          }
+          sections = parsed;
+        }
+
+        const maxPoints =
+          typeof args.max_points === 'number' && Number.isFinite(args.max_points)
+            ? Math.max(10, Math.min(500, Math.floor(args.max_points)))
+            : 120;
+        const maxRuns =
+          typeof args.max_runs === 'number' && Number.isFinite(args.max_runs)
+            ? Math.max(1, Math.min(200, Math.floor(args.max_runs)))
+            : 60;
+        const metricFilter =
+          typeof args.metric === 'string' && args.metric.trim() ? args.metric.trim() : undefined;
+        const baselineRunIds =
+          args.baseline_run_ids !== undefined
+            ? asStringArray(args.baseline_run_ids, 'baseline_run_ids')
+            : undefined;
+        const candidateRunIds =
+          args.candidate_run_ids !== undefined
+            ? asStringArray(args.candidate_run_ids, 'candidate_run_ids')
+            : undefined;
+        if (baselineRunIds && baselineRunIds.length > 50) {
+          return errTool('baseline_run_ids may contain at most 50 run IDs');
+        }
+        if (candidateRunIds && candidateRunIds.length > 50) {
+          return errTool('candidate_run_ids may contain at most 50 run IDs');
+        }
+        const agg =
+          args.aggregation === 'best' || args.aggregation === 'mean' || args.aggregation === 'final'
+            ? args.aggregation
+            : 'final';
+
+        const evidence = host.withReadStore(resolved.projectRoot, store =>
+          buildStructuredReportEvidence(store, studyId, {
+            sections,
+            maxPoints,
+            maxRuns,
+            baselineRunIds,
+            candidateRunIds,
+            aggregation: agg,
+            metric: metricFilter,
+            includeLiveMetrics: true,
+            sanitizeText: sanitizePublicLogText,
+          }),
+        );
+        return okTool({
+          project_root: resolved.projectRoot,
+          ...evidence,
+          visualization_hint:
+            'Render tailored, self-contained HTML visualizations using these verified numbers via html_preview + html_render (in T3 Code) following the ml-visualization skill.',
+        });
       }
 
       case 'mlstack_run_import': {
@@ -1229,7 +1320,19 @@ export async function dispatchMcpRequest(
               }
             }
           }
-          return compareRunsStatistical(store, baselineIds, candidateIds, { aggregation: agg });
+          const raw = compareRunsStatistical(store, baselineIds, candidateIds, { aggregation: agg });
+          const nameOf = (rid: string) => {
+            try {
+              return store.run(rid).spec.name;
+            } catch {
+              return null;
+            }
+          };
+          return {
+            ...raw,
+            baseline_values: raw.baseline_values.map(v => ({ ...v, name: nameOf(v.run_id) })),
+            candidate_values: raw.candidate_values.map(v => ({ ...v, name: nameOf(v.run_id) })),
+          };
         });
         return okTool({ project_root: resolved.projectRoot, ...comparison });
       }

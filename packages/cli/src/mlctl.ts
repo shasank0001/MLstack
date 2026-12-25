@@ -134,7 +134,7 @@ Commands (read-only commands read .mlstack/ledger.db directly in WAL mode):
   mlctl challenge show <challenge_id>
   mlctl challenge verify-and-run --receipt <token-or-file> [--trust-store <path>]
   mlctl approve-remote [<challenge-token-or-file>] [--ssh <user@host> --challenge <id> --remote-project <dir> [--remote-mlctl <cmd>]] [--key <path>] [--passphrase-dialog] --dialog
-  mlctl mcp [--project <dir>]... [--access read|write]
+  mlctl mcp [--project <dir>]... [--access read|write] [--ui minimal|full|none]
   mlctl integrate antigravity [--scope project|global] [--project <dir>] [--shared] [--enable-training-guard] [--dry-run] [--force]
   mlctl integrate t3code --print [--project <dir>] [--write-t3-json] [--remote] [--dry-run] [--force]
   mlctl integrate --skills codex|claude [--scope project|global] [--project <dir>] [--shared] [--dry-run] [--force]
@@ -237,6 +237,7 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
       options: {
         project: { type: 'string', multiple: true },
         access: { type: 'string' },
+        ui: { type: 'string' },
         help: { type: 'boolean', short: 'h', default: false },
       },
     });
@@ -244,7 +245,7 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
       return {
         code: 0,
         output: {
-          help: `mlctl mcp — MLStack stdio MCP server for external coding agents (T3 Code, Antigravity, CLI)\n\nUsage:\n  mlctl mcp [--project <dir>]... [--access read|write]\n\nOptions:\n  --project <dir>         Pin allowed project root (repeatable; exact canonical match)\n  --access <read|write>   Access profile (default: write; "read" disables all write/proposal/control tools)\n  -h, --help              Show this help\n`,
+          help: `mlctl mcp — MLStack stdio MCP server for external coding agents (T3 Code, Antigravity, CLI)\n\nUsage:\n  mlctl mcp [--project <dir>]... [--access read|write] [--ui minimal|full|none]\n\nOptions:\n  --project <dir>           Pin allowed project root (repeatable; exact canonical match)\n  --access <read|write>     Access profile (default: write; "read" disables all write/proposal/control tools)\n  --ui <minimal|full|none>  MCP App widget mode (default: minimal — live monitoring & run cards only; "full" enables all 5 widgets; "none" returns structured data only)\n  -h, --help                Show this help\n`,
         },
       };
     }
@@ -255,9 +256,14 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
     if (rawAccess !== undefined && rawAccess !== 'read' && rawAccess !== 'write') {
       throw new Error(`Invalid --access value "${rawAccess}": expected "read" or "write".`);
     }
+    const rawUi = mcpArgs.values.ui?.trim();
+    if (rawUi !== undefined && rawUi !== 'minimal' && rawUi !== 'full' && rawUi !== 'none') {
+      throw new Error(`Invalid --ui value "${rawUi}": expected "minimal", "full", or "none".`);
+    }
     await runStdioMcpServer({
       pinnedProjects: mcpArgs.values.project ?? [],
       accessMode: rawAccess ?? 'write',
+      ...(rawUi ? { uiMode: rawUi } : {}),
     });
     return { code: 0, output: undefined };
   }

@@ -660,6 +660,30 @@ export function summarizeToolPayload(
       break;
     }
 
+    case 'mlstack_report_data': {
+      const sections = asArr(p.sections_included).map(s => safeToken(s, 24));
+      const summary = asObj(p.summary);
+      const cmp = asObj(asObj(p.comparisons).primary);
+      const curves = asArr(asObj(p.training_curves).series);
+      const cavs = asArr(asObj(p.caveats).items);
+      lines.push(
+        `Report data (${safeToken(p.study_id)}): sections=[${sections.join(', ')}] · digest=${safeToken(p.evidence_digest, 12)}.`,
+      );
+      if (summary.metric) {
+        lines.push(
+          `metric=${safeToken(summary.metric)} (${safeToken(summary.direction)}) · best=${fmtNum(summary.best_value)} · runs=${String(summary.runs_total ?? '—')}`,
+        );
+      }
+      if (typeof cmp.delta === 'number') {
+        lines.push(
+          `primary comparison: delta=${fmtNum(cmp.delta)} · tier=${safeToken(cmp.comparability_tier)} · n=${String(cmp.n ?? '—')}`,
+        );
+      }
+      if (curves.length > 0) lines.push(`training_curves: ${curves.length} series`);
+      if (cavs.length > 0) lines.push(`caveats (${cavs.length}): ${safeQuoted(cavs[0], 140)}`);
+      break;
+    }
+
     case 'mlstack_memory': {
       const recs = asArr(p.records);
       lines.push(

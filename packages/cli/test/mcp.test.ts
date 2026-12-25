@@ -175,6 +175,7 @@ test('mlctl mcp stdio enforces tool allowlist, stdout purity, project_root pin, 
       'mlstack_run_show',
       'mlstack_run_tree',
       'mlstack_run_metrics',
+      'mlstack_report_data',
       'mlstack_run_import',
       'mlstack_checkpoint_eval',
       'mlstack_run_cancel',
@@ -1055,7 +1056,8 @@ test('Phase 8A.1: read-only MCP tools (doctor, study_show, run_tree, run_metrics
         }
       ).tools;
       const byName = new Map(tools.map(t => [t.name, t]));
-      assert.deepEqual(byName.get('mlstack_run_metrics')?._meta.ui.visibility, ['app']);
+      assert.deepEqual(byName.get('mlstack_run_metrics')?._meta.ui.visibility, ['model', 'app']);
+      assert.deepEqual(byName.get('mlstack_report_data')?._meta.ui.visibility, ['model', 'app']);
       assert.deepEqual(byName.get('mlstack_run_propose')?._meta.ui.visibility, ['model']);
       assert.deepEqual(byName.get('mlstack_study_show')?._meta.ui.visibility, ['model', 'app']);
 
@@ -1285,7 +1287,7 @@ test('Phase 8C.1: MCP Apps resources/list, resources/read, offline CSP complianc
   const work = realpathSync(mkdtempSync(join(tmpdir(), 'mlstack-8c1-')));
   try {
     const project = makeTempProject(work, 'proj');
-    const client = new StdioMcpClient(['--project', project]);
+    const client = new StdioMcpClient(['--project', project, '--ui', 'full']);
     try {
       const init = await client.request('initialize', { protocolVersion: '2025-06-18', capabilities: {} });
       const caps = (
@@ -1802,7 +1804,7 @@ test('MCP dashboard scoping, stale-response guard, accurate row/status counts, a
       store.close();
     }
 
-    const client = new StdioMcpClient(['--project', project]);
+    const client = new StdioMcpClient(['--project', project, '--ui', 'full']);
     let dashboardHtml = '';
     let decisionHtml = '';
     let unfilteredStatus: Record<string, unknown> = {};
@@ -2197,6 +2199,164 @@ test('MCP dashboard scoping, stale-response guard, accurate row/status counts, a
     });
     assert.equal(dec.getEl('refresh-btn').disabled, false);
     assert.equal(dec.getEl('refresh-btn').textContent, 'Refresh');
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test('Phase 2: --ui minimal|full|none presentation modes, model-visible mlstack_run_metrics, and read-only mlstack_report_data', async () => {
+  const work = realpathSync(mkdtempSync(join(tmpdir(), 'mlstack-phase2-mcp-')));
+  try {
+    const project = makeTempProject(work, 'proj');
+    const store = new Store(project);
+    let studyId = '';
+    let baseId = '';
+    let candId = '';
+    try {
+      opInit(store);
+      studyId = createStudy(store, 'Phase 2 Study', 'Verify minimal UI mode & structured report data').id;
+      const base = importExternalRun(store, studyId, {
+        schema_version: 1,
+        name: 'baseline-s101',
+        metric: 'val_acc',
+        direction: 'maximize',
+        seed: 101,
+        protocol: { dataset: 'cifar10', split: 'val', evaluation: 'acc' },
+        metrics: [
+          { name: 'train_loss', step: 1, value: 1.5 },
+          { name: 'train_loss', step: 2, value: 0.9 },
+          { name: 'val_acc', step: 2, value: 0.887 },
+        ],
+      });
+      adoptBaselineRun(store, studyId, base.id);
+      const cand = importExternalRun(store, studyId, {
+        schema_version: 1,
+        name: 'candidate-s101',
+        metric: 'val_acc',
+        direction: 'maximize',
+        seed: 101,
+        protocol: { dataset: 'cifar10', split: 'val', evaluation: 'acc' },
+        metrics: [
+          { name: 'train_loss', step: 1, value: 1.3 },
+          { name: 'train_loss', step: 2, value: 0.6 },
+          { name: 'val_acc', step: 2, value: 0.916 },
+        ],
+      });
+      baseId = base.id;
+      candId = cand.id;
+    } finally {
+      store.close();
+    }
+
+    // 1. Invalid --ui value rejected
+    await assert.rejects(() => runMlctl(['mcp', '--ui', 'fancy']), /Invalid --ui value/);
+
+    // 2. Default (--ui minimal): only study-dashboard & run-card attached/listed; compare/decision/lineage have no resourceUri
+    const minClient = new StdioMcpClient(['--project', project, '--access', 'read']);
+    try {
+      const init = await minClient.request('initialize', { protocolVersion: '2025-06-18', capabilities: {} });
+      const caps = (init.result as { capabilities: { extensions?: Record<string, unknown> } }).capabilities;
+      assert.ok(caps.extensions?.['io.modelcontextprotocol/ui']);
+      minClient.notify('notifications/initialized');
+
+      const toolsRes = await minClient.request('tools/list');
+      const tools = (
+        toolsRes.result as {
+          tools: Array<{ name: string; _meta?: { ui?: { resourceUri?: string; visibility?: string[] } } }>;
+        }
+      ).tools;
+      const byName = new Map(tools.map(t => [t.name, t]));
+      assert.equal(byName.get('mlstack_status')?._meta?.ui?.resourceUri, 'ui://mlstack/study-dashboard');
+      assert.equal(byName.get('mlstack_study_show')?._meta?.ui?.resourceUri, 'ui://mlstack/study-dashboard');
+      assert.equal(byName.get('mlstack_run_show')?._meta?.ui?.resourceUri, 'ui://mlstack/run-card');
+      assert.equal(byName.get('mlstack_compare')?._meta?.ui?.resourceUri, undefined);
+      assert.equal(byName.get('mlstack_decision_preview')?._meta?.ui?.resourceUri, undefined);
+      assert.equal(byName.get('mlstack_run_tree')?._meta?.ui?.resourceUri, undefined);
+      assert.deepEqual(byName.get('mlstack_run_metrics')?._meta?.ui?.visibility, ['model', 'app']);
+      assert.deepEqual(byName.get('mlstack_report_data')?._meta?.ui?.visibility, ['model', 'app']);
+
+      const resList = await minClient.request('resources/list');
+      const uris = (resList.result as { resources: Array<{ uri: string }> }).resources.map(r => r.uri);
+      assert.deepEqual(uris, ['ui://mlstack/study-dashboard', 'ui://mlstack/run-card']);
+      const blockedRead = await minClient.request('resources/read', { uri: 'ui://mlstack/compare-view' });
+      assert.equal((blockedRead.error as { code: number }).code, -32002);
+
+      // 3. mlstack_run_metrics with all_metrics: true works in --access read and returns seed
+      const metricsRes = await minClient.request('tools/call', {
+        name: 'mlstack_run_metrics',
+        arguments: { project_root: project, run_ids: [baseId, candId], all_metrics: true, max_points: 60 },
+      });
+      const metricsData = metricsRes.result as {
+        isError: boolean;
+        structuredContent: { series: Array<{ run_id: string; seed: number | null; metric: string; points: unknown[] }> };
+      };
+      assert.equal(metricsData.isError, false);
+      assert.equal(metricsData.structuredContent.series.length, 4);
+      assert.ok(metricsData.structuredContent.series.every(s => s.seed === 101));
+
+      // 4. mlstack_report_data works in --access read with selectable sections & zero files written
+      const repRes = await minClient.request('tools/call', {
+        name: 'mlstack_report_data',
+        arguments: {
+          project_root: project,
+          study_id: studyId,
+          sections: ['summary', 'comparisons', 'training_curves', 'compute', 'caveats', 'runs', 'reproducibility'],
+          baseline_run_ids: [baseId],
+          candidate_run_ids: [candId],
+          max_points: 50,
+        },
+      });
+      const repData = repRes.result as {
+        isError: boolean;
+        structuredContent: {
+          study_id: string;
+          evidence_digest: string;
+          summary: { metric: string; runs_total: number };
+          comparisons: { custom: { delta: number; baseline_values: Array<{ name: string | null }> } };
+          training_curves: { series: unknown[] };
+          compute: { integrity: { total_runs: number } };
+          caveats: { holdout_evaluated: boolean };
+          runs: { total: number; rows: Array<{ seed: number | null; role: string }> };
+          reproducibility: { patch_preview: { untrusted_output: boolean } };
+        };
+      };
+      assert.equal(repData.isError, false);
+      assert.equal(repData.structuredContent.study_id, studyId);
+      assert.equal(repData.structuredContent.evidence_digest.length, 64);
+      assert.equal(repData.structuredContent.summary.metric, 'val_acc');
+      assert.equal(repData.structuredContent.summary.runs_total, 2);
+      assert.ok(Math.abs(repData.structuredContent.comparisons.custom.delta - 0.029) < 1e-6);
+      assert.equal(repData.structuredContent.comparisons.custom.baseline_values[0]?.name, 'baseline-s101');
+      assert.ok(repData.structuredContent.training_curves.series.length >= 2);
+      assert.equal(repData.structuredContent.compute.integrity.total_runs, 2);
+      assert.equal(repData.structuredContent.caveats.holdout_evaluated, false);
+      assert.equal(repData.structuredContent.runs.total, 2);
+      assert.equal(repData.structuredContent.reproducibility.patch_preview.untrusted_output, true);
+      assert.equal(existsSync(join(project, '.mlstack', 'reports')), false);
+    } finally {
+      await minClient.close();
+    }
+
+    // 5. --ui none: zero widgets, empty resources/list, no MCP Apps extension
+    const noneClient = new StdioMcpClient(['--project', project, '--ui', 'none']);
+    try {
+      const init = await noneClient.request('initialize', { protocolVersion: '2025-06-18', capabilities: {} });
+      const caps = (init.result as { capabilities: { extensions?: Record<string, unknown> } }).capabilities;
+      assert.equal(caps.extensions, undefined);
+      noneClient.notify('notifications/initialized');
+
+      const toolsRes = await noneClient.request('tools/list');
+      const tools = (
+        toolsRes.result as { tools: Array<{ name: string; _meta?: { ui?: { resourceUri?: string } } }> }
+      ).tools;
+      assert.ok(tools.every(t => t._meta?.ui?.resourceUri === undefined));
+      const resList = await noneClient.request('resources/list');
+      assert.deepEqual((resList.result as { resources: unknown[] }).resources, []);
+      const readDenied = await noneClient.request('resources/read', { uri: 'ui://mlstack/study-dashboard' });
+      assert.equal((readDenied.error as { code: number }).code, -32002);
+    } finally {
+      await noneClient.close();
+    }
   } finally {
     rmSync(work, { recursive: true, force: true });
   }

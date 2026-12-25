@@ -5,12 +5,13 @@ import type {
   DaemonHealthProbe,
   ProjectMemoryExtension,
 } from '../extensions.js';
-import type { McpJsonRpcResponse, McpToolDefinition } from './catalog.js';
+import type { McpJsonRpcResponse, McpToolDefinition, McpUiMode } from './catalog.js';
 import type { ResolvedExternalProject } from './project.js';
 
 export interface McpHost {
   readonly transport: 'stdio' | 'http';
   readonly accessMode?: 'read' | 'write';
+  readonly uiMode?: McpUiMode;
   readonly requireProjectRoot: boolean;
   readonly instructions: string;
   readonly mlctlEntrypoint: string;

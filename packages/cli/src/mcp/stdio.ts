@@ -6,8 +6,10 @@ import { Store } from '@mlstack/engine';
 import { resolveMlctlExtensions } from '../extensions.js';
 import {
   EXTERNAL_MCP_INSTRUCTIONS,
+  parseMcpUiMode,
   type McpJsonRpcRequest,
   type McpJsonRpcResponse,
+  type McpUiMode,
 } from './catalog.js';
 import { dispatchMcpRequest } from './dispatch.js';
 import type { McpHost } from './host.js';
@@ -16,6 +18,7 @@ import { resolveExternalProjectRoot, validateCanonicalDirectoryRoot } from './pr
 export interface StdioMcpServerOptions {
   pinnedProjects?: readonly string[];
   accessMode?: 'read' | 'write';
+  uiMode?: McpUiMode;
   mlctlEntrypoint?: string;
   input?: NodeJS.ReadableStream;
   output?: NodeJS.WritableStream;
@@ -79,6 +82,7 @@ export async function runStdioMcpServer(options: StdioMcpServerOptions = {}): Pr
     validateCanonicalDirectoryRoot(resolve(p), '--project'),
   );
   const accessMode: 'read' | 'write' = options.accessMode === 'read' ? 'read' : 'write';
+  const uiMode: McpUiMode = parseMcpUiMode(options.uiMode ?? process.env.MLSTACK_MCP_UI);
   const mlctlEntrypoint = resolveMlctlEntrypoint(options.mlctlEntrypoint);
 
   const origConsole = {
@@ -155,6 +159,7 @@ export async function runStdioMcpServer(options: StdioMcpServerOptions = {}): Pr
   const host: McpHost = {
     transport: 'stdio',
     accessMode,
+    uiMode,
     requireProjectRoot: true,
     instructions:
       accessMode === 'read'

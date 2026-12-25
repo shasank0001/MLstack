@@ -506,6 +506,7 @@ export function opListRuns(
       study_id: run.study_id,
       parent_run_id: run.parent_run_id ?? null,
       name: run.spec.name,
+      seed: run.spec.seed ?? null,
       status: run.status,
       protocol_epoch: run.protocol_epoch ?? 1,
       metric: run.spec.metric,

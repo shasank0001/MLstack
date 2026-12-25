@@ -72,20 +72,39 @@ const APP_RESOURCES: readonly McpAppResourceEntry[] = [
   },
 ];
 
+export type McpAppUiMode = 'minimal' | 'full' | 'none';
+
+export const MINIMAL_MCP_APP_URIS: ReadonlySet<string> = new Set([
+  STUDY_DASHBOARD_URI,
+  RUN_CARD_URI,
+]);
+
+export function isMcpAppUriEnabled(uri: string, uiMode: McpAppUiMode = 'full'): boolean {
+  if (uiMode === 'none') return false;
+  if (uiMode === 'minimal') return MINIMAL_MCP_APP_URIS.has(uri);
+  return true;
+}
+
 const RESOURCE_BY_URI = new Map<string, McpAppResourceEntry>(
   APP_RESOURCES.map(entry => [entry.uri, entry]),
 );
 
-export function listMcpAppResources(): McpAppResourceMeta[] {
-  return APP_RESOURCES.map(({ uri, name, description, mimeType }) => ({
-    uri,
-    name,
-    description,
-    mimeType,
-  }));
+export function listMcpAppResources(uiMode: McpAppUiMode = 'full'): McpAppResourceMeta[] {
+  if (uiMode === 'none') return [];
+  return APP_RESOURCES.filter(entry => isMcpAppUriEnabled(entry.uri, uiMode)).map(
+    ({ uri, name, description, mimeType }) => ({
+      uri,
+      name,
+      description,
+      mimeType,
+    }),
+  );
 }
 
-export function readMcpAppResource(uri: string): {
+export function readMcpAppResource(
+  uri: string,
+  uiMode: McpAppUiMode = 'full',
+): {
   uri: string;
   mimeType: string;
   text: string;
@@ -97,6 +116,7 @@ export function readMcpAppResource(uri: string): {
     };
   };
 } | null {
+  if (!isMcpAppUriEnabled(uri, uiMode)) return null;
   const entry = RESOURCE_BY_URI.get(uri);
   if (!entry) return null;
   return {

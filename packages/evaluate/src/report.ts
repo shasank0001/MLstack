@@ -134,6 +134,7 @@ export function buildReportData(input: ReportInput): ReportData {
     return {
       id: r.id,
       name: r.spec.name,
+      seed: r.spec.seed ?? null,
       parent_run_id: r.parent_run_id ?? null,
       protocol_epoch: r.protocol_epoch ?? 1,
       status: r.status,
@@ -141,6 +142,8 @@ export function buildReportData(input: ReportInput): ReportData {
       delta_vs_parent: delta,
       wall_time_sec: r.diagnostics?.wall_time_sec ?? r.summary_metrics?.wall_time_sec ?? null,
       peak_vram_mib: r.diagnostics?.peak_vram_mib ?? null,
+      source_digest: r.provenance?.source_digest ?? null,
+      evidence_provenance: r.evidence_provenance ?? null,
       diff_stats: r.diff_stats ?? null,
       flags: r.diagnostics?.flags ?? [],
       is_root: r.id === study.root_run_id,

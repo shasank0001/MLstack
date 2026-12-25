@@ -1,13 +1,11 @@
 import { existsSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { basename } from 'node:path';
-import { resolveJobKind, type MetricPoint } from '@mlstack/contracts';
+import { resolveJobKind } from '@mlstack/contracts';
 import {
-  metricPoints,
   metricsJsonlPath,
   metricsPath,
   readCaptureManifest,
-  readLiveMetrics,
   Store,
   validatePersistedAutonomousStudyConfig,
   validateRelativeWorktreePath,
@@ -15,9 +13,8 @@ import {
   type Run,
   type Study,
 } from '@mlstack/engine';
-import { buildReportData, type ExperimentResult } from '@mlstack/evaluate';
 import {
-  buildStudyStatePacket,
+  assembleStudyReportData,
   type AgentPermissionMode,
   type StudyStatePacket,
 } from '@mlstack/autonomy';
@@ -441,33 +438,12 @@ export function sanitizeLogStream(stream: { text: string; truncated?: boolean; b
 }
 
 export function buildStudyReportPayload(store: Store, studyId: string) {
-  const study = store.study(studyId);
-  const runs = store.list<Run>('runs').filter(r => r.study_id === studyId);
-  const results: ExperimentResult[] = runs.map(run => {
-    let pts: MetricPoint[] = [];
-    try {
-      pts = run.ingestion === 'complete' ? metricPoints(store, run) : readLiveMetrics(store, run);
-    } catch {
-      pts = [];
-    }
-    return { run, metrics: pts };
-  });
-  let packet: ReturnType<typeof buildStudyStatePacket> | null = null;
-  try {
-    packet = buildStudyStatePacket(store, studyId);
-  } catch {
-    packet = null;
-  }
-  const reportData = buildReportData({
-    study,
-    results,
-    best_run: packet?.best_run
-      ? { metric: packet.best_run.metric, value: packet.best_run.value }
-      : null,
-  });
+  const reportData = assembleStudyReportData(store, studyId, { includeLiveMetrics: true });
+  const runs = store.runsForStudy(studyId);
+  const runIds = new Set(runs.map(r => r.id));
   const jobs = store
     .list<Job>('jobs')
-    .filter(j => runs.some(r => r.id === j.run_id))
+    .filter(j => runIds.has(j.run_id))
     .map(j => projectBrowserJob(j));
   return { report: reportData, jobs };
 }

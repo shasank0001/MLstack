@@ -158,13 +158,18 @@ function renderData(data) {
     const runBtn = (entry) => {
       const id = entry && (entry.run_id || entry.id);
       if (!id) return '—';
-      return '<button class="run-link mono" type="button" data-run-id="' + MLStackBridge.esc(id) + '"><span class="run-link-name">' + MLStackBridge.esc(id) + '</span></button>';
+      const label = (entry && entry.name) ? entry.name : id;
+      const seedTag = (entry && typeof entry.seed === 'number') ? (' (s' + entry.seed + ')') : '';
+      return '<button class="run-link mono" type="button" data-run-id="' + MLStackBridge.esc(id) + '" title="' + MLStackBridge.esc(id) + '"><span class="run-link-name">' + MLStackBridge.esc(label + seedTag) + '</span></button>';
     };
-    let html = '<table><thead><tr><th>#</th><th>Baseline Run</th><th>Base Val</th><th>Candidate Run</th><th>Cand Val</th><th>Delta</th></tr></thead><tbody>';
+    const isPaired = data.paired === true;
+    let html = '<table><thead><tr><th>' + (isPaired ? 'Seed' : '#') + '</th><th>Baseline Run</th><th>Base Val</th><th>Candidate Run</th><th>Cand Val</th><th>' + (isPaired ? 'Paired Delta' : 'Delta (unpaired)') + '</th></tr></thead><tbody>';
     for (let i = 0; i < rows; i++) {
       const b = baseVals[i], c = candVals[i];
-      const d = b && c && typeof b.value === 'number' && typeof c.value === 'number' ? c.value - b.value : null;
-      html += '<tr><td class="num">' + (i + 1) + '</td>'
+      const seedsMatch = isPaired && b && c && (b.seed === c.seed || (b.seed == null && c.seed == null));
+      const d = seedsMatch && typeof b.value === 'number' && typeof c.value === 'number' ? c.value - b.value : null;
+      const keyLabel = isPaired && b && typeof b.seed === 'number' ? String(b.seed) : String(i + 1);
+      html += '<tr><td class="num">' + MLStackBridge.esc(keyLabel) + '</td>'
         + '<td>' + runBtn(b) + '</td>'
         + '<td class="num">' + MLStackBridge.fmtNum(b && b.value, 4) + '</td>'
         + '<td>' + runBtn(c) + '</td>'
