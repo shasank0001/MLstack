@@ -814,7 +814,8 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
   const replicateGroups = useMemo(() => {
     const groups = new Map<string, RunListItem[]>();
     for (const run of visible) {
-      const key = `${run.name}::ep${run.protocol_epoch}`;
+      const baseName = run.name.replace(/(?:[-_\s]+seed[-_\s]*\d+|\s*\(seed\s*\d+\))$/i, '').trim() || run.name;
+      const key = `${baseName}::ep${run.protocol_epoch}`;
       const list = groups.get(key) ?? [];
       list.push(run);
       groups.set(key, list);

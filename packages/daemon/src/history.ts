@@ -10,11 +10,6 @@ export interface ChatProposal {
   turn_id: string;
   name: string;
   run_id?: string;
-  command?: string[];
-  metric?: string;
-  direction?: 'maximize' | 'minimize';
-  timeout_seconds?: number;
-  source_files?: string[];
 }
 
 export type StorageStatusReason = 'database_locked' | 'permissions' | 'schema';

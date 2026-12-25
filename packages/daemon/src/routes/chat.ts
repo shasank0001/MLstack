@@ -586,17 +586,7 @@ export async function handleChatRoutes(
       (result.status === 'completed' || result.status === 'proposed') &&
       ![...turnEvents, ...(result.events ?? [])].some(e => e.type === 'permission' && !e.allowed);
     const spec = eligible ? parseChatProposal(ctx.history.clean(sanitized.result.summary)) : null;
-    const proposal = spec
-      ? {
-          turn_id: turnId,
-          name: spec.name,
-          command: spec.command,
-          metric: spec.metric,
-          direction: spec.direction,
-          timeout_seconds: spec.timeout_seconds,
-          ...(spec.source_files?.length ? { source_files: spec.source_files } : {}),
-        }
-      : undefined;
+    const proposal = spec ? { turn_id: turnId, name: spec.name } : undefined;
     if (record?.turn) ctx.history.finish(record.turn, sanitized.result.status, sanitized.result.summary, sanitized.events, proposal);
     if (!res.writableEnded) sendJson(res, 200, { ...envelope, ...sanitized, proposal });
     return true;

@@ -400,6 +400,7 @@ export function renderStudyReportHtmlFromData(data: ReportData): string {
     font-size: 11.5px;
   }
   tbody tr:last-child td { border-bottom: 0; }
+  td:first-child code, td:nth-child(3) code { white-space: nowrap; }
   td.num, th.num {
     text-align: right;
     font-family: var(--mono);

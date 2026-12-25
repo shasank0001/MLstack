@@ -139,6 +139,47 @@ export const ActivityShimmerOverlay: React.FC<{ active: boolean; children: React
 
 const ProposalAction = createContext<ChatPanelProps['onProposeRun']>(undefined);
 
+function extractProposalPreview(
+  text: string,
+  proposal: ChatProposal | undefined,
+): {
+  command?: string[];
+  metric?: string;
+  direction?: 'maximize' | 'minimize';
+  timeout_seconds?: number;
+  source_files?: string[];
+} {
+  if (!proposal) return {};
+  if (proposal.command?.length || proposal.metric || proposal.timeout_seconds || proposal.source_files?.length) {
+    return {
+      command: proposal.command,
+      metric: proposal.metric,
+      direction: proposal.direction,
+      timeout_seconds: proposal.timeout_seconds,
+      source_files: proposal.source_files,
+    };
+  }
+  const match = text.match(/```mlstack-proposal\s*([\s\S]*?)```/i);
+  if (!match?.[1]) return {};
+  try {
+    const parsed = JSON.parse(match[1]) as Record<string, unknown>;
+    const command = Array.isArray(parsed.command) && parsed.command.every(c => typeof c === 'string')
+      ? (parsed.command as string[])
+      : undefined;
+    const metric = typeof parsed.metric === 'string' ? parsed.metric : undefined;
+    const direction = parsed.direction === 'maximize' || parsed.direction === 'minimize' ? parsed.direction : undefined;
+    const timeout_seconds = typeof parsed.timeout_seconds === 'number' && Number.isFinite(parsed.timeout_seconds)
+      ? parsed.timeout_seconds
+      : undefined;
+    const source_files = Array.isArray(parsed.source_files) && parsed.source_files.every(s => typeof s === 'string')
+      ? (parsed.source_files as string[])
+      : undefined;
+    return { command, metric, direction, timeout_seconds, source_files };
+  } catch {
+    return {};
+  }
+}
+
 function Message() {
   const onPropose = useContext(ProposalAction);
   const message = useAuiState(s => s.message);
@@ -178,6 +219,7 @@ function Message() {
       )}
     </article>;
   }
+  const proposalPreview = extractProposalPreview(text, proposal);
   return <article className="answer">
     {activity.length > 0 && (
       <Disclosure
@@ -219,24 +261,24 @@ function Message() {
             {proposal.run_id ? 'View run' : 'Propose run'}
           </button>
         </div>
-        {(proposal.command?.length || proposal.metric || proposal.timeout_seconds || proposal.source_files?.length) && (
+        {(proposalPreview.command?.length || proposalPreview.metric || proposalPreview.timeout_seconds || proposalPreview.source_files?.length) && (
           <div className="run-action-spec">
-            {proposal.command && proposal.command.length > 0 && (
-              <code className="run-action-cmd">$ {proposal.command.join(' ')}</code>
+            {proposalPreview.command && proposalPreview.command.length > 0 && (
+              <code className="run-action-cmd">$ {proposalPreview.command.join(' ')}</code>
             )}
             <div className="run-action-meta">
-              {proposal.metric && (
+              {proposalPreview.metric && (
                 <span>
-                  Metric: <strong className="mono">{proposal.metric}</strong>
-                  {proposal.direction ? ` (${proposal.direction})` : ''}
+                  Metric: <strong className="mono">{proposalPreview.metric}</strong>
+                  {proposalPreview.direction ? ` (${proposalPreview.direction})` : ''}
                 </span>
               )}
-              {typeof proposal.timeout_seconds === 'number' && (
-                <span>Timeout: <strong className="mono">{proposal.timeout_seconds}s</strong></span>
+              {typeof proposalPreview.timeout_seconds === 'number' && (
+                <span>Timeout: <strong className="mono">{proposalPreview.timeout_seconds}s</strong></span>
               )}
-              {proposal.source_files && proposal.source_files.length > 0 && (
+              {proposalPreview.source_files && proposalPreview.source_files.length > 0 && (
                 <span>
-                  Sources: <strong className="mono">{proposal.source_files.slice(0, 3).join(', ')}{proposal.source_files.length > 3 ? ` +${proposal.source_files.length - 3}` : ''}</strong>
+                  Sources: <strong className="mono">{proposalPreview.source_files.slice(0, 3).join(', ')}{proposalPreview.source_files.length > 3 ? ` +${proposalPreview.source_files.length - 3}` : ''}</strong>
                 </span>
               )}
             </div>
