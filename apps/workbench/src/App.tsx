@@ -1869,6 +1869,10 @@ function WorkspaceStage({
             handleRunCompare([baseId], [candId], compareAggregation);
           }}
           onPrepareApplyRun={(sid, runId) => handlePrepare(() => prepareApplyStudyRun(sid, runId))}
+          onFetchStudyReportHtml={(sid, signal) => api.fetchStudyReportHtml(sid, signal)}
+          onSaveStudyReportSnapshot={
+            !remoteMonitor ? (sid, name) => api.saveStudyReportSnapshot(sid, name) : undefined
+          }
           onApplyRun={async (sid: string, prepared: PreparedApplyApprovalResponse) => {
             const outcome = await runAction(
               res =>

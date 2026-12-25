@@ -218,7 +218,7 @@ async function bootstrap(): Promise<void> {
   });
   mainWindow = win;
 
-  // Navigation, popup, webview, and browser-permission lockdown.
+  // Navigation, child-iframe, network, popup, webview, and browser-permission lockdown.
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', (event, targetUrl) => {
     try {
@@ -229,6 +229,39 @@ async function bootstrap(): Promise<void> {
     } catch {
       event.preventDefault();
     }
+  });
+  win.webContents.on('will-frame-navigate', details => {
+    if (details.url === 'about:srcdoc' || details.url === 'about:blank') return;
+    try {
+      const parsed = new URL(details.url);
+      if (parsed.origin !== activeBackend.origin) {
+        details.preventDefault();
+      }
+    } catch {
+      details.preventDefault();
+    }
+  });
+  win.webContents.session.webRequest.onBeforeRequest((details, callback) => {
+    const url = details.url;
+    if (
+      url.startsWith('data:') ||
+      url.startsWith('blob:') ||
+      url.startsWith('about:') ||
+      url.startsWith('devtools:')
+    ) {
+      callback({});
+      return;
+    }
+    try {
+      const parsed = new URL(url);
+      if (parsed.origin === activeBackend.origin) {
+        callback({});
+        return;
+      }
+    } catch {
+      /* block malformed URLs */
+    }
+    callback({ cancel: true });
   });
   win.webContents.on('will-attach-webview', event => {
     event.preventDefault();

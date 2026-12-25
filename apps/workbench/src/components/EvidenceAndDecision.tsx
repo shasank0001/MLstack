@@ -5,9 +5,12 @@ import type {
   BootstrapCiSummary,
   DecisionReportResponse,
   PreparedApplyApprovalResponse,
+  SaveStudyReportResponse,
+  StudyReportHtmlResponse,
 } from '../types.js';
 import { ConfirmModal } from './ConfirmModal.js';
 import { DiffView } from './DiffView.js';
+import { StudyReportHost } from './StudyReportHost.js';
 import { EmptyState } from './ui/PanelState.js';
 import {
   EvidenceTicks,
@@ -38,6 +41,8 @@ export interface EvidenceAndDecisionProps {
   onCompareRuns?: (baselineId: string, candidateId: string) => void;
   onPrepareApplyRun: (studyId: string, runId: string) => Promise<PreparedApplyApprovalResponse | null>;
   onApplyRun: (studyId: string, prepared: PreparedApplyApprovalResponse) => Promise<AppliedBranchResult | null | void>;
+  onFetchStudyReportHtml?: (studyId: string, signal?: AbortSignal) => Promise<StudyReportHtmlResponse>;
+  onSaveStudyReportSnapshot?: (studyId: string, name?: string) => Promise<SaveStudyReportResponse>;
 }
 
 function parseBootstrapCiBounds(ci: BootstrapCiSummary | null | undefined): { lower: number; upper: number; pct: number } | null {
@@ -144,6 +149,8 @@ export const EvidenceAndDecision: React.FC<EvidenceAndDecisionProps> = ({
   onCompareRuns,
   onPrepareApplyRun,
   onApplyRun,
+  onFetchStudyReportHtml,
+  onSaveStudyReportSnapshot,
 }) => {
   const [preparedApply, setPreparedApply] = useState<PreparedApplyApprovalResponse | null>(null);
   const [lastApplied, setLastApplied] = useState<(AppliedBranchResult & { runId: string }) | null>(null);
@@ -500,6 +507,16 @@ export const EvidenceAndDecision: React.FC<EvidenceAndDecisionProps> = ({
             <pre className="diff-box">{report.markdown}</pre>
           </details>
         </>
+      )}
+
+      {studyId && onFetchStudyReportHtml && (
+        <StudyReportHost
+          studyId={studyId}
+          theme={theme}
+          remoteMonitor={remoteMonitor}
+          onFetchStudyReportHtml={onFetchStudyReportHtml}
+          onSaveStudyReportSnapshot={onSaveStudyReportSnapshot}
+        />
       )}
 
       {!report && replication}

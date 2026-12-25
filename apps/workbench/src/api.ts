@@ -24,9 +24,11 @@ import type {
   RunListResponse,
   RunLogsResponse,
   RunTreeNode,
+  SaveStudyReportResponse,
   StatusResponse,
   StudyAgentConfig,
   StudyReadinessReport,
+  StudyReportHtmlResponse,
 } from './types.js';
 
 let desktopBootstrapCache: DesktopBootstrap | null = null;
@@ -231,6 +233,15 @@ export function projectApi(project: string, tab: string, thread: string | null, 
 
   const fetchReportData = (studyId: string, signal?: AbortSignal) =>
     apiFetch<ReportDataResponse>(`/api/studies/${encodeURIComponent(studyId)}/report-data`, { signal });
+
+  const fetchStudyReportHtml = (studyId: string, signal?: AbortSignal) =>
+    apiFetch<StudyReportHtmlResponse>(`/api/studies/${encodeURIComponent(studyId)}/report-html`, { signal });
+
+  const saveStudyReportSnapshot = (studyId: string, name?: string) =>
+    apiFetch<SaveStudyReportResponse>(`/api/studies/${encodeURIComponent(studyId)}/report-save`, {
+      method: 'POST',
+      body: JSON.stringify(name ? { name } : {}),
+    });
 
   const fetchDecisionReport = (studyId: string, runId?: string) =>
     apiFetch<DecisionReportResponse>(
@@ -562,6 +573,8 @@ export function projectApi(project: string, tab: string, thread: string | null, 
     fetchReadiness,
     fetchRunTree,
     fetchReportData,
+    fetchStudyReportHtml,
+    saveStudyReportSnapshot,
     fetchDecisionReport,
     fetchRuns,
     fetchRunDetail,

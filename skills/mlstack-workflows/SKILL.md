@@ -5,7 +5,7 @@ description: Use inside MLStack Workbench or Desktop chat for interactive study 
 
 # MLStack Workflows (Workbench & Desktop Chat)
 
-Use this skill **inside MLStack Workbench or Desktop chat**. For external hosts (T3 Code, Antigravity / `agy`, or CLI via `mlctl mcp`), use [mlstack-external](../mlstack-external/SKILL.md) instead. Keep methodology in [ml-onboard](../ml-onboard/SKILL.md), [ml-design](../ml-design/SKILL.md), and the other focused ML skills. Host-enforced modes and daemon scopes always take precedence over these instructions.
+Use this skill **inside MLStack Workbench or Desktop chat**. For external hosts (T3 Code, Antigravity / `agy`, or CLI via `mlctl mcp`), use [mlstack-external](../mlstack-external/SKILL.md) instead. Keep methodology in [ml-onboard](../ml-onboard/SKILL.md), [ml-design](../ml-design/SKILL.md), [ml-visualization](../ml-visualization/SKILL.md), and the other focused ML skills. Host-enforced modes and daemon scopes always take precedence over these instructions.
 
 ## Set up an interactive study
 
@@ -47,3 +47,11 @@ Include every relevant script and configuration in `source_files`. Use an argume
 Check process exit, metric ingestion, artifact capture and sink publication separately. In Review, cite run IDs and artifacts. Check provenance, protocol comparability, split identities and seed coverage before claiming an improvement. Treat missing metrics as unavailable. Applying a candidate branch requires separate human approval.
 
 Auto Mode uses an autonomous study with its own contract, readiness checks, budgets, approval and explicit start. Use Pause, Steer, Resume or Stop for supervision. An interactive approval authorizes just one run.
+
+## Visualizations & Research Reports (Isolated Desktop Host)
+
+Follow [ml-visualization](../ml-visualization/SKILL.md) when presenting comparisons, training dynamics, or research summaries in Workbench or Desktop chat:
+
+- Fetch verified deterministic evidence from MLStack (`mlstack_report_data`, `mlstack_compare`, `mlstack_run_metrics`, or `GET /api/studies/:id/report-evidence`) rather than estimating statistics in prose.
+- To render a tailored, self-contained HTML visualization inline inside chat, emit a fenced `mlstack-html` block (zero external URLs/CDNs, T3-compatible `:root` CSS variables, fully escaped untrusted inputs). Workbench renders it inside a zero-network, opaque-origin sandboxed iframe with zero Electron or approval privileges.
+- For shareable offline reports, use the **Standalone HTML Research Report** panel under Review (or `mlctl study report <study_id>`).

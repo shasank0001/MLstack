@@ -301,6 +301,33 @@ export interface ReportDataResponse {
   jobs: JobSummary[];
 }
 
+export interface SavedStudyReportItem {
+  study_id: string;
+  file_name: string;
+  relative_path: string;
+  bytes: number;
+  generated_at: string | null;
+  evidence_digest: string | null;
+}
+
+export interface StudyReportHtmlResponse {
+  study_id: string;
+  html: string;
+  evidence_digest: string;
+  generated_at: string;
+  saved_reports: SavedStudyReportItem[];
+}
+
+export interface SaveStudyReportResponse {
+  study_id: string;
+  bytes: number;
+  runs_included: number;
+  generated_at: string;
+  evidence_digest: string;
+  name?: string;
+  saved_reports: SavedStudyReportItem[];
+}
+
 export interface TieBreakerDiffSummary {
   run_id: string;
   parent_run_id: string | null;
