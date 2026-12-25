@@ -900,8 +900,12 @@
 
 .version-a .run-browser .run-list-metric {
   padding-left: 13px;
-  font-size: 12px;
+  font-size: 11.5px;
   color: var(--text-secondary);
+}
+
+.run-delta {
+  white-space: nowrap;
 }
 
 .pool-summary,
@@ -1235,13 +1239,30 @@
 }
 
 .auto-kpi-segment progress {
+  appearance: none;
+  -webkit-appearance: none;
   width: 100%;
   height: 3px;
   border: 0;
   border-radius: 2px;
   overflow: hidden;
-  background: var(--border-strong);
+  background: var(--border);
   accent-color: var(--accent);
+}
+
+.auto-kpi-segment progress::-webkit-progress-bar {
+  background: var(--border);
+  border-radius: 2px;
+}
+
+.auto-kpi-segment progress::-webkit-progress-value {
+  background: var(--accent);
+  border-radius: 2px;
+}
+
+.auto-kpi-segment progress::-moz-progress-bar {
+  background: var(--accent);
+  border-radius: 2px;
 }
 
 .gpu-pips {
@@ -1740,11 +1761,15 @@
   color: var(--text);
 }
 
-.version-a .compose .composer-pill select.mode-select {
+.version-a .composer-pill select.mode-select {
   border: 0;
-  background: transparent;
+  background-color: transparent;
   height: 26px;
   padding: 0 22px 0 2px;
+}
+
+.version-a .composer-pill select.mode-select:focus-visible {
+  outline: none;
 }
 
 .effort-glyph {
@@ -1809,6 +1834,8 @@
   height: 28px;
   padding: 0 12px;
   font-size: 12px;
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .version-a .compose .stop-btn:hover {
@@ -2124,6 +2151,11 @@
   height: 44px;
   padding: 0 14px;
   border-bottom: 1px solid var(--border);
+  transition: border-color 120ms var(--ease);
+}
+
+.palette-search:focus-within {
+  border-bottom-color: var(--accent);
 }
 
 .palette-search input {
@@ -2136,6 +2168,10 @@
   font-size: 13.5px;
   height: 40px;
   padding: 0;
+}
+
+.palette-search input:focus-visible {
+  outline: none;
 }
 
 .palette-kbd {

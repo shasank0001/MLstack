@@ -1087,7 +1087,7 @@ export function VersionA({
     <aside aria-label="Workspace sidebar">
       <div className="bar">
         <button type="button" aria-label="Hide sidebar" onClick={() => setSidebarHidden(true)}><Icon kind="panel"/></button>
-        <b className="brand-mark"><span className="brand-lamp" aria-hidden="true" />ML<span>Stack</span></b>
+        <b className="brand-mark"><span className="brand-lamp" aria-hidden="true" /><span>ML<span>Stack</span></span></b>
         <button
           type="button"
           className="push palette-trigger"

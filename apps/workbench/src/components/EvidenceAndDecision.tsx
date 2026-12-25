@@ -436,11 +436,18 @@ export const EvidenceAndDecision: React.FC<EvidenceAndDecisionProps> = ({
           {recommended && (
             <>
               <h3>Next actions</h3>
+              {studyId && !candidateId && (
+                <p className="muted" style={{ margin: '0 0 8px' }}>
+                  No branch application suggested. Review the evidence and caveats below.
+                </p>
+              )}
+              {candidateId && studyId && !(!remoteMonitor && getDesktopBridge()?.getBootstrap) && (
+                <p className="muted" style={{ margin: '0 0 8px' }}>
+                  Review this change on MLStack Desktop{!remoteMonitor && ' or use mlctl with --dialog'}.
+                </p>
+              )}
               <div className="row" style={{ marginBottom: 12, gap: 8, flexWrap: 'wrap' }}>
-                {studyId && !candidateId && (
-                  <span className="muted">No branch application suggested. Review the evidence and caveats below.</span>
-                )}
-                {candidateId && studyId && (!remoteMonitor && getDesktopBridge()?.getBootstrap ? (
+                {candidateId && studyId && !remoteMonitor && getDesktopBridge()?.getBootstrap && (
                   <button
                     type="button"
                     className="btn-primary"
@@ -449,9 +456,7 @@ export const EvidenceAndDecision: React.FC<EvidenceAndDecisionProps> = ({
                   >
                     Review Change ({candidateId})
                   </button>
-                ) : (
-                  <span className="muted">Review this change on MLStack Desktop{!remoteMonitor && ' or use mlctl with --dialog'}.</span>
-                ))}
+                )}
                 {baseline && baseline.id !== recommended.id && onCompareRuns && (
                   <button
                     type="button"
