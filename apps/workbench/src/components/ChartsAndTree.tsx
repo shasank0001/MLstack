@@ -47,7 +47,7 @@ export default function StudyCharts({ api, studyId, runs, ...selection }: StudyC
   </>;
 }
 
-const EPOCH_COLORS = ['#38bdf8', '#a78bfa', '#f59e0b', '#ec4899'];
+const EPOCH_COLORS = ['light-dark(#0369a1, #38bdf8)', 'light-dark(#6d28d9, #a78bfa)', 'var(--warn)', 'light-dark(#be185d, #ec4899)'];
 
 function fmtNum(v: number | null | undefined, digits = 4): string {
   if (v === null || v === undefined || !Number.isFinite(v)) return '—';
@@ -60,6 +60,25 @@ function fmtWallTick(sec: number): string {
   const m = Math.floor(sec / 60);
   const s = Math.round(sec % 60);
   return s === 0 ? `${m}m` : `${m}m${s}s`;
+}
+
+function buildNiceAxis(rawMin: number, rawMax: number, count = 4): { min: number; max: number; ticks: number[] } {
+  const span = Math.abs(rawMax - rawMin) < 1e-9 ? 1 : rawMax - rawMin;
+  const rough = span / count;
+  const pow10 = 10 ** Math.floor(Math.log10(rough));
+  const norm = rough / pow10;
+  const step = (norm <= 1.2 ? 1 : norm <= 2.5 ? 2 : norm <= 6 ? 5 : 10) * pow10;
+  let min = Math.floor((rawMin - span * 0.05) / step) * step;
+  let max = Math.ceil((rawMax + span * 0.05) / step) * step;
+  if (max <= min) {
+    min = rawMin - 0.5;
+    max = rawMax + 0.5;
+  }
+  const ticks: number[] = [];
+  for (let v = min; v <= max + step * 0.01 && ticks.length < 7; v += step) {
+    ticks.push(Number(v.toPrecision(6)));
+  }
+  return { min, max, ticks };
 }
 
 function buildIntegerTicks(maxIdx: number): number[] {
@@ -118,15 +137,9 @@ const TrajectoryChart: React.FC<{
   }
 
   const vals = allPts.map(p => p.value);
-  let minY = Math.min(...vals);
-  let maxY = Math.max(...vals);
-  if (Math.abs(maxY - minY) < 1e-9) {
-    minY -= 0.5;
-    maxY += 0.5;
-  }
-  const spanY = maxY - minY;
-  minY -= spanY * 0.1;
-  maxY += spanY * 0.1;
+  const yAxis = buildNiceAxis(Math.min(...vals), Math.max(...vals), 4);
+  const minY = yAxis.min;
+  const maxY = yAxis.max;
 
   const maxIdx = Math.max(1, ...allPts.map(p => p.idx));
   const xTicks = buildIntegerTicks(maxIdx);
@@ -137,15 +150,19 @@ const TrajectoryChart: React.FC<{
   return (
     <div className="chart-wrap">
       <svg viewBox={`0 0 ${W} ${H}`} className="chart-svg" role="group" aria-label="Epoch-separated metric trajectory">
+        <defs>
+          <linearGradient id="ml-traj-best-grad" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="var(--ok)" stopOpacity="0.16" />
+            <stop offset="100%" stopColor="var(--ok)" stopOpacity="0.0" />
+          </linearGradient>
+        </defs>
         {/* Horizontal gridlines + Y ticks */}
-        {[0, 0.25, 0.5, 0.75, 1].map(f => {
-          const v = minY + f * (maxY - minY);
+        {yAxis.ticks.map(v => {
           const y = yOf(v);
           return (
-            <g key={f} className="chart-y-tick">
-              <line x1={pad.l} y1={y} x2={W - pad.r} y2={y} stroke="var(--border)" strokeDasharray="3,3" />
-              <line x1={pad.l - 4} y1={y} x2={pad.l} y2={y} stroke="var(--muted)" />
-              <text x={pad.l - 7} y={y + 3.5} textAnchor="end" fill="var(--muted)" fontSize="10">
+            <g key={v} className="chart-y-tick">
+              <line x1={pad.l} y1={y} x2={W - pad.r} y2={y} stroke="var(--border)" strokeOpacity="0.65" strokeDasharray="2,3" />
+              <text x={pad.l - 8} y={y + 3.5} textAnchor="end" fill="var(--muted)" fontSize="11.5">
                 {fmtNum(v, 3)}
               </text>
             </g>
@@ -157,7 +174,7 @@ const TrajectoryChart: React.FC<{
           return (
             <g key={tick} className="chart-x-tick">
               <line x1={x} y1={H - pad.b} x2={x} y2={H - pad.b + 4} stroke="var(--muted)" />
-              <text x={x} y={H - pad.b + 15} textAnchor="middle" fill="var(--muted)" fontSize="10">
+              <text x={x} y={H - pad.b + 15} textAnchor="middle" fill="var(--muted)" fontSize="12">
                 #{tick}
               </text>
             </g>
@@ -173,7 +190,7 @@ const TrajectoryChart: React.FC<{
           y={(pad.t + (H - pad.b)) / 2}
           textAnchor="middle"
           fill="var(--muted)"
-          fontSize="10.5"
+          fontSize="12"
           transform={`rotate(-90 14 ${(pad.t + (H - pad.b)) / 2})`}
         >
           {metric} ({direction})
@@ -185,16 +202,19 @@ const TrajectoryChart: React.FC<{
           if (pts.length === 0) return null;
           const rawLine = pts.map(p => `${xOf(p.idx).toFixed(1)},${yOf(p.value).toFixed(1)}`).join(' ');
           let best = pts[0]!.value;
-          const bestLine = pts
-            .map(p => {
-              best = direction === 'maximize' ? Math.max(best, p.value) : Math.min(best, p.value);
-              return `${xOf(p.idx).toFixed(1)},${yOf(best).toFixed(1)}`;
-            })
-            .join(' ');
+          const bestCoords = pts.map(p => {
+            best = direction === 'maximize' ? Math.max(best, p.value) : Math.min(best, p.value);
+            return `${xOf(p.idx).toFixed(1)},${yOf(best).toFixed(1)}`;
+          });
+          const bestLine = bestCoords.join(' ');
+          const bestArea = pts.length > 1
+            ? `${xOf(pts[0]!.idx).toFixed(1)},${(H - pad.b).toFixed(1)} ${bestLine} ${xOf(pts[pts.length - 1]!.idx).toFixed(1)},${(H - pad.b).toFixed(1)}`
+            : null;
           return (
             <g key={ep.protocol_epoch}>
-              <polyline fill="none" stroke={color} strokeOpacity={0.45} strokeWidth={1.5} points={rawLine} />
-              <polyline fill="none" stroke="#22c55e" strokeWidth={2.2} points={bestLine} />
+              {bestArea && <polygon fill="url(#ml-traj-best-grad)" points={bestArea} />}
+              <polyline fill="none" stroke={color} strokeDasharray="4 4" strokeOpacity={0.85} strokeWidth={1.5} points={rawLine} />
+              <polyline fill="none" stroke="var(--ok)" strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" points={bestLine} />
               {pts.map(p => {
                 const selected = selectedRunId === p.runId;
                 const isHovered = hovered?.runId === p.runId;
@@ -210,7 +230,7 @@ const TrajectoryChart: React.FC<{
                     style={{ cursor: 'pointer' }}
                     role="button"
                     tabIndex={0}
-                    aria-label={`Select run ${p.name} (${p.runId})`}
+                    aria-label={`Select run ${p.name} (${p.runId}), epoch ${ep.protocol_epoch}, ${metric} ${p.value}`}
                     onClick={() => onSelectRun(p.runId)}
                     onMouseEnter={() =>
                       setHovered({
@@ -250,7 +270,7 @@ const TrajectoryChart: React.FC<{
             </g>
           );
         })}
-        <text x={(pad.l + (W - pad.r)) / 2} y={H - 8} textAnchor="middle" fill="var(--muted)" fontSize="10.5">
+        <text x={(pad.l + (W - pad.r)) / 2} y={H - 8} textAnchor="middle" fill="var(--muted)" fontSize="12">
           Run Order (#) · Study Trajectory ({metric}, {direction})
         </text>
       </svg>
@@ -293,22 +313,16 @@ const ParetoChart: React.FC<{
 
   let minX = Math.min(...allPts.map(p => p.wallSec));
   let maxX = Math.max(...allPts.map(p => p.wallSec));
-  let minY = Math.min(...allPts.map(p => p.value));
-  let maxY = Math.max(...allPts.map(p => p.value));
   if (Math.abs(maxX - minX) < 1e-6) {
     minX = Math.max(0, minX - 1);
     maxX += 1;
   }
-  if (Math.abs(maxY - minY) < 1e-9) {
-    minY -= 0.5;
-    maxY += 0.5;
-  }
   const spanX = maxX - minX;
   minX = Math.max(0, minX - spanX * 0.05);
   maxX += spanX * 0.05;
-  const spanY = maxY - minY;
-  minY -= spanY * 0.1;
-  maxY += spanY * 0.1;
+  const yAxis = buildNiceAxis(Math.min(...allPts.map(p => p.value)), Math.max(...allPts.map(p => p.value)), 4);
+  const minY = yAxis.min;
+  const maxY = yAxis.max;
 
   const xOf = (x: number) => pad.l + ((x - minX) / (maxX - minX)) * (W - pad.l - pad.r);
   const yOf = (y: number) => pad.t + ((maxY - y) / (maxY - minY)) * (H - pad.t - pad.b);
@@ -317,14 +331,12 @@ const ParetoChart: React.FC<{
     <div className="chart-wrap">
       <svg viewBox={`0 0 ${W} ${H}`} className="chart-svg" role="group" aria-label="Pareto frontier">
         {/* Horizontal gridlines + Y ticks */}
-        {[0, 0.25, 0.5, 0.75, 1].map(f => {
-          const v = minY + f * (maxY - minY);
+        {yAxis.ticks.map(v => {
           const y = yOf(v);
           return (
-            <g key={`py-${f}`} className="chart-y-tick">
-              <line x1={pad.l} y1={y} x2={W - pad.r} y2={y} stroke="var(--border)" strokeDasharray="3,3" />
-              <line x1={pad.l - 4} y1={y} x2={pad.l} y2={y} stroke="var(--muted)" />
-              <text x={pad.l - 7} y={y + 3.5} textAnchor="end" fill="var(--muted)" fontSize="10">
+            <g key={`py-${v}`} className="chart-y-tick">
+              <line x1={pad.l} y1={y} x2={W - pad.r} y2={y} stroke="var(--border)" strokeOpacity="0.65" strokeDasharray="2,3" />
+              <text x={pad.l - 8} y={y + 3.5} textAnchor="end" fill="var(--muted)" fontSize="11.5">
                 {fmtNum(v, 3)}
               </text>
             </g>
@@ -338,7 +350,7 @@ const ParetoChart: React.FC<{
             <g key={`px-${f}`} className="chart-x-tick">
               <line x1={x} y1={pad.t} x2={x} y2={H - pad.b} stroke="var(--border)" strokeDasharray="3,3" strokeOpacity={0.6} />
               <line x1={x} y1={H - pad.b} x2={x} y2={H - pad.b + 4} stroke="var(--muted)" />
-              <text x={x} y={H - pad.b + 15} textAnchor="middle" fill="var(--muted)" fontSize="10">
+              <text x={x} y={H - pad.b + 15} textAnchor="middle" fill="var(--muted)" fontSize="12">
                 {fmtWallTick(v)}
               </text>
             </g>
@@ -354,7 +366,7 @@ const ParetoChart: React.FC<{
           y={(pad.t + (H - pad.b)) / 2}
           textAnchor="middle"
           fill="var(--muted)"
-          fontSize="10.5"
+          fontSize="12"
           transform={`rotate(-90 14 ${(pad.t + (H - pad.b)) / 2})`}
         >
           {metric}
@@ -373,13 +385,13 @@ const ParetoChart: React.FC<{
                     cx={xOf(p.wallSec)}
                     cy={yOf(p.value)}
                     r={selected || isHovered ? 6.5 : p.isPareto ? 5.5 : 3.8}
-                    fill={p.isPareto ? '#22c55e' : color}
-                    stroke={selected || isHovered ? 'var(--text)' : p.isRoot ? '#f59e0b' : 'none'}
+                    fill={p.isPareto ? 'var(--ok)' : 'var(--bg)'}
+                    stroke={selected || isHovered ? 'var(--text)' : p.isRoot ? 'var(--warn)' : p.isPareto ? 'none' : color}
                     strokeWidth={selected || isHovered ? 2.2 : 2}
                     style={{ cursor: 'pointer' }}
                     role="button"
                     tabIndex={0}
-                    aria-label={`Select Pareto run ${p.name} (${p.runId})`}
+                    aria-label={`Select Pareto run ${p.name} (${p.runId}), ${metric} ${p.value}, ${p.wallSec}s${p.isPareto ? ', on frontier' : ''}`}
                     onClick={() => onSelectRun(p.runId)}
                     onMouseEnter={() =>
                       setHovered({
@@ -422,7 +434,7 @@ const ParetoChart: React.FC<{
             </g>
           );
         })}
-        <text x={(pad.l + (W - pad.r)) / 2} y={H - 8} textAnchor="middle" fill="var(--muted)" fontSize="10.5">
+        <text x={(pad.l + (W - pad.r)) / 2} y={H - 8} textAnchor="middle" fill="var(--muted)" fontSize="12">
           Wall Time (s) · Per-Epoch Pareto Frontier vs {metric}
         </text>
       </svg>
@@ -445,14 +457,6 @@ const TreeBranch: React.FC<{
   selectedRunId: string | null;
   onSelectRun: (runId: string) => void;
 }> = ({ node, selectedRunId, onSelectRun }) => {
-  const statusClass =
-    node.status === 'completed'
-      ? 'badge-ok'
-      : node.status === 'active'
-        ? 'badge-accent'
-        : node.status === 'failed'
-          ? 'badge-danger'
-          : 'badge-warn';
   const metricValue = node.final_value !== undefined ? node.final_value : (node.value ?? null);
   const diagnosticFlags = node.diagnostics_summary?.flags ?? node.diagnostics_flags ?? [];
 
@@ -471,20 +475,22 @@ const TreeBranch: React.FC<{
         }}
       >
         <div className="row">
-          <span className={`badge ${statusClass}`}>{node.status}</span>
+          <span className={`status-dot status-dot-${node.status}`} aria-hidden="true" />
+          <span className="run-row-status">{node.status}</span>
           <strong>{node.name}</strong>
           <span className="mono muted" style={{ fontSize: 11.5 }}>
             {node.id}
           </span>
-          <span className="badge">ep {node.protocol_epoch}</span>
+          <small className="muted">Epoch {node.protocol_epoch}</small>
           {diagnosticFlags.map(flag => (
-            <span key={flag} className="badge badge-warn">
+            <span key={flag} className={flag === 'loss_decreasing' ? 'muted' : 'badge badge-warn'}>
               {flag}
             </span>
           ))}
         </div>
         <span className="mono" style={{ fontSize: 12.5 }}>
-          {node.metric}={fmtNum(metricValue, 5)}
+          <span className="metric-key">{node.metric}=</span>
+          <span className="metric-val">{fmtNum(metricValue, 5)}</span>
         </span>
       </div>
       {node.children.map(child => (
@@ -505,35 +511,37 @@ const LiveTelemetryStrip: React.FC<{ jobs: JobSummary[]; onSelectRun: (runId: st
       <div className="muted" style={{ marginBottom: 6 }}>
         Recorded GPU / Job Telemetry
       </div>
-      <div className="row">
+      <div className="telemetry-grid">
         {liveJobs.slice(-4).map(job => {
           const util = job.telemetry?.last_gpu_util_pct ?? job.telemetry?.mean_gpu_util_pct ?? job.telemetry?.gpu_util_pct ?? null;
           const vram = job.telemetry?.peak_vram_mib ?? job.telemetry?.gpu_mem_mb ?? null;
           const wall = job.telemetry?.wall_time_sec ?? job.telemetry?.elapsed_sec ?? null;
           const watchdogLabel = job.watchdog_trigger?.code ?? job.watchdog_trigger?.rule ?? null;
+          const statParts = [
+            util != null ? `${Math.round(util)}% util` : null,
+            vram != null ? `${Math.round(vram)} MiB` : null,
+            wall != null ? `${Math.round(wall)}s` : null,
+          ].filter(Boolean);
           return (
             <button
               key={job.id}
               type="button"
-              className="check-item"
-              style={{ flex: '1 1 200px', textAlign: 'left' }}
+              className="telemetry-card"
               onClick={() => onSelectRun(job.run_id)}
             >
-              <div>
-                <div className="mono" style={{ fontSize: 12 }}>
-                  <strong>{job.run_id}</strong> ({job.status})
-                </div>
-                <div className="muted mono" style={{ fontSize: 11.5 }}>
-                  {job.device_ids && job.device_ids.length > 0 ? `GPU [${job.device_ids.join(',')}]` : 'CPU'} ·{' '}
-                  {util != null ? `util=${Math.round(util)}% ` : ''}
-                  {vram != null ? `vram=${Math.round(vram)}MiB ` : ''}
-                  {wall != null ? `t=${Math.round(wall)}s` : ''}
-                  {util == null && vram == null && wall == null ? 'no telemetry samples' : ''}
-                </div>
-                {watchdogLabel && (
-                  <span className="badge badge-danger">watchdog: {watchdogLabel}</span>
-                )}
+              <div className="telemetry-card-head">
+                <strong className="mono">{job.run_id}</strong>
+                <span className="muted">{job.status}</span>
               </div>
+              <div className="telemetry-card-device muted">
+                {job.device_ids && job.device_ids.length > 0 ? `GPU ${job.device_ids.join(', ')}` : 'Device assignment unavailable'}
+              </div>
+              <div className="telemetry-card-stats mono">
+                {statParts.length > 0 ? statParts.join(' · ') : 'No telemetry samples'}
+              </div>
+              {watchdogLabel && (
+                <span className="badge badge-danger" style={{ marginTop: 4 }}>watchdog: {watchdogLabel}</span>
+              )}
             </button>
           );
         })}
@@ -568,19 +576,27 @@ export const ChartsAndTree: React.FC<ChartsAndTreeProps> = ({
       </div>
 
       {reportData && <div className="chart-grid">
-        <TrajectoryChart
-          epochs={epochs}
-          metric={metric}
-          direction={direction}
-          selectedRunId={selectedRunId}
-          onSelectRun={onSelectRun}
-        />
-        <ParetoChart
-          epochs={epochs}
-          metric={metric}
-          selectedRunId={selectedRunId}
-          onSelectRun={onSelectRun}
-        />
+        <section>
+          <h3>Study trajectory</h3>
+          <div className="plot-key"><span>Observed</span><span>Best so far</span></div>
+          <TrajectoryChart
+            epochs={epochs}
+            metric={metric}
+            direction={direction}
+            selectedRunId={selectedRunId}
+            onSelectRun={onSelectRun}
+          />
+        </section>
+        <section>
+          <h3>Pareto frontier</h3>
+          <div className="plot-key points"><span>Other runs</span><span>On frontier</span></div>
+          <ParetoChart
+            epochs={epochs}
+            metric={metric}
+            selectedRunId={selectedRunId}
+            onSelectRun={onSelectRun}
+          />
+        </section>
       </div>}
 
       {reportData && <LiveTelemetryStrip jobs={reportData.jobs} onSelectRun={onSelectRun} />}

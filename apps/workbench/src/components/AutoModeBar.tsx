@@ -108,6 +108,10 @@ export const AutoModeBar: React.FC<AutoModeBarProps> = ({
     canOperate: !busy,
     onInterrupt: () => onStopAutoMode(),
   });
+  const coordinator = display.isStopping ? 'stopping'
+    : display.isLoopActive && display.isPaused ? 'paused'
+    : autoMode?.queue_reason ? 'queued'
+    : autoMode?.state ?? 'inactive';
   const budget = study?.budget_usage ?? null;
   const maxRuns = budget?.max_runs ?? study?.config?.max_runs ?? null;
   const maxTotalWallTimeSec = budget?.max_total_wall_time_sec ?? study?.config?.max_total_wall_time_sec ?? null;
@@ -138,7 +142,8 @@ export const AutoModeBar: React.FC<AutoModeBarProps> = ({
       <div className="card-header">
         <div className="row">
           <h2 className="card-title">Auto Mode &amp; Slot Pool</h2>
-          <span className={`badge ${display.badgeClass}`}>{display.label}</span>
+          <span>Study · {study?.status === 'paused_awaiting_approval' ? 'Awaiting unlock approval' : study?.status ?? 'unavailable'}</span>
+          <span className={`badge ${display.badgeClass}`}>Coordinator · {coordinator}</span>
           {autoMode?.queue_reason && (
             <span className="badge badge-warn" role="status">
               Queued: {autoMode.queue_reason}
@@ -156,7 +161,7 @@ export const AutoModeBar: React.FC<AutoModeBarProps> = ({
           {!display.isLoopActive ? onStartAutoMode && (
             <button
               type="button"
-              className="btn-ok"
+              className="btn-primary"
               disabled={busy || temporary || !studyProviderReady || !display.canStart || isAutoStartGuarded}
               title={
                 isAutoStartGuarded
@@ -186,23 +191,27 @@ export const AutoModeBar: React.FC<AutoModeBarProps> = ({
           )}
           <button
             type="button"
-            className="btn-warn"
+            className="btn-ghost"
             disabled={busy || !study || study.status !== 'active'}
             title="Pauses Auto Mode dispatch while leaving detached running jobs unaffected"
             onClick={() => void onPause()}
           >
-            Pause
+            Pause study
           </button>
           <button
             type="button"
-            className="btn-primary"
+            className="btn-ghost"
             disabled={busy || !study || study.status !== 'paused'}
             onClick={() => void onResume()}
           >
-            Resume
+            Resume study
           </button>
         </div>
       </div>
+
+      <p className="dispatch-note">
+        Detached jobs continue running independently when Auto Mode is paused or stopped. Use individual run cancellation to stop a single active run.
+      </p>
 
       {temporary && (
         <div className="banner banner-warn" role="status" style={{ marginBottom: 8 }}>
@@ -307,36 +316,65 @@ export const AutoModeBar: React.FC<AutoModeBarProps> = ({
         </div>
       )}
 
-      {budget && (
-        <div className="row" style={{ marginBottom: 8 }}>
-          <span className="badge">
-            Budget runs: {budget.runs_used}/{typeof maxRuns === 'number' && Number.isFinite(maxRuns) && maxRuns > 0 ? maxRuns : '∞'}
-          </span>
-          <span className="badge">
-            Wall time: {formatWallSec(budget.total_wall_time_sec)}/
-            {typeof maxTotalWallTimeSec === 'number' && Number.isFinite(maxTotalWallTimeSec) && maxTotalWallTimeSec > 0
-              ? formatWallSec(maxTotalWallTimeSec)
-              : '∞'}
-          </span>
+      {(budget || slotPool) && (
+        <div className="auto-kpi-strip budget-usage">
+          {budget && (
+            <>
+              <div className="auto-kpi-tile">
+                <span className="kpi-eyebrow">Budget runs<span className="sr-only">: </span></span>
+                <strong className="kpi-figure mono">
+                  {budget.runs_used}
+                  <span className="muted">/{typeof maxRuns === 'number' && Number.isFinite(maxRuns) && maxRuns > 0 ? maxRuns : '∞'}</span>
+                </strong>
+                {maxRuns != null && Number.isFinite(maxRuns) && maxRuns > 0 && (
+                  <progress aria-label="Run budget used" value={budget.runs_used} max={maxRuns} />
+                )}
+              </div>
+              <div className="auto-kpi-tile">
+                <span className="kpi-eyebrow">Wall time<span className="sr-only">: </span></span>
+                <strong className="kpi-figure mono">
+                  {formatWallSec(budget.total_wall_time_sec)}
+                  <span className="muted">
+                    /{typeof maxTotalWallTimeSec === 'number' && Number.isFinite(maxTotalWallTimeSec) && maxTotalWallTimeSec > 0
+                      ? formatWallSec(maxTotalWallTimeSec)
+                      : '∞'}
+                  </span>
+                </strong>
+                {maxTotalWallTimeSec != null && Number.isFinite(maxTotalWallTimeSec) && maxTotalWallTimeSec > 0 && (
+                  <progress aria-label="Wall time used" value={budget.total_wall_time_sec} max={maxTotalWallTimeSec} />
+                )}
+              </div>
+            </>
+          )}
+          {slotPool && (
+            <>
+              <div className="auto-kpi-tile">
+                <span className="kpi-eyebrow">Running jobs</span>
+                <strong className="kpi-figure mono">{slotPool.active_job_ids.length}</strong>
+                <span className="muted" style={{ fontSize: 11.5 }}>
+                  Running jobs · {slotPool.active_job_ids.length}
+                </span>
+              </div>
+              <div className="auto-kpi-tile">
+                <span className="kpi-eyebrow">{slotPool.mode.toUpperCase()} pool</span>
+                <strong className="kpi-figure mono">
+                  {slotPool.free_slots}
+                  <span className="muted">/{slotPool.effective_max_concurrent_runs} free</span>
+                </strong>
+                <span className="muted" style={{ fontSize: 11.5 }}>
+                  {slotPool.mode.toUpperCase()} pool · {slotPool.free_slots} of {slotPool.effective_max_concurrent_runs}{' '}
+                  {slotPool.effective_max_concurrent_runs === 1 ? 'slot' : 'slots'} available
+                  {slotPool.mode === 'gpu' && slotPool.free_device_ids.length > 0 ? ` · ${slotPool.free_device_ids.map(id => `GPU ${id} free`).join(', ')}` : ''}
+                  {slotPool.mode === 'gpu' && slotPool.leased_device_ids.length > 0 ? ` · ${slotPool.leased_device_ids.map(id => `GPU ${id} leased`).join(', ')}` : ''}
+                </span>
+              </div>
+            </>
+          )}
         </div>
       )}
 
-      {slotPool && (
+      {slotPool && activeRunIds.length > 0 && (
         <div style={{ marginBottom: 10 }}>
-          <div className="row" style={{ marginBottom: activeRunIds.length > 0 ? 6 : 0 }}>
-            <span className="badge badge-purple">
-              {slotPool.mode.toUpperCase()} Pool: {slotPool.effective_max_concurrent_runs - slotPool.free_slots}/
-              {slotPool.effective_max_concurrent_runs} busy
-            </span>
-            <span className="muted" style={{ fontSize: 12 }}>
-              {slotPool.free_slots} free {slotPool.free_slots === 1 ? 'slot' : 'slots'}
-              {slotPool.mode === 'gpu'
-                ? ` · GPUs ${slotPool.available_device_ids.join(', ') || 'none'}${
-                    slotPool.leased_device_ids.length > 0 ? ` · leased ${slotPool.leased_device_ids.join(', ')}` : ''
-                  }${slotPool.free_device_ids.length > 0 ? ` · free ${slotPool.free_device_ids.join(', ')}` : ''}`
-                : ' · CPU pool'}
-            </span>
-          </div>
           {activeRunIds.length > 0 && (
             <div className="check-list" style={{ gap: 6 }}>
               {activeRunIds.map(runId => {
@@ -390,10 +428,6 @@ export const AutoModeBar: React.FC<AutoModeBarProps> = ({
           )}
         </div>
       )}
-
-      <p className="muted" style={{ margin: '0 0 8px', fontSize: 12 }}>
-        Detached jobs continue running independently when Auto Mode is paused or stopped. Use individual run cancellation to stop a single active run.
-      </p>
 
       {study && (
         <form onSubmit={e => void handleSteerSubmit(e)} className="row steering-form" style={{ alignItems: 'center' }}>

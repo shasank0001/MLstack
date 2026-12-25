@@ -3,7 +3,7 @@ import { WorkspaceTools } from './components/WorkspaceTools.js';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Dialog as SheetDialog } from '@base-ui/react/dialog';
 import {
-  Inbox, ListChecks, Settings,
+  Crosshair, Inbox, ListChecks, Settings,
   FolderOpen,
   GitBranch,
   Monitor,
@@ -1207,18 +1207,21 @@ export function VersionA({
         {!remoteMonitor && <button type="button" onClick={() => openTool('Settings')}><Settings size={15}/>Settings</button>}
       </div>
       {remoteMonitor ? <p className="muted">Paired monitor · Use Desktop for chat, setup and approvals.</p> : <>
-      <button type="button" onClick={() => openTool('Setup guide')}><ListChecks size={15}/>Setup guide</button>
-      <button type="button" onClick={() => setDialog({ action: 'Add project' })}><Icon kind="add"/>Add project</button>
-      {isDesktopApp && (
-        <button type="button" onClick={() => setPairModalOpen(true)}>
-          <Smartphone size={16} aria-hidden="true" />
-          Pair Phone
-        </button>
-      )}
+      <details className="workspace-setup"><summary>Workspace setup</summary>
+        <button type="button" onClick={() => openTool('Setup guide')}><ListChecks size={15}/>Setup guide</button>
+        <button type="button" onClick={() => setDialog({ action: 'Add project' })}><Icon kind="add"/>Add project</button>
+        {isDesktopApp && (
+          <button type="button" onClick={() => setPairModalOpen(true)}>
+            <Smartphone size={16} aria-hidden="true" />
+            Pair Phone
+          </button>
+        )}
+      </details>
       {current && <>
         {view && <button type="button" onClick={() => setDialog({ project: current, action: view.initialized ? 'New study' : 'Set up project' })}>
           <Icon kind="study"/>{view.initialized ? 'New study' : 'Set up project'}</button>}
-        {study && <button type="button" onClick={() => setDialog({ project: current, study, action: 'Adopt baseline' })}>Adopt baseline</button>}
+        {study && <button type="button" onClick={() => setDialog({ project: current, study, action: 'Adopt baseline' })}>
+          <Crosshair size={15} aria-hidden="true" />Adopt baseline</button>}
         <details><summary>Manage workspace</summary>
           {activeThread && (['Rename', activeThread.archived ? 'Reopen' : 'Archive', 'Clear history'] as const).map(action =>
             <button type="button" key={action} onClick={() => setDialog({ action, project: current, thread: activeThread })}>{action}</button>)}
@@ -1275,7 +1278,7 @@ export function VersionA({
           dark,
           notificationsEnabled: prefs.notificationsEnabled,
           onToggleNotifications: toggleNotifications,
-          onOpenPalette: () => setPaletteOpen(true),
+          onOpenPalette: hidden ? () => setPaletteOpen(true) : undefined,
           onRegisterPaletteActions: setWorkspacePalette,
           linkedThreads: linkedThreadsForStudy(availableStudy.id),
           projectStudies: view?.studies ?? [],
@@ -1304,7 +1307,7 @@ export function VersionA({
           notificationsEnabled: prefs.notificationsEnabled,
           onToggleNotifications: toggleNotifications,
           onOpenStudyDashboard: renderStudy ? sid => selectStudy(current.id, sid) : undefined,
-          onOpenPalette: () => setPaletteOpen(true),
+          onOpenPalette: hidden ? () => setPaletteOpen(true) : undefined,
           onRegisterPaletteActions: setWorkspacePalette,
           linkedThreads: linkedThreadsForStudy(resolvedThread.study_id),
           projectStudies: view?.studies ?? [],

@@ -335,7 +335,7 @@ test('Auto Mode requires confirmed agent settings while supervision stays availa
     for (const status of ['loading', 'saving', 'failed'] as const) {
       await render(status);
       assert.ok(button('Start Auto Mode').disabled);
-      assert.equal(button('Pause').disabled, false);
+      assert.equal(button('Pause study').disabled, false);
     }
     await act(async () => button('Reload study agent').click());
     assert.equal(reloads, 1);

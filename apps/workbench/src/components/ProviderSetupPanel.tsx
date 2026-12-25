@@ -112,7 +112,7 @@ export function ProviderSetupPanel({
     >
       {acpMode === 'mock' && (
         <div className="banner banner-warn provider-mock-banner" role="status">
-          Running in <strong>offline mock mode</strong> (`--mock-acp`). Live provider authentication checks are simulated locally.
+          Running in <strong>offline mock mode</strong> (<code>--mock-acp</code>). Live provider authentication checks are simulated locally.
         </div>
       )}
 
@@ -124,6 +124,7 @@ export function ProviderSetupPanel({
         <div className="provider-card-list">
           {providers.map(provider => {
             const { installed, signedIn, verified } = resolveStages(provider);
+            const simulated = acpMode === 'mock' || provider.kind === 'mock';
             const verifying = verifyingIds.has(provider.id);
             const isDefault = provider.id === defaultProvider;
             const isSelected = provider.id === selectedProviderId;
@@ -180,14 +181,18 @@ export function ProviderSetupPanel({
                       ) : (
                         <>
                           <RefreshCw size={12} aria-hidden="true" />
-                          {provider.checkedAt || failedCheck || provider.authState === 'auth_required' ? 'Retry' : 'Verify'}
+                          {simulated ? 'Simulate check' : provider.checkedAt || failedCheck || provider.authState === 'auth_required' ? 'Retry' : 'Verify'}
                         </>
                       )}
                     </button>
                   </div>
                 </div>
 
-                <div className="provider-stages" aria-label={`${provider.label} readiness stages`}>
+                {simulated ? (
+                  <div className="muted" role="status">
+                    {failedCheck ? 'Simulated check failed' : verified ? 'Simulated verification' : 'Simulation only'} · No live authentication
+                  </div>
+                ) : <div className="provider-stages" aria-label={`${provider.label} readiness stages`}>
                   <StageChip
                     label={installed ? 'Installed' : 'Not installed'}
                     tone={installed ? 'ok' : 'danger'}
@@ -214,7 +219,7 @@ export function ProviderSetupPanel({
                     }
                     tone={verified ? 'ok' : failedCheck ? 'danger' : 'warn'}
                   />
-                </div>
+                </div>}
 
                 <div className="provider-detail-text">
                   <span>{provider.detail}</span>

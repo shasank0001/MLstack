@@ -37,6 +37,7 @@ export function WorkspaceTools(props: Props) {
         </header>
         <div className="tools-body">
           {props.tool === 'Setup guide' ? props.guide : props.tool === 'Settings' ? <>
+            <h3>General</h3>
             <label>Appearance
               <select value={props.theme} onChange={e => props.setTheme(e.target.value as ThemePreference)}>
                 <option value="system">System</option><option value="dark">Dark</option><option value="light">Light</option>
@@ -48,7 +49,12 @@ export function WorkspaceTools(props: Props) {
             <h3>Providers</h3>
             {props.providers.providers.length ? <ProviderSetupPanel {...props.providers}/> : <small>No provider details available.</small>}
             <h3>Keyboard shortcuts</h3>
-            <p>Ctrl K · Command palette<br/>Ctrl Shift F · Find studies and threads<br/>Ctrl B · Toggle sidebar<br/>Shift Enter · New line</p>
+            <div className="shortcut-list">
+              <span>Command palette</span><kbd>Ctrl K</kbd>
+              <span>Find studies and threads</span><kbd>Ctrl Shift F</kbd>
+              <span>Toggle sidebar</span><kbd>Ctrl B</kbd>
+              <span>New line</span><kbd>Shift Enter</kbd>
+            </div>
           </> : <>
             <h3>Active studies &amp; reviews</h3>
             {!attention.length && <small>No active studies or reviews in connected projects.</small>}

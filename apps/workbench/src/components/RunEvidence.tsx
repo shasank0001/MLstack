@@ -7,6 +7,9 @@ import { EmptyState } from './ui/PanelState.js';
 export type RunEvidenceTab = 'metrics' | 'logs' | 'diff';
 
 export interface RunEvidenceProps {
+  header?: React.ReactNode;
+  runName?: string;
+  parentName?: string;
   runId: string;
   tab: RunEvidenceTab;
   evidence: ResolvedRunEvidenceView;
@@ -18,7 +21,7 @@ export interface RunEvidenceProps {
   fullDiffRequested?: boolean;
 }
 
-export function RunEvidence({ runId, tab, evidence, metrics, theme, onTabChange, onRefresh, onLoadFullDiff, fullDiffRequested = false }: RunEvidenceProps) {
+export function RunEvidence({ header, runName, parentName, runId, tab, evidence, metrics, theme, onTabChange, onRefresh, onLoadFullDiff, fullDiffRequested = false }: RunEvidenceProps) {
   const diff = evidence.diff?.run_id === runId ? evidence.diff : null;
   const logs = evidence.logs?.run_id === runId ? evidence.logs : null;
 
@@ -40,11 +43,14 @@ export function RunEvidence({ runId, tab, evidence, metrics, theme, onTabChange,
     <Tabs.Root value={tab} onValueChange={next => {
       if (next === 'metrics' || next === 'logs' || next === 'diff') onTabChange(next);
     }}>
-      <Tabs.List className="tabs" aria-label="Selected run evidence">
-        <Tabs.Tab value="metrics" className={`tab-btn ${tab === 'metrics' ? 'active' : ''}`}>Metrics</Tabs.Tab>
-        <Tabs.Tab value="logs" className={`tab-btn ${tab === 'logs' ? 'active' : ''}`}>Logs</Tabs.Tab>
-        <Tabs.Tab value="diff" className={`tab-btn ${tab === 'diff' ? 'active' : ''}`}>Diff</Tabs.Tab>
-      </Tabs.List>
+      <div className="run-heading">
+        {header}
+        <Tabs.List className="tabs" aria-label="Selected run evidence">
+          <Tabs.Tab value="metrics" className={`tab-btn ${tab === 'metrics' ? 'active' : ''}`}>Metrics</Tabs.Tab>
+          <Tabs.Tab value="logs" className={`tab-btn ${tab === 'logs' ? 'active' : ''}`}>Logs</Tabs.Tab>
+          <Tabs.Tab value="diff" className={`tab-btn ${tab === 'diff' ? 'active' : ''}`}>Diff</Tabs.Tab>
+        </Tabs.List>
+      </div>
       <Tabs.Panel value="metrics" keepMounted>{metrics}</Tabs.Panel>
       {tab === 'logs' && <Tabs.Panel value="logs">
         {evidence.loading ? <p className="muted" role="status">Loading logs for {runId}…</p> :
@@ -74,12 +80,13 @@ export function RunEvidence({ runId, tab, evidence, metrics, theme, onTabChange,
           !diff ? unavailable('diff', evidence.diffError) : (
             <>
               <div className="row" style={{ marginBottom: 8, flexWrap: 'wrap' }}>
+                <strong>{runName ?? runId}{diff.parent_run_id && ` compared with ${parentName ?? diff.parent_run_id}`}</strong>
                 <span className="mono muted">run: {runId}</span>
                 {diff.parent_run_id && <span className="mono muted">parent: {diff.parent_run_id}</span>}
-                {diff.worktree_branch && <span className="badge">{diff.worktree_branch}</span>}
+                {diff.worktree_branch && <span className="mono muted">{diff.worktree_branch}</span>}
                 {diff.mutable_diff && (
-                  <span className="badge badge-accent">
-                    {diff.mutable_diff.files_changed} files (+{diff.mutable_diff.lines_added}/-{diff.mutable_diff.lines_removed})
+                  <span className="muted">
+                    {diff.mutable_diff.files_changed} {diff.mutable_diff.files_changed === 1 ? 'file' : 'files'} (+{diff.mutable_diff.lines_added}/-{diff.mutable_diff.lines_removed})
                     {diff.mutable_diff.mutable_paths_only ? ' · mutable paths' : ''}
                   </span>
                 )}

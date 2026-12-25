@@ -1474,7 +1474,7 @@ function WorkspaceStage({
     run.status === 'proposed' && run.protocol_epoch === (selectedStudy.protocol_epoch ?? 1));
   const resolvedProjectRoot = health?.project ?? projectRoot ?? null;
 
-  const evidenceAnchor = useRef<HTMLDivElement>(null);
+  const evidenceAnchor = useRef<HTMLElement>(null);
   const reviewAnchor = useRef<HTMLDivElement>(null);
   const inspect = useCallback((id: string, evidenceTab?: RunEvidenceTab) => {
     handleSelectRun(id);
@@ -1551,8 +1551,8 @@ function WorkspaceStage({
         actions.push({
           id: `run:${r.id}`,
           category: 'Runs',
-          title: `${r.name} (${r.id})`,
-          subtitle: `${r.status} · epoch ${r.protocol_epoch}`,
+          title: r.name,
+          subtitle: `${r.id} · ${r.status} · epoch ${r.protocol_epoch}`,
           keywords: [r.metric, r.id],
           onSelect: () => inspect(r.id),
         });
@@ -1740,11 +1740,10 @@ function WorkspaceStage({
       )}
       {page === 'Automation' && automationPanels}
 
-      <div ref={evidenceAnchor} className="evidence-anchor" />
-
       {page === 'Runs' && (
       <ErrorBoundary title="Experiment Inspector" resetKey={selectedStudyId}>
         <ExperimentInspector
+          inspectionRef={evidenceAnchor}
           slotPool={status?.slot_pool}
           projectId={projectId}
           projectRoot={resolvedProjectRoot}
@@ -1823,15 +1822,15 @@ function WorkspaceStage({
       {page === 'Review' && (
       <>
       <div ref={reviewAnchor} className="evidence-anchor" />
-      {!remoteMonitor && !runsError && (
-        <ReplicationPlan runs={runs} studyId={selectedStudyId} baselineId={baselineRunId}
-          preferredId={selectedRunId ?? recommendedRunId}
-          blocked={currentChatDraft ? 'Finish your current draft first.' :
-            currentChatBusy || remoteBusy ? 'Wait for the current turn to finish.' : undefined}
-          onDraft={thread && !thread.archived ? text => { updateDraft(text); open('Chat'); } : undefined}/>
-      )}
       <ErrorBoundary title="Evidence & Decision Report" resetKey={`${selectedStudyId}:${selectedRunId ?? ''}`}>
         <EvidenceAndDecision
+          replication={!remoteMonitor && !runsError && (
+            <ReplicationPlan runs={runs} studyId={selectedStudyId} baselineId={baselineRunId}
+              preferredId={recommendedRunId ?? selectedRunId}
+              blocked={currentChatDraft ? 'Finish your current draft first.' :
+                currentChatBusy || remoteBusy ? 'Wait for the current turn to finish.' : undefined}
+              onDraft={thread && !thread.archived ? text => { updateDraft(text); open('Chat'); } : undefined}/>
+          )}
           remoteMonitor={remoteMonitor}
           projectRoot={resolvedProjectRoot}
           projectId={projectId}
@@ -1927,7 +1926,7 @@ function WorkspaceStage({
         activeAutoMode?.loop_active ? 'Auto Mode · ' + activeAutoMode.state :
         activeAutoMode?.last_error ? 'Auto Mode error' :
         readiness && !readiness.approved && selectedStudy?.mode === 'autonomous' ? 'Contract needs approval' :
-        studyDetailsLoading ? 'Loading study…' : runsError ? 'Runs unavailable' : runs.length + ' runs'}
+        studyDetailsLoading ? 'Loading study…' : runsError ? 'Runs unavailable' : page === 'Runs' ? '' : runs.length + (runs.length === 1 ? ' run' : ' runs')}
       onChat={remoteMonitor ? undefined : openChat.current}
     />
   );
@@ -1944,11 +1943,13 @@ function WorkspaceStage({
     return (
       <div className="app-shell" ref={shell}>
         <header className="bar thread-bar study-header">
-          <span title={resolvedProjectRoot ?? undefined}>{resolvedProjectRoot?.split('/').at(-1) ?? ''} /</span>
+          <span className="header-crumb" title={resolvedProjectRoot ?? undefined}>{resolvedProjectRoot?.split('/').at(-1) ?? ''} /</span>
           <b>{studyTitle}</b>
-          {remoteMonitor && <small>Paired monitor</small>}
-          <span className="badge">{selectedStudy?.mode ?? studyOverview?.mode ?? 'study'}</span>
-          {selectedStudy && <span className="badge">{selectedStudy.status} · ep {selectedStudy.protocol_epoch ?? 1}</span>}
+          {remoteMonitor && <small className="header-meta">Paired monitor</small>}
+          <span className="header-meta">
+            {selectedStudy?.mode ?? studyOverview?.mode ?? 'study'}
+            {selectedStudy ? ` · ${selectedStudy.status} · ep ${selectedStudy.protocol_epoch ?? 1}` : ''}
+          </span>
           <span className="push">
             <ConnectionStatusDot
               state={connectionState}
@@ -1974,12 +1975,12 @@ function WorkspaceStage({
               {notificationsEnabled ? <Bell size={15} aria-hidden="true" /> : <BellOff size={15} aria-hidden="true" />}
             </button>
           )}
-          <button type="button" onClick={() => void refreshAll()}>
-            <RefreshCw size={14} aria-hidden="true" /> Refresh
+          <button type="button" className="header-btn" onClick={() => void refreshAll()}>
+            <RefreshCw size={13} aria-hidden="true" /> Refresh
           </button>
           {!remoteMonitor && onNewStudyThread && (
-            <button type="button" className="primary" onClick={() => onNewStudyThread(selectedStudyId)}>
-              <Plus size={14} aria-hidden="true" /> New thread
+            <button type="button" className="header-btn" onClick={() => onNewStudyThread(selectedStudyId)}>
+              <Plus size={13} aria-hidden="true" /> New thread
             </button>
           )}
         </header>
@@ -2060,8 +2061,8 @@ function WorkspaceStage({
           <ConnectionStatusDot
             state={connectionState}
             onReconnectNow={handleReconnectNow}
-            connectedLabel={thread?.archived ? 'Archived' : temporary ? 'Temporary' : unsaved ? 'Unsaved' : 'Saved'}
           />
+          <small className="save-state">{thread?.archived ? 'Archived' : temporary ? 'Temporary' : unsaved ? 'Unsaved' : 'Saved'}</small>
         </span>
         <OpenInIdeButton
           projectRoot={resolvedProjectRoot}

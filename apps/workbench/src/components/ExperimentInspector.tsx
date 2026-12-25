@@ -13,6 +13,7 @@ import { RunEvidence, type RunEvidenceProps } from './RunEvidence.js';
 import { EmptyState } from './ui/PanelState.js';
 
 export interface ExperimentInspectorProps {
+  inspectionRef?: React.Ref<HTMLElement>;
   slotPool?: SlotPoolStatus;
   projectId?: string | null;
   projectRoot?: string | null;
@@ -147,29 +148,38 @@ export const RunMeasurementsChart: React.FC<{
 
   const W = 520;
   const H = 200;
-  const pad = { l: 58, r: 20, t: 16, b: 36 };
+  const pad = { l: 52, r: 18, t: 16, b: 36 };
   const steps = sorted.map(p => p.step);
   const vals = sorted.map(p => p.value);
   let minX = Math.min(...steps);
   let maxX = Math.max(...steps);
-  let minY = Math.min(...vals);
-  let maxY = Math.max(...vals);
+  const rawMinY = Math.min(...vals);
+  const rawMaxY = Math.max(...vals);
   if (maxX === minX) {
     minX = minX - 1;
     maxX = maxX + 1;
   }
-  if (Math.abs(maxY - minY) < 1e-12) {
-    minY -= 0.5;
-    maxY += 0.5;
-  } else {
-    const span = maxY - minY;
-    minY -= span * 0.1;
-    maxY += span * 0.1;
+  const rawSpan = Math.abs(rawMaxY - rawMinY) < 1e-12 ? 1 : rawMaxY - rawMinY;
+  const roughStep = rawSpan / 3;
+  const pow10 = 10 ** Math.floor(Math.log10(roughStep));
+  const norm = roughStep / pow10;
+  const niceStep = (norm <= 1.2 ? 1 : norm <= 2.5 ? 2 : norm <= 6 ? 5 : 10) * pow10;
+  let minY = Math.floor((rawMinY - rawSpan * 0.05) / niceStep) * niceStep;
+  let maxY = Math.ceil((rawMaxY + rawSpan * 0.05) / niceStep) * niceStep;
+  if (maxY <= minY) {
+    minY = rawMinY - 0.5;
+    maxY = rawMaxY + 0.5;
+  }
+  const yTicks: number[] = [];
+  for (let v = minY; v <= maxY + niceStep * 0.01 && yTicks.length < 6; v += niceStep) {
+    yTicks.push(Number(v.toPrecision(6)));
   }
 
   const xOf = (step: number) => pad.l + ((step - minX) / (maxX - minX)) * (W - pad.l - pad.r);
   const yOf = (val: number) => pad.t + ((maxY - val) / (maxY - minY)) * (H - pad.t - pad.b);
   const line = sorted.map(p => `${xOf(p.step).toFixed(1)},${yOf(p.value).toFixed(1)}`).join(' ');
+  const area = `${xOf(sorted[0]!.step).toFixed(1)},${(H - pad.b).toFixed(1)} ${line} ${xOf(sorted[sorted.length - 1]!.step).toFixed(1)},${(H - pad.b).toFixed(1)}`;
+  const gradId = `ml-curve-grad-${metricName.replace(/[^a-zA-Z0-9_-]/g, '')}`;
 
   // Pick up to 5 actual step tick labels from the observed domain without inventing points.
   const xTicks =
@@ -186,17 +196,22 @@ export const RunMeasurementsChart: React.FC<{
       viewBox={`0 0 ${W} ${H}`}
       className="chart-svg"
       role="img"
-      aria-label={`${metricName} by training step`}
+      aria-label={`${metricName} by ${axisLabel.toLowerCase()}`}
       data-testid="run-measurements-chart"
     >
-      {[0, 0.5, 1].map(f => {
-        const v = minY + f * (maxY - minY);
+      <defs>
+        <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="var(--accent)" stopOpacity="0.22" />
+          <stop offset="100%" stopColor="var(--accent)" stopOpacity="0.0" />
+        </linearGradient>
+      </defs>
+      {yTicks.map(v => {
         const y = yOf(v);
         return (
-          <g key={f}>
-            <line x1={pad.l} y1={y} x2={W - pad.r} y2={y} stroke="var(--border)" strokeDasharray="3,3" />
-            <text x={pad.l - 6} y={y + 4} textAnchor="end" fill="var(--muted)" fontSize="10">
-              {fmtNum(v, 4)}
+          <g key={v}>
+            <line x1={pad.l} y1={y} x2={W - pad.r} y2={y} stroke="var(--border)" strokeOpacity="0.65" strokeDasharray="2,3" />
+            <text x={pad.l - 8} y={y + 3.5} textAnchor="end" fill="var(--muted)" fontSize="10.5">
+              {fmtNum(v, 3)}
             </text>
           </g>
         );
@@ -205,22 +220,23 @@ export const RunMeasurementsChart: React.FC<{
         const x = xOf(step);
         return (
           <g key={step}>
-            <line x1={x} y1={H - pad.b} x2={x} y2={H - pad.b + 4} stroke="var(--muted)" />
-            <text x={x} y={H - pad.b + 15} textAnchor="middle" fill="var(--muted)" fontSize="10">
+            <line x1={x} y1={H - pad.b} x2={x} y2={H - pad.b + 4} stroke="var(--border)" />
+            <text x={x} y={H - pad.b + 15} textAnchor="middle" fill="var(--muted)" fontSize="10.5">
               {step}
             </text>
           </g>
         );
       })}
-      <polyline fill="none" stroke="var(--accent)" strokeWidth={2} points={line} />
+      <polygon fill={`url(#${gradId})`} points={area} />
+      <polyline fill="none" stroke="var(--accent)" strokeWidth={1.8} strokeLinejoin="round" strokeLinecap="round" points={line} />
       {sorted.map(p => (
-        <circle key={`${p.step}-${p.value}`} cx={xOf(p.step)} cy={yOf(p.value)} r={3.5} fill="var(--accent)">
+        <circle key={`${p.step}-${p.value}`} cx={xOf(p.step)} cy={yOf(p.value)} r={2.8} fill="var(--accent)" stroke="var(--surface)" strokeWidth={1.2}>
           <title>
             {stepUnit} {p.step}: {metricName}={fmtNum(p.value, 6)}
           </title>
         </circle>
       ))}
-      <text x={W / 2} y={H - 5} textAnchor="middle" fill="var(--muted)" fontSize="10.5">
+      <text x={(pad.l + (W - pad.r)) / 2} y={H - 5} textAnchor="middle" fill="var(--muted)" fontSize="10.5">
         {axisLabel} ({sorted.length} samples · {metricName}
         {live ? ' · live' : ''})
       </text>
@@ -313,17 +329,11 @@ const RunDetailView: React.FC<{
 
   return (
     <div className="inspector-detail" data-testid="run-detail-view">
-      <div className="row" style={{ marginBottom: 8 }}>
-        <strong>{run.spec.name}</strong>
-        {live && (
-          <span className={`badge ${pollingPaused ? 'badge-warn' : 'badge-accent'}`}>
-            {pollingPaused ? 'Live paused' : refreshing ? 'Refreshing…' : `Live (${LIVE_RUN_POLL_INTERVAL_MS / 1000}s)`}
-          </span>
-        )}
-        <button type="button" className="push" onClick={onRefreshRun} disabled={refreshing}>
-          Refresh run
-        </button>
-      </div>
+      {live && (
+        <span className={`badge ${pollingPaused ? 'badge-warn' : 'badge-accent'}`}>
+          {pollingPaused ? 'Live paused' : refreshing ? 'Refreshing…' : `Live (${LIVE_RUN_POLL_INTERVAL_MS / 1000}s)`}
+        </span>
+      )}
 
       {error && (
         <div className="banner banner-warn banner-with-actions" role="status" style={{ marginBottom: 8, borderRadius: 6 }}>
@@ -402,15 +412,8 @@ const RunDetailView: React.FC<{
           )
         ) : (
           <>
-            <RunMeasurementsChart
-              points={selectedPoints}
-              metricName={selectedMetricName}
-              direction={selectedMetricName === run.spec.metric ? run.spec.direction : undefined}
-              live={live}
-              stepProvenance={detail.step_provenance}
-            />
             {latestSelectedPoint && (
-              <div className="row muted" style={{ marginTop: 6 }}>
+              <div className="row metric-latest">
                 <span>
                   Latest ({selectedMetricName}): <strong className="mono">{fmtNum(latestSelectedPoint.value, 6)}</strong>{' '}
                   at {detail.step_provenance === 'observation_order' ? 'observation' : 'step'}{' '}
@@ -419,6 +422,13 @@ const RunDetailView: React.FC<{
                 <span>· {selectedPoints.length} point{selectedPoints.length === 1 ? '' : 's'}</span>
               </div>
             )}
+            <RunMeasurementsChart
+              points={selectedPoints}
+              metricName={selectedMetricName}
+              direction={selectedMetricName === run.spec.metric ? run.spec.direction : undefined}
+              live={live}
+              stepProvenance={detail.step_provenance}
+            />
           </>
         )}
       </div>
@@ -628,6 +638,7 @@ const RunDetailView: React.FC<{
 };
 
 export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
+  inspectionRef,
   slotPool,
   projectId = null,
   projectRoot = null,
@@ -690,6 +701,35 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
     onCompareAggregationChange('final');
     onRunCompare([baselineRunId], [candidate], 'final');
   }
+  const selected = runs.find(run => run.id === selectedRunId);
+  const parentId = selected?.parent_run_id;
+  const runName = (id: string) => runs.find(run => run.id === id)?.name ?? id;
+  const diffParentId = runEvidence?.evidence.diff?.parent_run_id;
+  const header = (
+    <div className="row selected-run">
+      <div className="run-name">
+        <strong>{selected?.name ?? selectedRunId}</strong>
+        {parentId && <small title={parentId}>Parent · {runName(parentId)}</small>}
+      </div>
+      {selected && <span className={`badge ${statusBadgeClass(selected.status)}`}>{selected.status}</span>}
+      <div className="row run-actions">
+        {selectedRunId && baselineRunId && selectedRunId !== baselineRunId && (
+          <button
+            type="button"
+            className="btn-primary"
+            disabled={!baselineInStudy || busy || comparisonState.loading}
+            aria-describedby={!baselineInStudy ? 'external-baseline-note' : undefined}
+            onClick={() => compareToBaseline(selectedRunId)}
+          >
+            Compare with baseline
+          </button>
+        )}
+        <button type="button" onClick={onRefreshRun} disabled={runDetailState.loading || runDetailState.refreshing}>
+          Refresh run
+        </button>
+      </div>
+    </div>
+  );
   const cmp = comparisonState.result;
   const metrics = runDetailState.loading && !runDetailState.detail ? (
     <p className="muted" style={{ margin: 0 }}>
@@ -713,142 +753,136 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
   ) : null;
 
   return (
-    <div className="card" data-testid="experiment-inspector">
-      <div className="card-header">
-        <h2 className="card-title">Experiment Inspector</h2>
-        <span className="badge">{runs.length} run{runs.length === 1 ? '' : 's'}</span>
-      </div>
-
-      {slotPool && <div className="pool-summary">
-        <b>{slotPool.mode.toUpperCase()} pool</b>
-        <span>{slotPool.free_slots} of {slotPool.effective_max_concurrent_runs} slots free</span>
-        <span>{slotPool.active_job_ids.length} active jobs</span>
-        {slotPool.leased_device_ids.length > 0 && <span>Leased devices {slotPool.leased_device_ids.join(', ')}</span>}
-      </div>}
-      <div className="run-filters">
-        <input type="search" placeholder="Find a run or metric" aria-label="Find a run or metric"
-          value={query} onChange={e => setQuery(e.target.value)}/>
-        <select aria-label="Run status" value={filter} onChange={e => setFilter(e.target.value)}>
-          <option value="all">All statuses</option>
-          {[...new Set([...runs.map(r => r.status), filter])].filter(v => v !== 'all').map(v => <option key={v}>{v}</option>)}
-        </select>
-        <small role="status">{visible.length} shown</small>
-      </div>
-      {/* Run summary list */}
-      <div className="inspector-section" style={{ marginTop: 0 }}>
-        <div className="muted" style={{ marginBottom: 6 }}>
-          Runs in study (select a run to inspect measurements, resources, and artifacts)
+    <div className="card run-workspace" data-testid="experiment-inspector">
+      <section className="run-browser" aria-label="Run browser">
+        <div className="card-header">
+          <h2 className="card-title">Experiment Inspector</h2>
+          <small role="status">{filter !== 'all' || search ? `${visible.length} of ` : ''}{runs.length} run{runs.length === 1 ? '' : 's'}</small>
         </div>
-        {runsError && (
-          <div className="check-item" role="alert" style={{ marginBottom: 8 }}>
-            <span className="badge badge-danger">Runs error</span>
-            <span>Failed to refresh run list: {runsError}</span>
-            {onRetryRuns && (
-              <button type="button" onClick={onRetryRuns}>
-                Retry
-              </button>
-            )}
+
+        {slotPool && <div className="pool-summary">
+          <b>{slotPool.mode.toUpperCase()} pool</b>
+          <span>{slotPool.free_slots} of {slotPool.effective_max_concurrent_runs} {slotPool.effective_max_concurrent_runs === 1 ? 'slot' : 'slots'} free</span>
+          <span>{slotPool.active_job_ids.length} active {slotPool.active_job_ids.length === 1 ? 'job' : 'jobs'}</span>
+          {slotPool.leased_device_ids.length > 0 && <span>Leased devices {slotPool.leased_device_ids.join(', ')}</span>}
+        </div>}
+        <div className="run-filters">
+          <input type="search" placeholder="Find a run or metric" aria-label="Find a run or metric"
+            value={query} onChange={e => setQuery(e.target.value)}/>
+          <select aria-label="Run status" value={filter} onChange={e => setFilter(e.target.value)}>
+            <option value="all">All statuses</option>
+            {[...new Set([...runs.map(r => r.status), filter])].filter(v => v !== 'all').map(v => <option key={v}>{v}</option>)}
+          </select>
+        </div>
+        {/* Run summary list */}
+        <div className="inspector-section" style={{ marginTop: 0 }}>
+          <div className="muted" style={{ marginBottom: 6 }}>
+            Runs in study (select a run to inspect measurements, resources, and artifacts)
           </div>
-        )}
-        {runs.length === 0 && !runsError ? (
-          <EmptyState
-            title="No runs recorded in this study yet"
-            description="Start a study thread to propose and run a baseline, or refresh if a run was started from mlctl."
-            action={
-              <div className="row" style={{ gap: 6 }}>
-                {onOpenNewThread && (
-                  <button type="button" className="btn-primary btn-compact" onClick={onOpenNewThread}>
-                    Open study thread
-                  </button>
-                )}
-                {onRetryRuns && (
-                  <button type="button" className="btn-ghost btn-compact" onClick={onRetryRuns}>
-                    Refresh runs
-                  </button>
-                )}
-              </div>
-            }
-          />
-        ) : runs.length > 0 ? (
-          <div className="run-list" role="list" aria-label="Study runs">
-            {visible.map(run => {
-              const isSelected = selectedRunId === run.id;
-              const isBaseline = baselineRunId === run.id;
-              const isRecommended = recommendedRunId === run.id;
-              const value = primaryValue(run);
-              const delta = !isBaseline && run.status === 'completed' && run.ingestion === 'complete' &&
-                baseline && baselineValue !== null &&
-                value !== null && run.study_id === baseline.study_id && run.protocol_epoch === baseline.protocol_epoch &&
-                run.metric === baseline.metric && run.direction === baseline.direction && hasMatchingEvaluation(run, baseline)
-                ? value - baselineValue : null;
-              const runJob = jobByRunId.get(run.id);
-              const cancelRequested = Boolean(
-                runJob?.cancel_requested ||
-                  (runDetailState.detail?.run.id === run.id && runDetailState.detail.job?.cancel_requested),
-              );
-              const eligibleForCancel = run.status === 'active' || run.status === 'queued' || run.status === 'starting' || run.status === 'running';
-              return (
-                <div key={run.id} role="listitem" className="run-list-item">
-                  <button
-                    type="button"
-                    aria-current={isSelected ? 'true' : undefined}
-                    className={`run-list-row ${isSelected ? 'selected' : ''}`}
-                    onClick={() => onSelectRun(run.id)}
-                  >
-                    <span className="row">
-                      <strong>{run.name}</strong>
-                      <span className={`badge ${statusBadgeClass(run.status)}`}>{run.status}</span>
-                      {cancelRequested && eligibleForCancel && !onCancelRun && (
-                        <span className="muted">cancel requested</span>
-                      )}
-                      {isBaseline && <span className="badge">Baseline</span>}
-                      {isRecommended && <span className="badge badge-ok">Recommended</span>}
-                    </span>
-                    <span className="run-list-metric mono">
-                      {value !== null
-                        ? `${run.metric}=${fmtNum(value, 5)}`
-                        : run.ingestion === 'error'
+          {runsError && (
+            <div className="check-item" role="alert" style={{ marginBottom: 8 }}>
+              <span className="badge badge-danger">Runs error</span>
+              <span>Failed to refresh run list: {runsError}</span>
+              {onRetryRuns && (
+                <button type="button" onClick={onRetryRuns}>
+                  Retry
+                </button>
+              )}
+            </div>
+          )}
+          {runs.length === 0 && !runsError ? (
+            <EmptyState
+              title="No runs recorded in this study yet"
+              description="Start a study thread to propose and run a baseline, or refresh if a run was started from mlctl."
+              action={
+                <div className="row" style={{ gap: 6 }}>
+                  {onOpenNewThread && (
+                    <button type="button" className="btn-primary btn-compact" onClick={onOpenNewThread}>
+                      Open study thread
+                    </button>
+                  )}
+                  {onRetryRuns && (
+                    <button type="button" className="btn-ghost btn-compact" onClick={onRetryRuns}>
+                      Refresh runs
+                    </button>
+                  )}
+                </div>
+              }
+            />
+          ) : runs.length > 0 ? (
+            <div className="run-list" role="list" aria-label="Study runs">
+              {visible.map(run => {
+                const isSelected = selectedRunId === run.id;
+                const isBaseline = baselineRunId === run.id;
+                const isRecommended = recommendedRunId === run.id;
+                const value = primaryValue(run);
+                const delta = !isBaseline && run.status === 'completed' && run.ingestion === 'complete' &&
+                  baseline && baselineValue !== null &&
+                  value !== null && run.study_id === baseline.study_id && run.protocol_epoch === baseline.protocol_epoch &&
+                  run.metric === baseline.metric && run.direction === baseline.direction && hasMatchingEvaluation(run, baseline)
+                  ? value - baselineValue : null;
+                const runJob = jobByRunId.get(run.id);
+                const cancelRequested = Boolean(
+                  runJob?.cancel_requested ||
+                    (runDetailState.detail?.run.id === run.id && runDetailState.detail.job?.cancel_requested),
+                );
+                const eligibleForCancel = run.status === 'active' || run.status === 'queued' || run.status === 'starting' || run.status === 'running';
+                return (
+                  <div key={run.id} role="listitem" className="run-list-item">
+                    <button
+                      type="button"
+                      aria-current={isSelected ? 'true' : undefined}
+                      className={`run-list-row ${isSelected ? 'selected' : ''}`}
+                      onClick={() => onSelectRun(run.id)}
+                    >
+                      <span className="run-row-top">
+                        <span className={`status-dot status-dot-${run.status}`} aria-hidden="true" />
+                        <strong className="run-row-name">{run.name}</strong>
+                        <span className="run-row-status">{run.status}</span>
+                        {cancelRequested && eligibleForCancel && !onCancelRun && (
+                          <span className="muted">cancel requested</span>
+                        )}
+                        {isBaseline && <span className="run-tag">Baseline</span>}
+                        {isRecommended && <span className="run-tag run-tag-ok">Recommended</span>}
+                      </span>
+                      <span className="run-list-metric mono">
+                        {value !== null ? (
+                          <>
+                            <span className="metric-key">{run.metric}=</span>
+                            <span className="metric-val">{fmtNum(value, 5)}</span>
+                          </>
+                        ) : run.ingestion === 'error'
                           ? 'metrics error'
                           : eligibleForCancel
                             ? 'waiting…'
                             : 'no metrics'}
-                      {delta !== null && Number.isFinite(delta) && (
-                        <span className="muted"> · {delta > 0 ? '+' : ''}{fmtNum(delta, 5)} vs baseline</span>
-                      )}
-                    </span>
-                  </button>
-                  {onCancelRun && eligibleForCancel && (
-                    <button
-                      type="button"
-                      className="btn-danger"
-                      aria-label={`Cancel run ${run.id}`}
-                      disabled={busy || cancelRequested}
-                      onClick={() => setCancelTarget(run)}
-                    >
-                      {cancelRequested ? 'Requested' : 'Cancel'}
+                        {delta !== null && Number.isFinite(delta) && (
+                          <span className={`run-delta ${(run.direction === 'minimize' ? delta < 0 : delta > 0) ? 'run-delta-good' : 'muted'}`}>
+                            {' '}· {delta > 0 ? '+' : ''}{fmtNum(delta, 5)} vs baseline
+                          </span>
+                        )}
+                      </span>
                     </button>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        ) : null}
-      </div>
-
-      {/* Selected Run Detail */}
-      <div className="inspector-section">
+                    {onCancelRun && eligibleForCancel && (
+                      <button
+                        type="button"
+                        className="btn-danger"
+                        aria-label={`Cancel run ${run.id}`}
+                        disabled={busy || cancelRequested}
+                        onClick={() => setCancelTarget(run)}
+                      >
+                        {cancelRequested ? 'Requested' : 'Cancel'}
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          ) : null}
+        </div>
+      </section>
+      <section ref={inspectionRef} className="run-inspection" aria-label="Run inspection">
         {launchAction}
-        {selectedRunId && baselineRunId && selectedRunId !== baselineRunId && (
-          <button
-            type="button"
-            className="btn-primary"
-            disabled={!baselineInStudy || busy || comparisonState.loading}
-            aria-describedby={!baselineInStudy ? 'external-baseline-note' : undefined}
-            onClick={() => compareToBaseline(selectedRunId)}
-          >
-            Compare with baseline
-          </button>
-        )}
         {!selectedRunId ? (
           <EmptyState
             title="Select a run to inspect"
@@ -872,175 +906,180 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
               ) : undefined
             }
           />
-        ) : runEvidence ? <RunEvidence {...runEvidence} runId={selectedRunId} metrics={metrics} /> : metrics}
-      </div>
+        ) : runEvidence ? (
+          <RunEvidence {...runEvidence} runId={selectedRunId} metrics={metrics} header={header}
+            runName={selected?.name} parentName={diffParentId ? runName(diffParentId) : undefined} />
+        ) : <><div className="run-heading">{header}</div>{metrics}</>}
 
-      {/* Explicit Run Comparison */}
-      <div ref={comparisonPanel} className="inspector-section" data-testid="run-comparison-panel">
-        <div className="row" style={{ marginBottom: 8 }}>
-          <strong>Compare Runs</strong>
-        </div>
-        {baselineRunId && !baselineInStudy && (
-          <p id="external-baseline-note" className="muted" style={{ margin: '0 0 8px' }}>
-            Adopted baseline ({baselineRunId}) belongs to another study; scoped comparison is restricted to runs within this study.
-          </p>
-        )}
-
-        <details>
-          <summary>Advanced comparison</summary>
-          <div className="compare-controls">
-            <label>
-              <span className="muted">Baseline run</span>
-              <select
-                aria-label="Comparison baseline run"
-                value={compareBaselineId}
-                onChange={e => onCompareBaselineChange(e.target.value)}
-              >
-                <option value="">Select baseline…</option>
-                {runs.map(r => (
-                  <option key={r.id} value={r.id}>
-                    {r.name} ({r.id}) · ep {r.protocol_epoch}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label>
-              <span className="muted">Candidate run</span>
-              <select
-                aria-label="Comparison candidate run"
-                value={compareCandidateId}
-                onChange={e => onCompareCandidateChange(e.target.value)}
-              >
-                <option value="">Select candidate…</option>
-                {runs.map(r => (
-                  <option key={r.id} value={r.id}>
-                    {r.name} ({r.id}) · ep {r.protocol_epoch}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label>
-              <span className="muted">Aggregation</span>
-              <select
-                aria-label="Comparison aggregation"
-                value={compareAggregation}
-                onChange={e => onCompareAggregationChange(e.target.value as AggregationPoint)}
-              >
-                <option value="final">final</option>
-                <option value="best">best</option>
-                <option value="mean">mean</option>
-              </select>
-            </label>
-            <button
-              type="button"
-              className="btn-primary"
-              disabled={busy || !canCompare || comparisonState.loading}
-              onClick={() => onRunCompare([compareBaselineId], [compareCandidateId], compareAggregation)}
-            >
-              {comparisonState.loading ? 'Comparing…' : 'Compare'}
-            </button>
+        {/* Explicit Run Comparison */}
+        <div ref={comparisonPanel} className="inspector-section" data-testid="run-comparison-panel">
+          <div className="row" style={{ marginBottom: 8 }}>
+            <strong>Compare Runs</strong>
+            {cmp && <small>{runName(compareBaselineId)} vs {runName(compareCandidateId)}</small>}
           </div>
-
-          {compareBaselineId && compareCandidateId && compareBaselineId === compareCandidateId && (
-            <p className="muted" style={{ margin: '6px 0 0' }}>
-              Choose two distinct runs to compare.
+          {baselineRunId && !baselineInStudy && (
+            <p id="external-baseline-note" className="muted" style={{ margin: '0 0 8px' }}>
+              Adopted baseline ({baselineRunId}) belongs to another study; scoped comparison is restricted to runs within this study.
             </p>
           )}
-        </details>
-        {comparisonState.loading && <p role="status" className="muted">Comparing runs…</p>}
 
-        {comparisonState.error && (
-          <div className="check-item" style={{ marginTop: 8, justifyContent: 'space-between', flexWrap: 'wrap' }} role="alert">
-            <div className="row" style={{ gap: 6 }}>
-              <span className="badge badge-danger">Comparison error</span>
-              <span>{comparisonState.error}</span>
-            </div>
-            {canCompare && (
+          <details>
+            <summary>Advanced comparison</summary>
+            <div className="compare-controls">
+              <label>
+                <span className="muted">Baseline run</span>
+                <select
+                  aria-label="Comparison baseline run"
+                  value={compareBaselineId}
+                  onChange={e => onCompareBaselineChange(e.target.value)}
+                >
+                  <option value="">Select baseline…</option>
+                  {runs.map(r => (
+                    <option key={r.id} value={r.id}>
+                      {r.name} ({r.id}) · ep {r.protocol_epoch}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                <span className="muted">Candidate run</span>
+                <select
+                  aria-label="Comparison candidate run"
+                  value={compareCandidateId}
+                  onChange={e => onCompareCandidateChange(e.target.value)}
+                >
+                  <option value="">Select candidate…</option>
+                  {runs.map(r => (
+                    <option key={r.id} value={r.id}>
+                      {r.name} ({r.id}) · ep {r.protocol_epoch}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                <span className="muted">Aggregation</span>
+                <select
+                  aria-label="Comparison aggregation"
+                  value={compareAggregation}
+                  onChange={e => onCompareAggregationChange(e.target.value as AggregationPoint)}
+                >
+                  <option value="final">final</option>
+                  <option value="best">best</option>
+                  <option value="mean">mean</option>
+                </select>
+              </label>
               <button
                 type="button"
-                className="btn-ghost btn-compact"
+                className="btn-primary"
+                disabled={busy || !canCompare || comparisonState.loading}
                 onClick={() => onRunCompare([compareBaselineId], [compareCandidateId], compareAggregation)}
               >
-                Retry comparison
+                {comparisonState.loading ? 'Comparing…' : 'Compare'}
               </button>
-            )}
-          </div>
-        )}
-
-        {cmp && (
-          <div className="compare-result" style={{ marginTop: 10 }} data-testid="comparison-result">
-            <div className="row" style={{ marginBottom: 6 }}>
-              <span className={`badge ${statusBadgeClass(cmp.compatibility)}`}>{cmp.compatibility}</span>
-              <span className="badge">{cmp.comparability_tier}</span>
-              <span className="badge">
-                {cmp.metric} ({cmp.direction})
-              </span>
-              <span className="badge">ep {cmp.protocol_epoch}</span>
-              <span className="badge">agg: {cmp.aggregation_point}</span>
-              <span className="badge">
-                n={cmp.n_baseline} vs {cmp.n_candidate} ({cmp.paired ? 'paired' : 'unpaired'})
-              </span>
             </div>
 
-            <div className="row mono" style={{ fontSize: 12.5, marginBottom: 6 }}>
-              <span>baseline={fmtNum(cmp.baseline_mean, 6)}</span>
-              <span>candidate={fmtNum(cmp.candidate_mean, 6)}</span>
-              <span>
-                delta={cmp.delta !== null ? `${cmp.delta >= 0 ? '+' : ''}${fmtNum(cmp.delta, 6)}` : '—'}
-              </span>
-              {cmp.probability_of_improvement !== null && (
-                <span>P(improve)={fmtNum(cmp.probability_of_improvement, 3)}</span>
-              )}
-              {cmp.paired_permutation_p_value !== null && (
-                <span>p={fmtNum(cmp.paired_permutation_p_value, 4)}</span>
+            {compareBaselineId && compareCandidateId && compareBaselineId === compareCandidateId && (
+              <p className="muted" style={{ margin: '6px 0 0' }}>
+                Choose two distinct runs to compare.
+              </p>
+            )}
+          </details>
+          {comparisonState.loading && <p role="status" className="muted">Comparing runs…</p>}
+
+          {comparisonState.error && (
+            <div className="check-item" style={{ marginTop: 8, justifyContent: 'space-between', flexWrap: 'wrap' }} role="alert">
+              <div className="row" style={{ gap: 6 }}>
+                <span className="badge badge-danger">Comparison error</span>
+                <span>{comparisonState.error}</span>
+              </div>
+              {canCompare && (
+                <button
+                  type="button"
+                  className="btn-ghost btn-compact"
+                  onClick={() => onRunCompare([compareBaselineId], [compareCandidateId], compareAggregation)}
+                >
+                  Retry comparison
+                </button>
               )}
             </div>
+          )}
 
-            {cmp.bootstrap_ci ? (
-              <div className="muted mono" style={{ fontSize: 12, marginBottom: 6 }}>
-                {(cmp.bootstrap_ci.level * 100).toFixed(0)}% bootstrap CI: [{fmtNum(cmp.bootstrap_ci.lower, 6)},{' '}
-                {fmtNum(cmp.bootstrap_ci.upper, 6)}] ({cmp.bootstrap_ci.resamples} resamples)
+          {cmp && (
+            <div className="compare-result" style={{ marginTop: 10 }} data-testid="comparison-result">
+              <div className="row" style={{ marginBottom: 6 }}>
+                <span className={`badge ${cmp.comparability_tier === 'label_matched_budget_differs' ? 'badge-warn' : statusBadgeClass(cmp.compatibility)}`}>{cmp.compatibility}</span>
+                <span className={cmp.comparability_tier === 'label_matched_budget_differs' ? 'badge badge-warn' : ''}>
+                  {cmp.comparability_tier === 'label_matched_budget_differs' ? 'Labels match · budgets differ' : cmp.comparability_tier?.replaceAll('_', ' ')}
+                </span>
+                <span className="badge">
+                  {cmp.metric} ({cmp.direction})
+                </span>
+                <span className="badge">ep {cmp.protocol_epoch}</span>
+                <span className="badge">agg: {cmp.aggregation_point}</span>
+                <span className="badge">
+                  n={cmp.n_baseline} vs {cmp.n_candidate} ({cmp.paired ? 'paired' : 'unpaired'})
+                </span>
               </div>
-            ) : cmp.ci_omitted_reason ? (
-              <div className="check-item" style={{ marginBottom: 6 }}>
-                <span className="badge badge-warn">Uncertainty omitted</span>
-                <span>{cmp.ci_omitted_reason}</span>
-              </div>
-            ) : null}
 
-            {cmp.tie_breaker_diff && (
-              <div className="muted mono" style={{ fontSize: 12, marginBottom: 6 }}>
-                mutable diff: {cmp.tie_breaker_diff.files_changed} files (+{cmp.tie_breaker_diff.lines_added}/-
-                {cmp.tie_breaker_diff.lines_removed})
+              <div className="row mono" style={{ fontSize: 12.5, marginBottom: 6 }}>
+                <span>baseline={fmtNum(cmp.baseline_mean, 6)}</span>
+                <span>candidate={fmtNum(cmp.candidate_mean, 6)}</span>
+                <span>
+                  delta={cmp.delta !== null ? `${cmp.delta >= 0 ? '+' : ''}${fmtNum(cmp.delta, 6)}` : '—'}
+                </span>
+                {cmp.probability_of_improvement !== null && (
+                  <span>Observed pairwise win rate · P(improve)={fmtNum(cmp.probability_of_improvement, 3)}</span>
+                )}
+                {cmp.paired_permutation_p_value !== null && (
+                  <span>p={fmtNum(cmp.paired_permutation_p_value, 4)}</span>
+                )}
               </div>
-            )}
 
-            {cmp.reasons.length > 0 && (
-              <div className="check-list" style={{ marginBottom: 6 }}>
-                {cmp.reasons.map((reason, idx) => (
-                  <div key={idx} className="check-item">
-                    <span className="badge badge-danger">reason</span>
-                    <span>{reason}</span>
-                  </div>
-                ))}
-              </div>
-            )}
+              {cmp.bootstrap_ci ? (
+                <div className="muted mono" style={{ fontSize: 12, marginBottom: 6 }}>
+                  {(cmp.bootstrap_ci.level * 100).toFixed(0)}% bootstrap CI: [{fmtNum(cmp.bootstrap_ci.lower, 6)},{' '}
+                  {fmtNum(cmp.bootstrap_ci.upper, 6)}] ({cmp.bootstrap_ci.resamples} resamples)
+                </div>
+              ) : cmp.ci_omitted_reason ? (
+                <div className="check-item" style={{ marginBottom: 6 }}>
+                  <span className="badge badge-warn">Uncertainty omitted</span>
+                  <span>{cmp.ci_omitted_reason}</span>
+                </div>
+              ) : null}
 
-            {cmp.warnings.length > 0 && (
-              <div className="check-list">
-                {cmp.warnings.map((warning, idx) => (
-                  <div key={idx} className="check-item">
-                    <span className="badge badge-warn">warning</span>
-                    <span>{warning}</span>
-                  </div>
-                ))}
-              </div>
-            )}
-            {comparisonMetrics}
-          </div>
-        )}
-      </div>
+              {cmp.tie_breaker_diff && (
+                <div className="muted mono" style={{ fontSize: 12, marginBottom: 6 }}>
+                  mutable diff: {cmp.tie_breaker_diff.files_changed} {cmp.tie_breaker_diff.files_changed === 1 ? 'file' : 'files'} (+{cmp.tie_breaker_diff.lines_added}/-
+                  {cmp.tie_breaker_diff.lines_removed})
+                </div>
+              )}
 
+              {cmp.reasons.length > 0 && (
+                <div className="check-list" style={{ marginBottom: 6 }}>
+                  {cmp.reasons.map((reason, idx) => (
+                    <div key={idx} className="check-item">
+                      <span className="badge badge-danger">reason</span>
+                      <span>{reason}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {cmp.warnings.length > 0 && (
+                <div className="check-list">
+                  {cmp.warnings.map((warning, idx) => (
+                    <div key={idx} className="check-item">
+                      <span className="badge badge-warn">warning</span>
+                      <span>{warning}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+              {comparisonMetrics}
+            </div>
+          )}
+        </div>
+      </section>
       <ConfirmModal
         open={Boolean(cancelTarget)}
         title="Cancel Individual Active Run"

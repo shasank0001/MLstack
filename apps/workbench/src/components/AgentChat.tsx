@@ -566,6 +566,7 @@ export default function AgentChat(props: ChatPanelProps) {
             {!previous.attachments?.length && !attachments.length && !reading && last.mode === 'discuss' && mode === 'discuss' && last.status !== 'cancelled' &&
               <button disabled={Boolean(blockedFor(previous.text))} onClick={() => runtime.thread.append(previous.text)}>Retry</button>}
           </div>}
+        {acpMode === 'mock' && <small className="mock-note">Simulated responses · --mock-acp</small>}
         <div className="compose"
           onDragOver={event => { if (event.dataTransfer.types.includes('Files')) event.preventDefault(); }}
           onDrop={event => {
@@ -637,7 +638,7 @@ export default function AgentChat(props: ChatPanelProps) {
             >
               <Paperclip size={14} aria-hidden="true" />
             </button>
-            <select aria-label="Permission mode" className="mode-select" disabled={busy} value={mode}
+            <select aria-label="Permission mode" className="mode-select permission-mode" disabled={busy} value={mode}
               onChange={event => props.onModeChange(event.target.value as AgentMode)}>
               <option value="discuss">Discuss · read only</option>
               <option value="plan">Plan · planning files</option>
@@ -656,7 +657,7 @@ export default function AgentChat(props: ChatPanelProps) {
                 }}
               >
                 <option value="">
-                  Provider · default{props.defaultProvider ? ` (${props.providers.find(p => p.id === props.defaultProvider)?.label ?? props.defaultProvider})` : ''}
+                  Provider · {props.defaultProvider ? props.providers.find(p => p.id === props.defaultProvider)?.label ?? props.defaultProvider : 'default'}
                 </option>
                 {missing?.field === 'provider' && <option disabled value={props.provider}>{props.provider} (unavailable)</option>}
                 {props.providers.map(p => (
@@ -679,7 +680,7 @@ export default function AgentChat(props: ChatPanelProps) {
                   onChange={event => props.onModelChange?.(event.target.value)}
                 >
                   <option value="">
-                    Model · default{props.agentConfig.currentModel ? ` (${props.agentConfig.models.find(m => m.value === props.agentConfig?.currentModel)?.name ?? props.agentConfig.currentModel})` : ''}
+                    Model · {props.agentConfig.currentModel ? props.agentConfig.models.find(m => m.value === props.agentConfig?.currentModel)?.name ?? props.agentConfig.currentModel : 'default'}
                   </option>
                   {missing?.field === 'model' && <option disabled value={props.model}>{props.model} (unavailable)</option>}
                   {props.agentConfig.models.map(opt => (
@@ -726,7 +727,7 @@ export default function AgentChat(props: ChatPanelProps) {
                     onChange={event => props.onEffortChange?.(event.target.value)}
                   >
                     <option value="">
-                      Effort · default{cfg.currentEffort ? ` (${cfg.efforts.find(e => e.value === cfg.currentEffort)?.name ?? cfg.currentEffort})` : ''}
+                      Effort · {cfg.currentEffort ? cfg.efforts.find(e => e.value === cfg.currentEffort)?.name ?? cfg.currentEffort : 'default'}
                     </option>
                     {missing?.field === 'effort' && <option disabled value={props.effort}>{props.effort} (unavailable)</option>}
                     {visibleEfforts.map(opt => (

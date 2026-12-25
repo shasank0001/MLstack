@@ -461,8 +461,8 @@ test('Sprint 20 (3): DiffView toggles Unified/Split/Raw losslessly and EvidenceA
     });
     const text = env.host.textContent ?? '';
     assert.match(text, /95% CI \[0\.08, 0\.19\]/);
-    assert.match(text, /n=5 mean \(rep 0\.72\)/);
-    assert.match(text, /n=5 mean \(rep 0\.87\)/);
+    assert.match(text, /n=5 mean \(representative run 0\.72\)/);
+    assert.match(text, /n=5 mean \(representative run 0\.87\)/);
     assert.equal(Boolean(env.host.querySelector('.diff-view')), false, 'Review must not mount a diff by default');
     assert.equal(Boolean(env.host.querySelector('[aria-label="Selected run evidence"]')), false);
 

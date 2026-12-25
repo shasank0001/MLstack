@@ -52,10 +52,10 @@ export function formatStudyContractDetails(
   if (study.baseline_run) {
     const b = study.baseline_run;
     lines.push(
-      `Baseline: ${b.id} (${b.name}) · ${b.metric}=${b.value ?? 'n/a'} (${b.direction}) · provenance=${b.provenance} · epoch=${b.protocol_epoch} · status=${b.status}`,
+      `${study.root_run_id === b.id ? 'Study root' : 'Adopted baseline'}: ${b.id} (${b.name}) · ${b.metric}=${b.value ?? 'n/a'} (${b.direction}) · provenance=${b.provenance} · epoch=${b.protocol_epoch} · status=${b.status}`,
     );
   } else if (study.root_run_id) {
-    lines.push(`Baseline: ${study.root_run_id} (provenance unavailable)`);
+    lines.push(`Study root: ${study.root_run_id} (provenance unavailable)`);
   } else {
     lines.push('Baseline: None adopted yet');
   }
@@ -568,7 +568,7 @@ export const ReadinessCard: React.FC<ReadinessCardProps> = ({
         </span>
         {study.baseline_run && (
           <span className="muted mono" style={{ fontSize: 12 }}>
-            Baseline: {study.baseline_run.id} ({study.baseline_run.provenance}, epoch {study.baseline_run.protocol_epoch})
+            {study.root_run_id === study.baseline_run.id ? 'Study root' : 'Adopted baseline'}: {study.baseline_run.id} ({study.baseline_run.provenance}, epoch {study.baseline_run.protocol_epoch})
           </span>
         )}
       </div>

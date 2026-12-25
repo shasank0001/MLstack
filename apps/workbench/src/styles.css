@@ -819,3 +819,45 @@ select, input[type='text'], textarea {
   white-space: nowrap;
   border: 0;
 }
+
+/* Run selection and evidence */
+.run-workspace { display: grid; gap: 18px; grid-template-columns: minmax(0, 1fr); }
+.run-browser, .run-inspection, .chart-grid > section { min-width: 0; overflow-wrap: anywhere; }
+.run-heading {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  background: var(--surface);
+  padding-block: 8px;
+}
+.run-heading .tabs { margin: 8px 0 0; }
+.run-name { flex: 1 1 145px; min-width: 0; }
+.run-name small { display: block; overflow-wrap: anywhere; }
+.run-actions { gap: 6px; }
+.run-actions button { font-size: 12px; padding: 6px 8px; }
+.metric-latest { margin-block: 8px 12px; font-size: 13px; color: var(--muted); }
+.metric-latest strong { color: var(--text); font-size: 16px; }
+.run-inspection .inspector-section { scroll-margin-block-start: 120px; }
+.run-list-metric, .run-list-row > span { min-width: 0; }
+.run-inspection .mono { user-select: text; }
+.run-inspection select { max-width: 100%; }
+.decision-report { overflow-wrap: anywhere; }
+.decision-report h3, .chart-grid h3 { font-size: 15px; margin: 18px 0 8px; }
+.decision-report .decision-title { margin-top: 0; font-size: 20px; }
+.decision-report .check-item { flex-wrap: wrap; }
+.effect-grid { display: grid; gap: 12px; }
+.effect-grid .check-item { display: grid; padding: 12px; }
+.effect-grid .effect-value { order: -1; width: 100%; font-size: 15px; font-weight: 600; }
+.effect-grid .badge { white-space: normal; }
+.decision-report .replication-plan { margin-top: 10px; }
+.decision-report .banner { padding: 8px 12px; border-inline-start: 3px solid var(--warn); }
+.budget-usage { display: flex; flex-wrap: wrap; gap: 12px 24px; font-size: 13px; margin-block: 14px; }
+.budget-usage progress { display: block; height: 8px; width: 100%; accent-color: var(--accent); }
+.dispatch-note { margin: 0 0 14px; border-inline-start: 3px solid var(--warn); padding-left: 10px; font-size: 13px; }
+.chart-grid h3 { margin-top: 0; }
+.plot-key { display: flex; gap: 16px; flex-wrap: wrap; color: var(--muted); font-size: 12px; margin-bottom: 8px; }
+.plot-key span { display: inline-flex; gap: 6px; align-items: center; }
+.plot-key span::before { content: ''; width: 18px; border-top: 2px dashed var(--muted); }
+.plot-key span:last-child::before { border-top: 2px solid var(--ok); }
+.plot-key.points span::before { width: 8px; height: 8px; border: 1px solid currentColor; border-radius: 50%; }
+.plot-key.points span:last-child::before { background: var(--ok); border-color: var(--ok); }
