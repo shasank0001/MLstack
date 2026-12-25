@@ -1,4 +1,10 @@
-import { resolveEvidenceProvenance, resolveJobKind } from '@mlstack/contracts';
+import {
+  resolveEvidenceProvenance,
+  resolveJobKind,
+  type PromotionKind,
+  type PromotionReadiness,
+  type PromotionWarningCode,
+} from '@mlstack/contracts';
 import { compareExperimentGroups, resolveFinalPrimaryMetric } from './compare.js';
 import type {
   AggregationPoint,
@@ -20,12 +26,25 @@ function dedupeResults(items: ExperimentResult[]): ExperimentResult[] {
   return unique;
 }
 
+function addWarning(
+  warnings: string[],
+  warningCodes: PromotionWarningCode[],
+  code: PromotionWarningCode,
+  message: string,
+): void {
+  if (!warningCodes.includes(code)) warningCodes.push(code);
+  if (!warnings.includes(message)) warnings.push(message);
+}
+
 /**
  * Pure promotion-eligibility evaluation operating on supplied `ExperimentResult`s
  * (and optional pre-computed comparison summary) without SQLite or Git access.
  *
- * When `promote_require_ci=true`, fails closed whenever `n < 5` (bootstrap CI
- * unavailable) or the 95% CI includes 0.
+ * Enforces hard factual-integrity invariants (Engine-verified provenance, matching
+ * protocol epoch/source digest, paired seeds + CI when `promote_require_ci=true`,
+ * and an explicit baseline for competitive promotion) while surfacing structured
+ * caveats (`warnings`, `warning_codes`, `readiness`) for agent-guided trade-off
+ * judgment and human `apply` review.
  */
 export function evaluatePromotionEligibility(input: PromotionEligibilityInput): PromotionGateResult {
   const { study } = input;
@@ -34,6 +53,8 @@ export function evaluatePromotionEligibility(input: PromotionEligibilityInput): 
   const uniqueCandidates = dedupeResults(input.candidates);
   const uniqueCandIds = uniqueCandidates.map(c => c.run.id);
   const reasons: string[] = [];
+  const warnings: string[] = [];
+  const warningCodes: PromotionWarningCode[] = [];
 
   if (uniqueCandidates.length === 0) {
     throw new Error('At least one candidate run ID is required for promotion');
@@ -47,8 +68,11 @@ export function evaluatePromotionEligibility(input: PromotionEligibilityInput): 
     if ((run.protocol_epoch ?? 1) !== currentEpoch) {
       reasons.push(`Run ${run.id} protocol_epoch (${run.protocol_epoch ?? 1}) does not match current study epoch (${currentEpoch})`);
     }
-    if (resolveEvidenceProvenance(run) === 'reported') {
-      reasons.push(`Run ${run.id} has evidence_provenance=reported and cannot be promoted without Engine-verified execution or reproduction`);
+    const prov = resolveEvidenceProvenance(run);
+    if (prov === 'reported' || prov === 'imported') {
+      reasons.push(
+        `Run ${run.id} has evidence_provenance=${prov} and cannot be promoted without Engine-verified execution or reproduction`,
+      );
     }
     if (resolveJobKind(run.spec) === 'eval') {
       reasons.push(`Run ${run.id} is a standalone eval job (job_kind=eval) and cannot be promoted as a training candidate`);
@@ -74,9 +98,29 @@ export function evaluatePromotionEligibility(input: PromotionEligibilityInput): 
 
   const uniqueBaseline = dedupeResults(input.baseline ?? []);
   const baseIds = uniqueBaseline.map(b => b.run.id);
+  const studyHasConfiguredBaseline = Boolean(study.root_run_id) || Boolean(study.baseline_run_ids && study.baseline_run_ids.length > 0);
+  const isBaselineEstablishment =
+    uniqueBaseline.length === 0 &&
+    !input.comparison &&
+    Boolean(input.allow_baseline_establishment) &&
+    !studyHasConfiguredBaseline;
+  const promotionKind: PromotionKind = isBaselineEstablishment
+    ? 'baseline_establishment'
+    : 'competitive_promotion';
 
   let delta: number | null = null;
-  if (reasons.length === 0 && (input.comparison || uniqueBaseline.length > 0)) {
+  if (isBaselineEstablishment) {
+    addWarning(
+      warnings,
+      warningCodes,
+      'baseline_establishment',
+      'Initial baseline establishment: no prior current-epoch baseline existed, so no competitive delta or statistical CI was computed',
+    );
+  } else if (uniqueBaseline.length === 0 && !input.comparison) {
+    reasons.push(
+      'Competitive promotion requires at least one current-epoch baseline run (establish or adopt a baseline first)',
+    );
+  } else if (reasons.length === 0) {
     try {
       const cmp = input.comparison ?? compareExperimentGroups(uniqueBaseline, uniqueCandidates, input.compareOptions);
       if (cmp.compatibility !== 'comparable') {
@@ -88,18 +132,72 @@ export function evaluatePromotionEligibility(input: PromotionEligibilityInput): 
         const improved = cmp.direction === 'maximize' ? cmp.delta > 0 : cmp.delta < 0;
         if (!improved) {
           reasons.push(`Candidate mean (${cmp.candidate_mean}) did not improve over baseline mean (${cmp.baseline_mean})`);
-        } else if (study.promote_require_ci) {
-          if (cmp.n < 5) {
-            reasons.push(`Bootstrap 95% CI requires n >= 5 (observed n=${cmp.n}) while promote_require_ci=true`);
-          } else if (!cmp.bootstrap_ci) {
-            reasons.push('Bootstrap 95% CI unavailable (no statistical comparator registered) while promote_require_ci=true');
-          } else {
-            const ciExcludesZero = cmp.direction === 'maximize'
-              ? cmp.bootstrap_ci.lower > 0
-              : cmp.bootstrap_ci.upper < 0;
-            if (!ciExcludesZero) {
-              reasons.push(`Bootstrap 95% CI [${cmp.bootstrap_ci.lower}, ${cmp.bootstrap_ci.upper}] includes 0 (promote_require_ci=true)`);
+        } else {
+          if (cmp.comparability_tier === 'label_matched_budget_differs') {
+            const budgetWarn =
+              cmp.warnings?.find(w => /step\/budget/i.test(w)) ??
+              'Evaluation step/budget differs between baseline and candidate (label_matched_budget_differs)';
+            if (input.strict_auto && !study.allow_budget_mismatch) {
+              reasons.push(
+                `${budgetWarn}; unattended auto_promote requires matched compute budgets unless allow_budget_mismatch=true`,
+              );
+            } else {
+              addWarning(warnings, warningCodes, 'budget_mismatch', budgetWarn);
             }
+          }
+          if (study.promote_require_ci) {
+            if (cmp.n < 5) {
+              reasons.push(`Bootstrap 95% CI requires n >= 5 (observed n=${cmp.n}) while promote_require_ci=true`);
+            } else if (!cmp.bootstrap_ci) {
+              reasons.push('Bootstrap 95% CI unavailable (no statistical comparator registered) while promote_require_ci=true');
+            } else {
+              const ciExcludesZero = cmp.direction === 'maximize'
+                ? cmp.bootstrap_ci.lower > 0
+                : cmp.bootstrap_ci.upper < 0;
+              if (!ciExcludesZero) {
+                reasons.push(`Bootstrap 95% CI [${cmp.bootstrap_ci.lower}, ${cmp.bootstrap_ci.upper}] includes 0 (promote_require_ci=true)`);
+              }
+            }
+            if (cmp.paired === false) {
+              reasons.push(
+                'Paired baseline and candidate seeds are required when promote_require_ci=true (observed unpaired seed sets)',
+              );
+            }
+          } else {
+            if (cmp.paired === false) {
+              addWarning(
+                warnings,
+                warningCodes,
+                'unpaired_seeds',
+                'Baseline and candidate seeds are unpaired; confirm with matched seeds for stronger inference',
+              );
+            }
+            if (cmp.n < 5) {
+              addWarning(
+                warnings,
+                warningCodes,
+                'low_n_no_ci',
+                `Comparison has n=${cmp.n} replicate(s) (< 5); bootstrap 95% CI is unavailable`,
+              );
+            }
+          }
+
+          if (
+            cmp.min_achievable_permutation_p_value !== null &&
+            cmp.min_achievable_permutation_p_value !== undefined &&
+            cmp.min_achievable_permutation_p_value >= 0.05
+          ) {
+            addWarning(
+              warnings,
+              warningCodes,
+              'low_n_exact_p_floor',
+              `Exact two-sided paired permutation test at n=${cmp.n} has minimum achievable p=${cmp.min_achievable_permutation_p_value} (>= 0.05); n >= 6 is needed for exact p < 0.05`,
+            );
+          }
+          for (const w of cmp.warnings ?? []) {
+            if (/Partial split_digest/i.test(w)) addWarning(warnings, warningCodes, 'partial_split_digest', w);
+            else if (/Holdout\/split_role mismatch/i.test(w)) addWarning(warnings, warningCodes, 'split_role_mismatch', w);
+            else if (/Mixed evidence provenance/i.test(w)) addWarning(warnings, warningCodes, 'mixed_provenance', w);
           }
         }
       }
@@ -109,9 +207,18 @@ export function evaluatePromotionEligibility(input: PromotionEligibilityInput): 
   }
 
   const eligible = reasons.length === 0;
+  const readiness: PromotionReadiness = !eligible
+    ? 'blocked_integrity_failure'
+    : warningCodes.length > 0
+      ? 'ready_with_warnings'
+      : 'strict_ready';
   return {
     eligible,
+    promotion_kind: promotionKind,
+    readiness,
     reasons,
+    warnings,
+    warning_codes: warningCodes,
     required_seeds: requiredSeeds,
     observed_distinct_seeds: distinctSeeds.size,
     candidate_run_ids: uniqueCandIds,
@@ -128,7 +235,11 @@ export function evaluatePromotionEligibility(input: PromotionEligibilityInput): 
 export function findPromotableCandidateGroups(
   study: PromotionStudyPolicy,
   results: ExperimentResult[],
-  options: { compareOptions?: { aggregation?: AggregationPoint; rngSeed?: number } } = {},
+  options: {
+    compareOptions?: { aggregation?: AggregationPoint; rngSeed?: number };
+    allow_baseline_establishment?: boolean;
+    strict_auto?: boolean;
+  } = {},
 ): PromotableCandidateGroup[] {
   const currentEpoch = study.protocol_epoch ?? 1;
   const baselineIdList = study.baseline_run_ids?.length
@@ -139,13 +250,19 @@ export function findPromotableCandidateGroups(
   const baselineResults = baselineIdList
     .map(id => resultById.get(id))
     .filter((r): r is ExperimentResult => !!r && (r.run.protocol_epoch ?? 1) === currentEpoch);
+  const effectivePolicy: PromotionStudyPolicy = baselineResults.length === 0
+    ? { ...study, root_run_id: null, baseline_run_ids: null }
+    : study;
 
   const eligibleRuns = results.filter(item => {
     const r = item.run;
+    const prov = resolveEvidenceProvenance(r);
     return (
       r.study_id === study.id &&
       r.status === 'completed' &&
       r.ingestion === 'complete' &&
+      prov !== 'reported' &&
+      prov !== 'imported' &&
       resolveJobKind(r.spec) !== 'eval' &&
       (r.protocol_epoch ?? 1) === currentEpoch &&
       !!r.provenance?.source_digest &&
@@ -172,10 +289,12 @@ export function findPromotableCandidateGroups(
     const sorted = [...entries].sort((a, b) => (direction === 'maximize' ? b.val - a.val : a.val - b.val));
     const groupResults = sorted.map(e => e.item);
     const gate = evaluatePromotionEligibility({
-      study,
+      study: effectivePolicy,
       candidates: groupResults,
       baseline: baselineResults,
       compareOptions: options.compareOptions,
+      allow_baseline_establishment: options.allow_baseline_establishment,
+      strict_auto: options.strict_auto,
     });
     if (!gate.eligible || !gate.promoted_run_id) continue;
     const meanValue = sorted.reduce((acc, e) => acc + e.val, 0) / sorted.length;
@@ -190,6 +309,10 @@ export function findPromotableCandidateGroups(
       delta: gate.delta,
       observed_distinct_seeds: gate.observed_distinct_seeds,
       required_seeds: gate.required_seeds,
+      promotion_kind: gate.promotion_kind,
+      readiness: gate.readiness,
+      warnings: gate.warnings,
+      warning_codes: gate.warning_codes,
     });
   }
 

@@ -1257,9 +1257,13 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
           {cmp && (
             <div className="compare-result" style={{ marginTop: 10 }} data-testid="comparison-result">
               <div className="row" style={{ marginBottom: 6 }}>
-                <span className={`badge ${cmp.comparability_tier === 'label_matched_budget_differs' ? 'badge-warn' : statusBadgeClass(cmp.compatibility)}`}>{cmp.compatibility}</span>
-                <span className={cmp.comparability_tier === 'label_matched_budget_differs' ? 'badge badge-warn' : ''}>
-                  {cmp.comparability_tier === 'label_matched_budget_differs' ? 'Labels match · budgets differ' : cmp.comparability_tier?.replaceAll('_', ' ')}
+                <span className={`badge ${cmp.comparability_tier === 'label_matched_budget_differs' || cmp.comparability_tier === 'label_matched_unpaired' ? 'badge-warn' : statusBadgeClass(cmp.compatibility)}`}>{cmp.compatibility}</span>
+                <span className={cmp.comparability_tier === 'label_matched_budget_differs' || cmp.comparability_tier === 'label_matched_unpaired' ? 'badge badge-warn' : ''}>
+                  {cmp.comparability_tier === 'label_matched_budget_differs'
+                    ? 'Labels match · budgets differ'
+                    : cmp.comparability_tier === 'label_matched_unpaired'
+                      ? 'Labels match · seeds unpaired'
+                      : cmp.comparability_tier?.replaceAll('_', ' ')}
                 </span>
                 <span className="badge">
                   {cmp.metric} ({cmp.direction})

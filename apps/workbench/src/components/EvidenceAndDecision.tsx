@@ -390,10 +390,10 @@ export const EvidenceAndDecision: React.FC<EvidenceAndDecisionProps> = ({
                 )}
                 <div className="forest-stats mono">
                   <span
-                    className={`status-label status-tone-${comparison.compatibility === 'comparable' && comparison.comparability_tier !== 'label_matched_budget_differs' ? 'ok' : 'warn'}`}
+                    className={`status-label status-tone-${comparison.compatibility === 'comparable' && comparison.comparability_tier === 'strict_matched' ? 'ok' : 'warn'}`}
                   >
                     <span className="status-glyph" aria-hidden="true">
-                      {statusGlyphFor(comparison.compatibility === 'comparable' && comparison.comparability_tier !== 'label_matched_budget_differs' ? 'ok' : 'warn')}
+                      {statusGlyphFor(comparison.compatibility === 'comparable' && comparison.comparability_tier === 'strict_matched' ? 'ok' : 'warn')}
                     </span>
                     {comparison.compatibility}
                   </span>

@@ -4,6 +4,9 @@ import type {
   DiffStats,
   ErrorSlicesSummary,
   MetricPoint,
+  PromotionKind,
+  PromotionReadiness,
+  PromotionWarningCode,
   RunDiagnostics,
   RunRecord,
   RunStatus,
@@ -69,6 +72,7 @@ export interface StatisticalComparison {
   delta: number | null;
   probability_of_improvement: number | null;
   paired_permutation_p_value: number | null;
+  min_achievable_permutation_p_value: number | null;
   bootstrap_ci: BootstrapCI | null;
   ci_omitted_reason: string | null;
   tie_breaker_diff: TieBreakerDiff | null;
@@ -111,12 +115,17 @@ export interface DiagnosticsInput {
 
 export interface PromotionComparisonSummary {
   compatibility: ComparisonCompatibility;
+  comparability_tier?: ComparabilityTier;
+  paired?: boolean;
+  warnings?: string[];
   reasons: string[];
   direction: 'maximize' | 'minimize';
   baseline_mean: number | null;
   candidate_mean: number | null;
   delta: number | null;
   n: number;
+  paired_permutation_p_value?: number | null;
+  min_achievable_permutation_p_value?: number | null;
   bootstrap_ci?: { lower: number; upper: number } | null;
 }
 
@@ -127,6 +136,7 @@ export interface PromotionStudyPolicy {
   baseline_run_ids?: string[] | null;
   promote_after_seeds?: number;
   promote_require_ci?: boolean;
+  allow_budget_mismatch?: boolean;
   metric?: string;
   direction?: 'maximize' | 'minimize';
 }
@@ -137,11 +147,25 @@ export interface PromotionEligibilityInput {
   baseline?: ExperimentResult[];
   comparison?: PromotionComparisonSummary | null;
   compareOptions?: { aggregation?: AggregationPoint; rngSeed?: number };
+  /**
+   * Explicitly permit establishing an initial current-epoch baseline when no baseline exists yet.
+   * Defaults to false so competitive promotion never silently succeeds with `delta: null`.
+   */
+  allow_baseline_establishment?: boolean;
+  /**
+   * When true (unattended `auto_promote`), also block budget-mismatched promotions unless
+   * `study.allow_budget_mismatch` is explicitly enabled.
+   */
+  strict_auto?: boolean;
 }
 
 export interface PromotionGateResult {
   eligible: boolean;
+  promotion_kind: PromotionKind;
+  readiness: PromotionReadiness;
   reasons: string[];
+  warnings: string[];
+  warning_codes: PromotionWarningCode[];
   required_seeds: number;
   observed_distinct_seeds: number;
   candidate_run_ids: string[];
@@ -161,6 +185,10 @@ export interface PromotableCandidateGroup {
   delta: number | null;
   observed_distinct_seeds: number;
   required_seeds: number;
+  promotion_kind: PromotionKind;
+  readiness: PromotionReadiness;
+  warnings: string[];
+  warning_codes: PromotionWarningCode[];
 }
 
 export interface ReportTrajectoryPoint {

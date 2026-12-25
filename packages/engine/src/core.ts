@@ -481,9 +481,12 @@ export function comparisonFacts(store: Store, leftId: string, rightId: string): 
   if (leftRole !== rightRole) {
     warnings.push(`Holdout/split_role mismatch: ${leftRole} / ${rightRole}`);
   }
+  let seedMismatch = false;
   if (left.spec.seed !== undefined && right.spec.seed !== undefined && left.spec.seed !== right.spec.seed) {
+    seedMismatch = true;
     warnings.push(`Different seeds: ${left.spec.seed} / ${right.spec.seed}`);
   } else if ((left.spec.seed !== undefined) !== (right.spec.seed !== undefined)) {
+    seedMismatch = true;
     warnings.push(`Seed mismatch: only one run declares a seed (${left.spec.seed ?? 'none'} / ${right.spec.seed ?? 'none'})`);
   }
   const values = runs.map(run => {
@@ -506,7 +509,9 @@ export function comparisonFacts(store: Store, leftId: string, rightId: string): 
     ? 'unmatched'
     : budgetDiffers
       ? 'label_matched_budget_differs'
-      : 'strict_matched';
+      : seedMismatch
+        ? 'label_matched_unpaired'
+        : 'strict_matched';
   const a = values[0]?.value; const b = values[1]?.value;
   const delta = left.spec.metric === right.spec.metric && left.spec.direction === right.spec.direction && typeof a === 'number' && typeof b === 'number' ? b - a : null;
   let interpretation = 'Evidence does not support a direct improvement claim.';

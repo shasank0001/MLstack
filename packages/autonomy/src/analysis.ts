@@ -5,7 +5,9 @@ import {
   metricPoints,
   registerPromotionComparator,
   registerPromotionEvaluator,
+  resolveCurrentEpochBaselineIds,
   Store,
+  type PromotionGateOptions,
   type PromotionGateResult,
   type Run,
   type Study,
@@ -142,6 +144,7 @@ export function evaluateStudyPromotionGate(
   studyId: string,
   candidateRunIds: string[],
   baselineRunIds?: string[],
+  options?: PromotionGateOptions,
 ): PromotionGateResult {
   const study = store.study(studyId);
   const currentEpoch = study.protocol_epoch ?? 1;
@@ -149,15 +152,10 @@ export function evaluateStudyPromotionGate(
   if (uniqueCandIds.length === 0) {
     throw new Error('At least one candidate run ID is required for promotion');
   }
-  const implicitBaseIds = study.baseline_run_ids?.length
-    ? [...new Set(study.baseline_run_ids)]
-    : (study.root_run_id ? [study.root_run_id] : []);
-  const baseIds = baselineRunIds?.length
+  const currentEpochBaselineIds = resolveCurrentEpochBaselineIds(store, study);
+  const baseIds = baselineRunIds !== undefined
     ? [...new Set(baselineRunIds)]
-    : implicitBaseIds.filter(baseId => {
-        try { return (store.run(baseId).protocol_epoch ?? 1) === currentEpoch; }
-        catch { return false; }
-      });
+    : currentEpochBaselineIds;
 
   const candidateResults = uniqueCandIds.map(id => loadExperimentResult(store, store.run(id)));
   const baselineResults = baseIds.map(id => loadExperimentResult(store, store.run(id)));
@@ -166,15 +164,18 @@ export function evaluateStudyPromotionGate(
     study: {
       id: study.id,
       protocol_epoch: currentEpoch,
-      root_run_id: study.root_run_id ?? null,
-      baseline_run_ids: study.baseline_run_ids ?? null,
+      root_run_id: currentEpochBaselineIds[0] ?? null,
+      baseline_run_ids: currentEpochBaselineIds.length > 0 ? currentEpochBaselineIds : null,
       metric: study.config?.metric,
       direction: study.config?.direction,
       promote_after_seeds: study.config?.promote_after_seeds,
       promote_require_ci: study.config?.promote_require_ci,
+      allow_budget_mismatch: study.config?.allow_budget_mismatch,
     },
     candidates: candidateResults,
     baseline: baselineResults,
+    allow_baseline_establishment: options?.allowBaselineEstablishment,
+    strict_auto: options?.strictAuto,
   });
 }
 

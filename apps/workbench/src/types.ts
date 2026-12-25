@@ -581,7 +581,7 @@ export type AggregationPoint = 'final' | 'best' | 'mean';
 
 export interface ComparisonResponse {
   compatibility: 'comparable' | 'not_directly_comparable' | 'insufficient_information';
-  comparability_tier: 'strict_matched' | 'label_matched_budget_differs' | 'unmatched';
+  comparability_tier: 'strict_matched' | 'label_matched_budget_differs' | 'label_matched_unpaired' | 'unmatched';
   warnings: string[];
   reasons: string[];
   metric: string;
@@ -600,6 +600,7 @@ export interface ComparisonResponse {
   delta: number | null;
   probability_of_improvement: number | null;
   paired_permutation_p_value: number | null;
+  min_achievable_permutation_p_value?: number | null;
   bootstrap_ci: { lower: number; upper: number; level: number; resamples: number } | null;
   ci_omitted_reason: string | null;
   tie_breaker_diff: {

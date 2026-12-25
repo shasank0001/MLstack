@@ -13,6 +13,7 @@ const FLAG_LABELS: Record<string, string> = {
   overfitting: 'Overfitting',
   eval_budget_mismatch: 'Budget differs',
   label_matched_budget_differs: 'Labels match, budgets differ',
+  label_matched_unpaired: 'Labels match, seeds unpaired',
   strict_matched: 'Directly comparable',
   protocol_mismatch: 'Protocol mismatch',
 };
