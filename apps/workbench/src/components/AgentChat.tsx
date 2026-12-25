@@ -6,7 +6,6 @@ import {
 } from '@assistant-ui/react';
 import { ChevronDown, FileText, Paperclip, ShieldAlert, ShieldCheck, Wrench, X } from 'lucide-react';
 import type {
-  AgentMode,
   ChatAttachmentInput,
   ChatAttachmentMeta,
   ChatMessage,
@@ -210,13 +209,39 @@ function Message() {
       <RichText text={text} />
     </div>
     {proposal && onPropose && custom.mode === 'act' && (
-      <div className="run-action">
-        <div><strong>{proposal.name}</strong>
-          <small>{proposal.run_id ? proposal.run_id : 'Save for review. Training requires Desktop approval.'}</small>
+      <div className="run-action" data-testid="chat-proposal-card">
+        <div className="run-action-head">
+          <div className="run-action-title">
+            <strong>{proposal.name}</strong>
+            <small>{proposal.run_id ? `Proposed run · ${proposal.run_id}` : 'Save for review. Training requires Desktop approval.'}</small>
+          </div>
+          <button type="button" className="btn-primary" onClick={() => void onPropose(proposal)}>
+            {proposal.run_id ? 'View run' : 'Propose run'}
+          </button>
         </div>
-        <button type="button" className="btn-primary" onClick={() => void onPropose(proposal)}>
-          {proposal.run_id ? 'View run' : 'Propose run'}
-        </button>
+        {(proposal.command?.length || proposal.metric || proposal.timeout_seconds || proposal.source_files?.length) && (
+          <div className="run-action-spec">
+            {proposal.command && proposal.command.length > 0 && (
+              <code className="run-action-cmd">$ {proposal.command.join(' ')}</code>
+            )}
+            <div className="run-action-meta">
+              {proposal.metric && (
+                <span>
+                  Metric: <strong className="mono">{proposal.metric}</strong>
+                  {proposal.direction ? ` (${proposal.direction})` : ''}
+                </span>
+              )}
+              {typeof proposal.timeout_seconds === 'number' && (
+                <span>Timeout: <strong className="mono">{proposal.timeout_seconds}s</strong></span>
+              )}
+              {proposal.source_files && proposal.source_files.length > 0 && (
+                <span>
+                  Sources: <strong className="mono">{proposal.source_files.slice(0, 3).join(', ')}{proposal.source_files.length > 3 ? ` +${proposal.source_files.length - 3}` : ''}</strong>
+                </span>
+              )}
+            </div>
+          </div>
+        )}
       </div>
     )}
     <div className="answer-meta">
@@ -638,12 +663,26 @@ export default function AgentChat(props: ChatPanelProps) {
             >
               <Paperclip size={14} aria-hidden="true" />
             </button>
-            <select aria-label="Permission mode" className="mode-select permission-mode" data-mode={mode} disabled={busy} value={mode}
-              onChange={event => props.onModeChange(event.target.value as AgentMode)}>
-              <option value="discuss">Discuss · read only</option>
-              <option value="plan">Plan · planning files</option>
-              <option value="act">Act · runs need approval</option>
-            </select>
+            <div className="mode-segment" role="group" aria-label="Permission mode" data-mode={mode}>
+              {([
+                { id: 'discuss', label: 'Discuss', title: 'Discuss · read only' },
+                { id: 'plan', label: 'Plan', title: 'Plan · planning files' },
+                { id: 'act', label: 'Act', title: 'Act · runs need approval' },
+              ] as const).map(opt => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  className="mode-seg-btn"
+                  data-mode-opt={opt.id}
+                  aria-pressed={mode === opt.id}
+                  title={opt.title}
+                  disabled={busy}
+                  onClick={() => props.onModeChange(opt.id)}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
 
             {props.providers && props.providers.length > 0 && props.onProviderChange && (
               <select

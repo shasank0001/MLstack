@@ -1787,22 +1787,68 @@
 
 .version-a .run-action {
   display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-block: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--border-strong);
+  border-left: 3px solid var(--accent);
+  border-radius: var(--r-2);
+  background: var(--surface-alt);
+  overflow-wrap: anywhere;
+}
+
+.version-a .run-action-head {
+  display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
-  margin-block: 10px;
-  padding: 12px 14px;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--r-2);
-  background: var(--surface-alt);
-  overflow-wrap: anywhere;
+}
+
+.version-a .run-action-title {
+  min-width: 0;
 }
 
 .version-a .run-action small {
   display: block;
   color: var(--text-muted);
   margin-top: 2px;
+  font-size: 12px;
+}
+
+.version-a .run-action-spec {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.version-a .run-action-cmd {
+  display: block;
+  padding: 6px 8px;
+  border-radius: var(--r-1);
+  border: 1px solid var(--border);
+  background: var(--code-bg);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--text);
+  overflow-x: auto;
+  white-space: nowrap;
+}
+
+.version-a .run-action-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.version-a .run-action-meta strong {
+  color: var(--text-secondary);
+  font-weight: 500;
 }
 
 .version-a .compose-dock {
@@ -1918,17 +1964,51 @@
   border-color: var(--border-strong);
 }
 
-.version-a .compose select.permission-mode {
-  background-color: var(--surface-alt);
-  border-color: var(--border-strong);
-  color: var(--text);
+.version-a .compose .mode-segment {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  gap: 1px;
+  height: 28px;
+  border-radius: var(--r-1);
+  border: 1px solid var(--border-strong);
+  background: var(--surface-alt);
   flex-shrink: 0;
 }
 
-.version-a .compose select.permission-mode[data-mode="act"] {
-  background-color: var(--accent-tint);
-  border-color: var(--accent);
+.version-a .compose .mode-seg-btn {
+  height: 22px;
+  padding: 0 8px;
+  font-size: 11.5px;
+  font-weight: 500;
+  border-radius: 3px;
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.version-a .compose .mode-seg-btn:hover:not(:disabled) {
+  color: var(--text);
+  background: var(--wash);
+}
+
+.version-a .compose .mode-seg-btn[aria-pressed="true"] {
+  background: var(--surface-raised);
+  color: var(--text);
+  box-shadow: 0 0 0 1px var(--border-strong);
+}
+
+.version-a .compose .mode-seg-btn[data-mode-opt="act"][aria-pressed="true"] {
+  background: var(--accent-tint);
   color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+.version-a .compose .mode-seg-btn[data-mode-opt="plan"][aria-pressed="true"] {
+  background: var(--warn-tint);
+  color: var(--warn-text);
+  box-shadow: 0 0 0 1px var(--border-strong);
 }
 
 .composer-pill {
