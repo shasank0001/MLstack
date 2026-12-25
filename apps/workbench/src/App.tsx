@@ -1960,48 +1960,53 @@ function WorkspaceStage({
     const studyTitle = selectedStudy?.title ?? studyOverview?.title ?? selectedStudyId;
     return (
       <div className="app-shell" ref={shell}>
-        <header className="bar thread-bar study-header">
-          <span className="header-crumb" title={resolvedProjectRoot ?? undefined}>{resolvedProjectRoot?.split('/').at(-1) ?? ''} /</span>
-          <b>{studyTitle}</b>
-          {remoteMonitor && <small className="header-meta">Paired monitor</small>}
-          <span className="header-meta">
-            {selectedStudy?.mode ?? studyOverview?.mode ?? 'study'}
-            {selectedStudy ? ` · ${selectedStudy.status} · ep ${selectedStudy.protocol_epoch ?? 1}` : ''}
-          </span>
-          <span className="push">
-            <ConnectionStatusDot
-              state={connectionState}
-              onReconnectNow={handleReconnectNow}
-              connectedLabel="Live"
-            />
-          </span>
-          <OpenInIdeButton
-            projectRoot={resolvedProjectRoot}
-            editors={editors}
-            onError={msg => setNotice({ kind: 'error', text: msg })}
-          />
-          {onOpenPalette && (
-            <button type="button" onClick={onOpenPalette} title="Command palette (Ctrl+K / Cmd+K)">Ctrl K</button>
-          )}
-          {onToggleNotifications && (
-            <button
-              type="button"
-              aria-label={notificationsEnabled ? 'Mute notifications' : 'Enable notifications'}
-              title={notificationsEnabled ? 'Browser notifications on' : 'Browser notifications muted'}
-              onClick={handleToggleNotif}
-            >
-              {notificationsEnabled ? <Bell size={15} aria-hidden="true" /> : <BellOff size={15} aria-hidden="true" />}
-            </button>
-          )}
-          <button type="button" className="header-btn" onClick={() => void refreshAll()}>
-            <RefreshCw size={13} aria-hidden="true" /> Refresh
-          </button>
-          {!remoteMonitor && onNewStudyThread && (
-            <button type="button" className="header-btn" onClick={() => onNewStudyThread(selectedStudyId)}>
-              <Plus size={13} aria-hidden="true" /> New thread
-            </button>
-          )}
-        </header>
+        <div className="workspace-chrome">
+          <header className="bar thread-bar study-header">
+            <div className="header-identity">
+              <span className="header-crumb" title={resolvedProjectRoot ?? undefined}>{resolvedProjectRoot?.split('/').at(-1) ?? ''} /</span>
+              <b title={studyTitle}>{studyTitle}</b>
+              {remoteMonitor && <small className="header-meta">Paired monitor</small>}
+              <span className="header-meta">
+                {selectedStudy?.mode ?? studyOverview?.mode ?? 'study'}
+                {selectedStudy ? ` · ep ${selectedStudy.protocol_epoch ?? 1}` : ''}
+              </span>
+            </div>
+            <div className="header-actions push">
+              <ConnectionStatusDot
+                state={connectionState}
+                onReconnectNow={handleReconnectNow}
+                connectedLabel="Live"
+              />
+              <OpenInIdeButton
+                projectRoot={resolvedProjectRoot}
+                editors={editors}
+                onError={msg => setNotice({ kind: 'error', text: msg })}
+              />
+              {onOpenPalette && (
+                <button type="button" onClick={onOpenPalette} title="Command palette (Ctrl+K / Cmd+K)">Ctrl K</button>
+              )}
+              {onToggleNotifications && (
+                <button
+                  type="button"
+                  aria-label={notificationsEnabled ? 'Mute notifications' : 'Enable notifications'}
+                  title={notificationsEnabled ? 'Browser notifications on' : 'Browser notifications muted'}
+                  onClick={handleToggleNotif}
+                >
+                  {notificationsEnabled ? <Bell size={15} aria-hidden="true" /> : <BellOff size={15} aria-hidden="true" />}
+                </button>
+              )}
+              <button type="button" className="header-btn" aria-label="Refresh study" title="Refresh study" onClick={() => void refreshAll()}>
+                <RefreshCw size={13} aria-hidden="true" /><span className="header-btn-label"> Refresh</span>
+              </button>
+              {!remoteMonitor && onNewStudyThread && (
+                <button type="button" className="header-btn" onClick={() => onNewStudyThread(selectedStudyId)}>
+                  <Plus size={13} aria-hidden="true" /> New thread
+                </button>
+              )}
+            </div>
+          </header>
+          {workspaceNav}
+        </div>
 
         <RecoveryBanner
           connectionState={connectionState}
@@ -2023,7 +2028,6 @@ function WorkspaceStage({
           </div>
         )}
 
-        {workspaceNav}
         {studyContent}
 
         <NotificationToasts
@@ -2061,44 +2065,51 @@ function WorkspaceStage({
   const links = [...new Set(currentChatMessages.flatMap(m => m.evidence ?? []))];
   return (
     <div className="app-shell" ref={shell}>
-      <header className="bar thread-bar">
-        <span title={health?.project}>{health?.project.split('/').at(-1)} /</span>
-        {thread && selectedStudyId ? (
-          <div className="conversation-switcher">
-            <select aria-label="Study conversation" title={selectedStudy?.title ?? selectedStudyId}
-              value={thread.id} onChange={event => onSelectThread?.(event.target.value)}>
-              {linkedThreads.map(item => <option key={item.id} value={item.id}>
-                {item.title}{item.archived ? ' · Archived' : item.responding ? ' · Responding' : ''}
-              </option>)}
-            </select>
-            <button type="button" aria-label="New study conversation" title="New study conversation"
-              onClick={() => onNewStudyThread?.(selectedStudyId)}><Plus size={16}/></button>
+      <div className="workspace-chrome">
+        <header className="bar thread-bar">
+          <div className="header-identity">
+            <span className="header-crumb" title={health?.project}>{health?.project.split('/').at(-1)} /</span>
+            {thread && selectedStudyId ? (
+              <div className="conversation-switcher">
+                <select aria-label="Study conversation" title={selectedStudy?.title ?? selectedStudyId}
+                  value={thread.id} onChange={event => onSelectThread?.(event.target.value)}>
+                  {linkedThreads.map(item => <option key={item.id} value={item.id}>
+                    {item.title}{item.archived ? ' · Archived' : item.responding ? ' · Responding' : ''}
+                  </option>)}
+                </select>
+                <button type="button" aria-label="New study conversation" title="New study conversation"
+                  onClick={() => onNewStudyThread?.(selectedStudyId)}><Plus size={16}/></button>
+              </div>
+            ) : <b title={selectedStudy?.title ?? 'Onboarding'}>{thread?.title ?? 'Workspace'}</b>}
           </div>
-        ) : <b title={selectedStudy?.title ?? 'Onboarding'}>{thread?.title ?? 'Workspace'}</b>}
-        <span className="push">
-          <ConnectionStatusDot
-            state={connectionState}
-            onReconnectNow={handleReconnectNow}
-          />
-          <small className="save-state">{thread?.archived ? 'Archived' : temporary ? 'Temporary' : unsaved ? 'Unsaved' : 'Saved'}</small>
-        </span>
-        <OpenInIdeButton
-          projectRoot={resolvedProjectRoot}
-          editors={editors}
-          onError={msg => setNotice({ kind: 'error', text: msg })}
-        />
-        {onToggleNotifications && (
-          <button
-            type="button"
-            aria-label={notificationsEnabled ? 'Mute notifications' : 'Enable notifications'}
-            title={notificationsEnabled ? 'Browser notifications on' : 'Browser notifications muted'}
-            onClick={handleToggleNotif}
-          >
-            {notificationsEnabled ? <Bell size={15} aria-hidden="true" /> : <BellOff size={15} aria-hidden="true" />}
-          </button>
-        )}
-        {save}
-      </header>
+          <div className="header-actions push">
+            <span className="header-conn-group">
+              <ConnectionStatusDot
+                state={connectionState}
+                onReconnectNow={handleReconnectNow}
+              />
+              <small className="save-state">{thread?.archived ? 'Archived' : temporary ? 'Temporary' : unsaved ? 'Unsaved' : 'Saved'}</small>
+            </span>
+            <OpenInIdeButton
+              projectRoot={resolvedProjectRoot}
+              editors={editors}
+              onError={msg => setNotice({ kind: 'error', text: msg })}
+            />
+            {onToggleNotifications && (
+              <button
+                type="button"
+                aria-label={notificationsEnabled ? 'Mute notifications' : 'Enable notifications'}
+                title={notificationsEnabled ? 'Browser notifications on' : 'Browser notifications muted'}
+                onClick={handleToggleNotif}
+              >
+                {notificationsEnabled ? <Bell size={15} aria-hidden="true" /> : <BellOff size={15} aria-hidden="true" />}
+              </button>
+            )}
+            {save}
+          </div>
+        </header>
+        {workspaceNav}
+      </div>
 
       <RecoveryBanner
         connectionState={connectionState}
@@ -2120,7 +2131,6 @@ function WorkspaceStage({
         </div>
       )}
 
-      {workspaceNav}
       {hasStudy && page !== 'Chat' && studyContent}
       <main className="main-grid" hidden={hasStudy && page !== 'Chat'}>
         <section className="column">

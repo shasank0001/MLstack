@@ -497,6 +497,7 @@ export function VersionA({
   const [drafts] = useState(() => new WorkspaceDrafts(setError));
   const [recent] = useState(() => new RecentConversations());
   const [showArchived, setShowArchived] = useState(false);
+  const [hideOffline, setHideOffline] = useState(true);
   const [restored, setRestored] = useState(false);
   const [recover, setRecover] = useState(drafts.enabled);
   const [tool, setTool] = useState<'Settings' | 'Inbox' | 'Setup guide' | null>(null);
@@ -1083,6 +1084,9 @@ export function VersionA({
     </div>
   );
 
+  const hiddenOfflineCount = projects.filter(p => !p.online && p.id !== project).length;
+  const visibleProjects = projects.filter(p => p.online || p.id === project || !hideOffline || Boolean(query));
+
   const sidebarContent = (
     <aside aria-label="Workspace sidebar">
       <div className="bar">
@@ -1119,7 +1123,7 @@ export function VersionA({
         const items = [...e.currentTarget.querySelectorAll('button')].filter(b => b.offsetWidth);
         items[items.indexOf(e.target) + (e.key === 'ArrowDown' ? 1 : -1)]?.focus();
       }}>
-        {projects.map(p => {
+        {visibleProjects.map(p => {
           const v = views.get(p.id);
           const items = v?.threads.filter(t => matches(t) && (
             !t.archived || showArchived || query || (activeThread?.id === t.id && project === p.id)
@@ -1130,7 +1134,7 @@ export function VersionA({
           const activity = v?.studies.find(s => s.review || s.active || s.coordinator);
           const repoThreads = items.filter(t => t.study_id === null);
           return <div key={p.id}>
-            <button type="button" className="project" aria-current={active} title={p.root} onClick={() => void select(p.id, v)}>
+            <button type="button" className={'project' + (!p.online ? ' is-offline' : '')} aria-current={active} title={p.root} onClick={() => void select(p.id, v)}>
               <span className="initial">{short(p)}</span><span>{name(p)}{duplicate && <small>{p.root}</small>}</span>
               <small className="push">{!p.online ? 'Offline' : !v ? 'Unavailable' :
                 v.threads.some(t => t.responding) ? 'Responding' : activity?.review ?? activity?.coordinator ?? (activity ? 'Running' : '')}</small>
@@ -1200,6 +1204,16 @@ export function VersionA({
             )}
           </div>;
         })}
+        {!query && hiddenOfflineCount > 0 && (
+          <button
+            type="button"
+            className="offline-toggle"
+            aria-pressed={!hideOffline}
+            onClick={() => setHideOffline(prev => !prev)}
+          >
+            {hideOffline ? `Show ${hiddenOfflineCount} offline` : `Hide ${hiddenOfflineCount} offline`}
+          </button>
+        )}
         {query && ![...views.values()].some(v => v.threads.some(matches) || v.studies.some(matches)) && <p>No matching studies or threads</p>}
       </div>
       <div className="sidebar-footer">
@@ -1253,11 +1267,53 @@ export function VersionA({
         </SheetDialog.Portal>
       </SheetDialog.Root>
     ) : (
-      !hidden && sidebarContent
+      hidden ? (
+        <nav className="sidebar-rail" aria-label="Collapsed workspace sidebar">
+          <button type="button" className="rail-btn" aria-label="Show sidebar" title="Show sidebar" onClick={() => setSidebarHidden(false)}>
+            <Icon kind="panel" />
+          </button>
+          <span className="rail-divider" aria-hidden="true" />
+          <div className="rail-projects">
+            {visibleProjects.map(p => {
+              const active = p.id === project;
+              const v = views.get(p.id);
+              return (
+                <button
+                  key={p.id}
+                  type="button"
+                  className={'rail-project' + (!p.online ? ' is-offline' : '')}
+                  aria-current={active ? 'true' : undefined}
+                  aria-label={`${name(p)}${!p.online ? ' (offline)' : ''}`}
+                  title={`${name(p)} · ${p.root}`}
+                  onClick={() => void select(p.id, v)}
+                >
+                  <span className="initial">{short(p)}</span>
+                </button>
+              );
+            })}
+          </div>
+          <div className="rail-footer">
+            <button type="button" className="rail-btn" aria-label="Command palette" title="Command palette (Ctrl+K / Cmd+K)" onClick={() => setPaletteOpen(true)}>
+              <Icon kind="search" />
+            </button>
+            <button type="button" className="rail-btn" aria-label="Inbox" title="Inbox" onClick={() => openTool('Inbox')}>
+              <Inbox size={15} aria-hidden="true" />
+            </button>
+            {!remoteMonitor && (
+              <button type="button" className="rail-btn" aria-label="Settings" title="Settings" onClick={() => openTool('Settings')}>
+                <Settings size={15} aria-hidden="true" />
+              </button>
+            )}
+            <button type="button" className="rail-btn" aria-label="Switch theme" title={themeTitle} onClick={cycleTheme}>
+              {themeIcon}
+            </button>
+          </div>
+        </nav>
+      ) : sidebarContent
     )}
     <ActivityContext.Provider value={recordActivity}>
     <div className="stage">
-      {hidden && <button type="button" className="reveal" aria-label="Show sidebar" onClick={() => setSidebarHidden(false)}><Icon kind="panel"/></button>}
+      {hidden && isMobileViewport && <button type="button" className="reveal" aria-label="Show sidebar" onClick={() => setSidebarHidden(false)}><Icon kind="panel"/></button>}
       {restored && activeThread && <div role="status" className="banner banner-with-actions">
         Draft restored from this tab. Reattach any files before sending.
         <button onClick={() => setRestored(false)}>Dismiss</button>
@@ -1286,7 +1342,7 @@ export function VersionA({
           dark,
           notificationsEnabled: prefs.notificationsEnabled,
           onToggleNotifications: toggleNotifications,
-          onOpenPalette: hidden ? () => setPaletteOpen(true) : undefined,
+          onOpenPalette: hidden && isMobileViewport ? () => setPaletteOpen(true) : undefined,
           onRegisterPaletteActions: setWorkspacePalette,
           linkedThreads: linkedThreadsForStudy(availableStudy.id),
           projectStudies: view?.studies ?? [],
@@ -1315,7 +1371,7 @@ export function VersionA({
           notificationsEnabled: prefs.notificationsEnabled,
           onToggleNotifications: toggleNotifications,
           onOpenStudyDashboard: renderStudy ? sid => selectStudy(current.id, sid) : undefined,
-          onOpenPalette: hidden ? () => setPaletteOpen(true) : undefined,
+          onOpenPalette: hidden && isMobileViewport ? () => setPaletteOpen(true) : undefined,
           onRegisterPaletteActions: setWorkspacePalette,
           linkedThreads: linkedThreadsForStudy(resolvedThread.study_id),
           projectStudies: view?.studies ?? [],
