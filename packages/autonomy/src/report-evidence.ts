@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { resolveEvidenceProvenance, resolveJobKind, type MetricPoint } from '@mlstack/contracts';
 import {
   evaluateStudyReadiness,
+  finalPrimaryMetric,
   metricPoints,
   readLiveMetrics,
   resolveStudyBaselineAndPromotedGroups,
@@ -389,6 +390,20 @@ function enrichComparison(
   };
 }
 
+function truncateUtf8Safe(input: string, maxBytes: number): { text: string; truncated: boolean; bytes: number } {
+  const bytes = Buffer.byteLength(input, 'utf8');
+  if (bytes <= maxBytes) return { text: input, truncated: false, bytes };
+  let accBytes = 0;
+  let endIdx = 0;
+  for (const ch of input) {
+    const chBytes = Buffer.byteLength(ch, 'utf8');
+    if (accBytes + chBytes > maxBytes) break;
+    accBytes += chBytes;
+    endIdx += ch.length;
+  }
+  return { text: input.slice(0, endIdx), truncated: true, bytes };
+}
+
 function buildGroupStats(
   store: Store,
   runIds: readonly string[],
@@ -397,31 +412,30 @@ function buildGroupStats(
 ): ReportGroupStats | null {
   const uniqueIds = [...new Set(runIds)].filter(Boolean);
   if (uniqueIds.length === 0) return null;
-  const vals: number[] = [];
+  const resolvedVals = new Map<string, number>();
   for (const id of uniqueIds) {
     const v = valueById.get(id);
     if (typeof v === 'number' && Number.isFinite(v)) {
-      vals.push(v);
+      resolvedVals.set(id, v);
     } else {
       try {
         const r = store.run(id);
-        const pts = r.ingestion === 'complete' ? metricPoints(store, r) : [];
-        const finalPt = pts
-          .filter(p => p.name === r.spec.metric)
-          .sort((a, b) => a.step - b.step)
-          .at(-1);
-        if (finalPt && Number.isFinite(finalPt.value)) vals.push(finalPt.value);
+        const val = finalPrimaryMetric(store, r);
+        if (typeof val === 'number' && Number.isFinite(val)) {
+          resolvedVals.set(id, val);
+        }
       } catch {
         /* ignore missing external run */
       }
     }
   }
+  const vals = [...resolvedVals.values()];
   const stats = sampleStats(vals);
   const chosenRepId = repId && uniqueIds.includes(repId) ? repId : uniqueIds[0]!;
   let rep: ReportGroupStats['representative_run'] = null;
   try {
     const r = store.run(chosenRepId);
-    const repVal = valueById.get(r.id) ?? vals[0] ?? null;
+    const repVal = resolvedVals.get(r.id) ?? null;
     rep = {
       id: r.id,
       name: r.spec.name,
@@ -526,7 +540,9 @@ export function buildStructuredReportEvidence(
       mlflow_status:
         r.sink_status?.mlflow?.status ??
         (r.mlflow ? 'synced' : r.mlflow_error ? 'failed' : null),
-      capture_status: r.capture ? (r.capture_error ? 'failed' : 'complete') : (r.capture_error ? 'failed' : null),
+      capture_status: r.capture
+        ? (r.capture_error || r.capture.status === 'error' ? 'failed' : r.capture.status)
+        : (r.capture_error ? 'failed' : null),
       ingestion_status: r.ingestion ?? null,
       is_root: r.id === study.root_run_id,
       is_pareto: row?.is_pareto ?? false,
@@ -537,9 +553,12 @@ export function buildStructuredReportEvidence(
     study_id: study.id,
     protocol_epoch: study.protocol_epoch ?? 1,
     metric: reportData.metric,
-    runs: enrichedRows.map(r => [r.id, r.status, r.value, r.source_digest]),
+    baseline_run_ids: groups.baselineRunIds,
+    promoted_run_ids: groups.promotedRunIds,
+    runs: enrichedRows.map(r => [r.id, r.status, r.value, r.source_digest, r.capture_status, r.mlflow_status]),
     primary_delta: decisionPreview?.report.comparison?.delta ?? null,
     promotions: reportData.promotions.length,
+    eval_peeks: reportData.eval_peeks.map(p => [p.dataset_version, p.split_role, p.peek_count]),
   });
   const evidenceDigest = createHash('sha256').update(digestSource).digest('hex');
 
@@ -627,18 +646,21 @@ export function buildStructuredReportEvidence(
   if (sectionSet.has('training_curves')) {
     const metricFilter =
       typeof options.metric === 'string' && options.metric.trim() ? options.metric.trim() : null;
-    // Select up to maxCurveRuns representative runs: baseline, promoted/recommended, active, then latest completed
+    // Prioritize active runs first so live runs are never crowded out by multi-seed confirmation replicates,
+    // then include representative baseline/promoted/recommended runs and latest completed runs.
     const selectedRunIds: string[] = [];
     const addId = (id: string | null | undefined) => {
       if (!id || selectedRunIds.includes(id) || selectedRunIds.length >= maxCurveRuns) return;
       selectedRunIds.push(id);
     };
-    for (const id of groups.baselineRunIds) addId(id);
-    for (const id of groups.promotedRunIds) addId(id);
-    for (const id of recommendedIds) addId(id);
     for (const r of [...runs].reverse()) {
       if (r.status === 'active') addId(r.id);
     }
+    for (const id of groups.baselineRunIds.slice(0, 4)) addId(id);
+    for (const id of groups.promotedRunIds.slice(0, 4)) addId(id);
+    for (const id of recommendedIds) addId(id);
+    for (const id of groups.baselineRunIds) addId(id);
+    for (const id of groups.promotedRunIds) addId(id);
     for (const r of [...runs].reverse()) {
       if (r.status === 'completed') addId(r.id);
     }
@@ -709,10 +731,13 @@ export function buildStructuredReportEvidence(
     const totalWall = wallTimes.reduce((a, b) => a + b, 0);
     const rolesOrder: ReportRunRole[] = ['baseline', 'promoted', 'confirm', 'trial', 'eval'];
     const byRole: ReportRoleComputeStats[] = [];
+    const currentEpoch = study.protocol_epoch ?? 1;
     for (const role of rolesOrder) {
       const group = enrichedRows.filter(r => r.role === role);
       if (group.length === 0) continue;
+      // Metric mean/SD strictly filter to completed current-epoch runs so failed or prior-epoch runs never skew stats.
       const vals = group
+        .filter(r => r.status === 'completed' && r.protocol_epoch === currentEpoch)
         .map(r => r.value)
         .filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
       const gWalls = group
@@ -771,8 +796,9 @@ export function buildStructuredReportEvidence(
       .reduce((s, p) => s + p.peek_count, 0);
     const cmp = decisionPreview?.report.comparison ?? null;
     const exactPFloor =
-      cmp && cmp.paired && cmp.n > 0
-        ? (cmp.min_achievable_permutation_p_value ?? round6(2 / 2 ** cmp.n))
+      cmp && cmp.paired && cmp.n >= 2 && cmp.compatibility !== 'not_directly_comparable'
+        ? (cmp.min_achievable_permutation_p_value ??
+            (cmp.n > 12 ? round6(1 / 2001) : round6(2 / 2 ** cmp.n)))
         : null;
     const rec = decisionPreview?.report.recommended_run ?? null;
     const repNote =
@@ -823,13 +849,10 @@ export function buildStructuredReportEvidence(
     const sanitizedPatch =
       rawPatch !== null ? (options.sanitizeText ? options.sanitizeText(rawPatch) : rawPatch) : null;
     const MAX_PATCH_BYTES = 64 * 1024;
-    let patchText = sanitizedPatch;
-    let patchTruncated = false;
-    const patchBytes = sanitizedPatch !== null ? Buffer.byteLength(sanitizedPatch, 'utf8') : 0;
-    if (patchText !== null && patchBytes > MAX_PATCH_BYTES) {
-      patchText = Buffer.from(patchText, 'utf8').subarray(0, MAX_PATCH_BYTES).toString('utf8');
-      patchTruncated = true;
-    }
+    const patchSlice =
+      sanitizedPatch !== null
+        ? truncateUtf8Safe(sanitizedPatch, MAX_PATCH_BYTES)
+        : { text: null, truncated: false, bytes: 0 };
     output.reproducibility = {
       immutable_digest: study.config?.immutable_digest ?? null,
       approval_digest: study.config?.approval_digest ?? null,
@@ -843,9 +866,9 @@ export function buildStructuredReportEvidence(
       diff_stats: decisionPreview?.report.diff_stats ?? null,
       patch_preview: {
         untrusted_output: true,
-        text: patchText,
-        truncated: patchTruncated,
-        bytes: patchBytes,
+        text: patchSlice.text,
+        truncated: patchSlice.truncated,
+        bytes: patchSlice.bytes,
       },
     };
   }

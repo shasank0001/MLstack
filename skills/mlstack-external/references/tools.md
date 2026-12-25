@@ -4,6 +4,8 @@ Every stdio tool requires a canonical absolute `project_root`. All tools declare
 
 Pass `--access read` to `mlctl mcp` to restrict `tools/list` and `tools/call` strictly to `scope = read` tools (rejecting all `write` tools with JSON-RPC `-32003`).
 
+Pass `--ui minimal|full|none` (default: `minimal`, or env `MLSTACK_MCP_UI`) to control automatic MCP App widget attachment: `minimal` attaches compact live monitoring and run cards only (`study-dashboard`, `run-card`); `full` attaches all 5 widgets; `none` disables all widgets and returns structured data only.
+
 | Tool | Scope | Visibility | MCP App (`ui://`) | Purpose |
 | --- | --- | --- | --- | --- |
 | `mlstack_status` | read | `model, app` | `ui://mlstack/study-dashboard` | Project init check, studies, slot pool, 10 recent runs, `next_actions`. |
@@ -15,14 +17,15 @@ Pass `--access read` to `mlctl mcp` to restrict `tools/list` and `tools/call` st
 | `mlstack_study_protocol_change_propose` | write | `model` | `ui://mlstack/run-card` | Propose a protocol-epoch immutable-file patch and return `mlctl study approve-unlock --dialog` command (never approves). |
 | `mlstack_run_propose` | write | `model` | `ui://mlstack/run-card` | Save a proposed managed run and return `human_approval.argv` (plus `remote_approval` challenge or typed `remote_approval_status`). |
 | `mlstack_run_show` | read | `model, app` | `ui://mlstack/run-card` | Run detail, separated outcomes (`process`, `ingestion`, `capture`, `publication`), bounded metrics; optional `wait_seconds` (0–50). |
-| `mlstack_run_tree` | read | `model, app` | `ui://mlstack/lineage-tree` | Experiment hypothesis lineage tree with parent deltas, provenance, and diagnostic flags. |
-| `mlstack_run_metrics` | read | `app` | — | Bounded downsampled metric series for interactive MCP App chart refreshes (zero model tokens). |
+| `mlstack_run_tree` | read | `model, app` | `ui://mlstack/lineage-tree` (`--ui full`) | Experiment hypothesis lineage tree with parent deltas, provenance, and diagnostic flags. |
+| `mlstack_run_metrics` | read | `model, app` | — | Bounded downsampled metric series (`max_points`, optional `all_metrics: true`) for custom visualizations and live widgets. |
+| `mlstack_report_data` | read | `model, app` | — | Consolidated, strictly read-only structured study report evidence (`summary`, `comparisons`, `training_curves`, `compute`, `caveats`, `lineage`, `runs`, `reproducibility`) without writing files. |
 | `mlstack_run_import` | write | `model` | — | Import external/historical run strictly as `reported` or `imported` (rejects `managed` and `reproduced`). |
 | `mlstack_checkpoint_eval` | write | `model` | — | `list` saved checkpoints/eval runs or `propose` a human-gated standalone checkpoint `eval` run (never launches). |
 | `mlstack_run_cancel` | write | `model` | — | Cooperative cancellation of an active managed run (never cancels orphans). |
-| `mlstack_compare` | read | `model, app` | `ui://mlstack/compare-view` | Matched-seed statistical comparison (delta, bootstrap CI, `P(improve)`, permutation p-value). |
-| `mlstack_decision_preview` | read | `model, app` | `ui://mlstack/decision-report` | Strictly read-only morning-after decision preview (recommended winner, caveats, sanitized diff preview). |
-| `mlstack_decision_report` | write | `model` | `ui://mlstack/decision-report` | Persist `decision-report.md` + reviewable patch and return human-only `mlctl study apply ... --dialog` command. |
+| `mlstack_compare` | read | `model, app` | `ui://mlstack/compare-view` (`--ui full`) | Matched-seed statistical comparison (delta, bootstrap CI, `P(improve)`, permutation p-value). |
+| `mlstack_decision_preview` | read | `model, app` | `ui://mlstack/decision-report` (`--ui full`) | Strictly read-only morning-after decision preview (recommended winner, caveats, sanitized diff preview). |
+| `mlstack_decision_report` | write | `model` | `ui://mlstack/decision-report` (`--ui full`) | Persist `decision-report.md` + reviewable patch and return human-only `mlctl study apply ... --dialog` command. |
 | `mlstack_run_diff` | read | `model, app` | — | Immutable code diff & mutable-path stats (`untrusted_output: true`). |
 | `mlstack_logs` | read | `model, app` | — | Sanitized bounded stdout/stderr/supervisor tails (`untrusted_output: true`). |
 | `mlstack_events` | read | `model, app` | — | Bounded ledger event timeline and MLflow/Trackio sink status (`untrusted_output: true`). |

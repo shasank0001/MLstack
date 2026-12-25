@@ -1028,20 +1028,25 @@ export async function dispatchMcpRequest(
         const metricFilter =
           typeof args.metric === 'string' && args.metric.trim() ? args.metric.trim() : null;
         const allMetrics = args.all_metrics === true && !metricFilter;
-        const maxPoints =
+        const requestedMaxPoints =
           typeof args.max_points === 'number' && Number.isFinite(args.max_points)
             ? Math.max(10, Math.min(500, Math.floor(args.max_points)))
             : 120;
+        const MAX_METRICS_PER_RUN = 8;
+        const MAX_AVAILABLE_NAMES = 64;
+        const maxPoints = allMetrics ? Math.min(requestedMaxPoints, 120) : requestedMaxPoints;
         const series = host.withReadStore(resolved.projectRoot, store =>
           runIds.flatMap(runId => {
             const run = store.run(runId);
             const raw =
               run.ingestion === 'complete' ? metricPoints(store, run) : readLiveMetrics(store, run);
-            const metricNames = [...new Set(raw.map(p => p.name))].sort();
+            const allMetricNames = [...new Set(raw.map(p => p.name))].sort();
+            const availableMetrics = allMetricNames.slice(0, MAX_AVAILABLE_NAMES);
             const targetMetrics = allMetrics
-              ? (metricNames.length > 0 ? metricNames.slice(0, 8) : [run.spec.metric])
+              ? (allMetricNames.length > 0 ? allMetricNames.slice(0, MAX_METRICS_PER_RUN) : [run.spec.metric])
               : [metricFilter ?? run.spec.metric];
-            return targetMetrics.map(targetMetric => {
+            const metricsTruncated = allMetrics && allMetricNames.length > MAX_METRICS_PER_RUN;
+            return targetMetrics.map((targetMetric, idx) => {
               const filtered = raw
                 .filter(p => p.name === targetMetric)
                 .sort((a, b) => a.step - b.step);
@@ -1055,7 +1060,8 @@ export async function dispatchMcpRequest(
                 primary_metric: run.spec.metric,
                 direction: run.spec.direction,
                 metric: targetMetric,
-                available_metrics: metricNames,
+                ...(idx === 0 ? { available_metrics: availableMetrics } : {}),
+                ...(metricsTruncated ? { metrics_truncated: true } : {}),
                 total_points: filtered.length,
                 truncated: sampled.truncated,
                 points: sampled.points.map(p => ({
@@ -1116,6 +1122,11 @@ export async function dispatchMcpRequest(
         }
         if (candidateRunIds && candidateRunIds.length > 50) {
           return errTool('candidate_run_ids may contain at most 50 run IDs');
+        }
+        if ((baselineRunIds && !candidateRunIds) || (!baselineRunIds && candidateRunIds)) {
+          return errTool(
+            'baseline_run_ids and candidate_run_ids must both be provided together for a custom comparison',
+          );
         }
         const agg =
           args.aggregation === 'best' || args.aggregation === 'mean' || args.aggregation === 'final'

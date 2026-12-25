@@ -36,7 +36,7 @@ See [references/approval-loop.md](references/approval-loop.md) for full details.
 
 ## 3. Monitor, steer, compare, and report
 
-See [references/tools.md](references/tools.md) for the complete 27-tool MCP reference.
+See [references/tools.md](references/tools.md) for the complete 28-tool MCP reference.
 
 - Inspect full study status, GPU slots, and Auto Mode controller state with `mlstack_study_show({ project_root, study_id })`, lineage with `mlstack_run_tree`, timeline/sinks with `mlstack_events`, and project memory with `mlstack_memory`.
 - Use `mlstack_study_control` (`pause`, `steer`, `resume` for approved paused studies, daemon-aware `stop`, `adopt_baseline`) and `mlstack_study_protocol_change_propose` (returns `mlctl study approve-unlock --dialog`) for governed study management.

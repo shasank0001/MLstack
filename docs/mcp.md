@@ -65,6 +65,11 @@ node dist/mlctl.js mcp --project /abs/path/to/repo
 
 # Strict read-only profile (for reviewers, auditors, and scheduled monitors):
 node dist/mlctl.js mcp --project /abs/path/to/repo --access read
+
+# Presentation modes (--ui minimal is the default; full enables all 5 widgets; none returns data only):
+node dist/mlctl.js mcp --project /abs/path/to/repo --ui minimal
+node dist/mlctl.js mcp --project /abs/path/to/repo --ui full
+node dist/mlctl.js mcp --project /abs/path/to/repo --ui none
 ```
 
 With `--access read`, `tools/list` advertises strictly read-only tools (`requiredScope === "read"` and `readOnlyHint === true` — excluding `mlstack_dataset_inspect`, which requires write scope for local file reads), `tools/call` rejects any write/proposal/control/cancel tool with JSON-RPC `-32003`, and write-store access is disabled.
@@ -75,8 +80,8 @@ Stdio MCP speaks newline-delimited JSON-RPC 2.0 (negotiating protocol `2025-06-1
 
 Every stdio tool requires an explicit canonical absolute `project_root`, is prefixed `mlstack_`, and declares explicit `annotations.readOnlyHint` and `_meta.ui.visibility` (`["model"]`, `["model", "app"]`, or `["app"]`). Daemon subagent delegation tools (`mlstack_agent_*`) are **not** exposed over stdio, preventing name collisions with T3 Code's built-in orchestration tools (`delegate_task`, `orchestrator_capabilities`).
 
-See [skills/mlstack-external/references/tools.md](../skills/mlstack-external/references/tools.md) for the complete **27-tool** reference covering:
-- **Read-only inspection & widgets:** `mlstack_status`, `mlstack_doctor`, `mlstack_study_readiness`, `mlstack_study_show`, `mlstack_run_show`, `mlstack_run_tree`, `mlstack_run_metrics` (widget-only), `mlstack_compare`, `mlstack_decision_preview`, `mlstack_run_diff`, `mlstack_logs`, `mlstack_events`, `mlstack_challenge_status`, `mlstack_run_diagnostics`, `mlstack_study_delta`, `mlstack_study_next_packet`.
+See [skills/mlstack-external/references/tools.md](../skills/mlstack-external/references/tools.md) for the complete **28-tool** reference covering:
+- **Read-only inspection, visualization evidence & widgets:** `mlstack_status`, `mlstack_doctor`, `mlstack_study_readiness`, `mlstack_study_show`, `mlstack_run_show`, `mlstack_run_tree`, `mlstack_run_metrics` (model + app), `mlstack_report_data` (consolidated read-only report evidence), `mlstack_compare`, `mlstack_decision_preview`, `mlstack_run_diff`, `mlstack_logs`, `mlstack_events`, `mlstack_challenge_status`, `mlstack_run_diagnostics`, `mlstack_study_delta`, `mlstack_study_next_packet`.
 - **Governed proposals & project state:** `mlstack_study_create` (interactive or unapproved autonomous Study Contract draft), `mlstack_study_control` (`pause`, `steer`, guarded `resume`, daemon-aware `stop`, `adopt_baseline`), `mlstack_study_protocol_change_propose`, `mlstack_run_propose`, `mlstack_run_import` (`reported`/`imported` only), `mlstack_checkpoint_eval`, `mlstack_run_cancel`, `mlstack_decision_report`, `mlstack_memory` (project-only), `mlstack_study_report`, `mlstack_dataset_inspect`.
 
 **Permanently forbidden in MCP:** any tool matching `/(?:approve|unlock|apply|launch|exec|shell|bash|delete|rm)/i` (asserted at catalog construction time and dispatch).

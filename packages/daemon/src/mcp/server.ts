@@ -4,6 +4,7 @@ import {
   dispatchMcpRequest,
   MCP_PROTOCOL_VERSION,
   opStopStudy,
+  parseMcpUiMode,
   resolveMlctlEntrypoint,
   resolveMlctlExtensions,
   type McpHost,
@@ -142,6 +143,7 @@ export async function handleMcpJsonRpcRequest(
 ): Promise<McpJsonRpcResponse | null> {
   const host: McpHost = {
     transport: 'http',
+    uiMode: parseMcpUiMode(process.env.MLSTACK_MCP_UI),
     requireProjectRoot: false,
     instructions:
       'MLStack MCP provides read-only experiment queries, run proposals (never approvals or launches), and read-only cross-provider subagent delegation.',
