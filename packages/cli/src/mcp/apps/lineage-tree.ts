@@ -125,7 +125,7 @@ function renderDetail(id) {
     + '<div><div class="kpi-label">Protocol Epoch</div><div class="mono">v' + MLStackBridge.esc(n.protocol_epoch || 1) + '</div></div>'
     + '<div><div class="kpi-label">Diff Stats</div><div class="mono">' + MLStackBridge.esc(diffStr) + '</div></div>'
     + '<div><div class="kpi-label">Peak VRAM / Wall</div><div class="mono">'
-      + (diag.peak_vram_mib != null ? diag.peak_vram_mib + ' MiB' : '—') + ' · '
+      + (diag.peak_vram_mib != null ? MLStackBridge.esc(diag.peak_vram_mib) + ' MiB' : '—') + ' · '
       + (diag.wall_time_sec != null ? MLStackBridge.fmtNum(diag.wall_time_sec, 1) + 's' : '—') + '</div></div>'
     + '<div><div class="kpi-label">Branch</div><div class="mono">' + MLStackBridge.esc(n.worktree_branch || 'main/local') + '</div></div>'
     + '</div>'

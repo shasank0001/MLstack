@@ -331,7 +331,7 @@ function renderPayload(data) {
 
     if (currentStatus !== 'proposed') {
       $('outcomes-card').style.display = 'block';
-      $('outcomes-body').innerHTML = MLStackBridge.outcomesHtml(run, job);
+      $('outcomes-body').innerHTML = MLStackBridge.outcomesHtml(run, job, data.outcomes);
       $('ev-ticks-slot').innerHTML = MLStackBridge.ticksHtml([
         { label: 'Process', state: currentStatus === 'completed' ? 'pass' : (currentStatus === 'failed' ? 'fail' : 'warn') },
         { label: 'Ingestion', state: run.ingestion === 'complete' ? 'pass' : (run.ingestion === 'error' ? 'fail' : '') },

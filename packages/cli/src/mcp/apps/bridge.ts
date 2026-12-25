@@ -353,6 +353,11 @@ const MLStackBridge = (() => {
   let hostContext = { displayMode: 'inline', availableDisplayModes: [] };
   let tornDown = false;
   let resizeObserver = null;
+  let lastReportedHeight = null;
+
+  function notifyContext() {
+    for (const fn of listeners.context) fn(hostContext);
+  }
 
   function applyTheme(theme) {
     if (theme === 'dark' || theme === 'light') {
@@ -373,7 +378,8 @@ const MLStackBridge = (() => {
         document.documentElement.setAttribute('data-display-mode', mode);
       }
     } catch {}
-    for (const fn of listeners.context) fn(hostContext);
+    lastReportedHeight = null;
+    notifyContext();
     reportHeight();
   }
 
@@ -450,7 +456,8 @@ const MLStackBridge = (() => {
     return null;
   }
 
-  window.addEventListener('message', (event) => {
+  function onHostMessage(event) {
+    if (tornDown) return;
     if (event.source !== window.parent) return;
     const msg = event.data;
     if (!msg || msg.jsonrpc !== '2.0') return;
@@ -463,16 +470,26 @@ const MLStackBridge = (() => {
       }
       return;
     }
-    if (msg.method === 'ui/resource-teardown' && msg.id !== undefined) {
+    if (msg.method === 'ui/resource-teardown') {
       teardownAll();
-      post({ jsonrpc: '2.0', id: msg.id, result: {} });
+      if (msg.id !== undefined) {
+        post({ jsonrpc: '2.0', id: msg.id, result: {} });
+      }
       return;
     }
     if (msg.method === 'ui/notifications/host-context-changed') {
       const p = msg.params || {};
       if (p.theme) applyTheme(p.theme);
-      if (p.displayMode) applyDisplayMode(p.displayMode);
-      if (Array.isArray(p.availableDisplayModes)) hostContext.availableDisplayModes = p.availableDisplayModes;
+      let contextChanged = false;
+      if (Array.isArray(p.availableDisplayModes)) {
+        hostContext.availableDisplayModes = p.availableDisplayModes;
+        contextChanged = true;
+      }
+      if (p.displayMode) {
+        applyDisplayMode(p.displayMode);
+      } else if (contextChanged) {
+        notifyContext();
+      }
       return;
     }
     if (msg.method === 'ui/notifications/tool-input') {
@@ -485,13 +502,34 @@ const MLStackBridge = (() => {
       const parsed = parseToolPayload(lastResult);
       for (const fn of listeners.result) fn(parsed, lastResult);
     }
+  }
+  window.addEventListener('message', onHostMessage);
+  registerCleanup(() => {
+    try {
+      if (typeof window.removeEventListener === 'function') {
+        window.removeEventListener('message', onHostMessage);
+      }
+    } catch {}
   });
 
   function reportHeight() {
     if (tornDown) return;
     const maxH = hostContext.displayMode === 'fullscreen' ? FULLSCREEN_MAX_HEIGHT : INLINE_MAX_HEIGHT;
-    const rawH = (document.documentElement && document.documentElement.scrollHeight) || 240;
-    const h = Math.max(120, Math.min(maxH, Math.ceil(rawH + 4)));
+    let rawH = 240;
+    try {
+      if (document.body && typeof document.body.getBoundingClientRect === 'function') {
+        rawH = Math.ceil(document.body.getBoundingClientRect().height);
+      } else if (document.body && typeof document.body.offsetHeight === 'number' && document.body.offsetHeight > 0) {
+        rawH = Math.ceil(document.body.offsetHeight);
+      } else if (document.body && typeof document.body.scrollHeight === 'number' && document.body.scrollHeight > 0) {
+        rawH = Math.ceil(document.body.scrollHeight);
+      } else if (document.documentElement && typeof document.documentElement.scrollHeight === 'number') {
+        rawH = Math.ceil(document.documentElement.scrollHeight);
+      }
+    } catch {}
+    const h = Math.max(120, Math.min(maxH, rawH));
+    if (h === lastReportedHeight) return;
+    lastReportedHeight = h;
     notify('ui/notifications/size-changed', { height: h });
   }
 
@@ -542,8 +580,8 @@ const MLStackBridge = (() => {
     const o = opts || {};
     const ci = o.ci;
     const delta = o.delta;
-    if (!ci || typeof ci.lower !== 'number' || typeof ci.upper !== 'number') return '';
-    const lo = ci.lower, hi = ci.upper, pt = typeof delta === 'number' ? delta : (lo + hi) / 2;
+    if (!ci || typeof ci.lower !== 'number' || typeof ci.upper !== 'number' || !Number.isFinite(ci.lower) || !Number.isFinite(ci.upper)) return '';
+    const lo = ci.lower, hi = ci.upper, pt = (typeof delta === 'number' && Number.isFinite(delta)) ? delta : (lo + hi) / 2;
     const minV = Math.min(0, lo, pt);
     const maxV = Math.max(0, hi, pt);
     const span = Math.max(1e-6, maxV - minV);
@@ -567,14 +605,39 @@ const MLStackBridge = (() => {
       + '</svg>';
   }
 
-  function outcomesHtml(run, job) {
+  function outcomesHtml(run, job, outcomes) {
     const r = run || {};
     const j = job || {};
-    const procState = r.status || j.status || 'unknown';
-    const procLabel = j.exit_code != null ? procState + ' (' + j.exit_code + ')' : procState;
-    const ingState = r.ingestion || 'none';
-    const capState = (r.capture && r.capture.status) || (r.capture_error ? 'failed' : (r.capture ? 'captured' : 'none'));
-    const pubState = (j.mlflow_status) || (r.publication_status) || 'none';
+    const out = outcomes || {};
+    const procObj = out.process || {};
+    const ingObj = out.metric_ingestion || out.metrics || {};
+    const capObj = out.artifact_capture || out.artifacts || {};
+    const pubObj = out.publication || out.sink || {};
+
+    const procState = procObj.status || r.status || j.status || 'unknown';
+    const exitCode = procObj.exit_code != null ? procObj.exit_code : j.exit_code;
+    const procLabel = exitCode != null ? procState + ' (' + exitCode + ')' : procState;
+
+    const ingState = ingObj.status || ingObj.ingestion || r.ingestion || 'none';
+
+    const capErr = capObj.error || r.capture_error;
+    const capState = capObj.status || (capErr ? 'failed' : ((capObj.captured || r.capture) ? 'captured' : 'none'));
+
+    const sinkMap = pubObj.sinks || pubObj.sink_status || r.sink_status || {};
+    const sinkStatuses = Object.values(sinkMap).map(v => (v && typeof v === 'object' ? v.status : v)).filter(Boolean);
+    const mlflowErr = pubObj.mlflow_error || r.mlflow_error;
+    const mlflowState = pubObj.mlflow || r.mlflow;
+    let pubState = 'none';
+    if (mlflowErr || mlflowState === 'error' || mlflowState === 'failed' || sinkStatuses.some(s => s === 'error' || s === 'failed')) {
+      pubState = 'failed';
+    } else if (mlflowState === 'published' || mlflowState === 'synced' || mlflowState === 'ok' || sinkStatuses.some(s => s === 'published' || s === 'synced' || s === 'ok')) {
+      pubState = 'published';
+    } else if (mlflowState && mlflowState !== 'disabled' && mlflowState !== 'skipped' && mlflowState !== 'none') {
+      pubState = String(mlflowState);
+    } else if (sinkStatuses.length > 0) {
+      pubState = String(sinkStatuses[0]);
+    }
+
     const cells = [
       { k: 'Process', s: procState, l: procLabel },
       { k: 'Metrics', s: ingState, l: ingState },
@@ -592,26 +655,32 @@ const MLStackBridge = (() => {
   function startVisibilityPoll(fn, intervalMs) {
     let timer = null;
     let stopped = false;
+    let inFlight = false;
     const isHidden = () => {
       try { return typeof document !== 'undefined' && document.visibilityState === 'hidden'; } catch { return false; }
     };
+    const runOnce = async () => {
+      if (stopped || tornDown || isHidden() || inFlight) return;
+      inFlight = true;
+      try { await fn(); } catch {}
+      finally { inFlight = false; }
+      schedule();
+    };
     const schedule = () => {
-      if (stopped || tornDown) return;
+      if (stopped || tornDown || inFlight) return;
       if (timer) { clearTimeout(timer); activeTimers.delete(timer); timer = null; }
       if (isHidden()) return;
-      timer = setTimeout(async () => {
+      timer = setTimeout(() => {
         activeTimers.delete(timer);
         timer = null;
-        if (stopped || tornDown || isHidden()) return;
-        try { await fn(); } catch {}
-        schedule();
+        void runOnce();
       }, intervalMs);
       activeTimers.add(timer);
     };
     const onVis = () => {
       if (stopped || tornDown) return;
-      if (!isHidden() && !timer) {
-        void Promise.resolve().then(fn).catch(() => {}).finally(schedule);
+      if (!isHidden() && !timer && !inFlight) {
+        void runOnce();
       }
     };
     try {
@@ -711,7 +780,7 @@ const MLStackBridge = (() => {
     }
     const pts = s.points.map(p => sx(p.step).toFixed(1) + ',' + sy(p.value).toFixed(1)).join(' ');
     const last = s.points[s.points.length - 1];
-    return '<div class="muted mono" style="margin-bottom:4px">' + esc(s.metric || 'metric') + ' · latest ' + fmtNum(last.value, 4) + ' @ step ' + last.step + '</div>'
+    return '<div class="muted mono" style="margin-bottom:4px">' + esc(s.metric || 'metric') + ' · latest ' + fmtNum(last.value, 4) + ' @ step ' + esc(last.step) + '</div>'
       + '<svg viewBox="0 0 ' + W + ' ' + H + '" style="width:100%;height:auto;display:block">'
       + grid
       + '<polyline fill="none" stroke="var(--accent)" stroke-width="2" points="' + pts + '" />'
@@ -744,7 +813,7 @@ const MLStackBridge = (() => {
         const flags = Array.isArray(diag.flags) ? diag.flags : [];
         const cmd = run.spec && Array.isArray(run.spec.command) ? run.spec.command.join(' ') : '—';
         bodyEl.innerHTML =
-          outcomesHtml(run, job)
+          outcomesHtml(run, job, show && show.outcomes)
           + '<div class="mono muted" style="margin:4px 0">cmd: ' + esc(cmd) + '</div>'
           + (run.provenance && run.provenance.source_digest
             ? '<div class="mono muted">digest: ' + esc(String(run.provenance.source_digest).slice(0, 12)) + ' · epoch v' + esc(run.protocol_epoch || 1) + '</div>'
@@ -803,14 +872,15 @@ const MLStackBridge = (() => {
             }).join('\\n') + '</pre>';
         bodyEl.innerHTML = '<div class="untrusted-frame"><div class="untrusted-bar"><span>untrusted_output · run diff</span><span>' + esc(runId) + '</span></div>' + rendered + '</div>';
       } else if (tab === 'events') {
-        const res = await callTool('mlstack_events', { ...baseArgs, aggregate_id: runId, limit: 25 });
+        const res = await callTool('mlstack_events', { ...baseArgs, aggregate_id: runId, run_id: runId, limit: 25 });
         if (seq !== drawerSeq) return;
         const evs = (res && Array.isArray(res.events) ? res.events : []);
         bodyEl.innerHTML = evs.length === 0
           ? '<div class="muted">No events recorded for this run.</div>'
-          : '<table><thead><tr><th>Seq</th><th>Type</th><th>Time</th></tr></thead><tbody>'
+          : '<div class="untrusted-frame"><div class="untrusted-bar"><span>untrusted_output · run events</span><span>' + esc(runId) + '</span></div>'
+            + '<table><thead><tr><th>Seq</th><th>Type</th><th>Time</th></tr></thead><tbody>'
             + evs.map(e => '<tr><td class="num">' + esc(e.seq) + '</td><td class="mono">' + esc(e.type || e.kind || '') + '</td><td class="mono muted">' + esc(e.created_at || e.ts || '') + '</td></tr>').join('')
-            + '</tbody></table>';
+            + '</tbody></table></div>';
       }
     } catch (err) {
       if (seq !== drawerSeq) return;
@@ -844,10 +914,14 @@ const MLStackBridge = (() => {
       el.querySelectorAll('.drawer-tab').forEach(btn => {
         btn.addEventListener('click', () => {
           const t = btn.getAttribute('data-tab');
-          if (t) void renderDrawerTab(t, seq);
+          if (t) {
+            const tabSeq = ++drawerSeq;
+            void renderDrawerTab(t, tabSeq);
+          }
         });
       });
     }
+    try { if (typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'nearest' }); } catch {}
     reportHeight();
     await renderDrawerTab(drawerState.tab, seq);
   }
@@ -861,10 +935,16 @@ const MLStackBridge = (() => {
       });
       if (res && res.hostContext) {
         if (res.hostContext.theme) applyTheme(res.hostContext.theme);
+        let contextChanged = false;
         if (Array.isArray(res.hostContext.availableDisplayModes)) {
           hostContext.availableDisplayModes = res.hostContext.availableDisplayModes;
+          contextChanged = true;
         }
-        if (res.hostContext.displayMode) applyDisplayMode(res.hostContext.displayMode);
+        if (res.hostContext.displayMode) {
+          applyDisplayMode(res.hostContext.displayMode);
+        } else if (contextChanged) {
+          notifyContext();
+        }
       }
       notify('ui/notifications/initialized', {});
     } catch {}
@@ -891,7 +971,8 @@ const MLStackBridge = (() => {
 
   if (typeof ResizeObserver !== 'undefined') {
     resizeObserver = new ResizeObserver(() => reportHeight());
-    resizeObserver.observe(document.documentElement);
+    const target = document.body || document.documentElement;
+    if (target) resizeObserver.observe(target);
   }
 
   return {

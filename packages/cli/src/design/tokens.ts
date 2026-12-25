@@ -183,6 +183,7 @@ export function buildStudyReportThemeCss(): string {
   }
   @media (prefers-color-scheme: light) {
     :root {
+      color-scheme: light;
       ${renderThemeVarDecls(MLSTACK_TOKENS.light)}
     }
   }

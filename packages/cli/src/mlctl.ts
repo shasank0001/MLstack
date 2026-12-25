@@ -134,7 +134,7 @@ Commands (read-only commands read .mlstack/ledger.db directly in WAL mode):
   mlctl challenge show <challenge_id>
   mlctl challenge verify-and-run --receipt <token-or-file> [--trust-store <path>]
   mlctl approve-remote [<challenge-token-or-file>] [--ssh <user@host> --challenge <id> --remote-project <dir> [--remote-mlctl <cmd>]] [--key <path>] [--passphrase-dialog] --dialog
-  mlctl mcp [--project <dir>]...
+  mlctl mcp [--project <dir>]... [--access read|write]
   mlctl integrate antigravity [--scope project|global] [--project <dir>] [--shared] [--enable-training-guard] [--dry-run] [--force]
   mlctl integrate t3code --print [--project <dir>] [--write-t3-json] [--remote] [--dry-run] [--force]
   mlctl integrate --skills codex|claude [--scope project|global] [--project <dir>] [--shared] [--dry-run] [--force]

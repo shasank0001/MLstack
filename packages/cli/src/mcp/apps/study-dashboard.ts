@@ -173,6 +173,7 @@ function renderData(data) {
   if (data.project_root) projectRoot = data.project_root;
 
   if (data.initialized === false) {
+    MLStackBridge.closeDrawer();
     $('title').textContent = 'MLStack (Uninitialized)';
     $('mode-badge').textContent = 'uninitialized';
     $('mode-badge').className = 'badge warn';
@@ -366,6 +367,7 @@ async function refresh() {
 $('refresh-btn').addEventListener('click', () => void refresh());
 MLStackBridge.bindExpandButton('expand-btn');
 $('study-select').addEventListener('change', (e) => {
+  MLStackBridge.closeDrawer();
   currentStudyId = e.target.value || null;
   selectedMetric = null;
   metricsReqSeq += 1;
