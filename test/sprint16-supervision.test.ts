@@ -425,7 +425,7 @@ test('Sprint 16 (4): read-only morning summary matches decision report and safe 
   const candRun = importExternalRun(store, study.id, {
     schema_version: 1,
     name: 'candidate-lr-005',
-    evidence_provenance: 'imported',
+    evidence_provenance: 'reproduced',
     metric: 'accuracy',
     direction: 'maximize',
     protocol: spec().protocol,
