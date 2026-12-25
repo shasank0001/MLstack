@@ -13,6 +13,7 @@ import {
   type ReportTrajectoryPoint,
 } from '@mlstack/evaluate';
 import { buildStudyStatePacket } from '@mlstack/autonomy';
+import { buildStudyReportThemeCss } from './design/tokens.js';
 
 export { buildReportData };
 export type { ReportData, ReportInput };
@@ -224,50 +225,7 @@ export function renderStudyReportHtmlFromData(data: ReportData): string {
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
 <title>MLStack Study Report — ${esc(study.title)}</title>
-<style>
-  :root {
-    color-scheme: dark light;
-    --canvas: #111110;
-    --surface: #161615;
-    --surface-alt: #1a1a18;
-    --border: #2b2a27;
-    --border-strong: #3d3c37;
-    --grid: #232320;
-    --text: #ecebe5;
-    --text-secondary: #b4b2a9;
-    --text-muted: #949288;
-    --accent: #ff7a3d;
-    --accent-tint: rgba(255, 122, 61, 0.14);
-    --ok: #7cc492;
-    --ok-tint: rgba(124, 196, 146, 0.14);
-    --warn: #e0b343;
-    --warn-tint: rgba(224, 179, 67, 0.14);
-    --danger: #f07167;
-    --danger-tint: rgba(240, 113, 103, 0.14);
-    --sans: "IBM Plex Sans", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-    --mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  }
-  @media (prefers-color-scheme: light) {
-    :root {
-      --canvas: #f6f5f1;
-      --surface: #fbfaf8;
-      --surface-alt: #efeee9;
-      --border: #e2e0d9;
-      --border-strong: #c9c6bc;
-      --grid: #e9e7e1;
-      --text: #1b1a17;
-      --text-secondary: #4a4842;
-      --text-muted: #646259;
-      --accent: #b8461b;
-      --accent-tint: rgba(184, 70, 27, 0.1);
-      --ok: #26683f;
-      --ok-tint: rgba(38, 104, 63, 0.1);
-      --warn: #835900;
-      --warn-tint: rgba(131, 89, 0, 0.1);
-      --danger: #b42a1f;
-      --danger-tint: rgba(180, 42, 31, 0.1);
-    }
-  }
+<style>${buildStudyReportThemeCss()}
   * { box-sizing: border-box; }
   body {
     font-family: var(--sans);

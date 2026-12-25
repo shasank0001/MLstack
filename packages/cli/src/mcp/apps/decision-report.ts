@@ -8,30 +8,16 @@ export function renderDecisionReportHtml(): string {
     appName: 'mlstack-decision-report',
     styles: `
 .patch-box {
-  background: var(--bg);
+  background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: var(--r-1);
   padding: 8px;
-  max-height: 260px;
+  max-height: 250px;
   overflow: auto;
   font-family: var(--mono);
-  font-size: 11.5px;
+  font-size: 11px;
   line-height: 1.45;
   white-space: pre;
-}
-.diff-add { color: var(--ok); }
-.diff-del { color: var(--err); }
-.diff-hunk { color: var(--accent); font-weight: 600; }
-.cmd-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 6px 9px;
-  margin-top: 6px;
 }
 .caveat-list { margin: 4px 0 0; padding-left: 18px; font-size: 12px; color: var(--warn); }
 `,
@@ -42,27 +28,41 @@ export function renderDecisionReportHtml(): string {
     <span id="status-badge" class="badge accent">loading</span>
   </div>
   <div class="hdr-actions">
+    <button id="inspect-winner-btn" class="btn" type="button" style="display:none">Inspect Winner</button>
     <button id="refresh-btn" class="btn" type="button">Refresh</button>
+    <button id="expand-btn" class="btn btn-icon" type="button" aria-label="Toggle fullscreen">⤢</button>
   </div>
 </div>
 <div id="notice" class="notice" style="display:none"></div>
 <div id="kpis" class="grid"></div>
+<div id="ci-card" class="card" style="display:none">
+  <div class="hdr" style="margin-bottom:4px">
+    <span class="sec-title">Winner vs Baseline · 95% CI</span>
+    <span id="ci-sub" class="muted mono" style="font-size:11px"></span>
+  </div>
+  <div id="ci-plot"></div>
+</div>
 <div id="caveats-card" class="card" style="display:none">
-  <div style="font-weight:600;font-size:12px">Caveats &amp; Scientific Guardrails</div>
+  <div class="sec-title">Caveats &amp; Scientific Guardrails</div>
   <ul id="caveats-list" class="caveat-list"></ul>
 </div>
 <div id="apply-card" class="card" style="display:none">
-  <div style="font-weight:600;font-size:12.5px">Human-Only Branch Apply</div>
-  <div id="apply-note" class="muted" style="font-size:11.5px;margin-top:2px"></div>
-  <div id="apply-cmd-row" class="cmd-row" style="display:none">
-    <code id="apply-cmd" class="mono" style="overflow-x:auto"></code>
-    <button id="copy-btn" class="btn" type="button">Copy</button>
+  <div class="gate">
+    <div class="gate-head">
+      <span>Human-Only Branch Apply</span>
+      <span class="mono muted">copy &amp; run locally</span>
+    </div>
+    <div id="apply-note" class="muted" style="font-size:11.5px;margin-bottom:6px"></div>
+    <div id="apply-cmd-row" class="gate-row" style="display:none">
+      <code id="apply-cmd"></code>
+      <button id="copy-btn" class="btn" type="button">Copy</button>
+    </div>
   </div>
 </div>
 <div id="patch-card" class="card" style="display:none">
   <div class="hdr" style="margin-bottom:6px">
-    <span style="font-weight:600;font-size:12.5px">Winner Code Diff Preview</span>
-    <span id="patch-sub" class="muted" style="font-size:11px">untrusted_output</span>
+    <span class="sec-title">Winner Code Diff Preview</span>
+    <span id="patch-sub" class="muted mono" style="font-size:11px">untrusted_output</span>
   </div>
   <div id="patch-trunc" class="notice" style="display:none;margin-bottom:6px"></div>
   <div id="patch-box" class="patch-box"></div>
@@ -237,7 +237,7 @@ function renderData(data) {
 
   $('title').textContent = 'Decision · ' + (rep.title || rep.study_id);
   const sb = $('status-badge');
-  sb.textContent = rep.recommended_run ? 'winner candidate' : (rep.status || 'no winner');
+  sb.textContent = (rep.recommended_run ? '● winner candidate' : ('○ ' + (rep.status || 'no winner')));
   sb.className = 'badge ' + (rep.recommended_run ? 'ok' : 'warn');
 
   const base = rep.baseline_run;
@@ -246,6 +246,13 @@ function renderData(data) {
   const delta = rec && typeof rec.delta_vs_baseline === 'number'
     ? (rec.delta_vs_baseline >= 0 ? '+' : '') + MLStackBridge.fmtNum(rec.delta_vs_baseline, 4)
     : '—';
+
+  const evTicks = MLStackBridge.ticksHtml([
+    { label: 'Baseline', state: base ? 'pass' : 'warn' },
+    { label: 'Candidate', state: rec ? 'pass' : '' },
+    { label: 'Comparable', state: cmp && cmp.compatibility === 'comparable' ? 'pass' : (cmp ? 'warn' : '') },
+    { label: 'Caveats', state: (!rep.caveats || rep.caveats.length === 0) ? 'pass' : 'warn' },
+  ]);
 
   const kpis = [
     {
@@ -264,6 +271,7 @@ function renderData(data) {
         ? 'P=' + (cmp.probability_of_improvement * 100).toFixed(1) + '%'
         : '—',
       sub: cmp ? (cmp.comparability_tier || cmp.compatibility) : 'Pending comparison',
+      extraHtml: evTicks,
     },
     {
       label: 'Completed Runs',
@@ -274,8 +282,20 @@ function renderData(data) {
   $('kpis').innerHTML = kpis.map(k =>
     '<div class="kpi"><div class="kpi-label">' + MLStackBridge.esc(k.label) + '</div>'
     + '<div class="kpi-val">' + MLStackBridge.esc(k.val) + '</div>'
-    + '<div class="kpi-sub">' + MLStackBridge.esc(k.sub) + '</div></div>'
+    + '<div class="kpi-sub">' + MLStackBridge.esc(k.sub) + (k.extraHtml ? ' ' + k.extraHtml : '') + '</div></div>'
   ).join('');
+
+  if (cmp && cmp.bootstrap_ci) {
+    $('ci-card').style.display = 'block';
+    $('ci-sub').textContent = '[' + MLStackBridge.fmtNum(cmp.bootstrap_ci.lower, 4) + ', ' + MLStackBridge.fmtNum(cmp.bootstrap_ci.upper, 4) + ']';
+    $('ci-plot').innerHTML = MLStackBridge.forestPlotSvg({
+      ci: cmp.bootstrap_ci,
+      delta: cmp.delta,
+      direction: cmp.direction,
+    });
+  } else {
+    $('ci-card').style.display = 'none';
+  }
 
   const caveats = Array.isArray(rep.caveats) ? rep.caveats : [];
   if (caveats.length > 0) {
@@ -298,6 +318,8 @@ function renderData(data) {
   }
 
   targetDiffRunId = (rec && rec.id) || candidateRunId || null;
+  const inspectBtn = $('inspect-winner-btn');
+  if (inspectBtn) inspectBtn.style.display = targetDiffRunId ? 'inline-block' : 'none';
   expandAllPatchLines = false;
   fullPatchExhausted = false;
   patchReqSeq += 1;
@@ -345,6 +367,12 @@ async function refresh() {
 }
 
 $('refresh-btn').addEventListener('click', () => void refresh());
+if ($('inspect-winner-btn')) {
+  $('inspect-winner-btn').addEventListener('click', () => {
+    if (targetDiffRunId) void MLStackBridge.inspectRun(targetDiffRunId, { projectRoot });
+  });
+}
+MLStackBridge.bindExpandButton('expand-btn');
 MLStackBridge.onToolInput((args) => {
   if (args && args.project_root) projectRoot = args.project_root;
   if (args && args.study_id) studyId = args.study_id;

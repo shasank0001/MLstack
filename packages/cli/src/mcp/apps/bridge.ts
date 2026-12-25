@@ -1,3 +1,5 @@
+import { buildMcpAppThemeCss } from '../../design/tokens.js';
+
 export const MCP_APP_MIME_TYPE = 'text/html;profile=mcp-app';
 export const MCP_APP_EXTENSION_ID = 'io.modelcontextprotocol/ui';
 export const MCP_APP_PROTOCOL_VERSION = '2026-01-26';
@@ -17,71 +19,17 @@ export interface McpAppRenderOptions {
   scriptBody: string;
 }
 
-const BASE_CSS = `
-:root {
-  color-scheme: light dark;
-  --bg: #ffffff;
-  --surface: #f7f8fa;
-  --surface-2: #eef1f6;
-  --border: #d7dde6;
-  --text: #141820;
-  --muted: #576071;
-  --accent: #2563eb;
-  --accent-soft: rgba(37, 99, 235, 0.12);
-  --ok: #15803d;
-  --ok-soft: rgba(21, 128, 61, 0.12);
-  --warn: #b45309;
-  --warn-soft: rgba(180, 83, 9, 0.14);
-  --err: #b91c1c;
-  --err-soft: rgba(185, 28, 28, 0.12);
-  --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  --sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-}
-html[data-theme="dark"] {
-  color-scheme: dark;
-  --bg: #111318;
-  --surface: #181b22;
-  --surface-2: #222631;
-  --border: #2e3443;
-  --text: #eef2f8;
-  --muted: #98a2b3;
-  --accent: #60a5fa;
-  --accent-soft: rgba(96, 165, 250, 0.16);
-  --ok: #4ade80;
-  --ok-soft: rgba(74, 222, 128, 0.14);
-  --warn: #fbbf24;
-  --warn-soft: rgba(251, 191, 36, 0.16);
-  --err: #f87171;
-  --err-soft: rgba(248, 113, 113, 0.15);
-}
-@media (prefers-color-scheme: dark) {
-  html:not([data-theme="light"]) {
-    color-scheme: dark;
-    --bg: #111318;
-    --surface: #181b22;
-    --surface-2: #222631;
-    --border: #2e3443;
-    --text: #eef2f8;
-    --muted: #98a2b3;
-    --accent: #60a5fa;
-    --accent-soft: rgba(96, 165, 250, 0.16);
-    --ok: #4ade80;
-    --ok-soft: rgba(74, 222, 128, 0.14);
-    --warn: #fbbf24;
-    --warn-soft: rgba(251, 191, 36, 0.16);
-    --err: #f87171;
-    --err-soft: rgba(248, 113, 113, 0.15);
-  }
-}
+const BASE_CSS = `${buildMcpAppThemeCss()}
 * { box-sizing: border-box; }
 body {
   margin: 0;
   padding: 12px 14px 14px;
   font-family: var(--sans);
-  font-size: 13px;
-  line-height: 1.45;
-  background: var(--bg);
+  font-size: 12.5px;
+  line-height: 1.48;
+  background: var(--canvas);
   color: var(--text);
+  -webkit-font-smoothing: antialiased;
 }
 .hdr {
   display: flex;
@@ -96,7 +44,8 @@ body {
   align-items: center;
   gap: 8px;
   font-weight: 600;
-  font-size: 14px;
+  font-size: 13.5px;
+  letter-spacing: -0.01em;
 }
 .hdr-actions {
   display: flex;
@@ -106,93 +55,326 @@ body {
 .badge {
   display: inline-flex;
   align-items: center;
-  padding: 2px 7px;
-  border-radius: 999px;
-  font-size: 11px;
+  gap: 4px;
+  padding: 2px 6px;
+  border-radius: var(--r-1);
+  font-size: 10.5px;
   font-weight: 600;
+  font-family: var(--mono);
+  letter-spacing: 0.02em;
   border: 1px solid var(--border);
-  background: var(--surface);
-  color: var(--text);
+  background: var(--surface-alt);
+  color: var(--text-secondary);
 }
-.badge.ok { background: var(--ok-soft); color: var(--ok); border-color: transparent; }
-.badge.warn { background: var(--warn-soft); color: var(--warn); border-color: transparent; }
-.badge.err { background: var(--err-soft); color: var(--err); border-color: transparent; }
-.badge.accent { background: var(--accent-soft); color: var(--accent); border-color: transparent; }
+.badge.ok { background: var(--ok-tint); color: var(--ok); border-color: transparent; }
+.badge.warn { background: var(--warn-tint); color: var(--warn); border-color: transparent; }
+.badge.err { background: var(--danger-tint); color: var(--danger); border-color: transparent; }
+.badge.accent { background: var(--accent-tint); color: var(--accent); border-color: transparent; }
+.status-glyph {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-family: var(--mono);
+  font-weight: 500;
+}
+.status-glyph.ok { color: var(--ok); }
+.status-glyph.warn { color: var(--warn); }
+.status-glyph.err { color: var(--danger); }
+.status-glyph.accent { color: var(--accent); }
 .btn {
   appearance: none;
   border: 1px solid var(--border);
   background: var(--surface);
   color: var(--text);
-  border-radius: 6px;
-  padding: 4px 9px;
-  font-size: 12px;
+  border-radius: var(--r-1);
+  padding: 3px 8px;
+  font-size: 11.5px;
+  font-family: var(--sans);
   font-weight: 500;
   cursor: pointer;
+  line-height: 1.4;
 }
-.btn:hover:not(:disabled) { background: var(--surface-2); }
-.btn:disabled { opacity: 0.55; cursor: default; }
+.btn:hover:not(:disabled) { background: var(--surface-alt); border-color: var(--border-strong); }
+.btn:disabled { opacity: 0.5; cursor: default; }
+.btn-icon {
+  padding: 3px 6px;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  min-width: 24px;
+  text-align: center;
+}
+.run-link {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  padding: 0;
+  margin: 0;
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+}
+.run-link:hover .run-link-name,
+.run-link:focus-visible .run-link-name {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
 .card {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 10px 12px;
-  margin-bottom: 10px;
+  border-top: 1px solid var(--border);
+  padding: 10px 0 8px;
+  margin-bottom: 4px;
+  background: transparent;
+}
+.sec-title {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted);
 }
 .grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(128px, 1fr));
   gap: 8px;
   margin-bottom: 10px;
 }
 .kpi {
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--r-2);
   padding: 8px 10px;
 }
-.kpi-label { font-size: 11px; color: var(--muted); }
-.kpi-val { font-size: 16px; font-weight: 700; margin-top: 2px; font-variant-numeric: tabular-nums; }
-.kpi-sub { font-size: 11px; color: var(--muted); margin-top: 2px; }
-.mono { font-family: var(--mono); font-size: 12px; }
+.kpi-label {
+  font-size: 10.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+.kpi-val {
+  font-size: 16px;
+  font-weight: 600;
+  font-family: var(--mono);
+  margin-top: 2px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+}
+.kpi-sub { font-size: 11px; color: var(--text-secondary); margin-top: 2px; }
+.mono { font-family: var(--mono); font-size: 11.5px; }
 .muted { color: var(--muted); }
+.num { font-variant-numeric: tabular-nums; font-family: var(--mono); }
 table { width: 100%; border-collapse: collapse; font-size: 12px; }
-th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); }
-th { color: var(--muted); font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: 0.03em; }
+th, td { text-align: left; padding: 5px 7px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+th {
+  color: var(--muted);
+  font-weight: 600;
+  font-size: 10.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  font-family: var(--mono);
+}
 tr:last-child td { border-bottom: none; }
+tbody tr:hover td { background: var(--wash); }
 .notice {
   font-size: 11.5px;
   padding: 6px 9px;
-  border-radius: 6px;
-  background: var(--surface-2);
-  color: var(--muted);
+  border-radius: var(--r-1);
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+  color: var(--text-secondary);
   margin-bottom: 8px;
 }
-.notice.err { background: var(--err-soft); color: var(--err); }
+.notice.err { background: var(--danger-tint); border-color: transparent; color: var(--danger); }
+.notice.warn { background: var(--warn-tint); border-color: transparent; color: var(--warn); }
 select {
   background: var(--surface);
   color: var(--text);
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: var(--r-1);
   padding: 3px 7px;
-  font-size: 12px;
+  font-size: 11.5px;
+  font-family: var(--sans);
 }
-svg text { fill: var(--muted); font-family: var(--sans); font-size: 10px; }
+.ev-ticks {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  vertical-align: middle;
+}
+.ev-tick {
+  width: 4px;
+  height: 11px;
+  border-radius: 1px;
+  background: var(--border-strong);
+  display: inline-block;
+}
+.ev-tick.pass { background: var(--ok); }
+.ev-tick.warn { background: var(--warn); }
+.ev-tick.fail { background: var(--danger); }
+.gate {
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--r-2);
+  background: var(--surface-alt);
+  padding: 8px 10px;
+  margin-top: 6px;
+}
+.gate-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 5px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+.gate-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-1);
+  padding: 5px 8px;
+}
+.gate-row code {
+  overflow-x: auto;
+  white-space: nowrap;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--text);
+}
+.outcomes-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+  margin: 8px 0;
+}
+.outcome-cell {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-1);
+  padding: 5px 7px;
+}
+.outcome-k {
+  font-size: 9.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+  font-family: var(--mono);
+}
+.outcome-v {
+  font-size: 11px;
+  font-family: var(--mono);
+  margin-top: 2px;
+  font-weight: 600;
+}
+.untrusted-frame {
+  border: 1px solid var(--border);
+  border-radius: var(--r-1);
+  background: var(--surface);
+  overflow: hidden;
+}
+.untrusted-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 8px;
+  background: var(--surface-alt);
+  border-bottom: 1px solid var(--border);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--muted);
+}
+.untrusted-pre {
+  margin: 0;
+  padding: 8px;
+  max-height: 220px;
+  overflow: auto;
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1.45;
+  white-space: pre;
+  color: var(--text);
+}
+.diff-add { color: var(--ok); }
+.diff-del { color: var(--danger); }
+.diff-hunk { color: var(--accent); font-weight: 600; }
+.mlstack-drawer {
+  margin-top: 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-2);
+  background: var(--surface);
+  padding: 10px 12px;
+}
+.drawer-tabs {
+  display: flex;
+  gap: 4px;
+  border-bottom: 1px solid var(--border);
+  margin: 8px 0;
+  padding-bottom: 6px;
+  flex-wrap: wrap;
+}
+.drawer-tab {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  border-radius: var(--r-1);
+  padding: 3px 8px;
+  font-size: 11.5px;
+  font-family: var(--mono);
+  cursor: pointer;
+}
+.drawer-tab:hover { color: var(--text); background: var(--surface-alt); }
+.drawer-tab.active {
+  color: var(--accent);
+  background: var(--accent-tint);
+  border-color: var(--border);
+  font-weight: 600;
+}
+svg text { fill: var(--muted); font-family: var(--mono); font-size: 10px; }
 `;
 
 const BRIDGE_JS = `
 const MLStackBridge = (() => {
   const PROTOCOL = ${JSON.stringify(MCP_APP_PROTOCOL_VERSION)};
+  const INLINE_MAX_HEIGHT = 480;
+  const FULLSCREEN_MAX_HEIGHT = 1800;
   let nextId = 1;
   const pending = new Map();
-  const listeners = { input: [], result: [], theme: [] };
+  const listeners = { input: [], result: [], theme: [], context: [] };
+  const cleanups = new Set();
+  const activeTimers = new Set();
   let lastInput = null;
   let lastResult = null;
+  let hostContext = { displayMode: 'inline', availableDisplayModes: [] };
+  let tornDown = false;
+  let resizeObserver = null;
 
   function applyTheme(theme) {
     if (theme === 'dark' || theme === 'light') {
-      document.documentElement.setAttribute('data-theme', theme);
+      try {
+        if (document.documentElement && typeof document.documentElement.setAttribute === 'function') {
+          document.documentElement.setAttribute('data-theme', theme);
+        }
+      } catch {}
       for (const fn of listeners.theme) fn(theme);
     }
+  }
+
+  function applyDisplayMode(mode) {
+    if (mode !== 'inline' && mode !== 'fullscreen') return;
+    hostContext.displayMode = mode;
+    try {
+      if (document.documentElement && typeof document.documentElement.setAttribute === 'function') {
+        document.documentElement.setAttribute('data-display-mode', mode);
+      }
+    } catch {}
+    for (const fn of listeners.context) fn(hostContext);
+    reportHeight();
   }
 
   try {
@@ -204,22 +386,52 @@ const MLStackBridge = (() => {
     try { window.parent.postMessage(msg, '*'); } catch {}
   }
 
+  function registerCleanup(fn) {
+    if (typeof fn === 'function') cleanups.add(fn);
+    return () => cleanups.delete(fn);
+  }
+
+  function teardownAll() {
+    if (tornDown) return;
+    tornDown = true;
+    for (const t of activeTimers) {
+      try { clearTimeout(t); } catch {}
+    }
+    activeTimers.clear();
+    for (const fn of cleanups) {
+      try { fn(); } catch {}
+    }
+    cleanups.clear();
+    if (resizeObserver) {
+      try { resizeObserver.disconnect(); } catch {}
+      resizeObserver = null;
+    }
+    for (const [id, entry] of pending.entries()) {
+      pending.delete(id);
+      try { entry.reject(new Error('Widget torn down')); } catch {}
+    }
+  }
+
   function request(method, params) {
+    if (tornDown) return Promise.reject(new Error('Widget torn down'));
     const id = nextId++;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
+        activeTimers.delete(timer);
         pending.delete(id);
         reject(new Error('Host request timed out: ' + method));
       }, 15000);
+      activeTimers.add(timer);
       pending.set(id, {
-        resolve: (v) => { clearTimeout(timer); resolve(v); },
-        reject: (e) => { clearTimeout(timer); reject(e); },
+        resolve: (v) => { clearTimeout(timer); activeTimers.delete(timer); resolve(v); },
+        reject: (e) => { clearTimeout(timer); activeTimers.delete(timer); reject(e); },
       });
       post({ jsonrpc: '2.0', id, method, params });
     });
   }
 
   function notify(method, params) {
+    if (tornDown) return;
     post({ jsonrpc: '2.0', method, params });
   }
 
@@ -252,11 +464,15 @@ const MLStackBridge = (() => {
       return;
     }
     if (msg.method === 'ui/resource-teardown' && msg.id !== undefined) {
+      teardownAll();
       post({ jsonrpc: '2.0', id: msg.id, result: {} });
       return;
     }
     if (msg.method === 'ui/notifications/host-context-changed') {
-      applyTheme(msg.params && msg.params.theme);
+      const p = msg.params || {};
+      if (p.theme) applyTheme(p.theme);
+      if (p.displayMode) applyDisplayMode(p.displayMode);
+      if (Array.isArray(p.availableDisplayModes)) hostContext.availableDisplayModes = p.availableDisplayModes;
       return;
     }
     if (msg.method === 'ui/notifications/tool-input') {
@@ -272,7 +488,10 @@ const MLStackBridge = (() => {
   });
 
   function reportHeight() {
-    const h = Math.max(120, Math.min(1800, Math.ceil(document.documentElement.scrollHeight + 4)));
+    if (tornDown) return;
+    const maxH = hostContext.displayMode === 'fullscreen' ? FULLSCREEN_MAX_HEIGHT : INLINE_MAX_HEIGHT;
+    const rawH = (document.documentElement && document.documentElement.scrollHeight) || 240;
+    const h = Math.max(120, Math.min(maxH, Math.ceil(rawH + 4)));
     notify('ui/notifications/size-changed', { height: h });
   }
 
@@ -291,10 +510,321 @@ const MLStackBridge = (() => {
   }
 
   function statusTone(status) {
-    if (status === 'completed' || status === 'active' || status === 'comparable' || status === 'pass') return 'ok';
-    if (status === 'proposed' || status === 'paused' || status === 'pending' || status === 'approved') return 'warn';
-    if (status === 'failed' || status === 'stopped' || status === 'cancelled' || status === 'error') return 'err';
+    if (status === 'completed' || status === 'active' || status === 'comparable' || status === 'pass' || status === 'complete' || status === 'ok' || status === 'published' || status === 'captured' || status === 'consumed') return 'ok';
+    if (status === 'proposed' || status === 'paused' || status === 'paused_awaiting_approval' || status === 'pending' || status === 'approved' || status === 'partial' || status === 'skipped' || status === 'warning') return 'warn';
+    if (status === 'failed' || status === 'stopped' || status === 'cancelled' || status === 'error' || status === 'incompatible' || status === 'expired' || status === 'superseded') return 'err';
     return 'accent';
+  }
+
+  function glyph(status) {
+    if (status === 'completed' || status === 'complete' || status === 'ok' || status === 'comparable' || status === 'pass' || status === 'published' || status === 'captured' || status === 'consumed') return '●';
+    if (status === 'active' || status === 'running') return '◉';
+    if (status === 'failed' || status === 'error' || status === 'incompatible' || status === 'expired' || status === 'superseded') return '▲';
+    if (status === 'cancelled' || status === 'stopped') return '■';
+    return '○';
+  }
+
+  function statusHtml(status, label) {
+    const tone = statusTone(status);
+    return '<span class="status-glyph ' + tone + '"><span aria-hidden="true">' + glyph(status) + '</span><span>' + esc(label || status || 'unknown') + '</span></span>';
+  }
+
+  function ticksHtml(checks) {
+    const items = Array.isArray(checks) ? checks.slice(0, 4) : [];
+    if (items.length === 0) return '';
+    const title = items.map(c => (c.label || '') + ': ' + (c.state || 'unknown')).join(' · ');
+    return '<span class="ev-ticks" title="' + esc(title) + '">'
+      + items.map(c => '<span class="ev-tick ' + esc(c.state || '') + '"></span>').join('')
+      + '</span>';
+  }
+
+  function forestPlotSvg(opts) {
+    const o = opts || {};
+    const ci = o.ci;
+    const delta = o.delta;
+    if (!ci || typeof ci.lower !== 'number' || typeof ci.upper !== 'number') return '';
+    const lo = ci.lower, hi = ci.upper, pt = typeof delta === 'number' ? delta : (lo + hi) / 2;
+    const minV = Math.min(0, lo, pt);
+    const maxV = Math.max(0, hi, pt);
+    const span = Math.max(1e-6, maxV - minV);
+    const pad = span * 0.16;
+    const domMin = minV - pad, domMax = maxV + pad;
+    const W = o.width || 520, H = o.height || 66, PL = 28, PR = 28;
+    const sx = (v) => PL + ((v - domMin) / (domMax - domMin)) * (W - PL - PR);
+    const xZero = sx(0).toFixed(1), xLo = sx(lo).toFixed(1), xHi = sx(hi).toFixed(1), xPt = sx(pt).toFixed(1);
+    const improved = o.direction === 'minimize' ? pt < 0 : pt > 0;
+    const col = improved ? 'var(--ok)' : 'var(--danger)';
+    return '<svg viewBox="0 0 ' + W + ' ' + H + '" style="width:100%;height:auto;display:block">'
+      + '<line x1="' + PL + '" y1="30" x2="' + (W - PR) + '" y2="30" stroke="var(--grid)" stroke-width="1.5" />'
+      + '<line x1="' + xZero + '" y1="10" x2="' + xZero + '" y2="48" stroke="var(--border-strong)" stroke-dasharray="3,3" stroke-width="1.2" />'
+      + '<text x="' + xZero + '" y="61" text-anchor="middle">0</text>'
+      + '<line x1="' + xLo + '" y1="30" x2="' + xHi + '" y2="30" stroke="' + col + '" stroke-width="4" stroke-linecap="round" />'
+      + '<line x1="' + xLo + '" y1="24" x2="' + xLo + '" y2="36" stroke="' + col + '" stroke-width="1.5" />'
+      + '<line x1="' + xHi + '" y1="24" x2="' + xHi + '" y2="36" stroke="' + col + '" stroke-width="1.5" />'
+      + '<circle cx="' + xPt + '" cy="30" r="4.5" fill="' + col + '" stroke="var(--canvas)" stroke-width="1.5" />'
+      + '<text x="' + xLo + '" y="16" text-anchor="middle">' + fmtNum(lo, 3) + '</text>'
+      + '<text x="' + xHi + '" y="16" text-anchor="middle">' + fmtNum(hi, 3) + '</text>'
+      + '</svg>';
+  }
+
+  function outcomesHtml(run, job) {
+    const r = run || {};
+    const j = job || {};
+    const procState = r.status || j.status || 'unknown';
+    const procLabel = j.exit_code != null ? procState + ' (' + j.exit_code + ')' : procState;
+    const ingState = r.ingestion || 'none';
+    const capState = (r.capture && r.capture.status) || (r.capture_error ? 'failed' : (r.capture ? 'captured' : 'none'));
+    const pubState = (j.mlflow_status) || (r.publication_status) || 'none';
+    const cells = [
+      { k: 'Process', s: procState, l: procLabel },
+      { k: 'Metrics', s: ingState, l: ingState },
+      { k: 'Artifacts', s: capState, l: capState },
+      { k: 'Sink', s: pubState, l: pubState },
+    ];
+    return '<div class="outcomes-strip">'
+      + cells.map(c =>
+        '<div class="outcome-cell"><div class="outcome-k">' + esc(c.k) + '</div>'
+        + '<div class="outcome-v">' + statusHtml(c.s, c.l) + '</div></div>'
+      ).join('')
+      + '</div>';
+  }
+
+  function startVisibilityPoll(fn, intervalMs) {
+    let timer = null;
+    let stopped = false;
+    const isHidden = () => {
+      try { return typeof document !== 'undefined' && document.visibilityState === 'hidden'; } catch { return false; }
+    };
+    const schedule = () => {
+      if (stopped || tornDown) return;
+      if (timer) { clearTimeout(timer); activeTimers.delete(timer); timer = null; }
+      if (isHidden()) return;
+      timer = setTimeout(async () => {
+        activeTimers.delete(timer);
+        timer = null;
+        if (stopped || tornDown || isHidden()) return;
+        try { await fn(); } catch {}
+        schedule();
+      }, intervalMs);
+      activeTimers.add(timer);
+    };
+    const onVis = () => {
+      if (stopped || tornDown) return;
+      if (!isHidden() && !timer) {
+        void Promise.resolve().then(fn).catch(() => {}).finally(schedule);
+      }
+    };
+    try {
+      if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+        document.addEventListener('visibilitychange', onVis);
+      }
+    } catch {}
+    const stop = () => {
+      stopped = true;
+      if (timer) { clearTimeout(timer); activeTimers.delete(timer); timer = null; }
+      try {
+        if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+          document.removeEventListener('visibilitychange', onVis);
+        }
+      } catch {}
+    };
+    registerCleanup(stop);
+    schedule();
+    return stop;
+  }
+
+  async function requestDisplayMode(mode) {
+    const nextMode = mode || (hostContext.displayMode === 'fullscreen' ? 'inline' : 'fullscreen');
+    try {
+      const res = await request('ui/request-display-mode', { mode: nextMode });
+      applyDisplayMode((res && res.mode) || nextMode);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function bindExpandButton(btnId) {
+    const btn = document.getElementById(btnId);
+    if (!btn || typeof btn.addEventListener !== 'function') return;
+    const sync = () => {
+      const modes = hostContext.availableDisplayModes || [];
+      const supported = modes.length === 0 || modes.includes('fullscreen');
+      btn.style.display = supported ? 'inline-block' : 'none';
+      const isFull = hostContext.displayMode === 'fullscreen';
+      btn.textContent = isFull ? '⤡' : '⤢';
+      try { btn.title = isFull ? 'Exit fullscreen' : 'Expand fullscreen'; } catch {}
+    };
+    listeners.context.push(sync);
+    btn.addEventListener('click', () => { void requestDisplayMode(); });
+    sync();
+  }
+
+  // Shared Zero-Token Run Drawer (strictly read-only app-visible tools)
+  let drawerSeq = 0;
+  let drawerState = { runId: null, projectRoot: null, tab: 'overview', showData: null };
+
+  function ensureDrawerEl() {
+    let el = document.getElementById('mlstack-run-drawer');
+    if (!el && typeof document.createElement === 'function' && document.body && typeof document.body.appendChild === 'function') {
+      el = document.createElement('section');
+      el.id = 'mlstack-run-drawer';
+      el.className = 'mlstack-drawer';
+      el.style.display = 'none';
+      document.body.appendChild(el);
+    }
+    return el;
+  }
+
+  function closeDrawer() {
+    drawerSeq += 1;
+    drawerState.runId = null;
+    const el = document.getElementById('mlstack-run-drawer');
+    if (el) { el.style.display = 'none'; el.innerHTML = ''; }
+    reportHeight();
+  }
+
+  function renderDrawerMiniCurve(seriesList) {
+    const valid = (seriesList || []).filter(s => Array.isArray(s.points) && s.points.length > 0);
+    if (valid.length === 0) return '<div class="muted">No metric points recorded yet.</div>';
+    const s = valid[0];
+    const W = 500, H = 135, PL = 12, PR = 54, PT = 10, PB = 22;
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    for (const p of s.points) {
+      if (p.step < minX) minX = p.step;
+      if (p.step > maxX) maxX = p.step;
+      if (p.value < minY) minY = p.value;
+      if (p.value > maxY) maxY = p.value;
+    }
+    if (minX === maxX) { minX -= 1; maxX += 1; }
+    if (minY === maxY) { minY -= 0.1; maxY += 0.1; }
+    const padY = (maxY - minY) * 0.08;
+    minY -= padY; maxY += padY;
+    const sx = (x) => PL + ((x - minX) / (maxX - minX)) * (W - PL - PR);
+    const sy = (y) => PT + (1 - (y - minY) / (maxY - minY)) * (H - PT - PB);
+    let grid = '';
+    for (let i = 0; i <= 3; i++) {
+      const val = minY + ((maxY - minY) * i) / 3;
+      const y = sy(val).toFixed(1);
+      grid += '<line x1="' + PL + '" y1="' + y + '" x2="' + (W - PR) + '" y2="' + y + '" stroke="var(--grid)" />';
+      grid += '<text x="' + (W - PR + 6) + '" y="' + (Number(y) + 3) + '" text-anchor="start">' + fmtNum(val, 3) + '</text>';
+    }
+    const pts = s.points.map(p => sx(p.step).toFixed(1) + ',' + sy(p.value).toFixed(1)).join(' ');
+    const last = s.points[s.points.length - 1];
+    return '<div class="muted mono" style="margin-bottom:4px">' + esc(s.metric || 'metric') + ' · latest ' + fmtNum(last.value, 4) + ' @ step ' + last.step + '</div>'
+      + '<svg viewBox="0 0 ' + W + ' ' + H + '" style="width:100%;height:auto;display:block">'
+      + grid
+      + '<polyline fill="none" stroke="var(--accent)" stroke-width="2" points="' + pts + '" />'
+      + '<circle cx="' + sx(last.step).toFixed(1) + '" cy="' + sy(last.value).toFixed(1) + '" r="3" fill="var(--accent)" />'
+      + '</svg>';
+  }
+
+  async function renderDrawerTab(tab, seq) {
+    const bodyEl = document.getElementById('mlstack-drawer-body');
+    if (!bodyEl || seq !== drawerSeq) return;
+    drawerState.tab = tab;
+    const drawerEl = ensureDrawerEl();
+    if (drawerEl && typeof drawerEl.querySelectorAll === 'function') {
+      drawerEl.querySelectorAll('.drawer-tab').forEach(b => {
+        if (b.getAttribute('data-tab') === tab) b.classList.add('active');
+        else b.classList.remove('active');
+      });
+    }
+    const runId = drawerState.runId;
+    const baseArgs = drawerState.projectRoot ? { project_root: drawerState.projectRoot } : {};
+    bodyEl.innerHTML = '<div class="muted mono">Loading ' + esc(tab) + '…</div>';
+    try {
+      if (tab === 'overview') {
+        const show = drawerState.showData || await callTool('mlstack_run_show', { ...baseArgs, run_id: runId });
+        if (seq !== drawerSeq) return;
+        drawerState.showData = show;
+        const run = (show && show.run) || {};
+        const job = (show && show.job) || null;
+        const diag = run.diagnostics || {};
+        const flags = Array.isArray(diag.flags) ? diag.flags : [];
+        const cmd = run.spec && Array.isArray(run.spec.command) ? run.spec.command.join(' ') : '—';
+        bodyEl.innerHTML =
+          outcomesHtml(run, job)
+          + '<div class="mono muted" style="margin:4px 0">cmd: ' + esc(cmd) + '</div>'
+          + (run.provenance && run.provenance.source_digest
+            ? '<div class="mono muted">digest: ' + esc(String(run.provenance.source_digest).slice(0, 12)) + ' · epoch v' + esc(run.protocol_epoch || 1) + '</div>'
+            : '')
+          + (flags.length > 0
+            ? '<div style="margin-top:6px">' + flags.map(f => '<span class="badge warn" style="margin-right:4px">' + esc(f) + '</span>').join('') + '</div>'
+            : '');
+      } else if (tab === 'curve') {
+        const res = await callTool('mlstack_run_metrics', { ...baseArgs, run_ids: [runId], max_points: 120 });
+        if (seq !== drawerSeq) return;
+        bodyEl.innerHTML = renderDrawerMiniCurve(res && res.series);
+      } else if (tab === 'logs') {
+        const res = await callTool('mlstack_logs', { ...baseArgs, run_id: runId, stream: 'both', max_bytes: 16384 });
+        if (seq !== drawerSeq) return;
+        const txt = (res && (res.content || res.logs || res.text)) || (typeof res === 'string' ? res : JSON.stringify(res || {}, null, 2));
+        bodyEl.innerHTML = '<div class="untrusted-frame"><div class="untrusted-bar"><span>untrusted_output · run logs</span><span>' + esc(runId) + '</span></div>'
+          + '<pre class="untrusted-pre">' + esc(txt || '(no logs yet)') + '</pre></div>';
+      } else if (tab === 'diff') {
+        const res = await callTool('mlstack_run_diff', { ...baseArgs, run_id: runId });
+        if (seq !== drawerSeq) return;
+        const patch = (res && res.patch) || '';
+        const lines = patch ? String(patch).split('\\n').slice(0, 200) : [];
+        const rendered = lines.length === 0
+          ? '<div class="muted" style="padding:8px">No diff captured for this run.</div>'
+          : '<pre class="untrusted-pre">' + lines.map(l => {
+              const s = esc(l);
+              if (l.startsWith('+') && !l.startsWith('+++')) return '<span class="diff-add">' + s + '</span>';
+              if (l.startsWith('-') && !l.startsWith('---')) return '<span class="diff-del">' + s + '</span>';
+              if (l.startsWith('@@')) return '<span class="diff-hunk">' + s + '</span>';
+              return s;
+            }).join('\\n') + '</pre>';
+        bodyEl.innerHTML = '<div class="untrusted-frame"><div class="untrusted-bar"><span>untrusted_output · run diff</span><span>' + esc(runId) + '</span></div>' + rendered + '</div>';
+      } else if (tab === 'events') {
+        const res = await callTool('mlstack_events', { ...baseArgs, entity_id: runId, limit: 25 });
+        if (seq !== drawerSeq) return;
+        const evs = (res && Array.isArray(res.events) ? res.events : []);
+        bodyEl.innerHTML = evs.length === 0
+          ? '<div class="muted">No events recorded for this run.</div>'
+          : '<table><thead><tr><th>Seq</th><th>Kind</th><th>Time</th></tr></thead><tbody>'
+            + evs.map(e => '<tr><td class="num">' + esc(e.seq) + '</td><td class="mono">' + esc(e.kind) + '</td><td class="mono muted">' + esc(e.ts || e.created_at || '') + '</td></tr>').join('')
+            + '</tbody></table>';
+      }
+    } catch (err) {
+      if (seq !== drawerSeq) return;
+      bodyEl.innerHTML = '<div class="notice err">' + esc((err && err.message) || String(err)) + '</div>';
+    }
+    reportHeight();
+  }
+
+  async function inspectRun(runId, opts) {
+    if (!runId) return;
+    const el = ensureDrawerEl();
+    if (!el) return;
+    const seq = ++drawerSeq;
+    const o = opts || {};
+    drawerState = { runId, projectRoot: o.projectRoot || null, tab: o.tab || 'overview', showData: null };
+    el.style.display = 'block';
+    el.innerHTML =
+      '<div class="hdr" style="margin-bottom:4px">'
+      + '<div class="hdr-title"><span class="sec-title">Run Inspector</span> <span class="mono">' + esc(runId) + '</span></div>'
+      + '<button id="mlstack-drawer-close" class="btn btn-icon" type="button" aria-label="Close run inspector">×</button>'
+      + '</div>'
+      + '<div class="drawer-tabs">'
+      + ['overview', 'curve', 'logs', 'diff', 'events'].map(t =>
+          '<button class="drawer-tab' + (t === drawerState.tab ? ' active' : '') + '" data-tab="' + t + '" type="button">' + t + '</button>'
+        ).join('')
+      + '</div>'
+      + '<div id="mlstack-drawer-body"><div class="muted mono">Loading…</div></div>';
+    const closeBtn = document.getElementById('mlstack-drawer-close');
+    if (closeBtn) closeBtn.addEventListener('click', () => closeDrawer());
+    if (typeof el.querySelectorAll === 'function') {
+      el.querySelectorAll('.drawer-tab').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const t = btn.getAttribute('data-tab');
+          if (t) void renderDrawerTab(t, seq);
+        });
+      });
+    }
+    reportHeight();
+    await renderDrawerTab(drawerState.tab, seq);
   }
 
   async function init(appName) {
@@ -304,8 +834,12 @@ const MLStackBridge = (() => {
         appInfo: { name: appName, version: '2.0.0' },
         appCapabilities: { availableDisplayModes: ['inline', 'fullscreen'] },
       });
-      if (res && res.hostContext && res.hostContext.theme) {
-        applyTheme(res.hostContext.theme);
+      if (res && res.hostContext) {
+        if (res.hostContext.theme) applyTheme(res.hostContext.theme);
+        if (Array.isArray(res.hostContext.availableDisplayModes)) {
+          hostContext.availableDisplayModes = res.hostContext.availableDisplayModes;
+        }
+        if (res.hostContext.displayMode) applyDisplayMode(res.hostContext.displayMode);
       }
       notify('ui/notifications/initialized', {});
     } catch {}
@@ -331,11 +865,31 @@ const MLStackBridge = (() => {
   }
 
   if (typeof ResizeObserver !== 'undefined') {
-    const ro = new ResizeObserver(() => reportHeight());
-    ro.observe(document.documentElement);
+    resizeObserver = new ResizeObserver(() => reportHeight());
+    resizeObserver.observe(document.documentElement);
   }
 
-  return { init, callTool, onToolInput, onToolResult, reportHeight, esc, fmtNum, statusTone };
+  return {
+    init,
+    callTool,
+    onToolInput,
+    onToolResult,
+    reportHeight,
+    requestDisplayMode,
+    bindExpandButton,
+    registerCleanup,
+    startVisibilityPoll,
+    inspectRun,
+    closeDrawer,
+    esc,
+    fmtNum,
+    statusTone,
+    glyph,
+    statusHtml,
+    ticksHtml,
+    forestPlotSvg,
+    outcomesHtml,
+  };
 })();
 `;
 
