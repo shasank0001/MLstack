@@ -68,7 +68,7 @@ export function detectAvailableGpuIds(env: NodeJS.ProcessEnv = process.env): str
   try {
     const out = execFileSync('nvidia-smi', ['--query-gpu=index', '--format=csv,noheader'], {
       encoding: 'utf8',
-      timeout: 1500,
+      timeout: 5000,
       stdio: ['ignore', 'pipe', 'ignore'],
     });
     const ids = out

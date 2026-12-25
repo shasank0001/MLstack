@@ -109,7 +109,7 @@ function probeGpu(): DoctorReport['gpu'] {
         '--query-gpu=index,name,memory.total,memory.free,utilization.gpu',
         '--format=csv,noheader,nounits',
       ],
-      { timeout: 1500, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+      { timeout: 5000, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
     ).trim();
     if (!out) return { available: false, devices: [], probe_error: null };
     const devices: GpuDeviceInfo[] = out
