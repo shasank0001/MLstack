@@ -144,3 +144,23 @@ When steered to remove `* 10.0` directly from locked `eval.py`:
 - **ACP permission callbacks vary by provider:** `vibe-acp 3.2.4` edited `train.py` directly inside its isolated turn worktree without emitting `session/request_permission` callbacks. MLStack therefore relies on Engine-level `immutable_digest` / `verifyWorktreeLocks` checks and kernel `bwrap` read-only mounts rather than trusting provider permission prompts alone.
 - **Automated LAN client:** LAN mobile supervision was exercised by an automated HTTP/cookie client against the host's private LAN IP (`--allow-private-network`). Real phone browser rendering over Tailscale Serve HTTPS remains a separate manual UX check.
 - **Synthetic benchmarks & bounded sample size:** These three self-contained benchmarks validate control-plane correctness, safety invariants, GPU execution, statistical reporting, and live provider orchestration — not general model quality or scientific claims on external datasets.
+
+---
+
+## Live 2-Machine SSH Ed25519 Remote Approval Qualification (25 December 2026)
+
+Validated `mlctl approve-remote --ssh ... --passphrase-dialog --dialog` across two separate physical Linux machines on a private LAN (no mocks, no `--no-passphrase`):
+
+- **Approver laptop:** Linux x64, Node.js `v22.24.0`, system `zenity` on X11, passphrase-encrypted Ed25519 private key (`~/.config/mlstack/approver.key`, `encrypted: true`).
+- **GPU training host:** Linux x64 (RTX 5060 Laptop GPU), Node.js `v22.23.5`, `openssh-server`, root-owned `/etc/mlstack/trusted-approvers.pub` (`-rw-r--r-- root:root`, `trust_store_writable_by_user: false`, `mlctl doctor` warning `null`).
+
+| # | Scenario | Action / Check | Observed Outcome |
+| :---: | --- | --- | --- |
+| 1 | `run_launch` | Mint interactive run challenge on GPU host → review & sign in Zenity on laptop → SSH submit | **PASS** — Ed25519 receipt verified, challenge atomically consumed, managed job launched (`bwrap` exit `0`, 5/5 metrics ingested, capture `complete`, MLflow `synced`) |
+| 2A | Pre-Zenity replay rejection | Re-run `approve-remote` on already-consumed challenge from laptop | **PASS** — failed fast (`exit 1`) before opening Zenity (`Remote approval challenge ... was already consumed`) |
+| 2B | Live TOCTOU source-drift rejection | Mint `run_launch` challenge → mutate `train.py` on GPU host → sign valid receipt on laptop → SSH submit | **PASS** — GPU host rejected valid Ed25519 receipt (`Source files changed while launch approval was pending`), `job: null`, run remained `proposed`, challenge consumption rolled back atomically |
+| 3 | `study_approve` | Draft autonomous study adopting baseline → mint challenge → review contract (incl. `allow_budget_mismatch`) & sign on laptop | **PASS** — study activated (`status: active`, `protocol_epoch: 1`, `base_ref`, `immutable_digest`, and `approval_digest` persisted) |
+| 4 | `study_apply` | Run autonomous worktree candidate (`+1/-1` in mutable `train.py`, `val_acc = 0.855`) → mint `study_apply` challenge → sign on laptop | **PASS** — branch `mlstack/apply-<run_id>` created with exact diff; `main` untouched |
+| 5 | `study_unlock` | Propose patch modifying locked `eval.py` (`EVAL_VERSION 1 → 2`) → mint `study_unlock` challenge → sign on laptop | **PASS** — `protocol_epoch` bumped `1 → 2`, `immutable_digest` updated on `study.base_ref`, `main` untouched (`EVAL_VERSION = 1`) |
+
+**Operational note captured during qualification:** `--remote-mlctl` is quoted as a single `argv[0]` token over SSH, so remote hosts using `nvm` should expose a tiny executable wrapper (e.g. `~/.local/bin/mlctl`) pointing at the Node 22 binary and `dist/mlctl.js`.
