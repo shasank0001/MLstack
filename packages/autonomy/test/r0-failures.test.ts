@@ -8,7 +8,10 @@ import {
   allocateSlotForRun,
   approveAutonomousStudy,
   createAutonomousStudy,
+  dispatchAsyncSinks,
   finalPrimaryMetric,
+  getAsyncSinkRunnerScript,
+  setAsyncSinkRunnerScript,
   ingest,
   launch,
   prepareAutonomousRun,
@@ -287,7 +290,7 @@ test('R0 reproduces missing GPU, loss of isolation, provider tools outside host 
       assert.equal(observedEvents.filter(e => e.type === 'tool_call').length, 1);
       assert.equal(observedEvents.filter(e => e.type === 'permission').length, 0, 'provider tool ran without a host permission event');
 
-      // 4. Disabled sinks (`sinks: []`): document current behavior where explicit empty list falls back to registered builtin sinks.
+      // Explicit study disable overrides project defaults, registrations and the detached fallback.
       const probeRun = prepareAutonomousRun(store, study.id, { name: 'r0-disabled-sinks-probe', seed: 1 });
       registerTelemetrySink({
         name: 'mlflow',
@@ -295,9 +298,16 @@ test('R0 reproduces missing GPU, loss of isolation, provider tools outside host 
           return { sink: 'mlflow', ok: false, error: 'MLflow disabled in fixture' };
         },
       });
-      const currentResolved = resolveConfiguredSinks(store, probeRun.id);
-      // Current behavior (tracked for R4 fix): empty study.config.sinks falls back to registered mlflow sink instead of [].
-      assert.ok(currentResolved.some(s => s.name === 'mlflow'));
+      writeFileSync(join(store.state, 'sinks.json'), JSON.stringify({ sinks: ['mlflow'] }));
+      const runner = getAsyncSinkRunnerScript();
+      try {
+        setAsyncSinkRunnerScript(join(root, 'missing-runner'));
+        assert.deepEqual(resolveConfiguredSinks(store, probeRun.id), []);
+        dispatchAsyncSinks(store, probeRun.id);
+        assert.equal(store.run(probeRun.id).sink_status, undefined);
+        writeFileSync(join(store.state, 'sinks.json'), JSON.stringify({ sinks: [] }));
+        assert.deepEqual(resolveConfiguredSinks(store), []);
+      } finally { setAsyncSinkRunnerScript(runner); }
     } finally {
       store.close();
     }

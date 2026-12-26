@@ -62,72 +62,24 @@ export function loadProjectSinksConfig(store: Store): ProjectSinksFile {
   }
 }
 
-/** Resolve all active sinks for a run from in-memory registrations, `.mlstack/sinks.json`, and `study.config.sinks`. */
-export function resolveConfiguredSinks(store: Store, runId?: string): TelemetrySink[] {
-  const fileCfg = loadProjectSinksConfig(store);
-  let studySinkNames: string[] | undefined;
-  if (runId) {
-    try {
-      const run = store.run(runId);
-      const study = store.study(run.study_id);
-      if (study.config?.sinks && study.config.sinks.length > 0) {
-        studySinkNames = study.config.sinks;
-      }
-    } catch { /* Run/study may not exist yet. */ }
+/** Resolve the allowlist once. Only an absent list inherits the next level. */
+function sinkPlan(store: Store, runId?: string, selected?: string[]) {
+  const file = loadProjectSinksConfig(store);
+  const studyNames = runId && selected === undefined ? store.study(store.run(runId).study_id).config?.sinks : undefined;
+  const configured = selected ?? studyNames ?? file.sinks;
+  const defaults = registeredSinks.map(sink => sink.name);
+  if (getAsyncSinkRunnerScript()) defaults.push('mlflow');
+  const names = [...new Set(configured === undefined ? defaults : Array.isArray(configured) ? configured : [])];
+  const sinks: TelemetrySink[] = [];
+  for (const name of names) {
+    const sink = registeredSinks.find(item => item.name === name) ?? builtinSinkFactories.get(name)?.(file);
+    if (sink) sinks.push(sink);
   }
-
-  const requestedNames = studySinkNames ?? fileCfg.sinks;
-  const resolved: TelemetrySink[] = [];
-  const seen = new Set<string>();
-  const add = (sink: TelemetrySink) => {
-    if (!seen.has(sink.name)) {
-      seen.add(sink.name);
-      resolved.push(sink);
-    }
-  };
-
-  if (requestedNames && requestedNames.length > 0) {
-    for (const name of requestedNames) {
-      const registered = registeredSinks.find(s => s.name === name);
-      if (registered) {
-        add(registered);
-      } else {
-        const factory = builtinSinkFactories.get(name);
-        if (factory) add(factory(fileCfg));
-      }
-    }
-    // Preserve custom in-memory test sinks registered in the current process.
-    for (const s of registeredSinks) {
-      if (!detachedBuiltinNames.has(s.name)) add(s);
-    }
-  } else {
-    for (const s of registeredSinks) add(s);
-  }
-  return resolved;
+  return { sinks, builtinNames: names.filter(name => detachedBuiltinNames.has(name)) };
 }
 
-function resolveDetachedSinkNames(store: Store, runId: string, activeSinks: TelemetrySink[]): string[] {
-  const names = new Set<string>();
-  for (const sink of activeSinks) {
-    if (detachedBuiltinNames.has(sink.name)) names.add(sink.name);
-  }
-  // When running in a detached Engine worker without in-process integration registrations,
-  // honor study.config.sinks / sinks.json or default 'mlflow' whenever an external runner script is configured.
-  if (names.size === 0 && getAsyncSinkRunnerScript()) {
-    const fileCfg = loadProjectSinksConfig(store);
-    let studySinkNames: string[] | undefined;
-    try {
-      const run = store.run(runId);
-      const study = store.study(run.study_id);
-      if (study.config?.sinks && study.config.sinks.length > 0) studySinkNames = study.config.sinks;
-    } catch { /* Run/study may not exist yet. */ }
-    const fileSinks = fileCfg.sinks && fileCfg.sinks.length > 0 ? fileCfg.sinks : undefined;
-    const requested = studySinkNames ?? fileSinks ?? ['mlflow'];
-    for (const name of requested) {
-      if (detachedBuiltinNames.has(name)) names.add(name);
-    }
-  }
-  return [...names];
+export function resolveConfiguredSinks(store: Store, runId?: string, selected?: string[]): TelemetrySink[] {
+  return sinkPlan(store, runId, selected).sinks;
 }
 
 /** Publish a run synchronously through all configured/provided sinks and record per-sink status. */
@@ -168,9 +120,8 @@ export async function publishToSinks(
  * and diagnostics settle immediately without blocking on external sink I/O.
  */
 export function dispatchAsyncSinks(store: Store, runId: string): void {
-  const activeSinks = resolveConfiguredSinks(store, runId);
+  const { sinks: activeSinks, builtinNames } = sinkPlan(store, runId);
   const customSinks = activeSinks.filter(s => !detachedBuiltinNames.has(s.name));
-  const builtinNames = resolveDetachedSinkNames(store, runId, activeSinks);
   const runnerScript = getAsyncSinkRunnerScript();
   const runnerMissing = !!(runnerScript && !existsSync(runnerScript));
   const mlflowMissing = builtinNames.includes('mlflow') && !!(process.env.MLSTACK_PYTHON && !existsSync(process.env.MLSTACK_PYTHON));
