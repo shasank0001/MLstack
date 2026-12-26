@@ -717,7 +717,7 @@ export class ApprovalBindingStore {
         {
           expectedImmutableDigest: binding.immutable_digest,
           expectedApprovalDigest: binding.approval_digest,
-        expectedTransitionId: binding.transition_id,
+          expectedTransitionId: binding.transition_id,
           expectedBaseRef: binding.base_ref,
           expectedBaseRefSha: binding.base_ref_sha,
           expectedProtocolEpoch: binding.protocol_epoch,

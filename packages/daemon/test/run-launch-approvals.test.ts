@@ -1310,3 +1310,48 @@ test('R2 daemon blocks unverified non-mock provider on auto-mode/start (409) and
     runStore.close();
   }
 });
+
+test('R3 Desktop prepares drafts without execution and rejects stale or unauthorized control changes', async t => {
+  const { dir, onCleanup } = withIsolatedState(t);
+  const repo = initFixtureRepo(dir);
+  const store = new Store(repo);
+  onCleanup(() => store.close());
+  const study = createStudy(store, 'One history', 'Reuse this ledger');
+  const adminToken = randomBytes(32).toString('hex');
+  const daemon = await createDaemonServer({ projectRoot: repo, port: 0, mockAcp: true, adminToken });
+  onCleanup(() => daemon.close());
+  const post = (action: string, data: object, token = adminToken) =>
+    fetch(`${daemon.url}/api/studies/${study.id}/${action}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-MLStack-Token': token, 'X-MLStack-Client': 'r3' },
+      body: JSON.stringify(data),
+    });
+  for (const action of ['handoff', 'assisted-draft', 'contract-preview', 'contract-attach']) {
+    assert.equal((await post(action, {}, daemon.coordinatorToken)).status, 403);
+  }
+  const draft = await post('assisted-draft', { proposal: makeFixtureSpec('one') });
+  assert.equal(draft.status, 201, await draft.text());
+  const transition_id = store.study(study.id).last_transition?.id;
+  assert.ok(transition_id);
+  const stale = await post('handoff', { to: 'interactive', transition_id: null });
+  assert.equal(stale.status, 409);
+  assert.equal((await stale.json() as { reason_code: string }).reason_code, 'controller_conflict');
+  const config = {
+    command_template: [process.execPath, 'train.js'], immutable_paths: ['eval.py'], mutable_paths: ['train.js'],
+    max_runs: 3, max_wall_time_sec: 30, max_total_wall_time_sec: 90,
+  };
+  const seq = store.latestEventSeq();
+  const preview = await post('contract-preview', { config, transition_id });
+  assert.equal(preview.status, 200, await preview.text());
+  assert.equal(store.latestEventSeq(), seq);
+  const attached = await post('contract-attach', { config, transition_id });
+  assert.equal(attached.status, 200, await attached.text());
+  const current = store.study(study.id);
+  assert.equal(current.config?.approved_at, null);
+  assert.equal(current.last_transition?.reason_code, 'contract_attached');
+  const switched = await post('handoff', { to: 'interactive', transition_id: current.last_transition?.id });
+  assert.equal(switched.status, 200, await switched.text());
+  assert.equal(store.study(study.id).workflow_mode, 'interactive');
+  assert.equal(store.runsForStudy(study.id)[0]?.status, 'proposed');
+  assert.equal(store.list('jobs').length, 0);
+});

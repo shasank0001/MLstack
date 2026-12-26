@@ -858,6 +858,8 @@ export async function createDaemonServer(
         if (!res.headersSent) {
           sendJson(res, statusCode, {
             error: msg,
+            ...(error instanceof Error && 'reason_code' in error && typeof error.reason_code === 'string'
+              ? { reason_code: error.reason_code } : {}),
             ...(outcome !== undefined ? { outcome } : {}),
             ...(reopenable !== undefined ? { reopenable } : {}),
           });

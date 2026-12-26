@@ -20,6 +20,9 @@ import {
   opRunTree,
   opShowStudy,
   opTransitionStudyWorkflow,
+  opSelectAssistedCandidate,
+  opPreviewStudyContract,
+  opAttachStudyContract,
   opSteerStudy,
   opStopStudy,
   opStudyReadiness,
@@ -155,6 +158,22 @@ export async function handleStudyRoutes(
     sendJson(res, 200, { ...data, auto_mode: ctx.autoMode.getStatusForStudy(studyId, data.study.status) });
     return true;
   }
+  if (method === 'POST' && (action === 'assisted-draft' || action === 'contract-preview' || action === 'contract-attach')) {
+    const admin = ctx.requireScope(session, 'approve');
+    const body = await readJsonBody(req);
+    const options = { actor: admin.role, expectedTransitionId: typeof body.transition_id === 'string' ? body.transition_id : null };
+    if (action === 'assisted-draft') {
+      sendJson(res, 201, ctx.withWriteStore(store => opSelectAssistedCandidate(store, studyId, body.proposal, options)));
+    } else {
+      const config = body.config as Parameters<typeof opPreviewStudyContract>[2];
+      if (action === 'contract-preview') {
+        sendJson(res, 200, { preview: ctx.withReadStore(store => opPreviewStudyContract(store, studyId, config)) });
+      } else {
+        sendJson(res, 200, ctx.withWriteStore(store => opAttachStudyContract(store, studyId, config, options)));
+      }
+    }
+    return true;
+  }
   if (method === 'POST' && action === 'handoff') {
     const admin = ctx.requireScope(session, 'approve');
     const body = await readJsonBody(req);
@@ -162,6 +181,11 @@ export async function handleStudyRoutes(
     if (target !== 'assisted' && target !== 'interactive' && target !== 'autonomous') {
       sendJson(res, 400, { error: 'Invalid workflow target' });
       return true;
+    }
+    const current = ctx.withReadStore(store => store.study(studyId));
+    if (target !== 'autonomous' && current.status === 'paused' &&
+        (current.last_transition?.id ?? null) === (body.transition_id ?? null)) {
+      await ctx.autoMode.stopAndWait(studyId);
     }
     const result = ctx.withWriteStore(store => opTransitionStudyWorkflow(store, studyId, target, {
       actor: admin.role, reason: typeof body.reason === 'string' ? body.reason : undefined,

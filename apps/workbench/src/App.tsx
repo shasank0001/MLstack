@@ -263,6 +263,7 @@ function WorkspaceStage({
     fetchProviders,
     fetchStudyAgentConfig,
     saveStudyAgentConfig,
+    studyDraft,
     handoffStudy,
     pauseStudy,
     prepareApplyStudyRun,
@@ -1721,6 +1722,14 @@ function WorkspaceStage({
           onRetryReadiness={selectedStudyId ? () => void refreshStudyDetails(selectedStudyId) : undefined}
           busy={busy}
           theme={theme}
+          onDraft={async (action, input) => {
+            if (!selectedStudyId || readiness?.handoff?.study_id !== selectedStudyId) throw new Error('Refresh study before editing.');
+            const request = studyDraft(selectedStudyId, readiness.handoff.last_transition?.id ?? null);
+            if (action === 'runs/preview' || action === 'contract-preview') return request(action, input);
+            const result = await runAction('Draft saved. Execution still requires approval.', () => request(action, input));
+            if (!result.ok) throw new Error(result.error);
+            return result.value;
+          }}
           onHandoff={(sid, target, transitionId) => runAction(`Workflow changed to ${target}.`, async () => {
             await handoffStudy(sid, target, transitionId);
           })}

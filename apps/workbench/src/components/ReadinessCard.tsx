@@ -1,3 +1,4 @@
+import { StudyDraftEditor, type DraftRequest } from './StudyDraftEditor.js';
 import React, { useEffect, useRef, useState } from 'react';
 import { Check, ChevronDown, ChevronRight, Copy as CopyIcon } from 'lucide-react';
 import { getDesktopBridge } from '../notifications.js';
@@ -21,6 +22,7 @@ export interface ReadinessCardProps {
   onRetryReadiness?: () => void;
   busy: boolean;
   theme?: 'dark' | 'light';
+  onDraft?: DraftRequest;
   onHandoff?: (studyId: string, target: string, transitionId: string | null) => void;
   onPrepareApproveStudy: (studyId: string) => Promise<PreparedStudyApprovalResponse | null>;
   onApproveStudy: (studyId: string, prepared: PreparedStudyApprovalResponse) => Promise<void>;
@@ -228,6 +230,7 @@ export const ReadinessCard: React.FC<ReadinessCardProps> = ({
   onRetryReadiness,
   busy,
   theme,
+  onDraft,
   onHandoff,
   onPrepareApproveStudy,
   onApproveStudy,
@@ -609,6 +612,8 @@ export const ReadinessCard: React.FC<ReadinessCardProps> = ({
             ))}
         </div>
       )}
+      {desktop && !remoteMonitor && onDraft && handoff?.study_id === study.id && handoff.workflow_mode !== 'autonomous' &&
+        <StudyDraftEditor key={`${projectId}-${study.id}-${handoff.last_transition?.id}`} busy={busy} request={onDraft} />}
       {reviewHint}
       {study.pending_unlock && (
         <div
