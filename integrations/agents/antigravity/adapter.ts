@@ -11,6 +11,11 @@ import {
 } from '@mlstack/autonomy';
 import { buildAcpTurnPrompt } from './context.js';
 import {
+  extractProposedRunsFromText,
+  isProposedRunSpec,
+  partitionProposedRuns,
+} from '../acp/proposals.js';
+import {
   classifyAcpFailure,
   probeAntigravityAcp,
   type AntigravityAcpDiagnostics,
@@ -166,31 +171,6 @@ function parseSessionUpdate(
     };
   }
   return null;
-}
-
-function isProposal(value: unknown): value is ProposedRunSpecInput {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const { name, seed } = value as Record<string, unknown>;
-  if (name !== undefined && (typeof name !== 'string' || !name.trim())) return false;
-  if (seed !== undefined && !Number.isSafeInteger(seed)) return false;
-  return name !== undefined || seed !== undefined;
-}
-
-function extractProposedRunsFromText(text: string): ProposedRunSpecInput[] {
-  if (!/```mlstack-proposal\b/i.test(text)) return [];
-  const match = /```mlstack-proposal\s*\n([\s\S]*?)```/i.exec(text);
-  const invalid = new AcpProtocolError('invalid_response', 'Invalid ACP proposal block');
-  if (!match?.[1]) throw invalid;
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(match[1]);
-  } catch {
-    throw invalid;
-  }
-  const runs = Array.isArray(parsed) ? parsed
-    : parsed && typeof parsed === 'object' && 'runs' in parsed ? parsed.runs : [parsed];
-  if (!Array.isArray(runs) || !runs.every(isProposal)) throw invalid;
-  return runs;
 }
 
 function saveTranscript(
@@ -587,8 +567,8 @@ export class AntigravityAcpAdapter implements AgentAdapter {
       if (
         (promptRes.summary !== undefined && typeof promptRes.summary !== 'string') ||
         (promptRes.proposedRuns !== undefined &&
-          (!Array.isArray(promptRes.proposedRuns) || !promptRes.proposedRuns.every(isProposal))) ||
-        (promptRes.proposedRunSpec !== undefined && !isProposal(promptRes.proposedRunSpec))
+          (!Array.isArray(promptRes.proposedRuns) || !promptRes.proposedRuns.every(isProposedRunSpec))) ||
+        (promptRes.proposedRunSpec !== undefined && !isProposedRunSpec(promptRes.proposedRunSpec))
       ) {
         throw new AcpProtocolError('invalid_response', 'Invalid ACP prompt result');
       }
@@ -596,10 +576,10 @@ export class AntigravityAcpAdapter implements AgentAdapter {
       const extractedRuns =
         promptRes.proposedRuns ??
         (promptRes.proposedRunSpec ? [promptRes.proposedRunSpec] : extractProposedRunsFromText(combinedText));
-      const limitedRuns =
-        request.maxProposedRuns && request.maxProposedRuns > 0
-          ? extractedRuns.slice(0, request.maxProposedRuns)
-          : extractedRuns;
+      const { accepted: limitedRuns, excess: excessRuns } = partitionProposedRuns(
+        extractedRuns,
+        request.maxProposedRuns,
+      );
 
       const deniedPerm = events.find(
         (e): e is Extract<AgentTurnEvent, { type: 'permission' }> => e.type === 'permission' && !e.allowed,
@@ -612,6 +592,7 @@ export class AntigravityAcpAdapter implements AgentAdapter {
         summary: combinedText || emptyFallback,
         ...(limitedRuns[0] ? { proposedRunSpec: limitedRuns[0] } : {}),
         ...(limitedRuns.length > 0 ? { proposedRuns: limitedRuns } : {}),
+        ...(excessRuns.length > 0 ? { excessProposedRuns: excessRuns } : {}),
         status: limitedRuns.length > 0 ? 'proposed' : 'completed',
         transcriptRef: maybeSaveTranscript(),
         events,

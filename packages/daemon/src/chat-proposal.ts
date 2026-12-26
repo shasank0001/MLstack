@@ -1,9 +1,11 @@
-import { validateSpec, type RunSpec } from '@mlstack/contracts';
+import { validateExperimentProposal, validateSpec, type RunSpec } from '@mlstack/contracts';
 import { opProposeRun } from '@mlstack/cli';
 import { conflict } from './history.js';
 import type { ProjectRouteContext } from './routes/context.js';
 
 // A draft is inert. Only accept one complete block from the stored, visible reply.
+// Uses the canonical `@mlstack/contracts` proposal validator so unsupported execution
+// fields are rejected while pure prose metadata stays inert outside RunSpec.
 export function parseChatProposal(answer: string): RunSpec | null {
   const markers = answer.match(/^```mlstack-proposal\b/gim);
   if (markers?.length !== 1) return null;
@@ -11,9 +13,9 @@ export function parseChatProposal(answer: string): RunSpec | null {
   if (!block || block.length > 16_384 || block.includes('[redacted]')) return null;
   try {
     const raw = JSON.parse(block);
-    const spec = validateSpec(raw);
-    if (Object.keys(raw).some(key => !Object.hasOwn(spec, key))) return null;
-    return spec;
+    const validated = validateExperimentProposal(raw, { requireName: true });
+    if (!validated.ok || !validated.proposal) return null;
+    return validateSpec(validated.proposal);
   } catch {
     return null;
   }

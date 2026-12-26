@@ -198,11 +198,10 @@ export class MockAntigravityAcpAdapter implements AgentAdapter {
 
     const customProposals = this.options.proposalFactory?.(request) ?? null;
     if (customProposals && customProposals.length > 0 && mode === 'act') {
-      const limited =
-        request.maxProposedRuns && request.maxProposedRuns > 0
-          ? customProposals.slice(0, request.maxProposedRuns)
-          : customProposals;
-      const summary = `Mock Antigravity ACP proposed ${limited.length} candidate run(s): ${limited.map(r => r.name).join(', ')}.`;
+      const limit = request.maxProposedRuns && request.maxProposedRuns > 0 ? request.maxProposedRuns : customProposals.length;
+      const limited = customProposals.slice(0, limit);
+      const excess = customProposals.slice(limit);
+      const summary = `Mock Antigravity ACP proposed ${limited.length} candidate run(s): ${limited.map(r => r.name).join(', ')}.${excess.length > 0 ? ` (${excess.length} excess proposal(s) not queued.)` : ''}`;
       await emit({
         type: 'message',
         text: summary,
@@ -212,6 +211,7 @@ export class MockAntigravityAcpAdapter implements AgentAdapter {
         summary,
         proposedRunSpec: limited[0],
         proposedRuns: limited,
+        ...(excess.length > 0 ? { excessProposedRuns: excess } : {}),
         status: 'proposed',
         transcriptRef: null,
         events,

@@ -43,6 +43,7 @@ import {
   extractProposedRunsFromText,
   extractValidatedImageAttachments,
   isProposedRunSpec,
+  partitionProposedRuns,
   saveTurnTranscript,
 } from './proposals.js';
 import { extractAcpSubagentSessionEvent, type SubagentSessionEvent } from './subagent.js';
@@ -801,10 +802,10 @@ export class GenericAcpAdapter implements AgentAdapter {
       const extractedRuns =
         promptRes.proposedRuns ??
         (promptRes.proposedRunSpec ? [promptRes.proposedRunSpec] : extractProposedRunsFromText(combinedText));
-      const limitedRuns =
-        request.maxProposedRuns && request.maxProposedRuns > 0
-          ? extractedRuns.slice(0, request.maxProposedRuns)
-          : extractedRuns;
+      const { accepted: limitedRuns, excess: excessRuns } = partitionProposedRuns(
+        extractedRuns,
+        request.maxProposedRuns,
+      );
 
       const deniedPerm = events.find(
         (e): e is Extract<AgentTurnEvent, { type: 'permission' }> => e.type === 'permission' && !e.allowed,
@@ -817,6 +818,7 @@ export class GenericAcpAdapter implements AgentAdapter {
         summary: combinedText || emptyFallback,
         ...(limitedRuns[0] ? { proposedRunSpec: limitedRuns[0] } : {}),
         ...(limitedRuns.length > 0 ? { proposedRuns: limitedRuns } : {}),
+        ...(excessRuns.length > 0 ? { excessProposedRuns: excessRuns } : {}),
         status: limitedRuns.length > 0 ? 'proposed' : 'completed',
         transcriptRef: maybeSaveTranscript(),
         events,

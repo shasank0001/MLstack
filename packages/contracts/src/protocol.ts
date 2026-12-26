@@ -1,4 +1,11 @@
 import type { JobKind } from './status.js';
+import {
+  EXPERIMENT_PURPOSES,
+  validateStartupCheckSpec,
+  type ExperimentPurpose,
+  type ProposalPrimitive,
+  type StartupCheckSpec,
+} from './proposal.js';
 
 /**
  * First-class immutable checkpoint reference.
@@ -79,6 +86,10 @@ export interface RunSpec {
   metrics_regex?: Record<string, string>;
   source_files?: string[];
   artifacts?: string[];
+  purpose?: ExperimentPurpose;
+  parameters?: Record<string, ProposalPrimitive>;
+  repeat_reason?: string;
+  startup_check?: StartupCheckSpec;
   timeout_seconds: number;
 }
 
@@ -215,6 +226,36 @@ export function validateSpec(value: unknown): RunSpec {
   if (s.seed !== undefined && (typeof s.seed !== 'number' || !Number.isInteger(s.seed))) {
     throw new Error('seed must be an integer');
   }
+  let purpose: ExperimentPurpose | undefined;
+  if (s.purpose !== undefined) {
+    if (typeof s.purpose !== 'string' || !(EXPERIMENT_PURPOSES as readonly string[]).includes(s.purpose)) {
+      throw new Error(`purpose must be one of: ${EXPERIMENT_PURPOSES.join(', ')}`);
+    }
+    purpose = s.purpose as ExperimentPurpose;
+  }
+  let parameters: Record<string, ProposalPrimitive> | undefined;
+  if (s.parameters !== undefined) {
+    if (!s.parameters || typeof s.parameters !== 'object' || Array.isArray(s.parameters)) {
+      throw new Error('parameters must be a plain object of primitive values');
+    }
+    const cleanParams: Record<string, ProposalPrimitive> = {};
+    for (const [k, v] of Object.entries(s.parameters as Record<string, unknown>).sort(([a], [b]) => a.localeCompare(b))) {
+      if (!k.trim()) throw new Error('parameters keys must be nonempty');
+      if (typeof v !== 'string' && typeof v !== 'boolean' && (typeof v !== 'number' || !Number.isFinite(v))) {
+        throw new Error(`parameters["${k}"] must be a finite number, string, or boolean`);
+      }
+      cleanParams[k.trim()] = v;
+    }
+    if (Object.keys(cleanParams).length > 0) parameters = cleanParams;
+  }
+  let repeatReason: string | undefined;
+  if (s.repeat_reason !== undefined) {
+    if (typeof s.repeat_reason !== 'string' || !s.repeat_reason.trim()) {
+      throw new Error('repeat_reason must be a nonempty string');
+    }
+    repeatReason = s.repeat_reason.trim();
+  }
+  const startupCheck = s.startup_check !== undefined ? validateStartupCheckSpec(s.startup_check) : undefined;
   // Construct a canonical specification; unrecognized fields never become execution settings.
   return {
     name: s.name,
@@ -234,6 +275,10 @@ export function validateSpec(value: unknown): RunSpec {
     ...(s.split_role ? { split_role: s.split_role as SplitRole } : {}),
     ...(s.job_kind ? { job_kind: s.job_kind as JobKind } : {}),
     ...(checkpointRef ? { checkpoint_ref: checkpointRef } : {}),
+    ...(purpose ? { purpose } : {}),
+    ...(parameters ? { parameters } : {}),
+    ...(repeatReason ? { repeat_reason: repeatReason } : {}),
+    ...(startupCheck ? { startup_check: startupCheck } : {}),
     ...(s.seed !== undefined ? { seed: s.seed as number } : {}),
   };
 }

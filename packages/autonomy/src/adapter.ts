@@ -1,4 +1,9 @@
-import type { RunSpec } from '@mlstack/contracts';
+import type {
+  ExperimentPurpose,
+  ProposalPrimitive,
+  RunSpec,
+  StartupCheckSpec,
+} from '@mlstack/contracts';
 import type { StudyStatePacket } from './packet.js';
 
 export type AgentPermissionMode = 'discuss' | 'plan' | 'act';
@@ -11,8 +16,18 @@ export interface AgentAdapterPermissions {
 }
 
 export type ProposedRunSpecInput = Partial<RunSpec> & {
+  proposal_version?: 1 | 2;
   name?: string;
+  purpose?: ExperimentPurpose;
+  parent?: string;
+  parent_ref?: string;
   parent_run_id?: string;
+  parameters?: Record<string, ProposalPrimitive>;
+  mutable_edits?: string[];
+  repeat_reason?: string;
+  annotations?: Record<string, unknown>;
+  startup_check?: StartupCheckSpec;
+  [extraKey: string]: unknown;
 };
 
 export type AgentTurnEvent =
@@ -82,6 +97,8 @@ export interface AgentTurnResult {
   summary: string;
   proposedRunSpec?: ProposedRunSpecInput;
   proposedRuns?: ProposedRunSpecInput[];
+  /** Proposals returned beyond `maxProposedRuns`, reported explicitly instead of silently dropped. */
+  excessProposedRuns?: ProposedRunSpecInput[];
   status: AgentTurnStatus;
   transcriptRef: string | null;
   events?: AgentTurnEvent[];

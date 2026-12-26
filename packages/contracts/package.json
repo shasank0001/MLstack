@@ -19,6 +19,10 @@
       "types": "./dist/protocol.d.ts",
       "default": "./dist/protocol.js"
     },
+    "./proposal": {
+      "types": "./dist/proposal.d.ts",
+      "default": "./dist/proposal.js"
+    },
     "./metrics": {
       "types": "./dist/metrics.d.ts",
       "default": "./dist/metrics.js"
