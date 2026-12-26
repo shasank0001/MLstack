@@ -2486,7 +2486,8 @@ export function prepareAutonomousRun(
   });
   const config = study.config!;
 
-  if (study.finalists || (input.protocol ?? config.protocol) && evaluationRole({ protocol: (input.protocol ?? config.protocol)!, split_role: input.split_role }) !== 'validation')
+  const protocol = input.protocol ?? config.protocol;
+  if (study.finalists || (protocol && evaluationRole({ protocol, split_role: input.split_role }) !== 'validation'))
     throw new Error('Protected evaluation is external and cannot be dispatched by Auto Mode');
   const isStandaloneEval = input.job_kind === 'eval' || input.purpose === 'eval';
   if (isStandaloneEval && !input.checkpoint_ref) throw new Error('Standalone eval run requires checkpoint_ref');
@@ -2516,7 +2517,8 @@ export function prepareAutonomousRun(
   const timeoutSec = input.timeout_seconds ?? config.max_wall_time_sec;
   const metric = input.metric ?? config.metric;
   const direction = input.direction ?? config.direction;
-  const protocol = input.protocol ?? config.protocol;
+  if (config.objective?.kind === 'quality_at_fixed_time' && timeoutSec !== config.objective.seconds)
+    throw new Error('Run timeout must match the fixed time objective');
 
   const currentEpoch = study.protocol_epoch ?? 1;
   const parentId = input.parent_run_id ?? input.baseline_run_id ?? study.root_run_id ?? null;
@@ -3295,6 +3297,8 @@ export function evaluatePromotionGate(
   const candidates = uniqueCandIds.map(id => store.run(id));
   if (study.config?.objective) reasons.push('Declared objectives require the scientific evaluator');
   for (const run of candidates) {
+    if ((run.spec.startup_check?.enabled || run.startup_check_report) && run.startup_check_report?.status !== 'verified')
+      reasons.push('Unverified implementation: ' + run.id);
     if (evaluationRole(run.spec) !== 'validation' || run.kind === 'imported') reasons.push('Protected or external results cannot be promoted');
     if (run.study_id !== studyId) reasons.push(`Run ${run.id} does not belong to study ${studyId}`);
     if (run.status !== 'completed') reasons.push(`Run ${run.id} is not completed (${run.status})`);
@@ -3898,8 +3902,8 @@ export function prepareStudyRunApply(
   if (run.status !== 'completed') {
     throw new Error(`Only completed runs can be applied (got status=${run.status})`);
   }
-  if (resolveEvidenceProvenance(run) === 'reported') {
-    throw new Error(`Run ${runId} has evidence_provenance=reported and cannot be applied`);
+  if (run.kind !== 'managed' || evaluationRole(run.spec) !== 'validation' || ['imported', 'reported'].includes(resolveEvidenceProvenance(run))) {
+    throw new Error(`Run ${runId} has evidence_provenance=${resolveEvidenceProvenance(run)} or protected data and cannot be applied`);
   }
   if ((run.protocol_epoch ?? 1) !== (study.protocol_epoch ?? 1)) {
     throw new Error(

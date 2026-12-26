@@ -367,3 +367,15 @@ export interface Comparison {
   delta: number | null;
   interpretation: string;
 }
+
+/** Use observed end-to-end elapsed time, never the requested timeout as measured compute. */
+export function objectiveValue(run: RunRecord, quality: number | null, objective?: import('./protocol.js').StudyObjective) {
+  if (quality == null || !Number.isFinite(quality)) return null;
+  if (!objective) return quality;
+  const seconds = run.summary_metrics?.wall_time_sec ?? run.diagnostics?.wall_time_sec;
+  if (seconds == null || !Number.isFinite(seconds) || seconds <= 0) return null;
+  if (objective.kind === 'quality_at_fixed_time')
+    return run.spec.timeout_seconds === objective.seconds && seconds <= objective.seconds ? quality : null;
+  const reached = run.spec.direction === 'maximize' ? quality >= objective.threshold : quality <= objective.threshold;
+  return reached ? seconds : null;
+}

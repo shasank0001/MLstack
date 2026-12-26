@@ -1,5 +1,5 @@
 import { researchContext } from './findings.js';
-import { evaluationRole } from '@mlstack/contracts';
+import { evaluationRole, objectiveValue } from '@mlstack/contracts';
 import { verifiedSearchRun } from '@mlstack/engine';
 import { needsWorkerReview } from '@mlstack/engine';
 import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readSync } from 'node:fs';
@@ -584,9 +584,11 @@ export function buildStudyStatePacket(
   }
 
   // Find best completed run in current protocol_epoch on a consistent (metric, direction) basis.
+  const objective = study.config?.objective;
+  const score = (run: Run) => verifiedSearchRun(run) ? objectiveValue(run, finalPrimaryMetric(store, run), objective) : null;
   const epochCompletedAll = studyRuns
     .filter(r => verifiedSearchRun(r) && (r.protocol_epoch ?? 1) === currentEpoch)
-    .map(r => ({ run: r, val: finalPrimaryMetric(store, r) }))
+    .map(r => ({ run: r, val: score(r) }))
     .filter((x): x is { run: Run; val: number } => x.val !== null);
   let bestRun: StudyStatePacket['best_run'] = null;
   if (epochCompletedAll.length > 0) {
@@ -596,12 +598,12 @@ export function buildStudyStatePacket(
       x => x.run.spec.metric === targetMetric && x.run.spec.direction === targetDir,
     );
     if (epochCompleted.length > 0) {
-      epochCompleted.sort((a, b) => (targetDir === 'maximize' ? b.val - a.val : a.val - b.val));
+      epochCompleted.sort((a, b) => (objective?.kind !== 'compute_at_quality' && targetDir === 'maximize' ? b.val - a.val : a.val - b.val));
       const top = epochCompleted[0]!;
       bestRun = {
         id: top.run.id,
         name: top.run.spec.name,
-        metric: top.run.spec.metric,
+        metric: objective?.kind === 'compute_at_quality' ? 'wall_time_sec' : top.run.spec.metric,
         value: top.val,
         protocol_epoch: top.run.protocol_epoch ?? 1,
       };
@@ -642,7 +644,7 @@ export function buildStudyStatePacket(
     bestRun,
     latest,
     evalPeeks,
-    getPrimaryMetric: run => verifiedSearchRun(run) ? finalPrimaryMetric(store, run) : null,
+    getPrimaryMetric: score,
   });
 
   // Window runs_tree for studies with >24 runs so packet stays bounded at 100+ runs.

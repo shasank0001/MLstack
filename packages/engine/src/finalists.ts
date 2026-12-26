@@ -6,8 +6,7 @@ import type { Run } from './types.js';
 export function verifiedSearchRun(run: Run): boolean {
   return run.kind === 'managed' && !['reported', 'imported'].includes(resolveEvidenceProvenance(run)) &&
     evaluationRole(run.spec) === 'validation' && run.status === 'completed' && run.ingestion === 'complete' &&
-    (!run.spec.startup_check || run.startup_check_report?.status === 'verified') &&
-    (!run.startup_check_report || run.startup_check_report.status === 'verified');
+    (!(run.spec.startup_check?.enabled || run.startup_check_report) || run.startup_check_report?.status === 'verified');
 }
 
 /** Final labels stay with an external evaluator. The project receives aggregate evidence only. */

@@ -19,7 +19,7 @@ import {
   createAutonomousStudy,
   createStudy,
   evaluateStudyReadiness,
-  importExternalRun,
+  prepareAutonomousRun,
   launch,
   propose,
   proposeStudyUnlock,
@@ -125,37 +125,7 @@ test('Sprint 17 (1): E2E qualification across two disposable repos (--mock-acp, 
     }),
   );
 
-  // Create a verified better candidate run on its own worktree branch so Morning Summary & Apply can be qualified
-  const candRun = importExternalRun(storeA, autoStudy.id, {
-    schema_version: 1,
-    name: 'candidate-lr-005',
-    evidence_provenance: 'reproduced',
-    metric: 'accuracy',
-    direction: 'maximize',
-    protocol: spec().protocol,
-    metrics: [
-      { name: 'accuracy', step: 1, value: 0.86 },
-      { name: 'accuracy', step: 10, value: 0.91 },
-    ],
-    seed: 1,
-    protocol_epoch: 1,
-  });
-  const candBranch = `mlstack/run-${candRun.id}`;
   const baseHead = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoA, encoding: 'utf8' }).trim();
-  const wtDir = join(dir, 'cand-wt');
-  execFileSync('git', ['worktree', 'add', '-b', candBranch, wtDir, autoStudy.base_ref!], { cwd: repoA, stdio: 'ignore' });
-  writeFileSync(join(wtDir, 'train.py'), 'LR = 0.005\n');
-  execFileSync('git', ['add', 'train.py'], { cwd: wtDir, stdio: 'ignore' });
-  execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@local', 'commit', '-m', 'tune lr'], {
-    cwd: wtDir,
-    stdio: 'ignore',
-  });
-  execFileSync('git', ['worktree', 'remove', '--force', wtDir], { cwd: repoA, stdio: 'ignore' });
-  const doneCand = storeA.run(candRun.id);
-  doneCand.parent_run_id = baseRun.id;
-  doneCand.worktree_branch = candBranch;
-  doneCand.protocol_epoch = 1;
-  storeA.put('runs', doneCand);
   storeA.close();
 
   // Repo B: fresh uninitialized repository
@@ -252,6 +222,19 @@ test('Sprint 17 (1): E2E qualification across two disposable repos (--mock-acp, 
   assert.equal(readinessAfter.approved, true);
   assert.equal(readinessAfter.can_start_auto_mode, true);
   assert.equal((await api(`/projects/${pidA}/status`)).jobs.filter((j: any) => j.status === 'running').length, 0);
+
+  // Only a managed execution can qualify this branch for recommendation.
+  const candidateStore = new Store(repoA);
+  const candRun = prepareAutonomousRun(candidateStore, autoStudy.id, {
+    name: 'candidate-lr-005', seed: 1, protocol: spec().protocol,
+  });
+  try {
+    writeFileSync(join(repoA, candRun.worktree_path!, 'train.py'), 'LR = 0.005\n');
+    launch(candidateStore, candRun.id);
+    await settled(candidateStore, candRun.id);
+  } finally {
+    candidateStore.close();
+  }
 
   // Auto Mode: Start -> Pause -> Steer -> Resume -> Stop
   const started = await api(`/projects/${pidA}/studies/${autoStudy.id}/auto-mode/start`, { max_turns: 2, poll_interval_ms: 50 });

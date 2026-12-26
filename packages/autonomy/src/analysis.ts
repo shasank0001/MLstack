@@ -1,3 +1,4 @@
+import { evaluationRole } from '@mlstack/contracts';
 import type { MetricPoint } from '@mlstack/contracts';
 import {
   computeMutableDiffStats,
@@ -127,7 +128,7 @@ export function compareRunsStatistical(
 
 export function buildRunTree(store: Store, studyId?: string, visibleRuns?: Run[]): RunTreeNode[] {
   const runs = visibleRuns ?? (studyId ? store.runsForStudy(studyId) : store.list<Run>('runs'));
-  const results = runs.map(run => {
+  const results = runs.filter(run => evaluationRole(run.spec) === 'validation').map(run => {
     const hasSummary = run.summary_metrics && run.summary_metrics.primary_final !== undefined;
     return loadExperimentResult(store, run, !hasSummary);
   });

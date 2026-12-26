@@ -488,6 +488,7 @@ export function formatRemoteChallengeReview(
       `Budgets:         max_runs=${String(b.max_runs ?? 'n/a')}, reserved_confirmations=${String(b.reserved_confirmations ?? 0)}, max_wall_time_sec=${String(b.max_wall_time_sec ?? 'n/a')}, max_total_wall_time_sec=${String(b.max_total_wall_time_sec ?? 'n/a')}, promote_after_seeds=${String(b.promote_after_seeds ?? 1)}, promote_require_ci=${String(Boolean(b.promote_require_ci))}, auto_promote=${String(Boolean(b.auto_promote))}, allow_budget_mismatch=${String(Boolean(b.allow_budget_mismatch))}`,
     );
   }
+  if (b.objective) lines.push('Objective       ' + JSON.stringify(b.objective));
   if (Array.isArray(b.allowed_tools)) {
     lines.push(`Allowed Tools:   ${(b.allowed_tools as string[]).join(', ') || 'none (external tools disabled)'}`);
   }
@@ -647,6 +648,7 @@ export function mintRemoteApprovalChallenge(
               ...(cfg.proposal_enforcement ? { proposal_enforcement: cfg.proposal_enforcement } : {}),
               immutable_paths: cfg.immutable_paths,
               mutable_paths: cfg.mutable_paths,
+              ...(cfg.objective ? { objective: cfg.objective } : {}),
               max_runs: cfg.max_runs,
               reserved_confirmations: cfg.reserved_confirmations ?? 0,
               max_wall_time_sec: cfg.max_wall_time_sec,

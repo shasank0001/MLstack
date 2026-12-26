@@ -2492,6 +2492,11 @@ test('R5 replays explicit decisions across CLI, MCP and reports and isolates fin
   assert.throws(() => promoteCandidate(store, study.id, lost, base), /Promotion gate failed/);
   await parity(lost);
   assert.equal(buildDecisionReportPreview(store, study.id).report.apply_command, null);
+  assert.equal(buildDecisionReportPreview(store, study.id).report.recommended_run, null);
+  assert.throws(() => promoteCandidate(store, study.id, [failed], base), /Promotion gate failed/);
+  const incomplete = buildDecisionReportPreview(store, study.id).report;
+  assert.deepEqual(incomplete.evidence.excluded.map(x => x.run_id), [failed]);
+  assert.equal(incomplete.comparison, null);
   promoteCandidate(store, study.id, winner, base);
   await parity(winner);
   const historical = { schema_version: 1, name: 'protected-result', metric: 'accuracy', direction: 'maximize',
@@ -2503,6 +2508,12 @@ test('R5 replays explicit decisions across CLI, MCP and reports and isolates fin
   assert.ok(packet.research?.observations.some(x => x.run_id === lost[0]));
   assert.doesNotMatch(JSON.stringify(packet), /0\.999123|protected-result/);
   assert.doesNotMatch(JSON.stringify(await read('mlstack_study_next_packet')), /0\.999123|protected-result/);
+  for (const name of ['mlstack_run_show', 'mlstack_run_metrics']) {
+    const result = await client.request('tools/call', { name,
+      arguments: { project_root: project, ...(name === 'mlstack_run_show' ? { run_id: imported.id } : { run_ids: [imported.id] }) } });
+    assert.equal((result.result as { isError: boolean }).isError, true);
+    assert.doesNotMatch(JSON.stringify(result), /0\.999123/);
+  }
   assert.equal(store.listEvalPeeks({ split_role: 'holdout' })[0]?.peek_count, 1);
   assert.throws(() => freezeFinalists(store, study.id, winner), /Complete/);
   setStudyStatus(store, study.id, 'completed');

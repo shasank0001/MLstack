@@ -1,4 +1,4 @@
-import { evaluationRole } from '@mlstack/contracts';
+import { evaluationRole, objectiveValue } from '@mlstack/contracts';
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { extname, resolve } from 'node:path';
@@ -261,7 +261,7 @@ export function resolveParentReference(
 
   if (lower === 'best' || lower === 'best_verified') {
     const metric = study.config?.metric ?? epochRuns.find(r => r.spec.metric)?.spec.metric;
-    const direction = study.config?.direction ?? epochRuns.find(r => r.spec.direction)?.spec.direction ?? 'maximize';
+    const direction = study.config?.objective?.kind === 'compute_at_quality' ? 'minimize' : study.config?.direction ?? epochRuns.find(r => r.spec.direction)?.spec.direction ?? 'maximize';
     let bestRun: Run | null = null;
     let bestVal: number | null = null;
     for (const r of epochRuns) {
@@ -269,7 +269,7 @@ export function resolveParentReference(
       if (metric && r.spec.metric !== metric) continue;
       const prov = resolveEvidenceProvenance(r);
       if (lower === 'best_verified' && (prov === 'reported' || prov === 'imported')) continue;
-      const val = finalPrimaryMetric(store, r);
+      const val = objectiveValue(r, finalPrimaryMetric(store, r), study.config?.objective);
       if (val === null || !Number.isFinite(val)) continue;
       if (bestVal === null || (direction === 'maximize' ? val > bestVal : val < bestVal)) {
         bestVal = val;

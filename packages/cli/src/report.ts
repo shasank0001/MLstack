@@ -661,8 +661,10 @@ export function renderStudyReportHtmlFromEvidence(
   evidence: StructuredReportEvidence,
   data: ReportData,
 ): string {
-  const { study, metric, direction } = data;
+  const { study } = data;
   const cmp = evidence.comparisons?.primary ?? null;
+  const metric = cmp?.metric ?? data.metric;
+  const direction = cmp?.direction ?? data.direction;
   const summary = evidence.summary;
   const compute = evidence.compute;
   const caveats = evidence.caveats;
@@ -686,6 +688,7 @@ export function renderStudyReportHtmlFromEvidence(
     headline = `${study.title}: ${metric} ${verb} by ${fmtDeltaVal(cmp.delta, asPct)} ${seedScope}`;
   }
 
+  if (evidence.evidence.decision === 'rejected') headline = study.title + ' · Promotion rejected';
   const eyebrowParts = [
     'MLStack Study Report',
     study.id,
@@ -715,7 +718,7 @@ export function renderStudyReportHtmlFromEvidence(
   const headlineMetricVal =
     targetGroup && targetGroup.mean !== null
       ? fmtMetricVal(targetGroup.mean, asPct)
-      : fmtMetricVal(data.best_value, asPct);
+      : evidence.evidence.decision === 'rejected' ? '—' : fmtMetricVal(data.best_value, asPct);
   const headlineMetricSub =
     targetGroup && targetGroup.count > 1
       ? `${targetGroup.count}-seed mean${targetGroup.sample_sd !== null ? ` ± ${asPct ? `${(targetGroup.sample_sd * 100).toFixed(2)} pp` : fmtNum(targetGroup.sample_sd, 4)} SD (ddof=1)` : ''}`
@@ -731,7 +734,7 @@ export function renderStudyReportHtmlFromEvidence(
     ? (direction === 'maximize' ? cmp.delta > 0 : cmp.delta < 0)
     : false;
 
-  const computeVal = compute ? `${compute.total_gpu_hours.toFixed(3)} h` : `${fmtNum(data.total_wall_time_sec, 1)}s`;
+  const computeVal = compute ? `${fmtNum(compute.total_wall_time_sec, 1)}s · ${compute.total_gpu_hours.toFixed(3)} GPU h` : `${fmtNum(data.total_wall_time_sec, 1)}s`;
   const computeSub = compute
     ? `${compute.integrity.completed_runs}/${compute.integrity.total_runs} completed${compute.mean_wall_time_sec !== null ? ` · ${compute.mean_wall_time_sec.toFixed(1)}s/run` : ''}${compute.overall_peak_vram_mib !== null ? ` · ${compute.overall_peak_vram_mib} MiB peak` : ''}`
     : `${data.runs_count} runs`;
@@ -911,7 +914,7 @@ export function renderStudyReportHtmlFromEvidence(
 
   <section class="kpis" aria-label="Key findings">
     <div class="kpi kpi-primary">
-      <div class="label">${targetGroup && targetGroup.count > 1 ? `Confirmed ${esc(metric)}` : `Best ${esc(metric)}`}</div>
+      <div class="label">${evidence.evidence.decision === 'rejected' ? 'Rejected treatment' : targetGroup && targetGroup.count > 1 ? `Group mean · ${esc(metric)}` : `Best ${esc(metric)}`}</div>
       <div class="val">${esc(headlineMetricVal)}</div>
       <div class="kpi-sub">${esc(headlineMetricSub)}</div>
     </div>

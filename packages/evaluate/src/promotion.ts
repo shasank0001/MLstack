@@ -103,7 +103,7 @@ export function evaluatePromotionEligibility(input: PromotionEligibilityInput): 
   for (const item of all) {
     const r = item.run;
     if (evaluationRole(r.spec) !== 'validation') reasons.push('Protected split cannot influence promotion: ' + r.id);
-    if ((r.spec.startup_check || r.startup_check_report) && r.startup_check_report?.status !== 'verified')
+    if ((r.spec.startup_check?.enabled || r.startup_check_report) && r.startup_check_report?.status !== 'verified')
       reasons.push('Unverified implementation: ' + r.id);
     if (study.objective) {
       if (r.spec.metric !== study.metric || r.spec.direction !== study.direction) reasons.push('Objective metric mismatch: ' + r.id);

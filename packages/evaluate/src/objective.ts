@@ -1,4 +1,4 @@
-import type { StudyObjective } from '@mlstack/contracts';
+import { objectiveValue, type StudyObjective } from '@mlstack/contracts';
 import { compareExperimentGroups, resolveFinalPrimaryMetric } from './compare.js';
 import type { ExperimentResult } from './types.js';
 
@@ -10,16 +10,16 @@ export function objectiveResult(item: ExperimentResult, objective?: StudyObjecti
   const seconds = run.summary_metrics?.wall_time_sec ?? run.diagnostics?.wall_time_sec;
   if (seconds == null || !Number.isFinite(seconds) || seconds <= 0)
     throw new Error('Missing measured compute for ' + run.id);
+  const score = objectiveValue(run, resolveFinalPrimaryMetric(item), objective);
   if (objective.kind === 'quality_at_fixed_time') {
-    if (run.spec.timeout_seconds !== objective.seconds || seconds > objective.seconds)
+    if (score === null)
       throw new Error('Fixed time budget mismatch for ' + run.id);
     return item;
   }
-  const quality = resolveFinalPrimaryMetric(item);
-  if (quality == null || (run.spec.direction === 'maximize' ? quality < objective.threshold : quality > objective.threshold))
+  if (score === null)
     throw new Error('Quality threshold not reached for ' + run.id);
   const metric = 'wall_time_sec';
-  const step = Math.max(0, ...(item.metrics ?? []).filter(p => p.name === run.spec.metric).map(p => p.step));
+  const step = (item.metrics ?? []).reduce((max, p) => p.name === run.spec.metric ? Math.max(max, p.step) : max, 0);
   return { ...item, run: { ...run, spec: { ...run.spec, metric, direction: 'minimize' },
     summary_metrics: { primary_final: seconds, primary_best: seconds, wall_time_sec: seconds } },
     metrics: [{ name: metric, step, value: seconds }] };

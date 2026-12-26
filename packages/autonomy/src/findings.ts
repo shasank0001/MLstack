@@ -75,8 +75,9 @@ export function studyEvidence(store: Store, studyId: string) {
     const job = store.jobFor(r.id);
     const elapsed = job?.started_at && job.finished_at ? (Date.parse(job.finished_at) - Date.parse(job.started_at)) / 1000 : null;
     const split = evaluationRole(r.spec);
-    return { run_id: r.id, seed: r.spec.seed ?? null, split, provenance: resolveEvidenceProvenance(r),
-      role: split !== 'validation' ? 'protected' : r.kind === 'imported' ? 'external' :
+    return { run_id: r.id, parent_run_id: r.parent_run_id ?? null, seed: r.spec.seed ?? null, split, provenance: resolveEvidenceProvenance(r),
+      role: split !== 'validation' ? (study.finalists && r.created_at >= study.finalists.frozen_at &&
+        study.finalists.runs.some(f => f.run_id === r.parent_run_id) ? 'final' : 'historical_holdout') : r.kind === 'imported' ? 'external' :
         r.spec.purpose === 'confirmation' ? 'confirmation' : r.spec.job_kind === 'eval' ? 'evaluation' : 'search',
       wall_time_sec: r.summary_metrics?.wall_time_sec ?? r.diagnostics?.wall_time_sec ?? elapsed,
       cap_sec: r.kind === 'managed' ? r.spec.timeout_seconds : null };

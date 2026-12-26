@@ -652,6 +652,18 @@ export function importExternalRun(store: Store, studyId: string, input: unknown)
     createdAt,
     defaultProtocolEpoch: study.protocol_epoch ?? 1,
   });
+  const role = evaluationRole(baseRecord.spec);
+  const checkSelection = (fresh: Study) => {
+    if (!fresh.finalists) return;
+    const finalist = fresh.finalists.runs.find(f => f.run_id === baseRecord.parent_run_id);
+    if (role === 'validation' || fresh.finalists.protocol_epoch !== baseRecord.protocol_epoch || !finalist)
+      throw new Error('After freeze only protected imports linked to a frozen finalist are allowed');
+    const parent = store.run(finalist.run_id);
+    if (parent.provenance?.source_digest !== finalist.source_digest || parent.spec.protocol.dataset !== baseRecord.spec.protocol.dataset ||
+        (baseRecord.spec.seed !== undefined && baseRecord.spec.seed !== finalist.seed))
+      throw new Error('Protected import does not match frozen source, dataset or seed');
+  };
+  checkSelection(study);
   const doc = validateMetrics({ schema_version: 1, metrics });
   const dir = runDirectory(store, runId);
   mkdirSync(dir, { recursive: true });
@@ -669,12 +681,8 @@ export function importExternalRun(store: Store, studyId: string, input: unknown)
     mlflow_error: null,
   };
   store.transaction(() => {
+    checkSelection(store.study(studyId));
     store.put('runs', run);
-    const role = evaluationRole(run.spec);
-    const fresh = store.study(studyId);
-    if (fresh.finalists && (role === 'validation' || fresh.finalists.protocol_epoch !== run.protocol_epoch ||
-        !fresh.finalists.runs.some(f => f.run_id === run.parent_run_id)))
-      throw new Error('After freeze only protected imports linked to a frozen finalist are allowed');
     if (role !== 'validation') {
       store.recordEvalPeek(run.spec.protocol.dataset ?? 'unknown', run.spec.split_digest ?? run.spec.protocol.split ?? 'unknown', role, run.id);
     }

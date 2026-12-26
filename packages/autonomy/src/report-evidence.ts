@@ -343,7 +343,7 @@ export function assembleStudyReportData(
     study,
     results,
     total_wall_time_sec: usage.total_wall_time_sec,
-    best_run: packet?.best_run ? { metric: packet.best_run.metric, value: packet.best_run.value } : null,
+    best_run: packet?.best_run && study.config?.objective?.kind !== 'compute_at_quality' ? { metric: packet.best_run.metric, value: packet.best_run.value } : null,
     stagnation_count: packet?.search_guidance.stagnation_count ?? 0,
     eval_peeks: packet?.eval_peeks ?? [],
     eval_peeks_warning: packet?.search_guidance.eval_peeks_warning ?? null,
@@ -417,7 +417,7 @@ function buildGroupStats(
   if (uniqueIds.length === 0) return null;
   const resolvedVals = new Map<string, number>();
   for (const id of uniqueIds) {
-    if (evaluationRole(store.run(id).spec) !== 'validation') continue;
+    try { if (evaluationRole(store.run(id).spec) !== 'validation') continue; } catch { continue; }
     const v = valueById.get(id);
     if (typeof v === 'number' && Number.isFinite(v)) {
       resolvedVals.set(id, v);
@@ -593,15 +593,20 @@ export function buildStructuredReportEvidence(
       /* interactive studies may not have autonomous readiness */
     }
 
-    const baseGroup = buildGroupStats(
+    const primary = decisionPreview?.report.comparison;
+    const incomplete = evidence.decision === 'rejected' && !primary;
+    if (primary && study.config?.objective?.kind === 'compute_at_quality') {
+      for (const entry of [...primary.baseline_values, ...primary.candidate_values]) valueById.set(entry.run_id, entry.value);
+    }
+    const baseGroup = incomplete ? null : buildGroupStats(
       store,
-      evidence.decision === 'rejected' ? evidence.baseline_run_ids : groups.baselineRunIds,
+      primary ? primary.baseline_values.map(v => v.run_id) : groups.baselineRunIds,
       valueById,
       study.adopted_baseline_run_id ?? study.root_run_id ?? null,
     );
     const targetGroupIds =
-      evidence.decision === 'rejected' ? evidence.treatment_run_ids : groups.promotedRunIds.length > 0 ? groups.promotedRunIds : recommendedIds;
-    const promotedOrBestGroup = buildGroupStats(
+      primary ? primary.candidate_values.map(v => v.run_id) : groups.promotedRunIds.length > 0 ? groups.promotedRunIds : recommendedIds;
+    const promotedOrBestGroup = incomplete ? null : buildGroupStats(
       store,
       targetGroupIds,
       valueById,
@@ -610,9 +615,9 @@ export function buildStructuredReportEvidence(
 
     output.summary = {
       study: reportData.study,
-      metric: reportData.metric,
-      direction: reportData.direction,
-      best_value: reportData.best_value,
+      metric: primary?.metric ?? reportData.metric,
+      direction: primary?.direction ?? reportData.direction,
+      best_value: study.config?.objective?.kind === 'compute_at_quality' ? decisionPreview?.report.recommended_run?.value ?? null : reportData.best_value,
       runs_total: runs.length,
       status_counts: statusCounts,
       baseline_group: baseGroup,
@@ -774,7 +779,8 @@ export function buildStructuredReportEvidence(
 
     output.compute = {
       total_wall_time_sec: round6(totalWall),
-      total_gpu_hours: round6(totalWall / 3600),
+      total_gpu_hours: round6(enrichedRows.reduce((sum, row) =>
+        sum + (row.wall_time_sec ?? 0) * (latestJobByRun.get(row.id)?.device_ids?.length ?? 0), 0) / 3600),
       mean_wall_time_sec: wallTimes.length > 0 ? round6(totalWall / wallTimes.length) : null,
       overall_peak_vram_mib: vrams.length > 0 ? Math.max(...vrams) : null,
       mean_gpu_util_pct:

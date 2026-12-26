@@ -507,6 +507,17 @@ export async function dispatchMcpRequest(
   });
 
   try {
+    // Do not let a direct metric request bypass the search packet split boundary.
+    const requestedRuns = [args.run_id, args.candidate_run_id, ...[args.run_ids, args.baseline_run_ids,
+      args.candidate_run_ids].flatMap(ids => Array.isArray(ids) ? ids : [])]
+      .filter((id): id is string => typeof id === 'string' && !!id.trim());
+    if (requestedRuns.length && ['mlstack_run_show', 'mlstack_run_metrics', 'mlstack_compare',
+        'mlstack_report_data', 'mlstack_run_diagnostics', 'mlstack_logs', 'mlstack_decision_report',
+        'mlstack_decision_preview', 'mlstack_checkpoint_eval'].includes(canonicalToolName)) {
+      const resolved = await host.resolveProject(args);
+      if (host.withReadStore(resolved.projectRoot, store => requestedRuns.some(id =>
+          evaluationRole(store.run(id.trim()).spec) !== 'validation'))) return errTool('Protected evaluation is unavailable to research tools');
+    }
     if (host.handleExtraTool) {
       const handled = await host.handleExtraTool(canonicalToolName, args, id, okTool, errTool);
       if (handled) return handled;
@@ -1237,7 +1248,7 @@ export async function dispatchMcpRequest(
         return okTool({
           project_root: resolved.projectRoot,
           imported: true,
-          run: imported,
+          run: evaluationRole(imported.spec) === 'validation' ? imported : { id: imported.id, protected: true },
         });
       }
 
