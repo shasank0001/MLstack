@@ -8,7 +8,7 @@ import { Store } from '../src/store.js';
 import { ingest, propose, runDirectory } from '../src/core.js';
 import { approveAutonomousStudy, createAutonomousStudy, importExternalRun, proposeStudyUnlock } from '@mlstack/engine';
 import { runMlctl } from '../mlctl.js';
-import { fixture, spec, settled, commitGitFixture } from './fixtures.js';
+import { fixture, spec, settled, until, commitGitFixture } from './fixtures.js';
 
 process.env.MLSTACK_PYTHON = '/nonexistent/mlstack-mlctl-tests';
 
@@ -86,10 +86,7 @@ test('mlctl --json runs all core commands with daemon-independent WAL reads and 
       const store2 = new Store(root, { readOnly: true });
       try {
         await settled(store2, p2.run.id);
-        const deadline = Date.now() + 5000;
-        while (Date.now() < deadline && store2.run(p2.run.id).sink_status?.mlflow?.status === 'pending') {
-          await new Promise(resolve => setTimeout(resolve, 50));
-        }
+        await until(() => store2.run(p2.run.id).sink_status?.mlflow?.status !== 'pending', 5000);
       } finally { store2.close(); }
 
       // Check read-only WAL commands do not mutate ledger.db mtime.
