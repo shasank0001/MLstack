@@ -132,6 +132,34 @@ Apply prepares the candidate in a private checkout and publishes a new review br
 }
 ```
 
+## Research findings and protected evaluation
+
+Use `mlctl study step "$study" --json` after a restart or provider change. The study hypothesis, contract objective and path and budget constraints persist across turns. Steering is delivered once. The `research` section reconstructs up to eight recent observations and six unresolved attempts in the current protocol epoch, each linked to a run ID. A failed setup leaves the question open. An `execution_only` result verifies the measured run. To verify a particular change such as a mixup coefficient, declare a startup check that reads the effective training configuration.
+
+Use `mlctl study show "$study" --json` to inspect `evidence`. The same record appears in MCP study details, structured reports and decision reports. It distinguishes the original baseline, the current winner and the exact groups in the latest promotion decision. A rejected promotion records its reasons and leaves the winner unchanged. A dry run makes no record. An incomplete comparison lists exclusions and omits the estimate. Earlier decisions remain in `study.comparison_decided` events.
+
+### Declaring an objective
+
+Add one objective to the study contract before approval. Declare the quality metric and direction in both cases.
+
+- `"objective": {"kind":"quality_at_fixed_time","seconds":420}` compares final quality at a measured 420 seconds. Set `max_wall_time_sec` to 420. Both the configured cap and the recorded elapsed time must equal 420 seconds. Early or late measurements do not qualify. No interpolation or rounding tolerance is applied.
+- `"objective": {"kind":"compute_at_quality","threshold":0.9}` minimizes measured wall seconds for completed runs satisfying the final quality threshold. For maximization the score must be at least 0.9. For minimization it must be at most 0.9. A missed target or missing time blocks the comparison. No first-crossing time is inferred from step numbers.
+
+Wall time includes unsuccessful attempts when timing is available. GPU hours count allocated devices times measured elapsed time. The cost records separate search seeds, confirmations, evaluations and external evidence. Inspect uncertainty, matching, split use and budget warnings before drawing conclusions. Imported scores cannot establish an Engine-verified winner, even if the source describes them as reproduced.
+
+### Freezing finalists for an external test
+
+Keep final labels and evaluator credentials on a separate host or account inaccessible to training and research agents. MLStack blocks managed launches against declared test and holdout splits. A split name that identifies a final test remains protected even with an explicit validation role. The software cannot detect undeclared test labels embedded in training data.
+
+After reviewing validation evidence, finish the study and freeze the exact run IDs once. This closes the study to further training and reselection.
+
+```bash
+mlctl study complete "$study"
+mlctl study freeze-finalists "$study" --runs "$run_a,$run_b" --json
+```
+
+Supply the frozen run IDs, source digests, parameters, seeds and checkpoint references to the authorized external evaluator. Verify the artifacts there before running the test. Import only aggregate metrics using `mlctl run import --study "$study" --file result.json`. Set `parent_run_id` to the frozen run ID and declare `split_role` as `test` or `holdout`. Include the matching `source_digest`, dataset and seed. If a checkpoint was recorded, the freeze selects the highest step and requires its `checkpoint_sha256` on import. These checks bind the submission to the manifest. They cannot attest to execution on the external host. Each import records split use. Historical holdout imports before a freeze also count as prior use. They provide no evidence of a fresh blind test. Keep raw labels, examples and per-example predictions outside the project.
+
 ## Key v1.1–v1.2 Capabilities
 
 - **Linux Sandbox (`sandbox.mode: "auto" | "required" | "off"`):** Uses unprivileged `bubblewrap` (`--ro-bind / /`, `--unshare-net`, read-only `immutable_paths` & `symlink_caches`, read-only worktree during Phase 2 `eval`, NVIDIA/DRI GPU passthrough) plus optional `systemd-run --user --scope` cgroups v2 (`MemoryMax`, `CPUQuota`, `TasksMax`).
