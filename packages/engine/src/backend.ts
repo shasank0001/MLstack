@@ -1,3 +1,4 @@
+import { alive } from './process.js';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { hostname } from 'node:os';
@@ -46,4 +47,16 @@ export function visibleDeviceIds(): string[] | null {
   if (!raw) return null;
   const parts = raw.split(',').map(s => s.trim()).filter(Boolean);
   return parts.length > 0 ? parts : null;
+}
+
+export function reconcileLocalJob(store: Store, job: Job): Job | null {
+  if (!['queued', 'starting', 'running'].includes(job.status)) return null;
+  if (job.status === 'queued' && Date.now() - Date.parse(job.created_at) < 15000) return null;
+  if (job.backend && job.backend !== 'local') return null;
+  if (alive(job.worker)) return null;
+  job.status = 'unreconciled';
+  job.lease = null;
+  job.reason = alive(job.child) ? 'Supervisor is missing but the recorded child is alive; manual inspection required.' : 'No live supervisor identity could be verified. Outcome is unknown; no automatic relaunch.';
+  const run = store.run(job.run_id); run.status = 'unknown'; store.putJob(job); store.put('runs', run); store.event('job.unreconciled', job.id, { reason: job.reason });
+  return job;
 }

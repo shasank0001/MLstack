@@ -326,6 +326,18 @@ test('R3 keeps one history and budget through assisted review, autonomous execut
     assert.throws(() => approveAutonomousStudy(store, id, { expectedTransitionId: stale }), /workflow changed/i);
     assert.throws(() => engine.transitionStudyWorkflow(store, id, 'interactive', { expectedTransitionId: stale }), /workflow changed/i);
     approveAutonomousStudy(peer, id);
+    const { runAutoModeStudy } = await import('@mlstack/autonomy');
+    const staleTurn = await runAutoModeStudy(store, id, {
+      name: 'pause-resume',
+      async runTurn() {
+        engine.pauseStudy(peer, id);
+        engine.resumeStudy(peer, id);
+        return { status: 'proposed', summary: 'stale', transcriptRef: null,
+          proposedRunSpec: { name: 'stale', metric: spec.metric, direction: spec.direction, protocol: spec.protocol } };
+      },
+    }, { maxTurns: 1 });
+    assert.deepEqual(staleTurn.dispatched_runs, []);
+    assert.equal(staleTurn.turns_executed, 1);
     const reloaded = new Store(f.root);
     try {
       assert.equal(engine.getStudyHandoffStatus(reloaded, id).authority_mode, 'bounded_study_grant');
@@ -342,11 +354,12 @@ test('R3 keeps one history and budget through assisted review, autonomous execut
       assert.equal((await settled(peer, run.id)).status, 'completed');
       engine.pauseStudy(peer, id);
       engine.steerStudy(peer, id, 'Review this candidate');
-      engine.releaseStudyControllerLease(reloaded, id, 'client', owner.lease_token);
+      assert.ok(engine.getStudyControllerLease(peer, id));
       const usage = engine.studyBudgetUsage(peer, id);
       assert.equal(usage.runs_used, 1);
       const review = engine.transitionStudyWorkflow(store, id, 'interactive');
       assert.equal(review.handoff.authority_mode, 'per_run');
+      assert.equal(review.handoff.controller_lease, null);
       assert.deepEqual(review.handoff.original_baseline_run_ids, [baseline.id]);
       assert.deepEqual(engine.studyBudgetUsage(reloaded, id), usage);
       assert.deepEqual(engine.getStudyHandoffStatus(peer, id).transitions, review.handoff.transitions);

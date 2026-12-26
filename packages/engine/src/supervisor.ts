@@ -12,7 +12,7 @@ import { selectedArtifactPath } from './artifacts.js';
 import { assertAutonomousRunMatchesStudy, assertAutonomousStudyReady, verifyWorktreeLocks } from './study.js';
 import { archiveRunDiff, commitWorktreeSnapshot, gitRefExists } from './worktree.js';
 import { alive, identity, readProcessStat } from './process.js';
-import { localNodeId, type ExecutionBackend } from './backend.js';
+import { reconcileLocalJob, localNodeId, type ExecutionBackend } from './backend.js';
 import { allocateSlotForRun } from './scheduler.js';
 import { probeSandboxCapabilities, type SandboxCapabilities } from './sandbox.js';
 import { verifyCheckpointRef } from './evidence.js';
@@ -136,17 +136,7 @@ export const localPosixBackend: ExecutionBackend = {
   isJobAlive(job: Job): boolean {
     return alive(job.worker);
   },
-  reconcileJob(store: Store, job: Job): Job | null {
-    if (!['queued', 'starting', 'running'].includes(job.status)) return null;
-    if (job.status === 'queued' && Date.now() - Date.parse(job.created_at) < 15000) return null;
-    if (job.backend && job.backend !== 'local') return null;
-    if (alive(job.worker)) return null;
-    job.status = 'unreconciled';
-    job.lease = null;
-    job.reason = alive(job.child) ? 'Supervisor is missing but the recorded child is alive; manual inspection required.' : 'No live supervisor identity could be verified. Outcome is unknown; no automatic relaunch.';
-    const run = store.run(job.run_id); run.status = 'unknown'; store.putJob(job); store.put('runs', run); store.event('job.unreconciled', job.id, { reason: job.reason });
-    return job;
-  },
+  reconcileJob: reconcileLocalJob,
 };
 
 function isStaleLaunchLock(lockPath: string): boolean {
@@ -463,13 +453,14 @@ export function launch(store: Store, runId: string, options: LaunchOptions = {})
       throw new Error('Approve this managed run before launching it');
     }
     const initialStudy = store.study(initialRun.study_id);
-    if ((initialRun.approval_transition_id ?? null) !== (initialStudy.last_transition?.id ?? null)) {
-      throw new Error('Study workflow changed since run approval. Review again.');
-    }
     let preparedDiffStats = initialRun.diff_stats ?? null;
     let preparedProvenance = initialRun.provenance;
     let preparedDigest = initialRun.approval_digest;
 
+    if (initialStudy.pending_unlock) throw new Error('Study is paused awaiting unlock approval');
+    if ((initialRun.approval_transition_id ?? null) !== (initialStudy.last_transition?.id ?? null)) {
+      throw new Error('Study workflow changed since run approval. Review again.');
+    }
     if (initialStudy.mode === 'autonomous') {
       assertAutonomousStudyReady(store, initialStudy, {
         runPurpose: initialRun.spec.purpose ?? null,

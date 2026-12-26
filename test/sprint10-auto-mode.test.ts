@@ -328,18 +328,11 @@ writeFileSync(process.env.MLSTACK_METRICS_PATH, JSON.stringify({
         name: 'mock-steering-agent',
         async runTurn(req) {
           seenSteeringPrompt = req.prompt;
-          // Prepare a candidate run, edit mutable train.mjs to LR = 0.05 in its worktree, and launch it
-          const cand = prepareAutonomousRun(store, study.id, {
-            name: 'steered-lr005',
-            parent_run_id: baseRun.id,
-            seed: 2,
-          });
-          winningRunId = cand.id;
-          const wtTrain = join(root, cand.worktree_path!, 'train.mjs');
-          writeFileSync(wtTrain, originalTrainCode.replace('const LR = 0.01;', 'const LR = 0.05;'));
-          launch(store, cand.id);
+          // The agent edits its scratch worktree. Only the controller can spend the slot.
+          writeFileSync(join(req.worktreeDir, 'train.mjs'), originalTrainCode.replace('const LR = 0.01;', 'const LR = 0.05;'));
           return {
-            summary: 'Applied user steering (LR=0.05) and launched steered-lr005',
+            proposedRunSpec: { name: 'steered-lr005', parent_run_id: baseRun.id, seed: 2 },
+            summary: 'Proposed steered-lr005',
             status: 'completed',
             transcriptRef: null,
           };
@@ -368,13 +361,14 @@ writeFileSync(process.env.MLSTACK_METRICS_PATH, JSON.stringify({
 
       const resumedResult = await runAutoModeStudy(store, study.id, steeringAdapter, {
         maxTurns: 1,
-        autoDispatchProposals: false,
+        autoDispatchProposals: true,
         waitForDrain: true,
         pollIntervalMs: 40,
       });
       assert.equal(resumedResult.turns_executed, 1);
       assert.match(seenSteeringPrompt, /## User Steering Guidance/);
       assert.match(seenSteeringPrompt, /Try LR = 0\.05 to improve val_acc/);
+      winningRunId = resumedResult.dispatched_runs[0]?.run_id ?? '';
       assert.ok(winningRunId);
       assert.equal(store.run(winningRunId).status, 'completed');
 

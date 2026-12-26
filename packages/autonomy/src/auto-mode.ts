@@ -703,6 +703,7 @@ async function runAutoModeStudyWithLease(
               },
               {
                 controllerLeaseToken,
+                expectedTransitionId: freshStudy.last_transition?.id ?? null,
                 nowMs: currentNowMs(),
                 grantStoreDir: options.grantStoreDir,
                 sandboxCapabilities: options.sandboxCapabilities,
@@ -997,6 +998,7 @@ async function runAutoModeStudyWithLease(
       continue;
     }
 
+    const turnTransitionId = packet.handoff?.last_transition?.id ?? null;
     const runsBeforeTurn = store.runsForStudy(studyId).length;
     const deliveredSteeringIds = (packet.steering_notes ?? []).map(n => n.id);
 
@@ -1111,7 +1113,7 @@ async function runAutoModeStudyWithLease(
       }
 
       const abortedAfterTurn = Boolean(options.signal?.aborted);
-      const postTurnExecutable = canExecuteStudy(studyAfterTurn);
+      const postTurnExecutable = canExecuteStudy(studyAfterTurn) && (studyAfterTurn.last_transition?.id ?? null) === turnTransitionId;
 
       // Never consume steering notes or dispatch proposals after stop/abort or when study is no longer active.
       if (
@@ -1238,6 +1240,7 @@ async function runAutoModeStudyWithLease(
             // BEFORE committing the run to SQLite (zero orphaned runs or budget leaks on patch conflicts).
             const run = prepareAutonomousRun(store, studyId, preparedInput, {
               controllerLeaseToken,
+              expectedTransitionId: turnTransitionId,
               patch: verifiedTurnPatch,
               nowMs: currentNowMs(),
               grantStoreDir: options.grantStoreDir,

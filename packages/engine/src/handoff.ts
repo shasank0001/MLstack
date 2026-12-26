@@ -13,6 +13,7 @@ import {
   getStudyControllerLease,
   listStudyTransitions,
   recordStudyTransition,
+  retirePausedController,
   resolveStudyExecutionAuthority,
   snapshotStudyTransitionState,
   StudyTransitionError,
@@ -129,7 +130,7 @@ function evaluateTargetTransition(
       reason: `Study ${study.id} is terminal (status: ${status}).`,
     };
   }
-  if (controllerLease) {
+  if (controllerLease && !(study.status === 'paused' && target !== 'autonomous')) {
     return {
       target,
       allowed: false,
@@ -413,6 +414,7 @@ export function previewStudyContract(
 }
 
 export interface AttachStudyContractOptions {
+  expectedTransitionId?: string | null;
   actor?: string;
   reason?: string;
   nowMs?: number;
@@ -436,6 +438,9 @@ export function attachStudyContract(
   const nowMs = options.nowMs ?? Date.now();
   const validated = validateAutonomousStudyConfig(contractInput);
   const initialStudy = store.study(studyId);
+  if (options.expectedTransitionId !== undefined && (initialStudy.last_transition?.id ?? null) !== options.expectedTransitionId) {
+    throw new StudyTransitionError('controller_conflict', 'Study workflow changed. Refresh before saving a draft.');
+  }
   const status = initialStudy.status ?? 'active';
   if (status === 'stopped' || status === 'completed') {
     throw new StudyTransitionError('study_terminal', `Cannot attach contract to terminal study ${studyId} (status: ${status}).`);
@@ -474,6 +479,10 @@ export function attachStudyContract(
       }
       assertNoConflictingControllerLease(store, studyId, undefined, nowMs);
 
+      const jobs = collectStudyJobs(store, studyId, nowMs);
+      if (study.config && (jobs.active_job_ids.length || jobs.queued_job_ids.length || jobs.unreconciled_job_ids.length)) {
+        throw new StudyTransitionError('unreconciled_jobs_present', 'Wait for existing jobs before replacing their contract.');
+      }
       const priorState = snapshotStudyTransitionState(store, study, {
         nowMs,
         grantStoreDir: options.grantStoreDir,
@@ -488,7 +497,7 @@ export function attachStudyContract(
       if (resolved.rootRunId && !study.root_run_id) {
         study.root_run_id = resolved.rootRunId;
       }
-      if (resolved.rootRunId && !study.adopted_baseline_run_id) {
+      if (resolved.rootRunId && !initialStudy.config && !study.adopted_baseline_run_id) {
         study.adopted_baseline_run_id = resolved.rootRunId;
       }
       if ((!study.baseline_run_ids || study.baseline_run_ids.length === 0) && resolved.rootRunId) {
@@ -498,7 +507,6 @@ export function attachStudyContract(
         study.original_baseline_run_ids = [...resolved.originalBaselineIds];
       }
 
-      const jobs = collectStudyJobs(store, studyId, nowMs);
       const transition = recordStudyTransition(store, study, {
         priorState,
         actor: options.actor ?? 'user',
@@ -538,6 +546,7 @@ export function attachStudyContract(
 }
 
 export interface SelectAssistedCandidateOptions {
+  expectedTransitionId?: string | null;
   actor?: string;
   reason?: string;
   nowMs?: number;
@@ -565,6 +574,9 @@ export function selectAssistedCandidate(
   reconcile(store, localPosixBackend);
   const nowMs = options.nowMs ?? Date.now();
   const initialStudy = store.study(studyId);
+  if (options.expectedTransitionId !== undefined && (initialStudy.last_transition?.id ?? null) !== options.expectedTransitionId) {
+    throw new StudyTransitionError('controller_conflict', 'Study workflow changed. Refresh before saving a draft.');
+  }
   const status = initialStudy.status ?? 'active';
   if (status === 'stopped' || status === 'completed') {
     throw new StudyTransitionError('study_terminal', `Cannot create assisted draft on terminal study ${studyId} (status: ${status}).`);
@@ -742,6 +754,9 @@ export function transitionStudyWorkflow(
       grantStoreDir: options.grantStoreDir,
     });
     const priorWorkflow = priorState.workflow_mode;
+    if (lease && study.status === 'paused' && targetMode !== 'autonomous') {
+      retirePausedController(store, studyId);
+    }
 
     if (targetMode === 'autonomous') {
       study.workflow_mode = 'autonomous';

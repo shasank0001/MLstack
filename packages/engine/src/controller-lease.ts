@@ -237,6 +237,13 @@ export function releaseStudyControllerLease(
   });
 }
 
+/** Called under the handoff write transaction. A paused controller can no longer dispatch. */
+export function retirePausedController(store: Store, studyId: string): void {
+  if (store.study(studyId).status !== 'paused') throw new Error('Controller must be paused before handoff');
+  store.deleteMeta(leaseKey(studyId));
+  store.event('study.controller_released', studyId, { reason: 'Paused study returned to manual review' });
+}
+
 export function assertDispatchLease(store: Store, studyId: string, token?: string, nowMs = Date.now()): void {
   const lease = parsePersistedLease(store.getMeta(leaseKey(studyId)));
   if (lease && isPersistedLeaseLive(lease, nowMs)) {

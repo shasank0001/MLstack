@@ -25,7 +25,8 @@ import {
   type StudyStatus,
 } from '@mlstack/contracts';
 import { Store, id, now } from './store.js';
-import { assertDispatchLease, recordStudyTransition, snapshotStudyTransitionState } from './controller-lease.js';
+import { reconcileLocalJob } from './backend.js';
+import { StudyTransitionError, assertDispatchLease, recordStudyTransition, snapshotStudyTransitionState } from './controller-lease.js';
 import { resolveHostMachineId } from './backend.js';
 import { comparisonFacts, finalPrimaryMetric, metricPoints } from './core.js';
 import { verifyCheckpointRef } from './evidence.js';
@@ -1632,6 +1633,13 @@ export function approveAutonomousStudy(
     nowMs?: number;
   },
 ): Study {
+  // Persist reconciliation even if the subsequent grant is refused.
+  store.transaction(() => {
+    for (const run of store.runsForStudy(studyId)) {
+      const job = store.jobFor(run.id);
+      if (job) reconcileLocalJob(store, job);
+    }
+  });
   return store.transaction(() => {
     const study = store.study(studyId);
     if (!study.config || !study.base_ref) {
@@ -1645,6 +1653,9 @@ export function approveAutonomousStudy(
       throw new Error('Study is paused awaiting unlock approval; resolve unlock first');
     }
     assertDispatchLease(store, studyId, undefined, options?.nowMs);
+    if (store.runsForStudy(studyId).some(run => store.jobFor(run.id)?.status === 'unreconciled')) {
+      throw new StudyTransitionError('unreconciled_jobs_present', 'Resolve unreconciled jobs before approving autonomous control.');
+    }
     if (study.status === 'completed' || study.status === 'stopped') throw new Error('Cannot approve a terminal study');
     if (expected && (study.last_transition?.id ?? null) !== (expected.expectedTransitionId ?? null)) {
       throw new Error('Study workflow changed while approval was pending. Review and approve again.');
@@ -1830,15 +1841,8 @@ export function studyBudgetUsage(store: Store, studyId: string): {
   total_wall_time_sec: number;
 } {
   const study = store.study(studyId);
-  // Exclude explicitly adopted / original baseline runs, never promoted autonomous candidates.
-  const excludedBaselineIds = new Set<string>(
-    study.original_baseline_run_ids && study.original_baseline_run_ids.length > 0
-      ? study.original_baseline_run_ids
-      : study.adopted_baseline_run_id
-        ? [study.adopted_baseline_run_id]
-        : [],
-  );
-  const runs = store.list<Run>('runs').filter(r => r.study_id === studyId && !excludedBaselineIds.has(r.id) &&
+  // Promotion changes lineage only. It must never refund a charged candidate.
+  const runs = store.runsForStudy(studyId).filter(r => r.id !== study.adopted_baseline_run_id &&
     !(r.status === 'proposed' && r.annotations?.assisted_selection));
   let totalWallSec = 0;
   let confirmationsUsed = 0;
@@ -2434,6 +2438,7 @@ export function prepareAutonomousRun(
   options: {
     patch?: string | null;
     controllerLeaseToken?: string;
+    expectedTransitionId?: string | null;
     nowMs?: number;
     grantStoreDir?: string;
     sandboxCapabilities?: SandboxCapabilities;
@@ -2441,6 +2446,9 @@ export function prepareAutonomousRun(
 ): Run {
   const study = store.study(studyId);
   assertDispatchLease(store, studyId, options.controllerLeaseToken, options.nowMs);
+  if (options.expectedTransitionId !== undefined && (study.last_transition?.id ?? null) !== options.expectedTransitionId) {
+    throw new Error('Study workflow changed during provider turn');
+  }
   assertAutonomousStudyReady(store, study, {
     checkNewRunCap: true,
     runPurpose: input.purpose ?? null,
