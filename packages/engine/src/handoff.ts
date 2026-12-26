@@ -1,3 +1,4 @@
+import { evaluationRole } from '@mlstack/contracts';
 import { execFileSync } from 'node:child_process';
 import {
   resolveStudyWorkflowMode,
@@ -259,6 +260,7 @@ function resolveContractBaseCommit(
     if (baseRun.status !== 'completed') {
       throw new Error(`Contract root_run_id ${candidateRootId} must be a completed run (got ${baseRun.status})`);
     }
+    if (evaluationRole(baseRun.spec) !== 'validation') throw new Error('Protected results cannot anchor search');
     if ((baseRun.protocol_epoch ?? 1) !== studyEpoch) {
       throw new Error(
         `Contract root_run_id ${candidateRootId} protocol_epoch (${baseRun.protocol_epoch ?? 1}) must match study protocol_epoch (${studyEpoch})`,

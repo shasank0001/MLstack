@@ -1,3 +1,4 @@
+import { evaluationRole } from '@mlstack/contracts';
 import { assertDispatchLease } from './controller-lease.js';
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, openSync, closeSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -201,6 +202,8 @@ export interface LaunchOptions {
 // precondition or slot allocation must roll back the entire queue operation.
 function queueApprovedJob(store: Store, study: Study, run: Run, options: LaunchOptions): Job {
   assertDispatchLease(store, study.id, options.controllerLeaseToken, options.nowMs);
+  if (study.finalists || evaluationRole(run.spec) !== 'validation')
+    throw new Error('Protected evaluation requires frozen finalists and an external evaluator');
   const runId = run.id;
   if (existsSync(metricsPath(store, run))) throw new Error('Metrics output already exists. Use a new output path to avoid stale evidence.');
   if (run.spec.checkpoint_ref) {

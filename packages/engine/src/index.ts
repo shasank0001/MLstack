@@ -27,3 +27,4 @@ export * from './handoff.js';
 export * from './remote-approval.js';
 export * from './inspection.js';
 export * from './worker.js';
+export * from './finalists.js';

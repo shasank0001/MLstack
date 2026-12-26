@@ -1,3 +1,4 @@
+import { evaluationRole } from '@mlstack/contracts';
 import { realpathSync, existsSync, mkdirSync, readFileSync, writeFileSync, copyFileSync, statSync } from 'node:fs';
 import { join, dirname, relative } from 'node:path';
 import {
@@ -466,7 +467,7 @@ export function ingest(store: Store, runId: string): { status: string; points: n
         const splitDigest = current.spec.split_digest ?? current.spec.protocol.split;
         const isEvalRun = resolveJobKind(current.spec) === 'eval' || Boolean(current.spec.eval_command?.length);
         if (current.status === 'completed' && isEvalRun && datasetVersion && splitDigest) {
-          const role = inferSplitRole(current.spec.protocol.split, current.spec.split_role);
+          const role = evaluationRole(current.spec);
           store.recordEvalPeek(datasetVersion, splitDigest, role, current.id);
         }
       });
@@ -510,7 +511,7 @@ export function ingest(store: Store, runId: string): { status: string; points: n
       const splitDigest = current.spec.split_digest ?? current.spec.protocol.split;
       const observedPrimary = doc.metrics.some(p => p.name === current.spec.metric);
       if (datasetVersion && splitDigest && (observedPrimary || current.status === 'completed')) {
-        const role = inferSplitRole(current.spec.protocol.split, current.spec.split_role);
+        const role = evaluationRole(current.spec);
         store.recordEvalPeek(datasetVersion, splitDigest, role, current.id);
       }
     });
@@ -669,6 +670,14 @@ export function importExternalRun(store: Store, studyId: string, input: unknown)
   };
   store.transaction(() => {
     store.put('runs', run);
+    const role = evaluationRole(run.spec);
+    const fresh = store.study(studyId);
+    if (fresh.finalists && (role === 'validation' || fresh.finalists.protocol_epoch !== run.protocol_epoch ||
+        !fresh.finalists.runs.some(f => f.run_id === run.parent_run_id)))
+      throw new Error('After freeze only protected imports linked to a frozen finalist are allowed');
+    if (role !== 'validation') {
+      store.recordEvalPeek(run.spec.protocol.dataset ?? 'unknown', run.spec.split_digest ?? run.spec.protocol.split ?? 'unknown', role, run.id);
+    }
     store.event('run.imported', run.id, {
       study_id: studyId,
       evidence_provenance: run.evidence_provenance,

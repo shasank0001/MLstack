@@ -23,7 +23,7 @@ import {
   type TieBreakerDiff,
 } from '@mlstack/evaluate';
 
-function loadExperimentResult(store: Store, run: Run, needMetrics = true): ExperimentResult {
+export function loadExperimentResult(store: Store, run: Run, needMetrics = true): ExperimentResult {
   let metrics: MetricPoint[] | undefined;
   let metricsError: string | null = null;
   if (needMetrics && run.ingestion === 'complete') {
@@ -125,8 +125,8 @@ export function compareRunsStatistical(
   });
 }
 
-export function buildRunTree(store: Store, studyId?: string): RunTreeNode[] {
-  const runs = studyId ? store.runsForStudy(studyId) : store.list<Run>('runs');
+export function buildRunTree(store: Store, studyId?: string, visibleRuns?: Run[]): RunTreeNode[] {
+  const runs = visibleRuns ?? (studyId ? store.runsForStudy(studyId) : store.list<Run>('runs'));
   const results = runs.map(run => {
     const hasSummary = run.summary_metrics && run.summary_metrics.primary_final !== undefined;
     return loadExperimentResult(store, run, !hasSummary);
@@ -184,6 +184,7 @@ export function evaluateStudyPromotionGate(
       protocol_epoch: currentEpoch,
       root_run_id: resolvedBase.baselineIds[0] ?? null,
       baseline_run_ids: resolvedBase.baselineIds.length > 0 ? resolvedBase.baselineIds : null,
+      objective: study.config?.objective,
       metric: study.config?.metric,
       direction: study.config?.direction,
       promote_after_seeds: study.config?.promote_after_seeds,

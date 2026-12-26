@@ -44,6 +44,7 @@ export interface SandboxExecutionInfo {
 }
 
 export interface AutonomousStudyConfig {
+  objective?: import('@mlstack/contracts').StudyObjective;
   command_template: string[];
   eval_command_template?: string[];
   metric?: string;
@@ -104,6 +105,9 @@ export interface UnlockProposal {
 }
 
 export interface Study extends StudyRecord {
+  finalists?: { version: 1; frozen_at: string; protocol_epoch: number; runs: Array<{
+    run_id: string; source_digest: string; seed: number | null; parameters: unknown; checkpoints: import('@mlstack/contracts').CheckpointRef[];
+  }> };
   /** Frozen when the contract is attached. Changing the parent cannot refund a run. */
   budget_exempt_baseline_id?: string | null;
   config?: AutonomousStudyConfig | null;

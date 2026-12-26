@@ -693,3 +693,24 @@ test('evidence integrity & agent-guided promotion: unpaired seeds, missing basel
   assert.equal(vsReportedBase.eligible, false);
   assert.ok(vsReportedBase.reasons.some(r => /Baseline run .* unverified evidence_provenance=reported/i.test(r)));
 });
+
+test('R5 compares qualified elapsed time and refuses misses, unequal caps and disguised holdouts', () => {
+  const base = makeResult({ id: 'base', seed: 1, value: 0.2, wallSec: 40 });
+  const fast = makeResult({ id: 'fast', seed: 1, value: 0.25, wallSec: 20 });
+  const study = { id: 'study-1', metric: 'val_loss', direction: 'minimize' as const,
+    objective: { kind: 'compute_at_quality' as const, threshold: 0.3 } };
+  const gate = () => evaluatePromotionEligibility({ study, baseline: [base], candidates: [fast], strict_auto: true });
+  assert.equal(gate().eligible, true);
+  assert.equal(gate().delta, -20);
+  study.objective.threshold = 0.23;
+  assert.match(gate().reasons.join(' '), /threshold/);
+  study.objective.threshold = 0.3;
+  fast.run.spec.timeout_seconds = 30;
+  assert.match(gate().reasons.join(' '), /timeout budgets/);
+  const fixed = { ...study, objective: { kind: 'quality_at_fixed_time' as const, seconds: 60 } };
+  assert.match(evaluatePromotionEligibility({ study: fixed, candidates: [fast], baseline: [base] }).reasons.join(' '), /Fixed time/);
+  fast.run.spec.timeout_seconds = 60;
+  fast.run.spec.protocol.split = 'test';
+  fast.run.spec.split_role = 'validation';
+  assert.match(gate().reasons.join(' '), /Protected/);
+});

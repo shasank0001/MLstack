@@ -604,3 +604,25 @@ export function validateSpec(value: unknown): RunSpec {
     ...(s.seed !== undefined ? { seed: s.seed as number } : {}),
   };
 }
+
+/** Explicit metadata can protect an additional split, never downgrade a named final split. */
+export function evaluationRole(spec: Pick<RunSpec, 'protocol' | 'split_role'>): SplitRole {
+  return spec.split_role === 'test' ? 'test'
+    : inferSplitRole(spec.protocol.split) === 'holdout' ? 'holdout'
+    : inferSplitRole(spec.protocol.split, spec.split_role);
+}
+
+export type StudyObjective =
+  | { kind: 'quality_at_fixed_time'; seconds: number }
+  | { kind: 'compute_at_quality'; threshold: number };
+
+export function validateStudyObjective(input: unknown): StudyObjective {
+  const obj = input as Record<string, unknown> | null;
+  if (obj && Object.keys(obj).length === 2) {
+    if (obj.kind === 'quality_at_fixed_time' && typeof obj.seconds === 'number' && Number.isSafeInteger(obj.seconds) && obj.seconds > 0)
+      return { kind: obj.kind, seconds: obj.seconds };
+    if (obj.kind === 'compute_at_quality' && typeof obj.threshold === 'number' && Number.isFinite(obj.threshold))
+      return { kind: obj.kind, threshold: obj.threshold };
+  }
+  throw new Error('Invalid objective. Declare quality_at_fixed_time with positive integer seconds or compute_at_quality with a finite threshold.');
+}

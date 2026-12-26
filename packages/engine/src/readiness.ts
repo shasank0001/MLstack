@@ -197,7 +197,7 @@ export function evaluateStudyReadiness(
         : `Run a managed baseline experiment with structured metrics and adopt it via: mlctl study adopt-baseline ${studyId} --run <run_id>`,
     });
   } else {
-    const prov = resolveEvidenceProvenance(baseRun);
+    const prov = baseRun.kind === 'imported' ? 'imported' : resolveEvidenceProvenance(baseRun);
     const primaryVal = finalPrimaryMetric(store, baseRun);
     if ((baseRun.protocol_epoch ?? 1) !== studyEpoch) {
       checks.push({

@@ -1,3 +1,4 @@
+import { evaluationRole } from '@mlstack/contracts';
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { extname, resolve } from 'node:path';
@@ -166,7 +167,7 @@ export function resolveParentReference(
   const currentEpoch = study.protocol_epoch ?? 1;
   const epochRuns = store
     .runsForStudy(study.id)
-    .filter(r => (r.protocol_epoch ?? 1) === currentEpoch);
+    .filter(r => (r.protocol_epoch ?? 1) === currentEpoch && evaluationRole(r.spec) === 'validation');
 
   const pickGitRef = (run: Run | null): string | null => {
     if (run && (run.protocol_epoch ?? 1) === currentEpoch && run.worktree_branch && gitRefExists(store.root, run.worktree_branch)) {
@@ -264,7 +265,7 @@ export function resolveParentReference(
     let bestRun: Run | null = null;
     let bestVal: number | null = null;
     for (const r of epochRuns) {
-      if (r.status !== 'completed' || resolveJobKind(r.spec) === 'eval') continue;
+      if (r.kind !== 'managed' || r.status !== 'completed' || resolveJobKind(r.spec) === 'eval') continue;
       if (metric && r.spec.metric !== metric) continue;
       const prov = resolveEvidenceProvenance(r);
       if (lower === 'best_verified' && (prov === 'reported' || prov === 'imported')) continue;

@@ -1,3 +1,4 @@
+import { evaluationRole, validateStudyObjective, type StudyObjective } from '@mlstack/contracts';
 import { needsWorkerReview } from './backend.js';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
@@ -468,6 +469,7 @@ export interface CreateAutonomousStudyInput {
   proposal_enforcement?: 'observe' | 'enforce';
   grant_ttl_sec?: number;
   expires_at?: string | null;
+  objective?: StudyObjective;
   reserved_confirmations?: number;
   allowed_tools?: string[];
   allowed_device_ids?: string[];
@@ -521,6 +523,7 @@ export interface ValidatedAutonomousStudyConfig {
   proposal_enforcement?: 'observe' | 'enforce';
   grant_ttl_sec?: number;
   expires_at?: string | null;
+  objective?: StudyObjective;
   reserved_confirmations?: number;
   allowed_tools?: string[];
   allowed_device_ids?: string[];
@@ -1004,6 +1007,10 @@ function validateCommonAutonomousStudyConfig(raw: unknown): ValidatedAutonomousS
     expires_at = cfg.expires_at;
   }
 
+  const objective = cfg.objective === undefined ? undefined : validateStudyObjective(cfg.objective);
+  if (objective?.kind === 'quality_at_fixed_time' && objective.seconds !== cfg.max_wall_time_sec)
+    throw new Error('Fixed time objective must match max_wall_time_sec');
+  if (objective && (!cfg.metric || !cfg.direction)) throw new Error('Objectives require a metric and direction');
   let reserved_confirmations: number | undefined;
   if (cfg.reserved_confirmations !== undefined) {
     if (
@@ -1072,6 +1079,7 @@ function validateCommonAutonomousStudyConfig(raw: unknown): ValidatedAutonomousS
     ...(proposal_enforcement ? { proposal_enforcement } : {}),
     ...(grant_ttl_sec !== undefined ? { grant_ttl_sec } : {}),
     ...(expires_at !== undefined ? { expires_at } : {}),
+    ...(objective ? { objective } : {}),
     ...(reserved_confirmations !== undefined ? { reserved_confirmations } : {}),
     ...(allowed_tools !== undefined ? { allowed_tools } : {}),
     ...(allowed_device_ids !== undefined ? { allowed_device_ids } : {}),
@@ -1256,6 +1264,7 @@ export function createAutonomousStudy(store: Store, input: CreateAutonomousStudy
   let adoptedCommit: string | null = null;
   if (input.root_run_id) {
     const baseline = store.run(input.root_run_id);
+    if (evaluationRole(baseline.spec) !== 'validation') throw new Error('Protected results cannot anchor search');
     if (baseline.status !== 'completed') {
       throw new Error(`Adopted root_run_id must be a completed run (got ${baseline.status})`);
     }
@@ -1322,6 +1331,7 @@ export function setStudyStatus(
 ): Study {
   return store.transaction(() => {
     const study = store.study(studyId);
+    if (study.finalists && nextStatus !== 'completed') throw new Error('Frozen finalist selection closes search');
     if (hasPendingStudyUnlock(study) && nextStatus !== 'stopped') {
       throw new Error(
         nextStatus === 'active'
@@ -1471,6 +1481,7 @@ export function adoptBaselineRun(store: Store, studyId: string, runId: string): 
       throw new Error('Cannot adopt baseline while study is paused awaiting unlock approval');
     }
     const run = store.run(runId);
+    if (study.finalists || evaluationRole(run.spec) !== 'validation') throw new Error('Cannot change baseline after freeze or adopt protected results');
     if (run.status !== 'completed') {
       throw new Error(`Only completed runs can be adopted as study baseline (got ${run.status})`);
     }
@@ -1586,7 +1597,7 @@ export function prepareStudyApproval(
   const enforcementLine = cfg.proposal_enforcement
     ? `\nProposal enforcement: ${cfg.proposal_enforcement}`
     : '';
-  const promoLine = `\nPromotion: promote_after_seeds=${cfg.promote_after_seeds ?? 1}, promote_require_ci=${String(Boolean(cfg.promote_require_ci))}, auto_promote=${String(Boolean(cfg.auto_promote))}, allow_budget_mismatch=${String(Boolean(cfg.allow_budget_mismatch))}`;
+  const promoLine = (cfg.objective ? '\nObjective ' + JSON.stringify(cfg.objective) : '') + `\nPromotion: promote_after_seeds=${cfg.promote_after_seeds ?? 1}, promote_require_ci=${String(Boolean(cfg.promote_require_ci))}, auto_promote=${String(Boolean(cfg.auto_promote))}, allow_budget_mismatch=${String(Boolean(cfg.allow_budget_mismatch))}`;
   const prompt = [
     `Approve autonomous study ${studyId} (${study.title})?`,
     `Host: ${hostId}`,
@@ -1853,7 +1864,7 @@ export function studyBudgetUsage(store: Store, studyId: string, previewBaselineI
   const baselineId = study.budget_exempt_baseline_id !== undefined
     ? study.budget_exempt_baseline_id
     : study.adopted_baseline_run_id ?? previewBaselineId;
-  const runs = store.runsForStudy(studyId).filter(r => (r.id !== baselineId || r.worktree_branch || r.worktree_path) &&
+  const runs = store.runsForStudy(studyId).filter(r => r.kind === 'managed' && (r.id !== baselineId || r.worktree_branch || r.worktree_path) &&
     !(r.status === 'proposed' && r.annotations?.assisted_selection));
   let totalWallSec = 0;
   let confirmationsUsed = 0;
@@ -2475,6 +2486,8 @@ export function prepareAutonomousRun(
   });
   const config = study.config!;
 
+  if (study.finalists || (input.protocol ?? config.protocol) && evaluationRole({ protocol: (input.protocol ?? config.protocol)!, split_role: input.split_role }) !== 'validation')
+    throw new Error('Protected evaluation is external and cannot be dispatched by Auto Mode');
   const isStandaloneEval = input.job_kind === 'eval' || input.purpose === 'eval';
   if (isStandaloneEval && !input.checkpoint_ref) throw new Error('Standalone eval run requires checkpoint_ref');
   if (input.checkpoint_ref) {
@@ -2511,6 +2524,7 @@ export function prepareAutonomousRun(
   let parentRun: Run | null = null;
   if (parentId) {
     parentRun = store.run(parentId);
+    if (evaluationRole(parentRun.spec) !== 'validation') throw new Error('Protected results cannot be training parents');
     // Only branch from parent's worktree if it belongs to the same protocol_epoch;
     // after an unlock bump, branch from the updated study.base_ref so immutable_paths match!
     if ((parentRun.protocol_epoch ?? 1) === currentEpoch && parentRun.worktree_branch && gitRefExists(store.root, parentRun.worktree_branch)) {
@@ -3279,7 +3293,9 @@ export function evaluatePromotionGate(
   }
 
   const candidates = uniqueCandIds.map(id => store.run(id));
+  if (study.config?.objective) reasons.push('Declared objectives require the scientific evaluator');
   for (const run of candidates) {
+    if (evaluationRole(run.spec) !== 'validation' || run.kind === 'imported') reasons.push('Protected or external results cannot be promoted');
     if (run.study_id !== studyId) reasons.push(`Run ${run.id} does not belong to study ${studyId}`);
     if (run.status !== 'completed') reasons.push(`Run ${run.id} is not completed (${run.status})`);
     if (run.ingestion !== 'complete') reasons.push(`Run ${run.id} metrics are not ingested (${run.ingestion})`);
@@ -3356,7 +3372,8 @@ export function evaluatePromotionGate(
         reasons.push(`Baseline run ${bId} is missing or unreadable`);
         continue;
       }
-      const bProv = resolveEvidenceProvenance(bRun);
+      if (evaluationRole(bRun.spec) !== 'validation') reasons.push('Protected results cannot anchor promotion');
+      const bProv = bRun.kind === 'imported' && resolveEvidenceProvenance(bRun) === 'reproduced' ? 'imported' : resolveEvidenceProvenance(bRun);
       if (bProv === 'reported' || bProv === 'imported') {
         if (options?.strictAuto || study.config?.promote_require_ci || bProv === 'reported') {
           reasons.push(
@@ -3374,6 +3391,9 @@ export function evaluatePromotionGate(
     }
   }
 
+  if (options?.strictAuto && !study.config?.allow_budget_mismatch && !reasons.length &&
+      new Set([...baseIds, ...uniqueCandIds].map(id => store.run(id).spec.timeout_seconds)).size > 1)
+    reasons.push('Unattended promotion requires matched timeout budgets');
   if (!isBaselineEstablishment && baseIds.length > 0 && reasons.length === 0) {
     try {
       const compareFn = comparator ?? registeredPromotionComparator ?? defaultPromotionComparison;
@@ -3504,12 +3524,14 @@ export function promoteCandidate(
   // C1 & R1: Evaluate promotion eligibility atomically INSIDE the SQLite write transaction so
   // concurrent workers or protocol unlocks cannot interleave between eligibility check and write,
   // and require explicit `allowBaselineEstablishment` intent (never silently diverging from dry-run).
-  return store.transaction(() => {
+  const result = store.transaction(() => {
     const gate = evaluatePromotionGate(store, studyId, candidateRunIds, baselineRunIds, comparator, options);
-    if (!gate.eligible || !gate.promoted_run_id) {
-      throw new Error(`Promotion gate failed: ${gate.reasons.join('; ')}`);
-    }
     const current = store.study(studyId);
+    store.event('study.comparison_decided', studyId, {
+      version: 1, protocol_epoch: current.protocol_epoch ?? 1, gate,
+    });
+    if (!gate.eligible || !gate.promoted_run_id) return { study: current, gate };
+    if (current.finalists) throw new Error('Frozen finalist selection closes promotion');
     const previousRoot = current.root_run_id ?? null;
     const previousBaselineRunIds =
       gate.baseline_run_ids.length > 0
@@ -3541,6 +3563,9 @@ export function promoteCandidate(
     });
     return { study: current, gate };
   });
+  if (!result.gate.eligible || !result.gate.promoted_run_id)
+    throw new Error(`Promotion gate failed: ${result.gate.reasons.join('; ')}`);
+  return result;
 }
 
 export interface StudyBaselineAndPromotedGroups {
@@ -3569,7 +3594,7 @@ export function resolveStudyBaselineAndPromotedGroups(
         return false;
       }
       if ((r.protocol_epoch ?? 1) !== epoch) return false;
-      if (resolveJobKind(r.spec) === 'eval') return false;
+      if (resolveJobKind(r.spec) === 'eval' || evaluationRole(r.spec) !== 'validation') return false;
       return true;
     } catch {
       return false;
@@ -3592,6 +3617,7 @@ export function resolveStudyBaselineAndPromotedGroups(
     return out;
   };
 
+  const original = uniqueValid(study.original_baseline_run_ids, true);
   const promoEvents = store
     .events({ aggregate_id: studyId, type: 'study.candidate_promoted', limit: 500 })
     .map(ev => (ev.payload && typeof ev.payload === 'object' ? (ev.payload as Record<string, unknown>) : null))
@@ -3646,6 +3672,7 @@ export function resolveStudyBaselineAndPromotedGroups(
       }
     }
 
+    if (original.length) baselineRunIds = original;
     const latestCandIds = uniqueValid(
       Array.isArray(latest.candidate_run_ids)
         ? (latest.candidate_run_ids as string[])
@@ -3670,7 +3697,7 @@ export function resolveStudyBaselineAndPromotedGroups(
     }
   }
 
-  let baselineRunIds = uniqueValid(study.baseline_run_ids, true);
+  let baselineRunIds = original.length ? original : uniqueValid(study.baseline_run_ids, true);
   if (baselineRunIds.length === 0) {
     const singleBase = study.root_run_id ?? study.adopted_baseline_run_id ?? null;
     if (singleBase && isValidEpochRun(singleBase, true)) {
@@ -3728,7 +3755,7 @@ export function findPromotableCandidates(
   const runs = store.list<Run>('runs').filter(r => {
     const prov = resolveEvidenceProvenance(r);
     return (
-      r.study_id === studyId &&
+      r.study_id === studyId && evaluationRole(r.spec) === 'validation' && r.kind === 'managed' &&
       r.status === 'completed' &&
       r.ingestion === 'complete' &&
       prov !== 'reported' &&
@@ -3742,9 +3769,10 @@ export function findPromotableCandidates(
   });
 
   const byDigest = new Map<string, { run: Run; val: number }[]>();
+  const compute = study.config?.objective?.kind === 'compute_at_quality';
   for (const run of runs) {
-    const val = finalPrimaryMetric(store, run);
-    if (val === null) continue;
+    const val = compute ? run.summary_metrics?.wall_time_sec ?? run.diagnostics?.wall_time_sec : finalPrimaryMetric(store, run);
+    if (val == null) continue;
     const digest = run.provenance!.source_digest;
     const bucket = byDigest.get(digest) ?? [];
     bucket.push({ run, val });
@@ -3754,8 +3782,8 @@ export function findPromotableCandidates(
   const candidates: PromotableCandidate[] = [];
   for (const [digest, entries] of byDigest.entries()) {
     if (entries.some(e => baselineSet.has(e.run.id))) continue;
-    const direction = entries[0]!.run.spec.direction;
-    const metric = entries[0]!.run.spec.metric;
+    const direction = compute ? 'minimize' : entries[0]!.run.spec.direction;
+    const metric = compute ? 'wall_time_sec' : entries[0]!.run.spec.metric;
     // Place the best individual seed first so promoted_run_id points to the strongest replicate.
     const sorted = [...entries].sort((a, b) => (direction === 'maximize' ? b.val - a.val : a.val - b.val));
     const runIds = sorted.map(e => e.run.id);
