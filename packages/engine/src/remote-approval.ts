@@ -618,6 +618,7 @@ export function mintRemoteApprovalChallenge(
         expected_protocol_epoch: protocolEpoch,
         expected_source_digest: prepared.sourceDigest,
         expected_approval_digest: prepared.approvalDigest,
+        expected_transition_id: prepared.study.last_transition?.id ?? null,
         expected_spec_sha256: sha256Hex(JSON.stringify(prepared.run.spec)),
       };
       break;
@@ -669,6 +670,7 @@ export function mintRemoteApprovalChallenge(
           : {}),
         expected_immutable_digest: prepared.immutableDigest,
         expected_approval_digest: prepared.approvalDigest,
+        expected_transition_id: prepared.study.last_transition?.id ?? null,
         expected_base_ref: prepared.study.base_ref ?? null,
         expected_base_ref_sha: prepared.baseRefSha,
         expected_protocol_epoch: protocolEpoch,
@@ -935,6 +937,7 @@ export function verifyAndExecuteRemoteApproval(
           expectedProtocolEpoch: Number(b.expected_protocol_epoch),
           expectedSourceDigest: String(b.expected_source_digest),
           expectedApprovalDigest: String(b.expected_approval_digest),
+          expectedTransitionId: typeof b.expected_transition_id === 'string' ? b.expected_transition_id : null,
           expectedSpecJson: specJson,
         },
         {
@@ -959,6 +962,7 @@ export function verifyAndExecuteRemoteApproval(
         {
           expectedImmutableDigest: String(b.expected_immutable_digest),
           expectedApprovalDigest: String(b.expected_approval_digest),
+          expectedTransitionId: typeof b.expected_transition_id === 'string' ? b.expected_transition_id : null,
           expectedBaseRef: typeof b.expected_base_ref === 'string' ? b.expected_base_ref : undefined,
           expectedBaseRefSha: String(b.expected_base_ref_sha),
           expectedProtocolEpoch: Number(b.expected_protocol_epoch),

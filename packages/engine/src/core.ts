@@ -42,7 +42,7 @@ export function createStudy(store: Store, title: string, hypothesis: string): St
   return study;
 }
 
-export function propose(
+export function buildProposedRun(
   store: Store,
   studyId: string,
   input: unknown,
@@ -67,14 +67,23 @@ export function propose(
     ...(annotations ? { annotations } : {}),
     mlflow: null, mlflow_error: null,
   };
+  return run;
+}
+
+export function propose(...args: Parameters<typeof buildProposedRun>): Run {
+  const [store] = args;
+  const run = buildProposedRun(...args);
   store.transaction(() => { store.put('runs', run); store.event('run.proposed', run.id, run); });
   return run;
 }
 
-export function approve(store: Store, runId: string, expectedDigest?: string): Run {
+export function approve(store: Store, runId: string, expectedDigest?: string, expectedTransitionId?: string | null): Run {
   return store.transaction(() => {
     const run = store.run(runId);
     if (run.kind !== 'managed' || !['proposed', 'approved'].includes(run.status) || store.jobFor(runId)) throw new Error('Only unlaunched managed runs can be approved');
+    if (expectedTransitionId !== undefined && (store.study(run.study_id).last_transition?.id ?? null) !== expectedTransitionId) {
+      throw new Error('Study workflow changed while approval was pending. Review again.');
+    }
     run.provenance = provenance(store.root, run.spec);
     const digest = executionDigest(run.spec, run.provenance);
     if (expectedDigest && digest !== expectedDigest) {
@@ -204,6 +213,7 @@ export async function approveWithOutcome(
   }
   const source = provenance(store.root, run.spec);
   const digest = executionDigest(run.spec, source);
+  const transitionId = store.study(run.study_id).last_transition?.id ?? null;
   const cooldownMs = options.declineCooldownMs ?? DEFAULT_APPROVAL_DECLINE_COOLDOWN_MS;
   const recentDecline = findRecentApprovalDecline(store, runId, digest, cooldownMs, options.nowMs);
   if (recentDecline) {
@@ -232,7 +242,7 @@ export async function approveWithOutcome(
       ...(decision.reason ? { reason: decision.reason } : {}),
     };
   }
-  const approvedRun = approve(store, runId, digest);
+  const approvedRun = approve(store, runId, digest, transitionId);
   return { approved: true, outcome: 'approved', run: approvedRun };
 }
 

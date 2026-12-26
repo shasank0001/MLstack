@@ -6,6 +6,7 @@ import {
   type HumanApprovalDecision,
   type HumanApprovalOutcome,
   type HumanApprovalResult,
+  type StudyWorkflowMode,
 } from '@mlstack/contracts';
 import {
   adoptBaselineRun,
@@ -15,6 +16,7 @@ import {
   approveAutonomousStudy,
   approveStudyUnlock,
   approveWithOutcome,
+  attachStudyContract,
   completeStudy,
   createAutonomousStudy,
   createStudy,
@@ -26,8 +28,10 @@ import {
   formatRunApprovalReview,
   getSlotPoolStatus,
   getStudyAuthorityStatus,
+  getStudyHandoffStatus,
   importExternalRun,
   launch,
+  listStudyTransitions,
   metricPoints,
   pauseStudy,
   prepareAutonomousRun,
@@ -36,6 +40,7 @@ import {
   prepareStudyRunApply,
   prepareStudyUnlockApproval,
   previewExperimentProposal,
+  previewStudyContract,
   promoteCandidate,
   propose,
   proposeStudyUnlock,
@@ -56,17 +61,24 @@ import {
   runDirectory,
   type SteerStudyOptions,
   saveCheckpoint,
+  selectAssistedCandidate,
   steerStudy,
   stopManagedRun,
   stopStudy,
   Store,
   studyBudgetUsage,
+  transitionStudyWorkflow,
   type ApplyStudyRunResult,
+  type AttachStudyContractOptions,
   type ExperimentProposalPreview,
   type Job,
   type PreviewProposalOptions,
   type Run,
+  type SelectAssistedCandidateOptions,
   type Study,
+  type StudyContractInput,
+  type StudyHandoffOptions,
+  type TransitionStudyWorkflowOptions,
 } from '@mlstack/engine';
 import type { AggregationPoint } from '@mlstack/evaluate';
 import {
@@ -167,8 +179,10 @@ export function opShowStudy(store: Store, studyId: string) {
   const concurrency = study.config ? resolveStudyConcurrency(study.config) : null;
   const slotPool = study.config ? getSlotPoolStatus(store, studyId) : null;
   const authority = study.mode === 'autonomous' ? getStudyAuthorityStatus(store, studyId) : null;
+  const handoff = getStudyHandoffStatus(store, studyId);
   return {
     study,
+    handoff,
     budget_usage: studyBudgetUsage(store, studyId),
     ...(authority ? { authority } : {}),
     ...(concurrency ? {
@@ -177,6 +191,56 @@ export function opShowStudy(store: Store, studyId: string) {
     } : {}),
     ...(slotPool ? { slot_pool: slotPool } : {}),
   };
+}
+
+export function opStudyHandoffStatus(
+  store: Store,
+  studyId: string,
+  options?: StudyHandoffOptions,
+) {
+  return getStudyHandoffStatus(store, studyId, options);
+}
+
+export function opListStudyTransitions(store: Store, studyId: string, limit = 50) {
+  return {
+    study_id: studyId,
+    transitions: listStudyTransitions(store, studyId, limit),
+  };
+}
+
+export function opPreviewStudyContract(
+  store: Store,
+  studyId: string,
+  contractInput: StudyContractInput,
+) {
+  return previewStudyContract(store, studyId, contractInput);
+}
+
+export function opAttachStudyContract(
+  store: Store,
+  studyId: string,
+  contractInput: StudyContractInput,
+  options?: AttachStudyContractOptions,
+) {
+  return attachStudyContract(store, studyId, contractInput, options);
+}
+
+export function opSelectAssistedCandidate(
+  store: Store,
+  studyId: string,
+  proposalInput: unknown,
+  options?: SelectAssistedCandidateOptions,
+) {
+  return selectAssistedCandidate(store, studyId, proposalInput, options);
+}
+
+export function opTransitionStudyWorkflow(
+  store: Store,
+  studyId: string,
+  targetMode: StudyWorkflowMode,
+  options?: TransitionStudyWorkflowOptions,
+) {
+  return transitionStudyWorkflow(store, studyId, targetMode, options);
 }
 
 export function opCreateStudy(
@@ -227,6 +291,7 @@ export async function opApproveStudy(
     {
       expectedImmutableDigest: prepared.immutableDigest,
       expectedApprovalDigest: prepared.approvalDigest,
+      expectedTransitionId: prepared.study.last_transition?.id ?? null,
       expectedBaseRef: prepared.study.base_ref ?? undefined,
       expectedBaseRefSha: prepared.baseRefSha,
       expectedProtocolEpoch: prepared.study.protocol_epoch ?? 1,
@@ -592,6 +657,7 @@ export async function opApproveAndLaunchRun(
       expectedProtocolEpoch: study.protocol_epoch ?? 1,
       expectedSourceDigest: prep.sourceDigest,
       expectedApprovalDigest: prep.approvalDigest,
+      expectedTransitionId: prep.study.last_transition?.id ?? null,
       expectedSpecJson: JSON.stringify(run.spec),
     });
     return { launched: true, outcome: 'approved', job: result.job };

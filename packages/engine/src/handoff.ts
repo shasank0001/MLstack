@@ -13,16 +13,15 @@ import {
   getStudyControllerLease,
   listStudyTransitions,
   recordStudyTransition,
-  releaseStudyControllerLease,
   resolveStudyExecutionAuthority,
   snapshotStudyTransitionState,
   StudyTransitionError,
 } from './controller-lease.js';
-import { propose } from './core.js';
+import { buildProposedRun } from './core.js';
 import { previewExperimentProposal, type ExperimentProposalPreview } from './proposal-preview.js';
 import { verifyWorkerIsolation, type SandboxCapabilities, type WorkerIsolationCheckResult } from './sandbox.js';
 import { isJobHoldingLease, resolveStudyConcurrency, type StudyConcurrencyInfo } from './scheduler.js';
-import { Store, now } from './store.js';
+import { Store } from './store.js';
 import {
   computeImmutableDigestFromRef,
   hasPendingStudyUnlock,
@@ -119,7 +118,7 @@ function evaluateTargetTransition(
   target: StudyWorkflowMode,
   jobs: { unreconciled_job_ids: string[] },
   controllerLease: ReturnType<typeof getStudyControllerLease>,
-  options: { nowMs?: number; grantStoreDir?: string; sandboxCapabilities?: SandboxCapabilities; controllerId?: string } = {},
+  options: { nowMs?: number; grantStoreDir?: string; sandboxCapabilities?: SandboxCapabilities } = {},
 ): StudyAllowedTransition {
   const status = study.status ?? 'active';
   if (status === 'stopped' || status === 'completed') {
@@ -130,7 +129,7 @@ function evaluateTargetTransition(
       reason: `Study ${study.id} is terminal (status: ${status}).`,
     };
   }
-  if (controllerLease && (!options.controllerId || controllerLease.controller_id !== options.controllerId)) {
+  if (controllerLease) {
     return {
       target,
       allowed: false,
@@ -251,6 +250,7 @@ function resolveContractBaseCommit(
 } {
   const studyEpoch = study.protocol_epoch ?? 1;
   const candidateRootId = requestedRootRunId ?? study.root_run_id ?? study.adopted_baseline_run_id ?? null;
+  if (study.root_run_id && study.root_run_id !== candidateRootId) throw new Error('Cannot replace the study root during handoff');
   let commitRef = study.base_ref && gitRefExists(store.root, study.base_ref) ? study.base_ref : 'HEAD';
 
   if (candidateRootId) {
@@ -415,7 +415,6 @@ export function previewStudyContract(
 export interface AttachStudyContractOptions {
   actor?: string;
   reason?: string;
-  controllerId?: string;
   nowMs?: number;
   grantStoreDir?: string;
 }
@@ -444,7 +443,7 @@ export function attachStudyContract(
   if (hasPendingStudyUnlock(initialStudy)) {
     throw new StudyTransitionError('unlock_requested', `Cannot attach contract while study ${studyId} has a pending unlock approval.`);
   }
-  assertNoConflictingControllerLease(store, studyId, options.controllerId, nowMs);
+  assertNoConflictingControllerLease(store, studyId, undefined, nowMs);
 
   const resolved = resolveContractBaseCommit(store, initialStudy, contractInput.root_run_id);
   const hadBaseRef = Boolean(initialStudy.base_ref && gitRefExists(store.root, initialStudy.base_ref));
@@ -465,6 +464,7 @@ export function attachStudyContract(
 
     const result = store.transaction(() => {
       const study = store.study(studyId);
+      if (JSON.stringify(study) !== JSON.stringify(initialStudy)) throw new Error('Study changed during contract attachment');
       const curStatus = study.status ?? 'active';
       if (curStatus === 'stopped' || curStatus === 'completed') {
         throw new StudyTransitionError('study_terminal', `Cannot attach contract to terminal study ${studyId} (status: ${curStatus}).`);
@@ -472,7 +472,7 @@ export function attachStudyContract(
       if (hasPendingStudyUnlock(study)) {
         throw new StudyTransitionError('unlock_requested', `Cannot attach contract while study ${studyId} has a pending unlock approval.`);
       }
-      assertNoConflictingControllerLease(store, studyId, options.controllerId, nowMs);
+      assertNoConflictingControllerLease(store, studyId, undefined, nowMs);
 
       const priorState = snapshotStudyTransitionState(store, study, {
         nowMs,
@@ -540,7 +540,6 @@ export function attachStudyContract(
 export interface SelectAssistedCandidateOptions {
   actor?: string;
   reason?: string;
-  controllerId?: string;
   nowMs?: number;
   grantStoreDir?: string;
 }
@@ -573,7 +572,7 @@ export function selectAssistedCandidate(
   if (hasPendingStudyUnlock(initialStudy)) {
     throw new StudyTransitionError('unlock_requested', `Cannot create assisted draft while study ${studyId} has a pending unlock approval.`);
   }
-  assertNoConflictingControllerLease(store, studyId, options.controllerId, nowMs);
+  assertNoConflictingControllerLease(store, studyId, undefined, nowMs);
 
   const preview = previewExperimentProposal(store, studyId, proposalInput);
   if (!preview.eligible || !preview.proposal || preview.effective_command.length === 0) {
@@ -630,7 +629,7 @@ export function selectAssistedCandidate(
     ...(rawInput.metrics_regex ? { metrics_regex: rawInput.metrics_regex } : {}),
   };
 
-  const run = propose(store, studyId, draftSpec, {
+  const run = buildProposedRun(store, studyId, draftSpec, {
     annotations: {
       ...existingAnnotations,
       assisted_selection: {
@@ -645,6 +644,12 @@ export function selectAssistedCandidate(
 
   const { study, transition } = store.transaction(() => {
     const fresh = store.study(studyId);
+    assertNoConflictingControllerLease(store, studyId, undefined, nowMs);
+    if (JSON.stringify(fresh) !== JSON.stringify(initialStudy) || fresh.mode === 'autonomous') {
+      throw new Error('Select assisted or interactive control and review the candidate again.');
+    }
+    store.put('runs', run);
+    store.event('run.proposed', run.id, run);
     const curWorkflow = resolveStudyWorkflowMode(fresh);
     if (curWorkflow === 'interactive') {
       fresh.workflow_mode = 'assisted';
@@ -677,8 +682,6 @@ export function selectAssistedCandidate(
 export interface TransitionStudyWorkflowOptions {
   actor?: string;
   reason?: string;
-  controllerId?: string;
-  leaseToken?: string;
   nowMs?: number;
   grantStoreDir?: string;
   sandboxCapabilities?: SandboxCapabilities;
@@ -718,11 +721,10 @@ export function transitionStudyWorkflow(
       nowMs,
       grantStoreDir: options.grantStoreDir,
       sandboxCapabilities: options.sandboxCapabilities,
-      controllerId: options.controllerId,
     });
     if (!check.allowed) {
       if (check.reason_code === 'controller_conflict' && lease) {
-        assertNoConflictingControllerLease(store, studyId, options.controllerId, nowMs);
+        assertNoConflictingControllerLease(store, studyId, undefined, nowMs);
       }
       throw new StudyTransitionError(
         check.reason_code ?? 'grant_inactive',
@@ -741,9 +743,6 @@ export function transitionStudyWorkflow(
       study.workflow_mode = 'autonomous';
       study.mode = 'autonomous';
     } else {
-      if (options.controllerId) {
-        releaseStudyControllerLease(store, studyId, options.controllerId, options.leaseToken, nowMs);
-      }
       study.workflow_mode = targetMode;
       // Preserve study.config, base_ref, baselines, runs, queued work, and budget charges,
       // while switching legacy study.mode to 'interactive' so per-run interactive review works seamlessly
@@ -794,8 +793,4 @@ export function transitionStudyWorkflow(
       sandboxCapabilities: options.sandboxCapabilities,
     }),
   };
-}
-
-export function buildR3BaselineStamp(): string {
-  return now();
 }

@@ -1,3 +1,4 @@
+import { assertDispatchLease } from './controller-lease.js';
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, openSync, closeSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -197,6 +198,7 @@ function withLaunchLock<T>(store: Store, runId: string, fn: () => T): T {
 }
 
 export interface LaunchOptions {
+  controllerLeaseToken?: string;
   deviceIds?: string[];
   leaseOwner?: string;
   leaseTtlMs?: number;
@@ -208,6 +210,7 @@ export interface LaunchOptions {
 // Called inside the caller's launch lock and ledger transaction. A failed
 // precondition or slot allocation must roll back the entire queue operation.
 function queueApprovedJob(store: Store, study: Study, run: Run, options: LaunchOptions): Job {
+  assertDispatchLease(store, study.id, options.controllerLeaseToken, options.nowMs);
   const runId = run.id;
   if (existsSync(metricsPath(store, run))) throw new Error('Metrics output already exists. Use a new output path to avoid stale evidence.');
   if (run.spec.checkpoint_ref) {
@@ -251,6 +254,7 @@ export interface PreparedInteractiveRunLaunch {
 }
 
 export interface InteractiveRunLaunchBinding {
+  expectedTransitionId?: string | null;
   expectedStudyId: string;
   expectedProtocolEpoch: number;
   expectedSourceDigest: string;
@@ -377,6 +381,9 @@ export function approveAndLaunchInteractiveRun(
         throw new Error(`Study mismatch: expected ${binding.expectedStudyId}, got ${study.id}`);
       }
       assertInteractiveStudyActive(study);
+      if ((study.last_transition?.id ?? null) !== (binding.expectedTransitionId ?? null)) {
+        throw new Error('Study workflow changed while launch approval was pending. Review again.');
+      }
       const run = store.run(runId);
       if (run.study_id !== study.id) {
         throw new Error(`Run ${run.id} belongs to study ${run.study_id}, not ${study.id}`);
@@ -488,6 +495,7 @@ export function launch(store: Store, runId: string, options: LaunchOptions = {})
       preparedProvenance = provenance(wtPath, initialRun.spec);
       preparedDigest = executionDigest(initialRun.spec, preparedProvenance);
     } else {
+      if (initialRun.worktree_path || initialRun.worktree_branch) throw new Error('Autonomous run requires autonomous control');
       assertApproval(store, initialRun);
     }
 
@@ -497,6 +505,9 @@ export function launch(store: Store, runId: string, options: LaunchOptions = {})
       const run = store.run(runId);
       if (run.kind !== 'managed' || run.status !== 'approved') throw new Error('Approve this managed run before launching it');
       const study = store.study(run.study_id);
+      if (study.last_transition?.id !== initialStudy.last_transition?.id || study.mode !== initialStudy.mode) {
+        throw new Error('Study workflow changed before dispatch');
+      }
       if (study.mode === 'autonomous') {
         assertAutonomousStudyReady(store, study, {
           runPurpose: run.spec.purpose ?? null,

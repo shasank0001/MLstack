@@ -376,9 +376,14 @@ export async function runAutoModeStudy(
       nowMs: currentNowMs(),
     });
   };
+  const heartbeat = setInterval(() => {
+    try { renewLease(); } catch { clearInterval(heartbeat); }
+  }, Math.max(250, Math.floor((options.controllerLeaseTtlMs ?? 30_000) / 3)));
+  heartbeat.unref();
   try {
-    return await runAutoModeStudyWithLease(store, studyId, adapter, options, currentNowMs, renewLease);
+    return await runAutoModeStudyWithLease(store, studyId, adapter, options, currentNowMs, renewLease, acquiredLease.lease_token);
   } finally {
+    clearInterval(heartbeat);
     try {
       releaseStudyControllerLease(store, studyId, controllerId, acquiredLease.lease_token, currentNowMs());
     } catch {
@@ -394,6 +399,7 @@ async function runAutoModeStudyWithLease(
   options: AutoModeOptions,
   currentNowMs: () => number,
   renewLease: () => void,
+  controllerLeaseToken: string,
 ): Promise<AutoModeRunResult> {
   const buildPacket = () =>
     buildStudyStatePacket(store, studyId, {
@@ -674,6 +680,7 @@ async function runAutoModeStudyWithLease(
               continue;
             }
             const evalSpec = await options.onCheckpointSaved(ckpt, store, studyId);
+            renewLease();
             if (options.signal?.aborted || !canExecuteStudy(store.study(studyId))) {
               if (evalSpec) pendingCheckpoints.splice(checkpointIndex, 0, ckpt);
               persistCheckpointState();
@@ -709,6 +716,7 @@ async function runAutoModeStudyWithLease(
           }
           options.verifyProject?.();
           const evalJob: Job = launch(store, evalRun.id, {
+            controllerLeaseToken,
             nowMs: currentNowMs(),
             grantStoreDir: options.grantStoreDir,
             sandboxCapabilities: options.sandboxCapabilities,
@@ -1042,6 +1050,7 @@ async function runAutoModeStudyWithLease(
       });
 
       turnResult = await adapter.runTurn(request);
+      renewLease();
       options.verifyProject?.();
       turns.push(turnResult);
       turnsExecuted += 1;
@@ -1235,6 +1244,7 @@ async function runAutoModeStudyWithLease(
             if (options.signal?.aborted || !canExecuteStudy(store.study(studyId))) break;
             options.verifyProject?.();
             const job = launch(store, run.id, {
+              controllerLeaseToken,
               nowMs: currentNowMs(),
               grantStoreDir: options.grantStoreDir,
               sandboxCapabilities: options.sandboxCapabilities,

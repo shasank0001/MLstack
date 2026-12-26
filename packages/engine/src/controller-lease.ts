@@ -126,7 +126,7 @@ export interface AcquireStudyControllerLeaseOptions {
 }
 
 /**
- * Atomically acquire (or re-acquire for the same controllerId) the exclusive controller lease
+ * Atomically acquire the exclusive controller lease
  * for a study inside SQLite `BEGIN IMMEDIATE`. Prevents concurrent daemons / CLI loops from
  * competing for the same study or spending the same slot.
  */
@@ -150,7 +150,7 @@ export function acquireStudyControllerLease(
   return store.transaction(() => {
     store.study(studyId); // Verify study exists.
     const existing = parsePersistedLease(store.getMeta(leaseKey(studyId)));
-    if (existing && isPersistedLeaseLive(existing, nowMs) && existing.controller_id !== controllerId) {
+    if (existing && isPersistedLeaseLive(existing, nowMs)) {
       throw new StudyControllerConflictError(studyId, toLeaseSummary(existing, nowMs));
     }
     const stamp = new Date(nowMs).toISOString();
@@ -225,7 +225,7 @@ export function releaseStudyControllerLease(
     const live = isPersistedLeaseLive(existing, nowMs);
     if (live) {
       if (existing.controller_id !== controllerId) return false;
-      if (leaseToken && existing.lease_token !== leaseToken) return false;
+      if (existing.lease_token !== leaseToken) return false;
     }
     store.deleteMeta(leaseKey(studyId));
     store.event('study.controller_released', studyId, {
@@ -235,6 +235,15 @@ export function releaseStudyControllerLease(
     });
     return true;
   });
+}
+
+export function assertDispatchLease(store: Store, studyId: string, token?: string, nowMs = Date.now()): void {
+  const lease = parsePersistedLease(store.getMeta(leaseKey(studyId)));
+  if (lease && isPersistedLeaseLive(lease, nowMs)) {
+    if (token !== lease.lease_token) throw new StudyControllerConflictError(studyId, toLeaseSummary(lease, nowMs));
+  } else if (token) {
+    throw new StudyTransitionError('controller_conflict', 'Controller lease expired before dispatch.');
+  }
 }
 
 export function assertNoConflictingControllerLease(

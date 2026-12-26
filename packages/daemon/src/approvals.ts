@@ -33,6 +33,7 @@ export interface StudyApprovalReviewBinding {
   study_id: string;
   study_title: string;
   study_status: string;
+  transition_id: string | null;
   protocol_epoch: number;
   base_ref: string;
   base_ref_sha: string;
@@ -155,6 +156,7 @@ export interface LaunchRunApprovalReviewBinding {
   study_id: string;
   study_title: string;
   study_status: string;
+  transition_id: string | null;
   protocol_epoch: number;
   run_id: string;
   run_name: string;
@@ -402,6 +404,7 @@ export class ApprovalBindingStore {
       project_root: projectRoot,
       study_id: study.id,
       study_title: study.title,
+      transition_id: study.last_transition?.id ?? null,
       study_status: study.status ?? 'active',
       protocol_epoch: study.protocol_epoch ?? 1,
       base_ref: baseRef,
@@ -659,6 +662,7 @@ export class ApprovalBindingStore {
       project_root: projectRoot,
       study_id: prepared.study.id,
       study_title: prepared.study.title,
+      transition_id: prepared.study.last_transition?.id ?? null,
       study_status: prepared.study.status ?? 'active',
       protocol_epoch: prepared.study.protocol_epoch ?? 1,
       run_id: prepared.run.id,
@@ -713,6 +717,7 @@ export class ApprovalBindingStore {
         {
           expectedImmutableDigest: binding.immutable_digest,
           expectedApprovalDigest: binding.approval_digest,
+        expectedTransitionId: binding.transition_id,
           expectedBaseRef: binding.base_ref,
           expectedBaseRefSha: binding.base_ref_sha,
           expectedProtocolEpoch: binding.protocol_epoch,
@@ -1079,6 +1084,7 @@ export class ApprovalBindingStore {
         expectedProtocolEpoch: binding.protocol_epoch,
         expectedSourceDigest: binding.source_digest,
         expectedApprovalDigest: binding.approval_digest,
+        expectedTransitionId: binding.transition_id,
         expectedSpecJson: entry.expected_spec_json ?? JSON.stringify(binding.spec),
       });
       return {

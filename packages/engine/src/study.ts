@@ -25,7 +25,7 @@ import {
   type StudyStatus,
 } from '@mlstack/contracts';
 import { Store, id, now } from './store.js';
-import { recordStudyTransition, snapshotStudyTransitionState } from './controller-lease.js';
+import { assertDispatchLease, recordStudyTransition, snapshotStudyTransitionState } from './controller-lease.js';
 import { resolveHostMachineId } from './backend.js';
 import { comparisonFacts, finalPrimaryMetric, metricPoints } from './core.js';
 import { verifyCheckpointRef } from './evidence.js';
@@ -1490,6 +1490,7 @@ export interface StudyApprovalBinding {
   expectedBaseRefSha?: string;
   expectedProtocolEpoch?: number;
   expectedStudyStatus?: string;
+  expectedTransitionId?: string | null;
   expectedRootRunId?: string | null;
   expectedRootRunSourceDigest?: string | null;
   expectedPriorApprovedAt?: string | null;
@@ -1642,6 +1643,11 @@ export function approveAutonomousStudy(
     });
     if (hasPendingStudyUnlock(study)) {
       throw new Error('Study is paused awaiting unlock approval; resolve unlock first');
+    }
+    assertDispatchLease(store, studyId, undefined, options?.nowMs);
+    if (study.status === 'completed' || study.status === 'stopped') throw new Error('Cannot approve a terminal study');
+    if (expected && (study.last_transition?.id ?? null) !== (expected.expectedTransitionId ?? null)) {
+      throw new Error('Study workflow changed while approval was pending. Review and approve again.');
     }
     if (expected?.expectedStudyStatus !== undefined && (study.status ?? 'active') !== expected.expectedStudyStatus) {
       throw new Error('Study status changed while approval was pending. Review and approve again.');
