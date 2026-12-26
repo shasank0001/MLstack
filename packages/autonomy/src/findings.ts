@@ -26,6 +26,15 @@ export function researchContext(store: Store, studyId: string, runs: Run[]) {
   return { objective: study.config?.objective ?? null, observations, open_questions: open };
 }
 
+// Manual, non-CI decisions may compare against imported validation evidence.
+// Preserve the recorded warning and sample without qualifying it for search.
+export function replayBaseline(run: Run, decision: PromotionGateResult | null): boolean {
+  return verifiedSearchRun(run) || !!(decision?.warning_codes.includes('mixed_provenance') &&
+    decision.baseline_run_ids.includes(run.id) && run.kind === 'imported' &&
+    resolveEvidenceProvenance(run) !== 'reported' && evaluationRole(run.spec) === 'validation' &&
+    run.status === 'completed' && run.ingestion === 'complete');
+}
+
 export function latestDecision(store: Store, studyId: string) {
   const epoch = store.study(studyId).protocol_epoch ?? 1;
   const event = store.events({ aggregate_id: studyId, type: 'study.comparison_decided', limit: 1 })[0];
@@ -45,7 +54,7 @@ export function studyEvidence(store: Store, studyId: string) {
   const members = (ids: string[], candidate: boolean) => ids.flatMap(id => {
     try {
       const r = store.run(id);
-      if ((candidate && r.study_id !== studyId) || (r.protocol_epoch ?? 1) !== epoch || !verifiedSearchRun(r) ||
+      if ((candidate && r.study_id !== studyId) || (r.protocol_epoch ?? 1) !== epoch || !(candidate ? verifiedSearchRun(r) : replayBaseline(r, decision)) ||
           finalPrimaryMetric(store, r) == null) {
         excluded.push({ run_id: id, reason: [r.status, r.ingestion, evaluationRole(r.spec), resolveEvidenceProvenance(r),
           r.startup_check_report?.status, 'epoch ' + (r.protocol_epoch ?? 1)].filter(Boolean).join(', ') });
@@ -76,8 +85,8 @@ export function studyEvidence(store: Store, studyId: string) {
     const elapsed = job?.started_at && job.finished_at ? (Date.parse(job.finished_at) - Date.parse(job.started_at)) / 1000 : null;
     const split = evaluationRole(r.spec);
     return { run_id: r.id, parent_run_id: r.parent_run_id ?? null, seed: r.spec.seed ?? null, split, provenance: resolveEvidenceProvenance(r),
-      role: split !== 'validation' ? (study.finalists && r.created_at >= study.finalists.frozen_at &&
-        study.finalists.runs.some(f => f.run_id === r.parent_run_id) ? 'final' : 'historical_holdout') : r.kind === 'imported' ? 'external' :
+      final_evaluation: r.final_evaluation ?? null,
+      role: split !== 'validation' ? (r.final_evaluation ? 'final' : 'historical_holdout') : r.kind === 'imported' ? 'external' :
         r.spec.purpose === 'confirmation' ? 'confirmation' : r.spec.job_kind === 'eval' ? 'evaluation' : 'search',
       wall_time_sec: r.summary_metrics?.wall_time_sec ?? r.diagnostics?.wall_time_sec ?? elapsed,
       cap_sec: r.kind === 'managed' ? r.spec.timeout_seconds : null };

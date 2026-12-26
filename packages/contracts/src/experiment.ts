@@ -172,10 +172,14 @@ export interface ExternalExperimentImport {
   protocol_epoch?: number;
   wall_time_sec?: number;
   source?: ExternalExperimentSource;
+  source_digest?: string;
+  checkpoint_sha256?: string;
 }
 
 const EXTERNAL_IMPORT_ALLOWED_FIELDS = new Set([
   'schema_version',
+  'source_digest',
+  'checkpoint_sha256',
   'name',
   'evidence_provenance',
   'metric',
@@ -239,6 +243,11 @@ export function validateExternalExperimentImport(value: unknown): ExternalExperi
     throw new Error('External experiment import wall_time_sec must be a finite nonnegative number');
   }
 
+  for (const field of ['source_digest', 'checkpoint_sha256']) {
+    const value = obj[field];
+    if (value !== undefined && (typeof value !== 'string' || !/^[a-f0-9]{64}$/.test(value)))
+      throw new Error(field + ' must be a lowercase SHA-256 digest');
+  }
   let source: ExternalExperimentSource | undefined;
   if (obj.source !== undefined) {
     if (!obj.source || typeof obj.source !== 'object' || Array.isArray(obj.source)) {
@@ -263,6 +272,8 @@ export function validateExternalExperimentImport(value: unknown): ExternalExperi
   return {
     schema_version: 1,
     name: obj.name.trim(),
+    ...(typeof obj.source_digest === 'string' ? { source_digest: obj.source_digest } : {}),
+    ...(typeof obj.checkpoint_sha256 === 'string' ? { checkpoint_sha256: obj.checkpoint_sha256 } : {}),
     evidence_provenance: prov,
     metric: obj.metric.trim(),
     direction: obj.direction,
@@ -375,7 +386,7 @@ export function objectiveValue(run: RunRecord, quality: number | null, objective
   const seconds = run.summary_metrics?.wall_time_sec ?? run.diagnostics?.wall_time_sec;
   if (seconds == null || !Number.isFinite(seconds) || seconds <= 0) return null;
   if (objective.kind === 'quality_at_fixed_time')
-    return run.spec.timeout_seconds === objective.seconds && seconds <= objective.seconds ? quality : null;
+    return run.spec.timeout_seconds === objective.seconds && seconds === objective.seconds ? quality : null;
   const reached = run.spec.direction === 'maximize' ? quality >= objective.threshold : quality <= objective.threshold;
   return reached ? seconds : null;
 }

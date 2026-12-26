@@ -710,6 +710,12 @@ test('R5 compares qualified elapsed time and refuses misses, unequal caps and di
   const fixed = { ...study, objective: { kind: 'quality_at_fixed_time' as const, seconds: 60 } };
   assert.match(evaluatePromotionEligibility({ study: fixed, candidates: [fast], baseline: [base] }).reasons.join(' '), /Fixed time/);
   fast.run.spec.timeout_seconds = 60;
+  const early = makeResult({ id: 'early', seed: 1, value: 0.18, wallSec: 55 });
+  assert.match(evaluatePromotionEligibility({ study: fixed, candidates: [early], baseline: [base], strict_auto: true })
+    .reasons.join(' '), /Fixed time/);
+  early.run.summary_metrics!.wall_time_sec = 60;
+  base.run.summary_metrics!.wall_time_sec = 60;
+  assert.equal(evaluatePromotionEligibility({ study: fixed, candidates: [early], baseline: [base], strict_auto: true }).eligible, true);
   fast.run.spec.protocol.split = 'test';
   fast.run.spec.split_role = 'validation';
   assert.match(gate().reasons.join(' '), /Protected/);

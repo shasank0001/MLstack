@@ -3902,7 +3902,7 @@ export function prepareStudyRunApply(
   if (run.status !== 'completed') {
     throw new Error(`Only completed runs can be applied (got status=${run.status})`);
   }
-  if (run.kind !== 'managed' || evaluationRole(run.spec) !== 'validation' || ['imported', 'reported'].includes(resolveEvidenceProvenance(run))) {
+  if (evaluationRole(run.spec) !== 'validation' || resolveEvidenceProvenance(run) === 'reported') {
     throw new Error(`Run ${runId} has evidence_provenance=${resolveEvidenceProvenance(run)} or protected data and cannot be applied`);
   }
   if ((run.protocol_epoch ?? 1) !== (study.protocol_epoch ?? 1)) {
@@ -3976,6 +3976,7 @@ export function prepareStudyRunApply(
   const patchSha = sha256(patchBytes);
   const fileList = [...modifiedFiles].sort();
   const prompt =
+    (run.kind === 'imported' ? 'External evidence. Review this patch independently. Its performance is unverified.\n' : '') +
     `Apply verified mutable diff from run ${run.id} (${run.spec.name}) onto NEW Git branch "${branch}" (from ${study.base_ref})?\n` +
     `Your current branch (e.g. main) will remain untouched.\n` +
     `Files (${fileList.length}): ${fileList.join(', ')}\n` +

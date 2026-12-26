@@ -115,6 +115,7 @@ export interface Study extends StudyRecord {
 }
 
 export interface Run extends RunRecord {
+  final_evaluation?: { source_digest: string; checkpoint_sha256: string | null; frozen_at: string };
   attempt_id?: string;
   dispatch_id?: string;
   approval_transition_id?: string | null;

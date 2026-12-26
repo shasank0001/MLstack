@@ -1,7 +1,7 @@
 import { objectiveValue } from '@mlstack/contracts';
 import { compareObjectiveGroups } from '@mlstack/evaluate';
 import { loadExperimentResult } from './analysis.js';
-import { studyEvidence, latestDecision } from './findings.js';
+import { studyEvidence, latestDecision, replayBaseline } from './findings.js';
 import { verifiedSearchRun } from '@mlstack/engine';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -141,7 +141,7 @@ export function buildDecisionReportPreview(
   for (const bId of replay?.baseline_run_ids ?? groups.baselineRunIds) {
     try {
       const bRun = store.run(bId);
-      if (verifiedSearchRun(bRun) && (bRun.protocol_epoch ?? 1) === epoch && resolveJobKind(bRun.spec) !== 'eval') {
+      if (replayBaseline(bRun, replay) && (bRun.protocol_epoch ?? 1) === epoch && resolveJobKind(bRun.spec) !== 'eval') {
         const s = summarizeRun(store, bRun, objective);
         if (s) baselineEntries.push({ run: bRun, summary: s });
       }

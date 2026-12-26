@@ -207,6 +207,17 @@ function downsampleSeries<T>(points: readonly T[], maxPoints: number): { points:
   return { points: result, truncated: true };
 }
 
+function researchEventPayload(store: Store, event: { type: string; payload: unknown }) {
+  if (event.type === 'comparison.created') {
+    const ids = asObject(event.payload).run_ids;
+    try {
+      if (!Array.isArray(ids) || ids.length !== 2 || ids.some(id =>
+        typeof id !== 'string' || evaluationRole(store.run(id).spec) !== 'validation')) return { protected: true };
+    } catch { return { protected: true }; }
+  }
+  return sanitizeEventPayload(event.payload);
+}
+
 function sanitizeEventPayload(value: unknown): unknown {
   if (typeof value === 'string') return sanitizePublicLogText(value);
   if (Array.isArray(value)) return value.map(v => sanitizeEventPayload(v));
@@ -512,7 +523,7 @@ export async function dispatchMcpRequest(
       args.candidate_run_ids].flatMap(ids => Array.isArray(ids) ? ids : [])]
       .filter((id): id is string => typeof id === 'string' && !!id.trim());
     if (requestedRuns.length && ['mlstack_run_show', 'mlstack_run_metrics', 'mlstack_compare',
-        'mlstack_report_data', 'mlstack_run_diagnostics', 'mlstack_logs', 'mlstack_decision_report',
+        'mlstack_report_data', 'mlstack_run_diagnostics', 'mlstack_run_diff', 'mlstack_logs', 'mlstack_decision_report',
         'mlstack_decision_preview', 'mlstack_checkpoint_eval'].includes(canonicalToolName)) {
       const resolved = await host.resolveProject(args);
       if (host.withReadStore(resolved.projectRoot, store => requestedRuns.some(id =>
@@ -1532,7 +1543,7 @@ export async function dispatchMcpRequest(
             count: ev.count,
             events: ev.events.map(e => ({
               ...e,
-              payload: sanitizeEventPayload(e.payload),
+              payload: researchEventPayload(store, e),
             })),
             sinks,
           };
@@ -1655,7 +1666,7 @@ export async function dispatchMcpRequest(
           const recentEvents = store.eventsForAggregates(aggIds, { limit: 30 }).events;
           const watchdogEvents = recentEvents
             .filter(e => /watchdog|stall|nan|inf|oom|fail|cancel|timeout/i.test(e.type))
-            .map(e => ({ ...e, payload: sanitizeEventPayload(e.payload) }));
+            .map(e => ({ ...e, payload: researchEventPayload(store, e) }));
           const cleanDiagnostics = diag
             ? {
                 ...diag,
@@ -1854,7 +1865,7 @@ export async function dispatchMcpRequest(
             has_more: sinceSeq !== undefined ? delta.has_more : false,
             ...(sinceSeq === undefined && delta.has_more ? { has_older: true } : {}),
             event_count: delta.events.length,
-            events: delta.events.map(e => ({ ...e, payload: sanitizeEventPayload(e.payload) })),
+            events: delta.events.map(e => ({ ...e, payload: researchEventPayload(store, e) })),
             controller_reachability: controllerReachability,
             auto_mode: autoModeState,
             active_jobs: activeJobs,

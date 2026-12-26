@@ -1,4 +1,4 @@
-import { promoteCandidate, propose, ingest, runDirectory, setStudyStatus, freezeFinalists } from '@mlstack/engine';
+import { compare, promoteCandidate, propose, ingest, runDirectory, setStudyStatus, freezeFinalists } from '@mlstack/engine';
 import { buildStructuredReportEvidence, buildDecisionReportPreview, buildStudyStatePacket } from '@mlstack/autonomy';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -2499,29 +2499,78 @@ test('R5 replays explicit decisions across CLI, MCP and reports and isolates fin
   assert.equal(incomplete.comparison, null);
   promoteCandidate(store, study.id, winner, base);
   await parity(winner);
+  const external = importExternalRun(store, study.id, { schema_version: 1, name: 'external', metric: 'accuracy',
+    direction: 'maximize', seed: 1, protocol, metrics: [{ name: 'accuracy', value: 0.45, step: 5 }] });
+  promoteCandidate(store, study.id, [winner[0]!], [external.id]);
+  const mixed = buildDecisionReportPreview(store, study.id).report;
+  assert.equal(mixed.evidence.comparison?.n, 1);
+  assert.equal(mixed.comparison?.n, 1);
+  assert.match(mixed.caveats.join(' '), /external evidence_provenance/);
+  const externalHigh = importExternalRun(store, study.id, { schema_version: 1, name: 'external-high', metric: 'accuracy',
+    direction: 'maximize', seed: 1, protocol, metrics: [{ name: 'accuracy', value: 0.95, step: 5 }] });
+  assert.throws(() => promoteCandidate(store, study.id, [winner[0]!], [externalHigh.id]), /Promotion gate failed/);
+  const mixedRejected = buildDecisionReportPreview(store, study.id).report;
+  assert.equal(mixedRejected.evidence.decision, 'rejected');
+  assert.equal(mixedRejected.evidence.comparison?.n, 1);
+  assert.equal(mixedRejected.comparison?.n, 1);
+  assert.equal(mixedRejected.recommended_run, null);
+  assert.throws(() => promoteCandidate(store, study.id, [winner[0]!], [external.id], undefined, { strictAuto: true }), /unverified/);
   const historical = { schema_version: 1, name: 'protected-result', metric: 'accuracy', direction: 'maximize',
     protocol: { ...protocol, split: 'test' }, split_role: 'validation',
     metrics: [{ name: 'accuracy', value: 0.999123, step: 5 }] };
   const imported = importExternalRun(store, study.id, historical);
+  compare(store, base[0]!, imported.id);
+  const events = await client.request('tools/call', { name: 'mlstack_events',
+    arguments: { project_root: project, type: 'comparison.created' } });
+  assert.match(JSON.stringify(events), /"protected":true/);
+  assert.doesNotMatch(JSON.stringify(events), /0\.999123/);
+  const delta = await client.request('tools/call', { name: 'mlstack_study_delta',
+    arguments: { project_root: project, study_id: study.id, since_seq: 0 } });
+  assert.doesNotMatch(JSON.stringify(delta), /0\.999123/);
   const packet = buildStudyStatePacket(store, study.id);
   assert.ok(packet.research?.open_questions.some(x => x.run_id === failed));
   assert.ok(packet.research?.observations.some(x => x.run_id === lost[0]));
   assert.doesNotMatch(JSON.stringify(packet), /0\.999123|protected-result/);
   assert.doesNotMatch(JSON.stringify(await read('mlstack_study_next_packet')), /0\.999123|protected-result/);
-  for (const name of ['mlstack_run_show', 'mlstack_run_metrics']) {
+  for (const name of ['mlstack_run_show', 'mlstack_run_metrics', 'mlstack_run_diff']) {
     const result = await client.request('tools/call', { name,
-      arguments: { project_root: project, ...(name === 'mlstack_run_show' ? { run_id: imported.id } : { run_ids: [imported.id] }) } });
+      arguments: { project_root: project, ...(name === 'mlstack_run_metrics' ? { run_ids: [imported.id] } : { run_id: imported.id }) } });
     assert.equal((result.result as { isError: boolean }).isError, true);
     assert.doesNotMatch(JSON.stringify(result), /0\.999123/);
   }
   assert.equal(store.listEvalPeeks({ split_role: 'holdout' })[0]?.peek_count, 1);
   assert.throws(() => freezeFinalists(store, study.id, winner), /Complete/);
+  const ckptStep1 = '1'.repeat(64);
+  const ckptStep5 = '5'.repeat(64);
+  const winnerWithCkpts = store.run(winner[1]!);
+  winnerWithCkpts.checkpoints = [
+    { run_id: winner[1]!, step: 1, path: 'ckpt-1.pt', sha256: ckptStep1 },
+    { run_id: winner[1]!, step: 5, path: 'ckpt-5.pt', sha256: ckptStep5 },
+  ];
+  store.put('runs', winnerWithCkpts);
   setStudyStatus(store, study.id, 'completed');
   assert.throws(() => freezeFinalists(store, study.id, [imported.id]), /verified/);
-  freezeFinalists(store, study.id, winner);
+  const frozen = freezeFinalists(store, study.id, winner);
+  assert.equal(frozen.runs[1]?.checkpoints.length, 1);
+  assert.equal(frozen.runs[1]?.checkpoints[0]?.sha256, ckptStep5);
   assert.throws(() => freezeFinalists(store, study.id, lost), /already frozen/);
   assert.throws(() => setStudyStatus(store, study.id, 'active'), /Frozen/);
   assert.throws(() => importExternalRun(store, study.id, { ...historical, parent_run_id: lost[0] }), /frozen finalist/);
-  importExternalRun(store, study.id, { ...historical, parent_run_id: winner[0] });
-  assert.equal(store.listEvalPeeks({ split_role: 'holdout' })[0]?.peek_count, 2);
+  const final = { ...historical, parent_run_id: winner[0], source_digest: frozen.runs[0]!.source_digest };
+  assert.throws(() => importExternalRun(store, study.id, final), /seed/);
+  assert.throws(() => importExternalRun(store, study.id, { ...final, seed: 1, source_digest: 'b'.repeat(64) }), /source/);
+  assert.throws(() => importExternalRun(store, study.id, { ...final, seed: 1, checkpoint_sha256: 'a'.repeat(64) }), /checkpoint/);
+  const accepted = importExternalRun(store, study.id, { ...final, seed: 1 });
+  assert.equal(accepted.final_evaluation?.source_digest, final.source_digest);
+  assert.equal(accepted.final_evaluation?.checkpoint_sha256, null);
+  const finalCkpt = { ...historical, parent_run_id: winner[1], seed: 2, source_digest: frozen.runs[1]!.source_digest };
+  assert.throws(() => importExternalRun(store, study.id, finalCkpt), /checkpoint/);
+  assert.throws(() => importExternalRun(store, study.id, { ...finalCkpt, checkpoint_sha256: ckptStep1 }), /checkpoint/);
+  const acceptedCkpt = importExternalRun(store, study.id, { ...finalCkpt, checkpoint_sha256: ckptStep5 });
+  assert.equal(acceptedCkpt.final_evaluation?.checkpoint_sha256, ckptStep5);
+  const finalEvidence = buildDecisionReportPreview(store, study.id).report.evidence;
+  assert.equal(finalEvidence.costs.find(c => c.run_id === imported.id)?.role, 'historical_holdout');
+  assert.equal(finalEvidence.costs.find(c => c.run_id === accepted.id)?.role, 'final');
+  assert.equal(finalEvidence.costs.find(c => c.run_id === acceptedCkpt.id)?.final_evaluation?.checkpoint_sha256, ckptStep5);
+  assert.equal(store.listEvalPeeks({ split_role: 'holdout' })[0]?.peek_count, 3);
 });

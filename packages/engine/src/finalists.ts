@@ -26,7 +26,8 @@ export function freezeFinalists(store: Store, studyId: string, ids: string[]) {
           !run.provenance?.source_digest || (run.protocol_epoch ?? 1) !== epoch || run.summary_metrics?.primary_final == null)
         throw new Error('Finalists require verified current-epoch validation training results');
       return { run_id: id, source_digest: run.provenance.source_digest, seed: run.spec.seed ?? null,
-        parameters: run.spec.parameters ?? {}, checkpoints: run.checkpoints ?? [] };
+        parameters: run.spec.parameters ?? {},
+        checkpoints: [...(run.checkpoints ?? [])].sort((a, b) => b.step - a.step).slice(0, 1) };
     });
     study.finalists = { version: 1, frozen_at: now(), protocol_epoch: epoch, runs };
     store.put('studies', study);
