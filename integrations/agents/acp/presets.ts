@@ -1,6 +1,6 @@
-import { accessSync, constants, existsSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { delimiter, isAbsolute, join, resolve } from 'node:path';
+import { isRunnableFile } from '../executable.js';
 import { inspectAntigravityAcpDiscovery } from '../antigravity/discovery.js';
 
 export interface AcpMcpServerConfig {
@@ -60,17 +60,6 @@ export interface AcpBinaryDiscoveryOptions {
 }
 
 const SAFE_PROVIDER_ID_RE = /^[a-z0-9][a-z0-9._-]{0,48}$/;
-
-function isRunnableFile(filePath: string): boolean {
-  if (!existsSync(filePath)) return false;
-  try {
-    if (!statSync(filePath).isFile()) return false;
-    accessSync(filePath, constants.X_OK);
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 function findExecutableInPath(name: string, pathEnv: string | undefined): string | null {
   if (!pathEnv || !name || name.includes('/') || name.includes('\\')) return null;
