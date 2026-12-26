@@ -1,12 +1,22 @@
 import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readSync } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
-import type { CheckpointRef, EvalPeek, RunDiagnostics, SteeringNote } from '@mlstack/contracts';
+import {
+  resolveStudyWorkflowMode,
+  type CheckpointRef,
+  type EvalPeek,
+  type RunDiagnostics,
+  type SteeringNote,
+  type StudyExecutionAuthorityMode,
+  type StudyHandoffStatus,
+  type StudyWorkflowMode,
+} from '@mlstack/contracts';
 import {
   assertNoSecretPathSegments,
   finalPrimaryMetric,
   findPromotableCandidates,
   getSlotPoolStatus,
   getStudyAuthorityStatus,
+  getStudyHandoffStatus,
   hasPendingStudyUnlock,
   projectPath,
   readTail,
@@ -32,6 +42,7 @@ export type StudyNextAction =
   | 'paused'
   | 'paused_awaiting_unlock'
   | 'needs_approval'
+  | 'returned_to_interactive'
   | 'grant_revoked'
   | 'grant_expired'
   | 'isolation_unavailable'
@@ -57,11 +68,15 @@ export interface StudyStatePacket {
     title: string;
     hypothesis: string;
     mode: string;
+    workflow_mode?: StudyWorkflowMode;
+    authority_mode?: StudyExecutionAuthorityMode;
     status: string;
     protocol_epoch: number;
     root_run_id: string | null;
+    original_baseline_run_ids?: string[];
     base_ref: string | null;
   };
+  handoff?: StudyHandoffStatus;
   locks_and_budget: {
     command_template: string[];
     eval_command_template: string[] | null;
@@ -485,6 +500,13 @@ export function buildStudyStatePacket(
     };
   }
 
+  const handoff = getStudyHandoffStatus(store, studyId, {
+    nowMs: options.nowMs,
+    grantStoreDir: options.grantStoreDir,
+    sandboxCapabilities: options.sandboxCapabilities,
+    transitionLimit: 10,
+  });
+  const workflowMode = resolveStudyWorkflowMode(study);
   let nextAction: StudyNextAction = 'ready_for_iteration';
   let nextReason = 'Ready for next hypothesis and run proposal.';
   if (hasPendingStudyUnlock(study)) {
@@ -499,6 +521,9 @@ export function buildStudyStatePacket(
   } else if (study.status && study.status !== 'active') {
     nextAction = 'study_inactive';
     nextReason = `Study status is ${study.status}.`;
+  } else if (study.config && (workflowMode !== 'autonomous' || study.mode !== 'autonomous')) {
+    nextAction = 'returned_to_interactive';
+    nextReason = `Study workflow is currently in ${workflowMode} mode (authority: ${handoff.authority_mode}). Hand off to autonomous mode before unattended dispatch.`;
   } else if (study.mode === 'autonomous' && authority && authority.grant_status === 'revoked') {
     nextAction = 'grant_revoked';
     nextReason = `Study grant was revoked${authority.revoked_reason ? ` (${authority.revoked_reason})` : ''}. Future dispatch is blocked while active jobs finish cleanly.`;
@@ -689,11 +714,15 @@ export function buildStudyStatePacket(
       title: study.title,
       hypothesis: study.hypothesis,
       mode: study.mode ?? 'interactive',
+      workflow_mode: workflowMode,
+      authority_mode: handoff.authority_mode,
       status: study.status ?? 'active',
       protocol_epoch: currentEpoch,
       root_run_id: study.root_run_id ?? null,
+      original_baseline_run_ids: handoff.original_baseline_run_ids,
       base_ref: study.base_ref ?? null,
     },
+    handoff,
     locks_and_budget: locksAndBudget,
     ...(authority ? { authority } : {}),
     active_run_ids: activeRunIds,

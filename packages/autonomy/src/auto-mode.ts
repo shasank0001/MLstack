@@ -1,8 +1,9 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import type { CheckpointRef, ProposalIssue } from '@mlstack/contracts';
+import { resolveStudyWorkflowMode, type CheckpointRef, type ProposalIssue } from '@mlstack/contracts';
 import {
+  acquireStudyControllerLease,
   checkpointKey,
   consumeSteeringNotes,
   getCheckpointEvalRecovery,
@@ -15,6 +16,8 @@ import {
   prepareAutonomousRun,
   previewExperimentProposal,
   reconcile,
+  releaseStudyControllerLease,
+  renewStudyControllerLease,
   Store,
   studyApprovalDigest,
   studyBudgetUsage,
@@ -171,6 +174,12 @@ export interface AutoModeOptions {
   providerCapabilityCheck?: () => { ok: boolean; reason?: string; remedy?: string | null };
   /** Callback invoked if a provider boundary violation occurs during a turn. */
   onProviderBoundaryViolation?: (audit: ProviderTurnAudit) => void;
+  /** Optional stable controller identity for cross-process lease ownership. */
+  controllerId?: string;
+  /** Optional human-readable actor label recorded on the controller lease. */
+  controllerActor?: string;
+  /** Optional controller lease TTL in milliseconds (default 30s). */
+  controllerLeaseTtlMs?: number;
 }
 
 export interface AutoModeRunResult {
@@ -219,6 +228,9 @@ function isStudyExecutable(
   options: { nowMs?: number; grantStoreDir?: string; sandboxCapabilities?: SandboxCapabilities } = {},
 ): boolean {
   if ((study.status ?? 'active') !== 'active' || hasPendingStudyUnlock(study)) return false;
+  if (study.config && (resolveStudyWorkflowMode(study) !== 'autonomous' || study.mode !== 'autonomous')) {
+    return false;
+  }
   if (study.mode === 'autonomous' && study.config) {
     const grant = verifyStudyGrantAuthority(store.root, study, {
       expectedApprovalDigest: studyApprovalDigest(study),
@@ -349,6 +361,40 @@ export async function runAutoModeStudy(
   options: AutoModeOptions = {},
 ): Promise<AutoModeRunResult> {
   const currentNowMs = () => options.nowMs?.() ?? Date.now();
+  // Reconcile active jobs and acquire exclusive cross-process controller lease before scheduling.
+  reconcile(store);
+  const controllerId = options.controllerId?.trim() || `auto-mode:${process.pid}:${id('ctrl')}`;
+  const acquiredLease = acquireStudyControllerLease(store, studyId, {
+    controllerId,
+    actor: options.controllerActor ?? adapter.name,
+    ttlMs: options.controllerLeaseTtlMs,
+    nowMs: currentNowMs(),
+  });
+  const renewLease = () => {
+    renewStudyControllerLease(store, studyId, controllerId, acquiredLease.lease_token, {
+      ttlMs: options.controllerLeaseTtlMs,
+      nowMs: currentNowMs(),
+    });
+  };
+  try {
+    return await runAutoModeStudyWithLease(store, studyId, adapter, options, currentNowMs, renewLease);
+  } finally {
+    try {
+      releaseStudyControllerLease(store, studyId, controllerId, acquiredLease.lease_token, currentNowMs());
+    } catch {
+      /* Best-effort lease release on closed or read-only store. */
+    }
+  }
+}
+
+async function runAutoModeStudyWithLease(
+  store: Store,
+  studyId: string,
+  adapter: AgentAdapter,
+  options: AutoModeOptions,
+  currentNowMs: () => number,
+  renewLease: () => void,
+): Promise<AutoModeRunResult> {
   const buildPacket = () =>
     buildStudyStatePacket(store, studyId, {
       searchStrategy: options.searchStrategy,
@@ -729,6 +775,7 @@ export async function runAutoModeStudy(
     while (Date.now() < deadline) {
       if (options.signal?.aborted) return 'aborted';
       reconcile(store);
+      renewLease();
       const sawEvent = await processCheckpointEvents();
       if (options.signal?.aborted) return 'aborted';
 
@@ -780,6 +827,7 @@ export async function runAutoModeStudy(
     }
 
     reconcile(store);
+    renewLease();
     await processCheckpointEvents();
     if (options.signal?.aborted) {
       return makeAbortedResult();
@@ -810,6 +858,7 @@ export async function runAutoModeStudy(
       while (Date.now() < pauseDeadline) {
         if (options.signal?.aborted) break;
         reconcile(store);
+        renewLease();
         const s = store.study(studyId);
         if (s.status !== 'paused' || hasPendingStudyUnlock(s)) {
           if (canExecuteStudy(s)) {
