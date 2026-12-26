@@ -42,14 +42,12 @@ export function humanizeMetricLabel(metric: string): string {
   return metric.replaceAll('_', ' ');
 }
 
-/** Format a numeric metric with uniform tabular precision. */
-export function formatMetricFixed(v: number | null | undefined, digits = 4): string {
-  if (v === null || v === undefined || !Number.isFinite(v)) return '—';
-  const abs = Math.abs(v);
-  if (abs === 0) return (0).toFixed(digits);
-  if (abs >= 1000) return v.toFixed(1);
-  if (abs >= 100) return v.toFixed(2);
-  return v.toFixed(digits);
+export function formatWallSec(sec: number): string {
+  if (!Number.isFinite(sec) || sec < 0) return '0s';
+  if (sec < 60) return `${Math.round(sec)}s`;
+  const m = Math.floor(sec / 60);
+  const s = Math.round(sec % 60);
+  return `${m}m ${s}s`;
 }
 
 export type StatusTone = 'ok' | 'warn' | 'danger' | 'accent' | 'neutral';

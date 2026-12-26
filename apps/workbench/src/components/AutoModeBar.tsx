@@ -14,7 +14,7 @@ import type {
 import { ConfirmModal } from './ConfirmModal.js';
 import { EffortGlyph, resolveEffortGlyph } from './ui/EffortGlyph.js';
 import { useStopPhase } from './ui/useStopPhase.js';
-import { statusGlyphFor, statusToneFor } from './ui/format.js';
+import { formatWallSec, statusGlyphFor, statusToneFor } from './ui/format.js';
 
 export interface AutoModeBarProps {
   projectId?: string | null;
@@ -45,14 +45,6 @@ export interface AutoModeBarProps {
   onSteer: (note: string) => Promise<boolean>;
   onResume: () => Promise<void>;
   onCancelRun?: (runId: string) => Promise<void>;
-}
-
-function formatWallSec(sec: number): string {
-  if (!Number.isFinite(sec) || sec < 0) return '0s';
-  if (sec < 60) return `${Math.round(sec)}s`;
-  const m = Math.floor(sec / 60);
-  const s = Math.round(sec % 60);
-  return `${m}m ${s}s`;
 }
 
 export const AutoModeBar: React.FC<AutoModeBarProps> = ({
