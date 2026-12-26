@@ -1,8 +1,11 @@
 import {
   evaluateStudyReadiness,
+  getStudyControllerLease,
+  reconcile,
   Store,
 } from '@mlstack/engine';
 import {
+  beginAttempt,
   defaultCheckpointEvalHandler,
   runAutoModeStudy,
   type AgentAdapter,
@@ -71,6 +74,13 @@ export class AutoModeController {
     return [...this.sessions.values()].some(s => !s.status.queue_reason);
   }
 
+  recordRecoveryBlocked(studyId: string): void {
+    this.history.set(studyId, {
+      ...makeIdleStatus(studyId), state: 'stopped', last_stopped_reason: 'recovery_blocked',
+      last_error: 'Inspect study readiness, worker status and the original provider binding before retrying recovery.',
+    });
+  }
+
   getStatus(studyId: string): LiveAutoModeStatus {
     const active = this.sessions.get(studyId);
     if (active) return { ...active.status };
@@ -125,6 +135,9 @@ export class AutoModeController {
       verify?: () => void;
       canSchedule?: () => boolean;
       maxTurns?: number;
+      providerId?: string;
+      recoverAttemptId?: string;
+      onAttemptStarted?: (attemptId: string) => void;
       pollIntervalMs?: number;
       turnTimeoutSec?: number;
       waitOnPause?: boolean;
@@ -133,6 +146,8 @@ export class AutoModeController {
       onCheckpointSaved?: AutoModeOptions['onCheckpointSaved'];
       onAutoModeEvent?: (studyId: string, event: AutoModeEvent) => void;
       onTurnEvent?: (studyId: string, event: SafeUiTurnEvent) => void;
+      providerCapabilityCheck?: AutoModeOptions['providerCapabilityCheck'];
+      onProviderBoundaryViolation?: AutoModeOptions['onProviderBoundaryViolation'];
     } = {},
   ): LiveAutoModeStatus {
     const existing = this.sessions.get(studyId);
@@ -146,8 +161,17 @@ export class AutoModeController {
       return { ...existing.status };
     }
 
-    const checkStore = new Store(projectRoot, { readOnly: true });
+    const identity = { provider: JSON.stringify([options.providerId ?? null, adapter.name]), model: options.model ?? null, effort: options.effort ?? null };
+    const checkStore = new Store(projectRoot);
     try {
+      options.verify?.();
+      reconcile(checkStore);
+      if (getStudyControllerLease(checkStore, studyId)) {
+        throw Object.assign(new Error('Study already has a live controller'), { statusCode: 409 });
+      }
+      if (options.recoverAttemptId) {
+        beginAttempt(checkStore, studyId, identity, 1, 0, options.recoverAttemptId);
+      }
       const readiness = evaluateStudyReadiness(checkStore, studyId);
       if (!readiness.can_start_auto_mode) {
         throw new Error(
@@ -156,6 +180,18 @@ export class AutoModeController {
       }
     } finally {
       checkStore.close();
+    }
+
+    if (options.providerCapabilityCheck) {
+      const capCheck = options.providerCapabilityCheck();
+      if (!capCheck.ok) {
+        throw Object.assign(
+          new Error(
+            `${capCheck.reason ?? `Provider "${adapter.name}" cannot enforce required unattended capabilities.`}${capCheck.remedy ? ` Remedy: ${capCheck.remedy}` : ''}`,
+          ),
+          { statusCode: 409 },
+        );
+      }
     }
 
     const controller = new AbortController();
@@ -175,6 +211,7 @@ export class AutoModeController {
     };
 
     const runOptions: AutoModeOptions = {
+      identity, recoverAttemptId: options.recoverAttemptId, onAttemptStarted: options.onAttemptStarted,
       verifyProject: () => {
         options.verify?.();
         if (options.canSchedule && !options.canSchedule()) throw new Error('Shared GPU unavailable');
@@ -186,6 +223,8 @@ export class AutoModeController {
       waitForDrain: true,
       signal: controller.signal,
       onCheckpointSaved: options.onCheckpointSaved ?? defaultCheckpointEvalHandler,
+      providerCapabilityCheck: options.providerCapabilityCheck,
+      onProviderBoundaryViolation: options.onProviderBoundaryViolation,
       onEvent: (ev) => {
         if (ev.type === 'turn_completed') {
           status.turns_executed += 1;

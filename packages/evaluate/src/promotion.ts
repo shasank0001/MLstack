@@ -1,3 +1,5 @@
+import { evaluationRole } from '@mlstack/contracts';
+import { compareObjectiveGroups, objectiveResult } from './objective.js';
 import {
   resolveEvidenceProvenance,
   resolveJobKind,
@@ -69,7 +71,7 @@ export function evaluatePromotionEligibility(input: PromotionEligibilityInput): 
       reasons.push(`Run ${run.id} protocol_epoch (${run.protocol_epoch ?? 1}) does not match current study epoch (${currentEpoch})`);
     }
     const prov = resolveEvidenceProvenance(run);
-    if (prov === 'reported' || prov === 'imported') {
+    if (run.kind === 'imported' || prov === 'reported' || prov === 'imported') {
       reasons.push(
         `Run ${run.id} has evidence_provenance=${prov} and cannot be promoted without Engine-verified execution or reproduction`,
       );
@@ -97,6 +99,19 @@ export function evaluatePromotionEligibility(input: PromotionEligibilityInput): 
   }
 
   const uniqueBaseline = dedupeResults(input.baseline ?? []);
+  const all = [...uniqueCandidates, ...uniqueBaseline];
+  for (const item of all) {
+    const r = item.run;
+    if (evaluationRole(r.spec) !== 'validation') reasons.push('Protected split cannot influence promotion: ' + r.id);
+    if ((r.spec.startup_check?.enabled || r.startup_check_report) && r.startup_check_report?.status !== 'verified')
+      reasons.push('Unverified implementation: ' + r.id);
+    if (study.objective) {
+      if (r.spec.metric !== study.metric || r.spec.direction !== study.direction) reasons.push('Objective metric mismatch: ' + r.id);
+      try { objectiveResult(item, study.objective); } catch (error) { reasons.push((error as Error).message); }
+    }
+  }
+  if (input.strict_auto && !study.allow_budget_mismatch && new Set(all.map(x => x.run.spec.timeout_seconds)).size > 1)
+    reasons.push('Unattended promotion requires matched timeout budgets');
   const baseIds = uniqueBaseline.map(b => b.run.id);
   const configuredBaselineIds = study.baseline_run_ids?.length
     ? [...new Set(study.baseline_run_ids)]
@@ -129,7 +144,7 @@ export function evaluatePromotionEligibility(input: PromotionEligibilityInput): 
     // R4: Validate baseline run provenance & integrity (never allow unverified baselines to drive unattended or CI-required decisions).
     for (const baseItem of uniqueBaseline) {
       const bRun = baseItem.run;
-      const bProv = resolveEvidenceProvenance(bRun);
+      const bProv = bRun.kind === 'imported' && resolveEvidenceProvenance(bRun) === 'reproduced' ? 'imported' : resolveEvidenceProvenance(bRun);
       if (bProv === 'reported' || bProv === 'imported') {
         if (input.strict_auto || study.promote_require_ci || bProv === 'reported') {
           reasons.push(
@@ -149,7 +164,8 @@ export function evaluatePromotionEligibility(input: PromotionEligibilityInput): 
 
   if (!isBaselineEstablishment && uniqueBaseline.length > 0 && reasons.length === 0) {
     try {
-      const cmp = input.comparison ?? compareExperimentGroups(uniqueBaseline, uniqueCandidates, input.compareOptions);
+      const cmp = study.objective ? compareObjectiveGroups(uniqueBaseline, uniqueCandidates, study.objective)
+        : input.comparison ?? compareExperimentGroups(uniqueBaseline, uniqueCandidates, input.compareOptions);
       const maxObservableN = Math.min(uniqueBaseline.length, uniqueCandidates.length);
       if (cmp.compatibility !== 'comparable') {
         reasons.push(`Not directly comparable to baseline: ${cmp.reasons.join('; ')}`);

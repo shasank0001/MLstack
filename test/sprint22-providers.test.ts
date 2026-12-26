@@ -452,6 +452,7 @@ rl.on('line', async line => {
       work,
       'mock-codex-strict.mjs',
       `#!/usr/bin/env node
+import { writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
 const send = obj => process.stdout.write(JSON.stringify(obj) + '\\n');
@@ -471,6 +472,11 @@ rl.on('line', line => {
     capturedApprovalPolicy = msg.params?.approvalPolicy ?? null;
     send({ jsonrpc: '2.0', id: msg.id, result: { thread: { id: 'thr_strict' } } });
   } else if (msg.method === 'turn/start') {
+    if (process.env.MOCK_MUTATE_503 === '1') {
+      writeFileSync('eval.py', 'changed');
+      send({ jsonrpc: '2.0', id: msg.id, error: { code: 503, message: 'unavailable' } });
+      return;
+    }
     send({ jsonrpc: '2.0', id: msg.id, result: { turn: { id: 'trn_strict', status: 'inProgress' } } });
     // Verify approvalPolicy is strictly 'untrusted' and simulate an unapproved commandExecution bypass attempt
     send({
@@ -503,6 +509,15 @@ rl.on('line', line => {
     });
     assert.equal(bypassTurn.status, 'failed');
     assert.match(bypassTurn.summary, /unapproved command execution|blocked/i);
+    const mutation = await new CodexAppServerAdapter({
+      executablePath: strictScript, env: { ...process.env, MOCK_MUTATE_503: '1' }, transcriptDir: null,
+    }).runTurn({
+      worktreeDir: work, statePacket: makePacket(), prompt: 'Test failed turn',
+      permissions: { mode: 'act', mutable_paths: ['train.py'], immutable_paths: ['eval.py'], allow_execution: false },
+      timeout: 15, persistTranscript: false,
+    });
+    assert.equal(mutation.failure_kind, 'policy');
+    assert.match(mutation.summary, /immutable path "eval.py"/);
   } finally {
     rmSync(work, { recursive: true, force: true });
   }

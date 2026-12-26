@@ -22,6 +22,7 @@ import {
 } from '../antigravity/permissions.js';
 import {
   AcpProtocolError,
+  AcpRpcError,
   AcpStdioClient,
   AcpTimeoutError,
   DEFAULT_ACP_CLIENT_CAPABILITIES,
@@ -43,6 +44,7 @@ import {
   extractProposedRunsFromText,
   extractValidatedImageAttachments,
   isProposedRunSpec,
+  partitionProposedRuns,
   saveTurnTranscript,
 } from './proposals.js';
 import { extractAcpSubagentSessionEvent, type SubagentSessionEvent } from './subagent.js';
@@ -557,6 +559,7 @@ export class GenericAcpAdapter implements AgentAdapter {
           emit({
             type: 'permission',
             requestId: reqId,
+            ...(permParams.toolCall?.toolCallId ? { callId: permParams.toolCall.toolCallId } : {}),
             action,
             allowed: false,
             reason: 'Turn was cancelled or timed out before permission decision',
@@ -594,6 +597,7 @@ export class GenericAcpAdapter implements AgentAdapter {
         emit({
           type: 'permission',
           requestId: reqId,
+          ...(permParams.toolCall?.toolCallId ? { callId: permParams.toolCall.toolCallId } : {}),
           action: hostDecision.action,
           allowed,
           reason,
@@ -801,10 +805,10 @@ export class GenericAcpAdapter implements AgentAdapter {
       const extractedRuns =
         promptRes.proposedRuns ??
         (promptRes.proposedRunSpec ? [promptRes.proposedRunSpec] : extractProposedRunsFromText(combinedText));
-      const limitedRuns =
-        request.maxProposedRuns && request.maxProposedRuns > 0
-          ? extractedRuns.slice(0, request.maxProposedRuns)
-          : extractedRuns;
+      const { accepted: limitedRuns, excess: excessRuns } = partitionProposedRuns(
+        extractedRuns,
+        request.maxProposedRuns,
+      );
 
       const deniedPerm = events.find(
         (e): e is Extract<AgentTurnEvent, { type: 'permission' }> => e.type === 'permission' && !e.allowed,
@@ -817,6 +821,7 @@ export class GenericAcpAdapter implements AgentAdapter {
         summary: combinedText || emptyFallback,
         ...(limitedRuns[0] ? { proposedRunSpec: limitedRuns[0] } : {}),
         ...(limitedRuns.length > 0 ? { proposedRuns: limitedRuns } : {}),
+        ...(excessRuns.length > 0 ? { excessProposedRuns: excessRuns } : {}),
         status: limitedRuns.length > 0 ? 'proposed' : 'completed',
         transcriptRef: maybeSaveTranscript(),
         events,
@@ -850,6 +855,8 @@ export class GenericAcpAdapter implements AgentAdapter {
       }
       return {
         summary: `${this.providerLabel} ACP turn failed: ${formatProviderSummary(this.providerLabel, failure.summary)}`,
+        ...(!failure.authRequired && error instanceof AcpRpcError && [502, 503, 504].includes(error.code)
+          ? { failure_kind: 'transient' as const } : {}),
         status: 'failed',
         transcriptRef: maybeSaveTranscript(),
         events,

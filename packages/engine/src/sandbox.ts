@@ -11,15 +11,21 @@ export interface SandboxCapabilities {
   systemdError?: string;
 }
 
+const SANDBOX_PROBE_CACHE_TTL_MS = 5_000;
 let cachedCaps: SandboxCapabilities | null = null;
+let cachedCapsAtMs = 0;
 
 export function resetSandboxProbeCache(): void {
   cachedCaps = null;
+  cachedCapsAtMs = 0;
 }
 
 /** Probe whether unprivileged Linux `bwrap` (with `--unshare-net`) and `systemd-run --user --scope` work on this host. */
 export function probeSandboxCapabilities(force = false): SandboxCapabilities {
-  if (cachedCaps && !force) return cachedCaps;
+  const nowMs = Date.now();
+  if (cachedCaps && !force && nowMs - cachedCapsAtMs < SANDBOX_PROBE_CACHE_TTL_MS) {
+    return cachedCaps;
+  }
   let bwrap = false;
   let bwrapNet = false;
   let systemdScope = false;
@@ -59,6 +65,7 @@ export function probeSandboxCapabilities(force = false): SandboxCapabilities {
   }
 
   cachedCaps = { bwrap, bwrapNet, systemdScope, bwrapError, systemdError };
+  cachedCapsAtMs = Date.now();
   return cachedCaps;
 }
 
@@ -107,6 +114,93 @@ export interface SandboxWrapResult {
   command: string[];
   env: NodeJS.ProcessEnv;
   info: SandboxExecutionInfo;
+}
+
+export interface WorkerIsolationCheckResult {
+  requested_mode: 'auto' | 'required' | 'off';
+  effective_mode: 'bwrap+systemd' | 'bwrap' | 'none';
+  network_isolated: boolean;
+  cgroups_requested: boolean;
+  cgroups_applied: boolean;
+  ok: boolean;
+  degraded: boolean;
+  fallback_reason: string | null;
+  remedy: string | null;
+  checked_at: string;
+}
+
+/**
+ * Verify worker isolation capabilities inside the current launch environment.
+ * - `required`: fails closed (`ok: false`) if `bwrap` (or `--unshare-net` when network is disallowed) cannot execute.
+ * - `auto` (legacy default): explicitly surfaces degradation (`degraded: true`, `effective_mode: 'none'`) with an actionable remedy instead of silently ignoring fallback.
+ * - `off`: explicitly disabled.
+ */
+export function verifyWorkerIsolation(
+  study: Study,
+  options: { capabilities?: SandboxCapabilities; forceProbe?: boolean } = {},
+): WorkerIsolationCheckResult {
+  const cfg: SandboxConfig = study.config?.sandbox ?? {};
+  const requestedMode: 'auto' | 'required' | 'off' =
+    cfg.mode ?? (study.mode === 'autonomous' || study.config ? 'auto' : 'off');
+  const wantNetIsolation = !(cfg.allow_network ?? false);
+  const cgroupsRequested = Boolean(cfg.memory_max || cfg.cpu_quota || cfg.tasks_max);
+  const checkedAt = new Date().toISOString();
+
+  if (requestedMode === 'off') {
+    return {
+      requested_mode: 'off',
+      effective_mode: 'none',
+      network_isolated: false,
+      cgroups_requested: cgroupsRequested,
+      cgroups_applied: false,
+      ok: true,
+      degraded: false,
+      fallback_reason: null,
+      remedy: 'Worker isolation is explicitly disabled (sandbox.mode="off"). Set sandbox.mode="required" for unattended execution.',
+      checked_at: checkedAt,
+    };
+  }
+
+  const caps = options.capabilities ?? probeSandboxCapabilities(Boolean(options.forceProbe));
+  const canBwrap = caps.bwrap && (!wantNetIsolation || caps.bwrapNet);
+
+  if (!canBwrap) {
+    const reason = !caps.bwrap
+      ? `bwrap unavailable (${caps.bwrapError ?? 'not installed or blocked by AppArmor/userns policy'})`
+      : 'bwrap --unshare-net unavailable in this environment';
+    const remedy =
+      'Install bubblewrap (`bwrap`) and allow unprivileged Linux user namespaces (or configure an AppArmor profile for bwrap) on the execution host before running unattended jobs.';
+    return {
+      requested_mode: requestedMode,
+      effective_mode: 'none',
+      network_isolated: false,
+      cgroups_requested: cgroupsRequested,
+      cgroups_applied: false,
+      ok: requestedMode !== 'required',
+      degraded: requestedMode === 'auto',
+      fallback_reason: reason,
+      remedy,
+      checked_at: checkedAt,
+    };
+  }
+
+  const cgroupsApplied = cgroupsRequested && caps.systemdScope;
+  return {
+    requested_mode: requestedMode,
+    effective_mode: cgroupsApplied ? 'bwrap+systemd' : 'bwrap',
+    network_isolated: wantNetIsolation,
+    cgroups_requested: cgroupsRequested,
+    cgroups_applied: cgroupsApplied,
+    ok: true,
+    degraded: false,
+    fallback_reason: cgroupsRequested && !caps.systemdScope
+      ? `systemd-run --user --scope unavailable (${caps.systemdError ?? 'user bus unavailable'}); cgroup limits not applied`
+      : null,
+    remedy: cgroupsRequested && !caps.systemdScope
+      ? 'Start a systemd user session (`systemd-run --user --scope`) to enforce memory_max/cpu_quota/tasks_max cgroup caps.'
+      : null,
+    checked_at: checkedAt,
+  };
 }
 
 /**

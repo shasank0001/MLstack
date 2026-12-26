@@ -1,3 +1,8 @@
+import { objectiveValue } from '@mlstack/contracts';
+import { compareObjectiveGroups } from '@mlstack/evaluate';
+import { loadExperimentResult } from './analysis.js';
+import { studyEvidence, latestDecision, replayBaseline } from './findings.js';
+import { verifiedSearchRun } from '@mlstack/engine';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
@@ -31,6 +36,7 @@ export interface DecisionReportRunSummary {
 }
 
 export interface DecisionReport {
+  evidence: ReturnType<typeof studyEvidence>;
   schema_version: 1;
   study_id: string;
   title: string;
@@ -59,14 +65,14 @@ export interface DecisionReport {
   markdown: string;
 }
 
-function summarizeRun(store: Store, run: Run): DecisionReportRunSummary | null {
-  const val = finalPrimaryMetric(store, run);
+function summarizeRun(store: Store, run: Run, objective?: import('@mlstack/contracts').StudyObjective): DecisionReportRunSummary | null {
+  const val = objectiveValue(run, finalPrimaryMetric(store, run), objective);
   if (val === null) return null;
   return {
     id: run.id,
     name: run.spec.name,
-    metric: run.spec.metric,
-    direction: run.spec.direction,
+    metric: objective?.kind === 'compute_at_quality' ? 'wall_time_sec' : run.spec.metric,
+    direction: objective?.kind === 'compute_at_quality' ? 'minimize' : run.spec.direction,
     value: val,
     provenance: resolveEvidenceProvenance(run),
     protocol_epoch: run.protocol_epoch ?? 1,
@@ -120,6 +126,7 @@ export function buildDecisionReportPreview(
 ): DecisionReportPreview {
   const study = store.study(studyId);
   const epoch = study.protocol_epoch ?? 1;
+  const objective = study.config?.objective;
   const runs = store.runsForStudy(studyId);
   const usage = studyBudgetUsage(store, studyId);
 
@@ -128,12 +135,15 @@ export function buildDecisionReportPreview(
   const runsCancelled = runs.filter(r => r.status === 'cancelled').length;
 
   const groups = resolveStudyBaselineAndPromotedGroups(store, studyId);
+  const recorded = latestDecision(store, studyId);
+  const competitiveRecorded = recorded?.promotion_kind === 'competitive_promotion' ? recorded : null;
+  const replay = !options.candidateRunId ? competitiveRecorded : null;
   const baselineEntries: Array<{ run: Run; summary: DecisionReportRunSummary }> = [];
-  for (const bId of groups.baselineRunIds) {
+  for (const bId of replay?.baseline_run_ids ?? groups.baselineRunIds) {
     try {
       const bRun = store.run(bId);
-      if ((bRun.protocol_epoch ?? 1) === epoch && resolveJobKind(bRun.spec) !== 'eval') {
-        const s = summarizeRun(store, bRun);
+      if (replayBaseline(bRun, competitiveRecorded) && (bRun.protocol_epoch ?? 1) === epoch && resolveJobKind(bRun.spec) !== 'eval') {
+        const s = summarizeRun(store, bRun, objective);
         if (s) baselineEntries.push({ run: bRun, summary: s });
       }
     } catch {
@@ -148,7 +158,7 @@ export function buildDecisionReportPreview(
       r => {
         const prov = resolveEvidenceProvenance(r);
         return (
-          r.status === 'completed' &&
+          verifiedSearchRun(r) &&
           r.ingestion === 'complete' &&
           resolveJobKind(r.spec) !== 'eval' &&
           (r.protocol_epoch ?? 1) === epoch &&
@@ -157,7 +167,7 @@ export function buildDecisionReportPreview(
         );
       },
     )
-    .map(r => ({ run: r, summary: summarizeRun(store, r) }))
+    .map(r => ({ run: r, summary: summarizeRun(store, r, objective) }))
     .filter((x): x is { run: Run; summary: DecisionReportRunSummary } => x.summary !== null);
   const completedById = new Map(completedEpochRuns.map(x => [x.run.id, x]));
 
@@ -178,10 +188,11 @@ export function buildDecisionReportPreview(
         `Candidate run ${r.id} has evidence_provenance=${prov} and cannot be recommended for apply without Engine-verified execution or reproduction`,
       );
     }
+    if (!verifiedSearchRun(r)) throw new Error('Candidate must be a verified validation run');
     if (resolveJobKind(r.spec) === 'eval') {
       throw new Error(`Candidate run ${r.id} is a standalone eval job (job_kind=eval) and cannot be applied`);
     }
-    const s = summarizeRun(store, r);
+    const s = summarizeRun(store, r, objective);
     if (s) {
       const explicit = { run: r, summary: s };
       const matchingPromotable = promotable.find(p => p.run_ids.includes(r.id));
@@ -204,6 +215,10 @@ export function buildDecisionReportPreview(
       candidateRepId = r.id;
       chosenRun = explicit;
     }
+  } else if (replay) {
+    candidateEntries = replay.candidate_run_ids.flatMap(id => completedById.get(id) ?? []);
+    chosenRun = candidateEntries[0] ?? null;
+    candidateRepId = chosenRun?.run.id ?? null;
   } else if (promotable.length > 0) {
     const top = promotable[0]!;
     candidateEntries = top.run_ids
@@ -218,8 +233,8 @@ export function buildDecisionReportPreview(
     candidateRepId = groups.promotedRepresentativeRunId ?? candidateEntries[0]?.run.id ?? null;
     chosenRun = candidateEntries.find(x => x.run.id === candidateRepId) ?? candidateEntries[0] ?? null;
   } else if (completedEpochRuns.length > 0) {
-    const targetMetric = study.config?.metric ?? completedEpochRuns.at(-1)!.summary.metric;
-    const targetDir = study.config?.direction ?? completedEpochRuns.at(-1)!.summary.direction;
+    const targetMetric = objective?.kind === 'compute_at_quality' ? 'wall_time_sec' : study.config?.metric ?? completedEpochRuns.at(-1)!.summary.metric;
+    const targetDir = objective?.kind === 'compute_at_quality' ? 'minimize' : study.config?.direction ?? completedEpochRuns.at(-1)!.summary.direction;
     const nonBaseline = completedEpochRuns.filter(
       x => x.summary.metric === targetMetric && x.summary.direction === targetDir && !baselineSet.has(x.run.id),
     );
@@ -264,9 +279,13 @@ export function buildDecisionReportPreview(
     baselineIds.length > 0 &&
     candidateIds.length > 0 &&
     baselineIds.every(id => !candidateSet.has(id));
-  if (groupsDisjoint) {
+  const completeGroups = !replay || (baselineIds.length === replay.baseline_run_ids.length &&
+    candidateIds.length === replay.candidate_run_ids.length);
+  if (groupsDisjoint && completeGroups) {
     try {
-      comparison = compareRunsStatistical(store, baselineIds, candidateIds);
+      comparison = objective ? compareObjectiveGroups(baselineEntries.map(e => loadExperimentResult(store, e.run)),
+        candidateEntries.map(e => loadExperimentResult(store, e.run)), objective)
+        : compareRunsStatistical(store, baselineIds, candidateIds);
       deltaVsBaseline = comparison.delta !== null ? round6(comparison.delta) : null;
       if (deltaVsBaseline !== null && comparison.compatibility === 'comparable') {
         beatsBaseline = comparison.direction === 'maximize' ? deltaVsBaseline > 0 : deltaVsBaseline < 0;
@@ -351,8 +370,10 @@ export function buildDecisionReportPreview(
     caveats.push(`Top observed candidate ${chosenRun.run.id} did not beat baseline ${baselineRun.id}; apply_command omitted.`);
   }
 
+  const evidence = studyEvidence(store, studyId);
+  if (replay) caveats.push(...evidence.caveats.filter(c => !caveats.includes(c)));
   const applyCommand =
-    chosenRun && chosenRun.run.worktree_branch && (beatsBaseline || Boolean(options.candidateRunId))
+    (!objective || !!comparison || !baselineEntries.length && !groups.baselineRunIds.length) && completeGroups && (!replay || replay.eligible) && chosenRun && chosenRun.run.worktree_branch && (beatsBaseline || Boolean(options.candidateRunId))
       ? `mlctl study apply ${studyId} --run ${chosenRun.run.id} --dialog`
       : null;
 
@@ -361,7 +382,7 @@ export function buildDecisionReportPreview(
     candidateRepId,
     comparison?.candidate_mean ?? null,
   );
-  const recommended = recommendedSummary
+  const recommended = recommendedSummary && (!replay || replay.eligible)
     ? { ...recommendedSummary, delta_vs_baseline: deltaVsBaseline }
     : null;
 
@@ -395,7 +416,8 @@ export function buildDecisionReportPreview(
       `- **Recommended run:** \`${recommended.id}\` (${recommended.name}${nCand}) — \`${recommended.metric}=${recommended.value}\`${deltaStr}`,
     );
   } else {
-    mdLines.push('- **Recommended run:** None (no completed verified candidate yet).');
+    mdLines.push(replay && !replay.eligible ? '- **Promotion rejected.** No run recommended.'
+      : '- **Recommended run:** None (no completed verified candidate yet).');
   }
   if (comparison) {
     const statParts = [`n=${comparison.n} (${comparison.paired ? 'paired' : 'unpaired'})`];
@@ -436,7 +458,9 @@ export function buildDecisionReportPreview(
     mdLines.push('Inspect runs via `mlctl runs --study ' + studyId + '` before deciding next steps.');
   }
 
+  mdLines.push('', '## Decision evidence', '','```json', JSON.stringify(evidence, null, 2), '```');
   const report: DecisionReport = {
+    evidence,
     schema_version: 1,
     study_id: study.id,
     title: study.title,

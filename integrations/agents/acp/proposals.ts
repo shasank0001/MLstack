@@ -2,6 +2,12 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import {
+  isProposalCandidateObject,
+  validateExperimentProposal,
+  type ProposalValidationOptions,
+  type ProposalValidationResult,
+} from '@mlstack/contracts';
+import {
   UnsupportedAttachmentError,
   type AgentTurnAttachment,
   type AgentTurnEvent,
@@ -18,11 +24,34 @@ const SUPPORTED_IMAGE_MIME_TYPES = new Set([
 ]);
 
 export function isProposedRunSpec(value: unknown): value is ProposedRunSpecInput {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const { name, seed } = value as Record<string, unknown>;
-  if (name !== undefined && (typeof name !== 'string' || !name.trim())) return false;
-  if (seed !== undefined && !Number.isSafeInteger(seed)) return false;
-  return name !== undefined || seed !== undefined;
+  return isProposalCandidateObject(value);
+}
+
+/**
+ * Validate a parsed proposal through the canonical `@mlstack/contracts` validator.
+ */
+export function validateAgentProposal(
+  value: unknown,
+  options?: ProposalValidationOptions,
+): ProposalValidationResult {
+  return validateExperimentProposal(value, options);
+}
+
+/**
+ * Partition extracted proposals into accepted (up to `maxProposedRuns`) and excess
+ * so callers report excess proposals explicitly instead of silently truncating them.
+ */
+export function partitionProposedRuns(
+  runs: readonly ProposedRunSpecInput[],
+  maxProposedRuns?: number,
+): { accepted: ProposedRunSpecInput[]; excess: ProposedRunSpecInput[] } {
+  if (!maxProposedRuns || maxProposedRuns <= 0 || runs.length <= maxProposedRuns) {
+    return { accepted: [...runs], excess: [] };
+  }
+  return {
+    accepted: runs.slice(0, maxProposedRuns),
+    excess: runs.slice(maxProposedRuns),
+  };
 }
 
 /**

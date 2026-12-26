@@ -1,22 +1,40 @@
-import { validateSpec, type RunSpec } from '@mlstack/contracts';
+import {
+  validateExperimentProposal,
+  validateSpec,
+  type ExperimentProposal,
+  type RunSpec,
+} from '@mlstack/contracts';
+import { resolveParentReference } from '@mlstack/engine';
 import { opProposeRun } from '@mlstack/cli';
 import { conflict } from './history.js';
 import type { ProjectRouteContext } from './routes/context.js';
 
-// A draft is inert. Only accept one complete block from the stored, visible reply.
-export function parseChatProposal(answer: string): RunSpec | null {
+export interface ParsedChatProposalDraft {
+  proposal: ExperimentProposal;
+  spec: RunSpec;
+}
+
+export function parseChatProposalDraft(answer: string): ParsedChatProposalDraft | null {
   const markers = answer.match(/^```mlstack-proposal\b/gim);
   if (markers?.length !== 1) return null;
   const block = /^```mlstack-proposal[ \t]*\r?\n([\s\S]*?)^```[ \t]*\r?$/im.exec(answer)?.[1];
   if (!block || block.length > 16_384 || block.includes('[redacted]')) return null;
   try {
     const raw = JSON.parse(block);
-    const spec = validateSpec(raw);
-    if (Object.keys(raw).some(key => !Object.hasOwn(spec, key))) return null;
-    return spec;
+    const validated = validateExperimentProposal(raw, { requireName: true });
+    if (!validated.ok || !validated.proposal) return null;
+    const spec = validateSpec(validated.proposal);
+    return { proposal: validated.proposal, spec };
   } catch {
     return null;
   }
+}
+
+// A draft is inert. Only accept one complete block from the stored, visible reply.
+// Uses the canonical `@mlstack/contracts` proposal validator so unsupported execution
+// fields are rejected while pure prose metadata stays inert outside RunSpec.
+export function parseChatProposal(answer: string): RunSpec | null {
+  return parseChatProposalDraft(answer)?.spec ?? null;
 }
 
 export function proposeChatRun(ctx: ProjectRouteContext, body: Record<string, unknown>) {
@@ -30,17 +48,34 @@ export function proposeChatRun(ctx: ProjectRouteContext, body: Record<string, un
   if (!turn || turn.mode !== 'act' || !['completed', 'proposed'].includes(turn.status)) {
     conflict('Select a completed Act reply.');
   }
-  const proposal = ctx.history.proposal(turn);
-  const spec = parseChatProposal(turn.answer);
-  if (!proposal || !spec) conflict('Ask for a new single-run proposal in Act mode.');
-  if (proposal.run_id) return { run_id: proposal.run_id };
+  const proposalMeta = ctx.history.proposal(turn);
+  const parsed = parseChatProposalDraft(turn.answer);
+  if (!proposalMeta || !parsed) conflict('Ask for a new single-run proposal in Act mode.');
+  if (proposalMeta.run_id) return { run_id: proposalMeta.run_id };
   const run = ctx.withWriteStore(store => {
     const study = store.study(studyId);
     if (study.mode !== 'interactive' || study.status !== 'active') conflict('Select an active interactive study.');
-    for (const id of [spec.parent_run_id, spec.baseline_run_id]) {
-      if (id && store.run(id).study_id !== studyId) conflict('Run references must belong to this study.');
+    const rawParentRef = parsed.proposal.parent_run_id ?? parsed.proposal.parent_ref ?? null;
+    let resolvedParentId: string | undefined;
+    if (rawParentRef) {
+      const lookup = resolveParentReference(store, study, rawParentRef);
+      if (lookup.error || !lookup.resolved.run_id) {
+        conflict(lookup.error?.message ?? 'Run references must belong to this study.');
+      }
+      resolvedParentId = lookup.resolved.run_id;
     }
-    return opProposeRun(store, studyId, { ...spec }, { autonomousMode: false });
+    if (parsed.spec.baseline_run_id && store.run(parsed.spec.baseline_run_id).study_id !== studyId) {
+      conflict('Run references must belong to this study.');
+    }
+    return opProposeRun(
+      store,
+      studyId,
+      {
+        ...parsed.proposal,
+        ...(resolvedParentId ? { parent_run_id: resolvedParentId, parent_ref: resolvedParentId } : {}),
+      } as Record<string, unknown>,
+      { autonomousMode: false },
+    );
   });
   ctx.history.bindProposal(turn, run.id);
   return { run_id: run.id };

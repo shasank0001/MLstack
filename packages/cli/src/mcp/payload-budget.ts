@@ -395,6 +395,8 @@ export function summarizeToolPayload(
 
     case 'mlstack_study_show': {
       const study = asObj(p.study);
+      const handoff = asObj(p.handoff);
+      if (handoff.workflow_mode) lines.push(`Workflow ${safeToken(handoff.workflow_mode)} · authority ${safeToken(handoff.authority_mode)} · last transition ${safeToken(asObj(handoff.last_transition).reason_code ?? 'none')}`);
       const state = asObj(p.state_summary);
       const counts = asObj(p.run_status_counts);
       const primary = asObj(p.primary_result);
@@ -709,11 +711,62 @@ export function summarizeToolPayload(
       break;
     }
 
+    case 'mlstack_run_preview': {
+      const prev = asObj(p.preview);
+      const parent = asObj(prev.resolved_parent);
+      const errs = asArr(prev.errors);
+      const warns = asArr(prev.warnings);
+      const corrs = asArr(prev.corrections);
+      const dups = asArr(prev.duplicate_matches);
+      lines.push(
+        `Proposal preview (${safeToken(prev.study_id)}): eligible=${String(Boolean(prev.eligible))} · classification=${safeToken(prev.classification)} · parent=${safeToken(parent.run_id ?? 'none')} · errors=${errs.length} · warnings=${warns.length} · duplicates=${dups.length}.`,
+      );
+      for (const e of errs.slice(0, 3)) {
+        const eo = asObj(e);
+        lines.push(`- error [${safeToken(eo.code)}]: ${safeQuoted(eo.message, 160)}`);
+      }
+      for (const c of corrs.slice(0, 2)) {
+        lines.push(`- correction: ${safeQuoted(c, 160)}`);
+      }
+      break;
+    }
+
     case 'mlstack_dataset_inspect': {
       const cols = asArr(p.columns);
       lines.push(
         `Dataset (${safeToken(p.format ?? 'unknown')}): path=${safeQuoted(p.path, 120)} · rows=${String(p.rows ?? '—')} · cols=${cols.length} · sha256_prefix=${safeToken(p.prefix_sha256 ?? p.sha256, 16)}.`,
       );
+      break;
+    }
+
+    case 'mlstack_workspace_files': {
+      const files = asArr(p.files);
+      lines.push(
+        `Workspace files (scope=${safeToken(p.scope ?? 'all')}): ${files.length} file(s)${p.truncated ? ' [truncated]' : ''}.`,
+      );
+      for (const f of files.slice(0, 8)) {
+        const fo = asObj(f);
+        lines.push(`- ${safeQuoted(fo.path, 100)} (${safeToken(fo.tier)}, ${String(fo.size_bytes ?? 0)} B)`);
+      }
+      break;
+    }
+
+    case 'mlstack_workspace_diff': {
+      lines.push(
+        `Workspace diff (untrusted_output): ${String(p.patch_bytes ?? 0)} B${p.patch_truncated ? ' [truncated]' : ''}${asArr(p.scoped_paths).length ? ` · scoped=[${asArr(p.scoped_paths).slice(0, 4).map(x => safeToken(x, 40)).join(', ')}]` : ''}.`,
+      );
+      break;
+    }
+
+    case 'mlstack_study_contract_preview': {
+      const prev = asObj(p.preview);
+      const warns = asArr(prev.warnings);
+      lines.push(
+        `Contract preview (${safeToken(prev.study_id)}): workflow=${safeToken(prev.current_workflow_mode)} · epoch=${String(prev.protocol_epoch ?? 1)} · root=${safeToken(prev.resolved_root_run_id ?? 'none')} · warnings=${warns.length} [DRAFT — NOT APPROVED].`,
+      );
+      for (const w of warns.slice(0, 2)) {
+        lines.push(`- warning: ${safeQuoted(w, 160)}`);
+      }
       break;
     }
 

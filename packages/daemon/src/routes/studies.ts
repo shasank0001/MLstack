@@ -15,9 +15,14 @@ import {
   opListStudies,
   opListStudyReports,
   opPauseStudy,
+  opPreviewRun,
   opResumeStudy,
   opRunTree,
   opShowStudy,
+  opTransitionStudyWorkflow,
+  opSelectAssistedCandidate,
+  opPreviewStudyContract,
+  opAttachStudyContract,
   opSteerStudy,
   opStopStudy,
   opStudyReadiness,
@@ -119,6 +124,28 @@ export async function handleStudyRoutes(
     return true;
   }
 
+  const previewMatch = /^\/api\/studies\/([^/]+)\/runs\/preview$/.exec(pathname);
+  if (previewMatch && method === 'POST') {
+    checkRead(ctx, session);
+    const studyId = decodeSegment(previewMatch[1]!);
+    const body = await readJsonBody(req);
+    const rawProposal =
+      body.proposal && typeof body.proposal === 'object' && !Array.isArray(body.proposal)
+        ? body.proposal
+        : body;
+    const rawPreview = ctx.withReadStore(store => opPreviewRun(store, studyId, rawProposal));
+    // Never leak absolute host filesystem paths (workspace_dir) to remote-monitor/read clients.
+    const preview = {
+      ...rawPreview,
+      source_changes: {
+        ...rawPreview.source_changes,
+        workspace_dir: '.',
+      },
+    };
+    sendJson(res, 200, { preview });
+    return true;
+  }
+
   const studyMatch = /^\/api\/studies\/([^/]+)(?:\/([a-z-]+))?$/.exec(pathname);
   if (!studyMatch) return false;
 
@@ -129,6 +156,42 @@ export async function handleStudyRoutes(
     checkRead(ctx, session);
     const data = ctx.withReadStore(store => opShowStudy(store, studyId));
     sendJson(res, 200, { ...data, auto_mode: ctx.autoMode.getStatusForStudy(studyId, data.study.status) });
+    return true;
+  }
+  if (method === 'POST' && (action === 'assisted-draft' || action === 'contract-preview' || action === 'contract-attach')) {
+    const admin = ctx.requireScope(session, 'approve');
+    const body = await readJsonBody(req);
+    const options = { actor: admin.role, expectedTransitionId: typeof body.transition_id === 'string' ? body.transition_id : null };
+    if (action === 'assisted-draft') {
+      sendJson(res, 201, ctx.withWriteStore(store => opSelectAssistedCandidate(store, studyId, body.proposal, options)));
+    } else {
+      const config = body.config as Parameters<typeof opPreviewStudyContract>[2];
+      if (action === 'contract-preview') {
+        sendJson(res, 200, { preview: ctx.withReadStore(store => opPreviewStudyContract(store, studyId, config)) });
+      } else {
+        sendJson(res, 200, ctx.withWriteStore(store => opAttachStudyContract(store, studyId, config, options)));
+      }
+    }
+    return true;
+  }
+  if (method === 'POST' && action === 'handoff') {
+    const admin = ctx.requireScope(session, 'approve');
+    const body = await readJsonBody(req);
+    const target = body.to;
+    if (target !== 'assisted' && target !== 'interactive' && target !== 'autonomous') {
+      sendJson(res, 400, { error: 'Invalid workflow target' });
+      return true;
+    }
+    const current = ctx.withReadStore(store => store.study(studyId));
+    if (target !== 'autonomous' && current.status === 'paused' &&
+        (current.last_transition?.id ?? null) === (body.transition_id ?? null)) {
+      await ctx.autoMode.stopAndWait(studyId);
+    }
+    const result = ctx.withWriteStore(store => opTransitionStudyWorkflow(store, studyId, target, {
+      actor: admin.role, reason: typeof body.reason === 'string' ? body.reason : undefined,
+      expectedTransitionId: typeof body.transition_id === 'string' ? body.transition_id : null,
+    }));
+    sendJson(res, 200, result);
     return true;
   }
   if (method === 'GET' && action === 'readiness') {

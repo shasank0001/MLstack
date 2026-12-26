@@ -1,4 +1,9 @@
-import type { RunSpec } from '@mlstack/contracts';
+import type {
+  ExperimentPurpose,
+  ProposalPrimitive,
+  RunSpec,
+  StartupCheckSpec,
+} from '@mlstack/contracts';
 import type { StudyStatePacket } from './packet.js';
 
 export type AgentPermissionMode = 'discuss' | 'plan' | 'act';
@@ -11,8 +16,18 @@ export interface AgentAdapterPermissions {
 }
 
 export type ProposedRunSpecInput = Partial<RunSpec> & {
+  proposal_version?: 1 | 2;
   name?: string;
+  purpose?: ExperimentPurpose;
+  parent?: string;
+  parent_ref?: string;
   parent_run_id?: string;
+  parameters?: Record<string, ProposalPrimitive>;
+  mutable_edits?: string[];
+  repeat_reason?: string;
+  annotations?: Record<string, unknown>;
+  startup_check?: StartupCheckSpec;
+  [extraKey: string]: unknown;
 };
 
 export type AgentTurnEvent =
@@ -20,7 +35,7 @@ export type AgentTurnEvent =
   | { type: 'message'; text: string; timestamp: string }
   | { type: 'tool_call'; callId?: string; name: string; status?: string; input?: unknown; timestamp: string }
   | { type: 'tool_result'; callId?: string; name?: string; output?: unknown; timestamp: string }
-  | { type: 'permission'; requestId?: string | number; action: string; allowed: boolean; reason: string; timestamp: string }
+  | { type: 'permission'; requestId?: string | number; callId?: string; action: string; allowed: boolean; reason: string; timestamp: string }
   | { type: 'status'; state: string; detail?: string; timestamp: string };
 
 export interface AgentTurnAttachment {
@@ -79,9 +94,12 @@ export interface AgentTurnRequest {
 export type AgentTurnStatus = 'completed' | 'proposed' | 'idle' | 'paused' | 'failed' | 'timeout' | 'cancelled';
 
 export interface AgentTurnResult {
+  failure_kind?: 'transient' | 'refused' | 'policy' | 'permanent';
   summary: string;
   proposedRunSpec?: ProposedRunSpecInput;
   proposedRuns?: ProposedRunSpecInput[];
+  /** Proposals returned beyond `maxProposedRuns`, reported explicitly instead of silently dropped. */
+  excessProposedRuns?: ProposedRunSpecInput[];
   status: AgentTurnStatus;
   transcriptRef: string | null;
   events?: AgentTurnEvent[];

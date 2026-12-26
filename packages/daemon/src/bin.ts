@@ -57,6 +57,7 @@ export async function runDaemonCli(argv = process.argv.slice(2)): Promise<void> 
     allowPositionals: false,
     options: {
       project: { type: 'string' },
+      'recover-study': { type: 'string' },
       'no-project': { type: 'boolean', default: false },
       host: { type: 'string' },
       port: { type: 'string' },
@@ -121,7 +122,11 @@ export async function runDaemonCli(argv = process.argv.slice(2)): Promise<void> 
       : explicitEnvProject
         ? resolve(explicitEnvProject)
         : resolveImplicitProjectRoot(process.cwd());
+  if (values['recover-study'] !== undefined && (!values.project || !values['recover-study'].trim())) {
+    throw new Error('--recover-study requires an explicit --project and study ID');
+  }
   await startDaemonServer({
+    recoverStudyId: values['recover-study'],
     projectRoot,
     host: values.host,
     port,

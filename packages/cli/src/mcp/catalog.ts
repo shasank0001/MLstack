@@ -342,6 +342,31 @@ export function buildCoreMcpTools(options: {
       ),
     },
     {
+      name: 'mlstack_run_preview',
+      description:
+        'Side-effect-free preflight preview for an experiment proposal: resolves parent aliases to immutable IDs, checks source/config diff vs parent, detects queued and completed duplicates, validates parameters and unsupported execution fields, and reports evaluator, dataset, limits, and free slots (read-only; never mutates ledger or executes project code).',
+      requiredScope: 'read',
+      annotations: {
+        title: 'Preview Experiment Proposal',
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+      },
+      _meta: { ui: { visibility: ['model', 'app'] } },
+      inputSchema: withProjectRootSchema(
+        reqRoot,
+        {
+          study_id: { type: 'string', description: 'Target study ID.' },
+          proposal: {
+            type: 'object',
+            description:
+              'Versioned proposal object ({ name, purpose, parent_run_id/parent, seed, parameters, mutable_edits, repeat_reason, annotations, startup_check, ... }).',
+          },
+        },
+        ['study_id', 'proposal'],
+      ),
+    },
+    {
       name: 'mlstack_run_propose',
       description:
         'Propose a managed experiment run in the ledger and return the human-approval command. Never approves or launches execution.',
@@ -358,6 +383,10 @@ export function buildCoreMcpTools(options: {
         {
           study_id: { type: 'string' },
           name: { type: 'string' },
+          purpose: {
+            type: 'string',
+            enum: ['baseline', 'exploration', 'repair', 'replication', 'confirmation', 'ablation', 'eval'],
+          },
           command: { type: 'array', items: { type: 'string' }, minItems: 1 },
           eval_command: { type: 'array', items: { type: 'string' } },
           metric: { type: 'string' },
@@ -377,7 +406,14 @@ export function buildCoreMcpTools(options: {
           artifacts: { type: 'array', items: { type: 'string' } },
           source_files: { type: 'array', items: { type: 'string' } },
           seed: { type: 'integer' },
+          parent: { type: 'string', description: 'Optional parent alias (e.g. "best", "root", or unique run name).' },
+          parent_ref: { type: 'string', description: 'Optional parent reference or alias resolved before review.' },
           parent_run_id: { type: 'string' },
+          parameters: { type: 'object' },
+          mutable_edits: { type: 'array', items: { type: 'string' } },
+          repeat_reason: { type: 'string' },
+          annotations: { type: 'object' },
+          startup_check: { type: 'object' },
         },
         ['study_id', 'name', 'command', 'metric', 'direction', 'protocol'],
       ),
@@ -944,6 +980,72 @@ export function buildCoreMcpTools(options: {
           sample_rows: { type: 'integer', minimum: 1, maximum: 20 },
         },
         ['path'],
+      ),
+    },
+    {
+      name: 'mlstack_workspace_files',
+      description:
+        'List project files scoped to a study (mutable, immutable, or all) strictly read-only, excluding symlinks, .git/, .mlstack/, and secret files.',
+      requiredScope: 'read',
+      annotations: {
+        title: 'List Scoped Workspace Files',
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+      },
+      _meta: ui(['model', 'app']),
+      inputSchema: withProjectRootSchema(reqRoot, {
+        study_id: { type: 'string', description: 'Optional study ID to classify mutable vs immutable paths.' },
+        scope: {
+          type: 'string',
+          enum: ['mutable', 'immutable', 'all'],
+          description: 'Filter files by study lock tier (defaults to "mutable" for autonomous studies, else "all").',
+        },
+        subdir: { type: 'string', description: 'Optional project-relative subdirectory.' },
+        limit: { type: 'integer', minimum: 1, maximum: 500, description: 'Maximum files returned (default 100).' },
+      }),
+    },
+    {
+      name: 'mlstack_workspace_diff',
+      description:
+        'Read a bounded, secret-redacted Git diff scoped to a study mutable_paths or safe project path (read-only; untrusted_output).',
+      requiredScope: 'read',
+      annotations: {
+        title: 'Inspect Scoped Workspace Diff',
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+      },
+      _meta: ui(['model', 'app']),
+      inputSchema: withProjectRootSchema(reqRoot, {
+        study_id: { type: 'string', description: 'Optional autonomous study ID to scope diff to mutable_paths.' },
+        path: { type: 'string', description: 'Optional project-relative file or directory path.' },
+        max_bytes: { type: 'integer', minimum: 1024, maximum: 262144, description: 'Maximum diff bytes returned (default 65536).' },
+      }),
+    },
+    {
+      name: 'mlstack_study_contract_preview',
+      description:
+        'Preview an autonomous Study Contract against an existing study side-effect-free (validates locks, isolation, devices, budget, and renders review summary without mutating ledger or Git).',
+      requiredScope: 'read',
+      annotations: {
+        title: 'Preview Study Contract on Existing Study',
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+      },
+      _meta: { ui: { visibility: ['model'] } },
+      inputSchema: withProjectRootSchema(
+        reqRoot,
+        {
+          study_id: { type: 'string', description: 'Existing study ID.' },
+          config: {
+            type: 'object',
+            description: 'Proposed Study Contract configuration ({ command_template, mutable_paths, immutable_paths, max_runs, max_wall_time_sec, max_total_wall_time_sec, ... }).',
+          },
+          root_run_id: { type: 'string', description: 'Optional baseline run ID to bind.' },
+        },
+        ['study_id', 'config'],
       ),
     },
   ];

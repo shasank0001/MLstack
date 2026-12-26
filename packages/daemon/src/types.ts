@@ -100,6 +100,14 @@ export interface DaemonRegisteredProvider {
   sessionConfig?: DaemonAgentSessionConfig | null;
 }
 
+export interface DaemonProviderEnforcementStatus {
+  provider_id: string;
+  callback_mediation: 'verified' | 'unverified' | 'bypass_observed';
+  supports_unattended_enforcement: boolean;
+  warnings: string[];
+  remedy: string | null;
+}
+
 export interface DaemonProviderRegistry {
   defaultProviderId(): string;
   hasProvider(id: string): boolean;
@@ -110,6 +118,12 @@ export interface DaemonProviderRegistry {
     providerId: string | null | undefined,
     options: { cwd: string; verifySession?: boolean; timeoutMs?: number },
   ): Promise<DaemonProviderCheckResult>;
+  getEnforcementCapability?(providerId?: string | null): DaemonProviderEnforcementStatus | null;
+  recordProviderBoundaryViolation?(
+    providerId: string | null | undefined,
+    summary: string,
+    remedy?: string | null,
+  ): void;
 }
 
 export type DaemonProviderRegistryResolver = (options: {
@@ -164,6 +178,7 @@ export type FolderPickerRunner = (options: {
 }) => Promise<FolderPickerResult>;
 
 export interface DaemonServerOptions {
+  recoverStudyId?: string;
   /** Optional launch project root; omit or pass `null` for projectless mode. */
   projectRoot?: string | null;
   host?: string;

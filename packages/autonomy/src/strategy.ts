@@ -59,6 +59,7 @@ export function computeParetoFrontier(
   entries: { run: Run; val: number; wallSec: number | null; diffLines: number | null }[],
   direction: 'maximize' | 'minimize',
   maxItems = 5,
+  metricOverride?: string,
 ): ParetoEntry[] {
   const frontier: typeof entries = [];
   for (const a of entries) {
@@ -86,7 +87,7 @@ export function computeParetoFrontier(
   return frontier.slice(0, maxItems).map(e => ({
     run_id: e.run.id,
     name: e.run.spec.name,
-    metric: e.run.spec.metric,
+    metric: metricOverride ?? e.run.spec.metric,
     value: e.val,
     wall_time_sec: e.wallSec,
     diff_lines: e.diffLines,
@@ -95,15 +96,15 @@ export function computeParetoFrontier(
 
 /**
  * Default branch-aware quality-diversity search guidance strategy.
- * Only flags a parent as a dead branch when it has >= 2 failed/regressed children,
+ * Only flags a parent as a dead branch when it has >= 2 measured regressions,
  * zero improved children, and is not an ancestor of `best_run` (A1).
  */
 export const defaultSearchStrategy: SearchStrategy = {
   name: 'default',
   computeGuidance(context: SearchStrategyContext): SearchGuidance {
     const { study, currentEpoch, studyRuns, runById, epochCompletedAll, bestRun, latest, evalPeeks, getPrimaryMetric } = context;
-    const targetMetric = bestRun?.metric ?? study.config?.metric ?? latest?.spec.metric ?? null;
-    const targetDir: 'maximize' | 'minimize' = study.config?.direction ?? latest?.spec.direction ?? 'minimize';
+    const targetMetric = study.config?.metric ?? bestRun?.metric ?? latest?.spec.metric ?? null;
+    const targetDir: 'maximize' | 'minimize' = study.config?.objective?.kind === 'compute_at_quality' ? 'minimize' : study.config?.direction ?? latest?.spec.direction ?? 'minimize';
     const epochChrono = studyRuns.filter(
       r => (r.protocol_epoch ?? 1) === currentEpoch && r.status !== 'proposed' && r.status !== 'approved' && r.status !== 'active',
     );
@@ -119,8 +120,6 @@ export const defaultSearchStrategy: SearchStrategy = {
         } else {
           stagnationCount += 1;
         }
-      } else {
-        stagnationCount += 1;
       }
     }
 
@@ -132,7 +131,12 @@ export const defaultSearchStrategy: SearchStrategy = {
         wallSec: x.run.diagnostics?.wall_time_sec ?? x.run.summary_metrics?.wall_time_sec ?? null,
         diffLines: x.run.diff_stats ? x.run.diff_stats.lines_added + x.run.diff_stats.lines_removed : null,
       }));
-    const paretoFrontier = computeParetoFrontier(paretoInputs, targetDir, 5);
+    const paretoFrontier = computeParetoFrontier(
+      paretoInputs,
+      targetDir,
+      5,
+      study.config?.objective?.kind === 'compute_at_quality' ? 'wall_time_sec' : undefined,
+    );
 
     const failedByParent = new Map<string, number>();
     const improvedByParent = new Set<string>();
@@ -150,7 +154,7 @@ export const defaultSearchStrategy: SearchStrategy = {
         improvedByParent.add(r.parent_run_id);
       }
       const regressed =
-        r.status !== 'completed' ||
+        r.status === 'completed' &&
         (val !== null && parentVal !== null && (targetDir === 'maximize' ? val <= parentVal : val >= parentVal));
       if (regressed) failedByParent.set(r.parent_run_id, (failedByParent.get(r.parent_run_id) ?? 0) + 1);
     }

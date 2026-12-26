@@ -1,3 +1,4 @@
+import { StudyDraftEditor, type DraftRequest } from './StudyDraftEditor.js';
 import React, { useEffect, useRef, useState } from 'react';
 import { Check, ChevronDown, ChevronRight, Copy as CopyIcon } from 'lucide-react';
 import { getDesktopBridge } from '../notifications.js';
@@ -21,6 +22,8 @@ export interface ReadinessCardProps {
   onRetryReadiness?: () => void;
   busy: boolean;
   theme?: 'dark' | 'light';
+  onDraft?: DraftRequest;
+  onHandoff?: (studyId: string, target: string, transitionId: string | null) => void;
   onPrepareApproveStudy: (studyId: string) => Promise<PreparedStudyApprovalResponse | null>;
   onApproveStudy: (studyId: string, prepared: PreparedStudyApprovalResponse) => Promise<void>;
   onPrepareApproveUnlock: (studyId: string) => Promise<PreparedUnlockApprovalResponse | null>;
@@ -227,6 +230,8 @@ export const ReadinessCard: React.FC<ReadinessCardProps> = ({
   onRetryReadiness,
   busy,
   theme,
+  onDraft,
+  onHandoff,
   onPrepareApproveStudy,
   onApproveStudy,
   onPrepareApproveUnlock,
@@ -324,7 +329,8 @@ export const ReadinessCard: React.FC<ReadinessCardProps> = ({
   }
 
   const desktop = !remoteMonitor && Boolean(getDesktopBridge()?.getBootstrap);
-  const needsApproval = study.mode === 'autonomous' && !readiness.approved;
+  const handoff = readiness.handoff;
+  const needsApproval = (handoff?.has_contract ?? (study.mode === 'autonomous')) && !readiness.approved;
   const dialogCommand = buildDialogApprovalCommand(study);
   const copyDialogCommand = async () => {
     try {
@@ -591,6 +597,23 @@ export const ReadinessCard: React.FC<ReadinessCardProps> = ({
         </div>
       )}
 
+      {handoff && handoff.study_id === study.id && (
+        <div className="readiness-summary-row">
+          <strong>Workflow · {handoff.workflow_mode}</strong>
+          <span>Authority · {handoff.authority_mode === 'per_run' ? 'Per-run approval' : 'Bounded study grant'}</span>
+          {handoff.last_transition && <code title={handoff.last_transition.reason}>{handoff.last_transition.reason_code}</code>}
+          {desktop && !remoteMonitor && onHandoff && handoff.allowed_transitions.map(({ target, allowed, reason }) =>
+            target !== handoff.workflow_mode && (
+              <button key={target} type="button" className="btn-ghost btn-compact"
+                disabled={busy || !allowed} title={reason ?? undefined}
+                onClick={() => onHandoff(study.id, target, handoff.last_transition?.id ?? null)}>
+                Switch to {target}
+              </button>
+            ))}
+        </div>
+      )}
+      {desktop && !remoteMonitor && onDraft && handoff?.study_id === study.id && handoff.workflow_mode !== 'autonomous' &&
+        <StudyDraftEditor key={`${projectId}-${study.id}-${handoff.last_transition?.id}`} busy={busy} request={onDraft} />}
       {reviewHint}
       {study.pending_unlock && (
         <div

@@ -1,3 +1,5 @@
+import { compare, promoteCandidate, propose, ingest, runDirectory, setStudyStatus, freezeFinalists, previewExperimentProposal, proposeStudyUnlock } from '@mlstack/engine';
+import { buildStructuredReportEvidence, buildDecisionReportPreview, buildStudyStatePacket } from '@mlstack/autonomy';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
@@ -171,6 +173,7 @@ test('mlctl mcp stdio enforces tool allowlist, stdout purity, project_root pin, 
       'mlstack_study_create',
       'mlstack_study_control',
       'mlstack_study_protocol_change_propose',
+      'mlstack_run_preview',
       'mlstack_run_propose',
       'mlstack_run_show',
       'mlstack_run_tree',
@@ -192,6 +195,9 @@ test('mlctl mcp stdio enforces tool allowlist, stdout purity, project_root pin, 
       'mlstack_memory',
       'mlstack_study_report',
       'mlstack_dataset_inspect',
+      'mlstack_workspace_files',
+      'mlstack_workspace_diff',
+      'mlstack_study_contract_preview',
     ]);
     for (const tool of tools) {
       assert.equal(
@@ -215,6 +221,32 @@ test('mlctl mcp stdio enforces tool allowlist, stdout purity, project_root pin, 
       });
       assert.equal((res.result as { isError: boolean }).isError, true, `Expected rejection for root ${badRoot}`);
     }
+
+    // 3b. R2 scoped read-only workspace tools (mlstack_workspace_files & mlstack_workspace_diff) over stdio JSON-RPC
+    const wsFilesRes = await client.request('tools/call', {
+      name: 'mlstack_workspace_files',
+      arguments: { project_root: project, scope: 'all' },
+    });
+    const wsFilesResult = wsFilesRes.result as {
+      isError: boolean;
+      structuredContent: { files: Array<{ path: string }> };
+    };
+    assert.equal(wsFilesResult.isError, false);
+    assert.equal(
+      wsFilesResult.structuredContent.files.some(f => f.path === '.env' || f.path.includes('.mlstack')),
+      false,
+      'mlstack_workspace_files must exclude .env and .mlstack',
+    );
+    const wsDiffRes = await client.request('tools/call', {
+      name: 'mlstack_workspace_diff',
+      arguments: { project_root: project },
+    });
+    const wsDiffResult = wsDiffRes.result as {
+      isError: boolean;
+      structuredContent: { untrusted_output: boolean; patch: string };
+    };
+    assert.equal(wsDiffResult.isError, false);
+    assert.equal(wsDiffResult.structuredContent.untrusted_output, true);
 
     // 4. Create interactive study & propose run
     const created = await client.request('tools/call', {
@@ -1069,7 +1101,50 @@ test('Phase 8A.1: read-only MCP tools (doctor, study_show, run_tree, run_metrics
       const byName = new Map(tools.map(t => [t.name, t]));
       assert.deepEqual(byName.get('mlstack_run_metrics')?._meta.ui.visibility, ['model', 'app']);
       assert.deepEqual(byName.get('mlstack_report_data')?._meta.ui.visibility, ['model', 'app']);
+      assert.deepEqual(byName.get('mlstack_run_preview')?._meta.ui.visibility, ['model', 'app']);
+      assert.equal(byName.get('mlstack_run_preview')?.annotations.readOnlyHint, true);
       assert.deepEqual(byName.get('mlstack_run_propose')?._meta.ui.visibility, ['model']);
+
+      // Verify mlstack_run_preview returns actionable field-specific corrections for unsupported execution fields without mutating state.
+      const prevRes = await client.request('tools/call', {
+        name: 'mlstack_run_preview',
+        arguments: {
+          project_root: project,
+          study_id: studyId,
+          proposal: {
+            name: 'bad-args-preview',
+            purpose: 'exploration',
+            seed: 9,
+            args: ['--width-mult', '2.0'],
+            hypothesis: 'Should reject args while keeping hypothesis as metadata',
+          },
+        },
+      });
+      const prevPayload = prevRes.result as {
+        isError: boolean;
+        content: Array<{ type: string; text: string }>;
+        structuredContent: {
+          preview: {
+            eligible: boolean;
+            errors: Array<{ code: string; field?: string }>;
+            corrections: string[];
+            annotations: { hypothesis?: string } | null;
+          };
+        };
+      };
+      assert.equal(prevPayload.isError, false);
+      assert.match(prevPayload.content[0]?.text ?? '', /Proposal preview .*eligible=false.*errors=/);
+      assert.equal(prevPayload.structuredContent.preview.eligible, false);
+      assert.ok(
+        prevPayload.structuredContent.preview.errors.some(
+          e => e.code === 'unsupported_execution_field' && e.field === 'args',
+        ),
+      );
+      assert.ok(prevPayload.structuredContent.preview.corrections.length > 0);
+      assert.equal(
+        prevPayload.structuredContent.preview.annotations?.hypothesis,
+        'Should reject args while keeping hypothesis as metadata',
+      );
       assert.deepEqual(byName.get('mlstack_study_show')?._meta.ui.visibility, ['model', 'app']);
 
       // 1. mlstack_doctor
@@ -1194,7 +1269,7 @@ test('MCP Study Dashboard shows a baseline delta only for matching evaluation pr
       client.notify('notifications/initialized');
       for (const name of ['mlstack_study_show', 'mlstack_status']) {
         assert.deepEqual(await readResult(name), {
-          metric: 'val_acc', run_name: 'Candidate', value: 0.75, delta_vs_baseline: null,
+          metric: 'val_acc', run_name: 'Baseline', value: 0.5, delta_vs_baseline: null,
         });
       }
       const writer = new Store(project);
@@ -2371,4 +2446,185 @@ test('Phase 2: --ui minimal|full|none presentation modes, model-visible mlstack_
   } finally {
     rmSync(work, { recursive: true, force: true });
   }
+});
+
+test('R5 replays explicit decisions across CLI, MCP and reports and isolates final evidence', async t => {
+  const project = realpathSync(mkdtempSync(join(tmpdir(), 'mlstack-r5-')));
+  t.after(() => rmSync(project, { recursive: true, force: true }));
+  const store = new Store(project);
+  t.after(() => store.close());
+  opInit(store);
+  const study = createStudy(store, 'Replay', 'Measure mixup');
+  const protocol = { dataset: 'bench', split: 'val', evaluation: 'accuracy' };
+  const make = (name: string, seed: number, value: number | null) => {
+    const r = propose(store, study.id, { name, command: ['node', 'train.js'], seed, metric: 'accuracy',
+      direction: 'maximize', timeout_seconds: 60, protocol }, { annotations: { hypothesis: name } });
+    r.status = value == null ? 'failed' : 'completed';
+    store.put('runs', r);
+    if (value != null) {
+      const dir = runDirectory(store, r.id);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, 'metrics.json'), JSON.stringify({ schema_version: 1, metrics: [{ name: 'accuracy', value, step: 5 }] }));
+      ingest(store, r.id);
+      const completed = store.run(r.id);
+      completed.summary_metrics!.wall_time_sec = seed + 10;
+      store.put('runs', completed);
+    }
+    return r.id;
+  };
+  const base = [make('base', 1, 0.6), make('base', 2, 0.65)];
+  const failed = make('mixup never ran', 3, null);
+  const lost = [make('mixup lost', 1, 0.5), make('mixup lost', 2, 0.55)];
+  const winner = [make('better', 1, 0.8), make('better', 2, 0.85)];
+  promoteCandidate(store, study.id, base, undefined, undefined, { allowBaselineEstablishment: true });
+  const client = new StdioMcpClient(['--project', project]);
+  t.after(() => client.close());
+  await client.request('initialize', { protocolVersion: '2025-06-18', capabilities: {} });
+  client.notify('notifications/initialized');
+  const read = async (name: string) => {
+    const reply = await client.request('tools/call', { name, arguments: { project_root: project, study_id: study.id } });
+    const result = reply.result as { isError: boolean; structuredContent: Record<string, unknown> };
+    assert.equal(result.isError, false, JSON.stringify(reply));
+    return result.structuredContent;
+  };
+  const parity = async (ids: string[]) => {
+    const decision = buildDecisionReportPreview(store, study.id).report;
+    const data = buildStructuredReportEvidence(store, study.id);
+    const cli = await runMlctl(['study', 'show', study.id, '--project', project, '--json']);
+    assert.deepEqual(decision.evidence.original_baseline_run_ids, base);
+    assert.deepEqual(decision.evidence.treatment_run_ids, ids);
+    assert.equal(decision.comparison?.n, 2);
+    assert.deepEqual(decision.evidence.excluded, []);
+    assert.equal(decision.evidence.costs.find(r => r.run_id === ids[0])?.wall_time_sec, 11);
+    for (const output of [data, cli.output, await read('mlstack_study_show'), await read('mlstack_report_data')]) {
+      assert.deepEqual(JSON.parse(JSON.stringify((output as typeof data).evidence)), JSON.parse(JSON.stringify(decision.evidence)));
+    }
+  };
+  assert.throws(() => promoteCandidate(store, study.id, lost, base), /Promotion gate failed/);
+  await parity(lost);
+  assert.equal(buildDecisionReportPreview(store, study.id).report.apply_command, null);
+  assert.equal(buildDecisionReportPreview(store, study.id).report.recommended_run, null);
+  assert.throws(() => promoteCandidate(store, study.id, [failed], base), /Promotion gate failed/);
+  const incomplete = buildDecisionReportPreview(store, study.id).report;
+  assert.deepEqual(incomplete.evidence.excluded.map(x => x.run_id), [failed]);
+  assert.equal(incomplete.comparison, null);
+  promoteCandidate(store, study.id, winner, base);
+  await parity(winner);
+  const external = importExternalRun(store, study.id, { schema_version: 1, name: 'external', metric: 'accuracy',
+    direction: 'maximize', seed: 1, protocol, metrics: [{ name: 'accuracy', value: 0.45, step: 5 }] });
+  promoteCandidate(store, study.id, [winner[0]!], [external.id]);
+  const mixed = buildDecisionReportPreview(store, study.id).report;
+  assert.equal(mixed.evidence.comparison?.n, 1);
+  assert.equal(mixed.comparison?.n, 1);
+  assert.match(mixed.caveats.join(' '), /external evidence_provenance/);
+  const savedOrigBase = store.study(study.id).original_baseline_run_ids;
+  const sTmp = store.study(study.id);
+  sTmp.original_baseline_run_ids = [external.id];
+  store.put('studies', sTmp);
+  const mixedExplicit = buildDecisionReportPreview(store, study.id, { candidateRunId: winner[0]! }).report;
+  assert.equal(mixedExplicit.comparison?.n, 1);
+  assert.equal(mixedExplicit.evidence.comparison?.n, 1);
+  sTmp.original_baseline_run_ids = savedOrigBase;
+  store.put('studies', sTmp);
+  const externalHigh = importExternalRun(store, study.id, { schema_version: 1, name: 'external-high', metric: 'accuracy',
+    direction: 'maximize', seed: 1, protocol, metrics: [{ name: 'accuracy', value: 0.95, step: 5 }] });
+  assert.throws(() => promoteCandidate(store, study.id, [winner[0]!], [externalHigh.id]), /Promotion gate failed/);
+  const mixedRejected = buildDecisionReportPreview(store, study.id).report;
+  assert.equal(mixedRejected.evidence.decision, 'rejected');
+  assert.equal(mixedRejected.evidence.comparison?.n, 1);
+  assert.equal(mixedRejected.comparison?.n, 1);
+  assert.equal(mixedRejected.recommended_run, null);
+  assert.throws(() => promoteCandidate(store, study.id, [winner[0]!], [external.id], undefined, { strictAuto: true }), /unverified/);
+  const historical = { schema_version: 1, name: 'protected-result', metric: 'accuracy', direction: 'maximize',
+    protocol: { ...protocol, split: 'test' }, split_role: 'validation',
+    metrics: [{ name: 'accuracy', value: 0.999123, step: 5 }] };
+  const imported = importExternalRun(store, study.id, historical);
+  compare(store, base[0]!, imported.id);
+  const events = await client.request('tools/call', { name: 'mlstack_events',
+    arguments: { project_root: project, type: 'comparison.created' } });
+  assert.match(JSON.stringify(events), /"protected":true/);
+  assert.doesNotMatch(JSON.stringify(events), /0\.999123/);
+  const delta = await client.request('tools/call', { name: 'mlstack_study_delta',
+    arguments: { project_root: project, study_id: study.id, since_seq: 0 } });
+  assert.doesNotMatch(JSON.stringify(delta), /0\.999123/);
+  const packet = buildStudyStatePacket(store, study.id);
+  assert.ok(packet.research?.open_questions.some(x => x.run_id === failed));
+  assert.ok(packet.research?.observations.some(x => x.run_id === lost[0]));
+  assert.doesNotMatch(JSON.stringify(packet), /0\.999123|protected-result/);
+  assert.doesNotMatch(JSON.stringify(await read('mlstack_study_next_packet')), /0\.999123|protected-result/);
+  for (const name of ['mlstack_run_show', 'mlstack_run_metrics', 'mlstack_run_diff']) {
+    const result = await client.request('tools/call', { name,
+      arguments: { project_root: project, ...(name === 'mlstack_run_metrics' ? { run_ids: [imported.id] } : { run_id: imported.id }) } });
+    assert.equal((result.result as { isError: boolean }).isError, true);
+    assert.doesNotMatch(JSON.stringify(result), /0\.999123/);
+  }
+  assert.equal(store.listEvalPeeks({ split_role: 'holdout' })[0]?.peek_count, 1);
+  const disguisedPreview = previewExperimentProposal(store, study.id, {
+    name: 'disguised-test',
+    command: ['node', 'train.js'],
+    metric: 'accuracy',
+    direction: 'maximize',
+    timeout_seconds: 60,
+    protocol: { ...protocol, split: 'test' },
+    split_role: 'validation',
+  });
+  assert.equal(disguisedPreview.eligible, false);
+  assert.equal(disguisedPreview.dataset_version.split_role, 'holdout');
+  assert.ok(disguisedPreview.errors.some(e => /Protected split/i.test(e.message)));
+  assert.throws(() => freezeFinalists(store, study.id, winner), /Complete/);
+  const ckptStep1 = '1'.repeat(64);
+  const ckptStep5 = '5'.repeat(64);
+  const winnerWithCkpts = store.run(winner[1]!);
+  winnerWithCkpts.checkpoints = [
+    { run_id: winner[1]!, step: 1, path: 'ckpt-1.pt', sha256: ckptStep1 },
+    { run_id: winner[1]!, step: 5, path: 'ckpt-5.pt', sha256: ckptStep5 },
+  ];
+  store.put('runs', winnerWithCkpts);
+  setStudyStatus(store, study.id, 'completed');
+  assert.throws(() => freezeFinalists(store, study.id, [imported.id]), /verified/);
+  const frozen = freezeFinalists(store, study.id, winner);
+  assert.equal(frozen.runs[1]?.checkpoints.length, 1);
+  assert.equal(frozen.runs[1]?.checkpoints[0]?.sha256, ckptStep5);
+  assert.throws(() => freezeFinalists(store, study.id, lost), /already frozen/);
+  assert.throws(() => setStudyStatus(store, study.id, 'active'), /Frozen/);
+  const decisionsBeforeFrozenPromote = store.events({ aggregate_id: study.id, type: 'study.comparison_decided', limit: 20 }).length;
+  assert.throws(() => promoteCandidate(store, study.id, [failed], base), /Frozen/);
+  assert.equal(
+    store.events({ aggregate_id: study.id, type: 'study.comparison_decided', limit: 20 }).length,
+    decisionsBeforeFrozenPromote,
+  );
+  // Frozen autonomous study also refuses protocol unlocks (even if an autonomous config is attached).
+  const autoStudy = store.study(study.id);
+  autoStudy.config = {
+    command_template: ['node', 'train.js'],
+    immutable_paths: ['eval.js'],
+    mutable_paths: ['train.js'],
+    max_runs: 3,
+    max_wall_time_sec: 60,
+    max_total_wall_time_sec: 180,
+    immutable_digest: '0'.repeat(64),
+    approved_at: null,
+    approval_digest: null,
+  };
+  store.put('studies', autoStudy);
+  writeFileSync(join(project, 'unlock.patch'), 'diff --git a/eval.js b/eval.js\n--- a/eval.js\n+++ b/eval.js\n@@ -1 +1 @@\n-a\n+b\n');
+  assert.throws(() => proposeStudyUnlock(store, study.id, 'unlock.patch', 'Post-freeze unlock attempt', 'agent'), /Frozen/);
+  assert.throws(() => importExternalRun(store, study.id, { ...historical, parent_run_id: lost[0] }), /frozen finalist/);
+  const final = { ...historical, parent_run_id: winner[0], source_digest: frozen.runs[0]!.source_digest };
+  assert.throws(() => importExternalRun(store, study.id, final), /seed/);
+  assert.throws(() => importExternalRun(store, study.id, { ...final, seed: 1, source_digest: 'b'.repeat(64) }), /source/);
+  assert.throws(() => importExternalRun(store, study.id, { ...final, seed: 1, checkpoint_sha256: 'a'.repeat(64) }), /checkpoint/);
+  const accepted = importExternalRun(store, study.id, { ...final, seed: 1 });
+  assert.equal(accepted.final_evaluation?.source_digest, final.source_digest);
+  assert.equal(accepted.final_evaluation?.checkpoint_sha256, null);
+  const finalCkpt = { ...historical, parent_run_id: winner[1], seed: 2, source_digest: frozen.runs[1]!.source_digest };
+  assert.throws(() => importExternalRun(store, study.id, finalCkpt), /checkpoint/);
+  assert.throws(() => importExternalRun(store, study.id, { ...finalCkpt, checkpoint_sha256: ckptStep1 }), /checkpoint/);
+  const acceptedCkpt = importExternalRun(store, study.id, { ...finalCkpt, checkpoint_sha256: ckptStep5 });
+  assert.equal(acceptedCkpt.final_evaluation?.checkpoint_sha256, ckptStep5);
+  const finalEvidence = buildDecisionReportPreview(store, study.id).report.evidence;
+  assert.equal(finalEvidence.costs.find(c => c.run_id === imported.id)?.role, 'historical_holdout');
+  assert.equal(finalEvidence.costs.find(c => c.run_id === accepted.id)?.role, 'final');
+  assert.equal(finalEvidence.costs.find(c => c.run_id === acceptedCkpt.id)?.final_evaluation?.checkpoint_sha256, ckptStep5);
+  assert.equal(store.listEvalPeeks({ split_role: 'holdout' })[0]?.peek_count, 3);
 });

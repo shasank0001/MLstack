@@ -1,15 +1,18 @@
 import { randomBytes } from 'node:crypto';
-import type { RunSpec } from '@mlstack/contracts';
+import type { HumanApprovalOutcome, RunSpec } from '@mlstack/contracts';
 import {
   approveAndLaunchInteractiveRun,
   approveAutonomousStudy,
   approveStudyUnlock,
   applyStudyRunToBranch,
+  DEFAULT_APPROVAL_DECLINE_COOLDOWN_MS,
+  findRecentApprovalDecline,
   MAX_IMMUTABLE_FILE_BYTES,
   prepareInteractiveRunLaunch,
   prepareStudyApproval,
   prepareStudyRunApply,
   prepareStudyUnlockApproval,
+  recordNonApprovedRunOutcome,
   rejectStudyUnlock,
   Store,
   type ApplyStudyRunResult,
@@ -30,6 +33,7 @@ export interface StudyApprovalReviewBinding {
   study_id: string;
   study_title: string;
   study_status: string;
+  transition_id: string | null;
   protocol_epoch: number;
   base_ref: string;
   base_ref_sha: string;
@@ -45,9 +49,18 @@ export interface StudyApprovalReviewBinding {
   allowed_output_paths: string[];
   symlink_caches: Record<string, string>;
   max_runs: number;
+  reserved_confirmations: number;
   max_wall_time_sec: number;
   max_total_wall_time_sec: number;
   max_concurrent_runs: number;
+  grant_ttl_sec: number | null;
+  expires_at: string | null;
+  allowed_tools: string[];
+  allowed_device_ids: string[] | null;
+  network_isolated: boolean;
+  isolation_mode: 'auto' | 'required' | 'off';
+  isolation_effective: 'bwrap+systemd' | 'bwrap' | 'none';
+  isolation_degraded: boolean;
   promote_after_seeds: number;
   promote_require_ci: boolean;
   allow_budget_mismatch: boolean;
@@ -143,6 +156,7 @@ export interface LaunchRunApprovalReviewBinding {
   study_id: string;
   study_title: string;
   study_status: string;
+  transition_id: string | null;
   protocol_epoch: number;
   run_id: string;
   run_name: string;
@@ -173,8 +187,12 @@ interface StoredApprovalEntry<B extends ApprovalReviewBinding = ApprovalReviewBi
 const DEFAULT_APPROVAL_TTL_MS = 10 * 60 * 1000;
 const MAX_STORED_APPROVALS = 512;
 
-function httpError(statusCode: number, message: string): Error & { statusCode: number } {
-  return Object.assign(new Error(message), { statusCode });
+function httpError(
+  statusCode: number,
+  message: string,
+  extra?: { outcome?: HumanApprovalOutcome; reopenable?: boolean },
+): Error & { statusCode: number; outcome?: HumanApprovalOutcome; reopenable?: boolean } {
+  return Object.assign(new Error(message), { statusCode, ...extra });
 }
 
 function extractUnifiedDiffPaths(patchText: string): string[] {
@@ -235,14 +253,16 @@ function checkOptionalNumberField(
 export class ApprovalBindingStore {
   private readonly entries = new Map<string, StoredApprovalEntry>();
   private readonly ttlMs: number;
+  private readonly now: () => number;
 
-  constructor(options: { ttlMs?: number } = {}) {
+  constructor(options: { ttlMs?: number; now?: () => number } = {}) {
     this.ttlMs = Math.max(50, options.ttlMs ?? DEFAULT_APPROVAL_TTL_MS);
+    this.now = options.now ?? (() => Date.now());
   }
 
   private pruneOld(): void {
     if (this.entries.size <= MAX_STORED_APPROVALS) return;
-    const nowMs = Date.now();
+    const nowMs = this.now();
     for (const [key, entry] of this.entries.entries()) {
       if (entry.expires_ms <= nowMs) {
         this.entries.delete(key);
@@ -269,7 +289,7 @@ export class ApprovalBindingStore {
   } {
     this.pruneOld();
     const approval_id = `appr-${randomBytes(20).toString('hex')}`;
-    const nowMs = Date.now();
+    const nowMs = this.now();
     const expiresMs = nowMs + this.ttlMs;
     const created_at = new Date(nowMs).toISOString();
     const expires_at = new Date(expiresMs).toISOString();
@@ -307,8 +327,12 @@ export class ApprovalBindingStore {
     // Mark single-use immediately (synchronously) before any async/mutation step to block replays and races.
     entry.used = true;
 
-    if (Date.now() > entry.expires_ms) {
-      throw httpError(409, 'Approval review expired; prepare a fresh review before confirming');
+    if (this.now() > entry.expires_ms) {
+      throw httpError(
+        409,
+        'Approval review expired; prepare a fresh review before confirming',
+        { outcome: 'expired', reopenable: true },
+      );
     }
     if (entry.binding.kind !== expectedKind) {
       throw httpError(
@@ -348,7 +372,12 @@ export class ApprovalBindingStore {
   }
 
   /** Read-only preparation of autonomous study approval review state. */
-  prepareStudy(store: Store, projectRoot: string, studyId: string): {
+  prepareStudy(
+    store: Store,
+    projectRoot: string,
+    studyId: string,
+    options: { sessionTokenId?: string | null } = {},
+  ): {
     approval_id: string;
     created_at: string;
     expires_at: string;
@@ -375,6 +404,7 @@ export class ApprovalBindingStore {
       project_root: projectRoot,
       study_id: study.id,
       study_title: study.title,
+      transition_id: study.last_transition?.id ?? null,
       study_status: study.status ?? 'active',
       protocol_epoch: study.protocol_epoch ?? 1,
       base_ref: baseRef,
@@ -397,9 +427,18 @@ export class ApprovalBindingStore {
       allowed_output_paths: config.allowed_output_paths ? [...config.allowed_output_paths] : [],
       symlink_caches: config.symlink_caches ? { ...config.symlink_caches } : {},
       max_runs: config.max_runs,
+      reserved_confirmations: config.reserved_confirmations ?? 0,
       max_wall_time_sec: config.max_wall_time_sec,
       max_total_wall_time_sec: config.max_total_wall_time_sec,
       max_concurrent_runs: config.max_concurrent_runs ?? 1,
+      grant_ttl_sec: config.grant_ttl_sec ?? null,
+      expires_at: config.expires_at ?? null,
+      allowed_tools: config.allowed_tools ? [...config.allowed_tools] : [],
+      allowed_device_ids: config.allowed_device_ids ? [...config.allowed_device_ids] : null,
+      network_isolated: !(config.sandbox?.allow_network ?? false),
+      isolation_mode: prepared.isolation.requested_mode,
+      isolation_effective: prepared.isolation.effective_mode,
+      isolation_degraded: prepared.isolation.degraded,
       promote_after_seeds: config.promote_after_seeds ?? 1,
       promote_require_ci: Boolean(config.promote_require_ci),
       allow_budget_mismatch: Boolean(config.allow_budget_mismatch),
@@ -415,12 +454,17 @@ export class ApprovalBindingStore {
       prior_approved_at: config.approved_at ?? null,
       prior_approval_digest: config.approval_digest ?? null,
     };
-    const issued = this.issue(binding);
+    const issued = this.issue(binding, { sessionTokenId: options.sessionTokenId ?? null });
     return { ...issued, binding, prompt: prepared.prompt };
   }
 
   /** Read-only preparation of immutable-path unlock review state with full unfrozen patch up to Engine limit. */
-  prepareUnlock(store: Store, projectRoot: string, studyId: string): {
+  prepareUnlock(
+    store: Store,
+    projectRoot: string,
+    studyId: string,
+    options: { sessionTokenId?: string | null } = {},
+  ): {
     approval_id: string;
     created_at: string;
     expires_at: string;
@@ -518,7 +562,7 @@ export class ApprovalBindingStore {
       proposed_by: proposal.proposed_by,
     };
     const prompt = formatUnlockReviewPrompt(store, study);
-    const issued = this.issue(binding);
+    const issued = this.issue(binding, { sessionTokenId: options.sessionTokenId ?? null });
     return {
       ...issued,
       binding,
@@ -536,6 +580,7 @@ export class ApprovalBindingStore {
     studyId: string,
     runId: string,
     branchName?: string,
+    options: { sessionTokenId?: string | null } = {},
   ): {
     approval_id: string;
     created_at: string;
@@ -568,7 +613,7 @@ export class ApprovalBindingStore {
       lines_removed: prepared.lines_removed,
       modified_files: prepared.modified_files,
     };
-    const issued = this.issue(binding);
+    const issued = this.issue(binding, { sessionTokenId: options.sessionTokenId ?? null });
     return { ...issued, binding, patch: prepared.patch, prompt: prepared.prompt };
   }
 
@@ -594,6 +639,20 @@ export class ApprovalBindingStore {
       const isNotFound = /^(?:(?:studies|runs): .+ not found|Unknown (?:study|run):)/i.test(msg);
       throw httpError(isNotFound ? 404 : 409, msg);
     }
+    const recentDecline = findRecentApprovalDecline(
+      store,
+      runId,
+      prepared.approvalDigest,
+      DEFAULT_APPROVAL_DECLINE_COOLDOWN_MS,
+      this.now(),
+    );
+    if (recentDecline) {
+      throw httpError(
+        409,
+        `Approval for run ${runId} with this exact specification and source was recently declined (${recentDecline.declined_at}). Revise the run specification or source before requesting approval again.`,
+        { outcome: 'refused', reopenable: false },
+      );
+    }
     const specClone = structuredClone(prepared.run.spec);
     const expectedSpecJson = JSON.stringify(prepared.run.spec);
     const binding: LaunchRunApprovalReviewBinding = {
@@ -603,6 +662,7 @@ export class ApprovalBindingStore {
       project_root: projectRoot,
       study_id: prepared.study.id,
       study_title: prepared.study.title,
+      transition_id: prepared.study.last_transition?.id ?? null,
       study_status: prepared.study.status ?? 'active',
       protocol_epoch: prepared.study.protocol_epoch ?? 1,
       run_id: prepared.run.id,
@@ -630,8 +690,15 @@ export class ApprovalBindingStore {
     projectRoot: string,
     studyId: string,
     body: Record<string, unknown>,
+    options: { sessionTokenId?: string | null } = {},
   ): { approved: true; study: Study } {
-    const binding = this.consume(body.approval_id, 'approve_study', projectRoot, studyId);
+    const binding = this.consume(
+      body.approval_id,
+      'approve_study',
+      projectRoot,
+      studyId,
+      options.sessionTokenId ?? null,
+    );
     if (store.project.id !== binding.project_id) {
       throw httpError(409, 'Project identity changed while study approval was pending');
     }
@@ -644,18 +711,24 @@ export class ApprovalBindingStore {
     checkOptionalStringField(body, 'approval_digest', binding.approval_digest, 'approval_digest');
 
     try {
-      const study = approveAutonomousStudy(store, studyId, {
-        expectedImmutableDigest: binding.immutable_digest,
-        expectedApprovalDigest: binding.approval_digest,
-        expectedBaseRef: binding.base_ref,
-        expectedBaseRefSha: binding.base_ref_sha,
-        expectedProtocolEpoch: binding.protocol_epoch,
-        expectedStudyStatus: binding.study_status,
-        expectedRootRunId: binding.root_run_id,
-        expectedRootRunSourceDigest: binding.root_run_source_digest,
-        expectedPriorApprovedAt: binding.prior_approved_at,
-        expectedPriorApprovalDigest: binding.prior_approval_digest,
-      });
+      const study = approveAutonomousStudy(
+        store,
+        studyId,
+        {
+          expectedImmutableDigest: binding.immutable_digest,
+          expectedApprovalDigest: binding.approval_digest,
+          expectedTransitionId: binding.transition_id,
+          expectedBaseRef: binding.base_ref,
+          expectedBaseRefSha: binding.base_ref_sha,
+          expectedProtocolEpoch: binding.protocol_epoch,
+          expectedStudyStatus: binding.study_status,
+          expectedRootRunId: binding.root_run_id,
+          expectedRootRunSourceDigest: binding.root_run_source_digest,
+          expectedPriorApprovedAt: binding.prior_approved_at,
+          expectedPriorApprovalDigest: binding.prior_approval_digest,
+        },
+        { approverChannel: 'desktop_admin' },
+      );
       return { approved: true, study };
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
@@ -669,8 +742,15 @@ export class ApprovalBindingStore {
     projectRoot: string,
     studyId: string,
     body: Record<string, unknown>,
+    options: { sessionTokenId?: string | null } = {},
   ): { approved: true; result: ReturnType<typeof approveStudyUnlock> } {
-    const binding = this.consume(body.approval_id, 'approve_unlock', projectRoot, studyId);
+    const binding = this.consume(
+      body.approval_id,
+      'approve_unlock',
+      projectRoot,
+      studyId,
+      options.sessionTokenId ?? null,
+    );
     if (store.project.id !== binding.project_id) {
       throw httpError(409, 'Project identity changed while unlock approval was pending');
     }
@@ -688,19 +768,24 @@ export class ApprovalBindingStore {
     checkOptionalStringField(body, 'root_run_id', binding.root_run_id, 'root_run_id');
 
     try {
-      const result = approveStudyUnlock(store, studyId, {
-        expectedUnlockId: binding.unlock_id,
-        expectedPatchSha256: binding.patch_sha256,
-        expectedProtocolEpoch: binding.protocol_epoch,
-        expectedBaseRef: binding.base_ref,
-        expectedBaseRefSha: binding.base_ref_sha,
-        expectedImmutableDigest: binding.immutable_digest,
-        expectedPreUnlockApprovalDigest: binding.pre_unlock_approval_digest,
-        expectedPriorApprovedAt: binding.prior_approved_at,
-        expectedPriorApprovalDigest: binding.prior_approval_digest,
-        expectedRootRunId: binding.root_run_id,
-        expectedRootRunSourceDigest: binding.root_run_source_digest,
-      });
+      const result = approveStudyUnlock(
+        store,
+        studyId,
+        {
+          expectedUnlockId: binding.unlock_id,
+          expectedPatchSha256: binding.patch_sha256,
+          expectedProtocolEpoch: binding.protocol_epoch,
+          expectedBaseRef: binding.base_ref,
+          expectedBaseRefSha: binding.base_ref_sha,
+          expectedImmutableDigest: binding.immutable_digest,
+          expectedPreUnlockApprovalDigest: binding.pre_unlock_approval_digest,
+          expectedPriorApprovedAt: binding.prior_approved_at,
+          expectedPriorApprovalDigest: binding.prior_approval_digest,
+          expectedRootRunId: binding.root_run_id,
+          expectedRootRunSourceDigest: binding.root_run_source_digest,
+        },
+        { approverChannel: 'desktop_admin' },
+      );
       return { approved: true, result };
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
@@ -714,8 +799,15 @@ export class ApprovalBindingStore {
     projectRoot: string,
     studyId: string,
     body: Record<string, unknown>,
+    options: { sessionTokenId?: string | null } = {},
   ): { rejected: true; study: Study } {
-    const binding = this.consume(body.approval_id, 'approve_unlock', projectRoot, studyId);
+    const binding = this.consume(
+      body.approval_id,
+      'approve_unlock',
+      projectRoot,
+      studyId,
+      options.sessionTokenId ?? null,
+    );
     if (store.project.id !== binding.project_id) {
       throw httpError(409, 'Project identity changed while unlock review was pending');
     }
@@ -749,12 +841,19 @@ export class ApprovalBindingStore {
     projectRoot: string,
     studyId: string,
     body: Record<string, unknown>,
+    options: { sessionTokenId?: string | null } = {},
   ): { applied: true; result: ApplyStudyRunResult } {
     const runId = typeof body.run_id === 'string' ? body.run_id.trim() : '';
     if (!runId) {
       throw httpError(400, 'run_id is required');
     }
-    const binding = this.consume(body.approval_id, 'apply_run', projectRoot, studyId);
+    const binding = this.consume(
+      body.approval_id,
+      'apply_run',
+      projectRoot,
+      studyId,
+      options.sessionTokenId ?? null,
+    );
     if (store.project.id !== binding.project_id) {
       throw httpError(409, 'Project identity changed while apply approval was pending');
     }
@@ -790,6 +889,83 @@ export class ApprovalBindingStore {
       const msg = error instanceof Error ? error.message : String(error);
       throw httpError(409, msg);
     }
+  }
+
+  /**
+   * Record a non-approved review outcome (`refused`, `cancelled`, `expired`, `display_failed`)
+   * for a prepared interactive run launch review.
+   * Only `'refused'` writes `run.declined` and triggers the 5-minute refusal cooldown.
+   */
+  recordRunLaunchOutcome(
+    store: Store,
+    projectRoot: string,
+    urlRunId: string,
+    body: Record<string, unknown>,
+    options: { projectId?: string; sessionTokenId?: string | null } = {},
+  ): {
+    recorded: true;
+    outcome: Exclude<HumanApprovalOutcome, 'approved'>;
+    reopenable: boolean;
+    run_id: string;
+  } {
+    const rawOutcome = body.outcome;
+    if (
+      rawOutcome !== 'refused' &&
+      rawOutcome !== 'cancelled' &&
+      rawOutcome !== 'expired' &&
+      rawOutcome !== 'display_failed'
+    ) {
+      throw httpError(400, 'outcome must be refused, cancelled, expired, or display_failed');
+    }
+    const approvalIdRaw = body.approval_id;
+    if (typeof approvalIdRaw !== 'string' || !approvalIdRaw.trim()) {
+      throw httpError(400, 'approval_id is required');
+    }
+    const entry = this.entries.get(approvalIdRaw.trim());
+    if (!entry || entry.binding.kind !== 'launch_run') {
+      throw httpError(409, 'Unknown approval_id for run launch outcome');
+    }
+    if (entry.used) {
+      throw httpError(409, 'Approval has already been finalized');
+    }
+    const binding = entry.binding;
+    if (binding.project_root !== projectRoot || binding.run_id !== urlRunId) {
+      throw httpError(409, 'Approval binding does not match target run');
+    }
+    if (options.projectId !== undefined && options.projectId !== binding.project_id) {
+      throw httpError(409, 'Approval project mismatch');
+    }
+    if (entry.session_token_id !== null && entry.session_token_id !== (options.sessionTokenId ?? null)) {
+      throw httpError(409, 'Approval session mismatch');
+    }
+    // Never allow an already-expired review to be mis-recorded as an explicit refusal (which would
+    // erroneously trigger the 5-minute refusal cooldown).
+    const isExpired = this.now() > entry.expires_ms;
+    if (isExpired && rawOutcome === 'refused') {
+      entry.used = true;
+      recordNonApprovedRunOutcome(store, binding.run_id, binding.approval_digest, {
+        outcome: 'expired',
+        reason: 'Approval review had already expired before refusal was submitted.',
+      });
+      throw httpError(
+        409,
+        'Approval review already expired; recorded as expired (not refused) so it can be reopened after revalidation.',
+        { outcome: 'expired', reopenable: true },
+      );
+    }
+    entry.used = true;
+    const effectiveOutcome: Exclude<HumanApprovalOutcome, 'approved'> = isExpired ? 'expired' : rawOutcome;
+    const reason = typeof body.reason === 'string' && body.reason.trim() ? body.reason.trim().slice(0, 500) : undefined;
+    recordNonApprovedRunOutcome(store, binding.run_id, binding.approval_digest, {
+      outcome: effectiveOutcome,
+      ...(reason ? { reason } : {}),
+    });
+    return {
+      recorded: true,
+      outcome: effectiveOutcome,
+      reopenable: effectiveOutcome !== 'refused',
+      run_id: binding.run_id,
+    };
   }
 
   /**
@@ -836,13 +1012,33 @@ export class ApprovalBindingStore {
       throw httpError(400, 'source_digest is required');
     }
 
-    const entry = this.consumeEntry(
-      body.approval_id,
-      'launch_run',
-      projectRoot,
-      studyId,
-      options.sessionTokenId ?? null,
-    );
+    let entry: StoredApprovalEntry<LaunchRunApprovalReviewBinding>;
+    try {
+      entry = this.consumeEntry(
+        body.approval_id,
+        'launch_run',
+        projectRoot,
+        studyId,
+        options.sessionTokenId ?? null,
+      );
+    } catch (error) {
+      if (
+        error &&
+        typeof error === 'object' &&
+        'outcome' in error &&
+        (error as { outcome?: unknown }).outcome === 'expired'
+      ) {
+        const stored =
+          typeof body.approval_id === 'string' ? this.entries.get(body.approval_id.trim()) : undefined;
+        if (stored && stored.binding.kind === 'launch_run' && stored.binding.run_id === urlRunId) {
+          recordNonApprovedRunOutcome(store, stored.binding.run_id, stored.binding.approval_digest, {
+            outcome: 'expired',
+            reason: 'Approval review expired before launch confirmation.',
+          });
+        }
+      }
+      throw error;
+    }
     const binding = entry.binding;
 
     if (options.projectId !== undefined && options.projectId !== binding.project_id) {
@@ -888,6 +1084,7 @@ export class ApprovalBindingStore {
         expectedProtocolEpoch: binding.protocol_epoch,
         expectedSourceDigest: binding.source_digest,
         expectedApprovalDigest: binding.approval_digest,
+        expectedTransitionId: binding.transition_id,
         expectedSpecJson: entry.expected_spec_json ?? JSON.stringify(binding.spec),
       });
       return {

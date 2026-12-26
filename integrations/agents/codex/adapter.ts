@@ -19,6 +19,7 @@ import {
   extractProposedRunsFromText,
   extractValidatedImageAttachments,
   isAuthFailureSignal,
+  partitionProposedRuns,
   sanitizeDiagnosticText,
   saveTurnTranscript,
   type AcpSelectOption,
@@ -541,6 +542,15 @@ export class CodexAppServerAdapter implements AgentAdapter {
     let forceCloseTimer: ReturnType<typeof setTimeout> | null = null;
     const approvedItemIds = new Set<string>();
     const protectedBefore = snapshotProtectedFileDigests(request.worktreeDir, request.permissions.immutable_paths);
+    const policyFailure = (): AgentTurnResult | null => {
+      const changed = findMutatedProtectedPath(request.worktreeDir, protectedBefore);
+      if (!policyViolation && !changed) return null;
+      return {
+        summary: policyViolation ? `Codex turn blocked: ${policyViolation}`
+          : `Codex turn failed: immutable path "${changed}" was modified in violation of MLStack host policy.`,
+        status: 'failed', failure_kind: 'policy', transcriptRef: maybeSaveTranscript(), events,
+      };
+    };
 
     let resolveTurnDone: (outcome: { status: string; error?: string; text?: string }) => void = () => {};
     let rejectTurnDone: (err: Error) => void = () => {};
@@ -601,8 +611,10 @@ export class CodexAppServerAdapter implements AgentAdapter {
           if (itemType === 'commandExecution' && !request.permissions.allow_execution) {
             const cmdLabel = extractCommandString(item);
             policyViolation = `Codex attempted unapproved command execution ("${sanitizeDiagnosticText(cmdLabel, 80)}") bypassing MLStack host policy.`;
+            const callId = typeof item.id === 'string' ? item.id : undefined;
             emit({
               type: 'permission',
+              ...(callId ? { callId } : {}),
               action: `execute:${cmdLabel}`,
               allowed: false,
               reason: policyViolation,
@@ -635,6 +647,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
                 : 'Codex attempted a file change without host approval.';
               emit({
                 type: 'permission',
+                ...(callId ? { callId } : {}),
                 action: decision.action,
                 allowed: false,
                 reason: policyViolation,
@@ -721,9 +734,16 @@ export class CodexAppServerAdapter implements AgentAdapter {
             request.permissions,
             request.worktreeDir,
           );
+          const reqCallId =
+            typeof rec.itemId === 'string'
+              ? rec.itemId
+              : typeof rec.callId === 'string'
+                ? rec.callId
+                : undefined;
           emit({
             type: 'permission',
             requestId: reqId,
+            ...(reqCallId ? { callId: reqCallId } : {}),
             action: decision.action,
             allowed: decision.allowed,
             reason: decision.reason,
@@ -755,9 +775,16 @@ export class CodexAppServerAdapter implements AgentAdapter {
                   : null;
             if (approvedId) approvedItemIds.add(approvedId);
           }
+          const reqCallId =
+            typeof rec.itemId === 'string'
+              ? rec.itemId
+              : typeof rec.callId === 'string'
+                ? rec.callId
+                : undefined;
           emit({
             type: 'permission',
             requestId: reqId,
+            ...(reqCallId ? { callId: reqCallId } : {}),
             action: decision.action,
             allowed: decision.allowed,
             reason: decision.reason,
@@ -922,6 +949,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
         }),
       ]);
 
+      const blocked = policyFailure();
+      if (blocked) return blocked;
       if (timedOut) {
         return {
           summary: `Codex turn timed out after ${request.timeout}s`,
@@ -938,23 +967,6 @@ export class CodexAppServerAdapter implements AgentAdapter {
           events,
         };
       }
-      if (policyViolation) {
-        return {
-          summary: `Codex turn blocked: ${policyViolation}`,
-          status: 'failed',
-          transcriptRef: maybeSaveTranscript(),
-          events,
-        };
-      }
-      const mutatedImmutable = findMutatedProtectedPath(request.worktreeDir, protectedBefore);
-      if (mutatedImmutable) {
-        return {
-          summary: `Codex turn failed: immutable path "${mutatedImmutable}" was modified in violation of MLStack host policy.`,
-          status: 'failed',
-          transcriptRef: maybeSaveTranscript(),
-          events,
-        };
-      }
       if (outcome.status === 'failed' || outcome.error) {
         return {
           summary: `Codex turn failed: ${sanitizeDiagnosticText(outcome.error ?? 'turn failed', 200)}`,
@@ -966,10 +978,10 @@ export class CodexAppServerAdapter implements AgentAdapter {
 
       const combinedText = messageChunks.join('').trim() || outcome.text || '';
       const extractedRuns = extractProposedRunsFromText(combinedText);
-      const limitedRuns =
-        request.maxProposedRuns && request.maxProposedRuns > 0
-          ? extractedRuns.slice(0, request.maxProposedRuns)
-          : extractedRuns;
+      const { accepted: limitedRuns, excess: excessRuns } = partitionProposedRuns(
+        extractedRuns,
+        request.maxProposedRuns,
+      );
 
       const deniedPerm = events.find(
         (e): e is Extract<AgentTurnEvent, { type: 'permission' }> => e.type === 'permission' && !e.allowed,
@@ -982,6 +994,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
         summary: combinedText || emptyFallback,
         ...(limitedRuns[0] ? { proposedRunSpec: limitedRuns[0] } : {}),
         ...(limitedRuns.length > 0 ? { proposedRuns: limitedRuns } : {}),
+        ...(excessRuns.length > 0 ? { excessProposedRuns: excessRuns } : {}),
         status: limitedRuns.length > 0 ? 'proposed' : 'completed',
         transcriptRef: maybeSaveTranscript(),
         events,
@@ -990,6 +1003,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
       if (error instanceof UnsupportedAttachmentError) {
         throw error;
       }
+      const blocked = policyFailure();
+      if (blocked) return blocked;
       if (timedOut || error instanceof AcpTimeoutError) {
         return {
           summary: `Codex turn timed out after ${request.timeout}s`,
@@ -1025,6 +1040,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
       }
       return {
         summary: `Codex turn failed: ${sanitizeDiagnosticText(error instanceof Error ? error.message : String(error), 200)}`,
+        ...(error instanceof AcpRpcError && [502, 503, 504].includes(error.code)
+          ? { failure_kind: 'transient' as const } : {}),
         status: 'failed',
         transcriptRef: maybeSaveTranscript(),
         events,

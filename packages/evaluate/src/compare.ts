@@ -1,6 +1,6 @@
 import {
+  evaluationRole,
   externalImportToRunRecord,
-  inferSplitRole,
   resolveEvidenceProvenance,
   validateExternalExperimentImport,
   type ComparabilityTier,
@@ -188,8 +188,8 @@ export function compareRunPair(
   if (Boolean(left.spec.split_digest) !== Boolean(right.spec.split_digest)) {
     warnings.push('Partial split_digest coverage: only one run declares split_digest');
   }
-  const leftRole = inferSplitRole(left.spec.protocol.split, left.spec.split_role);
-  const rightRole = inferSplitRole(right.spec.protocol.split, right.spec.split_role);
+  const leftRole = evaluationRole(left.spec);
+  const rightRole = evaluationRole(right.spec);
   if (leftRole !== rightRole) {
     warnings.push(`Holdout/split_role mismatch: ${leftRole} / ${rightRole}`);
   }
@@ -350,7 +350,7 @@ export function compareExperimentGroups(
   } else if (splitDigests.size === 1 && allRuns.some(r => !r.spec.split_digest)) {
     warnings.push('Partial split_digest coverage: some runs omit split_digest');
   }
-  const splitRoles = new Set(allRuns.map(r => inferSplitRole(r.spec.protocol.split, r.spec.split_role)));
+  const splitRoles = new Set(allRuns.map(r => evaluationRole(r.spec)));
   if (splitRoles.size > 1) {
     warnings.push(`Holdout/split_role mismatch: ${[...splitRoles].join(' / ')}`);
   }

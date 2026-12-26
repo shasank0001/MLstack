@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { resolveJobKind } from '@mlstack/contracts';
+import { revokeStudyGrant } from '@mlstack/engine';
 import { conflict } from '../history.js';
 import { decodeSegment, projectBrowserJob, readJsonBody, requireConfirmed, sendJson } from '../http-utils.js';
 import type { AuthenticatedSession } from '../types.js';
@@ -60,6 +61,25 @@ export async function handleApprovalRoutes(
     return true;
   }
 
+  // Record non-approved interactive run launch outcome (refused | cancelled | expired | display_failed):
+  // POST /api/runs/:id/launch/outcome
+  const runLaunchOutcomeMatch = /^\/api\/runs\/([^/]+)\/launch\/outcome$/.exec(pathname);
+  if (runLaunchOutcomeMatch && method === 'POST') {
+    const verifiedSession = requireDesktopAdminApprove(ctx, session);
+    const runId = decodeSegment(runLaunchOutcomeMatch[1]!);
+    const approvals = ctx.getApprovals(tabKey);
+    const body = await readJsonBody(req);
+    if (!ctx.hasActiveApprovals(tabKey, approvals)) conflict('Review invalidated by navigation');
+    const result = ctx.withWriteStore(store =>
+      approvals.recordRunLaunchOutcome(store, ctx.projectRoot, runId, body, {
+        projectId: ctx.project.id,
+        sessionTokenId: verifiedSession.tokenId,
+      }),
+    );
+    sendJson(res, 200, result);
+    return true;
+  }
+
   // Confirmed interactive run launch commit: POST /api/runs/:id/launch
   const runLaunchCommitMatch = /^\/api\/runs\/([^/]+)\/launch$/.exec(pathname);
   if (runLaunchCommitMatch && method === 'POST') {
@@ -90,26 +110,50 @@ export async function handleApprovalRoutes(
     return true;
   }
 
+  // Explicit study grant revocation: POST /api/studies/:id/revoke (desktop-admin only).
+  // Revokes future dispatch immediately (and stops any in-process Auto Mode loop) while allowing
+  // already-running detached active jobs to finish cleanly.
+  const revokeMatch = /^\/api\/studies\/([^/]+)\/revoke$/.exec(pathname);
+  if (revokeMatch && method === 'POST') {
+    requireDesktopAdminApprove(ctx, session);
+    const studyId = decodeSegment(revokeMatch[1]!);
+    const body = await readJsonBody(req);
+    const reason = typeof body.reason === 'string' && body.reason.trim() ? body.reason.trim().slice(0, 500) : 'Revoked from Desktop';
+    const result = ctx.withWriteStore(store =>
+      revokeStudyGrant(store, studyId, { reason, by: 'desktop-admin' }),
+    );
+    await ctx.autoMode.stopAndWait(studyId);
+    sendJson(res, 200, {
+      ...result,
+      auto_mode: ctx.autoMode.getStatusForStudy(studyId, result.study.status),
+    });
+    return true;
+  }
+
   // Read-only server-prepared approval review routes: /api/studies/:id/(approve|approve-unlock|apply)/prepare
   const prepareMatch = /^\/api\/studies\/([^/]+)\/(approve|approve-unlock|apply)\/prepare$/.exec(pathname);
   if (prepareMatch && method === 'POST') {
     const studyId = decodeSegment(prepareMatch[1]!);
     const kind = prepareMatch[2]!;
     if (kind === 'approve') {
-      ctx.requireScope(session, 'approve');
+      const verifiedSession = ctx.requireScope(session, 'approve');
       const approvals = ctx.getApprovals(tabKey);
-      const prepared = ctx.withReadStore(store => approvals.prepareStudy(store, ctx.projectRoot, studyId));
+      const prepared = ctx.withReadStore(store =>
+        approvals.prepareStudy(store, ctx.projectRoot, studyId, { sessionTokenId: verifiedSession.tokenId }),
+      );
       sendJson(res, 200, prepared);
       return true;
     }
     if (kind === 'approve-unlock') {
-      ctx.requireScope(session, 'unlock');
+      const verifiedSession = ctx.requireScope(session, 'unlock');
       const approvals = ctx.getApprovals(tabKey);
-      const prepared = ctx.withReadStore(store => approvals.prepareUnlock(store, ctx.projectRoot, studyId));
+      const prepared = ctx.withReadStore(store =>
+        approvals.prepareUnlock(store, ctx.projectRoot, studyId, { sessionTokenId: verifiedSession.tokenId }),
+      );
       sendJson(res, 200, prepared);
       return true;
     }
-    ctx.requireScope(session, 'apply');
+    const verifiedSession = ctx.requireScope(session, 'apply');
     const approvals = ctx.getApprovals(tabKey);
     const body = await readJsonBody(req);
     const runId = typeof body.run_id === 'string' ? body.run_id.trim() : '';
@@ -118,7 +162,11 @@ export async function handleApprovalRoutes(
       return true;
     }
     const branchName = typeof body.branch === 'string' && body.branch.trim() ? body.branch.trim() : undefined;
-    const prepared = ctx.withReadStore(store => approvals.prepareApply(store, ctx.projectRoot, studyId, runId, branchName));
+    const prepared = ctx.withReadStore(store =>
+      approvals.prepareApply(store, ctx.projectRoot, studyId, runId, branchName, {
+        sessionTokenId: verifiedSession.tokenId,
+      }),
+    );
     sendJson(res, 200, prepared);
     return true;
   }
@@ -130,45 +178,61 @@ export async function handleApprovalRoutes(
   const action = commitMatch[2]!;
 
   if (action === 'approve') {
-    ctx.requireScope(session, 'approve');
+    const verifiedSession = ctx.requireScope(session, 'approve');
     const approvals = ctx.getApprovals(tabKey);
     const body = await readJsonBody(req);
     if (!ctx.hasActiveApprovals(tabKey, approvals)) conflict('Review invalidated by navigation');
     requireConfirmed(body, 'approve study');
-    const result = ctx.withWriteStore(store => approvals.commitStudyApproval(store, ctx.projectRoot, studyId, body));
+    const result = ctx.withWriteStore(store =>
+      approvals.commitStudyApproval(store, ctx.projectRoot, studyId, body, {
+        sessionTokenId: verifiedSession.tokenId,
+      }),
+    );
     sendJson(res, 200, result);
     return true;
   }
 
   if (action === 'approve-unlock') {
-    ctx.requireScope(session, 'unlock');
+    const verifiedSession = ctx.requireScope(session, 'unlock');
     const approvals = ctx.getApprovals(tabKey);
     const body = await readJsonBody(req);
     if (!ctx.hasActiveApprovals(tabKey, approvals)) conflict('Review invalidated by navigation');
     requireConfirmed(body, 'approve study unlock');
-    const result = ctx.withWriteStore(store => approvals.commitUnlockApproval(store, ctx.projectRoot, studyId, body));
+    const result = ctx.withWriteStore(store =>
+      approvals.commitUnlockApproval(store, ctx.projectRoot, studyId, body, {
+        sessionTokenId: verifiedSession.tokenId,
+      }),
+    );
     sendJson(res, 200, result);
     return true;
   }
 
   if (action === 'reject-unlock') {
-    ctx.requireScope(session, 'unlock');
+    const verifiedSession = ctx.requireScope(session, 'unlock');
     const approvals = ctx.getApprovals(tabKey);
     const body = await readJsonBody(req);
     if (!ctx.hasActiveApprovals(tabKey, approvals)) conflict('Review invalidated by navigation');
     requireConfirmed(body, 'reject study unlock');
-    const result = ctx.withWriteStore(store => approvals.commitUnlockRejection(store, ctx.projectRoot, studyId, body));
+    const result = ctx.withWriteStore(store =>
+      approvals.commitUnlockRejection(store, ctx.projectRoot, studyId, body, {
+        sessionTokenId: verifiedSession.tokenId,
+      }),
+    );
     sendJson(res, 200, result);
     return true;
   }
 
   if (action === 'apply') {
-    ctx.requireScope(session, 'apply');
+    const verifiedSession = ctx.requireScope(session, 'apply');
     const approvals = ctx.getApprovals(tabKey);
     const body = await readJsonBody(req);
     if (!ctx.hasActiveApprovals(tabKey, approvals)) conflict('Review invalidated by navigation');
     requireConfirmed(body, 'apply study run');
-    const result = ctx.withWriteStore(store => approvals.commitApplyApproval(store, ctx.projectRoot, studyId, body));
+    const result = ctx.withWriteStore(store =>
+      approvals.commitApplyApproval(store, ctx.projectRoot, studyId, body, {
+        sessionTokenId: verifiedSession.tokenId,
+      }),
+    );
     sendJson(res, 200, result);
     return true;
   }

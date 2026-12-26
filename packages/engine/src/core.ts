@@ -1,8 +1,9 @@
+import { evaluationRole } from '@mlstack/contracts';
 import { realpathSync, existsSync, mkdirSync, readFileSync, writeFileSync, copyFileSync, statSync } from 'node:fs';
 import { join, dirname, relative } from 'node:path';
 import {
   externalImportToRunRecord,
-  inferSplitRole,
+  normalizeHumanApprovalDecision,
   parseMetricsJsonl,
   resolveEvidenceProvenance,
   resolveJobKind,
@@ -10,6 +11,9 @@ import {
   validateMetrics,
   type ComparabilityTier,
   type Comparison,
+  type HumanApprovalDecision,
+  type HumanApprovalOutcome,
+  type HumanApprovalResult,
   type MetricPoint,
   type RunSpec,
 } from '@mlstack/contracts';
@@ -24,20 +28,26 @@ export { runWorkspaceRoot } from './provenance.js';
 export { inferSplitRole, parseMetricsJsonl, validateMetrics, type Comparison } from '@mlstack/contracts';
 
 export interface ApprovalRequest { kind: 'run' | 'stop' | 'command'; run_id?: string; spec?: RunSpec; command?: string; timeout?: number; }
-export type Confirm = (message: string, request?: ApprovalRequest) => Promise<boolean>;
+export type Confirm = (message: string, request?: ApprovalRequest) => Promise<HumanApprovalResult>;
 
 export function createStudy(store: Store, title: string, hypothesis: string): Study {
   if (!title.trim() || !hypothesis.trim()) throw new Error('Study title and hypothesis are required');
   const study: Study = {
     id: id('study'), title, hypothesis, created_at: now(),
-    mode: 'interactive', status: 'active', protocol_epoch: 1,
-    base_ref: null, root_run_id: null, config: null, pending_unlock: null,
+    mode: 'interactive', workflow_mode: 'interactive', status: 'active', protocol_epoch: 1,
+    base_ref: null, root_run_id: null, original_baseline_run_ids: null, last_transition: null,
+    config: null, pending_unlock: null,
   };
   store.transaction(() => { store.put('studies', study); store.event('study.created', study.id, study); });
   return study;
 }
 
-export function propose(store: Store, studyId: string, input: unknown): Run {
+export function buildProposedRun(
+  store: Store,
+  studyId: string,
+  input: unknown,
+  options?: { annotations?: Record<string, unknown> | null },
+): Run {
   const study = store.study(studyId);
   const spec = validateSpec(input);
   const parentId = spec.parent_run_id ?? spec.baseline_run_id ?? null;
@@ -45,26 +55,41 @@ export function propose(store: Store, studyId: string, input: unknown): Run {
   if (spec.parent_run_id) store.run(spec.parent_run_id);
   for (const file of spec.artifacts ?? []) selectedArtifactPath(store.root, file);
   if (spec.metrics_file) assertSafeProjectPath(store.root, spec.metrics_file, { label: 'Metrics file', requireExisting: false });
+  const annotations =
+    options?.annotations && typeof options.annotations === 'object' && !Array.isArray(options.annotations) && Object.keys(options.annotations).length > 0
+      ? { ...options.annotations }
+      : null;
   const run: Run = {
     id: id('run'), study_id: studyId, kind: 'managed', evidence_provenance: 'managed', spec, provenance: provenance(store.root, spec),
     status: 'proposed', ingestion: 'pending', ingestion_error: null, approval_digest: null, approved_at: null,
     created_at: now(), parent_run_id: parentId, worktree_branch: null, worktree_path: null,
     protocol_epoch: study.protocol_epoch ?? 1, diff_stats: null,
+    ...(annotations ? { annotations } : {}),
     mlflow: null, mlflow_error: null,
   };
+  return run;
+}
+
+export function propose(...args: Parameters<typeof buildProposedRun>): Run {
+  const [store] = args;
+  const run = buildProposedRun(...args);
   store.transaction(() => { store.put('runs', run); store.event('run.proposed', run.id, run); });
   return run;
 }
 
-export function approve(store: Store, runId: string, expectedDigest?: string): Run {
+export function approve(store: Store, runId: string, expectedDigest?: string, expectedTransitionId?: string | null): Run {
   return store.transaction(() => {
     const run = store.run(runId);
     if (run.kind !== 'managed' || !['proposed', 'approved'].includes(run.status) || store.jobFor(runId)) throw new Error('Only unlaunched managed runs can be approved');
+    if (expectedTransitionId !== undefined && (store.study(run.study_id).last_transition?.id ?? null) !== expectedTransitionId) {
+      throw new Error('Study workflow changed while approval was pending. Review again.');
+    }
     run.provenance = provenance(store.root, run.spec);
     const digest = executionDigest(run.spec, run.provenance);
     if (expectedDigest && digest !== expectedDigest) {
       throw new Error('Source changed while approval was pending. Review and approve again.');
     }
+    run.approval_transition_id = store.study(run.study_id).last_transition?.id ?? null;
     run.approval_digest = digest;
     run.approved_at = now(); run.status = 'approved';
     store.put('runs', run); store.event('run.approved', run.id, { digest: run.approval_digest, author: 'user' });
@@ -80,8 +105,16 @@ export function formatRunApprovalReview(runId: string, projectRoot: string, spec
   const evalLines = spec.eval_command?.length
     ? `\nEval command argv:\n${spec.eval_command.map((arg, idx) => `  [${idx}] ${arg}`).join('\n')}`
     : '';
+  const startupCmd = spec.startup_check?.enabled ? spec.startup_check.command : undefined;
+  const startupLines = startupCmd?.length
+    ? `\nStartup check command argv:\n${startupCmd.map((arg, idx) => `  [${idx}] ${arg}`).join('\n')}`
+    : '';
   const warnings: string[] = [];
-  const allCmds = [spec.command, ...(spec.eval_command ? [spec.eval_command] : [])];
+  const allCmds = [
+    spec.command,
+    ...(spec.eval_command ? [spec.eval_command] : []),
+    ...(startupCmd?.length ? [startupCmd] : []),
+  ];
   for (const cmd of allCmds) {
     const interpreters = cmd
       .map(a => a.split('/').at(-1) ?? '')
@@ -97,7 +130,7 @@ export function formatRunApprovalReview(runId: string, projectRoot: string, spec
     }
   }
   const warningBlock = warnings.length ? `\n${[...new Set(warnings)].join('\n')}\n` : '';
-  return `Approve run ${runId}?\nProject root: ${projectRoot}\nWorking directory: ${projectRoot}\nCommand argv (${spec.command.length} args):\n${argvLines}${evalLines}${warningBlock}\n${JSON.stringify(spec, null, 2)}\nSource digest: ${sourceDigest}\n`;
+  return `Approve run ${runId}?\nProject root: ${projectRoot}\nWorking directory: ${projectRoot}\nCommand argv (${spec.command.length} args):\n${argvLines}${evalLines}${startupLines}${warningBlock}\n${JSON.stringify(spec, null, 2)}\nSource digest: ${sourceDigest}\n`;
 }
 
 export const DEFAULT_APPROVAL_DECLINE_COOLDOWN_MS = 5 * 60 * 1000;
@@ -107,15 +140,17 @@ export function findRecentApprovalDecline(
   _runId: string,
   digest: string,
   cooldownMs = DEFAULT_APPROVAL_DECLINE_COOLDOWN_MS,
+  nowMs = Date.now(),
 ): { declined_at: string; digest: string } | null {
   if (cooldownMs <= 0) return null;
   // Query across the ledger (not just aggregate_id: runId) so re-proposing the exact same spec+source cannot bypass cooldown.
   const events = store.events({ type: 'run.declined', limit: 50 });
-  const nowMs = Date.now();
   for (let i = events.length - 1; i >= 0; i -= 1) {
     const ev = events[i]!;
     const payload = ev.payload && typeof ev.payload === 'object' ? (ev.payload as Record<string, unknown>) : null;
     if (!payload || payload.digest !== digest) continue;
+    // Ignore any legacy/malformed non-refusal records if an explicit outcome was recorded.
+    if (typeof payload.outcome === 'string' && payload.outcome !== 'refused') continue;
     const ts = typeof payload.declined_at === 'string' ? payload.declined_at : ev.created_at;
     const declinedMs = Date.parse(ts);
     if (Number.isFinite(declinedMs) && nowMs - declinedMs < cooldownMs) {
@@ -125,30 +160,101 @@ export function findRecentApprovalDecline(
   return null;
 }
 
-export async function approveWithConfirmation(
+export function recordNonApprovedRunOutcome(
+  store: Store,
+  runId: string,
+  digest: string,
+  decision: HumanApprovalDecision,
+): void {
+  const stamp = now();
+  store.transaction(() => {
+    if (decision.outcome === 'refused') {
+      store.event('run.declined', runId, {
+        author: 'user',
+        outcome: 'refused',
+        digest,
+        declined_at: stamp,
+        ...(decision.reason ? { reason: decision.reason } : {}),
+      });
+      return;
+    }
+    const eventType =
+      decision.outcome === 'expired'
+        ? 'run.approval_expired'
+        : decision.outcome === 'cancelled'
+          ? 'run.approval_cancelled'
+          : 'run.approval_display_failed';
+    store.event(eventType, runId, {
+      author: 'user',
+      outcome: decision.outcome,
+      digest,
+      recorded_at: stamp,
+      ...(decision.reason ? { reason: decision.reason } : {}),
+      ...(decision.exit_code !== undefined ? { exit_code: decision.exit_code } : {}),
+    });
+  });
+}
+
+export interface RunApprovalOutcomeResult {
+  approved: boolean;
+  outcome: HumanApprovalOutcome;
+  reason?: string;
+  run?: Run;
+}
+
+export async function approveWithOutcome(
   store: Store,
   runId: string,
   confirm: Confirm,
-  options: { declineCooldownMs?: number } = {},
-): Promise<boolean> {
+  options: { declineCooldownMs?: number; nowMs?: number } = {},
+): Promise<RunApprovalOutcomeResult> {
   const run = store.run(runId);
-  if (run.kind !== 'managed' || !['proposed', 'approved'].includes(run.status) || store.jobFor(runId)) throw new Error('Only unlaunched managed runs can be approved');
+  if (run.kind !== 'managed' || !['proposed', 'approved'].includes(run.status) || store.jobFor(runId)) {
+    throw new Error('Only unlaunched managed runs can be approved');
+  }
   const source = provenance(store.root, run.spec);
   const digest = executionDigest(run.spec, source);
+  const transitionId = store.study(run.study_id).last_transition?.id ?? null;
   const cooldownMs = options.declineCooldownMs ?? DEFAULT_APPROVAL_DECLINE_COOLDOWN_MS;
-  const recentDecline = findRecentApprovalDecline(store, runId, digest, cooldownMs);
+  const recentDecline = findRecentApprovalDecline(store, runId, digest, cooldownMs, options.nowMs);
   if (recentDecline) {
     throw new Error(
       `Approval for run ${runId} with this exact specification and source was recently declined (${recentDecline.declined_at}). Revise the run specification or source before requesting approval again.`,
     );
   }
-  const accepted = await confirm(formatRunApprovalReview(runId, store.root, run.spec, source.source_digest), { kind: 'run', run_id: runId, spec: run.spec });
-  if (!accepted) {
-    store.transaction(() => store.event('run.declined', runId, { author: 'user', digest, declined_at: now() }));
-    return false;
+  const decision = normalizeHumanApprovalDecision(
+    await confirm(formatRunApprovalReview(runId, store.root, run.spec, source.source_digest), {
+      kind: 'run',
+      run_id: runId,
+      spec: run.spec,
+    }),
+  );
+  if (decision.outcome !== 'approved') {
+    recordNonApprovedRunOutcome(store, runId, digest, decision);
+    if (decision.outcome === 'display_failed') {
+      throw Object.assign(
+        new Error(decision.reason || 'The approval dialog could not display and confirm the complete review.'),
+        { outcome: 'display_failed' as const },
+      );
+    }
+    return {
+      approved: false,
+      outcome: decision.outcome,
+      ...(decision.reason ? { reason: decision.reason } : {}),
+    };
   }
-  approve(store, runId, digest);
-  return true;
+  const approvedRun = approve(store, runId, digest, transitionId);
+  return { approved: true, outcome: 'approved', run: approvedRun };
+}
+
+export async function approveWithConfirmation(
+  store: Store,
+  runId: string,
+  confirm: Confirm,
+  options: { declineCooldownMs?: number; nowMs?: number } = {},
+): Promise<boolean> {
+  const res = await approveWithOutcome(store, runId, confirm, options);
+  return res.approved;
 }
 
 export function assertApproval(store: Store, run: Run): void {
@@ -360,7 +466,7 @@ export function ingest(store: Store, runId: string): { status: string; points: n
         const splitDigest = current.spec.split_digest ?? current.spec.protocol.split;
         const isEvalRun = resolveJobKind(current.spec) === 'eval' || Boolean(current.spec.eval_command?.length);
         if (current.status === 'completed' && isEvalRun && datasetVersion && splitDigest) {
-          const role = inferSplitRole(current.spec.protocol.split, current.spec.split_role);
+          const role = evaluationRole(current.spec);
           store.recordEvalPeek(datasetVersion, splitDigest, role, current.id);
         }
       });
@@ -404,7 +510,7 @@ export function ingest(store: Store, runId: string): { status: string; points: n
       const splitDigest = current.spec.split_digest ?? current.spec.protocol.split;
       const observedPrimary = doc.metrics.some(p => p.name === current.spec.metric);
       if (datasetVersion && splitDigest && (observedPrimary || current.status === 'completed')) {
-        const role = inferSplitRole(current.spec.protocol.split, current.spec.split_role);
+        const role = evaluationRole(current.spec);
         store.recordEvalPeek(datasetVersion, splitDigest, role, current.id);
       }
     });
@@ -476,8 +582,8 @@ export function comparisonFacts(store: Store, leftId: string, rightId: string): 
   if (Boolean(left.spec.split_digest) !== Boolean(right.spec.split_digest)) {
     warnings.push('Partial split_digest coverage: only one run declares split_digest');
   }
-  const leftRole = inferSplitRole(left.spec.protocol.split, left.spec.split_role);
-  const rightRole = inferSplitRole(right.spec.protocol.split, right.spec.split_role);
+  const leftRole = evaluationRole(left.spec);
+  const rightRole = evaluationRole(right.spec);
   if (leftRole !== rightRole) {
     warnings.push(`Holdout/split_role mismatch: ${leftRole} / ${rightRole}`);
   }
@@ -545,6 +651,21 @@ export function importExternalRun(store: Store, studyId: string, input: unknown)
     createdAt,
     defaultProtocolEpoch: study.protocol_epoch ?? 1,
   });
+  const role = evaluationRole(baseRecord.spec);
+  const checkSelection = (fresh: Study) => {
+    if (!fresh.finalists) return;
+    const finalist = fresh.finalists.runs.find(f => f.run_id === baseRecord.parent_run_id);
+    if (role === 'validation' || fresh.finalists.protocol_epoch !== baseRecord.protocol_epoch || !finalist)
+      throw new Error('After freeze only protected imports linked to a frozen finalist are allowed');
+    const parent = store.run(finalist.run_id);
+    const checkpoint = finalist.checkpoints[0]?.sha256;
+    if (parent.provenance?.source_digest !== finalist.source_digest ||
+        validated.source_digest !== finalist.source_digest || validated.checkpoint_sha256 !== checkpoint ||
+        parent.spec.protocol.dataset !== baseRecord.spec.protocol.dataset || (baseRecord.spec.seed ?? null) !== finalist.seed)
+      throw new Error('Protected import does not match frozen source, checkpoint, dataset or seed');
+    return { source_digest: finalist.source_digest, checkpoint_sha256: checkpoint ?? null, frozen_at: fresh.finalists.frozen_at };
+  };
+  checkSelection(study);
   const doc = validateMetrics({ schema_version: 1, metrics });
   const dir = runDirectory(store, runId);
   mkdirSync(dir, { recursive: true });
@@ -562,7 +683,12 @@ export function importExternalRun(store: Store, studyId: string, input: unknown)
     mlflow_error: null,
   };
   store.transaction(() => {
+    const binding = checkSelection(store.study(studyId));
+    if (binding) run.final_evaluation = binding;
     store.put('runs', run);
+    if (role !== 'validation') {
+      store.recordEvalPeek(run.spec.protocol.dataset ?? 'unknown', run.spec.split_digest ?? run.spec.protocol.split ?? 'unknown', role, run.id);
+    }
     store.event('run.imported', run.id, {
       study_id: studyId,
       evidence_provenance: run.evidence_provenance,

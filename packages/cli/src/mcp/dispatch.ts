@@ -1,5 +1,6 @@
+import { evaluationRole } from '@mlstack/contracts';
 import { createHash } from 'node:crypto';
-import { validateSpec, type SteeringNote } from '@mlstack/contracts';
+import { validateExperimentProposal, validateSpec, type SteeringNote } from '@mlstack/contracts';
 import {
   assertNoSecretPathSegments,
   comparisonFacts,
@@ -40,6 +41,8 @@ import {
   opListRuns,
   opListStudyReports,
   opPauseStudy,
+  opPreviewRun,
+  opPreviewStudyContract,
   opProposeRun,
   opProposeStudyUnlock,
   opResumeStudy,
@@ -78,6 +81,11 @@ import {
   type McpToolDefinition,
 } from './catalog.js';
 import { inspectProjectDataset } from './dataset.js';
+import {
+  diffScopedWorkspace,
+  listScopedWorkspaceFiles,
+  type WorkspaceFileScope,
+} from './workspace.js';
 import type { McpHost } from './host.js';
 
 const MAX_WAIT_SECONDS = 50;
@@ -90,7 +98,7 @@ function dashboardPrimaryResult(store: Store, study: Study | undefined) {
   const epoch = study.protocol_epoch ?? 1;
   const metric = study.config?.metric;
   for (const run of store.runsForStudy(study.id).reverse()) {
-    if (run.status !== 'completed' || (run.protocol_epoch ?? 1) !== epoch || (metric && run.spec.metric !== metric)) continue;
+    if (evaluationRole(run.spec) !== 'validation' || run.status !== 'completed' || (run.protocol_epoch ?? 1) !== epoch || (metric && run.spec.metric !== metric)) continue;
     const value = finalPrimaryMetric(store, run);
     if (value === null || !Number.isFinite(value)) continue;
     let delta: number | null = null;
@@ -197,6 +205,17 @@ function downsampleSeries<T>(points: readonly T[], maxPoints: number): { points:
     result.push(points[idx]!);
   }
   return { points: result, truncated: true };
+}
+
+function researchEventPayload(store: Store, event: { type: string; payload: unknown }) {
+  if (event.type === 'comparison.created') {
+    const ids = asObject(event.payload).run_ids;
+    try {
+      if (!Array.isArray(ids) || ids.length !== 2 || ids.some(id =>
+        typeof id !== 'string' || evaluationRole(store.run(id).spec) !== 'validation')) return { protected: true };
+    } catch { return { protected: true }; }
+  }
+  return sanitizeEventPayload(event.payload);
 }
 
 function sanitizeEventPayload(value: unknown): unknown {
@@ -499,6 +518,17 @@ export async function dispatchMcpRequest(
   });
 
   try {
+    // Do not let a direct metric request bypass the search packet split boundary.
+    const requestedRuns = [args.run_id, args.candidate_run_id, ...[args.run_ids, args.baseline_run_ids,
+      args.candidate_run_ids].flatMap(ids => Array.isArray(ids) ? ids : [])]
+      .filter((id): id is string => typeof id === 'string' && !!id.trim());
+    if (requestedRuns.length && ['mlstack_run_show', 'mlstack_run_metrics', 'mlstack_compare',
+        'mlstack_report_data', 'mlstack_run_diagnostics', 'mlstack_run_diff', 'mlstack_logs', 'mlstack_decision_report',
+        'mlstack_decision_preview', 'mlstack_checkpoint_eval'].includes(canonicalToolName)) {
+      const resolved = await host.resolveProject(args);
+      if (host.withReadStore(resolved.projectRoot, store => requestedRuns.some(id =>
+          evaluationRole(store.run(id.trim()).spec) !== 'validation'))) return errTool('Protected evaluation is unavailable to research tools');
+    }
     if (host.handleExtraTool) {
       const handled = await host.handleExtraTool(canonicalToolName, args, id, okTool, errTool);
       if (handled) return handled;
@@ -561,6 +591,17 @@ export async function dispatchMcpRequest(
         return okTool({ project_root: resolved.projectRoot, ...readiness });
       }
 
+      case 'mlstack_study_contract_preview': {
+        const { projectRoot } = await host.resolveProject(args);
+        const studyId = typeof args.study_id === 'string' ? args.study_id.trim() : '';
+        if (!studyId || !args.config || typeof args.config !== 'object' || Array.isArray(args.config)) {
+          return errTool('study_id and config are required');
+        }
+        const config = { ...args.config, ...(typeof args.root_run_id === 'string' ? { root_run_id: args.root_run_id } : {}) };
+        const preview = host.withReadStore(projectRoot, store =>
+          opPreviewStudyContract(store, studyId, config as Parameters<typeof opPreviewStudyContract>[2]));
+        return okTool({ project_root: projectRoot, preview });
+      }
       case 'mlstack_study_show': {
         const resolved = await host.resolveProject(args);
         const studyId = typeof args.study_id === 'string' ? args.study_id.trim() : '';
@@ -847,27 +888,48 @@ export async function dispatchMcpRequest(
         });
       }
 
+      case 'mlstack_run_preview': {
+        const resolved = await host.resolveProject(args);
+        const studyId = typeof args.study_id === 'string' ? args.study_id.trim() : '';
+        if (!studyId) return errTool('study_id is required');
+        if (!args.proposal || typeof args.proposal !== 'object' || Array.isArray(args.proposal)) {
+          return errTool('proposal must be a JSON object');
+        }
+        const preview = host.withReadStore(resolved.projectRoot, store =>
+          opPreviewRun(store, studyId, args.proposal),
+        );
+        return okTool({
+          project_root: resolved.projectRoot,
+          preview,
+        });
+      }
+
       case 'mlstack_run_propose': {
         const resolved = await host.resolveProject(args);
         const studyId = typeof args.study_id === 'string' ? args.study_id.trim() : '';
         if (!studyId) return errTool('study_id is required');
-        const spec = validateSpec({
-          name: args.name,
-          command: args.command,
-          ...(args.eval_command !== undefined ? { eval_command: args.eval_command } : {}),
-          metric: args.metric,
-          direction: args.direction,
-          protocol: args.protocol,
+        const { project_root: _pr, study_id: _sid, ...proposalPayload } = args;
+        const rawProposal = {
+          ...proposalPayload,
           timeout_seconds: args.timeout_seconds ?? 300,
-          ...(args.metrics_file !== undefined ? { metrics_file: args.metrics_file } : {}),
-          ...(args.metrics_regex !== undefined ? { metrics_regex: args.metrics_regex } : {}),
-          ...(args.artifacts !== undefined ? { artifacts: args.artifacts } : {}),
-          ...(args.source_files !== undefined ? { source_files: args.source_files } : {}),
-          ...(args.seed !== undefined ? { seed: args.seed } : {}),
-          ...(args.parent_run_id !== undefined ? { parent_run_id: args.parent_run_id } : {}),
-        });
-        const { proposed, remoteApproval } = host.withWriteStore(resolved.projectRoot, store => {
-          const p = opProposeRun(store, studyId, spec as unknown as Record<string, unknown>, {
+        };
+        const { proposed, preview, remoteApproval } = host.withWriteStore(resolved.projectRoot, store => {
+          const study = store.study(studyId);
+          const validated = validateExperimentProposal(rawProposal, {
+            parameterSchema: study.config?.parameter_schema ?? null,
+            mutablePaths: study.config?.mutable_paths,
+            requireName: true,
+          });
+          if (!validated.ok || !validated.proposal) {
+            const msg = validated.errors
+              .map(e => (e.correction ? `${e.message} (${e.correction})` : e.message))
+              .join('; ');
+            throw new Error(msg || 'Invalid run proposal');
+          }
+          const prev = opPreviewRun(store, studyId, rawProposal);
+          // Forward full raw/validated proposal (including parent_ref, mutable_edits, annotations)
+          // to opProposeRun so parent aliases resolve consistently onto the persisted run!
+          const p = opProposeRun(store, studyId, rawProposal as Record<string, unknown>, {
             autonomousMode: false,
           });
           const remote = maybeMintRemoteApproval(store, {
@@ -875,7 +937,7 @@ export async function dispatchMcpRequest(
             targetId: p.id,
             studyId: p.study_id,
           });
-          return { proposed: p, remoteApproval: remote };
+          return { proposed: p, preview: prev, remoteApproval: remote };
         });
         const approveAndLaunchArgv = [
           process.execPath,
@@ -922,6 +984,15 @@ export async function dispatchMcpRequest(
           command: proposed.spec.command,
           ...(proposed.spec.eval_command ? { eval_command: proposed.spec.eval_command } : {}),
           source_digest: proposed.provenance?.source_digest ?? null,
+          preview: {
+            eligible: preview.eligible,
+            classification: preview.classification,
+            resolved_parent_id: preview.resolved_parent.run_id,
+            errors: preview.errors,
+            warnings: preview.warnings,
+            corrections: preview.corrections,
+            duplicate_matches: preview.duplicate_matches,
+          },
           human_approval: {
             required: true,
             argv: approveAndLaunchArgv,
@@ -1188,7 +1259,7 @@ export async function dispatchMcpRequest(
         return okTool({
           project_root: resolved.projectRoot,
           imported: true,
-          run: imported,
+          run: evaluationRole(imported.spec) === 'validation' ? imported : { id: imported.id, protected: true },
         });
       }
 
@@ -1472,7 +1543,7 @@ export async function dispatchMcpRequest(
             count: ev.count,
             events: ev.events.map(e => ({
               ...e,
-              payload: sanitizeEventPayload(e.payload),
+              payload: researchEventPayload(store, e),
             })),
             sinks,
           };
@@ -1595,7 +1666,7 @@ export async function dispatchMcpRequest(
           const recentEvents = store.eventsForAggregates(aggIds, { limit: 30 }).events;
           const watchdogEvents = recentEvents
             .filter(e => /watchdog|stall|nan|inf|oom|fail|cancel|timeout/i.test(e.type))
-            .map(e => ({ ...e, payload: sanitizeEventPayload(e.payload) }));
+            .map(e => ({ ...e, payload: researchEventPayload(store, e) }));
           const cleanDiagnostics = diag
             ? {
                 ...diag,
@@ -1794,7 +1865,7 @@ export async function dispatchMcpRequest(
             has_more: sinceSeq !== undefined ? delta.has_more : false,
             ...(sinceSeq === undefined && delta.has_more ? { has_older: true } : {}),
             event_count: delta.events.length,
-            events: delta.events.map(e => ({ ...e, payload: sanitizeEventPayload(e.payload) })),
+            events: delta.events.map(e => ({ ...e, payload: researchEventPayload(store, e) })),
             controller_reachability: controllerReachability,
             auto_mode: autoModeState,
             active_jobs: activeJobs,
@@ -1890,6 +1961,7 @@ export async function dispatchMcpRequest(
             next_action: packet.next_action,
             next_action_reason: packet.next_action_reason,
             study: packet.study,
+            research: packet.research,
             locks_and_budget: packet.locks_and_budget,
             active_run_ids: packet.active_run_ids,
             slot_pool: packet.slot_pool ?? null,
@@ -2073,6 +2145,47 @@ export async function dispatchMcpRequest(
         const sampleRows = typeof args.sample_rows === 'number' ? args.sample_rows : 5;
         const inspected = inspectProjectDataset(resolved.projectRoot, rawPath, sampleRows);
         return okTool({ project_root: resolved.projectRoot, ...inspected });
+      }
+
+      case 'mlstack_workspace_files': {
+        const resolved = await host.resolveProject(args);
+        const studyId = typeof args.study_id === 'string' && args.study_id.trim() ? args.study_id.trim() : undefined;
+        const rawScope = typeof args.scope === 'string' && args.scope.trim() ? args.scope.trim() : undefined;
+        if (rawScope && rawScope !== 'mutable' && rawScope !== 'immutable' && rawScope !== 'all') {
+          return errTool('scope must be mutable, immutable, or all');
+        }
+        const subdir = typeof args.subdir === 'string' && args.subdir.trim() ? args.subdir.trim() : undefined;
+        const limit = typeof args.limit === 'number' && Number.isFinite(args.limit) ? args.limit : undefined;
+        const study = studyId ? host.withReadStore(resolved.projectRoot, store => store.study(studyId)) : null;
+        const listed = listScopedWorkspaceFiles(resolved.projectRoot, {
+          study,
+          scope: rawScope as WorkspaceFileScope | undefined,
+          subdir,
+          limit,
+        });
+        return okTool({
+          project_root: resolved.projectRoot,
+          ...(studyId ? { study_id: studyId } : {}),
+          ...listed,
+        });
+      }
+
+      case 'mlstack_workspace_diff': {
+        const resolved = await host.resolveProject(args);
+        const studyId = typeof args.study_id === 'string' && args.study_id.trim() ? args.study_id.trim() : undefined;
+        const pathArg = typeof args.path === 'string' && args.path.trim() ? args.path.trim() : undefined;
+        const maxBytes = typeof args.max_bytes === 'number' && Number.isFinite(args.max_bytes) ? args.max_bytes : undefined;
+        const study = studyId ? host.withReadStore(resolved.projectRoot, store => store.study(studyId)) : null;
+        const diff = diffScopedWorkspace(resolved.projectRoot, {
+          study,
+          path: pathArg,
+          maxBytes,
+        });
+        return okTool({
+          project_root: resolved.projectRoot,
+          ...(studyId ? { study_id: studyId } : {}),
+          ...diff,
+        });
       }
 
       default:

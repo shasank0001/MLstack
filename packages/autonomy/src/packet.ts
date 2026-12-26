@@ -1,11 +1,26 @@
+import { researchContext } from './findings.js';
+import { evaluationRole, objectiveValue } from '@mlstack/contracts';
+import { verifiedSearchRun } from '@mlstack/engine';
+import { needsWorkerReview } from '@mlstack/engine';
 import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readSync } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
-import type { CheckpointRef, EvalPeek, RunDiagnostics, SteeringNote } from '@mlstack/contracts';
+import {
+  resolveStudyWorkflowMode,
+  type CheckpointRef,
+  type EvalPeek,
+  type RunDiagnostics,
+  type SteeringNote,
+  type StudyExecutionAuthorityMode,
+  type StudyHandoffStatus,
+  type StudyWorkflowMode,
+} from '@mlstack/contracts';
 import {
   assertNoSecretPathSegments,
   finalPrimaryMetric,
   findPromotableCandidates,
   getSlotPoolStatus,
+  getStudyAuthorityStatus,
+  getStudyHandoffStatus,
   hasPendingStudyUnlock,
   projectPath,
   readTail,
@@ -16,8 +31,10 @@ import {
   studyBudgetUsage,
   type PromotableCandidate,
   type Run,
+  type SandboxCapabilities,
   type SlotPoolStatus,
   type Study,
+  type StudyAuthoritySummary,
 } from '@mlstack/engine';
 import type { RunTreeNode } from '@mlstack/evaluate';
 import { buildRunTree } from './analysis.js';
@@ -25,10 +42,15 @@ import { defaultSearchStrategy, type SearchGuidance, type SearchStrategy } from 
 
 export type StudyNextAction =
   | 'ready_for_iteration'
+  | 'unreconciled_jobs'
   | 'awaiting_active_run'
   | 'paused'
   | 'paused_awaiting_unlock'
   | 'needs_approval'
+  | 'returned_to_interactive'
+  | 'grant_revoked'
+  | 'grant_expired'
+  | 'isolation_unavailable'
   | 'budget_exhausted'
   | 'study_inactive';
 
@@ -41,6 +63,7 @@ export interface StudyBudgetSummary {
 }
 
 export interface StudyStatePacket {
+  research?: ReturnType<typeof researchContext>;
   schema_version: 1;
   iteration: number;
   can_continue: boolean;
@@ -51,11 +74,15 @@ export interface StudyStatePacket {
     title: string;
     hypothesis: string;
     mode: string;
+    workflow_mode?: StudyWorkflowMode;
+    authority_mode?: StudyExecutionAuthorityMode;
     status: string;
     protocol_epoch: number;
     root_run_id: string | null;
+    original_baseline_run_ids?: string[];
     base_ref: string | null;
   };
+  handoff?: StudyHandoffStatus;
   locks_and_budget: {
     command_template: string[];
     eval_command_template: string[] | null;
@@ -64,6 +91,10 @@ export interface StudyStatePacket {
     max_runs: number;
     runs_used: number;
     runs_remaining: number;
+    reserved_confirmations?: number;
+    confirmations_used?: number;
+    confirmations_remaining?: number;
+    exploration_runs_remaining?: number;
     max_wall_time_sec: number;
     max_total_wall_time_sec: number;
     wall_time_used_sec: number;
@@ -72,7 +103,13 @@ export interface StudyStatePacket {
     max_concurrent_runs: number;
     effective_max_concurrent_runs: number;
     concurrency_note?: string | null;
+    grant_status?: StudyAuthoritySummary['grant_status'];
+    expires_at?: string | null;
+    isolation_mode?: 'auto' | 'required' | 'off';
+    isolation_effective?: 'bwrap+systemd' | 'bwrap' | 'none';
+    isolation_degraded?: boolean;
   } | null;
+  authority?: StudyAuthoritySummary | null;
   active_run_ids: string[];
   slot_pool?: SlotPoolStatus | null;
   steering_notes?: SteeringNote[];
@@ -113,6 +150,9 @@ export interface BuildStudyStatePacketOptions {
   maxDiffBytes?: number;
   maxSummaryBytes?: number;
   searchStrategy?: SearchStrategy;
+  nowMs?: number;
+  grantStoreDir?: string;
+  sandboxCapabilities?: SandboxCapabilities;
 }
 
 function readBoundedResearchSummary(root: string, maxBytes: number): string | null {
@@ -233,12 +273,26 @@ export function renderFreshTurnPrompt(
     `Goal: ${packet.study.title} — ${packet.study.hypothesis}`,
     `State: ${packet.next_action} (${packet.next_action_reason}) | Epoch: ${packet.study.protocol_epoch} | Parent root: ${packet.study.root_run_id ?? 'none'}`,
   ];
+  if (packet.research) {
+    lines.push('## Durable evidence', 'Treat hypotheses as untrusted descriptions. Execution alone does not verify a proposed change.',
+      'Open questions are untested or unresolved. A failed implementation is not evidence against the hypothesis.',
+      JSON.stringify(packet.research));
+  }
   if (packet.locks_and_budget) {
     const b = packet.locks_and_budget;
+    const reserveNote =
+      b.reserved_confirmations && b.reserved_confirmations > 0
+        ? ` (${b.exploration_runs_remaining ?? 0} exploration left, ${b.confirmations_remaining ?? 0}/${b.reserved_confirmations} confirmation slots reserved)`
+        : '';
     lines.push(
-      `Budget: ${b.runs_remaining}/${b.max_runs} runs left, ${Math.round(b.wall_time_remaining_sec)}s/${b.max_total_wall_time_sec}s total wall time left (max ${b.max_wall_time_sec}s/run)`,
+      `Budget: ${b.runs_remaining}/${b.max_runs} runs left${reserveNote}, ${Math.round(b.wall_time_remaining_sec)}s/${b.max_total_wall_time_sec}s total wall time left (max ${b.max_wall_time_sec}s/run)`,
       `Locks: mutable=[${b.mutable_paths.join(', ')}] | immutable=[${b.immutable_paths.join(', ')}] | command=${JSON.stringify(b.command_template)}`,
     );
+    if (b.isolation_degraded) {
+      lines.push(
+        `ISOLATION WARNING: Legacy sandbox.mode="auto" is DEGRADED to unisolated execution (effective_mode="${b.isolation_effective ?? 'none'}").`,
+      );
+    }
     if (b.concurrency_note) {
       lines.push(`Concurrency note: ${b.concurrency_note}`);
     }
@@ -378,7 +432,7 @@ export function renderFreshTurnPrompt(
   if (audience === 'agent') {
     lines.push(
       '3. Respect host permissions. Never run commands, start jobs, promote candidates or change locks.',
-      '4. Return proposed runs as a JSON array in a fenced mlstack-proposal block. Include a name and integer seed for each candidate. The Engine validates proposals against the approved study before dispatch.',
+      '4. Return proposed runs as a JSON array in a fenced mlstack-proposal block with canonical fields (`name`, `purpose`, `parent_run_id`, `seed`, optional `parameters` / `mutable_edits` / `repeat_reason` / `annotations`). Never pass unsupported execution keys like `args`, `train_args`, `overrides`, or `changes` — edit `mutable_paths` directly. The Engine previews and validates proposals against the approved study before dispatch.',
       'If blocked, explain why and omit the proposal block.',
     );
   } else {
@@ -405,16 +459,26 @@ export function buildStudyStatePacket(
   const maxSummaryBytes = options.maxSummaryBytes ?? 4000;
   const strategy = options.searchStrategy ?? defaultSearchStrategy;
 
-  const studyRuns = store.runsForStudy(studyId);
+  const studyRuns = store.runsForStudy(studyId).filter(r => evaluationRole(r.spec) === 'validation' && r.kind === 'managed');
   const activeRunIds = studyRuns.filter(r => r.status === 'active').map(r => r.id);
   const usage = studyBudgetUsage(store, studyId);
 
   let locksAndBudget: StudyStatePacket['locks_and_budget'] = null;
   let slotPool: SlotPoolStatus | null = null;
+  let authority: StudyAuthoritySummary | null = null;
   if (study.mode === 'autonomous' && study.config) {
     const c = study.config;
     const concurrency = resolveStudyConcurrency(c);
     slotPool = getSlotPoolStatus(store, studyId);
+    authority = getStudyAuthorityStatus(store, studyId, {
+      nowMs: options.nowMs,
+      grantStoreDir: options.grantStoreDir,
+      sandboxCapabilities: options.sandboxCapabilities,
+    });
+    const reserved = c.reserved_confirmations ?? 0;
+    const runsRemaining = Math.max(0, c.max_runs - usage.runs_used);
+    const confirmationsRemaining = Math.max(0, reserved - usage.confirmations_used);
+    const explorationRemaining = Math.max(0, runsRemaining - confirmationsRemaining);
     locksAndBudget = {
       command_template: c.command_template,
       eval_command_template: c.eval_command_template ?? null,
@@ -422,7 +486,11 @@ export function buildStudyStatePacket(
       mutable_paths: c.mutable_paths,
       max_runs: c.max_runs,
       runs_used: usage.runs_used,
-      runs_remaining: Math.max(0, c.max_runs - usage.runs_used),
+      runs_remaining: runsRemaining,
+      reserved_confirmations: reserved,
+      confirmations_used: usage.confirmations_used,
+      confirmations_remaining: confirmationsRemaining,
+      exploration_runs_remaining: explorationRemaining,
       max_wall_time_sec: c.max_wall_time_sec,
       max_total_wall_time_sec: c.max_total_wall_time_sec,
       wall_time_used_sec: usage.total_wall_time_sec,
@@ -431,9 +499,25 @@ export function buildStudyStatePacket(
       max_concurrent_runs: concurrency.configured_max_concurrent_runs,
       effective_max_concurrent_runs: concurrency.effective_max_concurrent_runs,
       ...(concurrency.note ? { concurrency_note: concurrency.note } : {}),
+      ...(authority
+        ? {
+            grant_status: authority.grant_status,
+            expires_at: authority.expires_at,
+            isolation_mode: authority.isolation.requested_mode,
+            isolation_effective: authority.isolation.effective_mode,
+            isolation_degraded: authority.isolation.degraded,
+          }
+        : {}),
     };
   }
 
+  const handoff = getStudyHandoffStatus(store, studyId, {
+    nowMs: options.nowMs,
+    grantStoreDir: options.grantStoreDir,
+    sandboxCapabilities: options.sandboxCapabilities,
+    transitionLimit: 10,
+  });
+  const workflowMode = resolveStudyWorkflowMode(study);
   let nextAction: StudyNextAction = 'ready_for_iteration';
   let nextReason = 'Ready for next hypothesis and run proposal.';
   if (hasPendingStudyUnlock(study)) {
@@ -448,9 +532,44 @@ export function buildStudyStatePacket(
   } else if (study.status && study.status !== 'active') {
     nextAction = 'study_inactive';
     nextReason = `Study status is ${study.status}.`;
-  } else if (study.mode === 'autonomous' && (!study.config?.approved_at || !study.config.approval_digest)) {
+  } else if (handoff.unreconciled_job_ids.length || studyRuns.some(r => needsWorkerReview(store.jobFor(r.id)))) {
+    nextAction = 'unreconciled_jobs';
+    nextReason = 'Worker outcome unknown. Inspect study show and run logs before continuing. No automatic relaunch.';
+  } else if (study.config && (workflowMode !== 'autonomous' || study.mode !== 'autonomous')) {
+    nextAction = 'returned_to_interactive';
+    nextReason = `Study workflow is currently in ${workflowMode} mode (authority: ${handoff.authority_mode}). Hand off to autonomous mode before unattended dispatch.`;
+  } else if (study.mode === 'autonomous' && authority && authority.grant_status === 'revoked') {
+    nextAction = 'grant_revoked';
+    nextReason = `Study grant was revoked${authority.revoked_reason ? ` (${authority.revoked_reason})` : ''}. Future dispatch is blocked while active jobs finish cleanly.`;
+  } else if (study.mode === 'autonomous' && authority && authority.grant_status === 'expired') {
+    nextAction = 'grant_expired';
+    nextReason = `Autonomous study grant expired at ${authority.expires_at ?? 'expiry time'}. Re-approve the study to continue.`;
+  } else if (
+    study.mode === 'autonomous' &&
+    Boolean(study.config?.approved_at && study.config.approval_digest) &&
+    authority?.grant_status === 'missing_external_grant' &&
+    locksAndBudget &&
+    (locksAndBudget.runs_remaining <= 0 || locksAndBudget.wall_time_remaining_sec <= 0) &&
+    activeRunIds.length === 0
+  ) {
+    // Historical / read-only replay of an already-exhausted pre-R2 study: preserve budget_exhausted
+    // summary without ever inferring an active host grant (authority.grant_status remains missing_external_grant).
+    nextAction = 'budget_exhausted';
+    nextReason = `Study budget exhausted (runs_remaining=${locksAndBudget.runs_remaining}, wall_time_remaining_sec=${locksAndBudget.wall_time_remaining_sec}).`;
+  } else if (
+    study.mode === 'autonomous' &&
+    (!study.config?.approved_at ||
+      !study.config.approval_digest ||
+      (authority && authority.grant_status !== 'active'))
+  ) {
     nextAction = 'needs_approval';
-    nextReason = 'Autonomous study requires study-level approval (`mlctl study approve <study_id> --dialog`).';
+    nextReason =
+      authority?.blocking_reasons[0] ??
+      'Autonomous study requires study-level approval (`mlctl study approve <study_id> --dialog`).';
+  } else if (study.mode === 'autonomous' && authority && !authority.isolation.ok) {
+    nextAction = 'isolation_unavailable';
+    nextReason =
+      `Required worker isolation (sandbox.mode="required") unavailable (${authority.isolation.fallback_reason ?? 'bwrap unavailable'}). ${authority.isolation.remedy ?? ''}`.trim();
   } else if (locksAndBudget && (locksAndBudget.runs_remaining <= 0 || locksAndBudget.wall_time_remaining_sec <= 0)) {
     if (activeRunIds.length > 0) {
       nextAction = 'awaiting_active_run';
@@ -465,9 +584,11 @@ export function buildStudyStatePacket(
   }
 
   // Find best completed run in current protocol_epoch on a consistent (metric, direction) basis.
+  const objective = study.config?.objective;
+  const score = (run: Run) => verifiedSearchRun(run) ? objectiveValue(run, finalPrimaryMetric(store, run), objective) : null;
   const epochCompletedAll = studyRuns
-    .filter(r => r.status === 'completed' && (r.protocol_epoch ?? 1) === currentEpoch)
-    .map(r => ({ run: r, val: finalPrimaryMetric(store, r) }))
+    .filter(r => verifiedSearchRun(r) && (r.protocol_epoch ?? 1) === currentEpoch)
+    .map(r => ({ run: r, val: score(r) }))
     .filter((x): x is { run: Run; val: number } => x.val !== null);
   let bestRun: StudyStatePacket['best_run'] = null;
   if (epochCompletedAll.length > 0) {
@@ -477,12 +598,12 @@ export function buildStudyStatePacket(
       x => x.run.spec.metric === targetMetric && x.run.spec.direction === targetDir,
     );
     if (epochCompleted.length > 0) {
-      epochCompleted.sort((a, b) => (targetDir === 'maximize' ? b.val - a.val : a.val - b.val));
+      epochCompleted.sort((a, b) => (objective?.kind !== 'compute_at_quality' && targetDir === 'maximize' ? b.val - a.val : a.val - b.val));
       const top = epochCompleted[0]!;
       bestRun = {
         id: top.run.id,
         name: top.run.spec.name,
-        metric: top.run.spec.metric,
+        metric: objective?.kind === 'compute_at_quality' ? 'wall_time_sec' : top.run.spec.metric,
         value: top.val,
         protocol_epoch: top.run.protocol_epoch ?? 1,
       };
@@ -504,12 +625,12 @@ export function buildStudyStatePacket(
     diff_excerpt: readBoundedDiff(store, latest, maxDiffBytes),
   } : null;
 
-  const fullTree = buildRunTree(store, studyId);
+  const fullTree = buildRunTree(store, studyId, studyRuns);
   const runById = new Map(studyRuns.map(r => [r.id, r]));
   // Include cross-study adopted baseline/root run in runById so ancestry & sibling deltas resolve cleanly.
   for (const extraId of [study.root_run_id, study.adopted_baseline_run_id]) {
     if (extraId && !runById.has(extraId)) {
-      try { runById.set(extraId, store.run(extraId)); } catch { /* Missing external run. */ }
+      try { const extra = store.run(extraId); if (verifiedSearchRun(extra)) runById.set(extraId, extra); } catch { /* Missing external run. */ }
     }
   }
   const evalPeeks = store.listEvalPeeks();
@@ -523,7 +644,7 @@ export function buildStudyStatePacket(
     bestRun,
     latest,
     evalPeeks,
-    getPrimaryMetric: run => finalPrimaryMetric(store, run),
+    getPrimaryMetric: score,
   });
 
   // Window runs_tree for studies with >24 runs so packet stays bounded at 100+ runs.
@@ -600,6 +721,7 @@ export function buildStudyStatePacket(
 
   const basePacket: Omit<StudyStatePacket, 'prompt'> = {
     schema_version: 1,
+    research: researchContext(store, studyId, studyRuns),
     iteration: usage.runs_used + 1,
     can_continue: nextAction === 'ready_for_iteration',
     next_action: nextAction,
@@ -609,12 +731,17 @@ export function buildStudyStatePacket(
       title: study.title,
       hypothesis: study.hypothesis,
       mode: study.mode ?? 'interactive',
+      workflow_mode: workflowMode,
+      authority_mode: handoff.authority_mode,
       status: study.status ?? 'active',
       protocol_epoch: currentEpoch,
       root_run_id: study.root_run_id ?? null,
+      original_baseline_run_ids: handoff.original_baseline_run_ids,
       base_ref: study.base_ref ?? null,
     },
+    handoff,
     locks_and_budget: locksAndBudget,
+    ...(authority ? { authority } : {}),
     active_run_ids: activeRunIds,
     ...(slotPool ? { slot_pool: slotPool } : {}),
     ...(unconsumedSteering.length > 0 ? { steering_notes: unconsumedSteering } : {}),

@@ -1,8 +1,18 @@
 import type { RunDiagnostics } from './diagnostics.js';
 import type { ArtifactCapture, CheckpointRef, DiffStats, EvidenceRef, Provenance } from './evidence.js';
 import { validateMetrics, type MetricPoint, type RunSummaryMetrics } from './metrics.js';
-import { validateProtocol, type OptimizationDirection, type Protocol, type RunSpec, type SplitRole } from './protocol.js';
-import type { EvidenceProvenance, IngestionStatus, RunKind, RunStatus, StudyMode, StudyStatus } from './status.js';
+import { validateProtocol, type OptimizationDirection, type Protocol, type RunSpec, type SplitRole, type StartupCheckReport } from './protocol.js';
+import type {
+  EvidenceProvenance,
+  IngestionStatus,
+  RunKind,
+  RunStatus,
+  StudyExecutionAuthorityMode,
+  StudyMode,
+  StudyStatus,
+  StudyTransitionReasonCode,
+  StudyWorkflowMode,
+} from './status.js';
 
 export interface Project {
   id: string;
@@ -25,12 +35,76 @@ export interface SteeringNote {
   idempotency_key?: string | null;
 }
 
+export interface StudyTransitionStateSnapshot {
+  workflow_mode: StudyWorkflowMode;
+  study_mode: StudyMode;
+  study_status: StudyStatus;
+  authority_mode: StudyExecutionAuthorityMode;
+  grant_status: string | null;
+  controller_owner: string | null;
+}
+
+export interface StudyTransitionRecord {
+  id: string;
+  study_id: string;
+  prior_state: StudyTransitionStateSnapshot;
+  next_state: StudyTransitionStateSnapshot;
+  actor: string;
+  reason: string;
+  reason_code: StudyTransitionReasonCode;
+  protocol_epoch: number;
+  approval_reference: string | null;
+  reconciled_active_job_ids?: string[];
+  reconciled_unreconciled_job_ids?: string[];
+  created_at: string;
+}
+
+export interface StudyControllerLeaseSummary {
+  study_id: string;
+  controller_id: string;
+  actor: string;
+  acquired_at: string;
+  heartbeat_at: string;
+  expires_at: string;
+  alive: boolean;
+}
+
+export interface StudyAllowedTransition {
+  target: StudyWorkflowMode;
+  allowed: boolean;
+  reason_code: StudyTransitionReasonCode | null;
+  reason: string | null;
+}
+
+export interface StudyHandoffStatus {
+  study_id: string;
+  workflow_mode: StudyWorkflowMode;
+  study_mode: StudyMode;
+  study_status: StudyStatus;
+  authority_mode: StudyExecutionAuthorityMode;
+  has_contract: boolean;
+  contract_approved: boolean;
+  grant_status: string | null;
+  protocol_epoch: number;
+  original_baseline_run_ids: string[];
+  current_baseline_run_ids: string[];
+  root_run_id: string | null;
+  active_job_ids: string[];
+  queued_job_ids: string[];
+  unreconciled_job_ids: string[];
+  controller_lease: StudyControllerLeaseSummary | null;
+  last_transition: StudyTransitionRecord | null;
+  transitions: StudyTransitionRecord[];
+  allowed_transitions: StudyAllowedTransition[];
+}
+
 export interface StudyRecord {
   id: string;
   title: string;
   hypothesis: string;
   created_at: string;
   mode?: StudyMode;
+  workflow_mode?: StudyWorkflowMode;
   status?: StudyStatus;
   paused_reason?: string | null;
   steering_notes?: SteeringNote[];
@@ -39,6 +113,8 @@ export interface StudyRecord {
   root_run_id?: string | null;
   adopted_baseline_run_id?: string | null;
   baseline_run_ids?: string[] | null;
+  original_baseline_run_ids?: string[] | null;
+  last_transition?: StudyTransitionRecord | null;
 }
 
 export interface ImportSource {
@@ -69,6 +145,8 @@ export interface RunRecord {
   checkpoints?: CheckpointRef[];
   capture?: ArtifactCapture;
   capture_error?: string | null;
+  annotations?: Record<string, unknown> | null;
+  startup_check_report?: StartupCheckReport | null;
   import_source?: ImportSource;
 }
 
@@ -94,10 +172,14 @@ export interface ExternalExperimentImport {
   protocol_epoch?: number;
   wall_time_sec?: number;
   source?: ExternalExperimentSource;
+  source_digest?: string;
+  checkpoint_sha256?: string;
 }
 
 const EXTERNAL_IMPORT_ALLOWED_FIELDS = new Set([
   'schema_version',
+  'source_digest',
+  'checkpoint_sha256',
   'name',
   'evidence_provenance',
   'metric',
@@ -161,6 +243,11 @@ export function validateExternalExperimentImport(value: unknown): ExternalExperi
     throw new Error('External experiment import wall_time_sec must be a finite nonnegative number');
   }
 
+  for (const field of ['source_digest', 'checkpoint_sha256']) {
+    const value = obj[field];
+    if (value !== undefined && (typeof value !== 'string' || !/^[a-f0-9]{64}$/.test(value)))
+      throw new Error(field + ' must be a lowercase SHA-256 digest');
+  }
   let source: ExternalExperimentSource | undefined;
   if (obj.source !== undefined) {
     if (!obj.source || typeof obj.source !== 'object' || Array.isArray(obj.source)) {
@@ -185,6 +272,8 @@ export function validateExternalExperimentImport(value: unknown): ExternalExperi
   return {
     schema_version: 1,
     name: obj.name.trim(),
+    ...(typeof obj.source_digest === 'string' ? { source_digest: obj.source_digest } : {}),
+    ...(typeof obj.checkpoint_sha256 === 'string' ? { checkpoint_sha256: obj.checkpoint_sha256 } : {}),
     evidence_provenance: prov,
     metric: obj.metric.trim(),
     direction: obj.direction,
@@ -288,4 +377,18 @@ export interface Comparison {
   values: ComparisonValue[];
   delta: number | null;
   interpretation: string;
+}
+
+/** Use observed end-to-end elapsed time, never the requested timeout as measured compute. */
+export function objectiveValue(run: RunRecord, quality: number | null, objective?: import('./protocol.js').StudyObjective) {
+  if (quality == null || !Number.isFinite(quality)) return null;
+  if (!objective) return quality;
+  const seconds = run.summary_metrics?.wall_time_sec ?? run.diagnostics?.wall_time_sec;
+  if (seconds == null || !Number.isFinite(seconds) || seconds <= 0) return null;
+  if (objective.kind === 'quality_at_fixed_time') {
+    const tol = objective.tolerance_sec ?? Math.min(5, Math.round(objective.seconds * 0.05 * 100) / 100);
+    return run.spec.timeout_seconds >= objective.seconds && Math.abs(seconds - objective.seconds) <= tol ? quality : null;
+  }
+  const reached = run.spec.direction === 'maximize' ? quality >= objective.threshold : quality <= objective.threshold;
+  return reached ? seconds : null;
 }

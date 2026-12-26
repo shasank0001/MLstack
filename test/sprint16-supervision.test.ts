@@ -10,7 +10,7 @@ import {
   createAutonomousStudy,
   createStudy,
   evaluateStudyReadiness,
-  importExternalRun,
+  prepareAutonomousRun,
   launch,
   propose,
   proposeStudyUnlock,
@@ -415,37 +415,17 @@ test('Sprint 16 (4): read-only morning summary matches decision report and safe 
       command_template: [
         process.execPath,
         '-e',
-        "const fs=require('fs');fs.writeFileSync(process.env.MLSTACK_METRICS_PATH,JSON.stringify({metrics:[{name:'accuracy',step:1,value:0.91}]})+'\\n');",
+        "const fs=require('fs');fs.writeFileSync(process.env.MLSTACK_METRICS_PATH,JSON.stringify({schema_version:1,metrics:[{name:'accuracy',step:1,value:0.91}]})+'\\n');",
       ],
     }),
   );
   approveAutonomousStudy(store, study.id);
-  const st = store.study(study.id);
-
-  const candRun = importExternalRun(store, study.id, {
-    schema_version: 1,
-    name: 'candidate-lr-005',
-    evidence_provenance: 'reproduced',
-    metric: 'accuracy',
-    direction: 'maximize',
-    protocol: spec().protocol,
-    metrics: [{ name: 'accuracy', step: 1, value: 0.91 }],
-    seed: 1,
-    protocol_epoch: 1,
+  const candRun = prepareAutonomousRun(store, study.id, {
+    name: 'candidate-lr-005', seed: 1, protocol: spec().protocol,
   });
-  // Create candidate branch with verified mutable change on train.py
-  const candBranch = `mlstack/run-${candRun.id}`;
-  const wtDir = join(dir, 'cand-wt');
-  execFileSync('git', ['worktree', 'add', '-b', candBranch, wtDir, st.base_ref!], { cwd: repo, stdio: 'pipe' });
-  writeFileSync(join(wtDir, 'train.py'), 'LR = 0.005\n');
-  execFileSync('git', ['add', 'train.py'], { cwd: wtDir, stdio: 'pipe' });
-  execFileSync('git', ['commit', '-m', 'Candidate LR=0.005'], { cwd: wtDir, stdio: 'pipe' });
-  execFileSync('git', ['worktree', 'remove', '--force', wtDir], { cwd: repo, stdio: 'pipe' });
-
-  const doneCand = store.run(candRun.id);
-  doneCand.parent_run_id = baseRun.id;
-  doneCand.worktree_branch = candBranch;
-  store.put('runs', doneCand);
+  writeFileSync(join(repo, candRun.worktree_path!, 'train.py'), 'LR = 0.005\n');
+  launch(store, candRun.id);
+  await settled(store, candRun.id);
 
   const expectedPreview = buildDecisionReportPreview(store, study.id);
   store.close();

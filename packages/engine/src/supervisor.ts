@@ -1,3 +1,5 @@
+import { evaluationRole } from '@mlstack/contracts';
+import { assertDispatchLease } from './controller-lease.js';
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, openSync, closeSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -11,9 +13,9 @@ import { selectedArtifactPath } from './artifacts.js';
 import { assertAutonomousRunMatchesStudy, assertAutonomousStudyReady, verifyWorktreeLocks } from './study.js';
 import { archiveRunDiff, commitWorktreeSnapshot, gitRefExists } from './worktree.js';
 import { alive, identity, readProcessStat } from './process.js';
-import { localNodeId, type ExecutionBackend } from './backend.js';
+import { reconcileLocalJob, localNodeId, type ExecutionBackend } from './backend.js';
 import { allocateSlotForRun } from './scheduler.js';
-import { probeSandboxCapabilities } from './sandbox.js';
+import { probeSandboxCapabilities, type SandboxCapabilities } from './sandbox.js';
 import { verifyCheckpointRef } from './evidence.js';
 import { getAsyncSinkRunnerScript } from './telemetry-sink.js';
 import type { Job, ProcessIdentity, Run, Study } from './types.js';
@@ -135,17 +137,7 @@ export const localPosixBackend: ExecutionBackend = {
   isJobAlive(job: Job): boolean {
     return alive(job.worker);
   },
-  reconcileJob(store: Store, job: Job): Job | null {
-    if (!['queued', 'starting', 'running'].includes(job.status)) return null;
-    if (job.status === 'queued' && Date.now() - Date.parse(job.created_at) < 15000) return null;
-    if (job.backend && job.backend !== 'local') return null;
-    if (alive(job.worker)) return null;
-    job.status = 'unreconciled';
-    job.lease = null;
-    job.reason = alive(job.child) ? 'Supervisor is missing but the recorded child is alive; manual inspection required.' : 'No live supervisor identity could be verified. Outcome is unknown; no automatic relaunch.';
-    const run = store.run(job.run_id); run.status = 'unknown'; store.putJob(job); store.put('runs', run); store.event('job.unreconciled', job.id, { reason: job.reason });
-    return job;
-  },
+  reconcileJob: reconcileLocalJob,
 };
 
 function isStaleLaunchLock(lockPath: string): boolean {
@@ -197,14 +189,21 @@ function withLaunchLock<T>(store: Store, runId: string, fn: () => T): T {
 }
 
 export interface LaunchOptions {
+  controllerLeaseToken?: string;
   deviceIds?: string[];
   leaseOwner?: string;
   leaseTtlMs?: number;
+  nowMs?: number;
+  grantStoreDir?: string;
+  sandboxCapabilities?: SandboxCapabilities;
 }
 
 // Called inside the caller's launch lock and ledger transaction. A failed
 // precondition or slot allocation must roll back the entire queue operation.
 function queueApprovedJob(store: Store, study: Study, run: Run, options: LaunchOptions): Job {
+  assertDispatchLease(store, study.id, options.controllerLeaseToken, options.nowMs);
+  if (study.finalists || evaluationRole(run.spec) !== 'validation')
+    throw new Error('Protected evaluation requires frozen finalists and an external evaluator');
   const runId = run.id;
   if (existsSync(metricsPath(store, run))) throw new Error('Metrics output already exists. Use a new output path to avoid stale evidence.');
   if (run.spec.checkpoint_ref) {
@@ -248,6 +247,7 @@ export interface PreparedInteractiveRunLaunch {
 }
 
 export interface InteractiveRunLaunchBinding {
+  expectedTransitionId?: string | null;
   expectedStudyId: string;
   expectedProtocolEpoch: number;
   expectedSourceDigest: string;
@@ -335,6 +335,11 @@ export function prepareInteractiveRunLaunch(
     `Approve and launch run ${run.id} (${run.spec.name}) in study ${study.id} (${study.title})?`,
     `Command: ${JSON.stringify(run.spec.command)}`,
     ...(run.spec.eval_command ? [`Eval command: ${JSON.stringify(run.spec.eval_command)}`] : []),
+    ...(run.spec.startup_check?.enabled
+      ? [
+          `Startup check: enabled${run.spec.startup_check.command ? ` (${JSON.stringify(run.spec.startup_check.command)})` : ''}`,
+        ]
+      : []),
     `Source digest: ${liveProvenance.source_digest}`,
     `Approval digest: ${approvalDigest}`,
     `Working directory: ${store.root}`,
@@ -369,6 +374,9 @@ export function approveAndLaunchInteractiveRun(
         throw new Error(`Study mismatch: expected ${binding.expectedStudyId}, got ${study.id}`);
       }
       assertInteractiveStudyActive(study);
+      if ((study.last_transition?.id ?? null) !== (binding.expectedTransitionId ?? null)) {
+        throw new Error('Study workflow changed while launch approval was pending. Review again.');
+      }
       const run = store.run(runId);
       if (run.study_id !== study.id) {
         throw new Error(`Run ${run.id} belongs to study ${run.study_id}, not ${study.id}`);
@@ -452,8 +460,19 @@ export function launch(store: Store, runId: string, options: LaunchOptions = {})
     let preparedProvenance = initialRun.provenance;
     let preparedDigest = initialRun.approval_digest;
 
+    if (initialStudy.pending_unlock) throw new Error('Study is paused awaiting unlock approval');
+    if ((initialRun.approval_transition_id ?? null) !== (initialStudy.last_transition?.id ?? null)) {
+      throw new Error('Study workflow changed since run approval. Review again.');
+    }
     if (initialStudy.mode === 'autonomous') {
-      assertAutonomousStudyReady(store, initialStudy);
+      assertAutonomousStudyReady(store, initialStudy, {
+        runPurpose: initialRun.spec.purpose ?? null,
+        nowMs: options.nowMs,
+        grantStoreDir: options.grantStoreDir,
+        checkIsolation: true,
+        forceIsolationProbe: !options.sandboxCapabilities,
+        sandboxCapabilities: options.sandboxCapabilities,
+      });
       assertAutonomousRunMatchesStudy(initialStudy, initialRun);
       if (!initialRun.worktree_path || !initialRun.worktree_branch) {
         throw new Error('Autonomous runs require an isolated git worktree');
@@ -461,6 +480,9 @@ export function launch(store: Store, runId: string, options: LaunchOptions = {})
       const wtPath = resolve(store.root, initialRun.worktree_path);
       if (!existsSync(wtPath)) throw new Error(`Run worktree is missing: ${initialRun.worktree_path}`);
       const verified = verifyWorktreeLocks(initialStudy, wtPath, store.root);
+      if (initialRun.attempt_id && executionDigest(initialRun.spec, provenance(wtPath, initialRun.spec)) !== initialRun.approval_digest) {
+        throw new Error('Prepared dispatch source changed. Inspect the worktree before continuing.');
+      }
       let parentRef = initialStudy.base_ref!;
       if (initialRun.parent_run_id) {
         const parent = store.run(initialRun.parent_run_id);
@@ -473,6 +495,7 @@ export function launch(store: Store, runId: string, options: LaunchOptions = {})
       preparedProvenance = provenance(wtPath, initialRun.spec);
       preparedDigest = executionDigest(initialRun.spec, preparedProvenance);
     } else {
+      if (initialRun.worktree_path || initialRun.worktree_branch) throw new Error('Autonomous run requires autonomous control');
       assertApproval(store, initialRun);
     }
 
@@ -482,8 +505,21 @@ export function launch(store: Store, runId: string, options: LaunchOptions = {})
       const run = store.run(runId);
       if (run.kind !== 'managed' || run.status !== 'approved') throw new Error('Approve this managed run before launching it');
       const study = store.study(run.study_id);
+      if (study.last_transition?.id !== initialStudy.last_transition?.id || study.mode !== initialStudy.mode) {
+        throw new Error('Study workflow changed before dispatch');
+      }
       if (study.mode === 'autonomous') {
-        assertAutonomousStudyReady(store, study);
+        if (run.attempt_id && (run.approval_digest !== preparedDigest || run.dispatch_id !== initialRun.dispatch_id ||
+            executionDigest(run.spec, preparedProvenance!) !== preparedDigest)) {
+          throw new Error('Prepared dispatch changed before queueing');
+        }
+        assertAutonomousStudyReady(store, study, {
+          runPurpose: run.spec.purpose ?? null,
+          nowMs: options.nowMs,
+          grantStoreDir: options.grantStoreDir,
+          checkIsolation: true,
+          sandboxCapabilities: options.sandboxCapabilities,
+        });
         assertAutonomousRunMatchesStudy(study, run);
         run.diff_stats = preparedDiffStats;
         run.provenance = preparedProvenance;

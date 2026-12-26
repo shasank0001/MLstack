@@ -2,6 +2,7 @@ export * from './acp/index.js';
 export * from './codex/index.js';
 export * from './claude/index.js';
 export * from './readiness.js';
+export * from './capability-probe.js';
 export * from './registry.js';
 export {
   AntigravityAcpAdapter,

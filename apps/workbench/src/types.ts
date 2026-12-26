@@ -217,6 +217,7 @@ export interface StudyReadinessCheck {
 }
 
 export interface StudyReadinessReport {
+  handoff?: import('@mlstack/contracts').StudyHandoffStatus;
   study_id: string;
   title: string;
   mode: 'interactive' | 'autonomous';

@@ -21,7 +21,11 @@ import {
 } from 'node:fs';
 import { homedir, hostname } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { resolveEvidenceProvenance } from '@mlstack/contracts';
+import { resolveHostMachineId } from './backend.js';
 import type { Store } from './store.js';
+
+export { resolveHostMachineId };
 import {
   approveAndLaunchInteractiveRun,
   prepareInteractiveRunLaunch,
@@ -72,25 +76,6 @@ interface StoredRemoteChallenge {
   consumed_by_fingerprint: string | null;
   superseded_at?: string | null;
   superseded_by_challenge_id?: string | null;
-}
-
-/**
- * Resolve a deterministic host machine identity combining hostname with a SHA-256 prefix of
- * Linux `/etc/machine-id` when available, falling back cleanly to `hostname()`.
- */
-export function resolveHostMachineId(): string {
-  const host = hostname();
-  try {
-    if (existsSync('/etc/machine-id')) {
-      const raw = readFileSync('/etc/machine-id', 'utf8').trim();
-      if (raw.length >= 16) {
-        return `${host}:${sha256Hex(raw).slice(0, 12)}`;
-      }
-    }
-  } catch {
-    /* Fall back cleanly to hostname when /etc/machine-id is unavailable. */
-  }
-  return host;
 }
 
 export interface SignedApprovalReceipt {
@@ -455,6 +440,11 @@ export function formatRemoteChallengeReview(
     (b.eval_command as string[]).forEach((arg, idx) => lines.push(`  [${idx}] ${arg}`));
     lines.push('');
   }
+  if (Array.isArray(b.startup_check_command)) {
+    lines.push('Startup Check Command (argv):');
+    (b.startup_check_command as string[]).forEach((arg, idx) => lines.push(`  [${idx}] ${arg}`));
+    lines.push('');
+  }
   if (Array.isArray(b.command_template)) {
     lines.push('Command Template (argv):');
     (b.command_template as string[]).forEach((arg, idx) => lines.push(`  [${idx}] ${arg}`));
@@ -465,8 +455,28 @@ export function formatRemoteChallengeReview(
     (b.eval_command_template as string[]).forEach((arg, idx) => lines.push(`  [${idx}] ${arg}`));
     lines.push('');
   }
+  if (Array.isArray(b.startup_check_command_template)) {
+    lines.push('Startup Check Command Template (argv):');
+    (b.startup_check_command_template as string[]).forEach((arg, idx) => lines.push(`  [${idx}] ${arg}`));
+    lines.push('');
+  }
+  if (b.startup_check && typeof b.startup_check === 'object') {
+    lines.push(`Startup Check:   ${JSON.stringify(b.startup_check)}`);
+  }
+  if (b.parameter_schema && typeof b.parameter_schema === 'object') {
+    lines.push(`Param Schema:    ${Object.keys(b.parameter_schema as Record<string, unknown>).join(', ')}`);
+  }
+  if (typeof b.proposal_enforcement === 'string') {
+    lines.push(`Proposal Policy: ${b.proposal_enforcement}`);
+  }
   if (typeof b.metric === 'string') {
     lines.push(`Primary Metric:  ${b.metric} (${String(b.direction ?? 'n/a')})`);
+  }
+  if (b.protocol && typeof b.protocol === 'object') {
+    const proto = b.protocol as { dataset?: string | null; split?: string | null; evaluation?: string | null };
+    lines.push(
+      `Data & Eval:     dataset=${proto.dataset ?? '(unset)'}, split=${proto.split ?? '(unset)'}, evaluation=${proto.evaluation ?? '(unset)'}`,
+    );
   }
   if (Array.isArray(b.immutable_paths)) {
     lines.push(`Immutable Paths: ${(b.immutable_paths as string[]).join(', ') || '(none)'}`);
@@ -476,8 +486,29 @@ export function formatRemoteChallengeReview(
   }
   if (typeof b.max_runs === 'number' || typeof b.max_wall_time_sec === 'number') {
     lines.push(
-      `Budgets:         max_runs=${String(b.max_runs ?? 'n/a')}, max_wall_time_sec=${String(b.max_wall_time_sec ?? 'n/a')}, max_total_wall_time_sec=${String(b.max_total_wall_time_sec ?? 'n/a')}, promote_after_seeds=${String(b.promote_after_seeds ?? 1)}, promote_require_ci=${String(Boolean(b.promote_require_ci))}, auto_promote=${String(Boolean(b.auto_promote))}, allow_budget_mismatch=${String(Boolean(b.allow_budget_mismatch))}`,
+      `Budgets:         max_runs=${String(b.max_runs ?? 'n/a')}, reserved_confirmations=${String(b.reserved_confirmations ?? 0)}, max_wall_time_sec=${String(b.max_wall_time_sec ?? 'n/a')}, max_total_wall_time_sec=${String(b.max_total_wall_time_sec ?? 'n/a')}, promote_after_seeds=${String(b.promote_after_seeds ?? 1)}, promote_require_ci=${String(Boolean(b.promote_require_ci))}, auto_promote=${String(Boolean(b.auto_promote))}, allow_budget_mismatch=${String(Boolean(b.allow_budget_mismatch))}`,
     );
+  }
+  if (b.objective) lines.push('Objective       ' + JSON.stringify(b.objective));
+  if (Array.isArray(b.allowed_tools)) {
+    lines.push(`Allowed Tools:   ${(b.allowed_tools as string[]).join(', ') || 'none (external tools disabled)'}`);
+  }
+  if (Array.isArray(b.allowed_device_ids)) {
+    lines.push(`Allowed Devices: ${(b.allowed_device_ids as string[]).join(', ')}`);
+  }
+  if (typeof b.network_isolated === 'boolean') {
+    lines.push(`Network Policy:  ${b.network_isolated ? 'isolated (--unshare-net)' : 'allowed'}`);
+  }
+  if (typeof b.isolation_mode === 'string') {
+    const eff = typeof b.isolation_effective === 'string' ? b.isolation_effective : 'unknown';
+    const degradedStr =
+      b.isolation_degraded === true
+        ? ` -> DEGRADED (${typeof b.isolation_fallback_reason === 'string' ? b.isolation_fallback_reason : 'bwrap unavailable'})`
+        : ` (effective: ${eff})`;
+    lines.push(`Isolation Mode:  ${b.isolation_mode}${degradedStr}`);
+  }
+  if (typeof b.grant_ttl_sec === 'number' || typeof b.expires_at === 'string') {
+    lines.push(`Grant Expiry:    ${typeof b.expires_at === 'string' ? b.expires_at : ''}${typeof b.grant_ttl_sec === 'number' ? ` (+${b.grant_ttl_sec}s)` : ''}`.trim());
   }
   if (typeof b.patch_path === 'string') {
     lines.push(`Unlock Patch:    ${b.patch_path}`);
@@ -502,6 +533,12 @@ export function formatRemoteChallengeReview(
   }
   if (typeof b.branch === 'string') {
     lines.push(`Target Branch:   ${b.branch}`);
+  }
+  if (typeof b.evidence_provenance === 'string') {
+    lines.push(`Provenance:      ${b.evidence_provenance}`);
+  }
+  if (typeof b.external_evidence_warning === 'string') {
+    lines.push(`WARNING:         ${b.external_evidence_warning}`);
   }
   lines.push('');
   lines.push(`Canonical Binding SHA-256: ${sha256Hex(challengeSigningBytes(challenge))}`);
@@ -581,10 +618,15 @@ export function mintRemoteApprovalChallenge(
       binding = {
         command: prepared.run.spec.command,
         ...(prepared.run.spec.eval_command ? { eval_command: prepared.run.spec.eval_command } : {}),
+        ...(prepared.run.spec.startup_check?.enabled && prepared.run.spec.startup_check.command
+          ? { startup_check_command: prepared.run.spec.startup_check.command }
+          : {}),
+        ...(prepared.run.spec.startup_check ? { startup_check: prepared.run.spec.startup_check } : {}),
         expected_study_id: prepared.study.id,
         expected_protocol_epoch: protocolEpoch,
         expected_source_digest: prepared.sourceDigest,
         expected_approval_digest: prepared.approvalDigest,
+        expected_transition_id: prepared.study.last_transition?.id ?? null,
         expected_spec_sha256: sha256Hex(JSON.stringify(prepared.run.spec)),
       };
       break;
@@ -600,15 +642,35 @@ export function mintRemoteApprovalChallenge(
           ? {
               metric: cfg.metric,
               direction: cfg.direction,
+              ...(cfg.protocol ? { protocol: cfg.protocol } : {}),
               command_template: cfg.command_template,
               ...(cfg.eval_command_template
                 ? { eval_command_template: cfg.eval_command_template }
                 : {}),
+              ...(cfg.startup_check_command_template
+                ? { startup_check_command_template: cfg.startup_check_command_template }
+                : {}),
+              ...(cfg.startup_check ? { startup_check: cfg.startup_check } : {}),
+              ...(cfg.parameter_schema ? { parameter_schema: cfg.parameter_schema } : {}),
+              ...(cfg.proposal_enforcement ? { proposal_enforcement: cfg.proposal_enforcement } : {}),
               immutable_paths: cfg.immutable_paths,
               mutable_paths: cfg.mutable_paths,
+              ...(cfg.objective ? { objective: cfg.objective } : {}),
               max_runs: cfg.max_runs,
+              reserved_confirmations: cfg.reserved_confirmations ?? 0,
               max_wall_time_sec: cfg.max_wall_time_sec,
               max_total_wall_time_sec: cfg.max_total_wall_time_sec,
+              allowed_tools: cfg.allowed_tools ?? [],
+              ...(cfg.allowed_device_ids ? { allowed_device_ids: cfg.allowed_device_ids } : {}),
+              network_isolated: !(cfg.sandbox?.allow_network ?? false),
+              isolation_mode: prepared.isolation.requested_mode,
+              isolation_effective: prepared.isolation.effective_mode,
+              isolation_degraded: prepared.isolation.degraded,
+              ...(prepared.isolation.fallback_reason
+                ? { isolation_fallback_reason: prepared.isolation.fallback_reason }
+                : {}),
+              ...(cfg.grant_ttl_sec !== undefined ? { grant_ttl_sec: cfg.grant_ttl_sec } : {}),
+              ...(cfg.expires_at ? { expires_at: cfg.expires_at } : {}),
               promote_after_seeds: cfg.promote_after_seeds ?? 1,
               promote_require_ci: Boolean(cfg.promote_require_ci),
               auto_promote: Boolean(cfg.auto_promote),
@@ -617,6 +679,7 @@ export function mintRemoteApprovalChallenge(
           : {}),
         expected_immutable_digest: prepared.immutableDigest,
         expected_approval_digest: prepared.approvalDigest,
+        expected_transition_id: prepared.study.last_transition?.id ?? null,
         expected_base_ref: prepared.study.base_ref ?? null,
         expected_base_ref_sha: prepared.baseRefSha,
         expected_protocol_epoch: protocolEpoch,
@@ -672,7 +735,11 @@ export function mintRemoteApprovalChallenge(
       });
       studyId = prepared.study.id;
       protocolEpoch = prepared.study.protocol_epoch ?? 1;
-      summary = `Apply winner run ${run.id} to branch ${prepared.branch} in study ${studyId}`;
+      const prov = resolveEvidenceProvenance(prepared.run);
+      const isExternal = prepared.run.kind === 'imported' || prov === 'imported';
+      summary = isExternal
+        ? `Apply EXTERNAL run ${run.id} (unverified performance; review patch independently) to branch ${prepared.branch} in study ${studyId}`
+        : `Apply winner run ${run.id} to branch ${prepared.branch} in study ${studyId}`;
       binding = {
         branch: prepared.branch,
         expected_patch_sha256: prepared.patch_sha256,
@@ -682,6 +749,13 @@ export function mintRemoteApprovalChallenge(
         expected_run_branch_sha: prepared.run_branch_sha,
         expected_protocol_epoch: protocolEpoch,
         expected_run_source_digest: prepared.run.provenance?.source_digest ?? null,
+        evidence_provenance: prov,
+        ...(isExternal
+          ? {
+              external_evidence_warning:
+                'External evidence. Review this patch independently; its performance is unverified by MLStack.',
+            }
+          : {}),
       };
       break;
     }
@@ -883,6 +957,7 @@ export function verifyAndExecuteRemoteApproval(
           expectedProtocolEpoch: Number(b.expected_protocol_epoch),
           expectedSourceDigest: String(b.expected_source_digest),
           expectedApprovalDigest: String(b.expected_approval_digest),
+          expectedTransitionId: typeof b.expected_transition_id === 'string' ? b.expected_transition_id : null,
           expectedSpecJson: specJson,
         },
         {
@@ -907,6 +982,7 @@ export function verifyAndExecuteRemoteApproval(
         {
           expectedImmutableDigest: String(b.expected_immutable_digest),
           expectedApprovalDigest: String(b.expected_approval_digest),
+          expectedTransitionId: typeof b.expected_transition_id === 'string' ? b.expected_transition_id : null,
           expectedBaseRef: typeof b.expected_base_ref === 'string' ? b.expected_base_ref : undefined,
           expectedBaseRefSha: String(b.expected_base_ref_sha),
           expectedProtocolEpoch: Number(b.expected_protocol_epoch),
@@ -916,6 +992,7 @@ export function verifyAndExecuteRemoteApproval(
           expectedPriorApprovalDigest: typeof b.expected_prior_approval_digest === 'string' ? b.expected_prior_approval_digest : null,
         },
         {
+          approverChannel: 'remote_ed25519',
           onBeforeCommit: () => {
             consumeInsideTx();
           },
@@ -948,6 +1025,7 @@ export function verifyAndExecuteRemoteApproval(
           expectedRootRunSourceDigest: typeof b.expected_root_run_source_digest === 'string' ? b.expected_root_run_source_digest : null,
         },
         {
+          approverChannel: 'remote_ed25519',
           onBeforeCommit: () => {
             consumeInsideTx();
           },

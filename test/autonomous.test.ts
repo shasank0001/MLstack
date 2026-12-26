@@ -282,3 +282,107 @@ test('unlock escape hatch pauses study, applies patch, bumps protocol_epoch, mar
     assert.equal(f.store.getEvalPeek('bench-v1', 'sha256:split-abc', 'validation')?.peek_count, 2);
   } finally { f.cleanup(); }
 });
+
+test('R3 keeps one history and budget through assisted review, autonomous execution and reconnect', async () => {
+  const engine = await import('@mlstack/engine');
+  const f = gitFixture();
+  const { store } = f;
+  const peer = new Store(f.root);
+  const priorGrants = process.env.MLSTACK_GRANTS_DIR;
+  const grants = mkdtempSync(join(tmpdir(), 'mlstack-grants-'));
+  process.env.MLSTACK_GRANTS_DIR = grants;
+  try {
+    const { id } = createStudy(store, 'Handoff', 'Improve top1');
+    const spec = {
+      name: 'baseline', metric: 'val_acc', direction: 'maximize' as const,
+      protocol: { dataset: 'bench-v1', split: 'val', evaluation: 'top1' },
+      timeout_seconds: 10, command: [process.execPath, '-e',
+        "require('fs').writeFileSync(process.env.MLSTACK_METRICS_PATH, JSON.stringify({schema_version:1,metrics:[{name:'val_acc',value:0.70,step:1}]}))"],
+    };
+    const baseline = propose(store, id, spec);
+    engine.approve(store, baseline.id);
+    launch(store, baseline.id);
+    assert.equal((await settled(store, baseline.id)).status, 'completed');
+    assert.throws(() => engine.transitionStudyWorkflow(peer, id, 'autonomous'), /approve/i);
+    const draft = engine.selectAssistedCandidate(store, id, {
+      ...spec, command: [process.execPath, 'train.mjs'], name: 'assisted', parent_run_id: baseline.id, seed: 42,
+    });
+    assert.equal(draft.handoff.workflow_mode, 'assisted');
+    assert.equal(draft.run.status, 'proposed');
+    assert.equal(store.jobFor(draft.run.id), undefined);
+    const contract = {
+      command_template: [process.execPath, 'train.mjs'], eval_command_template: [process.execPath, 'eval.mjs'],
+      immutable_paths: ['eval.mjs'], mutable_paths: ['train.mjs'], root_run_id: baseline.id,
+      symlink_caches: { datasets: f.cacheDir }, max_runs: 2, max_wall_time_sec: 30, max_total_wall_time_sec: 60,
+    };
+    const seq = store.latestEventSeq();
+    engine.previewStudyContract(peer, id, contract);
+    assert.equal(store.latestEventSeq(), seq);
+    const attached = engine.attachStudyContract(store, id, contract);
+    assert.equal(attached.handoff.authority_mode, 'per_run');
+    const stale = attached.transition.id;
+    engine.transitionStudyWorkflow(peer, id, 'interactive');
+    engine.transitionStudyWorkflow(peer, id, 'assisted');
+    assert.throws(() => approveAutonomousStudy(store, id, { expectedTransitionId: stale }), /workflow changed/i);
+    assert.throws(() => engine.transitionStudyWorkflow(store, id, 'interactive', { expectedTransitionId: stale }), /workflow changed/i);
+    approveAutonomousStudy(peer, id);
+    const { runAutoModeStudy } = await import('@mlstack/autonomy');
+    const staleTurn = await runAutoModeStudy(store, id, {
+      name: 'pause-resume',
+      async runTurn() {
+        engine.pauseStudy(peer, id);
+        engine.resumeStudy(peer, id);
+        return { status: 'proposed', summary: 'stale', transcriptRef: null,
+          proposedRunSpec: { name: 'stale', metric: spec.metric, direction: spec.direction, protocol: spec.protocol } };
+      },
+    }, { maxTurns: 1 });
+    assert.deepEqual(staleTurn.dispatched_runs, []);
+    assert.equal(staleTurn.turns_executed, 1);
+    const reloaded = new Store(f.root);
+    try {
+      assert.equal(engine.getStudyHandoffStatus(reloaded, id).authority_mode, 'bounded_study_grant');
+      const owner = engine.acquireStudyControllerLease(reloaded, id, { controllerId: 'client' });
+      assert.throws(() => engine.acquireStudyControllerLease(peer, id, { controllerId: 'client' }), /controlled/);
+      assert.throws(() => engine.transitionStudyWorkflow(peer, id, 'interactive'), /controlled/);
+      const candidate = { name: 'search', metric: spec.metric, direction: spec.direction, protocol: spec.protocol };
+      assert.throws(() => prepareAutonomousRun(peer, id, candidate), /controlled/);
+      const token = { controllerLeaseToken: owner.lease_token };
+      const run = prepareAutonomousRun(reloaded, id, candidate, token);
+      assert.equal(run.parent_run_id, baseline.id);
+      assert.throws(() => launch(peer, run.id, { controllerLeaseToken: 'stale' }), /controlled/);
+      launch(reloaded, run.id, token);
+      assert.equal((await settled(peer, run.id)).status, 'completed');
+      engine.pauseStudy(peer, id);
+      const note = engine.steerStudy(peer, id, 'Review this candidate').steering_note;
+      const pausedTransition = peer.study(id).last_transition!.id;
+      assert.ok(engine.getStudyControllerLease(peer, id));
+      const usage = engine.studyBudgetUsage(peer, id);
+      assert.equal(usage.runs_used, 1);
+      const review = engine.transitionStudyWorkflow(store, id, 'interactive');
+      assert.equal(review.handoff.authority_mode, 'per_run');
+      assert.equal(review.handoff.controller_lease, null);
+      assert.deepEqual(review.handoff.original_baseline_run_ids, [baseline.id]);
+      assert.deepEqual(engine.studyBudgetUsage(reloaded, id), usage);
+      assert.deepEqual(engine.getStudyHandoffStatus(peer, id).transitions, review.handoff.transitions);
+      assert.deepEqual(peer.runsForStudy(id).map(r => r.id), [baseline.id, draft.run.id, run.id]);
+      assert.equal(peer.list('studies').length, 1);
+      assert.throws(() => prepareAutonomousRun(peer, id, candidate, token), /expired/);
+      engine.resumeStudy(peer, id);
+      assert.deepEqual(engine.consumeSteeringNotes(store, id, [note.id], pausedTransition), []);
+      assert.equal(peer.study(id).steering_notes?.at(-1)?.consumed_at, null);
+      adoptBaselineRun(peer, id, run.id);
+      assert.deepEqual(engine.studyBudgetUsage(reloaded, id), usage);
+      const job = peer.jobFor(run.id)!;
+      job.status = 'unreconciled';
+      peer.transaction(() => peer.putJob(job));
+      assert.throws(() => approveAutonomousStudy(store, id), /unreconciled jobs/);
+      assert.equal(peer.study(id).mode, 'interactive');
+    } finally { reloaded.close(); }
+  } finally {
+    if (priorGrants === undefined) delete process.env.MLSTACK_GRANTS_DIR;
+    else process.env.MLSTACK_GRANTS_DIR = priorGrants;
+    rmSync(grants, { recursive: true, force: true });
+    peer.close();
+    f.cleanup();
+  }
+});

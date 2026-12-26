@@ -3,6 +3,13 @@ import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import {
+  normalizeHumanApprovalDecision,
+  type HumanApprovalDecision,
+  type HumanApprovalOutcome,
+  type HumanApprovalResult,
+} from '@mlstack/contracts';
+import {
+  freezeFinalists,
   decodeChallengeToken,
   defaultApproverKeyPath,
   defaultApproverPubPath,
@@ -23,7 +30,7 @@ import type { AggregationPoint } from '@mlstack/evaluate';
 import { resolveMlctlExtensions, workbenchBindAddress, type MlctlExtensions } from './extensions.js';
 import { inspectMachineDoctor } from './doctor.js';
 import {
-  invokeTrustedGuiApproval,
+  invokeTrustedGuiApprovalDecision,
   invokeTrustedGuiPasswordPrompt,
   validateHumanApprovalMessage,
 } from './human-approval.js';
@@ -49,6 +56,7 @@ import {
   opListStudies,
   opListStudyReports,
   opPauseStudy,
+  opPreviewRun,
   opPromoteCandidate,
   opProposeRun,
   opProposeStudyUnlock,
@@ -56,12 +64,17 @@ import {
   opReconcile,
   opRejectStudyUnlock,
   opResumeStudy,
+  opRevokeStudyGrant,
   opRunDiff,
   opRunLogs,
   opRunTree,
   opSaveCheckpoint,
   opShowRun,
   opShowStudy,
+  opAttachStudyContract,
+  opPreviewStudyContract,
+  opSelectAssistedCandidate,
+  opTransitionStudyWorkflow,
   opSinkList,
   opSinkRetry,
   opSinkStatus,
@@ -90,6 +103,9 @@ Commands (read-only commands read .mlstack/ledger.db directly in WAL mode):
   mlctl study create --title <t> --hypothesis <h> [--mode interactive|autonomous] [--config <json>] [--root-run <id>]
   mlctl study list
   mlctl study show <study_id>
+  mlctl study handoff <study_id> --to interactive|assisted|autonomous [--reason <text>]
+  mlctl study assist <study_id> --file <proposal.json> [--reason <text>]
+  mlctl study contract preview|attach <study_id> --config <contract.json> [--root-run <id>]
   mlctl study approve <study_id> --dialog
   mlctl study adopt-baseline <study_id> --run <run_id>
   mlctl study pause|stop|complete|resume <study_id> [--reason <text>]
@@ -100,17 +116,19 @@ Commands (read-only commands read .mlstack/ledger.db directly in WAL mode):
   mlctl study approve-unlock <study_id> --dialog
   mlctl study reject-unlock <study_id> --dialog [--reason <text>]
   mlctl study candidates <study_id>
+  mlctl study freeze-finalists <study_id> --runs <id1,id2,...>
   mlctl study promote <study_id> --runs <id1,id2,...> [--baseline <id1,...>] [--establish-baseline] [--dry-run]
   mlctl study prune <study_id> [--keep-top-k <k>] [--dry-run]
   mlctl study readiness <study_id>
-  mlctl study auto <study_id> [--max-turns <n>] [--detach|--show-status|--stop] [--daemon-url <url>] [--host <addr>] [--port <n>] [--model <m>] [--effort <e>] [--wait-on-pause] [--mock-acp]
+  mlctl study auto <study_id> [--recover-attempt <id>] [--max-turns <n>] [--detach|--show-status|--stop] [--daemon-url <url>] [--host <addr>] [--port <n>] [--model <m>] [--effort <e>] [--wait-on-pause] [--mock-acp]
   mlctl study step <study_id> [--prompt]
   mlctl study report <study_id> [--out <file.html>] [--name <slug>] [--list]
   mlctl profile show [name]
   mlctl profile list
   mlctl dataset inspect <path> [--label <col>] [--no-cache]  (alias: mlctl inspect <path>)
   mlctl run import --study <study_id> (--file <json> | --spec-json <json>)
-  mlctl run propose --study <study_id> (--spec <file> | --spec-json <json> | --name <n> [--command-json <json>] [--metric <m>] [--direction maximize|minimize] [--metrics-regex <json>] [--metrics-file <path>] [--parent <id>] [--seed <int>] [--timeout <sec>] [--artifacts <a,b>])
+  mlctl run preview --study <study_id> (--spec <file> | --spec-json <json> | --name <n> [--purpose <p>] [--parent <id|alias>] [--seed <int>] [--parameters-json <json>] [--repeat-reason <text>])
+  mlctl run propose --study <study_id> (--spec <file> | --spec-json <json> | --name <n> [--purpose <p>] [--command-json <json>] [--metric <m>] [--direction maximize|minimize] [--metrics-regex <json>] [--metrics-file <path>] [--parent <id|alias>] [--seed <int>] [--parameters-json <json>] [--repeat-reason <text>] [--timeout <sec>] [--artifacts <a,b>])
   mlctl run approve <run_id> --dialog [--launch]
   mlctl run launch <run_id>
   mlctl run wait <run_id> [--timeout <sec>]
@@ -187,47 +205,79 @@ function parseIntFlag(value: string | undefined, label: string, min = 0): number
 
 export interface MlctlOptions {
   /** Programmatic confirmation hook for in-process callers/tests only (never reachable via CLI binary, env vars, or flags). */
-  confirm?: (message: string) => Promise<boolean>;
+  confirm?: (message: string) => Promise<HumanApprovalResult>;
   /** Programmatic Linux dialog runner override for in-process tests only (never reachable via CLI binary, env vars, or flags). */
-  dialogRunner?: (message: string) => Promise<boolean>;
+  dialogRunner?: (message: string) => Promise<HumanApprovalResult>;
   extensions?: Partial<MlctlExtensions>;
 }
 
 export interface HumanApprovalOptions {
   yes?: boolean;
   dialog?: boolean;
-  dialogRunner?: (message: string) => Promise<boolean>;
+  dialogRunner?: (message: string) => Promise<HumanApprovalResult>;
+}
+
+export class HumanApprovalOutcomeError extends Error {
+  readonly outcome: Exclude<HumanApprovalOutcome, 'approved'>;
+
+  constructor(outcome: Exclude<HumanApprovalOutcome, 'approved'>, message: string) {
+    super(message);
+    this.name = 'HumanApprovalOutcomeError';
+    this.outcome = outcome;
+  }
+}
+
+function formatOutcomeErrorMessage(
+  outcome: Exclude<HumanApprovalOutcome, 'approved'>,
+  reason?: string,
+): string {
+  if (outcome === 'refused') return 'Human approval declined';
+  if (outcome === 'expired') {
+    return reason || 'Human approval expired without confirmation. Revalidate and reopen the request to review again.';
+  }
+  if (outcome === 'cancelled') {
+    return reason || 'Human approval cancelled before confirmation.';
+  }
+  return reason || 'The approval dialog could not display and confirm the complete review.';
+}
+
+/** CLI entry points require an explicit graphical confirmation. Host callbacks stay in-process. */
+export async function requireHumanApprovalDecision(
+  message: string,
+  yesFlagOrOptions: boolean | HumanApprovalOptions,
+  confirmOverride?: (message: string) => Promise<HumanApprovalResult>,
+): Promise<HumanApprovalDecision> {
+  const opts = typeof yesFlagOrOptions === 'boolean' ? { yes: yesFlagOrOptions } : yesFlagOrOptions;
+  if (opts.yes) throw new Error('Non-interactive --yes approval is disabled for security. Use --dialog or MLStack Desktop.');
+  const confirm = confirmOverride ?? (opts.dialog ? opts.dialogRunner ?? invokeTrustedGuiApprovalDecision : undefined);
+  if (!confirm) {
+    throw new Error('Human approval requires explicit --dialog or MLStack Desktop. TTY input cannot approve actions.');
+  }
+  validateHumanApprovalMessage(message);
+  return normalizeHumanApprovalDecision(await confirm(message));
 }
 
 /** CLI entry points require an explicit graphical confirmation. Host callbacks stay in-process. */
 export async function requireHumanApproval(
   message: string,
   yesFlagOrOptions: boolean | HumanApprovalOptions,
-  confirmOverride?: (message: string) => Promise<boolean>,
+  confirmOverride?: (message: string) => Promise<HumanApprovalResult>,
 ): Promise<void> {
-  const opts = typeof yesFlagOrOptions === 'boolean' ? { yes: yesFlagOrOptions } : yesFlagOrOptions;
-  if (opts.yes) throw new Error('Non-interactive --yes approval is disabled for security. Use --dialog or MLStack Desktop.');
-  const confirm = confirmOverride ?? (opts.dialog ? opts.dialogRunner ?? invokeTrustedGuiApproval : undefined);
-  if (!confirm) {
-    throw new Error('Human approval requires explicit --dialog or MLStack Desktop. TTY input cannot approve actions.');
+  const decision = await requireHumanApprovalDecision(message, yesFlagOrOptions, confirmOverride);
+  if (decision.outcome !== 'approved') {
+    throw new HumanApprovalOutcomeError(
+      decision.outcome,
+      formatOutcomeErrorMessage(decision.outcome, decision.reason),
+    );
   }
-  validateHumanApprovalMessage(message);
-  if (await confirm(message) !== true) throw new Error('Human approval declined');
 }
 
 function makeHumanConfirm(
   opts: HumanApprovalOptions,
-  confirmOverride?: (message: string) => Promise<boolean>,
+  confirmOverride?: (message: string) => Promise<HumanApprovalResult>,
 ) {
-  return async (message: string): Promise<boolean> => {
-    try {
-      await requireHumanApproval(message, opts, confirmOverride);
-      return true;
-    } catch (error) {
-      if (error instanceof Error && error.message === 'Human approval declined') return false;
-      throw error;
-    }
-  };
+  return async (message: string): Promise<HumanApprovalDecision> =>
+    requireHumanApprovalDecision(message, opts, confirmOverride);
 }
 
 export async function runMlctl(argv: string[], options: MlctlOptions = {}): Promise<{ code: number; output: unknown }> {
@@ -385,6 +435,7 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
       'establish-baseline': { type: 'boolean', default: false },
       prompt: { type: 'boolean', default: false },
       patch: { type: 'string' },
+      to: { type: 'string' },
       reason: { type: 'string' },
       note: { type: 'string' },
       branch: { type: 'string' },
@@ -394,6 +445,10 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
       file: { type: 'string' },
       name: { type: 'string' },
       parent: { type: 'string' },
+      purpose: { type: 'string' },
+      'parameters-json': { type: 'string' },
+      'repeat-reason': { type: 'string' },
+      'annotations-json': { type: 'string' },
       'split-digest': { type: 'string' },
       'split-role': { type: 'string' },
       status: { type: 'string' },
@@ -426,6 +481,7 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
       host: { type: 'string' },
       'mock-acp': { type: 'boolean', default: false },
       'max-turns': { type: 'string' },
+      'recover-attempt': { type: 'string' },
       model: { type: 'string' },
       effort: { type: 'string' },
       'daemon-url': { type: 'string' },
@@ -584,11 +640,20 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
       { yes: false, dialog: true, dialogRunner: options.dialogRunner },
       options.confirm,
     );
-    const approved = await confirm(reviewText);
-    if (!approved) {
+    const decision = await confirm(reviewText);
+    if (decision.outcome !== 'approved') {
+      if (decision.outcome === 'display_failed') {
+        throw new HumanApprovalOutcomeError('display_failed', formatOutcomeErrorMessage('display_failed', decision.reason));
+      }
       return {
         code: 1,
-        output: { approved: false, signed: false, challenge_id: challenge.challenge_id },
+        output: {
+          approved: false,
+          signed: false,
+          outcome: decision.outcome,
+          ...(decision.reason ? { reason: decision.reason } : {}),
+          challenge_id: challenge.challenge_id,
+        },
       };
     }
 
@@ -677,6 +742,7 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
       ...(port !== undefined ? { port } : {}),
       ...(values['daemon-url'] ? { daemonUrl: values['daemon-url'] } : {}),
       ...(maxTurns !== undefined ? { maxTurns } : {}),
+      ...(values['recover-attempt'] !== undefined ? { recoverAttemptId: required(values['recover-attempt'], '--recover-attempt') } : {}),
       ...(values.model ? { model: values.model } : {}),
       ...(values.effort ? { effort: values.effort } : {}),
       ...(values['wait-on-pause'] ? { waitOnPause: true } : {}),
@@ -723,8 +789,8 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
     cmd === 'events' ||
     (cmd === 'sink' && (sub === 'list' || sub === 'status')) ||
     (cmd === 'challenge' && sub === 'show') ||
-    (cmd === 'study' && (sub === 'list' || sub === 'show' || sub === 'readiness' || sub === 'step' || sub === 'candidates' || sub === 'report' || sub === 'decision' || (sub === 'prune' && values['dry-run']) || (sub === 'promote' && values['dry-run']))) ||
-    (cmd === 'run' && (sub === 'show' || sub === 'wait'));
+    (cmd === 'study' && ((sub === 'contract' && arg3 === 'preview') || sub === 'list' || sub === 'show' || sub === 'readiness' || sub === 'step' || sub === 'candidates' || sub === 'report' || sub === 'decision' || (sub === 'prune' && values['dry-run']) || (sub === 'promote' && values['dry-run']))) ||
+    (cmd === 'run' && (sub === 'show' || sub === 'wait' || sub === 'preview'));
 
   const humanConfirm = makeHumanConfirm(
     { yes: values.yes, dialog: values.dialog, dialogRunner: options.dialogRunner },
@@ -750,6 +816,27 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
             const studyId = required(arg3 ?? values.study, '<study_id>');
             return { code: 0, output: opShowStudy(store, studyId) };
           }
+          case 'handoff': {
+            const target = values.to;
+            if (target !== 'interactive' && target !== 'assisted' && target !== 'autonomous') {
+              throw new Error('--to must be interactive, assisted or autonomous');
+            }
+            return { code: 0, output: opTransitionStudyWorkflow(store, required(arg3 ?? values.study, '<study_id>'),
+              target, { actor: 'cli', reason: values.reason }) };
+          }
+          case 'assist': {
+            const proposal = JSON.parse(readFileSync(resolve(required(values.file, '--file')), 'utf8'));
+            return { code: 0, output: opSelectAssistedCandidate(store, required(arg3 ?? values.study, '<study_id>'),
+              proposal, { actor: 'cli', reason: values.reason }) };
+          }
+          case 'contract': {
+            const studyId = required(positionals[3] ?? values.study, '<study_id>');
+            const config = JSON.parse(readFileSync(resolve(required(values.config, '--config')), 'utf8'));
+            if (values['root-run']) config.root_run_id = values['root-run'];
+            if (arg3 === 'preview') return { code: 0, output: { preview: opPreviewStudyContract(store, studyId, config) } };
+            if (arg3 !== 'attach') throw new Error('Expected contract preview or attach');
+            return { code: 0, output: opAttachStudyContract(store, studyId, config, { actor: 'cli', reason: values.reason }) };
+          }
           case 'create': {
             const title = required(values.title, '--title');
             const hypothesis = required(values.hypothesis, '--hypothesis');
@@ -773,8 +860,10 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
           case 'approve': {
             const studyId = required(arg3 ?? values.study, '<study_id>');
             const res = await opApproveStudy(store, studyId, humanConfirm);
-            if (!res.approved) throw new Error('Human approval declined');
-            return { code: 0, output: { study: res.study } };
+            if (!res.approved) {
+              throw new HumanApprovalOutcomeError(res.outcome, formatOutcomeErrorMessage(res.outcome, res.reason));
+            }
+            return { code: 0, output: { study: res.study, outcome: res.outcome } };
           }
           case 'adopt-baseline': {
             const studyId = required(arg3 ?? values.study, '<study_id>');
@@ -794,7 +883,9 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
             const studyId = required(arg3 ?? values.study, '<study_id>');
             const runId = required(values.run, '--run');
             const res = await opApplyStudyRun(store, studyId, runId, humanConfirm, { branchName: values.branch });
-            if (!res.applied) throw new Error('Human approval declined');
+            if (!res.applied) {
+              throw new HumanApprovalOutcomeError(res.outcome, formatOutcomeErrorMessage(res.outcome, res.reason));
+            }
             return { code: 0, output: res.result };
           }
           case 'decision': {
@@ -804,6 +895,16 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
           case 'stop': {
             const studyId = required(arg3 ?? values.study, '<study_id>');
             return { code: 0, output: { study: opStopStudy(store, studyId, values.reason) } };
+          }
+          case 'revoke': {
+            const studyId = required(arg3 ?? values.study, '<study_id>');
+            return {
+              code: 0,
+              output: opRevokeStudyGrant(store, studyId, {
+                reason: values.reason,
+                by: values.by ?? 'cli',
+              }),
+            };
           }
           case 'complete': {
             const studyId = required(arg3 ?? values.study, '<study_id>');
@@ -826,7 +927,9 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
           case 'approve-unlock': {
             const studyId = required(arg3 ?? values.study, '<study_id>');
             const res = await opApproveStudyUnlock(store, studyId, humanConfirm, { detailedPrompt: true });
-            if (!res.approved) throw new Error('Human approval declined');
+            if (!res.approved) {
+              throw new HumanApprovalOutcomeError(res.outcome, formatOutcomeErrorMessage(res.outcome, res.reason));
+            }
             return { code: 0, output: res.result };
           }
           case 'reject-unlock': {
@@ -835,13 +938,20 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
             const proposal = study.pending_unlock;
             if (!proposal) throw new Error('Study has no pending unlock proposal to reject');
             const review = `Reject unlock ${proposal.id} for study ${studyId}?\nReason for proposal: ${proposal.reason}\nPatch SHA-256: ${proposal.patch_sha256}\nRejection reason: ${values.reason ?? '(none)'}`;
-            if (!(await humanConfirm(review))) throw new Error('Human approval declined');
+            const decision = await humanConfirm(review);
+            if (decision.outcome !== 'approved') {
+              throw new HumanApprovalOutcomeError(decision.outcome, formatOutcomeErrorMessage(decision.outcome, decision.reason));
+            }
             const rejected = opRejectStudyUnlock(store, studyId, values.reason, {
               expectedUnlockId: proposal.id,
               expectedPatchSha256: proposal.patch_sha256,
               expectedProtocolEpoch: study.protocol_epoch ?? 1,
             });
             return { code: 0, output: rejected };
+          }
+          case 'freeze-finalists': {
+            const ids = required(values.runs, '--runs').split(',').map(id => id.trim());
+            return { code: 0, output: freezeFinalists(store, required(arg3 ?? values.study, '<study_id>'), ids) };
           }
           case 'promote': {
             const studyId = required(arg3 ?? values.study, '<study_id>');
@@ -909,6 +1019,7 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
             }
             return { code: 0, output: { run: opImportRun(store, studyId, payload) } };
           }
+          case 'preview':
           case 'propose': {
             const studyId = required(values.study, '--study');
             let specObj: Record<string, unknown>;
@@ -919,9 +1030,12 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
             } else if (values.name) {
               const command = values['command-json'] ? JSON.parse(values['command-json']) : undefined;
               const metricsRegex = values['metrics-regex'] ? JSON.parse(values['metrics-regex']) : undefined;
+              const parameters = values['parameters-json'] ? JSON.parse(values['parameters-json']) : undefined;
+              const annotations = values['annotations-json'] ? JSON.parse(values['annotations-json']) : undefined;
               const hasExplicitProtocol = values.dataset !== undefined || values.split !== undefined || values.evaluation !== undefined;
               specObj = {
                 name: values.name,
+                ...(values.purpose ? { purpose: values.purpose } : {}),
                 ...(command !== undefined ? { command } : {}),
                 ...(values.metric ? { metric: values.metric } : {}),
                 ...(values.direction ? { direction: values.direction } : {}),
@@ -941,8 +1055,11 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
                     : {}),
                 ...(values['metrics-file'] ? { metrics_file: values['metrics-file'] } : {}),
                 ...(metricsRegex !== undefined ? { metrics_regex: metricsRegex } : {}),
-                ...(values.parent ? { parent_run_id: values.parent } : {}),
+                ...(values.parent ? { parent_ref: values.parent } : {}),
                 ...(values.seed !== undefined ? { seed: parseIntFlag(values.seed, '--seed', -2147483648) } : {}),
+                ...(parameters !== undefined ? { parameters } : {}),
+                ...(values['repeat-reason'] ? { repeat_reason: values['repeat-reason'] } : {}),
+                ...(annotations !== undefined ? { annotations } : {}),
                 ...(values.artifacts ? { artifacts: values.artifacts.split(',').map(s => s.trim()).filter(Boolean) } : {}),
                 ...(values['split-digest'] ? { split_digest: values['split-digest'] } : {}),
                 ...(values['split-role'] ? { split_role: values['split-role'] } : {}),
@@ -950,18 +1067,25 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
             } else {
               throw new Error('Missing required argument: --spec, --spec-json, or --name');
             }
+            if (sub === 'preview') {
+              return { code: 0, output: { preview: opPreviewRun(store, studyId, specObj) } };
+            }
             return { code: 0, output: { run: opProposeRun(store, studyId, specObj) } };
           }
           case 'approve': {
             const runId = required(arg3 ?? values.run, '<run_id>');
             if (values.launch) {
               const res = await opApproveAndLaunchRun(store, runId, humanConfirm);
-              if (!res.launched) throw new Error('Human approval declined');
-              return { code: 0, output: { approved: true, launched: true, run: store.run(runId), job: res.job } };
+              if (!res.launched) {
+                throw new HumanApprovalOutcomeError(res.outcome, formatOutcomeErrorMessage(res.outcome, res.reason));
+              }
+              return { code: 0, output: { approved: true, launched: true, outcome: res.outcome, run: store.run(runId), job: res.job } };
             }
             const res = await opApproveRun(store, runId, humanConfirm);
-            if (!res.approved) throw new Error('Human approval declined');
-            return { code: 0, output: { run: res.run } };
+            if (!res.approved) {
+              throw new HumanApprovalOutcomeError(res.outcome, formatOutcomeErrorMessage(res.outcome, res.reason));
+            }
+            return { code: 0, output: { run: res.run, outcome: res.outcome } };
           }
           case 'launch': {
             const runId = required(arg3 ?? values.run, '<run_id>');
@@ -1044,7 +1168,10 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
           orphan: values.orphan,
           confirm: values.orphan ? humanConfirm : undefined,
         });
-        if (!res.cancelled) throw new Error('Human approval declined');
+        if (!res.cancelled) {
+          const outcome = res.outcome ?? 'refused';
+          throw new HumanApprovalOutcomeError(outcome, formatOutcomeErrorMessage(outcome, res.reason));
+        }
         return { code: 0, output: { job: res.job } };
       }
 
@@ -1133,7 +1260,19 @@ export async function runMlctlCli(
     process.exitCode = code;
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);
-    console.error(compact ? JSON.stringify({ error: msg }) : JSON.stringify({ error: msg }, null, 2));
+    const outcome =
+      error instanceof HumanApprovalOutcomeError
+        ? error.outcome
+        : error && typeof error === 'object' && 'outcome' in error && typeof (error as { outcome: unknown }).outcome === 'string'
+          ? (error as { outcome: string }).outcome
+          : undefined;
+    const payload =
+      outcome !== undefined
+        ? { error: msg, outcome, reopenable: outcome !== 'refused' }
+        : error instanceof Error && 'reason_code' in error
+          ? { error: msg, reason_code: error.reason_code }
+          : { error: msg };
+    console.error(compact ? JSON.stringify(payload) : JSON.stringify(payload, null, 2));
     process.exitCode = 1;
   }
 }

@@ -12,7 +12,7 @@ import { sendJson } from './http-utils.js';
 import { MOCK_ACP_SESSION_CONFIG, MockAntigravityAcpAdapter } from './mock-acp.js';
 import { acceptsPrivateNetworkConnection, isAllowedHostHeader, isLoopbackAddress, isPrivateIpAddress } from './net.js';
 import { handleApprovalRoutes } from './routes/approvals.js';
-import { handleAutoModeRoutes } from './routes/auto-mode.js';
+import { handleAutoModeRoutes, recoverSupervisedStudy } from './routes/auto-mode.js';
 import { handleChatRoutes } from './routes/chat.js';
 import type { ActiveChatTurn, DaemonRouteContext, ProjectRouteContext, SseClient } from './routes/context.js';
 import { handleEventRoutes } from './routes/events.js';
@@ -85,6 +85,19 @@ function wrapSingleAdapterAsRegistry(
     !resolved.adapter ? 'not_configured' : isMock ? 'ready' : 'unverified';
   let verified = isMock && resolved.adapter !== null;
   let checkedAt: string | null = null;
+  let enforcementStatus: {
+    provider_id: string;
+    callback_mediation: 'verified' | 'unverified' | 'bypass_observed';
+    supports_unattended_enforcement: boolean;
+    warnings: string[];
+    remedy: string | null;
+  } = {
+    provider_id: id,
+    callback_mediation: isMock ? 'verified' : 'unverified',
+    supports_unattended_enforcement: isMock && resolved.adapter !== null,
+    warnings: isMock ? [] : [`Provider "${id}" has not been verified for unattended permission enforcement.`],
+    remedy: isMock ? null : `Verify provider "${id}" permission mediation before running unattended Auto Mode.`,
+  };
   const signInCommand = id === 'antigravity' && !isMock ? 'agy login' : null;
   const signedInState = (): 'yes' | 'no' | 'unknown' => {
     if (!resolved.adapter || authState === 'not_configured' || authState === 'auth_required') return 'no';
@@ -129,6 +142,23 @@ function wrapSingleAdapterAsRegistry(
     getAdapter: target => {
       const want = target && target.trim() ? target.trim() : id;
       return want === id ? resolved.adapter : null;
+    },
+    getEnforcementCapability: target => {
+      const want = target && target.trim() ? target.trim() : id;
+      return want === id ? enforcementStatus : null;
+    },
+    recordProviderBoundaryViolation: (target, summary, remedy) => {
+      const want = target && target.trim() ? target.trim() : id;
+      if (want !== id) return;
+      enforcementStatus = {
+        provider_id: id,
+        callback_mediation: 'bypass_observed',
+        supports_unattended_enforcement: false,
+        warnings: [summary],
+        remedy:
+          remedy ??
+          `Provider "${id}" executed tools outside host permission callbacks. Disable provider-local shell/web tools before resuming Auto Mode.`,
+      };
     },
     checkProvider: async (target, opts) => {
       const nowIso = new Date().toISOString();
@@ -817,8 +847,22 @@ export async function createDaemonServer(
             ? (error as { statusCode: number }).statusCode
             : 400;
         const msg = error instanceof Error ? error.message : String(error);
+        const outcome =
+          error && typeof error === 'object' && 'outcome' in error && typeof (error as { outcome: unknown }).outcome === 'string'
+            ? (error as { outcome: string }).outcome
+            : undefined;
+        const reopenable =
+          error && typeof error === 'object' && 'reopenable' in error && typeof (error as { reopenable: unknown }).reopenable === 'boolean'
+            ? (error as { reopenable: boolean }).reopenable
+            : undefined;
         if (!res.headersSent) {
-          sendJson(res, statusCode, { error: msg });
+          sendJson(res, statusCode, {
+            error: msg,
+            ...(error instanceof Error && 'reason_code' in error && typeof error.reason_code === 'string'
+              ? { reason_code: error.reason_code } : {}),
+            ...(outcome !== undefined ? { outcome } : {}),
+            ...(reopenable !== undefined ? { reopenable } : {}),
+          });
         } else {
           res.end();
         }
@@ -892,6 +936,22 @@ export async function createDaemonServer(
     history.db.close();
   };
 
+  if (options.recoverStudyId) {
+    try {
+      const project = getLaunchProject();
+      if (!project) throw new Error('Recovery requires a registered launch project');
+      const context = getOrCreateContext(project);
+      try {
+        recoverSupervisedStudy(context, options.recoverStudyId);
+      } catch {
+        // Keep inspection and human recovery available even when scheduling is blocked.
+        context.autoMode.recordRecoveryBlocked(options.recoverStudyId);
+      }
+    } catch (error) {
+      await close();
+      throw error;
+    }
+  }
   return {
     server,
     host,

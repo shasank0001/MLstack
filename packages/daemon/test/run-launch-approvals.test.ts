@@ -1,19 +1,25 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   approve,
+  approveAutonomousStudy,
+  approveWithConfirmation,
   createAutonomousStudy,
   createStudy,
   importExternalRun,
+  launch,
   pauseStudy,
+  prepareAutonomousRun,
   propose,
   runDirectory,
   stopStudy,
+  studyBudgetUsage,
   Store,
   type Job,
   type Run,
@@ -807,4 +813,653 @@ test('confirmed interactive run launch executes fixture once, blocks replay, and
   } finally {
     finalStore.close();
   }
+});
+
+test('R0: approval binding expiry under controlled clock, explicit refusal cooldown, and source drift are reproduced offline', async t => {
+  const { dir } = withIsolatedState(t);
+  const repo = initFixtureRepo(dir, 'r0-expiry-repo');
+
+  const store = new Store(repo);
+  try {
+    const study = createStudy(store, 'R0 Approval Failure Modes', 'Capture expiry, refusal, and source drift offline');
+    const run = propose(store, study.id, makeFixtureSpec('r0-exp-run', 'launches-r0-exp.txt'));
+
+    // 1. Controlled-clock expiry of a server-prepared launch binding does not launch or mutate the run.
+    let fakeNow = Date.parse('2026-12-26T00:00:00.000Z');
+    const bindings = new ApprovalBindingStore({ now: () => fakeNow });
+    const prepared = bindings.prepareRunLaunch(store, repo, study.id, run.id, {
+      projectId: store.project.id,
+      sessionTokenId: 'tok-r0',
+    });
+
+    // Advance clock past the 10-minute binding TTL -> expired approval rejects with expiry error, run remains proposed.
+    fakeNow += 11 * 60 * 1000;
+    assert.throws(
+      () =>
+        bindings.commitRunLaunch(
+          store,
+          repo,
+          run.id,
+          {
+            confirmed: true,
+            approval_id: prepared.approval_id,
+            project_id: prepared.binding.project_id,
+            study_id: prepared.binding.study_id,
+            run_id: prepared.binding.run_id,
+            approval_digest: prepared.binding.approval_digest,
+            source_digest: prepared.binding.source_digest,
+          },
+          { projectId: store.project.id, sessionTokenId: 'tok-r0' },
+        ),
+      /expired/i,
+    );
+    assert.equal(store.run(run.id).status, 'proposed');
+    assert.equal(store.list<Job>('jobs').length, 0);
+
+    // 2. Re-preparing after expiry succeeds when source is intact, but source drift during review invalidates commit.
+    const prepared2 = bindings.prepareRunLaunch(store, repo, study.id, run.id, {
+      projectId: store.project.id,
+      sessionTokenId: 'tok-r0',
+    });
+    writeFileSync(join(repo, 'train.js'), `${readFileSync(join(repo, 'train.js'), 'utf8')}// source drift\n`);
+    assert.throws(
+      () =>
+        bindings.commitRunLaunch(
+          store,
+          repo,
+          run.id,
+          {
+            confirmed: true,
+            approval_id: prepared2.approval_id,
+            project_id: prepared2.binding.project_id,
+            study_id: prepared2.binding.study_id,
+            run_id: prepared2.binding.run_id,
+            approval_digest: prepared2.binding.approval_digest,
+            source_digest: prepared2.binding.source_digest,
+          },
+          { projectId: store.project.id, sessionTokenId: 'tok-r0' },
+        ),
+      /Source files changed while launch approval was pending/i,
+    );
+    assert.equal(store.run(run.id).status, 'proposed');
+    assert.equal(store.list<Job>('jobs').length, 0);
+    assert.equal(existsSync(join(repo, 'launches-r0-exp.txt')), false);
+
+    // 3. Explicit refusal via approveWithConfirmation records run.declined and enforces refusal cooldown on identical retry.
+    const declined = await approveWithConfirmation(store, run.id, async () => false);
+    assert.equal(declined, false);
+    assert.equal(store.run(run.id).status, 'proposed');
+    assert.ok(store.events({ type: 'run.declined', aggregate_id: run.id }).length >= 1);
+    await assert.rejects(
+      () => approveWithConfirmation(store, run.id, async () => true),
+      /recently declined/i,
+    );
+    assert.equal(store.run(run.id).status, 'proposed');
+    assert.equal(store.list<Job>('jobs').length, 0);
+  } finally {
+    store.close();
+  }
+});
+
+test('R2 daemon enforces desktop-admin-only revoke and outcome recording, and distinguishes expiry from refusal', async t => {
+  const { dir, onCleanup } = withIsolatedState(t);
+  const repo = initFixtureRepo(dir, 'r2-repo');
+  const grantsDir = mkdtempSync(join(tmpdir(), 'mlstack-r2-daemon-grants-'));
+  const prevGrantsEnv = process.env.MLSTACK_GRANTS_DIR;
+  process.env.MLSTACK_GRANTS_DIR = grantsDir;
+  onCleanup(() => {
+    if (prevGrantsEnv === undefined) delete process.env.MLSTACK_GRANTS_DIR;
+    else process.env.MLSTACK_GRANTS_DIR = prevGrantsEnv;
+    rmSync(grantsDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  });
+
+  const store = new Store(repo);
+  const iStudy = createStudy(store, 'R2 Daemon Outcomes', 'Expiry vs refusal over HTTP');
+  const run = propose(store, iStudy.id, makeFixtureSpec('daemon-outcome-run', 'launches-r2.txt'));
+  const aStudy = createAutonomousStudy(store, {
+    title: 'R2 Daemon Revoke',
+    hypothesis: 'Only desktop-admin can revoke grants',
+    command_template: [process.execPath, 'train.js'],
+    metric: 'val_acc',
+    direction: 'maximize',
+    protocol: { dataset: 'ds', split: 'val', evaluation: 'ev' },
+    immutable_paths: ['eval.py'],
+    mutable_paths: ['train.js'],
+    max_runs: 3,
+    max_wall_time_sec: 30,
+    max_total_wall_time_sec: 120,
+  });
+  approveAutonomousStudy(store, aStudy.id, undefined, { grantStoreDir: grantsDir });
+  store.close();
+
+  const adminToken = 'admin-secret-r2-daemon-token-123456';
+  const remoteToken = 'remote-secret-r2-daemon-token-123456';
+  const coordToken = 'coord-secret-r2-daemon-token-123456';
+
+  const handle = await createDaemonServer({
+    host: '127.0.0.1',
+    port: 0,
+    projectRoot: repo,
+    mockAcp: true,
+    adminToken,
+    remoteMonitorTokens: [remoteToken],
+    coordinatorToken: coordToken,
+    requireAuthForReads: true,
+    browserLocal: true,
+  });
+  onCleanup(() => handle.close());
+
+  const projRes = await fetch(`${handle.url}/api/projects`, {
+    headers: { Authorization: `Bearer ${adminToken}` },
+  });
+  const projJson = (await projRes.json()) as { projects: Array<{ id: string }> };
+  const projectId = projJson.projects[0]!.id;
+
+  // 1. Unauthorized roles (browser-local, remote-monitor, coordinator) get 403 on revoke & launch/outcome.
+  for (const tok of [handle.token!, remoteToken, coordToken]) {
+    const revRes = await fetch(`${handle.url}/api/projects/${projectId}/studies/${aStudy.id}/revoke`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${tok}`,
+        'Content-Type': 'application/json',
+        Origin: handle.url,
+        'Sec-Fetch-Site': 'same-origin',
+      },
+      body: JSON.stringify({ reason: 'unauthorized attempt' }),
+    });
+    assert.equal(revRes.status, 403);
+
+    const outRes = await fetch(`${handle.url}/api/projects/${projectId}/runs/${run.id}/launch/outcome`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${tok}`,
+        'Content-Type': 'application/json',
+        Origin: handle.url,
+        'Sec-Fetch-Site': 'same-origin',
+      },
+      body: JSON.stringify({ approval_id: 'appr-none', outcome: 'expired' }),
+    });
+    assert.equal(outRes.status, 403);
+  }
+
+  // 2. desktop-admin records 'expired' outcome -> reopenable: true, next /prepare succeeds!
+  const prep1 = await fetch(`${handle.url}/api/projects/${projectId}/runs/${run.id}/launch/prepare`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${adminToken}`,
+      'Content-Type': 'application/json',
+      'X-MLStack-Client': 'tab-r2',
+    },
+    body: JSON.stringify({ project_id: projectId, study_id: iStudy.id }),
+  });
+  assert.equal(prep1.status, 200);
+  const prep1Json = (await prep1.json()) as { approval_id: string };
+
+  const expOutcome = await fetch(`${handle.url}/api/projects/${projectId}/runs/${run.id}/launch/outcome`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${adminToken}`,
+      'Content-Type': 'application/json',
+      'X-MLStack-Client': 'tab-r2',
+    },
+    body: JSON.stringify({ approval_id: prep1Json.approval_id, outcome: 'expired' }),
+  });
+  assert.equal(expOutcome.status, 200);
+  const expJson = (await expOutcome.json()) as { outcome: string; reopenable: boolean };
+  assert.equal(expJson.outcome, 'expired');
+  assert.equal(expJson.reopenable, true);
+
+  // Reopen succeeds after expiry!
+  const prep2 = await fetch(`${handle.url}/api/projects/${projectId}/runs/${run.id}/launch/prepare`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${adminToken}`,
+      'Content-Type': 'application/json',
+      'X-MLStack-Client': 'tab-r2',
+    },
+    body: JSON.stringify({ project_id: projectId, study_id: iStudy.id }),
+  });
+  assert.equal(prep2.status, 200);
+  const prep2Json = (await prep2.json()) as { approval_id: string };
+
+  // 3. desktop-admin records explicit 'refused' outcome -> cooldown blocks immediate reopen (409)!
+  const refOutcome = await fetch(`${handle.url}/api/projects/${projectId}/runs/${run.id}/launch/outcome`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${adminToken}`,
+      'Content-Type': 'application/json',
+      'X-MLStack-Client': 'tab-r2',
+    },
+    body: JSON.stringify({ approval_id: prep2Json.approval_id, outcome: 'refused' }),
+  });
+  assert.equal(refOutcome.status, 200);
+  const refJson = (await refOutcome.json()) as { outcome: string; reopenable: boolean };
+  assert.equal(refJson.outcome, 'refused');
+  assert.equal(refJson.reopenable, false);
+
+  const prepBlocked = await fetch(`${handle.url}/api/projects/${projectId}/runs/${run.id}/launch/prepare`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${adminToken}`,
+      'Content-Type': 'application/json',
+      'X-MLStack-Client': 'tab-r2',
+    },
+    body: JSON.stringify({ project_id: projectId, study_id: iStudy.id }),
+  });
+  assert.equal(prepBlocked.status, 409);
+
+  // 3b. P1 #10 & P2 #12 regressions: expired review cannot be mis-recorded as 'refused' (no refusal cooldown),
+  // and study approval binds sessionTokenId so another session cannot commit it.
+  {
+    let clock = 2_000_000;
+    const controlledBindings = new ApprovalBindingStore({ ttlMs: 100, now: () => clock });
+    const s = new Store(repo);
+    try {
+      const runExp = propose(s, iStudy.id, makeFixtureSpec('daemon-exp-outcome', 'launches-exp-out.txt'));
+      const p = controlledBindings.prepareRunLaunch(s, repo, iStudy.id, runExp.id, {
+        projectId,
+        sessionTokenId: 'sess-1',
+      });
+      clock += 250; // Expire binding.
+      assert.throws(
+        () =>
+          controlledBindings.recordRunLaunchOutcome(
+            s,
+            repo,
+            runExp.id,
+            { approval_id: p.approval_id, outcome: 'refused' },
+            { projectId, sessionTokenId: 'sess-1' },
+          ),
+        (err: unknown) =>
+          Boolean(err && typeof err === 'object' && (err as { outcome?: string; reopenable?: boolean }).outcome === 'expired' && (err as { reopenable?: boolean }).reopenable === true),
+      );
+      assert.equal(s.events({ type: 'run.declined', aggregate_id: runExp.id }).length, 0);
+      assert.equal(s.events({ type: 'run.approval_expired', aggregate_id: runExp.id }).length, 1);
+
+      const sp = controlledBindings.prepareStudy(s, repo, aStudy.id, { sessionTokenId: 'sess-A' });
+      assert.throws(
+        () =>
+          controlledBindings.commitStudyApproval(
+            s,
+            repo,
+            aStudy.id,
+            { approval_id: sp.approval_id, confirmed: true },
+            { sessionTokenId: 'sess-B' },
+          ),
+        /Approval session mismatch/i,
+      );
+    } finally {
+      s.close();
+    }
+  }
+
+  // 4. desktop-admin can revoke study grant cleanly.
+  const revokeOk = await fetch(`${handle.url}/api/projects/${projectId}/studies/${aStudy.id}/revoke`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${adminToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ reason: 'Admin revoked grant' }),
+  });
+  assert.equal(revokeOk.status, 200);
+  const revokeJson = (await revokeOk.json()) as { effect: string; grant: { revoked_at: string | null } };
+  assert.equal(revokeJson.effect, 'future_dispatch_revoked_active_jobs_continue');
+  assert.ok(revokeJson.grant.revoked_at);
+});
+
+test('R2 daemon blocks unverified non-mock provider on auto-mode/start (409) and revoke stops active AutoMode without killing active detached job', async t => {
+  const { dir, onCleanup } = withIsolatedState(t);
+  const repo = initFixtureRepo(dir, 'r2-provider-revoke-repo');
+  const grantsDir = mkdtempSync(join(tmpdir(), 'mlstack-r2-prov-grants-'));
+  const prevGrantsEnv = process.env.MLSTACK_GRANTS_DIR;
+  process.env.MLSTACK_GRANTS_DIR = grantsDir;
+  onCleanup(() => {
+    if (prevGrantsEnv === undefined) delete process.env.MLSTACK_GRANTS_DIR;
+    else process.env.MLSTACK_GRANTS_DIR = prevGrantsEnv;
+    rmSync(grantsDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  });
+
+  // Add eval.py and a short sleeping training script that writes valid metrics so we can observe an active detached job surviving revoke.
+  writeFileSync(join(repo, 'eval.py'), '# locked evaluator\n', 'utf8');
+  writeFileSync(
+    join(repo, 'slow_train.js'),
+    [
+      `const fs = require('node:fs');`,
+      `const delay = Number(process.env.SLOW_DELAY_MS ?? '700');`,
+      `setTimeout(() => {`,
+      `  const p = process.env.MLSTACK_METRICS_PATH;`,
+      `  if (p) fs.writeFileSync(p, JSON.stringify({ schema_version: 1, metrics: [{ name: 'val_acc', value: 0.91, step: 1 }] }));`,
+      `}, delay);`,
+      '',
+    ].join('\n'),
+    'utf8',
+  );
+  execFileSync('git', ['add', 'eval.py', 'slow_train.js'], { cwd: repo, stdio: ['ignore', 'pipe', 'pipe'] });
+  execFileSync('git', ['commit', '-m', 'add eval.py and slow_train'], { cwd: repo, stdio: ['ignore', 'pipe', 'pipe'] });
+
+  const store = new Store(repo);
+  const initStudy = createStudy(store, 'Init Baseline', 'Seed baseline for R2 daemon test');
+  const baseRun = propose(store, initStudy.id, {
+    name: 'baseline',
+    command: [process.execPath, '-e', `const fs=require('node:fs'); if(process.env.MLSTACK_METRICS_PATH) fs.writeFileSync(process.env.MLSTACK_METRICS_PATH, JSON.stringify({schema_version:1,metrics:[{name:'val_acc',value:0.8,step:1}]}));`],
+    metric: 'val_acc',
+    direction: 'maximize',
+    protocol: { dataset: 'ds', split: 'val', evaluation: 'ev' },
+    timeout_seconds: 30,
+    source_files: ['slow_train.js', 'eval.py'],
+  });
+  approve(store, baseRun.id);
+  launch(store, baseRun.id);
+  {
+    const deadline = Date.now() + 8000;
+    while (Date.now() < deadline && !['completed', 'failed'].includes(store.run(baseRun.id).status)) {
+      await new Promise(r => setTimeout(r, 40));
+    }
+  }
+  assert.equal(store.run(baseRun.id).status, 'completed');
+
+  const aStudy = createAutonomousStudy(store, {
+    title: 'R2 Provider & Revoke Lifecycle',
+    hypothesis: 'Unverified provider blocked; revoke stops controller while active job completes',
+    root_run_id: baseRun.id,
+    command_template: [process.execPath, 'slow_train.js'],
+    metric: 'val_acc',
+    direction: 'maximize',
+    protocol: { dataset: 'ds', split: 'val', evaluation: 'ev' },
+    immutable_paths: ['eval.py'],
+    mutable_paths: ['slow_train.js'],
+    max_runs: 3,
+    max_wall_time_sec: 30,
+    max_total_wall_time_sec: 120,
+  });
+  approveAutonomousStudy(store, aStudy.id, undefined, { grantStoreDir: grantsDir });
+  store.close();
+
+  const adminToken = 'admin-secret-r2-prov-123456';
+
+  // 1. Unverified non-mock adapter MUST fail closed with HTTP 409 on auto-mode/start.
+  const unverifiedHandle = await createDaemonServer({
+    host: '127.0.0.1',
+    port: 0,
+    projectRoot: repo,
+    mockAcp: false,
+    adapter: {
+      name: 'unverified-live-provider',
+      async runTurn() {
+        return { status: 'completed', summary: 'should never run', transcriptRef: null };
+      },
+    },
+    adminToken,
+    requireAuthForReads: true,
+    browserLocal: false,
+  });
+  try {
+    const pRes = await fetch(`${unverifiedHandle.url}/api/projects`, {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    const projectId = ((await pRes.json()) as { projects: Array<{ id: string }> }).projects[0]!.id;
+    const startRes = await fetch(`${unverifiedHandle.url}/api/projects/${projectId}/studies/${aStudy.id}/auto-mode/start`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    assert.equal(startRes.status, 409);
+    const body = (await startRes.json()) as { error?: string };
+    assert.match(body.error ?? '', /has not been verified for unattended permission enforcement/i);
+  } finally {
+    await unverifiedHandle.close();
+  }
+
+  // 2. With an active detached job AND an active AutoModeController, POST /revoke stops AutoModeController
+  // while letting the already-running detached job finish cleanly.
+  let enteredTurn: (() => void) | null = null;
+  const turnStarted = new Promise<void>(resolve => {
+    enteredTurn = resolve;
+  });
+  const handle = await createDaemonServer({
+    host: '127.0.0.1',
+    port: 0,
+    projectRoot: repo,
+    mockAcp: true,
+    adapter: {
+      name: 'barrier-mock',
+      async runTurn(req) {
+        enteredTurn?.();
+        await new Promise<void>(resolve => {
+          const timer = setTimeout(resolve, 4000);
+          req.signal?.addEventListener(
+            'abort',
+            () => {
+              clearTimeout(timer);
+              resolve();
+            },
+            { once: true },
+          );
+        });
+        return { status: req.signal?.aborted ? 'cancelled' : 'completed', summary: 'done', transcriptRef: null };
+      },
+    },
+    adminToken,
+    requireAuthForReads: true,
+    browserLocal: false,
+  });
+  onCleanup(() => handle.close());
+
+  const pRes = await fetch(`${handle.url}/api/projects`, {
+    headers: { Authorization: `Bearer ${adminToken}` },
+  });
+  const projectId = ((await pRes.json()) as { projects: Array<{ id: string }> }).projects[0]!.id;
+
+  // Launch an independent detached autonomous job and wait until worker transitions queued -> running.
+  const runStore = new Store(repo);
+  const activeRun = prepareAutonomousRun(
+    runStore,
+    aStudy.id,
+    {
+      name: 'active-detached-job',
+      command: [process.execPath, 'slow_train.js'],
+      metric: 'val_acc',
+      direction: 'maximize',
+      protocol: { dataset: 'ds', split: 'val', evaluation: 'ev' },
+      timeout_seconds: 30,
+      source_files: ['slow_train.js'],
+    },
+    { grantStoreDir: grantsDir },
+  );
+  const launchedJob = launch(runStore, activeRun.id);
+  {
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline && runStore.job(launchedJob.id).status === 'queued') {
+      await new Promise(r => setTimeout(r, 30));
+    }
+  }
+
+  // Start Auto Mode and wait until the controller turn is active.
+  const startOk = await fetch(`${handle.url}/api/projects/${projectId}/studies/${aStudy.id}/auto-mode/start`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({}),
+  });
+  assert.equal(startOk.status, 200);
+  await turnStarted;
+
+  // Revoke grant: controller must stop, active detached job must still finish with status='completed'!
+  const revRes = await fetch(`${handle.url}/api/projects/${projectId}/studies/${aStudy.id}/revoke`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ reason: 'Revoke during live auto mode' }),
+  });
+  assert.equal(revRes.status, 200);
+
+  // Poll for Auto Mode loop inactive and detached job completed.
+  const deadline = Date.now() + 8000;
+  let loopActive = true;
+  while (Date.now() < deadline) {
+    const stRes = await fetch(`${handle.url}/api/projects/${projectId}/studies/${aStudy.id}/auto-mode`, {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    const stJson = (await stRes.json()) as { auto_mode?: { loop_active?: boolean; status?: string } };
+    loopActive = Boolean(stJson.auto_mode?.loop_active);
+    const curRun = runStore.run(activeRun.id);
+    if (!loopActive && (curRun.status === 'completed' || curRun.status === 'failed')) break;
+    await new Promise(r => setTimeout(r, 50));
+  }
+  try {
+    assert.equal(loopActive, false, 'revoke must stop active AutoModeController');
+    assert.equal(runStore.run(activeRun.id).status, 'completed', 'active detached job must finish cleanly on revoke');
+  } finally {
+    runStore.close();
+  }
+});
+
+test('R3 Desktop prepares drafts without execution and rejects stale or unauthorized control changes', async t => {
+  const { dir, onCleanup } = withIsolatedState(t);
+  const repo = initFixtureRepo(dir);
+  const store = new Store(repo);
+  onCleanup(() => store.close());
+  const study = createStudy(store, 'One history', 'Reuse this ledger');
+  const adminToken = randomBytes(32).toString('hex');
+  const daemon = await createDaemonServer({ projectRoot: repo, port: 0, mockAcp: true, adminToken });
+  onCleanup(() => daemon.close());
+  const post = (action: string, data: object, token = adminToken) =>
+    fetch(`${daemon.url}/api/studies/${study.id}/${action}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-MLStack-Token': token, 'X-MLStack-Client': 'r3' },
+      body: JSON.stringify(data),
+    });
+  for (const action of ['handoff', 'assisted-draft', 'contract-preview', 'contract-attach']) {
+    assert.equal((await post(action, {}, daemon.coordinatorToken)).status, 403);
+  }
+  const draft = await post('assisted-draft', { proposal: makeFixtureSpec('one') });
+  assert.equal(draft.status, 201, await draft.text());
+  const transition_id = store.study(study.id).last_transition?.id;
+  assert.ok(transition_id);
+  const stale = await post('handoff', { to: 'interactive', transition_id: null });
+  assert.equal(stale.status, 409);
+  assert.equal((await stale.json() as { reason_code: string }).reason_code, 'controller_conflict');
+  const config = {
+    command_template: [process.execPath, 'train.js'], immutable_paths: ['eval.py'], mutable_paths: ['train.js'],
+    max_runs: 3, max_wall_time_sec: 30, max_total_wall_time_sec: 90,
+  };
+  const seq = store.latestEventSeq();
+  const preview = await post('contract-preview', { config, transition_id });
+  assert.equal(preview.status, 200, await preview.text());
+  assert.equal(store.latestEventSeq(), seq);
+  const attached = await post('contract-attach', { config, transition_id });
+  assert.equal(attached.status, 200, await attached.text());
+  const current = store.study(study.id);
+  assert.equal(current.config?.approved_at, null);
+  assert.equal(current.last_transition?.reason_code, 'contract_attached');
+  const switched = await post('handoff', { to: 'interactive', transition_id: current.last_transition?.id });
+  assert.equal(switched.status, 200, await switched.text());
+  assert.equal(store.study(study.id).workflow_mode, 'interactive');
+  assert.equal(store.runsForStudy(study.id)[0]?.status, 'proposed');
+  assert.equal(store.list('jobs').length, 0);
+});
+
+test('R4 supervised restart after client disconnect reattaches without repeating a dispatch or a charge', { timeout: 30_000 }, async t => {
+  const { dir, onCleanup } = withIsolatedState(t);
+  const repo = initFixtureRepo(dir);
+  const store = new Store(repo);
+  onCleanup(() => store.close());
+  const baseline = createStudy(store, 'Baseline', 'Recovery baseline');
+  const run = propose(store, baseline.id, makeFixtureSpec('baseline'));
+  approve(store, run.id);
+  launch(store, run.id);
+  assert.equal((await waitForSettledRun(repo, run.id)).run.status, 'completed');
+  const { id } = createAutonomousStudy(store, {
+    title: 'Restart', hypothesis: 'Only one allocation', root_run_id: run.id,
+    command_template: [process.execPath, '-e', `setTimeout(() => require('fs').writeFileSync(
+      process.env.MLSTACK_METRICS_PATH, JSON.stringify({schema_version:1,metrics:[{name:'val_acc',value:0.9,step:1}]})), 2500)`],
+    metric: 'val_acc', direction: 'maximize', protocol: run.spec.protocol,
+    immutable_paths: ['eval.py'], mutable_paths: ['train.js'],
+    max_runs: 1, max_wall_time_sec: 30, max_total_wall_time_sec: 30, sinks: [], sandbox: { mode: 'off' },
+  });
+  approveAutonomousStudy(store, id);
+  // Use a real process so the persisted controller PID is dead after the simulated crash.
+  const child = spawn(process.execPath, ['--input-type=module', '-e', `
+    import { createDaemonServer } from '@mlstack/daemon';
+    const daemon = await createDaemonServer({ projectRoot: process.argv[1], port: 0, mockAcp: true,
+      adapter: { name: 'offline-restart', async runTurn() {
+        return { status: 'proposed', summary: 'one', proposedRunSpec: {name: 'once', seed: 23}, transcriptRef: null };
+      } } });
+    const res = await fetch(daemon.url + '/api/studies/' + process.argv[2] + '/auto-mode/start', {
+      method: 'POST', headers: { 'X-MLStack-Token': daemon.coordinatorToken, 'Content-Type': 'application/json' },
+      body: JSON.stringify({max_turns: 1, model: 'fixture-model', effort: 'high'}),
+    });
+    if (!res.ok) throw new Error(await res.text());
+    await res.text();
+  `, repo, id], { stdio: ['ignore', 'ignore', 'pipe'] });
+  let stderr = '';
+  child.stderr.on('data', chunk => { stderr += String(chunk); });
+  const exit = once(child, 'exit');
+  onCleanup(async () => { if (child.exitCode === null && !child.signalCode) child.kill('SIGKILL'); await exit; });
+  const deadline = Date.now() + 10_000;
+  while (Date.now() < deadline && child.exitCode === null) {
+    const candidate = store.runsForStudy(id)[0];
+    if (candidate && store.jobFor(candidate.id)?.status === 'running') break;
+    await new Promise(r => setTimeout(r, 30));
+  }
+  const candidate = store.runsForStudy(id)[0];
+  assert.ok(candidate?.attempt_id && candidate.dispatch_id, stderr);
+  const original = store.jobFor(candidate.id)!;
+  assert.equal(original.status, 'running');
+  child.kill('SIGKILL');
+  await exit;
+  const interrupted = store.getMeta('auto_mode_attempt:' + id)!;
+  const restarted = await createDaemonServer({
+    projectRoot: repo, port: 0, mockAcp: true, recoverStudyId: id,
+    adapter: { name: 'offline-restart', async runTurn() { assert.fail('turn budget already spent'); } },
+  });
+  let closed = false;
+  onCleanup(async () => { if (!closed) await restarted.close(); });
+  const status = async () => {
+    const response = await fetch(`${restarted.url}/api/studies/${id}/auto-mode`, {
+      headers: { 'X-MLStack-Token': restarted.coordinatorToken },
+    });
+    return (await response.json() as {auto_mode: {loop_active: boolean; recovery: {
+      attempt: {attempt_id: string; stop_reason: string; turns_started: number};
+      jobs: {job_id: string; worker_verified: boolean; publication: object}[];
+    }}}).auto_mode;
+  };
+  const attached = await status();
+  assert.equal(attached.loop_active, true);
+  assert.equal(attached.recovery.jobs[0]?.worker_verified, true);
+  assert.equal(attached.recovery.jobs[0]?.job_id, original.id);
+  assert.equal(launch(store, candidate.id).id, original.id);
+  const settled = await waitForSettledRun(repo, candidate.id);
+  assert.equal(settled.run.status, 'completed');
+  const end = Date.now() + 5000;
+  while ((await status()).loop_active && Date.now() < end) await new Promise(r => setTimeout(r, 50));
+  const final = (await status()).recovery;
+  assert.equal(final.attempt.attempt_id, candidate.attempt_id);
+  assert.equal(final.attempt.turns_started, 1);
+  assert.equal(final.attempt.stop_reason, 'budget_exhausted');
+  assert.equal(final.jobs.length, 1);
+  assert.deepEqual(final.jobs[0]?.publication, {});
+  assert.equal(studyBudgetUsage(store, id).runs_used, 1);
+  assert.equal(store.events({ type: 'job.exited', aggregate_id: original.id }).length, 1);
+  assert.equal(store.events({ type: 'metrics.ingested', aggregate_id: candidate.id }).length, 1);
+
+  // Replay the interrupted ledger with an unverifiable supervisor in this disposable fixture.
+  await restarted.close();
+  closed = true;
+  store.setMeta('auto_mode_attempt:' + id, interrupted);
+  store.putJob({ ...original, worker: null, child: null });
+  store.put('runs', candidate);
+  const blocked = await createDaemonServer({
+    projectRoot: repo, port: 0, mockAcp: true, recoverStudyId: id,
+    adapter: { name: 'offline-restart', async runTurn() { assert.fail('unknown worker'); } },
+  });
+  onCleanup(() => blocked.close());
+  const response = await fetch(`${blocked.url}/api/studies/${id}/auto-mode`, {
+    headers: { 'X-MLStack-Token': blocked.coordinatorToken },
+  });
+  assert.equal(response.status, 200);
+  const body = await response.json() as {auto_mode: {last_stopped_reason: string; recovery: {unresolved_job_ids: string[]}}};
+  assert.equal(body.auto_mode.last_stopped_reason, 'recovery_blocked');
+  assert.deepEqual(body.auto_mode.recovery.unresolved_job_ids, [original.id]);
+  assert.equal(store.run(candidate.id).status, 'unknown');
+  assert.equal(store.runsForStudy(id).length, 1);
 });

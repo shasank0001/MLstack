@@ -11,6 +11,11 @@ import {
   validateExternalExperimentImport,
   validateMetrics,
   validateProtocol,
+  evaluateStartupCheckReport,
+  EXPERIMENT_PURPOSES,
+  validateExperimentProposal,
+  validateStartupCheckSpec,
+  validateStudyParameterSchema,
   validateSpec,
   type CheckpointRef,
   type Comparison,
@@ -383,4 +388,93 @@ test('validateSpec validates opt-in metrics_regex canonically while omitting it 
   assert.throws(() => validateSpec({ ...withRegex, metrics_regex: {} }), /between 1 and 32/);
   assert.throws(() => validateSpec({ ...withRegex, metrics_regex: { val_loss: '[unclosed' } }), /Invalid regex/);
   assert.throws(() => validateSpec({ ...withRegex, metrics_regex: ['not-an-object'] }), /must be a nonempty object/);
+});
+
+test('R1 validateExperimentProposal normalizes v2 proposals, preserves prose as metadata, and rejects unsupported execution fields with corrections', () => {
+  // 1. Valid winner shape (wide2x-s1): descriptive hypothesis + diff stay inert metadata, proposal remains valid with warning.
+  const winnerRes = validateExperimentProposal({
+    name: 'wide2x-s1',
+    seed: 1,
+    hypothesis: 'Double width improves accuracy',
+    diff: 'WIDTH_MULT 1.0 -> 2.0',
+  });
+  assert.equal(winnerRes.ok, true);
+  assert.equal(winnerRes.proposal?.name, 'wide2x-s1');
+  assert.equal(winnerRes.proposal?.annotations?.hypothesis, 'Double width improves accuracy');
+  assert.equal(winnerRes.proposal?.annotations?.diff, 'WIDTH_MULT 1.0 -> 2.0');
+  assert.ok(winnerRes.warnings.some(w => w.code === 'inline_diff_not_applied'));
+
+  // 2. Unsupported execution fields (args, train_args, overrides, changes) produce field-specific corrections.
+  for (const [key, value] of [
+    ['args', ['--width-mult', '2.0']],
+    ['train_args', ['--wd', '5e-4']],
+    ['overrides', { scheduler: 'cosine' }],
+    ['changes', ['enable mixup']],
+  ] as const) {
+    const res = validateExperimentProposal({ name: 'bad', seed: 1, [key]: value });
+    assert.equal(res.ok, false, `expected ${key} to fail validation`);
+    assert.ok(res.unsupported_execution_fields.includes(key));
+    assert.ok(res.errors.some(e => e.code === 'unsupported_execution_field' && e.field === key && Boolean(e.correction)));
+  }
+
+  // 3. All 7 ExperimentPurpose values validate; invalid purpose fails with actionable correction.
+  for (const purpose of EXPERIMENT_PURPOSES) {
+    const res = validateExperimentProposal({ name: `p-${purpose}`, purpose, seed: 1 });
+    assert.equal(res.ok, true);
+    assert.equal(res.proposal?.purpose, purpose);
+    assert.equal(res.proposal?.proposal_version, 2);
+  }
+  const badPurpose = validateExperimentProposal({ name: 'x', purpose: 'random_guess', seed: 1 });
+  assert.equal(badPurpose.ok, false);
+  assert.ok(badPurpose.errors.some(e => e.field === 'purpose' && Boolean(e.correction)));
+
+  // 4. Parent alias resolves into parent_ref with advisory warning; conflicting parent + parent_run_id fails.
+  const aliasRes = validateExperimentProposal({ name: 'child', parent: 'wide2x-s1', seed: 7 });
+  assert.equal(aliasRes.ok, true);
+  assert.equal(aliasRes.proposal?.parent_ref, 'wide2x-s1');
+  assert.ok(aliasRes.warnings.some(w => w.code === 'parent_alias_used'));
+
+  const conflictRes = validateExperimentProposal({ name: 'child', parent: 'wide2x-s1', parent_run_id: 'run-other', seed: 7 });
+  assert.equal(conflictRes.ok, false);
+
+  // 5. Declared parameter_schema validation catches undeclared parameters and out-of-range values.
+  const schema = validateStudyParameterSchema({
+    lr: { type: 'number', min: 1e-5, max: 1.0, flag: '--lr' },
+    scheduler: { type: 'string', enum: ['cosine', 'multistep'], flag: '--scheduler' },
+  });
+  assert.equal(validateExperimentProposal({ name: 'ok-p', parameters: { lr: 0.05, scheduler: 'cosine' } }, { parameterSchema: schema }).ok, true);
+  const undeclared = validateExperimentProposal({ name: 'bad-p', parameters: { mixup_alpha: 0.2 } }, { parameterSchema: schema });
+  assert.equal(undeclared.ok, false);
+  assert.ok(undeclared.errors.some(e => e.code === 'undeclared_parameter' && e.field === 'parameters.mixup_alpha'));
+  const outOfRange = validateExperimentProposal({ name: 'bad-r', parameters: { lr: 10.0 } }, { parameterSchema: schema });
+  assert.equal(outOfRange.ok, false);
+  assert.ok(outOfRange.errors.some(e => e.code === 'invalid_parameter_value' && e.field === 'parameters.lr'));
+
+  // 6. StartupCheckSpec validation and report evaluation distinguish verified, mismatch, and unverified cleanly.
+  const sc = validateStartupCheckSpec({
+    enabled: true,
+    timeout_seconds: 20,
+    expected: { model: { arch: 'preact_resnet', width_mult: 2.0 }, optimizer: 'sgd', parameters: { mixup_alpha: 0.2 } },
+  });
+  assert.equal(sc.enabled, true);
+
+  const verified = evaluateStartupCheckReport(
+    { model: { arch: 'preact_resnet', width_mult: 2.0 }, optimizer: { name: 'sgd' }, scheduler: { name: 'cosine' }, parameters: { mixup_alpha: 0.2 } },
+    sc.expected,
+  );
+  assert.equal(verified.status, 'verified');
+  assert.equal(verified.mismatches.length, 0);
+
+  const mismatch = evaluateStartupCheckReport(
+    { model: { arch: 'preact_resnet', width_mult: 1.0 }, optimizer: { name: 'sgd' }, scheduler: { name: 'cosine' }, parameters: { mixup_alpha: 0.0 } },
+    sc.expected,
+  );
+  assert.equal(mismatch.status, 'mismatch');
+  assert.equal(mismatch.mismatches.length, 2);
+  assert.ok(mismatch.mismatches.some(m => m.field === 'model.width_mult'));
+  assert.ok(mismatch.mismatches.some(m => m.field === 'parameters.mixup_alpha'));
+
+  const unverified = evaluateStartupCheckReport(null, sc.expected);
+  assert.equal(unverified.status, 'unverified');
+  assert.ok(unverified.unverified_fields.includes('parameters.mixup_alpha'));
 });

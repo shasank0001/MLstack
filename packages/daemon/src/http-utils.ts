@@ -143,6 +143,13 @@ export function sanitizeLedgerEventPayload(payload: unknown): Record<string, unk
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return {};
   const obj = payload as Record<string, unknown>;
   const safe: Record<string, unknown> = {};
+  if (typeof obj.reason_code === 'string' && obj.next_state && typeof obj.next_state === 'object') {
+    const state = obj.next_state as Record<string, unknown>;
+    safe.reason_code = sanitizeBrowserText(obj.reason_code).slice(0, 80);
+    for (const key of ['workflow_mode', 'authority_mode', 'study_status']) {
+      if (typeof state[key] === 'string') safe[key] = sanitizeBrowserText(state[key]).slice(0, 64);
+    }
+  }
   if (typeof obj.code === 'string') safe.code = obj.code;
   if (typeof obj.tier === 'number') safe.tier = obj.tier;
   if (typeof obj.status === 'string') safe.status = obj.status;

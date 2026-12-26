@@ -1,7 +1,12 @@
-import { closeSync, existsSync, mkdirSync, openSync, realpathSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { resolveJobKind, type MetricPoint } from '@mlstack/contracts';
+import {
+  evaluateStartupCheckReport,
+  resolveJobKind,
+  type MetricPoint,
+  type StartupCheckReport,
+} from '@mlstack/contracts';
 import { Store, now } from './store.js';
 import { verifyCheckpointRef } from './evidence.js';
 import { createRenewedLease } from './scheduler.js';
@@ -16,6 +21,7 @@ import {
   snapshotSource,
   trainMetricsJsonlPath,
 } from './core.js';
+import { provenance } from './provenance.js';
 import { captureTrainingEnvironment } from './artifacts.js';
 import {
   assertAutonomousRunMatchesStudy,
@@ -53,7 +59,13 @@ export async function runWorker(root: string, jobId: string): Promise<void> {
   });
   if (!claimed) { store.close(); return; }
   const job = store.job(jobId); const run = store.run(job.run_id);
+  // Keep queued work under its original isolation and budget policy across handoffs.
   const study = store.study(run.study_id);
+  if (run.worktree_path) study.mode = 'autonomous';
+  else {
+    study.mode = 'interactive';
+    study.config = undefined;
+  }
   const execCwd = runWorkspaceRoot(store, run);
   const handles: number[] = [];
   const telemetry = new TelemetryCollector();
@@ -84,9 +96,11 @@ export async function runWorker(root: string, jobId: string): Promise<void> {
   }
 
   const verifyPreLaunch = () => {
-    if (study.mode === 'autonomous') {
-      const freshStudy = store.study(run.study_id);
-      assertAutonomousStudyReady(store, freshStudy);
+    const freshStudy = store.study(run.study_id);
+    if (run.worktree_path) {
+      assertAutonomousStudyReady(store, freshStudy, {
+        allowReturnedInteractiveQueuedWork: true,
+      });
       assertAutonomousRunMatchesStudy(freshStudy, run);
       verifyWorktreeLocks(freshStudy, execCwd, store.root);
     } else {
@@ -95,6 +109,7 @@ export async function runWorker(root: string, jobId: string): Promise<void> {
   };
 
   let executionStart = Date.now();
+  let skipIngest = false;
   try {
     verifyPreLaunch();
     snapshotSource(store, run);
@@ -150,6 +165,9 @@ export async function runWorker(root: string, jobId: string): Promise<void> {
           }
         : {}),
     };
+    if (!run.spec.checkpoint_ref) {
+      for (const key of ['PATH', 'RUN_ID', 'STEP', 'SHA256']) delete baseEnv['MLSTACK_CHECKPOINT_' + key];
+    }
     if (Array.isArray(job.device_ids)) {
       // Explicit empty string hides host GPUs from PyTorch/CUDA in CPU-slot mode.
       baseEnv.CUDA_VISIBLE_DEVICES = job.device_ids.join(',');
@@ -167,30 +185,194 @@ export async function runWorker(root: string, jobId: string): Promise<void> {
       MLSTACK_METRICS_JSONL_PATH: jsonlPath,
     };
 
-    const firstPhaseResult = await runPhase({
-      store,
-      jobId,
-      run,
-      study,
-      command: run.spec.command,
-      cwd: execCwd,
-      env: isStandaloneEval ? evalEnv : trainEnv,
-      handles: [handles[0]!, handles[1]!],
-      executionStart,
-      timeoutSeconds: run.spec.timeout_seconds,
-      isEvalPhase: isStandaloneEval,
-      phaseMetricsJsonlPath: isStandaloneEval ? jsonlPath : trainJsonl,
-      telemetry,
-      baselinePoints,
-      peerCurves,
-    });
+    // Optional R1 startup check inside the authorized isolated job before full training.
+    // Uses dedicated log handles, isolated scratch output/checkpoint/slice paths, and a read-only
+    // worktree mount so smoke-test outputs can never leak into real metrics, artifacts, or source.
+    let startupAbortedResult: Awaited<ReturnType<typeof runPhase>> | null = null;
+    if (!isStandaloneEval && run.spec.startup_check?.enabled) {
+      const startupSpec = run.spec.startup_check;
+      const preStartupDigest = provenance(execCwd, run.spec).source_digest;
+      const startupReportPath = join(dir, 'startup_check.json');
+      const startupMetricsJson = join(dir, 'startup_check.metrics.json');
+      const startupMetricsJsonl = join(dir, 'startup_check.metrics.jsonl');
+      const startupSlicesPath = join(dir, 'startup_check.eval_slices.json');
+      const startupOutputsDir = join(dir, 'startup_check_outputs');
+      const startupCheckpointsDir = join(dir, 'startup_check_checkpoints');
+      mkdirSync(startupOutputsDir, { recursive: true, mode: 0o700 });
+      mkdirSync(startupCheckpointsDir, { recursive: true, mode: 0o700 });
+      const startupStdoutFd = openSync(join(dir, 'startup_check.stdout.log'), 'a', 0o600);
+      const startupStderrFd = openSync(join(dir, 'startup_check.stderr.log'), 'a', 0o600);
+      const startupTimeout = Math.max(
+        1,
+        Math.min(startupSpec.timeout_seconds ?? 30, run.spec.timeout_seconds),
+      );
+      const startupEnv: NodeJS.ProcessEnv = {
+        ...baseEnv,
+        MLSTACK_PHASE: 'startup_check',
+        MLSTACK_STARTUP_CHECK: '1',
+        MLSTACK_STARTUP_REPORT_PATH: startupReportPath,
+        MLSTACK_METRICS_PATH: startupMetricsJson,
+        MLSTACK_METRICS_JSONL_PATH: startupMetricsJsonl,
+        MLSTACK_OUTPUT_DIR: startupOutputsDir,
+        MLSTACK_CHECKPOINT_DIR: startupCheckpointsDir,
+        MLSTACK_ERROR_SLICES_PATH: startupSlicesPath,
+      };
+      let startupRes: Awaited<ReturnType<typeof runPhase>>;
+      try {
+        startupRes = await runPhase({
+          store,
+          jobId,
+          run,
+          study,
+          command: startupSpec.command ?? run.spec.command,
+          cwd: execCwd,
+          env: startupEnv,
+          handles: [startupStdoutFd, startupStderrFd],
+          executionStart,
+          timeoutSeconds: startupTimeout,
+          // Mount worktree read-only in bwrap during startup check so smoke code cannot mutate mutable_paths.
+          isEvalPhase: true,
+          phaseEventName: 'job.startup_check_started',
+          phaseMetricsJsonlPath: startupMetricsJsonl,
+          telemetry,
+          baselinePoints: [],
+          peerCurves: [],
+        });
+      } finally {
+        try { closeSync(startupStdoutFd); } catch { /* ignore */ }
+        try { closeSync(startupStderrFd); } catch { /* ignore */ }
+      }
+
+      // Check all real metric/slice output paths regardless of pass/fail so smoke runs never contaminate real outputs.
+      const contaminatedOutputs = [
+        output,
+        jsonlPath,
+        trainMetricsJson,
+        trainJsonl,
+        join(dir, 'eval_slices.json'),
+      ].filter(p => existsSync(p));
+      const postStartupDigest = provenance(execCwd, run.spec).source_digest;
+
+      let report: StartupCheckReport;
+      let abortReason: string | null = null;
+      if (contaminatedOutputs.length > 0) {
+        abortReason = 'Real metric or error-slice output appeared during startup check; refusing smoke-test contamination.';
+        report = {
+          schema_version: 1,
+          status: 'error',
+          checked_at: now(),
+          mismatches: [],
+          unverified_fields: [],
+          error: abortReason,
+        };
+      } else if (postStartupDigest !== preStartupDigest) {
+        abortReason = 'Source files changed during startup check; refusing to continue with mutated workspace.';
+        report = {
+          schema_version: 1,
+          status: 'error',
+          checked_at: now(),
+          mismatches: [],
+          unverified_fields: [],
+          error: abortReason,
+        };
+      } else if (startupRes.stopReason || startupRes.error || startupRes.code !== 0) {
+        abortReason =
+          startupRes.stopReason ||
+          startupRes.error ||
+          `Startup check exited with code ${startupRes.code ?? 'null'}`;
+        report = {
+          schema_version: 1,
+          status: 'error',
+          checked_at: now(),
+          mismatches: [],
+          unverified_fields: [],
+          error: abortReason,
+        };
+      } else if (existsSync(startupReportPath)) {
+        try {
+          const st = lstatSync(startupReportPath);
+          if (st.isSymbolicLink() || !st.isFile() || st.size > 256 * 1024) {
+            throw new Error('startup_check.json must be a regular file <= 256 KiB');
+          }
+          const parsed: unknown = JSON.parse(readFileSync(startupReportPath, 'utf8'));
+          report = evaluateStartupCheckReport(parsed, startupSpec.expected, now());
+        } catch (parseErr) {
+          abortReason = `Startup check report invalid: ${parseErr instanceof Error ? parseErr.message : String(parseErr)}`;
+          report = {
+            schema_version: 1,
+            status: 'error',
+            checked_at: now(),
+            mismatches: [],
+            unverified_fields: [],
+            error: abortReason,
+          };
+        }
+      } else {
+        // Unsupported trainer emitted no startup report -> mark explicitly as unverified, never fabricate verification.
+        report = evaluateStartupCheckReport(null, startupSpec.expected, now());
+      }
+
+      writeFileSync(join(dir, 'startup_check_result.json'), JSON.stringify(report, null, 2), { mode: 0o600 });
+      store.transaction(() => {
+        const current = store.run(run.id);
+        current.startup_check_report = report;
+        store.put('runs', current);
+        store.event('run.startup_check', run.id, report);
+      });
+
+      if (!abortReason && report.status === 'mismatch' && startupSpec.stop_on_mismatch !== false) {
+        abortReason = report.mismatches.map(m => m.message).join('; ');
+      }
+      if (abortReason) {
+        skipIngest = true;
+        startupAbortedResult = {
+          code: startupRes.code === 0 ? 1 : startupRes.code,
+          signal: startupRes.signal,
+          error: abortReason,
+          stopReason: startupRes.stopReason,
+          watchdogTrigger: startupRes.watchdogTrigger,
+        };
+      } else {
+        // Re-verify approval/locks and cancellation before starting full training.
+        verifyPreLaunch();
+        if (store.job(jobId).cancel_requested) {
+          skipIngest = true;
+          startupAbortedResult = {
+            code: null,
+            signal: null,
+            stopReason: 'User requested cancellation',
+            watchdogTrigger: null,
+          };
+        }
+      }
+    }
+
+    const firstPhaseResult = startupAbortedResult
+      ? startupAbortedResult
+      : await runPhase({
+          store,
+          jobId,
+          run,
+          study,
+          command: run.spec.command,
+          cwd: execCwd,
+          env: isStandaloneEval ? evalEnv : trainEnv,
+          handles: [handles[0]!, handles[1]!],
+          executionStart,
+          timeoutSeconds: run.spec.timeout_seconds,
+          isEvalPhase: isStandaloneEval,
+          phaseMetricsJsonlPath: isStandaloneEval ? jsonlPath : trainJsonl,
+          telemetry,
+          baselinePoints,
+          peerCurves,
+        });
 
     let finalResult = firstPhaseResult;
     if (!firstPhaseResult.stopReason && !firstPhaseResult.error && firstPhaseResult.code === 0 && isTwoPhase && run.spec.eval_command?.length) {
       // Two-phase train -> eval: re-verify study readiness/approval, run match, and immutable locks before separate eval process.
       if (study.mode === 'autonomous') {
         const freshStudy = store.study(run.study_id);
-        assertAutonomousStudyReady(store, freshStudy);
+        assertAutonomousStudyReady(store, freshStudy, { allowReturnedInteractiveQueuedWork: true });
         assertAutonomousRunMatchesStudy(freshStudy, run);
         verifyWorktreeLocks(freshStudy, execCwd, store.root);
       }
@@ -251,7 +433,7 @@ export async function runWorker(root: string, jobId: string): Promise<void> {
   } finally {
     handles.forEach(handle => closeSync(handle));
   }
-  finalizeWorkerRun(store, run, study);
+  finalizeWorkerRun(store, run, study, { skipIngest });
   store.close();
 }
 

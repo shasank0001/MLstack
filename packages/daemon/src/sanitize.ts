@@ -60,6 +60,20 @@ export function sanitizeAutoModeEvent(event: AutoModeEvent): AutoModeEvent {
       : boundSingleLineText(event.reason, event.type);
     return { ...event, reason: safeReason };
   }
+  if (event.type === 'provider_boundary_violation') {
+    return {
+      ...event,
+      summary: boundSingleLineText(event.summary, 'Provider boundary violation detected.'),
+      remedy: event.remedy ? boundSingleLineText(event.remedy, 'Verify provider permissions before resuming.') : null,
+    };
+  }
+  if (event.type === 'isolation_degraded') {
+    return {
+      ...event,
+      fallback_reason: boundSingleLineText(event.fallback_reason, 'Worker isolation unavailable.'),
+      remedy: boundSingleLineText(event.remedy, 'Enable Linux bwrap isolation.'),
+    };
+  }
   return event;
 }
 

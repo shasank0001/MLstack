@@ -87,6 +87,10 @@
       "types": "./dist/study.d.ts",
       "default": "./dist/study.js"
     },
+    "./proposal-preview": {
+      "types": "./dist/proposal-preview.d.ts",
+      "default": "./dist/proposal-preview.js"
+    },
     "./supervisor": {
       "types": "./dist/supervisor.d.ts",
       "default": "./dist/supervisor.js"

@@ -130,6 +130,7 @@ export interface PromotionComparisonSummary {
 }
 
 export interface PromotionStudyPolicy {
+  objective?: import('@mlstack/contracts').StudyObjective;
   id: string;
   protocol_epoch?: number;
   root_run_id?: string | null;

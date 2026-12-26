@@ -1,8 +1,11 @@
+import { needsWorkerReview } from '@mlstack/engine';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
-import type { CheckpointRef } from '@mlstack/contracts';
+import { existsSync, mkdirSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { resolveStudyWorkflowMode, type CheckpointRef, type ProposalIssue } from '@mlstack/contracts';
 import {
+  acquireStudyControllerLease,
+  assertDispatchLease,
   checkpointKey,
   consumeSteeringNotes,
   getCheckpointEvalRecovery,
@@ -13,12 +16,20 @@ import {
   launch,
   linkSymlinkCaches,
   prepareAutonomousRun,
+  previewExperimentProposal,
   reconcile,
+  releaseStudyControllerLease,
+  renewStudyControllerLease,
   Store,
+  studyApprovalDigest,
   studyBudgetUsage,
+  verifyStudyGrantAuthority,
+  verifyWorkerIsolation,
   verifyWorktreeLocks,
+  type ExperimentProposalPreview,
   type Job,
   type Run,
+  type SandboxCapabilities,
   type Study,
 } from '@mlstack/engine';
 import type {
@@ -30,10 +41,15 @@ import type {
   ProposedRunSpecInput,
 } from './adapter.js';
 import {
+  auditProviderTurnActions,
+  type ProviderTurnAudit,
+} from './provider-audit.js';
+import {
   buildStudyStatePacket,
   type StudyNextAction,
   type StudyStatePacket,
 } from './packet.js';
+import { beginAttempt, healthyWorkerWithinLimit, pendingTrainingDispatches, saveAttempt, type AttemptIdentity, type StudyAttempt } from './recovery.js';
 import type { SearchStrategy } from './strategy.js';
 
 export type AutoModeWakeReason =
@@ -48,8 +64,48 @@ export type AutoModeEvent =
   | { type: 'turn_started'; iteration: number; max_proposed_runs: number; worktree_dir: string; timestamp: string }
   | { type: 'turn_completed'; iteration: number; status: AgentTurnResult['status']; dispatched_run_ids: string[]; timestamp: string }
   | { type: 'job_dispatched'; run_id: string; job_id: string; job_kind: string; device_ids: string[]; timestamp: string }
-  | { type: 'proposal_rejected'; name: string; error: string; timestamp: string }
+  | {
+      type: 'proposal_previewed';
+      name: string;
+      eligible: boolean;
+      classification: ExperimentProposalPreview['classification'];
+      resolved_parent_id: string | null;
+      enforcement: 'observe' | 'enforce';
+      errors: ProposalIssue[];
+      warnings: ProposalIssue[];
+      corrections: string[];
+      timestamp: string;
+    }
+  | {
+      type: 'proposals_overflow';
+      iteration: number;
+      accepted_names: string[];
+      excess_names: string[];
+      free_slots: number;
+      runs_remaining: number;
+      reason: string;
+      timestamp: string;
+    }
+  | { type: 'proposal_rejected'; name: string; error: string; errors?: ProposalIssue[]; corrections?: string[]; timestamp: string }
   | { type: 'checkpoint_eval_dispatched'; checkpoint: CheckpointRef; run_id: string; job_id: string; device_ids: string[]; timestamp: string }
+  | {
+      type: 'isolation_degraded';
+      requested_mode: 'auto';
+      effective_mode: 'none';
+      fallback_reason: string;
+      remedy: string;
+      timestamp: string;
+    }
+  | {
+      type: 'provider_boundary_violation';
+      iteration: number;
+      summary: string;
+      remedy: string | null;
+      unmediated_tool_calls: ProviderTurnAudit['unmediated_tool_calls'];
+      disallowed_tool_calls: ProviderTurnAudit['disallowed_tool_calls'];
+      filesystem_violations: string[];
+      timestamp: string;
+    }
   | { type: 'paused'; reason: string; timestamp: string }
   | { type: 'resumed'; timestamp: string }
   | { type: 'stopped'; reason: string; timestamp: string };
@@ -60,7 +116,12 @@ export interface AutoModeOptions {
   maxTurns?: number;
   /** Event/slot polling interval in milliseconds (default 150ms). */
   pollIntervalMs?: number;
-  /** Maximum time in milliseconds to wait for an active run or slot before timing out (default 120_000ms). */
+  /** Only recover a specific interrupted attempt, never a stopped or superseded one. */
+  recoverAttemptId?: string;
+  onAttemptStarted?: (attemptId: string) => void;
+  identity?: AttemptIdentity;
+  maxTransientRetries?: number;
+  /** Scheduler inactivity window. A verified healthy worker can outlive it. */
   maxWaitMs?: number;
   /** Per-turn timeout in seconds passed to the adapter. */
   turnTimeoutSec?: number;
@@ -82,6 +143,12 @@ export interface AutoModeOptions {
    * into Engine's free GPU/CPU slot pool (default: true).
    */
   autoDispatchProposals?: boolean;
+  /**
+   * Proposal preview enforcement mode:
+   * - `'observe'` (default unless configured on study): preview every proposal, emit diagnostics & corrections, and preserve legacy dispatch.
+   * - `'enforce'`: reject ineligible proposals (unsupported execution fields, unresolved parents, unchanged repeats, duplicates) with actionable corrections.
+   */
+  proposalEnforcement?: 'observe' | 'enforce';
   /**
    * Optional hook invoked whenever a new `checkpoint_saved` event is observed for a run in this study.
    * Return a standalone `eval` run spec (e.g. `{ name, job_kind: 'eval', checkpoint_ref }`) to dispatch
@@ -105,6 +172,22 @@ export interface AutoModeOptions {
   onEvent?: (event: AutoModeEvent) => void;
   /** Forwarded per-turn streaming events from the AgentAdapter. */
   onTurnEvent?: (event: AgentTurnEvent) => void;
+  /** Optional clock override for deterministic grant expiry tests. */
+  nowMs?: () => number;
+  /** Optional external grant store directory override for tests. */
+  grantStoreDir?: string;
+  /** Optional sandbox capability probe override for tests. */
+  sandboxCapabilities?: SandboxCapabilities;
+  /** Optional pre-turn provider enforcement capability check; returning ok:false blocks unattended execution. */
+  providerCapabilityCheck?: () => { ok: boolean; reason?: string; remedy?: string | null };
+  /** Callback invoked if a provider boundary violation occurs during a turn. */
+  onProviderBoundaryViolation?: (audit: ProviderTurnAudit) => void;
+  /** Optional stable controller identity for cross-process lease ownership. */
+  controllerId?: string;
+  /** Optional human-readable actor label recorded on the controller lease. */
+  controllerActor?: string;
+  /** Optional controller lease TTL in milliseconds (default 30s). */
+  controllerLeaseTtlMs?: number;
 }
 
 export interface AutoModeRunResult {
@@ -113,7 +196,17 @@ export interface AutoModeRunResult {
   turns_executed: number;
   dispatched_runs: Array<{ run_id: string; job_id: string; job_kind: string; device_ids: string[] }>;
   checkpoint_evals_dispatched: Array<{ checkpoint: CheckpointRef; run_id: string; job_id: string; device_ids: string[] }>;
-  stopped_reason: StudyNextAction | 'max_turns_reached' | 'adapter_stopped' | 'idle' | 'aborted' | 'wait_timeout';
+  accepted_proposals?: Array<{ iteration: number; name: string; run_id: string | null; classification: ExperimentProposalPreview['classification'] }>;
+  excess_proposals?: Array<{ iteration: number; name: string; reason: string }>;
+  stopped_reason:
+    | StudyNextAction
+    | 'max_turns_reached'
+    | 'adapter_stopped'
+    | 'idle'
+    | 'aborted'
+    | 'interrupted_model'
+    | 'wait_timeout'
+    | 'provider_capability_violation';
   packets: StudyStatePacket[];
   turns: AgentTurnResult[];
   final_packet: StudyStatePacket;
@@ -138,8 +231,55 @@ const MAX_PERSISTED_DISPATCHED_KEYS = 2000;
 
 export { checkpointKey };
 
-function isStudyExecutable(study: Study): boolean {
-  return (study.status ?? 'active') === 'active' && !hasPendingStudyUnlock(study);
+async function runBoundedTurn(adapter: AgentAdapter, request: AgentTurnRequest): Promise<AgentTurnResult> {
+  const deadline = new AbortController();
+  const signal = request.signal ? AbortSignal.any([request.signal, deadline.signal]) : deadline.signal;
+  const timeout = setTimeout(() => deadline.abort(), Math.max(1, request.timeout * 1000));
+  let grace: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: () => void;
+  const stalled = new Promise<AgentTurnResult>(resolve => {
+    onAbort = () => {
+      // Never start a competing retry if the provider will not acknowledge cancellation.
+      grace = setTimeout(() => resolve({ status: 'cancelled', summary: 'Provider did not acknowledge cancellation', transcriptRef: null }), 1000);
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+  try {
+    const result = await Promise.race([adapter.runTurn({ ...request, signal }), stalled]);
+    if (deadline.signal.aborted && (result.status === 'completed' || result.status === 'proposed' || result.failure_kind === 'transient')) {
+      return { ...result, status: 'cancelled', summary: 'Result arrived after the model deadline' };
+    }
+    return result;
+  } finally {
+    clearTimeout(timeout);
+    clearTimeout(grace);
+    signal.removeEventListener('abort', onAbort!);
+  }
+}
+
+function isStudyExecutable(
+  store: Store,
+  study: Study,
+  options: { nowMs?: number; grantStoreDir?: string; sandboxCapabilities?: SandboxCapabilities } = {},
+): boolean {
+  if ((study.status ?? 'active') !== 'active' || hasPendingStudyUnlock(study)) return false;
+  if (study.config && (resolveStudyWorkflowMode(study) !== 'autonomous' || study.mode !== 'autonomous')) {
+    return false;
+  }
+  if (study.mode === 'autonomous' && study.config) {
+    const grant = verifyStudyGrantAuthority(store.root, study, {
+      expectedApprovalDigest: studyApprovalDigest(study),
+      nowMs: options.nowMs,
+      overrideDir: options.grantStoreDir,
+    });
+    if (!grant.ok) return false;
+    const isolation = verifyWorkerIsolation(study, {
+      capabilities: options.sandboxCapabilities,
+      forceProbe: !options.sandboxCapabilities && study.config.sandbox?.mode === 'required',
+    });
+    if (!isolation.ok) return false;
+  }
+  return true;
 }
 
 /**
@@ -241,18 +381,6 @@ function captureVerifiedTurnPatch(store: Store, studyId: string, wtDir: string):
   return patch.trim() ? patch : null;
 }
 
-function applyTurnPatchToRunWorktree(store: Store, run: Run, patch: string): void {
-  if (!run.worktree_path) return;
-  const wtAbs = resolve(store.root, run.worktree_path);
-  const tmpPatch = join(store.state, 'worktrees', `.turn-apply-${id('p')}.patch`);
-  writeFileSync(tmpPatch, patch, { mode: 0o600 });
-  try {
-    execFileSync('git', ['apply', tmpPatch], { cwd: wtAbs, stdio: ['ignore', 'pipe', 'pipe'] });
-  } finally {
-    rmSync(tmpPatch, { force: true });
-  }
-}
-
 /**
  * Single-agent, event-driven multi-GPU/CPU Auto Mode coordinator.
  *
@@ -267,7 +395,89 @@ export async function runAutoModeStudy(
   adapter: AgentAdapter,
   options: AutoModeOptions = {},
 ): Promise<AutoModeRunResult> {
-  const packetOpts = { searchStrategy: options.searchStrategy, promptAudience: 'agent' as const };
+  const currentNowMs = () => options.nowMs?.() ?? Date.now();
+  // Reconcile active jobs and acquire exclusive cross-process controller lease before scheduling.
+  reconcile(store);
+  const controllerId = options.controllerId?.trim() || `auto-mode:${process.pid}:${id('ctrl')}`;
+  const acquiredLease = acquireStudyControllerLease(store, studyId, {
+    controllerId,
+    actor: options.controllerActor ?? adapter.name,
+    ttlMs: options.controllerLeaseTtlMs,
+    nowMs: currentNowMs(),
+  });
+  const renewLease = () => {
+    renewStudyControllerLease(store, studyId, controllerId, acquiredLease.lease_token, {
+      ttlMs: options.controllerLeaseTtlMs,
+      nowMs: currentNowMs(),
+    });
+  };
+  const heartbeat = setInterval(() => {
+    try { renewLease(); } catch { clearInterval(heartbeat); }
+  }, Math.max(250, Math.floor((options.controllerLeaseTtlMs ?? 30_000) / 3)));
+  heartbeat.unref();
+  try {
+    const study = store.study(studyId);
+    const remaining = study.config ? study.config.max_runs - studyBudgetUsage(store, studyId).runs_used : 10;
+    const limit = Math.max(1, Math.min(200, Math.floor(options.maxTurns ?? remaining + 2)));
+    const retries = Math.max(0, Math.min(3, Math.floor(options.maxTransientRetries ?? 2)));
+    if (!Number.isFinite(limit) || !Number.isFinite(retries)) throw new Error('Invalid attempt limits');
+    const attempt = beginAttempt(store, studyId, options.identity ?? { provider: adapter.name, model: null, effort: null },
+      limit, retries, options.recoverAttemptId);
+    const persist = () => saveAttempt(store, attempt, acquiredLease.lease_token, currentNowMs());
+    attempt.stop_reason = null;
+    options.onAttemptStarted?.(attempt.attempt_id);
+    persist();
+    try {
+      const result = await runAutoModeStudyWithLease(store, studyId, adapter, options, currentNowMs, renewLease,
+        acquiredLease.lease_token, attempt, persist);
+      attempt.stop_reason = result.stopped_reason;
+      return result;
+    } finally {
+      // A failed preflight has no job to reattach to. Preserve only that exact
+      // allocation for recovery, without reopening cancellations or completed turns.
+      if (!attempt.stop_reason && !options.signal?.aborted && pendingTrainingDispatches(store, attempt).length) {
+        attempt.stop_reason = 'dispatch_blocked';
+      } else {
+        attempt.phase = 'stopped';
+        attempt.stop_reason ??= options.signal?.aborted ? 'aborted' : 'error';
+      }
+      persist();
+    }
+  } finally {
+    clearInterval(heartbeat);
+    try {
+      releaseStudyControllerLease(store, studyId, controllerId, acquiredLease.lease_token, currentNowMs());
+    } catch {
+      /* Best-effort lease release on closed or read-only store. */
+    }
+  }
+}
+
+async function runAutoModeStudyWithLease(
+  store: Store,
+  studyId: string,
+  adapter: AgentAdapter,
+  options: AutoModeOptions,
+  currentNowMs: () => number,
+  renewLease: () => void,
+  controllerLeaseToken: string,
+  attempt: StudyAttempt,
+  persist: () => void,
+): Promise<AutoModeRunResult> {
+  const buildPacket = () =>
+    buildStudyStatePacket(store, studyId, {
+      searchStrategy: options.searchStrategy,
+      promptAudience: 'agent' as const,
+      nowMs: currentNowMs(),
+      grantStoreDir: options.grantStoreDir,
+      sandboxCapabilities: options.sandboxCapabilities,
+    });
+  const canExecuteStudy = (s: Study) =>
+    isStudyExecutable(store, s, {
+      nowMs: currentNowMs(),
+      grantStoreDir: options.grantStoreDir,
+      sandboxCapabilities: options.sandboxCapabilities,
+    });
   const pollMs = Math.max(25, options.pollIntervalMs ?? 150);
   const maxWaitMs = Math.max(1000, options.maxWaitMs ?? 120_000);
   const autoDispatch = options.autoDispatchProposals ?? true;
@@ -275,13 +485,19 @@ export async function runAutoModeStudy(
   const waitForDrain = options.waitForDrain ?? true;
   const isolateTurnWorktree = options.isolateTurnWorktree ?? (autoDispatch && !options.worktreeDir);
 
-  const initial = buildStudyStatePacket(store, studyId, packetOpts);
-  const maxTurns = Math.max(1, Math.min(200, options.maxTurns ?? (initial.locks_and_budget?.runs_remaining ?? 10) + 2));
+  const initial = buildPacket();
+  // An interrupted model call has no verified outcome. Observe existing work without replaying it.
+  const interruptedModel = attempt.phase === 'model';
+  const maxTurns = interruptedModel ? 0 : attempt.turn_limit - attempt.turns_started;
 
   const packets: StudyStatePacket[] = [];
   const turns: AgentTurnResult[] = [];
   const dispatchedRuns: AutoModeRunResult['dispatched_runs'] = [];
   const checkpointEvals: AutoModeRunResult['checkpoint_evals_dispatched'] = [];
+  const acceptedProposals: NonNullable<AutoModeRunResult['accepted_proposals']> = [];
+  const excessProposals: NonNullable<AutoModeRunResult['excess_proposals']> = [];
+  const proposalEnforcement: 'observe' | 'enforce' =
+    options.proposalEnforcement ?? store.study(studyId).config?.proposal_enforcement ?? 'observe';
   const persistedState = store.getAutoModeCheckpointState(studyId);
   const studyRunsInit = store.runsForStudy(studyId);
   const currentEpochInit = initial.study.protocol_epoch ?? 1;
@@ -304,7 +520,8 @@ export async function runAutoModeStudy(
   let lastEventSeq = persistedState !== null ? persistedState.wakeup_cursor_seq : 0;
 
   const persistCheckpointState = () => {
-    try {
+    store.transaction(() => {
+      assertDispatchLease(store, studyId, controllerLeaseToken, currentNowMs());
       const cappedDispatched = [...dispatchedKeys].slice(-MAX_PERSISTED_DISPATCHED_KEYS);
       store.putAutoModeCheckpointState({
         study_id: studyId,
@@ -313,9 +530,7 @@ export async function runAutoModeStudy(
         dispatched_keys: cappedDispatched,
         updated_at: new Date().toISOString(),
       });
-    } catch {
-      /* Best-effort persistence (e.g. if ledger became read-only). */
-    }
+    });
   };
 
   if (persistedState === null) {
@@ -353,8 +568,80 @@ export async function runAutoModeStudy(
     options.onEvent?.(ev);
   };
 
+  // Pre-flight worker isolation check inside the actual launch environment:
+  // block required mode immediately and explicitly surface degraded legacy `auto` mode.
+  const initialIsolation = verifyWorkerIsolation(store.study(studyId), {
+    capabilities: options.sandboxCapabilities,
+    forceProbe: !options.sandboxCapabilities,
+  });
+  if (!initialIsolation.ok) {
+    const finalPacket = buildPacket();
+    packets.push(finalPacket);
+    emit({ type: 'stopped', reason: 'isolation_unavailable', timestamp: new Date().toISOString() });
+    return {
+      study_id: studyId,
+      adapter_name: adapter.name,
+      turns_executed: 0,
+      dispatched_runs: dispatchedRuns,
+      checkpoint_evals_dispatched: checkpointEvals,
+      accepted_proposals: acceptedProposals,
+      excess_proposals: excessProposals,
+      stopped_reason: 'isolation_unavailable',
+      packets,
+      turns,
+      final_packet: finalPacket,
+    };
+  }
+  if (initialIsolation.degraded) {
+    emit({
+      type: 'isolation_degraded',
+      requested_mode: 'auto',
+      effective_mode: 'none',
+      fallback_reason: initialIsolation.fallback_reason ?? 'bwrap unavailable',
+      remedy:
+        initialIsolation.remedy ??
+        'Enable Linux bubblewrap (`bwrap`) or set sandbox.mode="required" to fail closed when isolation is unavailable.',
+      timestamp: new Date().toISOString(),
+    });
+  }
+
+  // Pre-flight provider capability verification under the active service account.
+  if (options.providerCapabilityCheck) {
+    const capCheck = options.providerCapabilityCheck();
+    if (!capCheck.ok) {
+      const finalPacket = buildPacket();
+      packets.push(finalPacket);
+      emit({
+        type: 'provider_boundary_violation',
+        iteration: initial.iteration,
+        summary: capCheck.reason ?? `Provider "${adapter.name}" failed unattended capability enforcement check.`,
+        remedy:
+          capCheck.remedy ??
+          'Verify provider permission mediation under this service account or switch to a verified provider before starting Auto Mode.',
+        unmediated_tool_calls: [],
+        disallowed_tool_calls: [],
+        filesystem_violations: [],
+        timestamp: new Date().toISOString(),
+      });
+      emit({ type: 'stopped', reason: 'provider_capability_violation', timestamp: new Date().toISOString() });
+      return {
+        study_id: studyId,
+        adapter_name: adapter.name,
+        turns_executed: 0,
+        dispatched_runs: dispatchedRuns,
+        checkpoint_evals_dispatched: checkpointEvals,
+        accepted_proposals: acceptedProposals,
+        excess_proposals: excessProposals,
+        stopped_reason: 'provider_capability_violation',
+        packets,
+        turns,
+        final_packet: finalPacket,
+      };
+    }
+  }
+
   const makeAbortedResult = (pushFinalPacket = false): AutoModeRunResult => {
-    const finalPacket = buildStudyStatePacket(store, studyId, packetOpts);
+    const finalPacket = buildPacket();
     if (pushFinalPacket) packets.push(finalPacket);
     emit({ type: 'stopped', reason: 'aborted', timestamp: new Date().toISOString() });
     return {
@@ -363,6 +650,8 @@ export async function runAutoModeStudy(
       turns_executed: turnsExecuted,
       dispatched_runs: dispatchedRuns,
       checkpoint_evals_dispatched: checkpointEvals,
+      accepted_proposals: acceptedProposals,
+      excess_proposals: excessProposals,
       stopped_reason: 'aborted',
       packets,
       turns,
@@ -370,8 +659,28 @@ export async function runAutoModeStudy(
     };
   };
 
+  // Crash between a charged allocation and queue commit. Only the exact interrupted
+  // attempt may finish this dispatch. Once a job row exists, never spawn it again.
+  if (options.recoverAttemptId && attempt.phase === 'dispatch') {
+    for (const run of pendingTrainingDispatches(store, attempt)) {
+      if (options.signal?.aborted) return makeAbortedResult();
+      options.verifyProject?.();
+      renewLease();
+      const job = launch(store, run.id, {
+        controllerLeaseToken, nowMs: currentNowMs(), grantStoreDir: options.grantStoreDir,
+        sandboxCapabilities: options.sandboxCapabilities,
+      });
+      const rec = { run_id: run.id, job_id: job.id, job_kind: job.job_kind ?? 'train', device_ids: job.device_ids ?? [] };
+      dispatchedRuns.push(rec);
+      emit({ type: 'job_dispatched', ...rec, timestamp: new Date().toISOString() });
+    }
+  }
+
   const processCheckpointEvents = async (): Promise<boolean> => {
-    const studyRunIds = new Set(store.runsForStudy(studyId).map(r => r.id));
+    const epoch = store.study(studyId).protocol_epoch ?? 1;
+    const scopedRuns = store.runsForStudy(studyId).filter(r => (r.protocol_epoch ?? 1) === epoch);
+    const studyRunIds = new Set(scopedRuns.map(r => r.id));
+    const jobIds = new Set(scopedRuns.map(r => store.jobFor(r.id)?.id));
     let sawWakeEvent = false;
     let stateDirty = false;
 
@@ -383,7 +692,7 @@ export async function runAutoModeStudy(
           lastEventSeq = ev.seq;
           stateDirty = true;
         }
-        if (ev.type === 'job.exited' || ev.type === 'job.failed') {
+        if ((ev.type === 'job.exited' || ev.type === 'job.failed') && jobIds.has(ev.aggregate_id)) {
           sawWakeEvent = true;
           wakeReason = 'run_finished';
         }
@@ -407,18 +716,21 @@ export async function runAutoModeStudy(
     }
 
     // A prepared eval already holds a run allocation. Only new allocations need unused run budget.
-    if (options.onCheckpointSaved && pendingCheckpoints.length > 0) {
+    if (!interruptedModel && options.onCheckpointSaved && pendingCheckpoints.length > 0 &&
+        !scopedRuns.some(r => needsWorkerReview(store.jobFor(r.id)))) {
       while (pendingCheckpoints.length > 0) {
         if (options.signal?.aborted) break;
         const freshStudy = store.study(studyId);
-        if (!isStudyExecutable(freshStudy) || !freshStudy.config) break;
+        if (!canExecuteStudy(freshStudy) || !freshStudy.config) break;
         const pool = getSlotPoolStatus(store, studyId);
         if (pool.free_slots <= 0) break;
         const { max_runs, max_total_wall_time_sec } = freshStudy.config;
         const usage = studyBudgetUsage(store, studyId);
         if (usage.total_wall_time_sec >= max_total_wall_time_sec || usage.runs_used > max_runs) break;
 
-        const canAllocate = usage.runs_used < max_runs;
+        const reservedConf = freshStudy.config.reserved_confirmations ?? 0;
+        const confirmationsRemaining = Math.max(0, reservedConf - usage.confirmations_used);
+        const canAllocate = usage.runs_used < max_runs - confirmationsRemaining;
         const checkpointIndex = canAllocate ? 0 : pendingCheckpoints.findIndex(
           ckpt => preparedEvalRunsByKey.has(checkpointKey(ckpt)),
         );
@@ -453,7 +765,8 @@ export async function runAutoModeStudy(
               continue;
             }
             const evalSpec = await options.onCheckpointSaved(ckpt, store, studyId);
-            if (options.signal?.aborted || !isStudyExecutable(store.study(studyId))) {
+            renewLease();
+            if (options.signal?.aborted || !canExecuteStudy(store.study(studyId))) {
               if (evalSpec) pendingCheckpoints.splice(checkpointIndex, 0, ckpt);
               persistCheckpointState();
               break;
@@ -463,22 +776,40 @@ export async function runAutoModeStudy(
               persistCheckpointState();
               continue;
             }
-            evalRun = prepareAutonomousRun(store, studyId, {
-              ...evalSpec,
-              name: evalSpec.name ?? `eval-${ckpt.run_id}-step-${ckpt.step}`,
-              parent_run_id: evalSpec.parent_run_id ?? ckpt.run_id,
-              job_kind: 'eval',
-              checkpoint_ref: evalSpec.checkpoint_ref ?? ckpt,
-            });
+            evalRun = prepareAutonomousRun(
+              store,
+              studyId,
+              {
+                ...evalSpec,
+                name: evalSpec.name ?? `eval-${ckpt.run_id}-step-${ckpt.step}`,
+                parent_run_id: evalSpec.parent_run_id ?? ckpt.run_id,
+                job_kind: 'eval',
+                checkpoint_ref: evalSpec.checkpoint_ref ?? ckpt,
+              },
+              {
+                controllerLeaseToken,
+                attemptId: attempt.attempt_id,
+                dispatchId: `checkpoint:${key}`,
+                expectedTransitionId: freshStudy.last_transition?.id ?? null,
+                nowMs: currentNowMs(),
+                grantStoreDir: options.grantStoreDir,
+                sandboxCapabilities: options.sandboxCapabilities,
+              },
+            );
             preparedEvalRunsByKey.set(key, evalRun);
           }
-          if (options.signal?.aborted || !isStudyExecutable(store.study(studyId))) {
+          if (options.signal?.aborted || !canExecuteStudy(store.study(studyId))) {
             pendingCheckpoints.splice(checkpointIndex, 0, ckpt);
             persistCheckpointState();
             break;
           }
           options.verifyProject?.();
-          const evalJob: Job = launch(store, evalRun.id);
+          const evalJob: Job = launch(store, evalRun.id, {
+            controllerLeaseToken,
+            nowMs: currentNowMs(),
+            grantStoreDir: options.grantStoreDir,
+            sandboxCapabilities: options.sandboxCapabilities,
+          });
           preparedEvalRunsByKey.delete(key);
           dispatchedKeys.add(key);
           persistCheckpointState();
@@ -503,7 +834,7 @@ export async function runAutoModeStudy(
           });
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
-          if (/reached max_(runs|total_wall_time_sec) cap/.test(msg)) {
+          if (/reached max_(runs|total_wall_time_sec) cap|reserves \d+ remaining launch/i.test(msg)) {
             pendingCheckpoints.splice(checkpointIndex, 0, ckpt);
             persistCheckpointState();
             break;
@@ -529,6 +860,16 @@ export async function runAutoModeStudy(
     return sawWakeEvent;
   };
 
+  const healthyWork = () => {
+    const study = store.study(studyId);
+    if (!study.config || studyBudgetUsage(store, studyId).total_wall_time_sec >= study.config.max_total_wall_time_sec) return false;
+    const cap = study.config.max_wall_time_sec;
+    return store.activeRunsForStudy(studyId).some(run => {
+      const job = store.jobFor(run.id);
+      return job && healthyWorkerWithinLimit(job, Math.min(cap, run.spec.timeout_seconds), currentNowMs());
+    });
+  };
+
   const waitForNextEventOrSlot = async (requireRunStateChange = false): Promise<'woke' | 'aborted' | 'timeout'> => {
     const deadline = Date.now() + maxWaitMs;
     const initialActiveSnapshot = store
@@ -538,14 +879,16 @@ export async function runAutoModeStudy(
       .sort()
       .join(',');
 
-    while (Date.now() < deadline) {
+    while (true) {
       if (options.signal?.aborted) return 'aborted';
       reconcile(store);
+      renewLease();
+      if (store.activeRunsForStudy(studyId).some(r => needsWorkerReview(store.jobFor(r.id)))) return 'woke';
       const sawEvent = await processCheckpointEvents();
       if (options.signal?.aborted) return 'aborted';
 
       const freshStudy = store.study(studyId);
-      if (!isStudyExecutable(freshStudy)) {
+      if (!canExecuteStudy(freshStudy)) {
         return 'woke';
       }
 
@@ -561,27 +904,30 @@ export async function runAutoModeStudy(
         }
       } else {
         const pool = getSlotPoolStatus(store, studyId);
-        const packet = buildStudyStatePacket(store, studyId, packetOpts);
+        const packet = buildPacket();
         if (packet.next_action !== 'awaiting_active_run') {
           if (pool.free_slots > 0) wakeReason = 'slot_free';
           return 'woke';
         }
       }
+      if (Date.now() >= deadline && !healthyWork()) {
+        // A worker may have settled between the packet and the heartbeat read.
+        return store.activeRunsForStudy(studyId).length ? 'timeout' : 'woke';
+      }
       await sleep(pollMs, options.signal);
-      if (options.signal?.aborted) return 'aborted';
     }
-    return options.signal?.aborted ? 'aborted' : 'timeout';
   };
 
   const drainActiveRuns = async (): Promise<void> => {
     const deadline = Date.now() + maxWaitMs;
-    while (Date.now() < deadline) {
+    while (true) {
       if (options.signal?.aborted) return;
       reconcile(store);
+      renewLease();
       await processCheckpointEvents();
       if (options.signal?.aborted) return;
       const active = store.runsForStudy(studyId).filter(r => r.status === 'active');
-      if (active.length === 0) return;
+      if (active.length === 0 || active.some(r => needsWorkerReview(store.jobFor(r.id))) || (Date.now() >= deadline && !healthyWork())) return;
       await sleep(pollMs, options.signal);
     }
   };
@@ -592,12 +938,13 @@ export async function runAutoModeStudy(
     }
 
     reconcile(store);
+    renewLease();
     await processCheckpointEvents();
     if (options.signal?.aborted) {
       return makeAbortedResult();
     }
 
-    let packet = buildStudyStatePacket(store, studyId, packetOpts);
+    let packet = buildPacket();
 
     // Handle durable Pause -> Steer -> Resume
     if (packet.next_action === 'paused') {
@@ -610,6 +957,8 @@ export async function runAutoModeStudy(
           turns_executed: turnsExecuted,
           dispatched_runs: dispatchedRuns,
           checkpoint_evals_dispatched: checkpointEvals,
+          accepted_proposals: acceptedProposals,
+          excess_proposals: excessProposals,
           stopped_reason: 'paused',
           packets,
           turns,
@@ -620,9 +969,10 @@ export async function runAutoModeStudy(
       while (Date.now() < pauseDeadline) {
         if (options.signal?.aborted) break;
         reconcile(store);
+        renewLease();
         const s = store.study(studyId);
         if (s.status !== 'paused' || hasPendingStudyUnlock(s)) {
-          if (isStudyExecutable(s)) {
+          if (canExecuteStudy(s)) {
             emit({ type: 'resumed', timestamp: new Date().toISOString() });
             wakeReason = 'resumed';
           }
@@ -633,7 +983,7 @@ export async function runAutoModeStudy(
       if (options.signal?.aborted) {
         return makeAbortedResult(true);
       }
-      packet = buildStudyStatePacket(store, studyId, packetOpts);
+      packet = buildPacket();
       if (packet.next_action === 'paused') {
         packets.push(packet);
         emit({ type: 'stopped', reason: 'paused', timestamp: new Date().toISOString() });
@@ -643,6 +993,8 @@ export async function runAutoModeStudy(
           turns_executed: turnsExecuted,
           dispatched_runs: dispatchedRuns,
           checkpoint_evals_dispatched: checkpointEvals,
+          accepted_proposals: acceptedProposals,
+          excess_proposals: excessProposals,
           stopped_reason: 'paused',
           packets,
           turns,
@@ -658,7 +1010,7 @@ export async function runAutoModeStudy(
         return makeAbortedResult();
       }
       if (waitRes === 'timeout') {
-        const finalPacket = buildStudyStatePacket(store, studyId, packetOpts);
+        const finalPacket = buildPacket();
         emit({ type: 'stopped', reason: 'wait_timeout', timestamp: new Date().toISOString() });
         return {
           study_id: studyId,
@@ -666,6 +1018,8 @@ export async function runAutoModeStudy(
           turns_executed: turnsExecuted,
           dispatched_runs: dispatchedRuns,
           checkpoint_evals_dispatched: checkpointEvals,
+          accepted_proposals: acceptedProposals,
+          excess_proposals: excessProposals,
           stopped_reason: 'wait_timeout',
           packets,
           turns,
@@ -678,7 +1032,7 @@ export async function runAutoModeStudy(
           return makeAbortedResult();
         }
       }
-      packet = buildStudyStatePacket(store, studyId, packetOpts);
+      packet = buildPacket();
       // If study paused while slots were busy (or slots remain occupied), route through loop top
       // so waitOnPause / pause logic handles it cleanly instead of falling through !packet.can_continue.
       if (packet.next_action === 'paused' || packet.next_action === 'awaiting_active_run') {
@@ -694,7 +1048,7 @@ export async function runAutoModeStudy(
           return makeAbortedResult();
         }
       }
-      const finalPacket = buildStudyStatePacket(store, studyId, packetOpts);
+      const finalPacket = buildPacket();
       emit({ type: 'stopped', reason: finalPacket.next_action, timestamp: new Date().toISOString() });
       return {
         study_id: studyId,
@@ -702,6 +1056,8 @@ export async function runAutoModeStudy(
         turns_executed: turnsExecuted,
         dispatched_runs: dispatchedRuns,
         checkpoint_evals_dispatched: checkpointEvals,
+        accepted_proposals: acceptedProposals,
+        excess_proposals: excessProposals,
         stopped_reason: finalPacket.next_action,
         packets,
         turns,
@@ -712,13 +1068,15 @@ export async function runAutoModeStudy(
     if (options.signal?.aborted) {
       return makeAbortedResult();
     }
-    if (!isStudyExecutable(store.study(studyId))) {
+    if (!canExecuteStudy(store.study(studyId))) {
       continue;
     }
 
     const pool = packet.slot_pool ?? getSlotPoolStatus(store, studyId);
     const runsRemaining = packet.locks_and_budget?.runs_remaining ?? 1;
-    const maxProposedRuns = Math.max(1, Math.min(pool.free_slots || 1, runsRemaining));
+    const explorationRemaining = packet.locks_and_budget?.exploration_runs_remaining ?? runsRemaining;
+    const effectiveRemaining = explorationRemaining > 0 ? explorationRemaining : runsRemaining;
+    const maxProposedRuns = Math.max(1, Math.min(pool.free_slots || 1, effectiveRemaining));
 
     emit({
       type: 'wake',
@@ -737,18 +1095,20 @@ export async function runAutoModeStudy(
     if (options.signal?.aborted) {
       return makeAbortedResult();
     }
-    if (!isStudyExecutable(store.study(studyId))) {
+    if (!canExecuteStudy(store.study(studyId))) {
       continue;
     }
 
+    const turnTransitionId = packet.handoff?.last_transition?.id ?? null;
     const runsBeforeTurn = store.runsForStudy(studyId).length;
     const deliveredSteeringIds = (packet.steering_notes ?? []).map(n => n.id);
 
     // Pre-allocate an isolated turn worktree when auto-dispatching so ACP agents can edit `mutable_paths`
     // safely without touching `store.root` (`main`) or `.mlstack/`.
     let scratchWorktree: string | null = null;
+    let turnBaseRef: string | null = null;
     if (isolateTurnWorktree) {
-      const turnBaseRef = resolveTurnBaseRef(store, studyId);
+      turnBaseRef = resolveTurnBaseRef(store, studyId);
       if (turnBaseRef) {
         options.verifyProject?.();
         scratchWorktree = createTurnScratchWorktree(store, store.study(studyId), turnBaseRef);
@@ -762,8 +1122,11 @@ export async function runAutoModeStudy(
       if (options.signal?.aborted) {
         return makeAbortedResult();
       }
-      if (!isStudyExecutable(store.study(studyId))) {
+      if (!canExecuteStudy(store.study(studyId))) {
         continue;
+      }
+      if (options.providerCapabilityCheck && !options.providerCapabilityCheck().ok) {
+        throw new Error('Provider capability changed before the next turn');
       }
 
       const request: AgentTurnRequest = {
@@ -779,12 +1142,16 @@ export async function runAutoModeStudy(
           immutable_paths: options.permissions?.immutable_paths ?? packet.locks_and_budget?.immutable_paths ?? [],
           allow_execution: false,
         },
-        timeout: options.turnTimeoutSec ?? packet.locks_and_budget?.max_wall_time_sec ?? 300,
+        timeout: options.turnTimeoutSec ?? 120,
         maxProposedRuns,
         onEvent: options.onTurnEvent,
         signal: options.signal,
       };
 
+      attempt.phase = 'model';
+      attempt.transition_id = turnTransitionId;
+      attempt.turns_started++;
+      persist();
       emit({
         type: 'turn_started',
         iteration: packet.iteration,
@@ -793,13 +1160,72 @@ export async function runAutoModeStudy(
         timestamp: new Date().toISOString(),
       });
 
-      turnResult = await adapter.runTurn(request);
+      turnResult = await runBoundedTurn(adapter, request);
+      renewLease();
       options.verifyProject?.();
       turns.push(turnResult);
       turnsExecuted += 1;
 
+      // Independently verify provider-side tool actions and worktree boundaries BEFORE consuming
+      // steering notes or dispatching any proposals from this turn.
+      const studyAfterTurn = store.study(studyId);
+      const turnAudit = auditProviderTurnActions(turnResult.events ?? [], {
+        permissions: request.permissions,
+        worktreeDir: scratchWorktree ?? undefined,
+        study: studyAfterTurn,
+        projectRoot: store.root,
+        allowedTools: studyAfterTurn.config?.allowed_tools,
+      });
+      if (!turnAudit.ok) {
+        options.onProviderBoundaryViolation?.(turnAudit);
+        const rejectedProposals: ProposedRunSpecInput[] =
+          turnResult.proposedRuns && turnResult.proposedRuns.length > 0
+            ? turnResult.proposedRuns
+            : turnResult.proposedRunSpec
+              ? [turnResult.proposedRunSpec]
+              : [];
+        if (rejectedProposals.length > 0) {
+          const detailErr = turnAudit.filesystem_violations[0] ?? turnAudit.summary;
+          emit({
+            type: 'proposal_rejected',
+            name: rejectedProposals[0]?.name ?? `auto-iter-${packet.iteration}`,
+            error: detailErr,
+            timestamp: new Date().toISOString(),
+          });
+        }
+        emit({
+          type: 'provider_boundary_violation',
+          iteration: packet.iteration,
+          summary: turnAudit.summary,
+          remedy: turnAudit.remedy,
+          unmediated_tool_calls: turnAudit.unmediated_tool_calls,
+          disallowed_tool_calls: turnAudit.disallowed_tool_calls,
+          filesystem_violations: turnAudit.filesystem_violations,
+          timestamp: new Date().toISOString(),
+        });
+        const violationPacket = buildPacket();
+        emit({ type: 'stopped', reason: 'provider_capability_violation', timestamp: new Date().toISOString() });
+        return {
+          study_id: studyId,
+          adapter_name: adapter.name,
+          turns_executed: turnsExecuted,
+          dispatched_runs: dispatchedRuns,
+          checkpoint_evals_dispatched: checkpointEvals,
+          accepted_proposals: acceptedProposals,
+          excess_proposals: excessProposals,
+          stopped_reason: 'provider_capability_violation',
+          packets,
+          turns,
+          final_packet: violationPacket,
+        };
+      }
+
+      if (turnResult.status === 'completed' || turnResult.status === 'proposed') {
+        attempt.phase = 'dispatch';
+        persist();
+      }
       const abortedAfterTurn = Boolean(options.signal?.aborted);
-      const postTurnExecutable = isStudyExecutable(store.study(studyId));
+      const postTurnExecutable = canExecuteStudy(studyAfterTurn) && (studyAfterTurn.last_transition?.id ?? null) === turnTransitionId;
 
       // Never consume steering notes or dispatch proposals after stop/abort or when study is no longer active.
       if (
@@ -808,7 +1234,7 @@ export async function runAutoModeStudy(
         deliveredSteeringIds.length > 0 &&
         (turnResult.status === 'completed' || turnResult.status === 'proposed')
       ) {
-        consumeSteeringNotes(store, studyId, deliveredSteeringIds);
+        consumeSteeringNotes(store, studyId, deliveredSteeringIds, turnTransitionId);
       }
 
       if (
@@ -819,10 +1245,22 @@ export async function runAutoModeStudy(
       ) {
         const proposals: ProposedRunSpecInput[] =
           turnResult.proposedRuns && turnResult.proposedRuns.length > 0
-            ? turnResult.proposedRuns
+            ? [...turnResult.proposedRuns]
             : turnResult.proposedRunSpec
               ? [turnResult.proposedRunSpec]
               : [];
+        const adapterExcess: ProposedRunSpecInput[] = [...(turnResult.excessProposedRuns ?? [])];
+        const turnAcceptedNames: string[] = [];
+        const turnOverflowNames: string[] = adapterExcess.map(
+          (p, idx) => (typeof p.name === 'string' && p.name.trim() ? p.name.trim() : `excess-${packet.iteration}-${idx + 1}`),
+        );
+        for (const name of turnOverflowNames) {
+          excessProposals.push({
+            iteration: packet.iteration,
+            name,
+            reason: `Exceeded maxProposedRuns (${maxProposedRuns}) available for this turn.`,
+          });
+        }
 
         let verifiedTurnPatch: string | null = null;
         if (scratchWorktree && proposals.length > 0) {
@@ -839,26 +1277,97 @@ export async function runAutoModeStudy(
           }
         }
 
-        for (const proposal of proposals) {
+        for (let idx = 0; idx < proposals.length; idx += 1) {
+          const proposal = proposals[idx]!;
           if (options.signal?.aborted) break;
           const freshPool = getSlotPoolStatus(store, studyId);
-          const freshPacket = buildStudyStatePacket(store, studyId, packetOpts);
-          if (freshPool.free_slots <= 0) break;
-          if (freshPacket.locks_and_budget && freshPacket.locks_and_budget.runs_remaining <= 0) break;
-          if (freshPacket.study.status !== 'active' || !isStudyExecutable(store.study(studyId))) break;
-
-          const runName = proposal.name ?? `auto-iter-${packet.iteration}-${turnDispatchedIds.length + 1}`;
-          try {
-            const run = prepareAutonomousRun(store, studyId, {
-              ...proposal,
-              name: runName,
-            });
-            if (verifiedTurnPatch) {
-              applyTurnPatchToRunWorktree(store, run, verifiedTurnPatch);
+          const freshPacket = buildPacket();
+          const remainingRuns = freshPacket.locks_and_budget?.runs_remaining ?? 1;
+          if (freshPool.free_slots <= 0 || remainingRuns <= 0) {
+            const overflowReason =
+              freshPool.free_slots <= 0
+                ? 'No free execution slots remaining for excess proposals.'
+                : 'Study max_runs budget reached for excess proposals.';
+            const overflowSlice = proposals.slice(idx);
+            for (let off = 0; off < overflowSlice.length; off += 1) {
+              const extra = overflowSlice[off]!;
+              const extraName =
+                typeof extra.name === 'string' && extra.name.trim()
+                  ? extra.name.trim()
+                  : `auto-iter-${packet.iteration}-${idx + off + 1}`;
+              turnOverflowNames.push(extraName);
+              excessProposals.push({ iteration: packet.iteration, name: extraName, reason: overflowReason });
             }
-            if (options.signal?.aborted || !isStudyExecutable(store.study(studyId))) break;
+            break;
+          }
+          if (freshPacket.study.status !== 'active' || !canExecuteStudy(store.study(studyId))) break;
+
+          const runName =
+            typeof proposal.name === 'string' && proposal.name.trim()
+              ? proposal.name.trim()
+              : `auto-iter-${packet.iteration}-${turnDispatchedIds.length + 1}`;
+
+          const preview = previewExperimentProposal(
+            store,
+            studyId,
+            { ...proposal, name: runName },
+            { workspaceDir: turnWorktreeDir, baseDiffRef: turnBaseRef },
+          );
+          emit({
+            type: 'proposal_previewed',
+            name: runName,
+            eligible: preview.eligible,
+            classification: preview.classification,
+            resolved_parent_id: preview.resolved_parent.run_id,
+            enforcement: proposalEnforcement,
+            errors: preview.errors,
+            warnings: preview.warnings,
+            corrections: preview.corrections,
+            timestamp: new Date().toISOString(),
+          });
+
+          if (proposalEnforcement === 'enforce' && !preview.eligible) {
+            const summaryErr =
+              preview.errors.map(e => e.message).join('; ') || `Proposal "${runName}" failed R1 preflight preview.`;
+            emit({
+              type: 'proposal_rejected',
+              name: runName,
+              error: summaryErr,
+              errors: preview.errors,
+              corrections: preview.corrections,
+              timestamp: new Date().toISOString(),
+            });
+            continue;
+          }
+
+          try {
+            const resolvedParentId = preview.resolved_parent.run_id ?? proposal.parent_run_id;
+            const preparedInput = {
+              ...(preview.proposal ?? proposal),
+              name: runName,
+              ...(resolvedParentId ? { parent_run_id: resolvedParentId } : {}),
+              ...(preview.annotations ? { annotations: preview.annotations } : {}),
+            };
+            // Pass verifiedTurnPatch into prepareAutonomousRun so patch application & lock checks happen
+            // BEFORE committing the run to SQLite (zero orphaned runs or budget leaks on patch conflicts).
+            const run = prepareAutonomousRun(store, studyId, preparedInput, {
+              controllerLeaseToken,
+              attemptId: attempt.attempt_id,
+              dispatchId: `${attempt.attempt_id}:${attempt.turns_started}:${idx}`,
+              expectedTransitionId: turnTransitionId,
+              patch: verifiedTurnPatch,
+              nowMs: currentNowMs(),
+              grantStoreDir: options.grantStoreDir,
+              sandboxCapabilities: options.sandboxCapabilities,
+            });
+            if (options.signal?.aborted || !canExecuteStudy(store.study(studyId))) break;
             options.verifyProject?.();
-            const job = launch(store, run.id);
+            const job = launch(store, run.id, {
+              controllerLeaseToken,
+              nowMs: currentNowMs(),
+              grantStoreDir: options.grantStoreDir,
+              sandboxCapabilities: options.sandboxCapabilities,
+            });
             const deviceIds = job.device_ids ?? [];
             const rec = {
               run_id: run.id,
@@ -868,12 +1377,20 @@ export async function runAutoModeStudy(
             };
             dispatchedRuns.push(rec);
             turnDispatchedIds.push(run.id);
+            turnAcceptedNames.push(runName);
+            acceptedProposals.push({
+              iteration: packet.iteration,
+              name: runName,
+              run_id: run.id,
+              classification: preview.classification,
+            });
             emit({
               type: 'job_dispatched',
               ...rec,
               timestamp: new Date().toISOString(),
             });
           } catch (err) {
+            if (pendingTrainingDispatches(store, attempt).length) throw err;
             emit({
               type: 'proposal_rejected',
               name: runName,
@@ -881,6 +1398,21 @@ export async function runAutoModeStudy(
               timestamp: new Date().toISOString(),
             });
           }
+        }
+
+        if (turnOverflowNames.length > 0) {
+          const postPool = getSlotPoolStatus(store, studyId);
+          const postPacket = buildPacket();
+          emit({
+            type: 'proposals_overflow',
+            iteration: packet.iteration,
+            accepted_names: turnAcceptedNames,
+            excess_names: turnOverflowNames,
+            free_slots: postPool.free_slots,
+            runs_remaining: postPacket.locks_and_budget?.runs_remaining ?? 0,
+            reason: `Reported ${turnOverflowNames.length} excess proposal(s) beyond available slot/budget capacity without launching them.`,
+            timestamp: new Date().toISOString(),
+          });
         }
       }
     } finally {
@@ -898,7 +1430,7 @@ export async function runAutoModeStudy(
     });
 
     if (options.signal?.aborted) {
-      const abortedPacket = buildStudyStatePacket(store, studyId, packetOpts);
+      const abortedPacket = buildPacket();
       emit({ type: 'stopped', reason: 'aborted', timestamp: new Date().toISOString() });
       return {
         study_id: studyId,
@@ -906,11 +1438,27 @@ export async function runAutoModeStudy(
         turns_executed: turnsExecuted,
         dispatched_runs: dispatchedRuns,
         checkpoint_evals_dispatched: checkpointEvals,
+        accepted_proposals: acceptedProposals,
+        excess_proposals: excessProposals,
         stopped_reason: 'aborted',
         packets,
         turns,
         final_packet: abortedPacket,
       };
+    }
+
+    const transient = (turnResult.status === 'timeout' || turnResult.status === 'failed') &&
+      turnResult.failure_kind === 'transient';
+    if (transient &&
+        !turnResult.events?.some(e => e.type === 'permission' && !e.allowed) &&
+        !turnResult.proposedRunSpec && !turnResult.proposedRuns?.length &&
+        scratchWorktree && attempt.retry_count < attempt.retry_limit && turnsExecuted < maxTurns &&
+        (store.study(studyId).last_transition?.id ?? null) === turnTransitionId && buildPacket().can_continue) {
+      attempt.phase = 'backoff';
+      attempt.retry_count++;
+      persist();
+      await sleep(250 * 2 ** (attempt.retry_count - 1), options.signal);
+      continue;
     }
 
     if (
@@ -919,7 +1467,7 @@ export async function runAutoModeStudy(
       turnResult.status === 'timeout' ||
       turnResult.status === 'cancelled'
     ) {
-      const stoppedPacket = buildStudyStatePacket(store, studyId, packetOpts);
+      const stoppedPacket = buildPacket();
       const reason = stoppedPacket.can_continue ? 'adapter_stopped' : stoppedPacket.next_action;
       emit({ type: 'stopped', reason, timestamp: new Date().toISOString() });
       return {
@@ -928,6 +1476,8 @@ export async function runAutoModeStudy(
         turns_executed: turnsExecuted,
         dispatched_runs: dispatchedRuns,
         checkpoint_evals_dispatched: checkpointEvals,
+        accepted_proposals: acceptedProposals,
+        excess_proposals: excessProposals,
         stopped_reason: reason,
         packets,
         turns,
@@ -935,8 +1485,10 @@ export async function runAutoModeStudy(
       };
     }
 
+    attempt.phase = 'waiting';
+    persist();
     // Prevent tight spin loops when the adapter dispatches 0 runs (and created no runs directly).
-    if (!isStudyExecutable(store.study(studyId))) {
+    if (!canExecuteStudy(store.study(studyId))) {
       continue;
     }
     const runsAfterTurn = store.runsForStudy(studyId).length;
@@ -946,7 +1498,7 @@ export async function runAutoModeStudy(
       if (activeNow.length > 0) {
         const waitRes = await waitForNextEventOrSlot(true);
         if (waitRes === 'aborted' || waitRes === 'timeout') {
-          const finalPacket = buildStudyStatePacket(store, studyId, packetOpts);
+          const finalPacket = buildPacket();
           const stopReason = waitRes === 'aborted' ? 'aborted' : 'wait_timeout';
           emit({ type: 'stopped', reason: stopReason, timestamp: new Date().toISOString() });
           return {
@@ -955,6 +1507,8 @@ export async function runAutoModeStudy(
             turns_executed: turnsExecuted,
             dispatched_runs: dispatchedRuns,
             checkpoint_evals_dispatched: checkpointEvals,
+            accepted_proposals: acceptedProposals,
+            excess_proposals: excessProposals,
             stopped_reason: stopReason,
             packets,
             turns,
@@ -962,7 +1516,7 @@ export async function runAutoModeStudy(
           };
         }
       } else {
-        const idlePacket = buildStudyStatePacket(store, studyId, packetOpts);
+        const idlePacket = buildPacket();
         emit({ type: 'stopped', reason: 'idle', timestamp: new Date().toISOString() });
         return {
           study_id: studyId,
@@ -970,6 +1524,8 @@ export async function runAutoModeStudy(
           turns_executed: turnsExecuted,
           dispatched_runs: dispatchedRuns,
           checkpoint_evals_dispatched: checkpointEvals,
+          accepted_proposals: acceptedProposals,
+          excess_proposals: excessProposals,
           stopped_reason: 'idle',
           packets,
           turns,
@@ -984,9 +1540,10 @@ export async function runAutoModeStudy(
   if (waitForDrain && !options.signal?.aborted) {
     await drainActiveRuns();
   }
-  const finalPacket = buildStudyStatePacket(store, studyId, packetOpts);
+  const finalPacket = buildPacket();
   const reason = options.signal?.aborted
     ? 'aborted'
+    : interruptedModel ? 'interrupted_model'
     : finalPacket.can_continue
       ? 'max_turns_reached'
       : finalPacket.next_action;
@@ -997,6 +1554,8 @@ export async function runAutoModeStudy(
     turns_executed: turnsExecuted,
     dispatched_runs: dispatchedRuns,
     checkpoint_evals_dispatched: checkpointEvals,
+    accepted_proposals: acceptedProposals,
+    excess_proposals: excessProposals,
     stopped_reason: reason,
     packets,
     turns,

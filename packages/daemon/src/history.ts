@@ -191,6 +191,11 @@ function open(file: string) {
         PRAGMA user_version=3;
       `);
     }
+    db.exec(`CREATE TABLE IF NOT EXISTS study_recovery_config(
+      project_id TEXT REFERENCES projects ON DELETE CASCADE,
+      study_id TEXT NOT NULL, attempt_id TEXT NOT NULL, provider TEXT NOT NULL,
+      model TEXT, effort TEXT, PRIMARY KEY(project_id, study_id)
+    )`);
     db.exec("UPDATE turns SET status='interrupted',answer='Interrupted by restart.' WHERE status='running'; COMMIT");
     return db;
   } catch (error) {

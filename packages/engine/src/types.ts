@@ -5,6 +5,8 @@ import type {
   JobStatus,
   Protocol,
   RunRecord,
+  StartupCheckSpec,
+  StudyParameterSchema,
   StudyRecord,
   TelemetrySummary,
   WatchdogTrigger,
@@ -42,6 +44,7 @@ export interface SandboxExecutionInfo {
 }
 
 export interface AutonomousStudyConfig {
+  objective?: import('@mlstack/contracts').StudyObjective;
   command_template: string[];
   eval_command_template?: string[];
   metric?: string;
@@ -66,6 +69,28 @@ export interface AutonomousStudyConfig {
   sandbox?: SandboxConfig;
   sinks?: string[];
   watchdogs?: WatchdogConfig;
+  parameter_schema?: StudyParameterSchema;
+  startup_check_command_template?: string[];
+  startup_check?: StartupCheckSpec;
+  proposal_enforcement?: 'observe' | 'enforce';
+  /** Optional bounded grant duration in seconds from approval time. */
+  grant_ttl_sec?: number;
+  /** Optional explicit ISO-8601 expiry timestamp declared in the contract. */
+  expires_at?: string | null;
+  /** Number of launches reserved exclusively for `purpose: "confirmation"` runs. */
+  reserved_confirmations?: number;
+  /** Explicit allowlist of external provider tools (empty/omitted = disabled). */
+  allowed_tools?: string[];
+  /** Explicit allowlist of GPU/device IDs permitted for this study (e.g. ["0"]). */
+  allowed_device_ids?: string[];
+  /** Persisted Engine-managed external grant identifier (never accepted on creation input). */
+  grant_id?: string | null;
+  /** Persisted effective ISO-8601 expiry timestamp computed at approval time. */
+  grant_expires_at?: string | null;
+  /** Persisted ISO-8601 revocation timestamp when future dispatch was explicitly revoked. */
+  grant_revoked_at?: string | null;
+  /** Persisted human-readable revocation reason. */
+  grant_revoked_reason?: string | null;
   approved_at: string | null;
   approval_digest: string | null;
 }
@@ -80,11 +105,20 @@ export interface UnlockProposal {
 }
 
 export interface Study extends StudyRecord {
+  finalists?: { version: 1; frozen_at: string; protocol_epoch: number; runs: Array<{
+    run_id: string; source_digest: string; seed: number | null; parameters: unknown; checkpoints: import('@mlstack/contracts').CheckpointRef[];
+  }> };
+  /** Frozen when the contract is attached. Changing the parent cannot refund a run. */
+  budget_exempt_baseline_id?: string | null;
   config?: AutonomousStudyConfig | null;
   pending_unlock?: UnlockProposal | null;
 }
 
 export interface Run extends RunRecord {
+  final_evaluation?: { source_digest: string; checkpoint_sha256: string | null; frozen_at: string };
+  attempt_id?: string;
+  dispatch_id?: string;
+  approval_transition_id?: string | null;
   approval_digest: string | null;
   approved_at: string | null;
   worktree_branch?: string | null;

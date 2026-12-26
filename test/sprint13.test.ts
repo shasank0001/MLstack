@@ -152,7 +152,7 @@ test('identical ledgers isolate chat, SSE, cancellation, retry, evidence, approv
       await new Promise<void>(resolve => req.signal!.addEventListener('abort', () => resolve(), { once: true }));
     return { status: req.signal?.aborted ? 'cancelled' : 'completed', summary: 'done', transcriptRef: null };
   } };
-  let server = await createWorkbenchServer({ ...desktopSession(), projectRoot: root, port: 0, adapter });
+  let server = await createWorkbenchServer({ ...desktopSession(), projectRoot: root, port: 0, mockAcp: true, adapter });
   try {
     let api = client(server);
     const registry = await api('/projects');
@@ -215,7 +215,7 @@ test('identical ledgers isolate chat, SSE, cancellation, retry, evidence, approv
     await until(() => requests.length === 5);
     await api(b + path + '/auto-mode/stop', {});
     await server.close();
-    server = await createWorkbenchServer({ projectRoot: second, port: 0, adapter });
+    server = await createWorkbenchServer({ projectRoot: second, port: 0, mockAcp: true, adapter });
     api = client(server);
     assert.equal((await api(log)).stdout.text, 'beta');
     const item = a + '/threads/' + one.id;

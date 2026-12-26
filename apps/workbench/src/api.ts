@@ -378,6 +378,18 @@ export function projectApi(project: string, tab: string, thread: string | null, 
       }),
     });
 
+  const studyDraft = (studyId: string, transitionId: string | null): import('./components/StudyDraftEditor.js').DraftRequest =>
+    (action, input) => apiFetch(`/api/studies/${encodeURIComponent(studyId)}/${action}`, {
+      method: 'POST',
+      body: JSON.stringify({ transition_id: transitionId, [action.startsWith('contract') ? 'config' : 'proposal']: input }),
+    });
+
+  const handoffStudy = (studyId: string, to: string, transitionId: string | null) =>
+    apiFetch<unknown>(`/api/studies/${encodeURIComponent(studyId)}/handoff`, {
+      method: 'POST',
+      body: JSON.stringify({ to, transition_id: transitionId }),
+    });
+
   const pauseStudy = (studyId: string, reason?: string) =>
     apiFetch<{ study: unknown; auto_mode?: unknown }>(`/api/studies/${encodeURIComponent(studyId)}/pause`, {
       method: 'POST',
@@ -584,6 +596,8 @@ export function projectApi(project: string, tab: string, thread: string | null, 
     prepareApproveUnlock,
     approveUnlock,
     rejectUnlock,
+    studyDraft,
+    handoffStudy,
     pauseStudy,
     steerStudy,
     resumeStudy,

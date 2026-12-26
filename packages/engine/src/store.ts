@@ -569,6 +569,11 @@ export class Store {
     this.db.prepare('INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)').run(key, value);
   }
 
+  deleteMeta(key: string): void {
+    this.assertWritable();
+    this.db.prepare('DELETE FROM meta WHERE key = ?').run(key);
+  }
+
   listMetaByPrefix(prefix: string): Array<{ key: string; value: string }> {
     const escaped = prefix.replace(/[\\%_]/g, ch => `\\${ch}`);
     const rows = this.db
