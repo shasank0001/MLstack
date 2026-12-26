@@ -33,6 +33,7 @@ export interface RunPhaseInput {
   executionStart: number;
   timeoutSeconds: number;
   isEvalPhase: boolean;
+  phaseEventName?: 'job.started' | 'job.eval_started' | 'job.startup_check_started';
   phaseMetricsJsonlPath: string;
   telemetry: TelemetryCollector;
   baselinePoints: MetricPoint[];
@@ -53,6 +54,7 @@ export async function runPhase(input: RunPhaseInput): Promise<PhaseResult> {
     executionStart,
     timeoutSeconds,
     isEvalPhase,
+    phaseEventName,
     phaseMetricsJsonlPath,
     telemetry,
     baselinePoints,
@@ -161,7 +163,7 @@ export async function runPhase(input: RunPhaseInput): Promise<PhaseResult> {
           if (!active.started_at) active.started_at = now();
           active.heartbeat_at = now();
           store.putJob(active);
-          store.event(isEvalPhase ? 'job.eval_started' : 'job.started', jobId, { child: childRef });
+          store.event(phaseEventName ?? (isEvalPhase ? 'job.eval_started' : 'job.started'), jobId, { child: childRef });
         });
       });
       child.once('close', (code, signal) => resolve({ code, signal }));

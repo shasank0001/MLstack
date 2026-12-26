@@ -95,6 +95,7 @@ export function provenance(root: string, spec: RunSpec): Provenance {
   }
   collectCommandProjectFiles(root, spec.command, fileSet, !!spec.source_files);
   collectCommandProjectFiles(root, spec.eval_command, fileSet, !!spec.source_files);
+  collectCommandProjectFiles(root, spec.startup_check?.command, fileSet, !!spec.source_files);
   const files = [...fileSet].sort();
   const hash = createHash('sha256');
   let size = 0;

@@ -1,7 +1,12 @@
-import { closeSync, existsSync, mkdirSync, openSync, realpathSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { resolveJobKind, type MetricPoint } from '@mlstack/contracts';
+import {
+  evaluateStartupCheckReport,
+  resolveJobKind,
+  type MetricPoint,
+  type StartupCheckReport,
+} from '@mlstack/contracts';
 import { Store, now } from './store.js';
 import { verifyCheckpointRef } from './evidence.js';
 import { createRenewedLease } from './scheduler.js';
@@ -167,23 +172,139 @@ export async function runWorker(root: string, jobId: string): Promise<void> {
       MLSTACK_METRICS_JSONL_PATH: jsonlPath,
     };
 
-    const firstPhaseResult = await runPhase({
-      store,
-      jobId,
-      run,
-      study,
-      command: run.spec.command,
-      cwd: execCwd,
-      env: isStandaloneEval ? evalEnv : trainEnv,
-      handles: [handles[0]!, handles[1]!],
-      executionStart,
-      timeoutSeconds: run.spec.timeout_seconds,
-      isEvalPhase: isStandaloneEval,
-      phaseMetricsJsonlPath: isStandaloneEval ? jsonlPath : trainJsonl,
-      telemetry,
-      baselinePoints,
-      peerCurves,
-    });
+    // Optional R1 startup check inside the authorized isolated job before full training.
+    // Smoke-test outputs stay strictly isolated from real metrics and never enter promotion.
+    let startupAbortedResult: Awaited<ReturnType<typeof runPhase>> | null = null;
+    if (!isStandaloneEval && run.spec.startup_check?.enabled) {
+      const startupSpec = run.spec.startup_check;
+      const startupReportPath = join(dir, 'startup_check.json');
+      const startupMetricsJson = join(dir, 'startup_check.metrics.json');
+      const startupMetricsJsonl = join(dir, 'startup_check.metrics.jsonl');
+      const startupTimeout = Math.max(
+        1,
+        Math.min(startupSpec.timeout_seconds ?? 30, run.spec.timeout_seconds),
+      );
+      const startupEnv: NodeJS.ProcessEnv = {
+        ...baseEnv,
+        MLSTACK_PHASE: 'startup_check',
+        MLSTACK_STARTUP_CHECK: '1',
+        MLSTACK_STARTUP_REPORT_PATH: startupReportPath,
+        MLSTACK_METRICS_PATH: startupMetricsJson,
+        MLSTACK_METRICS_JSONL_PATH: startupMetricsJsonl,
+      };
+      const startupRes = await runPhase({
+        store,
+        jobId,
+        run,
+        study,
+        command: startupSpec.command ?? run.spec.command,
+        cwd: execCwd,
+        env: startupEnv,
+        handles: [handles[0]!, handles[1]!],
+        executionStart,
+        timeoutSeconds: startupTimeout,
+        isEvalPhase: false,
+        phaseEventName: 'job.startup_check_started',
+        phaseMetricsJsonlPath: startupMetricsJsonl,
+        telemetry,
+        baselinePoints: [],
+        peerCurves: [],
+      });
+
+      let report: StartupCheckReport;
+      let abortReason: string | null = null;
+      if (startupRes.stopReason || startupRes.error || startupRes.code !== 0) {
+        abortReason =
+          startupRes.stopReason ||
+          startupRes.error ||
+          `Startup check exited with code ${startupRes.code ?? 'null'}`;
+        report = {
+          schema_version: 1,
+          status: 'error',
+          checked_at: now(),
+          mismatches: [],
+          unverified_fields: [],
+          error: abortReason,
+        };
+      } else if (existsSync(startupReportPath)) {
+        try {
+          const st = lstatSync(startupReportPath);
+          if (st.isSymbolicLink() || !st.isFile() || st.size > 256 * 1024) {
+            throw new Error('startup_check.json must be a regular file <= 256 KiB');
+          }
+          const parsed: unknown = JSON.parse(readFileSync(startupReportPath, 'utf8'));
+          report = evaluateStartupCheckReport(parsed, startupSpec.expected, now());
+        } catch (parseErr) {
+          abortReason = `Startup check report invalid: ${parseErr instanceof Error ? parseErr.message : String(parseErr)}`;
+          report = {
+            schema_version: 1,
+            status: 'error',
+            checked_at: now(),
+            mismatches: [],
+            unverified_fields: [],
+            error: abortReason,
+          };
+        }
+      } else {
+        // Unsupported trainer emitted no startup report -> mark explicitly as unverified, never fabricate verification.
+        report = evaluateStartupCheckReport(null, startupSpec.expected, now());
+      }
+
+      writeFileSync(join(dir, 'startup_check_result.json'), JSON.stringify(report, null, 2), { mode: 0o600 });
+      store.transaction(() => {
+        const current = store.run(run.id);
+        current.startup_check_report = report;
+        store.put('runs', current);
+        store.event('run.startup_check', run.id, report);
+      });
+
+      if (report.status === 'mismatch' && startupSpec.stop_on_mismatch !== false) {
+        abortReason = report.mismatches.map(m => m.message).join('; ');
+      }
+      if (abortReason) {
+        startupAbortedResult = {
+          code: startupRes.code === 0 ? 1 : startupRes.code,
+          signal: startupRes.signal,
+          error: abortReason,
+          stopReason: startupRes.stopReason,
+          watchdogTrigger: startupRes.watchdogTrigger,
+        };
+      } else {
+        // Re-verify approval/locks, clean metrics output, and cancellation before starting full training.
+        verifyPreLaunch();
+        if (existsSync(output)) {
+          throw new Error('Metrics output appeared during startup check; refusing smoke-test evidence');
+        }
+        if (store.job(jobId).cancel_requested) {
+          startupAbortedResult = {
+            code: null,
+            signal: null,
+            stopReason: 'User requested cancellation',
+            watchdogTrigger: null,
+          };
+        }
+      }
+    }
+
+    const firstPhaseResult = startupAbortedResult
+      ? startupAbortedResult
+      : await runPhase({
+          store,
+          jobId,
+          run,
+          study,
+          command: run.spec.command,
+          cwd: execCwd,
+          env: isStandaloneEval ? evalEnv : trainEnv,
+          handles: [handles[0]!, handles[1]!],
+          executionStart,
+          timeoutSeconds: run.spec.timeout_seconds,
+          isEvalPhase: isStandaloneEval,
+          phaseMetricsJsonlPath: isStandaloneEval ? jsonlPath : trainJsonl,
+          telemetry,
+          baselinePoints,
+          peerCurves,
+        });
 
     let finalResult = firstPhaseResult;
     if (!firstPhaseResult.stopReason && !firstPhaseResult.error && firstPhaseResult.code === 0 && isTwoPhase && run.spec.eval_command?.length) {
