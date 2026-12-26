@@ -1122,7 +1122,7 @@ async function runAutoModeStudyWithLease(
         deliveredSteeringIds.length > 0 &&
         (turnResult.status === 'completed' || turnResult.status === 'proposed')
       ) {
-        consumeSteeringNotes(store, studyId, deliveredSteeringIds);
+        consumeSteeringNotes(store, studyId, deliveredSteeringIds, turnTransitionId);
       }
 
       if (

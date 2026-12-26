@@ -393,6 +393,23 @@ console.log('val_loss=0.55');
       max_wall_time_sec: 30,
       max_total_wall_time_sec: 120,
     }));
+    const contractArgs = [interId, '--project', root, '--config', cfgPath, '--root-run', baseRunId];
+    const preview = (await runMlctl(['study', 'contract', 'preview', ...contractArgs])).output as {
+      preview: { proposed_approval_digest: string; budget_usage: { runs_used: number } };
+    };
+    assert.equal(preview.preview.budget_usage.runs_used, 0);
+    await runMlctl(['study', 'contract', 'attach', ...contractArgs]);
+    const approved = (await runMlctl(['study', 'approve', interId, '--project', root], { confirm: async () => true })).output as {
+      study: { config: { approval_digest: string } };
+    };
+    assert.equal(approved.study.config.approval_digest, preview.preview.proposed_approval_digest);
+    await runMlctl(['study', 'handoff', interId, '--project', root, '--to', 'interactive']);
+    const detail = (await runMlctl(['study', 'show', interId, '--project', root, '--json'])).output as {
+      handoff: { workflow_mode: string; last_transition: { reason_code: string } };
+    };
+    assert.equal(detail.handoff.workflow_mode, 'interactive');
+    assert.equal(detail.handoff.last_transition.reason_code, 'returned_to_interactive');
+
     const autoRes = await runMlctl([
       'study', 'create', '--project', root,
       '--title', 'Auto Study', '--hypothesis', 'Minimize val_loss',

@@ -353,7 +353,8 @@ test('R3 keeps one history and budget through assisted review, autonomous execut
       launch(reloaded, run.id, token);
       assert.equal((await settled(peer, run.id)).status, 'completed');
       engine.pauseStudy(peer, id);
-      engine.steerStudy(peer, id, 'Review this candidate');
+      const note = engine.steerStudy(peer, id, 'Review this candidate').steering_note;
+      const pausedTransition = peer.study(id).last_transition!.id;
       assert.ok(engine.getStudyControllerLease(peer, id));
       const usage = engine.studyBudgetUsage(peer, id);
       assert.equal(usage.runs_used, 1);
@@ -366,6 +367,16 @@ test('R3 keeps one history and budget through assisted review, autonomous execut
       assert.deepEqual(peer.runsForStudy(id).map(r => r.id), [baseline.id, draft.run.id, run.id]);
       assert.equal(peer.list('studies').length, 1);
       assert.throws(() => prepareAutonomousRun(peer, id, candidate, token), /expired/);
+      engine.resumeStudy(peer, id);
+      assert.deepEqual(engine.consumeSteeringNotes(store, id, [note.id], pausedTransition), []);
+      assert.equal(peer.study(id).steering_notes?.at(-1)?.consumed_at, null);
+      adoptBaselineRun(peer, id, run.id);
+      assert.deepEqual(engine.studyBudgetUsage(reloaded, id), usage);
+      const job = peer.jobFor(run.id)!;
+      job.status = 'unreconciled';
+      peer.transaction(() => peer.putJob(job));
+      assert.throws(() => approveAutonomousStudy(store, id), /unreconciled jobs/);
+      assert.equal(peer.study(id).mode, 'interactive');
     } finally { reloaded.close(); }
   } finally {
     if (priorGrants === undefined) delete process.env.MLSTACK_GRANTS_DIR;

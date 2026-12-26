@@ -104,6 +104,8 @@ export interface UnlockProposal {
 }
 
 export interface Study extends StudyRecord {
+  /** Frozen when the contract is attached. Changing the parent cannot refund a run. */
+  budget_exempt_baseline_id?: string | null;
   config?: AutonomousStudyConfig | null;
   pending_unlock?: UnlockProposal | null;
 }

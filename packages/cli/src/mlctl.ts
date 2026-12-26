@@ -1261,7 +1261,9 @@ export async function runMlctlCli(
     const payload =
       outcome !== undefined
         ? { error: msg, outcome, reopenable: outcome !== 'refused' }
-        : { error: msg };
+        : error instanceof Error && 'reason_code' in error
+          ? { error: msg, reason_code: error.reason_code }
+          : { error: msg };
     console.error(compact ? JSON.stringify(payload) : JSON.stringify(payload, null, 2));
     process.exitCode = 1;
   }

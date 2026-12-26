@@ -33,7 +33,7 @@ import {
 import { studyApprovalDigest, verifyStudyGrantAuthority } from './study-grants.js';
 import { localPosixBackend, reconcile } from './supervisor.js';
 import type { AutonomousStudyConfig, Job, Run, Study } from './types.js';
-import { createStudyBaseRef, gitRefExists } from './worktree.js';
+import { createStudyBaseRef, gitRefExists, studyBaseRefName } from './worktree.js';
 
 export type StudyContractInput = Omit<CreateAutonomousStudyInput, 'title' | 'hypothesis'>;
 
@@ -318,6 +318,7 @@ export function previewStudyContract(
   const previewStudy: Study = {
     ...study,
     root_run_id: resolved.rootRunId,
+    base_ref: study.base_ref ?? studyBaseRefName(studyId),
     config: previewConfig,
   };
   const proposedApprovalDigest = studyApprovalDigest(previewStudy);
@@ -326,7 +327,7 @@ export function previewStudyContract(
     forceProbe: previewConfig.sandbox?.mode === 'required' && !options.sandboxCapabilities,
   });
   const concurrency = resolveStudyConcurrency(previewConfig);
-  const usage = studyBudgetUsage(store, studyId);
+  const usage = studyBudgetUsage(store, studyId, study.config ? undefined : resolved.rootRunId);
   const jobs = collectStudyJobs(store, studyId, options.nowMs ?? Date.now());
   const hostId = resolveHostMachineId();
 
@@ -373,9 +374,9 @@ export function previewStudyContract(
     `Current workflow: ${resolveStudyWorkflowMode(study)} | Protocol epoch: ${study.protocol_epoch ?? 1}`,
     `Baseline root: ${resolved.rootRunId ?? 'none'} | Original baseline group: [${resolved.originalBaselineIds.join(', ') || 'none'}]`,
     `Base commit: ${resolved.commitSha}`,
-    `Command template: ${previewConfig.command_template.join(' ')}`,
+    `Command template: ${JSON.stringify(previewConfig.command_template)}`,
     ...(previewConfig.eval_command_template
-      ? [`Eval template: ${previewConfig.eval_command_template.join(' ')}`]
+      ? [`Eval template: ${JSON.stringify(previewConfig.eval_command_template)}`]
       : []),
     `Data & Eval: ${dataEvalLine} | Metric: ${previewConfig.metric ?? 'unset'} (${previewConfig.direction ?? 'unset'})`,
     `Mutable paths: ${previewConfig.mutable_paths.join(', ') || '(none)'}`,
@@ -397,7 +398,7 @@ export function previewStudyContract(
     project_root: store.root,
     resolved_root_run_id: resolved.rootRunId,
     resolved_original_baseline_run_ids: resolved.originalBaselineIds,
-    base_ref: study.base_ref ?? null,
+    base_ref: previewStudy.base_ref ?? null,
     base_commit_sha: resolved.commitSha,
     immutable_digest: immutableDigest,
     proposed_approval_digest: proposedApprovalDigest,
@@ -493,6 +494,9 @@ export function attachStudyContract(
       study.workflow_mode = currentWorkflow === 'autonomous' ? 'assisted' : currentWorkflow;
       study.mode = 'interactive';
       study.base_ref = baseRef;
+      if (study.budget_exempt_baseline_id === undefined) {
+        study.budget_exempt_baseline_id = study.adopted_baseline_run_id ?? (study.config ? null : resolved.rootRunId);
+      }
       study.config = draftConfig;
       if (resolved.rootRunId && !study.root_run_id) {
         study.root_run_id = resolved.rootRunId;

@@ -1290,6 +1290,7 @@ export function createAutonomousStudy(store: Store, input: CreateAutonomousStudy
       base_ref: baseRef,
       root_run_id: input.root_run_id ?? null,
       adopted_baseline_run_id: input.root_run_id ?? null,
+      budget_exempt_baseline_id: input.root_run_id ?? null,
       baseline_run_ids: input.root_run_id ? [input.root_run_id] : null,
       original_baseline_run_ids: input.root_run_id ? [input.root_run_id] : null,
       last_transition: null,
@@ -1430,9 +1431,12 @@ export function steerStudy(
 }
 
 /** Mark delivered steering notes as consumed so they are not repeatedly injected on later turns. */
-export function consumeSteeringNotes(store: Store, studyId: string, noteIds?: string[]): SteeringNote[] {
+export function consumeSteeringNotes(
+  store: Store, studyId: string, noteIds?: string[], expectedTransitionId?: string | null,
+): SteeringNote[] {
   return store.transaction(() => {
     const study = store.study(studyId);
+    if (expectedTransitionId !== undefined && (study.last_transition?.id ?? null) !== expectedTransitionId) return [];
     // Never consume steering notes on a paused, awaiting-unlock, stopped, or completed study.
     if ((study.status ?? 'active') !== 'active' || hasPendingStudyUnlock(study)) {
       return [];
@@ -1471,6 +1475,9 @@ export function adoptBaselineRun(store: Store, studyId: string, runId: string): 
     }
     if ((run.protocol_epoch ?? 1) !== (study.protocol_epoch ?? 1)) {
       throw new Error(`Baseline run protocol_epoch (${run.protocol_epoch ?? 1}) does not match study protocol_epoch (${study.protocol_epoch ?? 1})`);
+    }
+    if (study.config && study.budget_exempt_baseline_id === undefined) {
+      study.budget_exempt_baseline_id = study.adopted_baseline_run_id ?? null;
     }
     study.root_run_id = run.id;
     study.adopted_baseline_run_id = run.id;
@@ -1834,7 +1841,7 @@ export function revokeStudyGrant(
 
 // Concurrency resolution is owned by `./scheduler.js` and re-exported at top of file.
 
-export function studyBudgetUsage(store: Store, studyId: string): {
+export function studyBudgetUsage(store: Store, studyId: string, previewBaselineId?: string | null): {
   runs_used: number;
   confirmations_used: number;
   exploration_runs_used: number;
@@ -1842,7 +1849,10 @@ export function studyBudgetUsage(store: Store, studyId: string): {
 } {
   const study = store.study(studyId);
   // Promotion changes lineage only. It must never refund a charged candidate.
-  const runs = store.runsForStudy(studyId).filter(r => r.id !== study.adopted_baseline_run_id &&
+  const baselineId = study.budget_exempt_baseline_id !== undefined
+    ? study.budget_exempt_baseline_id
+    : study.adopted_baseline_run_id ?? previewBaselineId;
+  const runs = store.runsForStudy(studyId).filter(r => (r.id !== baselineId || r.worktree_branch || r.worktree_path) &&
     !(r.status === 'proposed' && r.annotations?.assisted_selection));
   let totalWallSec = 0;
   let confirmationsUsed = 0;
