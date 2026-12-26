@@ -17,6 +17,33 @@
 | **Data & Profiles** | `mlctl dataset inspect <path> [--label <col>] [--no-cache]` (alias: `mlctl inspect`), `mlctl profile list`, `mlctl profile show [name]` |
 | **Telemetry Sinks** | `mlctl sink list`, `mlctl sink status [<run_id>]`, `mlctl sink retry <run_id> [--sink <name>]` |
 
+### Hand off an existing study
+
+Use the same study ID throughout. Start with a completed interactive baseline and a clean Git repository. The proposal file contains an experiment proposal. The contract file uses the same fields as an autonomous study configuration.
+
+```bash
+mlctl study assist "$study" --file proposal.json
+mlctl study contract preview "$study" --config contract.json --root-run "$baseline"
+mlctl study contract attach "$study" --config contract.json --root-run "$baseline"
+mlctl study approve "$study" --dialog
+mlctl study show "$study" --json
+```
+
+Assisted selection saves a proposed run without launching it. Preview leaves the ledger and Git untouched. Attachment replaces the contract with an unapproved draft. Review the exact command arrays, baseline, file permissions, isolation, devices and budget before approval. Approval enters autonomous mode. Start Auto Mode separately when ready.
+
+To take back control while Auto Mode is running, pause first. Pausing keeps detached jobs intact.
+
+```bash
+mlctl study pause "$study" --reason "Review results"
+mlctl study steer "$study" --note "Inspect the latest candidate before continuing"
+mlctl study handoff "$study" --to interactive
+mlctl study show "$study" --json
+```
+
+The study stays paused until you resume it. Use `--to assisted` for candidate review or `--to autonomous` to reuse an active approved grant. A workflow change cannot issue or renew a grant. If another client changes the workflow during review, refresh and review again.
+
+In Desktop, open Study Readiness to preview and save a candidate or contract and to change workflows. The study detail endpoint and `mlstack_study_show` expose `handoff` with the current workflow, authority, controller, recent transitions and allowed targets. An SSE `study.transition` event carries the change and reason code. MCP can preview a contract with `mlstack_study_contract_preview`. Desktop mutations use the last transition ID to reject stale requests.
+
 ### Human approval
 
 For contract reviews, unlock decisions and applying a candidate branch, use MLStack Desktop or pass `--dialog` to the CLI. Run approval and orphan cancellation also require `--dialog`. For example, `mlctl study apply <study_id> --run <run_id> --dialog` opens a review of the candidate patch before creating a new branch.

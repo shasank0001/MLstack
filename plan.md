@@ -83,11 +83,13 @@ These are historical observations from the study ledgers, captured source, propo
 
 **Owners.** [Store](packages/engine/src/store.ts), [supervisor](packages/engine/src/supervisor.ts), [Auto Mode controller](packages/daemon/src/auto-mode-controller.ts), CLI, MCP and Workbench.
 
-- [ ] Separate the researcher's choice of workflow from the stored execution authority. Add a transition record with study ID, prior state, next state, actor, reason, protocol epoch and approval reference. Assisted selection creates a reviewed draft, never an implicit launch.
-- [ ] Implement interactive baseline → assisted selection → contract preview → approved autonomous search → pause, steer and return to interactive review. Preserve original baseline groups, promoted parent, run IDs, history, queued work and budget charges. Reconcile active jobs before switching control. Prevent concurrent controllers from spending the same slot.
-- [ ] Expose the same transition status and reason codes through CLI JSON, daemon REST/SSE, MCP and Desktop. Support old clients through additive fields. Never give a legacy interactive study autonomous authority during migration.
+- [x] Separate the researcher's choice of workflow from the stored execution authority. Add a transition record with study ID, prior state, next state, actor, reason, protocol epoch and approval reference. Assisted selection creates a reviewed draft, never an implicit launch.
+- [x] Implement interactive baseline → assisted selection → contract preview → approved autonomous search → pause, steer and return to interactive review. Preserve original baseline groups, promoted parent, run IDs, history, queued work and budget charges. Reconcile active jobs before switching control. Prevent concurrent controllers from spending the same slot.
+- [x] Expose the same transition status and reason codes through CLI JSON, daemon REST/SSE, MCP and Desktop. Support old clients through additive fields. Never give a legacy interactive study autonomous authority during migration.
 
-**Exit.** Run the full handoff on a disposable existing repository, reload midway, and reconnect from a second client. One history survives, accounting agrees across clients, and stale sessions cannot approve or dispatch.
+**Exit verified on 26 December 2026.** The disposable Git fixture in [the handoff regression](test/autonomous.test.ts) ran a local interactive baseline and an autonomous candidate, saved an assisted draft, reopened the ledger, and returned to interactive review after pause and steering. Independent clients saw one study, the same transitions, run IDs and charges. Tests cover stale approvals, stale turns, conflicting controllers, unresolved jobs, steering and baseline adoption. [Daemon tests](packages/daemon/test/run-launch-approvals.test.ts) cover Desktop draft preparation, authorization and stale requests. A separate smoke test confirmed CLI, REST, MCP and SSE agreement on an assisted handoff. See [the command guide](docs/mlctl.md#hand-off-an-existing-study).
+
+**Validation.** `npm run check`, `git diff --check` and `npm test` passed with 434 tests, zero failures and zero skips. Two Sol reviews identified issues with approval reconciliation, stale provider turns and steering, budget refunds, paused control and Desktop draft preparation. The fixes are covered by automated checks. The test used local CPU fixtures and mock provider responses. No live provider evaluation or manual Electron walkthrough ran.
 
 ### R4 · Recover unattended work
 
