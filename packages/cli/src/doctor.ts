@@ -38,6 +38,12 @@ export interface DoctorReport {
     probe_error: string | null;
   };
   sandbox: ReturnType<typeof probeSandboxCapabilities>;
+  isolation_assessment: {
+    status: 'isolated' | 'net_isolation_unavailable' | 'degraded_legacy_auto';
+    required_mode_supported: boolean;
+    legacy_auto_degraded: boolean;
+    remediation: string | null;
+  };
   python: {
     executable: string | null;
     version: string | null;
@@ -250,6 +256,20 @@ export async function inspectMachineDoctor(
     }
   }
 
+  const sandbox = probeSandboxCapabilities(true);
+  const isolationStatus =
+    sandbox.bwrap && sandbox.bwrapNet
+      ? 'isolated'
+      : sandbox.bwrap
+        ? 'net_isolation_unavailable'
+        : 'degraded_legacy_auto';
+  const isolationRemediation =
+    isolationStatus === 'isolated'
+      ? null
+      : isolationStatus === 'net_isolation_unavailable'
+        ? 'Linux bwrap works but --unshare-net failed; enable unprivileged network namespaces so required isolation can isolate network traffic.'
+        : 'Linux bwrap is unavailable; legacy sandbox.mode="auto" will degrade to unisolated execution (effective_mode="none") and sandbox.mode="required" will block unattended runs. Install bubblewrap and permit unprivileged user namespaces.';
+
   return {
     machine: {
       hostname: hostname(),
@@ -265,7 +285,13 @@ export async function inspectMachineDoctor(
     },
     git: probeGit(canonical),
     gpu: probeGpu(),
-    sandbox: probeSandboxCapabilities(),
+    sandbox,
+    isolation_assessment: {
+      status: isolationStatus,
+      required_mode_supported: sandbox.bwrap && sandbox.bwrapNet,
+      legacy_auto_degraded: !(sandbox.bwrap && sandbox.bwrapNet),
+      remediation: isolationRemediation,
+    },
     python: probePython(canonical),
     remote_approval: probeRemoteTrustStore(),
     daemon,

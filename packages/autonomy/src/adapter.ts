@@ -35,7 +35,7 @@ export type AgentTurnEvent =
   | { type: 'message'; text: string; timestamp: string }
   | { type: 'tool_call'; callId?: string; name: string; status?: string; input?: unknown; timestamp: string }
   | { type: 'tool_result'; callId?: string; name?: string; output?: unknown; timestamp: string }
-  | { type: 'permission'; requestId?: string | number; action: string; allowed: boolean; reason: string; timestamp: string }
+  | { type: 'permission'; requestId?: string | number; callId?: string; action: string; allowed: boolean; reason: string; timestamp: string }
   | { type: 'status'; state: string; detail?: string; timestamp: string };
 
 export interface AgentTurnAttachment {
