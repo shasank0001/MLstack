@@ -594,6 +594,15 @@ export class CodexAppServerAdapter implements AgentAdapter {
     let forceCloseTimer: ReturnType<typeof setTimeout> | null = null;
     const approvedItemIds = new Set<string>();
     const protectedBefore = snapshotProtectedFileDigests(request.worktreeDir, request.permissions.immutable_paths);
+    const policyFailure = (): AgentTurnResult | null => {
+      const changed = findMutatedProtectedPath(request.worktreeDir, protectedBefore);
+      if (!policyViolation && !changed) return null;
+      return {
+        summary: policyViolation ? `Codex turn blocked: ${policyViolation}`
+          : `Codex turn failed: immutable path "${changed}" was modified in violation of MLStack host policy.`,
+        status: 'failed', failure_kind: 'policy', transcriptRef: maybeSaveTranscript(), events,
+      };
+    };
 
     let resolveTurnDone: (outcome: { status: string; error?: string; text?: string }) => void = () => {};
     let rejectTurnDone: (err: Error) => void = () => {};
@@ -992,14 +1001,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
         }),
       ]);
 
-      if (policyViolation) {
-        return {
-          summary: `Codex turn blocked: ${policyViolation}`,
-          status: 'failed', failure_kind: 'policy',
-          transcriptRef: maybeSaveTranscript(),
-          events,
-        };
-      }
+      const blocked = policyFailure();
+      if (blocked) return blocked;
       if (timedOut) {
         return {
           summary: `Codex turn timed out after ${request.timeout}s`,
@@ -1012,15 +1015,6 @@ export class CodexAppServerAdapter implements AgentAdapter {
         return {
           summary: 'Codex turn cancelled',
           status: 'cancelled',
-          transcriptRef: maybeSaveTranscript(),
-          events,
-        };
-      }
-      const mutatedImmutable = findMutatedProtectedPath(request.worktreeDir, protectedBefore);
-      if (mutatedImmutable) {
-        return {
-          summary: `Codex turn failed: immutable path "${mutatedImmutable}" was modified in violation of MLStack host policy.`,
-          status: 'failed',
           transcriptRef: maybeSaveTranscript(),
           events,
         };
@@ -1061,14 +1055,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
       if (error instanceof UnsupportedAttachmentError) {
         throw error;
       }
-      if (policyViolation) {
-        return {
-          summary: `Codex turn blocked: ${policyViolation}`,
-          status: 'failed', failure_kind: 'policy',
-          transcriptRef: maybeSaveTranscript(),
-          events,
-        };
-      }
+      const blocked = policyFailure();
+      if (blocked) return blocked;
       if (timedOut || error instanceof AcpTimeoutError) {
         return {
           summary: `Codex turn timed out after ${request.timeout}s`,
