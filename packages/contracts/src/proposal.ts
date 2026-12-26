@@ -1,33 +1,35 @@
 import type { JobKind } from './status.js';
-import type { OptimizationDirection, Protocol, SplitRole, CheckpointRef } from './protocol.js';
+import {
+  EXPERIMENT_PURPOSES,
+  REPEAT_PERMITTED_PURPOSES,
+  evaluateStartupCheckReport,
+  validateStartupCheckSpec,
+  type CheckpointRef,
+  type ExperimentPurpose,
+  type OptimizationDirection,
+  type ProposalPrimitive,
+  type Protocol,
+  type SplitRole,
+  type StartupCheckExpectations,
+  type StartupCheckMismatch,
+  type StartupCheckObserved,
+  type StartupCheckReport,
+  type StartupCheckSpec,
+} from './protocol.js';
 
-export type ExperimentPurpose =
-  | 'baseline'
-  | 'exploration'
-  | 'repair'
-  | 'replication'
-  | 'confirmation'
-  | 'ablation'
-  | 'eval';
-
-export const EXPERIMENT_PURPOSES: readonly ExperimentPurpose[] = [
-  'baseline',
-  'exploration',
-  'repair',
-  'replication',
-  'confirmation',
-  'ablation',
-  'eval',
-] as const;
-
-export const REPEAT_PERMITTED_PURPOSES: ReadonlySet<ExperimentPurpose> = new Set([
-  'baseline',
-  'replication',
-  'confirmation',
-  'eval',
-]);
-
-export type ProposalPrimitive = string | number | boolean;
+export {
+  EXPERIMENT_PURPOSES,
+  REPEAT_PERMITTED_PURPOSES,
+  evaluateStartupCheckReport,
+  validateStartupCheckSpec,
+  type ExperimentPurpose,
+  type ProposalPrimitive,
+  type StartupCheckExpectations,
+  type StartupCheckMismatch,
+  type StartupCheckObserved,
+  type StartupCheckReport,
+  type StartupCheckSpec,
+};
 
 export interface StudyParameterSpec {
   type: 'number' | 'integer' | 'boolean' | 'string';
@@ -44,48 +46,6 @@ export interface StudyParameterSpec {
 }
 
 export type StudyParameterSchema = Record<string, StudyParameterSpec>;
-
-export interface StartupCheckExpectations {
-  model?: string | Record<string, ProposalPrimitive>;
-  optimizer?: string | Record<string, ProposalPrimitive>;
-  scheduler?: string | Record<string, ProposalPrimitive>;
-  parameters?: Record<string, ProposalPrimitive>;
-}
-
-export interface StartupCheckSpec {
-  enabled: boolean;
-  command?: string[];
-  timeout_seconds?: number;
-  expected?: StartupCheckExpectations;
-  stop_on_mismatch?: boolean;
-}
-
-export interface StartupCheckMismatch {
-  field: string;
-  expected: unknown;
-  observed: unknown;
-  message: string;
-}
-
-export interface StartupCheckObserved {
-  model?: string | Record<string, unknown> | null;
-  optimizer?: string | Record<string, unknown> | null;
-  scheduler?: string | Record<string, unknown> | null;
-  parameters?: Record<string, unknown> | null;
-  batch_loss?: number | null;
-  grad_norm?: number | null;
-  estimated_vram_mib?: number | null;
-}
-
-export interface StartupCheckReport {
-  schema_version: 1;
-  status: 'verified' | 'mismatch' | 'unverified' | 'error';
-  checked_at: string;
-  observed?: StartupCheckObserved;
-  mismatches: StartupCheckMismatch[];
-  unverified_fields: string[];
-  error?: string | null;
-}
 
 export type ProposalIssueCode =
   | 'invalid_proposal_shape'
@@ -255,111 +215,6 @@ function isPrimitive(value: unknown): value is ProposalPrimitive {
   );
 }
 
-function validateExpectationValue(value: unknown, field: string): string | Record<string, ProposalPrimitive> {
-  if (typeof value === 'string') {
-    if (!value.trim()) throw new Error(`${field} must be a nonempty string or primitive map`);
-    return value.trim();
-  }
-  if (!isPlainObject(value)) {
-    throw new Error(`${field} must be a string or plain object of primitive values`);
-  }
-  const entries = Object.entries(value);
-  if (entries.length === 0 || entries.length > 64) {
-    throw new Error(`${field} object must contain between 1 and 64 entries`);
-  }
-  const out: Record<string, ProposalPrimitive> = {};
-  for (const [k, v] of entries.sort(([a], [b]) => a.localeCompare(b))) {
-    if (!k.trim()) throw new Error(`${field} keys must be nonempty`);
-    if (!isPrimitive(v)) throw new Error(`${field}.${k} must be a finite number, string, or boolean`);
-    out[k.trim()] = v;
-  }
-  return out;
-}
-
-export function validateStartupCheckSpec(value: unknown): StartupCheckSpec {
-  if (!isPlainObject(value)) {
-    throw new Error('startup_check must be an object');
-  }
-  const allowed = new Set(['enabled', 'command', 'timeout_seconds', 'expected', 'stop_on_mismatch']);
-  for (const key of Object.keys(value)) {
-    if (!allowed.has(key)) throw new Error(`Unknown startup_check field: ${key}`);
-  }
-  if (typeof value.enabled !== 'boolean') {
-    throw new Error('startup_check.enabled must be a boolean');
-  }
-  let command: string[] | undefined;
-  if (value.command !== undefined) {
-    if (
-      !Array.isArray(value.command) ||
-      value.command.length === 0 ||
-      value.command.some(x => typeof x !== 'string' || !x || x.includes('\0'))
-    ) {
-      throw new Error('startup_check.command must be a nonempty array of strings without NUL characters');
-    }
-    command = [...value.command];
-  }
-  let timeout_seconds: number | undefined;
-  if (value.timeout_seconds !== undefined) {
-    if (
-      typeof value.timeout_seconds !== 'number' ||
-      !Number.isInteger(value.timeout_seconds) ||
-      value.timeout_seconds < 1 ||
-      value.timeout_seconds > 300
-    ) {
-      throw new Error('startup_check.timeout_seconds must be an integer between 1 and 300');
-    }
-    timeout_seconds = value.timeout_seconds;
-  }
-  let stop_on_mismatch: boolean | undefined;
-  if (value.stop_on_mismatch !== undefined) {
-    if (typeof value.stop_on_mismatch !== 'boolean') {
-      throw new Error('startup_check.stop_on_mismatch must be a boolean');
-    }
-    stop_on_mismatch = value.stop_on_mismatch;
-  }
-  let expected: StartupCheckExpectations | undefined;
-  if (value.expected !== undefined) {
-    if (!isPlainObject(value.expected)) {
-      throw new Error('startup_check.expected must be an object');
-    }
-    const expAllowed = new Set(['model', 'optimizer', 'scheduler', 'parameters']);
-    for (const key of Object.keys(value.expected)) {
-      if (!expAllowed.has(key)) throw new Error(`Unknown startup_check.expected field: ${key}`);
-    }
-    expected = {};
-    if (value.expected.model !== undefined) {
-      expected.model = validateExpectationValue(value.expected.model, 'startup_check.expected.model');
-    }
-    if (value.expected.optimizer !== undefined) {
-      expected.optimizer = validateExpectationValue(value.expected.optimizer, 'startup_check.expected.optimizer');
-    }
-    if (value.expected.scheduler !== undefined) {
-      expected.scheduler = validateExpectationValue(value.expected.scheduler, 'startup_check.expected.scheduler');
-    }
-    if (value.expected.parameters !== undefined) {
-      if (!isPlainObject(value.expected.parameters)) {
-        throw new Error('startup_check.expected.parameters must be a plain object of primitive values');
-      }
-      const params: Record<string, ProposalPrimitive> = {};
-      for (const [k, v] of Object.entries(value.expected.parameters).sort(([a], [b]) => a.localeCompare(b))) {
-        if (!k.trim()) throw new Error('startup_check.expected.parameters keys must be nonempty');
-        if (!isPrimitive(v)) {
-          throw new Error(`startup_check.expected.parameters.${k} must be a finite number, string, or boolean`);
-        }
-        params[k.trim()] = v;
-      }
-      expected.parameters = params;
-    }
-  }
-  return {
-    enabled: value.enabled,
-    ...(command ? { command } : {}),
-    ...(timeout_seconds !== undefined ? { timeout_seconds } : {}),
-    ...(expected && Object.keys(expected).length > 0 ? { expected } : {}),
-    ...(stop_on_mismatch !== undefined ? { stop_on_mismatch } : {}),
-  };
-}
-
 export function validateStudyParameterSchema(raw: unknown): StudyParameterSchema {
   if (!isPlainObject(raw)) {
     throw new Error('parameter_schema must be a plain object mapping parameter names to specs');
@@ -443,140 +298,6 @@ function valuesMatch(expected: unknown, observed: unknown): boolean {
     return Math.abs(expected - observed) <= 1e-9 * Math.max(1, Math.abs(expected), Math.abs(observed));
   }
   return expected === observed;
-}
-
-/**
- * Pure comparator for an authorized startup-check report against declared expectations.
- * Stops on observable mismatches and explicitly marks missing/unreported fields as unverified.
- */
-export function evaluateStartupCheckReport(
-  rawObserved: unknown,
-  expected: StartupCheckExpectations | undefined,
-  checkedAt = new Date().toISOString(),
-): StartupCheckReport {
-  if (!isPlainObject(rawObserved)) {
-    const missing: string[] = [];
-    if (expected?.model !== undefined) missing.push('model');
-    if (expected?.optimizer !== undefined) missing.push('optimizer');
-    if (expected?.scheduler !== undefined) missing.push('scheduler');
-    if (expected?.parameters) {
-      for (const k of Object.keys(expected.parameters).sort()) missing.push(`parameters.${k}`);
-    }
-    if (missing.length === 0) missing.push('model', 'optimizer', 'scheduler');
-    return {
-      schema_version: 1,
-      status: 'unverified',
-      checked_at: checkedAt,
-      mismatches: [],
-      unverified_fields: missing,
-      error: null,
-    };
-  }
-
-  const observed: StartupCheckObserved = {
-    ...(rawObserved.model !== undefined ? { model: rawObserved.model as StartupCheckObserved['model'] } : {}),
-    ...(rawObserved.optimizer !== undefined ? { optimizer: rawObserved.optimizer as StartupCheckObserved['optimizer'] } : {}),
-    ...(rawObserved.scheduler !== undefined ? { scheduler: rawObserved.scheduler as StartupCheckObserved['scheduler'] } : {}),
-    ...(isPlainObject(rawObserved.parameters) ? { parameters: rawObserved.parameters } : {}),
-    ...(typeof rawObserved.batch_loss === 'number' && Number.isFinite(rawObserved.batch_loss) ? { batch_loss: rawObserved.batch_loss } : {}),
-    ...(typeof rawObserved.grad_norm === 'number' && Number.isFinite(rawObserved.grad_norm) ? { grad_norm: rawObserved.grad_norm } : {}),
-    ...(typeof rawObserved.estimated_vram_mib === 'number' && Number.isFinite(rawObserved.estimated_vram_mib) ? { estimated_vram_mib: rawObserved.estimated_vram_mib } : {}),
-  };
-
-  const mismatches: StartupCheckMismatch[] = [];
-  const unverified_fields: string[] = [];
-
-  const checkSection = (sectionName: 'model' | 'optimizer' | 'scheduler', expVal: string | Record<string, ProposalPrimitive> | undefined) => {
-    const obsVal = observed[sectionName];
-    if (expVal === undefined) {
-      if (obsVal === undefined || obsVal === null) unverified_fields.push(sectionName);
-      return;
-    }
-    if (obsVal === undefined || obsVal === null) {
-      unverified_fields.push(sectionName);
-      return;
-    }
-    if (typeof expVal === 'string') {
-      const obsStr = typeof obsVal === 'string'
-        ? obsVal
-        : isPlainObject(obsVal) && typeof obsVal.name === 'string'
-          ? obsVal.name
-          : isPlainObject(obsVal) && typeof obsVal.arch === 'string'
-            ? obsVal.arch
-            : null;
-      if (obsStr === null) {
-        unverified_fields.push(sectionName);
-      } else if (obsStr !== expVal) {
-        mismatches.push({
-          field: sectionName,
-          expected: expVal,
-          observed: obsStr,
-          message: `Startup check mismatch for ${sectionName}: expected ${JSON.stringify(expVal)}, observed ${JSON.stringify(obsStr)}.`,
-        });
-      }
-      return;
-    }
-    if (!isPlainObject(obsVal)) {
-      mismatches.push({
-        field: sectionName,
-        expected: expVal,
-        observed: obsVal,
-        message: `Startup check mismatch for ${sectionName}: expected object properties, observed ${JSON.stringify(obsVal)}.`,
-      });
-      return;
-    }
-    for (const [k, v] of Object.entries(expVal)) {
-      const obsField = obsVal[k];
-      if (obsField === undefined || obsField === null) {
-        unverified_fields.push(`${sectionName}.${k}`);
-      } else if (!valuesMatch(v, obsField)) {
-        mismatches.push({
-          field: `${sectionName}.${k}`,
-          expected: v,
-          observed: obsField,
-          message: `Startup check mismatch for ${sectionName}.${k}: expected ${JSON.stringify(v)}, observed ${JSON.stringify(obsField)}.`,
-        });
-      }
-    }
-  };
-
-  checkSection('model', expected?.model);
-  checkSection('optimizer', expected?.optimizer);
-  checkSection('scheduler', expected?.scheduler);
-
-  if (expected?.parameters) {
-    const obsParams = observed.parameters;
-    for (const [k, v] of Object.entries(expected.parameters)) {
-      const obsVal = obsParams?.[k];
-      if (obsVal === undefined || obsVal === null) {
-        unverified_fields.push(`parameters.${k}`);
-      } else if (!valuesMatch(v, obsVal)) {
-        mismatches.push({
-          field: `parameters.${k}`,
-          expected: v,
-          observed: obsVal,
-          message: `Startup check mismatch for parameters.${k}: expected ${JSON.stringify(v)}, observed ${JSON.stringify(obsVal)}.`,
-        });
-      }
-    }
-  }
-
-  const status: StartupCheckReport['status'] =
-    mismatches.length > 0
-      ? 'mismatch'
-      : unverified_fields.length > 0
-        ? 'unverified'
-        : 'verified';
-
-  return {
-    schema_version: 1,
-    status,
-    checked_at: checkedAt,
-    observed,
-    mismatches,
-    unverified_fields,
-    error: null,
-  };
 }
 
 /**

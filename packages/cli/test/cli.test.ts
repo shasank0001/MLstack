@@ -834,3 +834,103 @@ test('Phase 3: portable HTML5 report embeds provenance manifest, supports named 
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
+
+test('R1: mlctl run preview validates proposals side-effect-free and rejects unsupported execution fields on propose', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mlstack-cli-r1-preview-'));
+  try {
+    writeFileSync(join(dir, '.gitignore'), '.mlstack/\n');
+    writeFileSync(join(dir, 'train.mjs'), 'console.log("ok");\n');
+    writeFileSync(join(dir, 'eval.mjs'), '// immutable\n');
+    initGitRepo(dir);
+
+    const created = await runMlctl([
+      'study', 'create',
+      '--title', 'R1 CLI Preview',
+      '--hypothesis', 'Test CLI preview and proposal validation',
+      '--project', dir,
+      '--json',
+    ]);
+    const studyId = (created.output as { study: { id: string } }).study.id;
+
+    // 1. Read-only preview catches unsupported execution field `train_args` and returns corrections with zero DB mutations.
+    const badPreview = await runMlctl([
+      'run', 'preview',
+      '--study', studyId,
+      '--project', dir,
+      '--spec-json', JSON.stringify({
+        name: 'bad-cli-proposal',
+        purpose: 'exploration',
+        command: [process.execPath, 'train.mjs'],
+        metric: 'val_acc',
+        direction: 'maximize',
+        protocol: { dataset: 'synth', split: 'val', evaluation: 'top1' },
+        timeout_seconds: 30,
+        train_args: ['--lr', '0.1'],
+        hypothesis: 'Keep narrative metadata',
+      }),
+      '--json',
+    ]);
+    assert.equal(badPreview.code, 0);
+    const prevObj = (badPreview.output as {
+      preview: {
+        eligible: boolean;
+        errors: Array<{ code: string; field?: string }>;
+        corrections: string[];
+        annotations: { hypothesis?: string } | null;
+      };
+    }).preview;
+    assert.equal(prevObj.eligible, false);
+    assert.ok(prevObj.errors.some(e => e.code === 'unsupported_execution_field' && e.field === 'train_args'));
+    assert.ok(prevObj.corrections.length > 0);
+    assert.equal(prevObj.annotations?.hypothesis, 'Keep narrative metadata');
+
+    // Verify preview created zero runs.
+    const runsAfterPreview = await runMlctl(['runs', '--study', studyId, '--project', dir, '--json']);
+    assert.equal((runsAfterPreview.output as { runs: unknown[] }).runs.length, 0);
+
+    // 2. Proposing with unsupported execution field fails with actionable error.
+    await assert.rejects(
+      () =>
+        runMlctl([
+          'run', 'propose',
+          '--study', studyId,
+          '--project', dir,
+          '--spec-json', JSON.stringify({
+            name: 'bad-propose',
+            command: [process.execPath, 'train.mjs'],
+            metric: 'val_acc',
+            direction: 'maximize',
+            protocol: { dataset: 'synth', split: 'val', evaluation: 'top1' },
+            timeout_seconds: 30,
+            overrides: { lr: 0.1 },
+          }),
+        ]),
+      /Unsupported execution field "overrides"/,
+    );
+
+    // 3. Valid v2 proposal with prose metadata succeeds and stores annotations separately from spec.
+    const okPropose = await runMlctl([
+      'run', 'propose',
+      '--study', studyId,
+      '--project', dir,
+      '--spec-json', JSON.stringify({
+        name: 'good-baseline',
+        purpose: 'baseline',
+        command: [process.execPath, 'train.mjs'],
+        metric: 'val_acc',
+        direction: 'maximize',
+        protocol: { dataset: 'synth', split: 'val', evaluation: 'top1' },
+        timeout_seconds: 30,
+        seed: 1,
+        hypothesis: 'Establish baseline',
+      }),
+      '--json',
+    ]);
+    assert.equal(okPropose.code, 0);
+    const run = (okPropose.output as { run: { spec: { purpose?: string }; annotations?: { hypothesis?: string } } }).run;
+    assert.equal(run.spec.purpose, 'baseline');
+    assert.equal(run.annotations?.hypothesis, 'Establish baseline');
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});

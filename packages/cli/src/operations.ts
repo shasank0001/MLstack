@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
+import { validateExperimentProposal } from '@mlstack/contracts';
 import {
   adoptBaselineRun,
   applyRetentionPolicy,
@@ -28,6 +29,7 @@ import {
   prepareStudyApproval,
   prepareStudyRunApply,
   prepareStudyUnlockApproval,
+  previewExperimentProposal,
   promoteCandidate,
   propose,
   proposeStudyUnlock,
@@ -40,6 +42,7 @@ import {
   type RejectStudyUnlockOptions,
   requestCancellation,
   resolveConfiguredSinks,
+  resolveParentReference,
   resolveStudyConcurrency,
   resumeStudy,
   runDirectory,
@@ -51,7 +54,9 @@ import {
   Store,
   studyBudgetUsage,
   type ApplyStudyRunResult,
+  type ExperimentProposalPreview,
   type Job,
+  type PreviewProposalOptions,
   type Run,
   type Study,
 } from '@mlstack/engine';
@@ -380,6 +385,15 @@ export function opSaveCheckpoint(store: Store, runId: string, step: number, sour
   return saveCheckpoint(store, runId, step, sourcePath);
 }
 
+export function opPreviewRun(
+  store: Store,
+  studyId: string,
+  proposal: unknown,
+  options: PreviewProposalOptions = {},
+): ExperimentProposalPreview {
+  return previewExperimentProposal(store, studyId, proposal, options);
+}
+
 export function opProposeRun(
   store: Store,
   studyId: string,
@@ -387,10 +401,37 @@ export function opProposeRun(
   options: { autonomousMode?: boolean } = {},
 ): Run {
   const study = store.study(studyId);
+  const validated = validateExperimentProposal(specObj, {
+    parameterSchema: study.config?.parameter_schema ?? null,
+    mutablePaths: study.config?.mutable_paths,
+    requireName: true,
+  });
+  if (!validated.ok || !validated.proposal) {
+    const details = validated.errors
+      .map(e => (e.correction ? `${e.message} (${e.correction})` : e.message))
+      .join('; ');
+    throw new Error(details || 'Invalid experiment proposal');
+  }
+  const normalized = { ...validated.proposal };
+  const rawParentRef = normalized.parent_run_id ?? normalized.parent_ref ?? normalized.baseline_run_id ?? null;
+  if (rawParentRef) {
+    const parentLookup = resolveParentReference(store, study, rawParentRef);
+    if (parentLookup.error) {
+      throw new Error(
+        parentLookup.error.correction
+          ? `${parentLookup.error.message} (${parentLookup.error.correction})`
+          : parentLookup.error.message,
+      );
+    }
+    if (parentLookup.resolved.run_id) {
+      normalized.parent_run_id = parentLookup.resolved.run_id;
+    }
+  }
   const useAutonomous = options.autonomousMode ?? true;
-  return useAutonomous && study.mode === 'autonomous'
-    ? prepareAutonomousRun(store, studyId, specObj as Parameters<typeof prepareAutonomousRun>[2])
-    : propose(store, studyId, specObj);
+  if (useAutonomous && study.mode === 'autonomous') {
+    return prepareAutonomousRun(store, studyId, normalized as Parameters<typeof prepareAutonomousRun>[2]);
+  }
+  return propose(store, studyId, normalized, { annotations: normalized.annotations ?? null });
 }
 
 export async function opApproveRun(

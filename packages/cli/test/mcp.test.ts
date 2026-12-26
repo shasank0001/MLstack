@@ -171,6 +171,7 @@ test('mlctl mcp stdio enforces tool allowlist, stdout purity, project_root pin, 
       'mlstack_study_create',
       'mlstack_study_control',
       'mlstack_study_protocol_change_propose',
+      'mlstack_run_preview',
       'mlstack_run_propose',
       'mlstack_run_show',
       'mlstack_run_tree',
@@ -1058,7 +1059,48 @@ test('Phase 8A.1: read-only MCP tools (doctor, study_show, run_tree, run_metrics
       const byName = new Map(tools.map(t => [t.name, t]));
       assert.deepEqual(byName.get('mlstack_run_metrics')?._meta.ui.visibility, ['model', 'app']);
       assert.deepEqual(byName.get('mlstack_report_data')?._meta.ui.visibility, ['model', 'app']);
+      assert.deepEqual(byName.get('mlstack_run_preview')?._meta.ui.visibility, ['model', 'app']);
+      assert.equal(byName.get('mlstack_run_preview')?.annotations.readOnlyHint, true);
       assert.deepEqual(byName.get('mlstack_run_propose')?._meta.ui.visibility, ['model']);
+
+      // Verify mlstack_run_preview returns actionable field-specific corrections for unsupported execution fields without mutating state.
+      const prevRes = await client.request('tools/call', {
+        name: 'mlstack_run_preview',
+        arguments: {
+          project_root: project,
+          study_id: studyId,
+          proposal: {
+            name: 'bad-args-preview',
+            purpose: 'exploration',
+            seed: 9,
+            args: ['--width-mult', '2.0'],
+            hypothesis: 'Should reject args while keeping hypothesis as metadata',
+          },
+        },
+      });
+      const prevPayload = prevRes.result as {
+        isError: boolean;
+        structuredContent: {
+          preview: {
+            eligible: boolean;
+            errors: Array<{ code: string; field?: string }>;
+            corrections: string[];
+            annotations: { hypothesis?: string } | null;
+          };
+        };
+      };
+      assert.equal(prevPayload.isError, false);
+      assert.equal(prevPayload.structuredContent.preview.eligible, false);
+      assert.ok(
+        prevPayload.structuredContent.preview.errors.some(
+          e => e.code === 'unsupported_execution_field' && e.field === 'args',
+        ),
+      );
+      assert.ok(prevPayload.structuredContent.preview.corrections.length > 0);
+      assert.equal(
+        prevPayload.structuredContent.preview.annotations?.hypothesis,
+        'Should reject args while keeping hypothesis as metadata',
+      );
       assert.deepEqual(byName.get('mlstack_study_show')?._meta.ui.visibility, ['model', 'app']);
 
       // 1. mlstack_doctor

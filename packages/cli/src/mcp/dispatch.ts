@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { validateSpec, type SteeringNote } from '@mlstack/contracts';
+import { validateExperimentProposal, validateSpec, type SteeringNote } from '@mlstack/contracts';
 import {
   assertNoSecretPathSegments,
   comparisonFacts,
@@ -40,6 +40,7 @@ import {
   opListRuns,
   opListStudyReports,
   opPauseStudy,
+  opPreviewRun,
   opProposeRun,
   opProposeStudyUnlock,
   opResumeStudy,
@@ -847,35 +848,58 @@ export async function dispatchMcpRequest(
         });
       }
 
+      case 'mlstack_run_preview': {
+        const resolved = await host.resolveProject(args);
+        const studyId = typeof args.study_id === 'string' ? args.study_id.trim() : '';
+        if (!studyId) return errTool('study_id is required');
+        if (!args.proposal || typeof args.proposal !== 'object' || Array.isArray(args.proposal)) {
+          return errTool('proposal must be a JSON object');
+        }
+        const preview = host.withReadStore(resolved.projectRoot, store =>
+          opPreviewRun(store, studyId, args.proposal),
+        );
+        return okTool({
+          project_root: resolved.projectRoot,
+          preview,
+        });
+      }
+
       case 'mlstack_run_propose': {
         const resolved = await host.resolveProject(args);
         const studyId = typeof args.study_id === 'string' ? args.study_id.trim() : '';
         if (!studyId) return errTool('study_id is required');
-        const spec = validateSpec({
-          name: args.name,
-          command: args.command,
-          ...(args.eval_command !== undefined ? { eval_command: args.eval_command } : {}),
-          metric: args.metric,
-          direction: args.direction,
-          protocol: args.protocol,
-          timeout_seconds: args.timeout_seconds ?? 300,
-          ...(args.metrics_file !== undefined ? { metrics_file: args.metrics_file } : {}),
-          ...(args.metrics_regex !== undefined ? { metrics_regex: args.metrics_regex } : {}),
-          ...(args.artifacts !== undefined ? { artifacts: args.artifacts } : {}),
-          ...(args.source_files !== undefined ? { source_files: args.source_files } : {}),
-          ...(args.seed !== undefined ? { seed: args.seed } : {}),
-          ...(args.parent_run_id !== undefined ? { parent_run_id: args.parent_run_id } : {}),
-        });
-        const { proposed, remoteApproval } = host.withWriteStore(resolved.projectRoot, store => {
-          const p = opProposeRun(store, studyId, spec as unknown as Record<string, unknown>, {
-            autonomousMode: false,
-          });
+        const { project_root: _pr, study_id: _sid, ...proposalPayload } = args;
+        const validated = validateExperimentProposal(
+          {
+            ...proposalPayload,
+            timeout_seconds: args.timeout_seconds ?? 300,
+          },
+          { requireName: true },
+        );
+        if (!validated.ok || !validated.proposal) {
+          const msg = validated.errors
+            .map(e => (e.correction ? `${e.message} (${e.correction})` : e.message))
+            .join('; ');
+          return errTool(msg || 'Invalid run proposal');
+        }
+        const spec = validateSpec(validated.proposal);
+        const { proposed, preview, remoteApproval } = host.withWriteStore(resolved.projectRoot, store => {
+          const prev = opPreviewRun(store, studyId, { ...validated.proposal });
+          const p = opProposeRun(
+            store,
+            studyId,
+            {
+              ...spec,
+              ...(validated.proposal!.annotations ? { annotations: validated.proposal!.annotations } : {}),
+            } as unknown as Record<string, unknown>,
+            { autonomousMode: false },
+          );
           const remote = maybeMintRemoteApproval(store, {
             action: 'run_launch',
             targetId: p.id,
             studyId: p.study_id,
           });
-          return { proposed: p, remoteApproval: remote };
+          return { proposed: p, preview: prev, remoteApproval: remote };
         });
         const approveAndLaunchArgv = [
           process.execPath,
@@ -922,6 +946,15 @@ export async function dispatchMcpRequest(
           command: proposed.spec.command,
           ...(proposed.spec.eval_command ? { eval_command: proposed.spec.eval_command } : {}),
           source_digest: proposed.provenance?.source_digest ?? null,
+          preview: {
+            eligible: preview.eligible,
+            classification: preview.classification,
+            resolved_parent_id: preview.resolved_parent.run_id,
+            errors: preview.errors,
+            warnings: preview.warnings,
+            corrections: preview.corrections,
+            duplicate_matches: preview.duplicate_matches,
+          },
           human_approval: {
             required: true,
             argv: approveAndLaunchArgv,

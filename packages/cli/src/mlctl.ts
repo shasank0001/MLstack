@@ -49,6 +49,7 @@ import {
   opListStudies,
   opListStudyReports,
   opPauseStudy,
+  opPreviewRun,
   opPromoteCandidate,
   opProposeRun,
   opProposeStudyUnlock,
@@ -110,7 +111,8 @@ Commands (read-only commands read .mlstack/ledger.db directly in WAL mode):
   mlctl profile list
   mlctl dataset inspect <path> [--label <col>] [--no-cache]  (alias: mlctl inspect <path>)
   mlctl run import --study <study_id> (--file <json> | --spec-json <json>)
-  mlctl run propose --study <study_id> (--spec <file> | --spec-json <json> | --name <n> [--command-json <json>] [--metric <m>] [--direction maximize|minimize] [--metrics-regex <json>] [--metrics-file <path>] [--parent <id>] [--seed <int>] [--timeout <sec>] [--artifacts <a,b>])
+  mlctl run preview --study <study_id> (--spec <file> | --spec-json <json> | --name <n> [--purpose <p>] [--parent <id|alias>] [--seed <int>] [--parameters-json <json>] [--repeat-reason <text>])
+  mlctl run propose --study <study_id> (--spec <file> | --spec-json <json> | --name <n> [--purpose <p>] [--command-json <json>] [--metric <m>] [--direction maximize|minimize] [--metrics-regex <json>] [--metrics-file <path>] [--parent <id|alias>] [--seed <int>] [--parameters-json <json>] [--repeat-reason <text>] [--timeout <sec>] [--artifacts <a,b>])
   mlctl run approve <run_id> --dialog [--launch]
   mlctl run launch <run_id>
   mlctl run wait <run_id> [--timeout <sec>]
@@ -394,6 +396,10 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
       file: { type: 'string' },
       name: { type: 'string' },
       parent: { type: 'string' },
+      purpose: { type: 'string' },
+      'parameters-json': { type: 'string' },
+      'repeat-reason': { type: 'string' },
+      'annotations-json': { type: 'string' },
       'split-digest': { type: 'string' },
       'split-role': { type: 'string' },
       status: { type: 'string' },
@@ -724,7 +730,7 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
     (cmd === 'sink' && (sub === 'list' || sub === 'status')) ||
     (cmd === 'challenge' && sub === 'show') ||
     (cmd === 'study' && (sub === 'list' || sub === 'show' || sub === 'readiness' || sub === 'step' || sub === 'candidates' || sub === 'report' || sub === 'decision' || (sub === 'prune' && values['dry-run']) || (sub === 'promote' && values['dry-run']))) ||
-    (cmd === 'run' && (sub === 'show' || sub === 'wait'));
+    (cmd === 'run' && (sub === 'show' || sub === 'wait' || sub === 'preview'));
 
   const humanConfirm = makeHumanConfirm(
     { yes: values.yes, dialog: values.dialog, dialogRunner: options.dialogRunner },
@@ -909,6 +915,7 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
             }
             return { code: 0, output: { run: opImportRun(store, studyId, payload) } };
           }
+          case 'preview':
           case 'propose': {
             const studyId = required(values.study, '--study');
             let specObj: Record<string, unknown>;
@@ -919,9 +926,12 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
             } else if (values.name) {
               const command = values['command-json'] ? JSON.parse(values['command-json']) : undefined;
               const metricsRegex = values['metrics-regex'] ? JSON.parse(values['metrics-regex']) : undefined;
+              const parameters = values['parameters-json'] ? JSON.parse(values['parameters-json']) : undefined;
+              const annotations = values['annotations-json'] ? JSON.parse(values['annotations-json']) : undefined;
               const hasExplicitProtocol = values.dataset !== undefined || values.split !== undefined || values.evaluation !== undefined;
               specObj = {
                 name: values.name,
+                ...(values.purpose ? { purpose: values.purpose } : {}),
                 ...(command !== undefined ? { command } : {}),
                 ...(values.metric ? { metric: values.metric } : {}),
                 ...(values.direction ? { direction: values.direction } : {}),
@@ -941,14 +951,20 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
                     : {}),
                 ...(values['metrics-file'] ? { metrics_file: values['metrics-file'] } : {}),
                 ...(metricsRegex !== undefined ? { metrics_regex: metricsRegex } : {}),
-                ...(values.parent ? { parent_run_id: values.parent } : {}),
+                ...(values.parent ? { parent_ref: values.parent } : {}),
                 ...(values.seed !== undefined ? { seed: parseIntFlag(values.seed, '--seed', -2147483648) } : {}),
+                ...(parameters !== undefined ? { parameters } : {}),
+                ...(values['repeat-reason'] ? { repeat_reason: values['repeat-reason'] } : {}),
+                ...(annotations !== undefined ? { annotations } : {}),
                 ...(values.artifacts ? { artifacts: values.artifacts.split(',').map(s => s.trim()).filter(Boolean) } : {}),
                 ...(values['split-digest'] ? { split_digest: values['split-digest'] } : {}),
                 ...(values['split-role'] ? { split_role: values['split-role'] } : {}),
               };
             } else {
               throw new Error('Missing required argument: --spec, --spec-json, or --name');
+            }
+            if (sub === 'preview') {
+              return { code: 0, output: { preview: opPreviewRun(store, studyId, specObj) } };
             }
             return { code: 0, output: { run: opProposeRun(store, studyId, specObj) } };
           }

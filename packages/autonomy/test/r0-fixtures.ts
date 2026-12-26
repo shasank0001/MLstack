@@ -489,7 +489,7 @@ export const R0_FRESH_CASES: readonly R0ExperimentFixtureCase[] = [
         expected: { parameters: { mixup_alpha: 0.2 } },
       },
     },
-    actual_patches: [{ file: 'config.json', search: '"mixup_alpha": 0.0', replace: '"mixup_alpha": 0.2' }],
+    actual_patches: [{ file: 'config.json', search: '"mixup_alpha": 0', replace: '"mixup_alpha": 0.2' }],
     effective_command: R0_BERU_COMMAND_TEMPLATE,
     observed_startup_params: { mixup_alpha: 0.0 },
     current_behavior: {

@@ -1,8 +1,7 @@
 import type { RunDiagnostics } from './diagnostics.js';
 import type { ArtifactCapture, CheckpointRef, DiffStats, EvidenceRef, Provenance } from './evidence.js';
 import { validateMetrics, type MetricPoint, type RunSummaryMetrics } from './metrics.js';
-import { validateProtocol, type OptimizationDirection, type Protocol, type RunSpec, type SplitRole } from './protocol.js';
-import type { StartupCheckReport } from './proposal.js';
+import { validateProtocol, type OptimizationDirection, type Protocol, type RunSpec, type SplitRole, type StartupCheckReport } from './protocol.js';
 import type { EvidenceProvenance, IngestionStatus, RunKind, RunStatus, StudyMode, StudyStatus } from './status.js';
 
 export interface Project {

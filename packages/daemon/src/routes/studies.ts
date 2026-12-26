@@ -15,6 +15,7 @@ import {
   opListStudies,
   opListStudyReports,
   opPauseStudy,
+  opPreviewRun,
   opResumeStudy,
   opRunTree,
   opShowStudy,
@@ -116,6 +117,20 @@ export async function handleStudyRoutes(
       }
       return opCompareRuns(store, baselineIds, candidateIds, { aggregation: agg });
     }));
+    return true;
+  }
+
+  const previewMatch = /^\/api\/studies\/([^/]+)\/runs\/preview$/.exec(pathname);
+  if (previewMatch && method === 'POST') {
+    checkRead(ctx, session);
+    const studyId = decodeSegment(previewMatch[1]!);
+    const body = await readJsonBody(req);
+    const rawProposal =
+      body.proposal && typeof body.proposal === 'object' && !Array.isArray(body.proposal)
+        ? body.proposal
+        : body;
+    const preview = ctx.withReadStore(store => opPreviewRun(store, studyId, rawProposal));
+    sendJson(res, 200, { preview });
     return true;
   }
 

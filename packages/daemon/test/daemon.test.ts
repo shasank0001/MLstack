@@ -967,4 +967,25 @@ test('Phase 3: daemon report-evidence, report-html (JSON-only), and report-save 
   assert.equal('out_path' in saveJson, false, 'must not expose absolute host path');
   assert.equal(saveJson.saved_reports.length, 1);
   assert.ok(saveJson.saved_reports[0]!.file_name.endsWith('-milestone_1.html'));
+
+  // R1: Read-only POST /api/studies/:id/runs/preview works with read scope (remote-monitor) and never mutates ledger.
+  const previewRes = await fetch(`${handle.url}/api/studies/${studyId}/runs/preview`, {
+    method: 'POST',
+    headers: { 'X-MLStack-Token': remote.token, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      proposal: {
+        name: 'daemon-preview-bad',
+        purpose: 'exploration',
+        seed: 42,
+        args: ['--width-mult', '2.0'],
+      },
+    }),
+  });
+  assert.equal(previewRes.status, 200);
+  const previewJson = (await previewRes.json()) as {
+    preview: { eligible: boolean; errors: Array<{ code: string; field?: string }>; corrections: string[] };
+  };
+  assert.equal(previewJson.preview.eligible, false);
+  assert.ok(previewJson.preview.errors.some(e => e.code === 'unsupported_execution_field' && e.field === 'args'));
+  assert.ok(previewJson.preview.corrections.length > 0);
 });

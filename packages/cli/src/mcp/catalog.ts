@@ -342,6 +342,31 @@ export function buildCoreMcpTools(options: {
       ),
     },
     {
+      name: 'mlstack_run_preview',
+      description:
+        'Side-effect-free preflight preview for an experiment proposal: resolves parent aliases to immutable IDs, checks source/config diff vs parent, detects queued and completed duplicates, validates parameters and unsupported execution fields, and reports evaluator, dataset, limits, and free slots (read-only; never mutates ledger or executes project code).',
+      requiredScope: 'read',
+      annotations: {
+        title: 'Preview Experiment Proposal',
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+      },
+      _meta: { ui: { visibility: ['model', 'app'] } },
+      inputSchema: withProjectRootSchema(
+        reqRoot,
+        {
+          study_id: { type: 'string', description: 'Target study ID.' },
+          proposal: {
+            type: 'object',
+            description:
+              'Versioned proposal object ({ name, purpose, parent_run_id/parent, seed, parameters, mutable_edits, repeat_reason, annotations, startup_check, ... }).',
+          },
+        },
+        ['study_id', 'proposal'],
+      ),
+    },
+    {
       name: 'mlstack_run_propose',
       description:
         'Propose a managed experiment run in the ledger and return the human-approval command. Never approves or launches execution.',
@@ -358,6 +383,10 @@ export function buildCoreMcpTools(options: {
         {
           study_id: { type: 'string' },
           name: { type: 'string' },
+          purpose: {
+            type: 'string',
+            enum: ['baseline', 'exploration', 'repair', 'replication', 'confirmation', 'ablation', 'eval'],
+          },
           command: { type: 'array', items: { type: 'string' }, minItems: 1 },
           eval_command: { type: 'array', items: { type: 'string' } },
           metric: { type: 'string' },
@@ -378,6 +407,10 @@ export function buildCoreMcpTools(options: {
           source_files: { type: 'array', items: { type: 'string' } },
           seed: { type: 'integer' },
           parent_run_id: { type: 'string' },
+          parameters: { type: 'object' },
+          repeat_reason: { type: 'string' },
+          annotations: { type: 'object' },
+          startup_check: { type: 'object' },
         },
         ['study_id', 'name', 'command', 'metric', 'direction', 'protocol'],
       ),
