@@ -21,7 +21,10 @@ import {
 } from 'node:fs';
 import { homedir, hostname } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { resolveHostMachineId } from './backend.js';
 import type { Store } from './store.js';
+
+export { resolveHostMachineId };
 import {
   approveAndLaunchInteractiveRun,
   prepareInteractiveRunLaunch,
@@ -72,25 +75,6 @@ interface StoredRemoteChallenge {
   consumed_by_fingerprint: string | null;
   superseded_at?: string | null;
   superseded_by_challenge_id?: string | null;
-}
-
-/**
- * Resolve a deterministic host machine identity combining hostname with a SHA-256 prefix of
- * Linux `/etc/machine-id` when available, falling back cleanly to `hostname()`.
- */
-export function resolveHostMachineId(): string {
-  const host = hostname();
-  try {
-    if (existsSync('/etc/machine-id')) {
-      const raw = readFileSync('/etc/machine-id', 'utf8').trim();
-      if (raw.length >= 16) {
-        return `${host}:${sha256Hex(raw).slice(0, 12)}`;
-      }
-    }
-  } catch {
-    /* Fall back cleanly to hostname when /etc/machine-id is unavailable. */
-  }
-  return host;
 }
 
 export interface SignedApprovalReceipt {
@@ -495,8 +479,23 @@ export function formatRemoteChallengeReview(
   }
   if (typeof b.max_runs === 'number' || typeof b.max_wall_time_sec === 'number') {
     lines.push(
-      `Budgets:         max_runs=${String(b.max_runs ?? 'n/a')}, max_wall_time_sec=${String(b.max_wall_time_sec ?? 'n/a')}, max_total_wall_time_sec=${String(b.max_total_wall_time_sec ?? 'n/a')}, promote_after_seeds=${String(b.promote_after_seeds ?? 1)}, promote_require_ci=${String(Boolean(b.promote_require_ci))}, auto_promote=${String(Boolean(b.auto_promote))}, allow_budget_mismatch=${String(Boolean(b.allow_budget_mismatch))}`,
+      `Budgets:         max_runs=${String(b.max_runs ?? 'n/a')}, reserved_confirmations=${String(b.reserved_confirmations ?? 0)}, max_wall_time_sec=${String(b.max_wall_time_sec ?? 'n/a')}, max_total_wall_time_sec=${String(b.max_total_wall_time_sec ?? 'n/a')}, promote_after_seeds=${String(b.promote_after_seeds ?? 1)}, promote_require_ci=${String(Boolean(b.promote_require_ci))}, auto_promote=${String(Boolean(b.auto_promote))}, allow_budget_mismatch=${String(Boolean(b.allow_budget_mismatch))}`,
     );
+  }
+  if (Array.isArray(b.allowed_tools)) {
+    lines.push(`Allowed Tools:   ${(b.allowed_tools as string[]).join(', ') || 'none (external tools disabled)'}`);
+  }
+  if (Array.isArray(b.allowed_device_ids)) {
+    lines.push(`Allowed Devices: ${(b.allowed_device_ids as string[]).join(', ')}`);
+  }
+  if (typeof b.network_isolated === 'boolean') {
+    lines.push(`Network Policy:  ${b.network_isolated ? 'isolated (--unshare-net)' : 'allowed'}`);
+  }
+  if (typeof b.isolation_mode === 'string') {
+    lines.push(`Isolation Mode:  ${b.isolation_mode}`);
+  }
+  if (typeof b.grant_ttl_sec === 'number' || typeof b.expires_at === 'string') {
+    lines.push(`Grant Expiry:    ${typeof b.expires_at === 'string' ? b.expires_at : ''}${typeof b.grant_ttl_sec === 'number' ? ` (+${b.grant_ttl_sec}s)` : ''}`.trim());
   }
   if (typeof b.patch_path === 'string') {
     lines.push(`Unlock Patch:    ${b.patch_path}`);
@@ -636,8 +635,15 @@ export function mintRemoteApprovalChallenge(
               immutable_paths: cfg.immutable_paths,
               mutable_paths: cfg.mutable_paths,
               max_runs: cfg.max_runs,
+              reserved_confirmations: cfg.reserved_confirmations ?? 0,
               max_wall_time_sec: cfg.max_wall_time_sec,
               max_total_wall_time_sec: cfg.max_total_wall_time_sec,
+              allowed_tools: cfg.allowed_tools ?? [],
+              ...(cfg.allowed_device_ids ? { allowed_device_ids: cfg.allowed_device_ids } : {}),
+              network_isolated: !(cfg.sandbox?.allow_network ?? false),
+              isolation_mode: cfg.sandbox?.mode ?? 'auto',
+              ...(cfg.grant_ttl_sec !== undefined ? { grant_ttl_sec: cfg.grant_ttl_sec } : {}),
+              ...(cfg.expires_at ? { expires_at: cfg.expires_at } : {}),
               promote_after_seeds: cfg.promote_after_seeds ?? 1,
               promote_require_ci: Boolean(cfg.promote_require_ci),
               auto_promote: Boolean(cfg.auto_promote),
@@ -945,6 +951,7 @@ export function verifyAndExecuteRemoteApproval(
           expectedPriorApprovalDigest: typeof b.expected_prior_approval_digest === 'string' ? b.expected_prior_approval_digest : null,
         },
         {
+          approverChannel: 'remote_ed25519',
           onBeforeCommit: () => {
             consumeInsideTx();
           },
@@ -977,6 +984,7 @@ export function verifyAndExecuteRemoteApproval(
           expectedRootRunSourceDigest: typeof b.expected_root_run_source_digest === 'string' ? b.expected_root_run_source_digest : null,
         },
         {
+          approverChannel: 'remote_ed25519',
           onBeforeCommit: () => {
             consumeInsideTx();
           },

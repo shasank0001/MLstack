@@ -6,6 +6,7 @@ import {
   finalPrimaryMetric,
   findPromotableCandidates,
   getSlotPoolStatus,
+  getStudyAuthorityStatus,
   hasPendingStudyUnlock,
   projectPath,
   readTail,
@@ -16,8 +17,10 @@ import {
   studyBudgetUsage,
   type PromotableCandidate,
   type Run,
+  type SandboxCapabilities,
   type SlotPoolStatus,
   type Study,
+  type StudyAuthoritySummary,
 } from '@mlstack/engine';
 import type { RunTreeNode } from '@mlstack/evaluate';
 import { buildRunTree } from './analysis.js';
@@ -29,6 +32,9 @@ export type StudyNextAction =
   | 'paused'
   | 'paused_awaiting_unlock'
   | 'needs_approval'
+  | 'grant_revoked'
+  | 'grant_expired'
+  | 'isolation_unavailable'
   | 'budget_exhausted'
   | 'study_inactive';
 
@@ -64,6 +70,10 @@ export interface StudyStatePacket {
     max_runs: number;
     runs_used: number;
     runs_remaining: number;
+    reserved_confirmations?: number;
+    confirmations_used?: number;
+    confirmations_remaining?: number;
+    exploration_runs_remaining?: number;
     max_wall_time_sec: number;
     max_total_wall_time_sec: number;
     wall_time_used_sec: number;
@@ -72,7 +82,13 @@ export interface StudyStatePacket {
     max_concurrent_runs: number;
     effective_max_concurrent_runs: number;
     concurrency_note?: string | null;
+    grant_status?: StudyAuthoritySummary['grant_status'];
+    expires_at?: string | null;
+    isolation_mode?: 'auto' | 'required' | 'off';
+    isolation_effective?: 'bwrap+systemd' | 'bwrap' | 'none';
+    isolation_degraded?: boolean;
   } | null;
+  authority?: StudyAuthoritySummary | null;
   active_run_ids: string[];
   slot_pool?: SlotPoolStatus | null;
   steering_notes?: SteeringNote[];
@@ -113,6 +129,9 @@ export interface BuildStudyStatePacketOptions {
   maxDiffBytes?: number;
   maxSummaryBytes?: number;
   searchStrategy?: SearchStrategy;
+  nowMs?: number;
+  grantStoreDir?: string;
+  sandboxCapabilities?: SandboxCapabilities;
 }
 
 function readBoundedResearchSummary(root: string, maxBytes: number): string | null {
@@ -411,10 +430,20 @@ export function buildStudyStatePacket(
 
   let locksAndBudget: StudyStatePacket['locks_and_budget'] = null;
   let slotPool: SlotPoolStatus | null = null;
+  let authority: StudyAuthoritySummary | null = null;
   if (study.mode === 'autonomous' && study.config) {
     const c = study.config;
     const concurrency = resolveStudyConcurrency(c);
     slotPool = getSlotPoolStatus(store, studyId);
+    authority = getStudyAuthorityStatus(store, studyId, {
+      nowMs: options.nowMs,
+      grantStoreDir: options.grantStoreDir,
+      sandboxCapabilities: options.sandboxCapabilities,
+    });
+    const reserved = c.reserved_confirmations ?? 0;
+    const runsRemaining = Math.max(0, c.max_runs - usage.runs_used);
+    const confirmationsRemaining = Math.max(0, reserved - usage.confirmations_used);
+    const explorationRemaining = Math.max(0, runsRemaining - confirmationsRemaining);
     locksAndBudget = {
       command_template: c.command_template,
       eval_command_template: c.eval_command_template ?? null,
@@ -422,7 +451,11 @@ export function buildStudyStatePacket(
       mutable_paths: c.mutable_paths,
       max_runs: c.max_runs,
       runs_used: usage.runs_used,
-      runs_remaining: Math.max(0, c.max_runs - usage.runs_used),
+      runs_remaining: runsRemaining,
+      reserved_confirmations: reserved,
+      confirmations_used: usage.confirmations_used,
+      confirmations_remaining: confirmationsRemaining,
+      exploration_runs_remaining: explorationRemaining,
       max_wall_time_sec: c.max_wall_time_sec,
       max_total_wall_time_sec: c.max_total_wall_time_sec,
       wall_time_used_sec: usage.total_wall_time_sec,
@@ -431,6 +464,15 @@ export function buildStudyStatePacket(
       max_concurrent_runs: concurrency.configured_max_concurrent_runs,
       effective_max_concurrent_runs: concurrency.effective_max_concurrent_runs,
       ...(concurrency.note ? { concurrency_note: concurrency.note } : {}),
+      ...(authority
+        ? {
+            grant_status: authority.grant_status,
+            expires_at: authority.expires_at,
+            isolation_mode: authority.isolation.requested_mode,
+            isolation_effective: authority.isolation.effective_mode,
+            isolation_degraded: authority.isolation.degraded,
+          }
+        : {}),
     };
   }
 
@@ -448,9 +490,26 @@ export function buildStudyStatePacket(
   } else if (study.status && study.status !== 'active') {
     nextAction = 'study_inactive';
     nextReason = `Study status is ${study.status}.`;
-  } else if (study.mode === 'autonomous' && (!study.config?.approved_at || !study.config.approval_digest)) {
+  } else if (study.mode === 'autonomous' && authority && authority.grant_status === 'revoked') {
+    nextAction = 'grant_revoked';
+    nextReason = `Study grant was revoked${authority.revoked_reason ? ` (${authority.revoked_reason})` : ''}. Future dispatch is blocked while active jobs finish cleanly.`;
+  } else if (study.mode === 'autonomous' && authority && authority.grant_status === 'expired') {
+    nextAction = 'grant_expired';
+    nextReason = `Autonomous study grant expired at ${authority.expires_at ?? 'expiry time'}. Re-approve the study to continue.`;
+  } else if (
+    study.mode === 'autonomous' &&
+    (!study.config?.approved_at ||
+      !study.config.approval_digest ||
+      (authority && authority.grant_status !== 'active'))
+  ) {
     nextAction = 'needs_approval';
-    nextReason = 'Autonomous study requires study-level approval (`mlctl study approve <study_id> --dialog`).';
+    nextReason =
+      authority?.blocking_reasons[0] ??
+      'Autonomous study requires study-level approval (`mlctl study approve <study_id> --dialog`).';
+  } else if (study.mode === 'autonomous' && authority && !authority.isolation.ok) {
+    nextAction = 'isolation_unavailable';
+    nextReason =
+      `Required worker isolation (sandbox.mode="required") unavailable (${authority.isolation.fallback_reason ?? 'bwrap unavailable'}). ${authority.isolation.remedy ?? ''}`.trim();
   } else if (locksAndBudget && (locksAndBudget.runs_remaining <= 0 || locksAndBudget.wall_time_remaining_sec <= 0)) {
     if (activeRunIds.length > 0) {
       nextAction = 'awaiting_active_run';
@@ -615,6 +674,7 @@ export function buildStudyStatePacket(
       base_ref: study.base_ref ?? null,
     },
     locks_and_budget: locksAndBudget,
+    ...(authority ? { authority } : {}),
     active_run_ids: activeRunIds,
     ...(slotPool ? { slot_pool: slotPool } : {}),
     ...(unconsumedSteering.length > 0 ? { steering_notes: unconsumedSteering } : {}),

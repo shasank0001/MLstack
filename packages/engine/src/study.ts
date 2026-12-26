@@ -24,11 +24,23 @@ import {
   type StudyStatus,
 } from '@mlstack/contracts';
 import { Store, id, now } from './store.js';
+import { resolveHostMachineId } from './backend.js';
 import { comparisonFacts, finalPrimaryMetric, metricPoints } from './core.js';
 import { verifyCheckpointRef } from './evidence.js';
 import { assertNoSecretPathSegments, assertSafeProjectPath } from './path-safety.js';
 import { provenance, executionDigest, projectPath, validateSpec } from './provenance.js';
+import { verifyWorkerIsolation, type SandboxCapabilities, type WorkerIsolationCheckResult } from './sandbox.js';
+import { resolveStudyConcurrency, getSlotPoolStatus } from './scheduler.js';
 export { resolveStudyConcurrency, type StudyConcurrencyInfo } from './scheduler.js';
+import {
+  generateGrantId,
+  revokeExternalStudyGrant,
+  verifyStudyGrantAuthority,
+  writeExternalStudyGrant,
+  type ExternalStudyGrantRecord,
+  type GrantApproverChannel,
+  type StudyGrantVerification,
+} from './study-grants.js';
 import {
   createRunWorktree,
   createStudyBaseRef,
@@ -446,6 +458,11 @@ export interface CreateAutonomousStudyInput {
   startup_check_command_template?: string[];
   startup_check?: StartupCheckSpec;
   proposal_enforcement?: 'observe' | 'enforce';
+  grant_ttl_sec?: number;
+  expires_at?: string | null;
+  reserved_confirmations?: number;
+  allowed_tools?: string[];
+  allowed_device_ids?: string[];
   root_run_id?: string;
 }
 
@@ -494,6 +511,11 @@ export interface ValidatedAutonomousStudyConfig {
   startup_check_command_template?: string[];
   startup_check?: StartupCheckSpec;
   proposal_enforcement?: 'observe' | 'enforce';
+  grant_ttl_sec?: number;
+  expires_at?: string | null;
+  reserved_confirmations?: number;
+  allowed_tools?: string[];
+  allowed_device_ids?: string[];
 }
 
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
@@ -550,7 +572,15 @@ const WATCHDOG_CONFIG_KEYS = new Set([
   'asha_rungs',
 ]);
 
-const PERSISTED_ONLY_STUDY_CONFIG_KEYS = ['immutable_digest', 'approved_at', 'approval_digest'] as const;
+const PERSISTED_ONLY_STUDY_CONFIG_KEYS = [
+  'immutable_digest',
+  'approved_at',
+  'approval_digest',
+  'grant_id',
+  'grant_expires_at',
+  'grant_revoked_at',
+  'grant_revoked_reason',
+] as const;
 
 export function validateSandboxConfig(raw: unknown): SandboxConfig {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
@@ -945,6 +975,65 @@ function validateCommonAutonomousStudyConfig(raw: unknown): ValidatedAutonomousS
     proposal_enforcement = cfg.proposal_enforcement;
   }
 
+  let grant_ttl_sec: number | undefined;
+  if (cfg.grant_ttl_sec !== undefined) {
+    if (
+      typeof cfg.grant_ttl_sec !== 'number' ||
+      !Number.isInteger(cfg.grant_ttl_sec) ||
+      cfg.grant_ttl_sec < 60 ||
+      cfg.grant_ttl_sec > 604800
+    ) {
+      throw new Error('grant_ttl_sec must be an integer between 60 and 604800 seconds');
+    }
+    grant_ttl_sec = cfg.grant_ttl_sec;
+  }
+
+  let expires_at: string | null | undefined;
+  if (cfg.expires_at !== undefined) {
+    if (cfg.expires_at !== null && !isValidIsoTimestamp(cfg.expires_at)) {
+      throw new Error('expires_at must be a valid ISO-8601 timestamp string or null');
+    }
+    expires_at = cfg.expires_at;
+  }
+
+  let reserved_confirmations: number | undefined;
+  if (cfg.reserved_confirmations !== undefined) {
+    if (
+      typeof cfg.reserved_confirmations !== 'number' ||
+      !Number.isInteger(cfg.reserved_confirmations) ||
+      cfg.reserved_confirmations < 0 ||
+      cfg.reserved_confirmations >= cfg.max_runs
+    ) {
+      throw new Error(
+        `reserved_confirmations must be an integer between 0 and max_runs - 1 (got ${String(cfg.reserved_confirmations)} for max_runs=${cfg.max_runs})`,
+      );
+    }
+    reserved_confirmations = cfg.reserved_confirmations;
+  }
+
+  let allowed_tools: string[] | undefined;
+  if (cfg.allowed_tools !== undefined) {
+    if (
+      !Array.isArray(cfg.allowed_tools) ||
+      cfg.allowed_tools.some(t => typeof t !== 'string' || !t.trim() || t !== t.trim() || /[\0\r\n]/.test(t))
+    ) {
+      throw new Error('allowed_tools must be an array of nonempty single-line tool names');
+    }
+    allowed_tools = [...new Set(cfg.allowed_tools as string[])].sort();
+  }
+
+  let allowed_device_ids: string[] | undefined;
+  if (cfg.allowed_device_ids !== undefined) {
+    if (
+      !Array.isArray(cfg.allowed_device_ids) ||
+      cfg.allowed_device_ids.length === 0 ||
+      cfg.allowed_device_ids.some(d => typeof d !== 'string' || !d.trim() || d !== d.trim() || /[\0\r\n,]/.test(d))
+    ) {
+      throw new Error('allowed_device_ids must be a nonempty array of device ID strings');
+    }
+    allowed_device_ids = [...new Set(cfg.allowed_device_ids as string[])];
+  }
+
   return {
     command_template,
     ...(eval_command_template ? { eval_command_template } : {}),
@@ -973,6 +1062,11 @@ function validateCommonAutonomousStudyConfig(raw: unknown): ValidatedAutonomousS
     ...(startup_check_command_template ? { startup_check_command_template } : {}),
     ...(startup_check ? { startup_check } : {}),
     ...(proposal_enforcement ? { proposal_enforcement } : {}),
+    ...(grant_ttl_sec !== undefined ? { grant_ttl_sec } : {}),
+    ...(expires_at !== undefined ? { expires_at } : {}),
+    ...(reserved_confirmations !== undefined ? { reserved_confirmations } : {}),
+    ...(allowed_tools !== undefined ? { allowed_tools } : {}),
+    ...(allowed_device_ids !== undefined ? { allowed_device_ids } : {}),
   };
 }
 
@@ -1031,11 +1125,28 @@ export function validatePersistedAutonomousStudyConfig(raw: unknown): Autonomous
     );
   }
 
+  if (cfg.grant_id !== undefined && cfg.grant_id !== null && (typeof cfg.grant_id !== 'string' || !cfg.grant_id.trim())) {
+    throw new Error('Persisted autonomous study configuration grant_id must be a nonempty string or null');
+  }
+  if (cfg.grant_expires_at !== undefined && cfg.grant_expires_at !== null && !isValidIsoTimestamp(cfg.grant_expires_at)) {
+    throw new Error('Persisted autonomous study configuration grant_expires_at must be a valid ISO-8601 timestamp string or null');
+  }
+  if (cfg.grant_revoked_at !== undefined && cfg.grant_revoked_at !== null && !isValidIsoTimestamp(cfg.grant_revoked_at)) {
+    throw new Error('Persisted autonomous study configuration grant_revoked_at must be a valid ISO-8601 timestamp string or null');
+  }
+  if (cfg.grant_revoked_reason !== undefined && cfg.grant_revoked_reason !== null && typeof cfg.grant_revoked_reason !== 'string') {
+    throw new Error('Persisted autonomous study configuration grant_revoked_reason must be a string or null');
+  }
+
   return {
     ...common,
     immutable_digest: cfg.immutable_digest,
     approved_at: cfg.approved_at,
     approval_digest: cfg.approval_digest,
+    ...(cfg.grant_id !== undefined ? { grant_id: cfg.grant_id as string | null } : {}),
+    ...(cfg.grant_expires_at !== undefined ? { grant_expires_at: cfg.grant_expires_at as string | null } : {}),
+    ...(cfg.grant_revoked_at !== undefined ? { grant_revoked_at: cfg.grant_revoked_at as string | null } : {}),
+    ...(cfg.grant_revoked_reason !== undefined ? { grant_revoked_reason: cfg.grant_revoked_reason as string | null } : {}),
   };
 }
 
@@ -1129,7 +1240,15 @@ export function computeImmutableDigestFromRef(repoRoot: string, ref: string, imm
 
 export function studyApprovalDigest(study: Study): string {
   if (!study.config) throw new Error('Study has no autonomous configuration');
-  const { approved_at: _a, approval_digest: _d, ...rest } = study.config;
+  const {
+    approved_at: _a,
+    approval_digest: _d,
+    grant_id: _gid,
+    grant_expires_at: _gexp,
+    grant_revoked_at: _grev,
+    grant_revoked_reason: _grevr,
+    ...rest
+  } = study.config;
   return sha256(JSON.stringify({
     study_id: study.id,
     base_ref: study.base_ref,
@@ -1370,11 +1489,16 @@ export interface StudyApprovalBinding {
 }
 
 /** Pre-compute immutable & approval digests before prompting a human for study approval (TOCTOU binding). */
-export function prepareStudyApproval(store: Store, studyId: string): {
+export function prepareStudyApproval(
+  store: Store,
+  studyId: string,
+  options: { sandboxCapabilities?: SandboxCapabilities } = {},
+): {
   study: Study;
   baseRefSha: string;
   immutableDigest: string;
   approvalDigest: string;
+  isolation: WorkerIsolationCheckResult;
   prompt: string;
 } {
   const study = store.study(studyId);
@@ -1390,32 +1514,114 @@ export function prepareStudyApproval(store: Store, studyId: string): {
   const baseRefSha = resolveGitCommitSha(store.root, study.base_ref);
   const immutableDigest = computeImmutableDigestFromRef(store.root, baseRefSha, study.config.immutable_paths);
   const approvalDigest = studyApprovalDigest({ ...study, config: { ...study.config, immutable_digest: immutableDigest } });
-  const evalLine = study.config.eval_command_template
-    ? `\nEval command: ${JSON.stringify(study.config.eval_command_template)}`
+  const cfg = study.config;
+  const hostId = resolveHostMachineId();
+  const realRoot = realpathSync(store.root);
+  const isolation = verifyWorkerIsolation(study, {
+    capabilities: options.sandboxCapabilities,
+    forceProbe: !options.sandboxCapabilities,
+  });
+  const concurrency = resolveStudyConcurrency(cfg);
+  const proto = cfg.protocol;
+  const dataEvalDesc = proto
+    ? `dataset=${proto.dataset ?? '(unset)'}, split=${proto.split ?? '(unset)'}, evaluation=${proto.evaluation ?? '(unset)'}`
+    : '(inherit from run/baseline)';
+  const metricDesc = `${cfg.metric ?? '(unset)'} (${cfg.direction ?? 'unset'})`;
+  const allowedToolsDesc =
+    cfg.allowed_tools && cfg.allowed_tools.length > 0
+      ? cfg.allowed_tools.join(', ')
+      : 'none (external tools disabled; mutable-file edits + scoped read/diff/validation only)';
+  const networkDesc = cfg.sandbox?.allow_network ? 'allowed (sandbox.allow_network=true)' : 'isolated (--unshare-net)';
+  const isolationDesc = isolation.degraded
+    ? `${isolation.requested_mode} -> DEGRADED (${isolation.effective_mode}: ${isolation.fallback_reason ?? 'bwrap unavailable'})`
+    : !isolation.ok
+      ? `${isolation.requested_mode} -> BLOCKED (${isolation.fallback_reason ?? 'isolation unavailable'})`
+      : `${isolation.requested_mode} (effective: ${isolation.effective_mode})`;
+  const devicesDesc =
+    cfg.allowed_device_ids && cfg.allowed_device_ids.length > 0
+      ? `allowed=[${cfg.allowed_device_ids.join(', ')}] (detected=${concurrency.mode === 'gpu' ? `[${concurrency.available_device_ids.join(', ')}]` : 'cpu'}, max_concurrent=${concurrency.effective_max_concurrent_runs})`
+      : concurrency.mode === 'gpu'
+        ? `detected GPU(s)=[${concurrency.available_device_ids.join(', ')}] (max_concurrent=${concurrency.effective_max_concurrent_runs})`
+        : `cpu (max_concurrent=${concurrency.effective_max_concurrent_runs})`;
+  const expiryDesc =
+    cfg.expires_at && cfg.grant_ttl_sec
+      ? `earlier of ${cfg.expires_at} or +${cfg.grant_ttl_sec}s from approval`
+      : cfg.expires_at
+        ? cfg.expires_at
+        : cfg.grant_ttl_sec
+          ? `+${cfg.grant_ttl_sec}s (${Math.round((cfg.grant_ttl_sec / 3600) * 100) / 100}h) from approval`
+          : 'none (bounded by run & wall-time caps; revocable anytime)';
+  const reservedConf = cfg.reserved_confirmations ?? 0;
+  const explorationCap = Math.max(0, cfg.max_runs - reservedConf);
+  const evalLine = cfg.eval_command_template
+    ? `\nEval command: ${JSON.stringify(cfg.eval_command_template)}`
     : '';
-  const startupCmdLine = study.config.startup_check_command_template
-    ? `\nStartup check command: ${JSON.stringify(study.config.startup_check_command_template)}`
+  const startupCmdLine = cfg.startup_check_command_template
+    ? `\nStartup check command: ${JSON.stringify(cfg.startup_check_command_template)}`
     : '';
-  const startupCfgLine = study.config.startup_check
-    ? `\nStartup check: ${JSON.stringify(study.config.startup_check)}`
+  const startupCfgLine = cfg.startup_check
+    ? `\nStartup check: ${JSON.stringify(cfg.startup_check)}`
     : '';
-  const paramSchemaLine = study.config.parameter_schema
-    ? `\nParameter schema: ${JSON.stringify(study.config.parameter_schema)}`
+  const paramSchemaLine = cfg.parameter_schema
+    ? `\nParameter schema: ${JSON.stringify(cfg.parameter_schema)}`
     : '';
-  const enforcementLine = study.config.proposal_enforcement
-    ? `\nProposal enforcement: ${study.config.proposal_enforcement}`
+  const enforcementLine = cfg.proposal_enforcement
+    ? `\nProposal enforcement: ${cfg.proposal_enforcement}`
     : '';
-  const promoLine = `\nPromotion: promote_after_seeds=${study.config.promote_after_seeds ?? 1}, promote_require_ci=${String(Boolean(study.config.promote_require_ci))}, auto_promote=${String(Boolean(study.config.auto_promote))}, allow_budget_mismatch=${String(Boolean(study.config.allow_budget_mismatch))}`;
-  const prompt = `Approve autonomous study ${studyId} (${study.title})?\nCommand: ${JSON.stringify(study.config.command_template)}${evalLine}${startupCmdLine}${startupCfgLine}${paramSchemaLine}${enforcementLine}\nImmutable: ${JSON.stringify(study.config.immutable_paths)} (sha256: ${immutableDigest})\nMutable: ${JSON.stringify(study.config.mutable_paths)}\nCaps: max_runs=${study.config.max_runs}, max_wall=${study.config.max_wall_time_sec}s, max_total=${study.config.max_total_wall_time_sec}s${promoLine}`;
-  return { study, baseRefSha, immutableDigest, approvalDigest, prompt };
+  const promoLine = `\nPromotion: promote_after_seeds=${cfg.promote_after_seeds ?? 1}, promote_require_ci=${String(Boolean(cfg.promote_require_ci))}, auto_promote=${String(Boolean(cfg.auto_promote))}, allow_budget_mismatch=${String(Boolean(cfg.allow_budget_mismatch))}`;
+  const prompt = [
+    `Approve autonomous study ${studyId} (${study.title})?`,
+    `Host: ${hostId}`,
+    `Project: ${realRoot}`,
+    `Protocol epoch: ${study.protocol_epoch ?? 1} | Base ref: ${study.base_ref} (${baseRefSha.slice(0, 12)})`,
+    `Data & evaluator: ${dataEvalDesc} | Metric: ${metricDesc}`,
+    `Command: ${JSON.stringify(cfg.command_template)}${evalLine}${startupCmdLine}${startupCfgLine}${paramSchemaLine}${enforcementLine}`,
+    `Immutable (locked): ${JSON.stringify(cfg.immutable_paths)} (sha256: ${immutableDigest})`,
+    `Mutable: ${JSON.stringify(cfg.mutable_paths)}`,
+    `Allowed tools: ${allowedToolsDesc}`,
+    `Network: ${networkDesc}`,
+    `Isolation: ${isolationDesc}`,
+    `Devices: ${devicesDesc}`,
+    `Expiry: ${expiryDesc}`,
+    `Caps: max_runs=${cfg.max_runs} (${explorationCap} exploration + ${reservedConf} reserved confirmations), max_wall=${cfg.max_wall_time_sec}s, max_total=${cfg.max_total_wall_time_sec}s${promoLine}`,
+    `Out of scope (always require separate approval): immutable unlocks, branch apply, broader host access, package installs, uploads, and cloud submissions.`,
+  ].join('\n');
+  return { study, baseRefSha, immutableDigest, approvalDigest, isolation, prompt };
 }
 
-/** Study-level approval for autonomous study mode (binds template, locks, caps, base_ref, epoch). */
+function computeEffectiveGrantExpiry(
+  approvedAtMs: number,
+  config: AutonomousStudyConfig,
+): string | null {
+  const candidates: number[] = [];
+  if (config.grant_ttl_sec !== undefined) {
+    candidates.push(approvedAtMs + config.grant_ttl_sec * 1000);
+  }
+  if (config.expires_at) {
+    const parsed = Date.parse(config.expires_at);
+    if (!Number.isFinite(parsed)) {
+      throw new Error(`Invalid study expires_at timestamp: ${config.expires_at}`);
+    }
+    if (parsed <= approvedAtMs) {
+      throw new Error(`Study expires_at (${config.expires_at}) is already in the past; update expiry before approving.`);
+    }
+    candidates.push(parsed);
+  }
+  if (candidates.length === 0) return null;
+  return new Date(Math.min(...candidates)).toISOString();
+}
+
+/** Study-level approval for autonomous study mode (binds template, locks, caps, base_ref, epoch, and external grant). */
 export function approveAutonomousStudy(
   store: Store,
   studyId: string,
   expected?: StudyApprovalBinding,
-  options?: { onBeforeCommit?: () => void },
+  options?: {
+    onBeforeCommit?: () => void;
+    approverChannel?: GrantApproverChannel;
+    grantStoreDir?: string;
+    nowMs?: number;
+  },
 ): Study {
   return store.transaction(() => {
     const study = store.study(studyId);
@@ -1465,16 +1671,113 @@ export function approveAutonomousStudy(
     if (expected?.expectedApprovalDigest && actualApprovalDigest !== expected.expectedApprovalDigest) {
       throw new Error('Study configuration changed while approval was pending. Review and approve again.');
     }
-    study.config.approved_at = now();
-    study.config.approval_digest = actualApprovalDigest;
+    const approvedMs = options?.nowMs ?? Date.now();
+    const approvedAtIso = new Date(approvedMs).toISOString();
+    const effectiveExpiresAt = computeEffectiveGrantExpiry(approvedMs, study.config);
+    const grantId = generateGrantId();
+    const hostId = resolveHostMachineId();
+    const realRoot = realpathSync(store.root);
+    const externalRecord: ExternalStudyGrantRecord = {
+      version: 1,
+      grant_id: grantId,
+      host_id: hostId,
+      project_root: realRoot,
+      study_id: study.id,
+      protocol_epoch: study.protocol_epoch ?? 1,
+      approval_digest: actualApprovalDigest,
+      immutable_digest: actualImmutableDigest,
+      base_ref: study.base_ref,
+      base_ref_sha: actualBaseRefSha,
+      approved_at: approvedAtIso,
+      expires_at: effectiveExpiresAt,
+      revoked_at: null,
+      revoked_reason: null,
+      revoked_by: null,
+      max_runs: study.config.max_runs,
+      reserved_confirmations: study.config.reserved_confirmations ?? 0,
+      max_wall_time_sec: study.config.max_wall_time_sec,
+      max_total_wall_time_sec: study.config.max_total_wall_time_sec,
+      allowed_tools: [...(study.config.allowed_tools ?? [])],
+      allowed_device_ids: study.config.allowed_device_ids ? [...study.config.allowed_device_ids] : null,
+      network_isolated: !(study.config.sandbox?.allow_network ?? false),
+      isolation_mode: study.config.sandbox?.mode ?? 'auto',
+      approver_channel: options?.approverChannel ?? 'in_process',
+    };
+
     options?.onBeforeCommit?.();
+    writeExternalStudyGrant(store.root, externalRecord, options?.grantStoreDir);
+
+    study.config.approved_at = approvedAtIso;
+    study.config.approval_digest = actualApprovalDigest;
+    study.config.grant_id = grantId;
+    study.config.grant_expires_at = effectiveExpiresAt;
+    study.config.grant_revoked_at = null;
+    study.config.grant_revoked_reason = null;
     store.put('studies', study);
     store.event('study.approved', study.id, {
+      grant_id: grantId,
       approval_digest: study.config.approval_digest,
       immutable_digest: study.config.immutable_digest,
       protocol_epoch: study.protocol_epoch ?? 1,
+      expires_at: effectiveExpiresAt,
     });
     return study;
+  });
+}
+
+export interface RevokeStudyGrantResult {
+  study: Study;
+  grant: ExternalStudyGrantRecord;
+  active_job_ids: string[];
+  active_run_ids: string[];
+  effect: 'future_dispatch_revoked_active_jobs_continue';
+}
+
+/**
+ * Explicitly revoke future autonomous dispatch for a study without killing or cancelling
+ * already-running detached active jobs and without marking the study terminal (`stopped`).
+ * Persists revocation outside project-controlled files first so ledger edits cannot bypass it.
+ */
+export function revokeStudyGrant(
+  store: Store,
+  studyId: string,
+  options: { reason?: string; by?: string; grantStoreDir?: string; nowMs?: number } = {},
+): RevokeStudyGrantResult {
+  const revokedAt = new Date(options.nowMs ?? Date.now()).toISOString();
+  const reason = options.reason?.trim() || 'Revoked by user';
+  const by = options.by?.trim() || 'user';
+  return store.transaction(() => {
+    const study = store.study(studyId);
+    if (study.mode !== 'autonomous' || !study.config) {
+      throw new Error('Only autonomous studies have a study grant to revoke');
+    }
+    const { record } = revokeExternalStudyGrant(store.root, study, {
+      reason,
+      by,
+      revokedAt,
+      overrideDir: options.grantStoreDir,
+    });
+    study.config.grant_revoked_at = revokedAt;
+    study.config.grant_revoked_reason = reason;
+    store.put('studies', study);
+
+    const pool = getSlotPoolStatus(store, study.id);
+    store.event('study.grant_revoked', study.id, {
+      grant_id: record.grant_id,
+      revoked_at: revokedAt,
+      reason,
+      by,
+      active_job_ids: pool.active_job_ids,
+      active_run_ids: pool.active_run_ids,
+      effect: 'future_dispatch_revoked_active_jobs_continue',
+    });
+    return {
+      study,
+      grant: record,
+      active_job_ids: pool.active_job_ids,
+      active_run_ids: pool.active_run_ids,
+      effect: 'future_dispatch_revoked_active_jobs_continue',
+    };
   });
 }
 
@@ -1482,6 +1785,8 @@ export function approveAutonomousStudy(
 
 export function studyBudgetUsage(store: Store, studyId: string): {
   runs_used: number;
+  confirmations_used: number;
+  exploration_runs_used: number;
   total_wall_time_sec: number;
 } {
   const study = store.study(studyId);
@@ -1489,7 +1794,11 @@ export function studyBudgetUsage(store: Store, studyId: string): {
   const excludedBaselineId = study.adopted_baseline_run_id ?? null;
   const runs = store.list<Run>('runs').filter(r => r.study_id === studyId && r.id !== excludedBaselineId);
   let totalWallSec = 0;
+  let confirmationsUsed = 0;
   for (const run of runs) {
+    if (run.spec.purpose === 'confirmation') {
+      confirmationsUsed += 1;
+    }
     const job: Job | undefined = store.jobFor(run.id);
     if (!job?.started_at) continue;
     const startMs = Date.parse(job.started_at);
@@ -1498,7 +1807,140 @@ export function studyBudgetUsage(store: Store, studyId: string): {
       totalWallSec += (endMs - startMs) / 1000;
     }
   }
-  return { runs_used: runs.length, total_wall_time_sec: Math.round(totalWallSec * 100) / 100 };
+  return {
+    runs_used: runs.length,
+    confirmations_used: confirmationsUsed,
+    exploration_runs_used: runs.length - confirmationsUsed,
+    total_wall_time_sec: Math.round(totalWallSec * 100) / 100,
+  };
+}
+
+export interface StudyAuthoritySummary {
+  study_id: string;
+  mode: string;
+  study_status: string;
+  protocol_epoch: number;
+  grant_status: StudyGrantVerification['status'];
+  grant_id: string | null;
+  host_id: string;
+  project_root: string;
+  approved_at: string | null;
+  expires_at: string | null;
+  time_remaining_sec: number | null;
+  revoked_at: string | null;
+  revoked_reason: string | null;
+  external_grant_verified: boolean;
+  max_runs: number;
+  runs_used: number;
+  runs_remaining: number;
+  reserved_confirmations: number;
+  confirmations_used: number;
+  confirmations_remaining: number;
+  exploration_runs_used: number;
+  exploration_runs_remaining: number;
+  max_wall_time_sec: number;
+  max_total_wall_time_sec: number;
+  wall_time_used_sec: number;
+  wall_time_remaining_sec: number;
+  allowed_tools: string[];
+  allowed_device_ids: string[] | null;
+  network_isolated: boolean;
+  isolation: WorkerIsolationCheckResult;
+  active_job_ids: string[];
+  active_run_ids: string[];
+  can_dispatch_exploration: boolean;
+  can_dispatch_confirmation: boolean;
+  blocking_reasons: string[];
+}
+
+/**
+ * Inspect remaining authority for an autonomous study: grant validity (from external host store),
+ * expiry, revocation, run & confirmation-reserve caps, wall-time remaining, isolation, and active jobs.
+ */
+export function getStudyAuthorityStatus(
+  store: Store,
+  studyId: string,
+  options: { nowMs?: number; grantStoreDir?: string; sandboxCapabilities?: SandboxCapabilities } = {},
+): StudyAuthoritySummary | null {
+  const study = store.study(studyId);
+  if (study.mode !== 'autonomous' || !study.config) return null;
+  const cfg = study.config;
+  const expectedDigest = studyApprovalDigest(study);
+  const grant = verifyStudyGrantAuthority(store.root, study, {
+    expectedApprovalDigest: expectedDigest,
+    nowMs: options.nowMs,
+    overrideDir: options.grantStoreDir,
+  });
+  const usage = studyBudgetUsage(store, study.id);
+  const pool = getSlotPoolStatus(store, study.id);
+  const isolation = verifyWorkerIsolation(study, {
+    capabilities: options.sandboxCapabilities,
+  });
+  const reserved = cfg.reserved_confirmations ?? 0;
+  const runsRemaining = Math.max(0, cfg.max_runs - usage.runs_used);
+  const confirmationsRemaining = Math.max(0, reserved - usage.confirmations_used);
+  const explorationRunsRemaining = Math.max(0, runsRemaining - confirmationsRemaining);
+  const wallRemaining = Math.max(0, Math.round((cfg.max_total_wall_time_sec - usage.total_wall_time_sec) * 100) / 100);
+
+  const blockingReasons: string[] = [];
+  if (hasPendingStudyUnlock(study)) {
+    blockingReasons.push('Study is paused awaiting immutable-path unlock approval.');
+  } else if ((study.status ?? 'active') !== 'active') {
+    blockingReasons.push(`Study status is ${study.status}.`);
+  }
+  if (!grant.ok && grant.reason) {
+    blockingReasons.push(grant.reason);
+  }
+  if (!isolation.ok) {
+    blockingReasons.push(
+      `Required worker isolation unavailable (${isolation.fallback_reason ?? 'bwrap unavailable'}). ${isolation.remedy ?? ''}`.trim(),
+    );
+  }
+  if (wallRemaining <= 0) {
+    blockingReasons.push(`Wall-time budget exhausted (${usage.total_wall_time_sec}s/${cfg.max_total_wall_time_sec}s).`);
+  }
+  if (runsRemaining <= 0) {
+    blockingReasons.push(`Run budget exhausted (${usage.runs_used}/${cfg.max_runs}).`);
+  }
+
+  const baseExecutable = blockingReasons.length === 0;
+  return {
+    study_id: study.id,
+    mode: study.mode,
+    study_status: study.status ?? 'active',
+    protocol_epoch: study.protocol_epoch ?? 1,
+    grant_status: grant.status,
+    grant_id: grant.grant_id,
+    host_id: grant.host_id,
+    project_root: grant.project_root,
+    approved_at: grant.approved_at,
+    expires_at: grant.expires_at,
+    time_remaining_sec: grant.time_remaining_sec,
+    revoked_at: grant.revoked_at,
+    revoked_reason: grant.revoked_reason,
+    external_grant_verified: grant.external_grant_verified,
+    max_runs: cfg.max_runs,
+    runs_used: usage.runs_used,
+    runs_remaining: runsRemaining,
+    reserved_confirmations: reserved,
+    confirmations_used: usage.confirmations_used,
+    confirmations_remaining: confirmationsRemaining,
+    exploration_runs_used: usage.exploration_runs_used,
+    exploration_runs_remaining: explorationRunsRemaining,
+    max_wall_time_sec: cfg.max_wall_time_sec,
+    max_total_wall_time_sec: cfg.max_total_wall_time_sec,
+    wall_time_used_sec: usage.total_wall_time_sec,
+    wall_time_remaining_sec: wallRemaining,
+    allowed_tools: [...(cfg.allowed_tools ?? [])],
+    allowed_device_ids: cfg.allowed_device_ids ? [...cfg.allowed_device_ids] : null,
+    network_isolated: !(cfg.sandbox?.allow_network ?? false),
+    isolation,
+    active_job_ids: pool.active_job_ids,
+    active_run_ids: pool.active_run_ids,
+    can_dispatch_exploration: baseExecutable && explorationRunsRemaining > 0,
+    can_dispatch_confirmation: baseExecutable && runsRemaining > 0,
+    blocking_reasons: blockingReasons,
+  };
 }
 
 export function checkpointKey(checkpoint: CheckpointRef): string {
@@ -1528,7 +1970,19 @@ export function getCheckpointEvalRecovery(
   return { dispatchedKeys, preparedEvalRunsByKey };
 }
 
-export function assertAutonomousStudyReady(store: Store, study: Study, options: { checkNewRunCap?: boolean } = {}): void {
+export function assertAutonomousStudyReady(
+  store: Store,
+  study: Study,
+  options: {
+    checkNewRunCap?: boolean;
+    runPurpose?: string | null;
+    nowMs?: number;
+    grantStoreDir?: string;
+    checkIsolation?: boolean;
+    forceIsolationProbe?: boolean;
+    sandboxCapabilities?: SandboxCapabilities;
+  } = {},
+): void {
   if (study.mode !== 'autonomous' || !study.config) {
     throw new Error('Study is not in autonomous mode');
   }
@@ -1538,15 +1992,38 @@ export function assertAutonomousStudyReady(store: Store, study: Study, options: 
   if (study.status !== 'active') {
     throw new Error(`Study is not active (status: ${study.status})`);
   }
-  if (!study.config.approved_at || !study.config.approval_digest) {
-    throw new Error('Autonomous study requires explicit study-level approval before running');
+  const grant = verifyStudyGrantAuthority(store.root, study, {
+    expectedApprovalDigest: studyApprovalDigest(study),
+    nowMs: options.nowMs,
+    overrideDir: options.grantStoreDir,
+  });
+  if (!grant.ok) {
+    throw new Error(grant.reason || 'Autonomous study grant is not valid for dispatch');
   }
-  if (studyApprovalDigest(study) !== study.config.approval_digest) {
-    throw new Error('Autonomous study configuration changed since approval; re-approve the study');
+  if (options.checkIsolation !== false) {
+    const isolation = verifyWorkerIsolation(study, {
+      capabilities: options.sandboxCapabilities,
+      forceProbe: Boolean(options.forceIsolationProbe),
+    });
+    if (!isolation.ok) {
+      throw new Error(
+        `Autonomous study requires Linux sandbox (sandbox.mode="required"), but ${isolation.fallback_reason ?? 'isolation is unavailable'}. ${isolation.remedy ?? ''}`.trim(),
+      );
+    }
   }
   const usage = studyBudgetUsage(store, study.id);
   if (usage.runs_used > study.config.max_runs || (options.checkNewRunCap && usage.runs_used === study.config.max_runs)) {
     throw new Error(`Autonomous study reached max_runs cap (${usage.runs_used}/${study.config.max_runs})`);
+  }
+  if (options.checkNewRunCap && (study.config.reserved_confirmations ?? 0) > 0 && options.runPurpose !== 'confirmation') {
+    const reserved = study.config.reserved_confirmations ?? 0;
+    const confirmationsRemaining = Math.max(0, reserved - usage.confirmations_used);
+    const runsRemaining = Math.max(0, study.config.max_runs - usage.runs_used);
+    if (runsRemaining - confirmationsRemaining <= 0) {
+      throw new Error(
+        `Autonomous study reserves ${confirmationsRemaining} remaining launch(es) for confirmation runs (purpose="confirmation"); exploration budget exhausted (${usage.runs_used}/${study.config.max_runs}).`,
+      );
+    }
   }
   if (usage.total_wall_time_sec >= study.config.max_total_wall_time_sec) {
     throw new Error(`Autonomous study reached max_total_wall_time_sec cap (${usage.total_wall_time_sec}s/${study.config.max_total_wall_time_sec}s)`);
@@ -1897,10 +2374,21 @@ export function prepareAutonomousRun(
     protocol?: RunSpec['protocol'];
     annotations?: Record<string, unknown>;
   },
-  options: { patch?: string | null } = {},
+  options: {
+    patch?: string | null;
+    nowMs?: number;
+    grantStoreDir?: string;
+    sandboxCapabilities?: SandboxCapabilities;
+  } = {},
 ): Run {
   const study = store.study(studyId);
-  assertAutonomousStudyReady(store, study, { checkNewRunCap: true });
+  assertAutonomousStudyReady(store, study, {
+    checkNewRunCap: true,
+    runPurpose: input.purpose ?? null,
+    nowMs: options.nowMs,
+    grantStoreDir: options.grantStoreDir,
+    sandboxCapabilities: options.sandboxCapabilities,
+  });
   const config = study.config!;
 
   const isStandaloneEval = input.job_kind === 'eval' || input.purpose === 'eval';
@@ -2023,9 +2511,16 @@ export function prepareAutonomousRun(
     draftRun.approval_digest = executionDigest(spec, draftRun.provenance);
 
     store.transaction(() => {
-      // Re-check caps and study state atomically under BEGIN IMMEDIATE to prevent concurrent max_runs races.
+      // Re-check grant, isolation, reserved confirmations, caps, and study state atomically under BEGIN IMMEDIATE
+      // to prevent concurrent dispatch races.
       const freshStudy = store.study(studyId);
-      assertAutonomousStudyReady(store, freshStudy, { checkNewRunCap: true });
+      assertAutonomousStudyReady(store, freshStudy, {
+        checkNewRunCap: true,
+        runPurpose: draftRun.spec.purpose ?? null,
+        nowMs: options.nowMs,
+        grantStoreDir: options.grantStoreDir,
+        sandboxCapabilities: options.sandboxCapabilities,
+      });
       assertAutonomousRunMatchesStudy(freshStudy, draftRun);
       store.put('runs', draftRun);
       store.event('run.proposed', draftRun.id, draftRun);
@@ -2258,7 +2753,7 @@ export function approveStudyUnlock(
   store: Store,
   studyId: string,
   expected?: UnlockApprovalBinding,
-  options?: { onBeforeCommit?: () => void },
+  options?: { onBeforeCommit?: () => void; approverChannel?: GrantApproverChannel; grantStoreDir?: string },
 ): {
   study: Study;
   old_epoch: number;
@@ -2374,8 +2869,44 @@ export function approveStudyUnlock(
       current.adopted_baseline_run_id = null;
       current.baseline_run_ids = null;
       current.config!.immutable_digest = newDigest;
-      current.config!.approved_at = now();
-      current.config!.approval_digest = studyApprovalDigest(current);
+      const unlockApprovedAt = now();
+      current.config!.approved_at = unlockApprovedAt;
+      const updatedDigest = studyApprovalDigest(current);
+      current.config!.approval_digest = updatedDigest;
+      // Refresh external study grant for the newly approved protocol epoch (preserving existing expiry if set).
+      if (current.config!.grant_id || !current.config!.grant_revoked_at) {
+        const refreshedGrantId = generateGrantId();
+        const grantRecord: ExternalStudyGrantRecord = {
+          version: 1,
+          grant_id: refreshedGrantId,
+          host_id: resolveHostMachineId(),
+          project_root: realpathSync(store.root),
+          study_id: current.id,
+          protocol_epoch: newEpoch,
+          approval_digest: updatedDigest,
+          immutable_digest: newDigest,
+          base_ref: current.base_ref!,
+          base_ref_sha: newBaseSha,
+          approved_at: unlockApprovedAt,
+          expires_at: current.config!.grant_expires_at ?? current.config!.expires_at ?? null,
+          revoked_at: null,
+          revoked_reason: null,
+          revoked_by: null,
+          max_runs: current.config!.max_runs,
+          reserved_confirmations: current.config!.reserved_confirmations ?? 0,
+          max_wall_time_sec: current.config!.max_wall_time_sec,
+          max_total_wall_time_sec: current.config!.max_total_wall_time_sec,
+          allowed_tools: [...(current.config!.allowed_tools ?? [])],
+          allowed_device_ids: current.config!.allowed_device_ids ? [...current.config!.allowed_device_ids] : null,
+          network_isolated: !(current.config!.sandbox?.allow_network ?? false),
+          isolation_mode: current.config!.sandbox?.mode ?? 'auto',
+          approver_channel: options?.approverChannel ?? 'in_process',
+        };
+        writeExternalStudyGrant(store.root, grantRecord, options?.grantStoreDir);
+        current.config!.grant_id = refreshedGrantId;
+        current.config!.grant_revoked_at = null;
+        current.config!.grant_revoked_reason = null;
+      }
       current.pending_unlock = null;
       if (current.status === 'paused_awaiting_approval') {
         current.status = 'active';

@@ -72,6 +72,24 @@ export interface AutonomousStudyConfig {
   startup_check_command_template?: string[];
   startup_check?: StartupCheckSpec;
   proposal_enforcement?: 'observe' | 'enforce';
+  /** Optional bounded grant duration in seconds from approval time. */
+  grant_ttl_sec?: number;
+  /** Optional explicit ISO-8601 expiry timestamp declared in the contract. */
+  expires_at?: string | null;
+  /** Number of launches reserved exclusively for `purpose: "confirmation"` runs. */
+  reserved_confirmations?: number;
+  /** Explicit allowlist of external provider tools (empty/omitted = disabled). */
+  allowed_tools?: string[];
+  /** Explicit allowlist of GPU/device IDs permitted for this study (e.g. ["0"]). */
+  allowed_device_ids?: string[];
+  /** Persisted Engine-managed external grant identifier (never accepted on creation input). */
+  grant_id?: string | null;
+  /** Persisted effective ISO-8601 expiry timestamp computed at approval time. */
+  grant_expires_at?: string | null;
+  /** Persisted ISO-8601 revocation timestamp when future dispatch was explicitly revoked. */
+  grant_revoked_at?: string | null;
+  /** Persisted human-readable revocation reason. */
+  grant_revoked_reason?: string | null;
   approved_at: string | null;
   approval_digest: string | null;
 }

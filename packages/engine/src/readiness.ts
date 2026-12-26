@@ -1,15 +1,19 @@
 import { resolveEvidenceProvenance, type StudyMode, type StudyStatus } from '@mlstack/contracts';
 import { finalPrimaryMetric } from './core.js';
+import { verifyWorkerIsolation, type SandboxCapabilities, type WorkerIsolationCheckResult } from './sandbox.js';
 import type { Store } from './store.js';
 import {
   computeImmutableDigest,
   computeImmutableDigestFromRef,
   getCheckpointEvalRecovery,
+  getStudyAuthorityStatus,
   hasPendingStudyUnlock,
   resolveStudyConcurrency,
   studyApprovalDigest,
   studyBudgetUsage,
+  type StudyAuthoritySummary,
 } from './study.js';
+import { verifyStudyGrantAuthority } from './study-grants.js';
 import { gitRefExists } from './worktree.js';
 import type { Run } from './types.js';
 
@@ -38,6 +42,8 @@ export interface StudyReadinessReport {
   configured_max_concurrent_runs: number;
   effective_max_concurrent_runs: number;
   concurrency_note?: string;
+  isolation?: WorkerIsolationCheckResult;
+  authority?: StudyAuthoritySummary | null;
   checks: StudyReadinessCheck[];
   next_steps: string[];
 }
@@ -64,7 +70,11 @@ function isRegexOnlyIngest(store: Store, runId: string): boolean {
  * Deterministic Study Contract readiness evaluator (Interactive → Auto Mode gate).
  * Returns structured pass/warn/fail checks and actionable remediation steps.
  */
-export function evaluateStudyReadiness(store: Store, studyId: string): StudyReadinessReport {
+export function evaluateStudyReadiness(
+  store: Store,
+  studyId: string,
+  options: { nowMs?: number; grantStoreDir?: string; sandboxCapabilities?: SandboxCapabilities } = {},
+): StudyReadinessReport {
   const study = store.study(studyId);
   const config = study.config ?? null;
   const concurrency = resolveStudyConcurrency(config);
@@ -453,31 +463,128 @@ export function evaluateStudyReadiness(store: Store, studyId: string): StudyRead
     });
   }
 
-  // 9. Study contract approval state
+  // 9. Worker isolation inside launch environment (blocks required mode; explicitly surfaces degraded legacy auto)
+  const isolation = verifyWorkerIsolation(study, {
+    capabilities: options.sandboxCapabilities,
+  });
+  if (study.mode === 'autonomous') {
+    if (!isolation.ok) {
+      checks.push({
+        id: 'worker_isolation',
+        label: 'Worker isolation',
+        status: 'fail',
+        message: `Required worker isolation (sandbox.mode="required") cannot be enforced: ${isolation.fallback_reason ?? 'bwrap unavailable'}.`,
+        remediation: isolation.remedy ?? 'Install and enable Linux bubblewrap (`bwrap`) with user namespaces before starting Auto Mode.',
+        details: {
+          requested_mode: isolation.requested_mode,
+          effective_mode: isolation.effective_mode,
+          network_isolated: isolation.network_isolated,
+          degraded_auto_mode: false,
+          fallback_reason: isolation.fallback_reason,
+        },
+      });
+    } else if (isolation.degraded) {
+      checks.push({
+        id: 'worker_isolation',
+        label: 'Worker isolation',
+        status: 'warn',
+        message: `Legacy sandbox.mode="auto" is DEGRADED to unisolated execution (effective_mode="none"): ${isolation.fallback_reason ?? 'bwrap unavailable'}.`,
+        remediation:
+          isolation.remedy ??
+          'Enable Linux bwrap isolation or set sandbox.mode="required" to fail closed when isolation is missing.',
+        details: {
+          requested_mode: isolation.requested_mode,
+          effective_mode: isolation.effective_mode,
+          network_isolated: isolation.network_isolated,
+          degraded_auto_mode: true,
+          fallback_reason: isolation.fallback_reason,
+        },
+      });
+    } else if (isolation.requested_mode === 'off') {
+      checks.push({
+        id: 'worker_isolation',
+        label: 'Worker isolation',
+        status: 'warn',
+        message: 'Worker isolation is explicitly disabled (sandbox.mode="off").',
+        remediation: isolation.remedy ?? undefined,
+        details: {
+          requested_mode: isolation.requested_mode,
+          effective_mode: isolation.effective_mode,
+          network_isolated: isolation.network_isolated,
+          degraded_auto_mode: false,
+        },
+      });
+    } else {
+      checks.push({
+        id: 'worker_isolation',
+        label: 'Worker isolation',
+        status: 'pass',
+        message: `Worker isolation verified (${isolation.effective_mode}, network=${isolation.network_isolated ? 'isolated' : 'allowed'}).`,
+        details: {
+          requested_mode: isolation.requested_mode,
+          effective_mode: isolation.effective_mode,
+          network_isolated: isolation.network_isolated,
+          cgroups_applied: isolation.cgroups_applied,
+          degraded_auto_mode: false,
+        },
+      });
+    }
+  }
+
+  // 10. Study contract approval & external host grant state
+  const authority =
+    study.mode === 'autonomous' && config
+      ? getStudyAuthorityStatus(store, studyId, {
+          nowMs: options.nowMs,
+          grantStoreDir: options.grantStoreDir,
+          sandboxCapabilities: options.sandboxCapabilities,
+        })
+      : null;
+
   if (study.mode === 'autonomous' && config) {
-    if (!config.approved_at || !config.approval_digest) {
+    const grantCheck = verifyStudyGrantAuthority(store.root, study, {
+      expectedApprovalDigest: studyApprovalDigest(study),
+      nowMs: options.nowMs,
+      overrideDir: options.grantStoreDir,
+    });
+    if (grantCheck.status === 'unapproved') {
       checks.push({
         id: 'study_approval',
         label: 'Study contract approval',
         status: 'warn',
         message: 'Autonomous Study Contract is not yet approved by a human.',
         remediation: `Approve the Study Contract to enter Auto Mode: mlctl study approve ${studyId} --dialog`,
+        details: { grant_status: grantCheck.status },
       });
-    } else if (studyApprovalDigest(study) !== config.approval_digest) {
+    } else if (!grantCheck.ok) {
       checks.push({
         id: 'study_approval',
         label: 'Study contract approval',
         status: 'fail',
-        message: 'Autonomous Study Contract changed after approval.',
-        remediation: `Re-approve the updated Study Contract: mlctl study approve ${studyId} --dialog`,
+        message: grantCheck.reason ?? `Autonomous Study grant is not active (${grantCheck.status}).`,
+        remediation: `Re-approve the Study Contract to issue a fresh bounded grant: mlctl study approve ${studyId} --dialog`,
+        details: {
+          grant_status: grantCheck.status,
+          grant_id: grantCheck.grant_id,
+          expires_at: grantCheck.expires_at,
+          revoked_at: grantCheck.revoked_at,
+          revoked_reason: grantCheck.revoked_reason,
+        },
       });
     } else {
       checks.push({
         id: 'study_approval',
         label: 'Study contract approval',
         status: 'pass',
-        message: `Study Contract approved at ${config.approved_at}.`,
-        details: { approved_at: config.approved_at },
+        message: `Study Contract approved at ${config.approved_at}${grantCheck.expires_at ? ` (expires ${grantCheck.expires_at})` : ''}.`,
+        details: {
+          approved_at: config.approved_at,
+          grant_id: grantCheck.grant_id,
+          expires_at: grantCheck.expires_at,
+          time_remaining_sec: grantCheck.time_remaining_sec,
+          external_grant_verified: grantCheck.external_grant_verified,
+          reserved_confirmations: config.reserved_confirmations ?? 0,
+        },
       });
     }
   } else {
@@ -517,6 +624,8 @@ export function evaluateStudyReadiness(store: Store, studyId: string): StudyRead
     configured_max_concurrent_runs: concurrency.configured_max_concurrent_runs,
     effective_max_concurrent_runs: concurrency.effective_max_concurrent_runs,
     ...(concurrency.note ? { concurrency_note: concurrency.note } : {}),
+    isolation,
+    authority,
     checks,
     next_steps: nextSteps,
   };

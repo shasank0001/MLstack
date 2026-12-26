@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import type { Store } from './store.js';
 import type { Job } from './types.js';
@@ -17,6 +19,26 @@ export interface ExecutionBackend {
 
 export function localNodeId(): string {
   return process.env.MLSTACK_NODE_ID?.trim() || hostname();
+}
+
+/**
+ * Resolve a deterministic host machine identity combining hostname with a SHA-256 prefix of
+ * Linux `/etc/machine-id` when available, falling back cleanly to `hostname()`.
+ */
+export function resolveHostMachineId(): string {
+  const host = hostname();
+  try {
+    if (existsSync('/etc/machine-id')) {
+      const raw = readFileSync('/etc/machine-id', 'utf8').trim();
+      if (raw.length >= 16) {
+        const digest = createHash('sha256').update(raw).digest('hex');
+        return `${host}:${digest.slice(0, 12)}`;
+      }
+    }
+  } catch {
+    /* Fall back cleanly to hostname when /etc/machine-id is unavailable. */
+  }
+  return host;
 }
 
 export function visibleDeviceIds(): string[] | null {

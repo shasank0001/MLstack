@@ -63,6 +63,7 @@ import {
   opReconcile,
   opRejectStudyUnlock,
   opResumeStudy,
+  opRevokeStudyGrant,
   opRunDiff,
   opRunLogs,
   opRunTree,
@@ -861,6 +862,16 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
           case 'stop': {
             const studyId = required(arg3 ?? values.study, '<study_id>');
             return { code: 0, output: { study: opStopStudy(store, studyId, values.reason) } };
+          }
+          case 'revoke': {
+            const studyId = required(arg3 ?? values.study, '<study_id>');
+            return {
+              code: 0,
+              output: opRevokeStudyGrant(store, studyId, {
+                reason: values.reason,
+                by: values.by ?? 'cli',
+              }),
+            };
           }
           case 'complete': {
             const studyId = required(arg3 ?? values.study, '<study_id>');

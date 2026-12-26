@@ -97,7 +97,23 @@ export function resolveStudyConcurrency(
     config.max_concurrent_runs >= 1
       ? config.max_concurrent_runs
       : 1;
-  const availableGpus = options.availableGpuIds ?? detectAvailableGpuIds(options.env);
+  const detectedGpus = options.availableGpuIds ?? detectAvailableGpuIds(options.env);
+  const allowedFilter =
+    Array.isArray(config?.allowed_device_ids) && config.allowed_device_ids.length > 0
+      ? new Set(config.allowed_device_ids)
+      : null;
+  const availableGpus = allowedFilter
+    ? detectedGpus.filter(dev => allowedFilter.has(dev))
+    : detectedGpus;
+  if (allowedFilter && detectedGpus.length > 0 && availableGpus.length === 0) {
+    return {
+      configured_max_concurrent_runs: configured,
+      effective_max_concurrent_runs: 0,
+      mode: 'gpu',
+      available_device_ids: [],
+      note: `Configured allowed_device_ids=[${[...allowedFilter].join(', ')}] matched none of the detected GPU(s) ([${detectedGpus.join(', ')}]).`,
+    };
+  }
   if (availableGpus.length > 0) {
     const effective = Math.min(configured, availableGpus.length);
     const note =
@@ -217,6 +233,19 @@ export function allocateSlotForRun(
 
   if (options.requestedDeviceIds !== undefined) {
     const requested = [...new Set(options.requestedDeviceIds.map(d => d.trim()).filter(Boolean))];
+    if (
+      Array.isArray(study.config?.allowed_device_ids) &&
+      study.config.allowed_device_ids.length > 0 &&
+      requested.length > 0
+    ) {
+      const allowedSet = new Set(study.config.allowed_device_ids);
+      const disallowed = requested.find(dev => !allowedSet.has(dev));
+      if (disallowed !== undefined) {
+        throw new Error(
+          `Requested GPU device ${disallowed} is outside approved study allowed_device_ids ([${study.config.allowed_device_ids.join(',')}])`,
+        );
+      }
+    }
     if (study.mode === 'autonomous' && pool.free_slots <= 0) {
       throw new Error(
         `No free execution slot available for study ${study.id} ` +

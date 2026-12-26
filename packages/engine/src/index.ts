@@ -16,6 +16,7 @@ export * from './telemetry.js';
 export * from './watchdogs.js';
 export * from './diagnostics.js';
 export * from './telemetry-sink.js';
+export * from './study-grants.js';
 export * from './study.js';
 export * from './proposal-preview.js';
 export * from './scheduler.js';

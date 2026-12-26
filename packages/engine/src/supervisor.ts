@@ -13,7 +13,7 @@ import { archiveRunDiff, commitWorktreeSnapshot, gitRefExists } from './worktree
 import { alive, identity, readProcessStat } from './process.js';
 import { localNodeId, type ExecutionBackend } from './backend.js';
 import { allocateSlotForRun } from './scheduler.js';
-import { probeSandboxCapabilities } from './sandbox.js';
+import { probeSandboxCapabilities, type SandboxCapabilities } from './sandbox.js';
 import { verifyCheckpointRef } from './evidence.js';
 import { getAsyncSinkRunnerScript } from './telemetry-sink.js';
 import type { Job, ProcessIdentity, Run, Study } from './types.js';
@@ -200,6 +200,9 @@ export interface LaunchOptions {
   deviceIds?: string[];
   leaseOwner?: string;
   leaseTtlMs?: number;
+  nowMs?: number;
+  grantStoreDir?: string;
+  sandboxCapabilities?: SandboxCapabilities;
 }
 
 // Called inside the caller's launch lock and ledger transaction. A failed
@@ -458,7 +461,14 @@ export function launch(store: Store, runId: string, options: LaunchOptions = {})
     let preparedDigest = initialRun.approval_digest;
 
     if (initialStudy.mode === 'autonomous') {
-      assertAutonomousStudyReady(store, initialStudy);
+      assertAutonomousStudyReady(store, initialStudy, {
+        runPurpose: initialRun.spec.purpose ?? null,
+        nowMs: options.nowMs,
+        grantStoreDir: options.grantStoreDir,
+        checkIsolation: true,
+        forceIsolationProbe: !options.sandboxCapabilities,
+        sandboxCapabilities: options.sandboxCapabilities,
+      });
       assertAutonomousRunMatchesStudy(initialStudy, initialRun);
       if (!initialRun.worktree_path || !initialRun.worktree_branch) {
         throw new Error('Autonomous runs require an isolated git worktree');
@@ -488,7 +498,13 @@ export function launch(store: Store, runId: string, options: LaunchOptions = {})
       if (run.kind !== 'managed' || run.status !== 'approved') throw new Error('Approve this managed run before launching it');
       const study = store.study(run.study_id);
       if (study.mode === 'autonomous') {
-        assertAutonomousStudyReady(store, study);
+        assertAutonomousStudyReady(store, study, {
+          runPurpose: run.spec.purpose ?? null,
+          nowMs: options.nowMs,
+          grantStoreDir: options.grantStoreDir,
+          checkIsolation: true,
+          sandboxCapabilities: options.sandboxCapabilities,
+        });
         assertAutonomousRunMatchesStudy(study, run);
         run.diff_stats = preparedDiffStats;
         run.provenance = preparedProvenance;

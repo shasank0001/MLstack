@@ -25,6 +25,7 @@ import {
   findRecentApprovalDecline,
   formatRunApprovalReview,
   getSlotPoolStatus,
+  getStudyAuthorityStatus,
   importExternalRun,
   launch,
   metricPoints,
@@ -51,6 +52,7 @@ import {
   resolveParentReference,
   resolveStudyConcurrency,
   resumeStudy,
+  revokeStudyGrant,
   runDirectory,
   type SteerStudyOptions,
   saveCheckpoint,
@@ -161,9 +163,11 @@ export function opShowStudy(store: Store, studyId: string) {
   const study = store.study(studyId);
   const concurrency = study.config ? resolveStudyConcurrency(study.config) : null;
   const slotPool = study.config ? getSlotPoolStatus(store, studyId) : null;
+  const authority = study.mode === 'autonomous' ? getStudyAuthorityStatus(store, studyId) : null;
   return {
     study,
     budget_usage: studyBudgetUsage(store, studyId),
+    ...(authority ? { authority } : {}),
     ...(concurrency ? {
       effective_max_concurrent_runs: concurrency.effective_max_concurrent_runs,
       ...(concurrency.note ? { concurrency_note: concurrency.note } : {}),
@@ -214,18 +218,31 @@ export async function opApproveStudy(
       study_id: studyId,
     };
   }
-  const study = approveAutonomousStudy(store, studyId, {
-    expectedImmutableDigest: prepared.immutableDigest,
-    expectedApprovalDigest: prepared.approvalDigest,
-    expectedBaseRef: prepared.study.base_ref ?? undefined,
-    expectedBaseRefSha: prepared.baseRefSha,
-    expectedProtocolEpoch: prepared.study.protocol_epoch ?? 1,
-    expectedStudyStatus: prepared.study.status ?? 'active',
-    expectedRootRunId: prepared.study.root_run_id ?? null,
-    expectedPriorApprovedAt: prepared.study.config?.approved_at ?? null,
-    expectedPriorApprovalDigest: prepared.study.config?.approval_digest ?? null,
-  });
+  const study = approveAutonomousStudy(
+    store,
+    studyId,
+    {
+      expectedImmutableDigest: prepared.immutableDigest,
+      expectedApprovalDigest: prepared.approvalDigest,
+      expectedBaseRef: prepared.study.base_ref ?? undefined,
+      expectedBaseRefSha: prepared.baseRefSha,
+      expectedProtocolEpoch: prepared.study.protocol_epoch ?? 1,
+      expectedStudyStatus: prepared.study.status ?? 'active',
+      expectedRootRunId: prepared.study.root_run_id ?? null,
+      expectedPriorApprovedAt: prepared.study.config?.approved_at ?? null,
+      expectedPriorApprovalDigest: prepared.study.config?.approval_digest ?? null,
+    },
+    { approverChannel: 'cli_dialog' },
+  );
   return { approved: true, outcome: 'approved', study };
+}
+
+export function opRevokeStudyGrant(
+  store: Store,
+  studyId: string,
+  options: { reason?: string; by?: string } = {},
+) {
+  return revokeStudyGrant(store, studyId, options);
 }
 
 export function opAdoptBaseline(store: Store, studyId: string, runId: string): Study {

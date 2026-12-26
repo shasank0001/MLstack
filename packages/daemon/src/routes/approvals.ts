@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { resolveJobKind } from '@mlstack/contracts';
+import { revokeStudyGrant } from '@mlstack/engine';
 import { conflict } from '../history.js';
 import { decodeSegment, projectBrowserJob, readJsonBody, requireConfirmed, sendJson } from '../http-utils.js';
 import type { AuthenticatedSession } from '../types.js';
@@ -104,6 +105,26 @@ export async function handleApprovalRoutes(
       approval_digest: result.approval_digest,
       source_digest: result.source_digest,
       job: projectBrowserJob(result.job, resolveJobKind(result.run.spec)),
+    });
+    return true;
+  }
+
+  // Explicit study grant revocation: POST /api/studies/:id/revoke (desktop-admin only).
+  // Revokes future dispatch immediately (and stops any in-process Auto Mode loop) while allowing
+  // already-running detached active jobs to finish cleanly.
+  const revokeMatch = /^\/api\/studies\/([^/]+)\/revoke$/.exec(pathname);
+  if (revokeMatch && method === 'POST') {
+    requireDesktopAdminApprove(ctx, session);
+    const studyId = decodeSegment(revokeMatch[1]!);
+    const body = await readJsonBody(req);
+    const reason = typeof body.reason === 'string' && body.reason.trim() ? body.reason.trim().slice(0, 500) : 'Revoked from Desktop';
+    const result = ctx.withWriteStore(store =>
+      revokeStudyGrant(store, studyId, { reason, by: 'desktop-admin' }),
+    );
+    await ctx.autoMode.stopAndWait(studyId);
+    sendJson(res, 200, {
+      ...result,
+      auto_mode: ctx.autoMode.getStatusForStudy(studyId, result.study.status),
     });
     return true;
   }

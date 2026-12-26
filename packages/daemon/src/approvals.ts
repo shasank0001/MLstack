@@ -48,9 +48,18 @@ export interface StudyApprovalReviewBinding {
   allowed_output_paths: string[];
   symlink_caches: Record<string, string>;
   max_runs: number;
+  reserved_confirmations: number;
   max_wall_time_sec: number;
   max_total_wall_time_sec: number;
   max_concurrent_runs: number;
+  grant_ttl_sec: number | null;
+  expires_at: string | null;
+  allowed_tools: string[];
+  allowed_device_ids: string[] | null;
+  network_isolated: boolean;
+  isolation_mode: 'auto' | 'required' | 'off';
+  isolation_effective: 'bwrap+systemd' | 'bwrap' | 'none';
+  isolation_degraded: boolean;
   promote_after_seeds: number;
   promote_require_ci: boolean;
   allow_budget_mismatch: boolean;
@@ -410,9 +419,18 @@ export class ApprovalBindingStore {
       allowed_output_paths: config.allowed_output_paths ? [...config.allowed_output_paths] : [],
       symlink_caches: config.symlink_caches ? { ...config.symlink_caches } : {},
       max_runs: config.max_runs,
+      reserved_confirmations: config.reserved_confirmations ?? 0,
       max_wall_time_sec: config.max_wall_time_sec,
       max_total_wall_time_sec: config.max_total_wall_time_sec,
       max_concurrent_runs: config.max_concurrent_runs ?? 1,
+      grant_ttl_sec: config.grant_ttl_sec ?? null,
+      expires_at: config.expires_at ?? null,
+      allowed_tools: config.allowed_tools ? [...config.allowed_tools] : [],
+      allowed_device_ids: config.allowed_device_ids ? [...config.allowed_device_ids] : null,
+      network_isolated: !(config.sandbox?.allow_network ?? false),
+      isolation_mode: prepared.isolation.requested_mode,
+      isolation_effective: prepared.isolation.effective_mode,
+      isolation_degraded: prepared.isolation.degraded,
       promote_after_seeds: config.promote_after_seeds ?? 1,
       promote_require_ci: Boolean(config.promote_require_ci),
       allow_budget_mismatch: Boolean(config.allow_budget_mismatch),
@@ -671,18 +689,23 @@ export class ApprovalBindingStore {
     checkOptionalStringField(body, 'approval_digest', binding.approval_digest, 'approval_digest');
 
     try {
-      const study = approveAutonomousStudy(store, studyId, {
-        expectedImmutableDigest: binding.immutable_digest,
-        expectedApprovalDigest: binding.approval_digest,
-        expectedBaseRef: binding.base_ref,
-        expectedBaseRefSha: binding.base_ref_sha,
-        expectedProtocolEpoch: binding.protocol_epoch,
-        expectedStudyStatus: binding.study_status,
-        expectedRootRunId: binding.root_run_id,
-        expectedRootRunSourceDigest: binding.root_run_source_digest,
-        expectedPriorApprovedAt: binding.prior_approved_at,
-        expectedPriorApprovalDigest: binding.prior_approval_digest,
-      });
+      const study = approveAutonomousStudy(
+        store,
+        studyId,
+        {
+          expectedImmutableDigest: binding.immutable_digest,
+          expectedApprovalDigest: binding.approval_digest,
+          expectedBaseRef: binding.base_ref,
+          expectedBaseRefSha: binding.base_ref_sha,
+          expectedProtocolEpoch: binding.protocol_epoch,
+          expectedStudyStatus: binding.study_status,
+          expectedRootRunId: binding.root_run_id,
+          expectedRootRunSourceDigest: binding.root_run_source_digest,
+          expectedPriorApprovedAt: binding.prior_approved_at,
+          expectedPriorApprovalDigest: binding.prior_approval_digest,
+        },
+        { approverChannel: 'desktop_admin' },
+      );
       return { approved: true, study };
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
