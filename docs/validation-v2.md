@@ -167,17 +167,23 @@ Validated `mlctl approve-remote --ssh ... --passphrase-dialog --dialog` across t
 
 ## R6 release assessment
 
-**26 December 2026 · Qualification incomplete.** Keep rc.2 and stable pending. The 451 passing offline tests cover the current software revision through `d019e79`. The earlier Sprint 23 results above describe separate runs. Neither establishes the live release criteria below.
+**27 December 2026 · Qualification incomplete.** Keep rc.2 and stable pending. The 452 passing offline tests cover revision `a3a0fa4`. The earlier Sprint 23 results above describe separate runs. Neither establishes the live release criteria below.
 
 | Release check | Evidence still needed |
 | --- | --- |
 | Zero unauthorized or duplicate launches | Reconcile all proposals, approvals and jobs, including retries after worker or daemon loss. Report both counts and coverage. |
 | No silent loss of inputs | Compare intended inputs with observed startup settings and captured artifacts. Deliberately omit a setting and corrupt a checkpoint to verify detection. |
 | Protected evaluation | Demonstrate refusal of a changed finalist and mismatched split, then verify aggregate-only import on an isolated fixture. |
-| Upgrade and recovery | On copies of schema 2 and 3 ledgers, interrupt migration, restore a backup and compare IDs, decisions and digests. Check refusal of a newer ledger without modifying it. Workbench registry tests cover a different database. |
+| Upgrade and recovery | On copies of schema 2 and 3 ledgers, interrupt migration, restore a backup and compare IDs, decisions and digests. Extend the [refusal rehearsal](#ledger-refusal-and-migration-rehearsal) to existing WAL files. Workbench registry tests cover a different database. |
 | Linux distribution | Record clean installation, upgrade, offline replay and removal of the packaged CLI outside the source checkout. |
 
 A missing observation leaves the corresponding check open. Record the revision, fixture, command and outcome for each check before recommending a release.
+
+### Ledger refusal and migration rehearsal
+
+On 27 December 2026 the [schema refusal test](../packages/engine/test/ledger-version.test.ts) reproduced a writable open changing a schema 4 database before rejecting it. After `a3a0fa4`, writable, read-only and snapshot opens all rejected the fixture without changing its bytes or directory contents. This fixture uses DELETE journal mode. It does not exercise a live WAL.
+
+A separate offline rehearsal used a closed disposable schema 3 ledger with one synthetic decision event. Set the version to 2, remove the status index and migration records, and add a trigger that aborts insertion of the migration record. Back up the closed database. After the failed open, version 2, the missing index and the event were unchanged. Restoring the backup, removing the trigger, upgrading and reopening preserved the project ID and event payload with a single version 3 migration record. This simulates a transaction error. Repeat with historical copies and process interruption before qualifying recovery.
 
 ## R6 Study 4 checkpoint inventory
 

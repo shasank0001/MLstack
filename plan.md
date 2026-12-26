@@ -1,6 +1,6 @@
 # MLStack development plan
 
-**26 December 2026 · R6 in progress · R7 offline preparation only**
+**27 December 2026 · R6 in progress · R7 offline preparation only**
 
 The release goal is one reproducible study history from baseline to confirmed result. A researcher should be able to change who proposes experiments, recover after a restart and explain why a candidate won or lost.
 
@@ -8,12 +8,15 @@ The release goal is one reproducible study history from baseline to confirmed re
 
 ## R6 · Qualify the workflow and release
 
-### 1. Verify Study 4 evidence
+**Study 4 remains unresolved.** The [inventory](docs/validation-v2.md#r6-study-4-checkpoint-inventory) covers all 18 model files and 32 training attempts, including three unsuccessful setups. Reopen historical verification only if independent training-time evidence becomes available. Prior split use remains unknown. Leave the old holdout proposal unlaunched.
 
-- [x] Inventory the 18 CIFAR-10 confirmation files across three arms and six seeds. [Evidence and limitations](docs/validation-v2.md#r6-study-4-checkpoint-inventory).
-- [ ] Recover a trusted training-time digest or independent immutable copy for each model. Record unresolved provenance and any exclusions before scoring. Never present a newly calculated digest as historical verification.
-- [ ] Establish prior split use and review the external evaluator, environment, manifest and approval. Keep labels and credentials outside the research project. The old managed holdout proposal stays unlaunched. Follow the [protected evaluation procedure](docs/mlctl.md#freezing-finalists-for-an-external-test) and document any legacy incompatibility.
-- [x] Record Study 4 as unresolved. The 32 training attempts include 29 completed validation runs and three unsuccessful setups.
+### 1. Protect attempts and evidence before live trials
+
+- [ ] Test cancellation and grant loss between preparation and launch. Account for approved runs without jobs. Never revive cancelled work automatically.
+- [ ] Interrupt approval between writing a grant and committing the ledger. Require consistent authority or explicit reconciliation. Test unlocks against stale transitions and unresolved workers.
+- [ ] Interrupt finalization after process exit. Surface pending ingestion and recover once without relaunching training or publishing duplicate results.
+- [ ] Check finalist evidence and checkpoint integrity before making checkpoint-based claims. Require the same startup verification for baselines and candidates in both promotion paths.
+- [ ] Rehearse the [protected evaluation procedure](docs/mlctl.md#freezing-finalists-for-an-external-test) with isolated fixtures. Keep labels and credentials outside the project.
 
 ### 2. Run matched trials and measure the workflow
 
@@ -42,16 +45,16 @@ Start offline harnesses alongside R6. Keep live comparisons and adoption decisio
 - [ ] Compare a single researcher with an explicitly selected reviewer triggered by stagnation or a costly decision. Record acceptance, added latency, compute and verified benefit. No provider substitution.
 - [ ] Revisit remote Linux execution through ExecutionBackend only after local identity, restart, isolation and evidence tests pass. Remote approval alone does not qualify remote execution.
 
-**Offline validation (26 December 2026).** Type checks and all 451 tests passed with no skips. Live comparisons and historical model verification remain open.
+**Offline validation (27 December 2026).** Type checks and all 452 tests passed with no skips. Live comparisons and historical model verification remain open.
 
 ## Engineering and product backlog
 
 | Order | Change | Acceptance evidence |
 | --- | --- | --- |
-| First | Give onboarding its own typed context or construct a complete study packet. Remove the unsafe cast. | Both onboarding and active-study prompts work without missing fields. |
+| During onboarding | Give onboarding its own typed context or construct a complete study packet. Remove the unsafe cast. | Both onboarding and active-study prompts work without missing fields. |
 | First | Expand Engine and Evaluate parity tests for diagnostics, provenance, objectives, paired seeds and promotion. | Shared inputs agree where rules match. Standalone Engine still refuses decisions requiring unavailable statistics. |
 | After parity | Extract shared pure calculations only where duplication warrants it. Keep execution and statistical policy separate. | Package boundaries stay acyclic and replayed decisions are stable. |
-| Incremental | Split study lifecycle, authority, budgets, preparation, unlocks, promotion and apply out of study.ts. Inject evaluator and sink dependencies explicitly. | Existing imports work and tests can construct isolated engines without import-order effects. |
+| After recovery and parity tests | Split study lifecycle, authority, budgets, preparation, unlocks, promotion and apply out of study.ts. Inject evaluator and sink dependencies explicitly. | Existing imports work and tests can construct isolated engines without import-order effects. |
 | After R6 | Retrieve evidence-backed findings across long studies using SQLite. Explain each recommendation with prior evidence, the changed variable, alternatives, cost and a falsification criterion. | Old findings retain run and protocol references. Setup failures stay distinct from negative results. |
 | After R6 | Add portable reproduction bundles with source changes, environment, dataset references, configuration, metrics and checkpoint hashes. | Offline verification detects missing or changed artifacts. Reproduction previews require normal execution approvals. |
 
