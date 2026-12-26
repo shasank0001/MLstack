@@ -1,3 +1,5 @@
+import { evaluationRole } from '@mlstack/contracts';
+import { studyEvidence } from './findings.js';
 import { createHash } from 'node:crypto';
 import { resolveEvidenceProvenance, resolveJobKind, type MetricPoint } from '@mlstack/contracts';
 import {
@@ -145,6 +147,7 @@ export interface ReportEnrichedRunRow {
 }
 
 export interface StructuredReportEvidence {
+  evidence: ReturnType<typeof studyEvidence>;
   schema_version: 1;
   study_id: string;
   generated_at: string;
@@ -292,7 +295,7 @@ export function assembleStudyReportData(
   options: AssembleStudyReportOptions = {},
 ): ReportData {
   const study = store.study(studyId);
-  const runs = store.runsForStudy(studyId);
+  const runs = store.runsForStudy(studyId).filter(r => evaluationRole(r.spec) === 'validation');
   const usage = studyBudgetUsage(store, studyId);
   let packet: ReturnType<typeof buildStudyStatePacket> | null = null;
   try {
@@ -414,6 +417,7 @@ function buildGroupStats(
   if (uniqueIds.length === 0) return null;
   const resolvedVals = new Map<string, number>();
   for (const id of uniqueIds) {
+    if (evaluationRole(store.run(id).spec) !== 'validation') continue;
     const v = valueById.get(id);
     if (typeof v === 'number' && Number.isFinite(v)) {
       resolvedVals.set(id, v);
@@ -476,7 +480,7 @@ export function buildStructuredReportEvidence(
   const maxCurveRuns = Math.max(1, Math.min(20, Math.floor(options.maxCurveRuns ?? 12)));
 
   const study = store.study(studyId);
-  const runs = store.runsForStudy(studyId);
+  const runs = store.runsForStudy(studyId).filter(r => evaluationRole(r.spec) === 'validation');
   const reportData = assembleStudyReportData(store, studyId, {
     includeLiveMetrics: options.includeLiveMetrics ?? true,
   });
@@ -549,7 +553,9 @@ export function buildStructuredReportEvidence(
     };
   });
 
+  const evidence = decisionPreview?.report.evidence ?? studyEvidence(store, studyId);
   const digestSource = JSON.stringify({
+    evidence,
     study_id: study.id,
     protocol_epoch: study.protocol_epoch ?? 1,
     metric: reportData.metric,
@@ -563,6 +569,7 @@ export function buildStructuredReportEvidence(
   const evidenceDigest = createHash('sha256').update(digestSource).digest('hex');
 
   const output: StructuredReportEvidence = {
+    evidence,
     schema_version: 1,
     study_id: study.id,
     generated_at: new Date().toISOString(),
@@ -588,12 +595,12 @@ export function buildStructuredReportEvidence(
 
     const baseGroup = buildGroupStats(
       store,
-      groups.baselineRunIds,
+      evidence.decision === 'rejected' ? evidence.baseline_run_ids : groups.baselineRunIds,
       valueById,
       study.adopted_baseline_run_id ?? study.root_run_id ?? null,
     );
     const targetGroupIds =
-      groups.promotedRunIds.length > 0 ? groups.promotedRunIds : recommendedIds;
+      evidence.decision === 'rejected' ? evidence.treatment_run_ids : groups.promotedRunIds.length > 0 ? groups.promotedRunIds : recommendedIds;
     const promotedOrBestGroup = buildGroupStats(
       store,
       targetGroupIds,

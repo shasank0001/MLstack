@@ -1,3 +1,5 @@
+import { promoteCandidate, propose, ingest, runDirectory, setStudyStatus, freezeFinalists } from '@mlstack/engine';
+import { buildStructuredReportEvidence, buildDecisionReportPreview, buildStudyStatePacket } from '@mlstack/autonomy';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
@@ -1256,7 +1258,7 @@ test('MCP Study Dashboard shows a baseline delta only for matching evaluation pr
       client.notify('notifications/initialized');
       for (const name of ['mlstack_study_show', 'mlstack_status']) {
         assert.deepEqual(await readResult(name), {
-          metric: 'val_acc', run_name: 'Candidate', value: 0.75, delta_vs_baseline: null,
+          metric: 'val_acc', run_name: 'Baseline', value: 0.5, delta_vs_baseline: null,
         });
       }
       const writer = new Store(project);
@@ -2433,4 +2435,82 @@ test('Phase 2: --ui minimal|full|none presentation modes, model-visible mlstack_
   } finally {
     rmSync(work, { recursive: true, force: true });
   }
+});
+
+test('R5 replays explicit decisions across CLI, MCP and reports and isolates final evidence', async t => {
+  const project = realpathSync(mkdtempSync(join(tmpdir(), 'mlstack-r5-')));
+  t.after(() => rmSync(project, { recursive: true, force: true }));
+  const store = new Store(project);
+  t.after(() => store.close());
+  opInit(store);
+  const study = createStudy(store, 'Replay', 'Measure mixup');
+  const protocol = { dataset: 'bench', split: 'val', evaluation: 'accuracy' };
+  const make = (name: string, seed: number, value: number | null) => {
+    const r = propose(store, study.id, { name, command: ['node', 'train.js'], seed, metric: 'accuracy',
+      direction: 'maximize', timeout_seconds: 60, protocol }, { annotations: { hypothesis: name } });
+    r.status = value == null ? 'failed' : 'completed';
+    store.put('runs', r);
+    if (value != null) {
+      const dir = runDirectory(store, r.id);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, 'metrics.json'), JSON.stringify({ schema_version: 1, metrics: [{ name: 'accuracy', value, step: 5 }] }));
+      ingest(store, r.id);
+      const completed = store.run(r.id);
+      completed.summary_metrics!.wall_time_sec = seed + 10;
+      store.put('runs', completed);
+    }
+    return r.id;
+  };
+  const base = [make('base', 1, 0.6), make('base', 2, 0.65)];
+  const failed = make('mixup never ran', 3, null);
+  const lost = [make('mixup lost', 1, 0.5), make('mixup lost', 2, 0.55)];
+  const winner = [make('better', 1, 0.8), make('better', 2, 0.85)];
+  promoteCandidate(store, study.id, base, undefined, undefined, { allowBaselineEstablishment: true });
+  const client = new StdioMcpClient(['--project', project]);
+  t.after(() => client.close());
+  await client.request('initialize', { protocolVersion: '2025-06-18', capabilities: {} });
+  client.notify('notifications/initialized');
+  const read = async (name: string) => {
+    const reply = await client.request('tools/call', { name, arguments: { project_root: project, study_id: study.id } });
+    const result = reply.result as { isError: boolean; structuredContent: Record<string, unknown> };
+    assert.equal(result.isError, false, JSON.stringify(reply));
+    return result.structuredContent;
+  };
+  const parity = async (ids: string[]) => {
+    const decision = buildDecisionReportPreview(store, study.id).report;
+    const data = buildStructuredReportEvidence(store, study.id);
+    const cli = await runMlctl(['study', 'show', study.id, '--project', project, '--json']);
+    assert.deepEqual(decision.evidence.original_baseline_run_ids, base);
+    assert.deepEqual(decision.evidence.treatment_run_ids, ids);
+    assert.equal(decision.comparison?.n, 2);
+    assert.deepEqual(decision.evidence.excluded, []);
+    assert.equal(decision.evidence.costs.find(r => r.run_id === ids[0])?.wall_time_sec, 11);
+    for (const output of [data, cli.output, await read('mlstack_study_show'), await read('mlstack_report_data')]) {
+      assert.deepEqual(JSON.parse(JSON.stringify((output as typeof data).evidence)), JSON.parse(JSON.stringify(decision.evidence)));
+    }
+  };
+  assert.throws(() => promoteCandidate(store, study.id, lost, base), /Promotion gate failed/);
+  await parity(lost);
+  assert.equal(buildDecisionReportPreview(store, study.id).report.apply_command, null);
+  promoteCandidate(store, study.id, winner, base);
+  await parity(winner);
+  const historical = { schema_version: 1, name: 'protected-result', metric: 'accuracy', direction: 'maximize',
+    protocol: { ...protocol, split: 'test' }, split_role: 'validation',
+    metrics: [{ name: 'accuracy', value: 0.999123, step: 5 }] };
+  const imported = importExternalRun(store, study.id, historical);
+  const packet = buildStudyStatePacket(store, study.id);
+  assert.ok(packet.research?.open_questions.some(x => x.run_id === failed));
+  assert.ok(packet.research?.observations.some(x => x.run_id === lost[0]));
+  assert.doesNotMatch(JSON.stringify(packet), /0\.999123|protected-result/);
+  assert.doesNotMatch(JSON.stringify(await read('mlstack_study_next_packet')), /0\.999123|protected-result/);
+  assert.equal(store.listEvalPeeks({ split_role: 'holdout' })[0]?.peek_count, 1);
+  assert.throws(() => freezeFinalists(store, study.id, winner), /Complete/);
+  setStudyStatus(store, study.id, 'completed');
+  assert.throws(() => freezeFinalists(store, study.id, [imported.id]), /verified/);
+  freezeFinalists(store, study.id, winner);
+  assert.throws(() => freezeFinalists(store, study.id, lost), /already frozen/);
+  assert.throws(() => setStudyStatus(store, study.id, 'active'), /Frozen/);
+  assert.throws(() => importExternalRun(store, study.id, { ...historical, parent_run_id: lost[0] }), /frozen finalist/);
+  importExternalRun(store, study.id, { ...historical, parent_run_id: winner[0] });
+  assert.equal(store.listEvalPeeks({ split_role: 'holdout' })[0]?.peek_count, 2);
 });

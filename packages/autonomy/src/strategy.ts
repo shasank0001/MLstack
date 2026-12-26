@@ -119,8 +119,6 @@ export const defaultSearchStrategy: SearchStrategy = {
         } else {
           stagnationCount += 1;
         }
-      } else {
-        stagnationCount += 1;
       }
     }
 
@@ -150,7 +148,7 @@ export const defaultSearchStrategy: SearchStrategy = {
         improvedByParent.add(r.parent_run_id);
       }
       const regressed =
-        r.status !== 'completed' ||
+        r.status === 'completed' &&
         (val !== null && parentVal !== null && (targetDir === 'maximize' ? val <= parentVal : val >= parentVal));
       if (regressed) failedByParent.set(r.parent_run_id, (failedByParent.get(r.parent_run_id) ?? 0) + 1);
     }

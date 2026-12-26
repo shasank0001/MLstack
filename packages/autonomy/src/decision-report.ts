@@ -1,3 +1,5 @@
+import { studyEvidence, latestDecision } from './findings.js';
+import { verifiedSearchRun } from '@mlstack/engine';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
@@ -31,6 +33,7 @@ export interface DecisionReportRunSummary {
 }
 
 export interface DecisionReport {
+  evidence: ReturnType<typeof studyEvidence>;
   schema_version: 1;
   study_id: string;
   title: string;
@@ -128,11 +131,13 @@ export function buildDecisionReportPreview(
   const runsCancelled = runs.filter(r => r.status === 'cancelled').length;
 
   const groups = resolveStudyBaselineAndPromotedGroups(store, studyId);
+  const recorded = latestDecision(store, studyId);
+  const replay = !options.candidateRunId && recorded?.promotion_kind === 'competitive_promotion' ? recorded : null;
   const baselineEntries: Array<{ run: Run; summary: DecisionReportRunSummary }> = [];
-  for (const bId of groups.baselineRunIds) {
+  for (const bId of replay?.baseline_run_ids ?? groups.baselineRunIds) {
     try {
       const bRun = store.run(bId);
-      if ((bRun.protocol_epoch ?? 1) === epoch && resolveJobKind(bRun.spec) !== 'eval') {
+      if (verifiedSearchRun(bRun) && (bRun.protocol_epoch ?? 1) === epoch && resolveJobKind(bRun.spec) !== 'eval') {
         const s = summarizeRun(store, bRun);
         if (s) baselineEntries.push({ run: bRun, summary: s });
       }
@@ -148,7 +153,7 @@ export function buildDecisionReportPreview(
       r => {
         const prov = resolveEvidenceProvenance(r);
         return (
-          r.status === 'completed' &&
+          verifiedSearchRun(r) &&
           r.ingestion === 'complete' &&
           resolveJobKind(r.spec) !== 'eval' &&
           (r.protocol_epoch ?? 1) === epoch &&
@@ -178,6 +183,7 @@ export function buildDecisionReportPreview(
         `Candidate run ${r.id} has evidence_provenance=${prov} and cannot be recommended for apply without Engine-verified execution or reproduction`,
       );
     }
+    if (!verifiedSearchRun(r)) throw new Error('Candidate must be a verified validation run');
     if (resolveJobKind(r.spec) === 'eval') {
       throw new Error(`Candidate run ${r.id} is a standalone eval job (job_kind=eval) and cannot be applied`);
     }
@@ -204,6 +210,10 @@ export function buildDecisionReportPreview(
       candidateRepId = r.id;
       chosenRun = explicit;
     }
+  } else if (replay) {
+    candidateEntries = replay.candidate_run_ids.flatMap(id => completedById.get(id) ?? []);
+    chosenRun = candidateEntries[0] ?? null;
+    candidateRepId = chosenRun?.run.id ?? null;
   } else if (promotable.length > 0) {
     const top = promotable[0]!;
     candidateEntries = top.run_ids
@@ -264,7 +274,9 @@ export function buildDecisionReportPreview(
     baselineIds.length > 0 &&
     candidateIds.length > 0 &&
     baselineIds.every(id => !candidateSet.has(id));
-  if (groupsDisjoint) {
+  const completeGroups = !replay || (baselineIds.length === replay.baseline_run_ids.length &&
+    candidateIds.length === replay.candidate_run_ids.length);
+  if (groupsDisjoint && completeGroups) {
     try {
       comparison = compareRunsStatistical(store, baselineIds, candidateIds);
       deltaVsBaseline = comparison.delta !== null ? round6(comparison.delta) : null;
@@ -351,8 +363,10 @@ export function buildDecisionReportPreview(
     caveats.push(`Top observed candidate ${chosenRun.run.id} did not beat baseline ${baselineRun.id}; apply_command omitted.`);
   }
 
+  const evidence = studyEvidence(store, studyId);
+  if (replay) caveats.push(...evidence.caveats.filter(c => !caveats.includes(c)));
   const applyCommand =
-    chosenRun && chosenRun.run.worktree_branch && (beatsBaseline || Boolean(options.candidateRunId))
+    completeGroups && (!replay || replay.eligible) && chosenRun && chosenRun.run.worktree_branch && (beatsBaseline || Boolean(options.candidateRunId))
       ? `mlctl study apply ${studyId} --run ${chosenRun.run.id} --dialog`
       : null;
 
@@ -436,7 +450,9 @@ export function buildDecisionReportPreview(
     mdLines.push('Inspect runs via `mlctl runs --study ' + studyId + '` before deciding next steps.');
   }
 
+  mdLines.push('', '## Decision evidence', '','```json', JSON.stringify(evidence, null, 2), '```');
   const report: DecisionReport = {
+    evidence,
     schema_version: 1,
     study_id: study.id,
     title: study.title,

@@ -9,6 +9,7 @@ import {
   type HumanApprovalResult,
 } from '@mlstack/contracts';
 import {
+  freezeFinalists,
   decodeChallengeToken,
   defaultApproverKeyPath,
   defaultApproverPubPath,
@@ -115,6 +116,7 @@ Commands (read-only commands read .mlstack/ledger.db directly in WAL mode):
   mlctl study approve-unlock <study_id> --dialog
   mlctl study reject-unlock <study_id> --dialog [--reason <text>]
   mlctl study candidates <study_id>
+  mlctl study freeze-finalists <study_id> --runs <id1,id2,...>
   mlctl study promote <study_id> --runs <id1,id2,...> [--baseline <id1,...>] [--establish-baseline] [--dry-run]
   mlctl study prune <study_id> [--keep-top-k <k>] [--dry-run]
   mlctl study readiness <study_id>
@@ -946,6 +948,10 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
               expectedProtocolEpoch: study.protocol_epoch ?? 1,
             });
             return { code: 0, output: rejected };
+          }
+          case 'freeze-finalists': {
+            const ids = required(values.runs, '--runs').split(',').map(id => id.trim());
+            return { code: 0, output: freezeFinalists(store, required(arg3 ?? values.study, '<study_id>'), ids) };
           }
           case 'promote': {
             const studyId = required(arg3 ?? values.study, '<study_id>');

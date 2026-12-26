@@ -1,3 +1,4 @@
+import { evaluationRole } from '@mlstack/contracts';
 import { createHash } from 'node:crypto';
 import { validateExperimentProposal, validateSpec, type SteeringNote } from '@mlstack/contracts';
 import {
@@ -97,7 +98,7 @@ function dashboardPrimaryResult(store: Store, study: Study | undefined) {
   const epoch = study.protocol_epoch ?? 1;
   const metric = study.config?.metric;
   for (const run of store.runsForStudy(study.id).reverse()) {
-    if (run.status !== 'completed' || (run.protocol_epoch ?? 1) !== epoch || (metric && run.spec.metric !== metric)) continue;
+    if (evaluationRole(run.spec) !== 'validation' || run.status !== 'completed' || (run.protocol_epoch ?? 1) !== epoch || (metric && run.spec.metric !== metric)) continue;
     const value = finalPrimaryMetric(store, run);
     if (value === null || !Number.isFinite(value)) continue;
     let delta: number | null = null;
@@ -1938,6 +1939,7 @@ export async function dispatchMcpRequest(
             next_action: packet.next_action,
             next_action_reason: packet.next_action_reason,
             study: packet.study,
+            research: packet.research,
             locks_and_budget: packet.locks_and_budget,
             active_run_ids: packet.active_run_ids,
             slot_pool: packet.slot_pool ?? null,

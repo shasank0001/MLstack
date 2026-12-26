@@ -933,6 +933,7 @@ export function renderStudyReportHtmlFromEvidence(
   </section>
 
   ${comparisonSectionHtml}
+  <details class="card"><summary>Decision, exclusions and measured costs</summary><pre>${esc(JSON.stringify(evidence.evidence, null, 2))}</pre></details>
 
   ${chartsHtml}
 

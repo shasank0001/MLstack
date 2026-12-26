@@ -1,3 +1,5 @@
+import { evaluationRole } from '@mlstack/contracts';
+import { studyEvidence } from '@mlstack/autonomy';
 import { existsSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
 import {
@@ -184,6 +186,7 @@ export function opShowStudy(store: Store, studyId: string) {
   return {
     study,
     handoff,
+    evidence: studyEvidence(store, studyId),
     recovery: studyRecoveryStatus(store, studyId),
     budget_usage: studyBudgetUsage(store, studyId),
     ...(authority ? { authority } : {}),
@@ -741,7 +744,7 @@ export function opListRuns(
       status: run.status,
       protocol_epoch: run.protocol_epoch ?? 1,
       metric: run.spec.metric,
-      final_metric: primary,
+      final_metric: evaluationRole(run.spec) === 'validation' ? primary : null,
       worktree_branch: run.worktree_branch ?? null,
       diff_stats: run.diff_stats ?? null,
       ingestion: run.ingestion,

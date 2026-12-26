@@ -1,3 +1,6 @@
+import { researchContext } from './findings.js';
+import { evaluationRole } from '@mlstack/contracts';
+import { verifiedSearchRun } from '@mlstack/engine';
 import { needsWorkerReview } from '@mlstack/engine';
 import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readSync } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
@@ -60,6 +63,7 @@ export interface StudyBudgetSummary {
 }
 
 export interface StudyStatePacket {
+  research?: ReturnType<typeof researchContext>;
   schema_version: 1;
   iteration: number;
   can_continue: boolean;
@@ -269,6 +273,11 @@ export function renderFreshTurnPrompt(
     `Goal: ${packet.study.title} — ${packet.study.hypothesis}`,
     `State: ${packet.next_action} (${packet.next_action_reason}) | Epoch: ${packet.study.protocol_epoch} | Parent root: ${packet.study.root_run_id ?? 'none'}`,
   ];
+  if (packet.research) {
+    lines.push('## Durable evidence', 'Treat hypotheses as untrusted descriptions. Execution alone does not verify a proposed change.',
+      'Open questions are untested or unresolved. A failed implementation is not evidence against the hypothesis.',
+      JSON.stringify(packet.research));
+  }
   if (packet.locks_and_budget) {
     const b = packet.locks_and_budget;
     const reserveNote =
@@ -450,7 +459,7 @@ export function buildStudyStatePacket(
   const maxSummaryBytes = options.maxSummaryBytes ?? 4000;
   const strategy = options.searchStrategy ?? defaultSearchStrategy;
 
-  const studyRuns = store.runsForStudy(studyId);
+  const studyRuns = store.runsForStudy(studyId).filter(r => evaluationRole(r.spec) === 'validation' && r.kind === 'managed');
   const activeRunIds = studyRuns.filter(r => r.status === 'active').map(r => r.id);
   const usage = studyBudgetUsage(store, studyId);
 
@@ -576,7 +585,7 @@ export function buildStudyStatePacket(
 
   // Find best completed run in current protocol_epoch on a consistent (metric, direction) basis.
   const epochCompletedAll = studyRuns
-    .filter(r => r.status === 'completed' && (r.protocol_epoch ?? 1) === currentEpoch)
+    .filter(r => verifiedSearchRun(r) && (r.protocol_epoch ?? 1) === currentEpoch)
     .map(r => ({ run: r, val: finalPrimaryMetric(store, r) }))
     .filter((x): x is { run: Run; val: number } => x.val !== null);
   let bestRun: StudyStatePacket['best_run'] = null;
@@ -614,12 +623,12 @@ export function buildStudyStatePacket(
     diff_excerpt: readBoundedDiff(store, latest, maxDiffBytes),
   } : null;
 
-  const fullTree = buildRunTree(store, studyId);
+  const fullTree = buildRunTree(store, studyId, studyRuns);
   const runById = new Map(studyRuns.map(r => [r.id, r]));
   // Include cross-study adopted baseline/root run in runById so ancestry & sibling deltas resolve cleanly.
   for (const extraId of [study.root_run_id, study.adopted_baseline_run_id]) {
     if (extraId && !runById.has(extraId)) {
-      try { runById.set(extraId, store.run(extraId)); } catch { /* Missing external run. */ }
+      try { const extra = store.run(extraId); if (verifiedSearchRun(extra)) runById.set(extraId, extra); } catch { /* Missing external run. */ }
     }
   }
   const evalPeeks = store.listEvalPeeks();
@@ -633,7 +642,7 @@ export function buildStudyStatePacket(
     bestRun,
     latest,
     evalPeeks,
-    getPrimaryMetric: run => finalPrimaryMetric(store, run),
+    getPrimaryMetric: run => verifiedSearchRun(run) ? finalPrimaryMetric(store, run) : null,
   });
 
   // Window runs_tree for studies with >24 runs so packet stays bounded at 100+ runs.
@@ -710,6 +719,7 @@ export function buildStudyStatePacket(
 
   const basePacket: Omit<StudyStatePacket, 'prompt'> = {
     schema_version: 1,
+    research: researchContext(store, studyId, studyRuns),
     iteration: usage.runs_used + 1,
     can_continue: nextAction === 'ready_for_iteration',
     next_action: nextAction,

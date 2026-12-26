@@ -120,7 +120,7 @@ test('R1 Exit Gate: classifies all 11 Beru search cases, intentional confirmatio
       launch(store, winnerRun.id);
       // Wait for winnerRun to finish so its worktree branch has the committed wide2x snapshot!
       const deadline = Date.now() + 10_000;
-      while (Date.now() < deadline && store.run(winnerRun.id).status === 'active') {
+      while (Date.now() < deadline && (store.run(winnerRun.id).status === 'active' || store.run(winnerRun.id).ingestion === 'pending')) {
         Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 40);
       }
       assert.equal(store.run(winnerRun.id).status, 'completed');
