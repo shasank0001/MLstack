@@ -1,6 +1,7 @@
-import { accessSync, constants, existsSync, lstatSync, readdirSync, readlinkSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readlinkSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, delimiter, dirname, join, resolve } from 'node:path';
+import { isRunnableFile } from '../executable.js';
 
 export interface AntigravityBinaryDiscoveryOptions {
   /** Explicit path to the Antigravity ACP executable (highest priority). */
@@ -44,17 +45,6 @@ export interface AntigravityDiscoveryReport {
 
 const SETUP_ACTION =
   'Install the Antigravity CLI so `agy acp` is available on PATH, set MLSTACK_ANTIGRAVITY_ACP_BIN to an ACP stdio executable, or launch with `--mock-acp` for offline mode.';
-
-function isRunnableFile(filePath: string): boolean {
-  if (!existsSync(filePath)) return false;
-  try {
-    if (!statSync(filePath).isFile()) return false;
-    accessSync(filePath, constants.X_OK);
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 function safeRealpath(filePath: string): string | null {
   try {

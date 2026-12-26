@@ -1,3 +1,4 @@
+import { getDesktopBridge } from './notifications.js';
 import type {
   AgentMode,
   AgentSessionConfig,
@@ -34,12 +35,6 @@ import type {
 let desktopBootstrapCache: DesktopBootstrap | null = null;
 let desktopBootstrapPromise: Promise<DesktopBootstrap | null> | null = null;
 let cachedBridgeRef: MlstackDesktopBridge | null = null;
-
-function getDesktopBridge(): MlstackDesktopBridge | null {
-  if (typeof window === 'undefined') return null;
-  const bridge = (window as { mlstackDesktop?: MlstackDesktopBridge }).mlstackDesktop;
-  return bridge && typeof bridge === 'object' ? bridge : null;
-}
 
 export function resetDesktopBootstrapCache(): void {
   desktopBootstrapCache = null;

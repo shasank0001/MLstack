@@ -394,6 +394,7 @@ async function waitForJobWorkerExit(store: Store, runId: string, timeoutMs = 10_
     }
     await new Promise(res => setTimeout(res, 50));
   }
+  assert.fail(`Timed out waiting for run ${runId} to settle and its worker to exit`);
 }
 
 test('@mlstack/engine supports job_kind and immutable checkpoint_ref with checkpoint_saved event and capture role', async () => {

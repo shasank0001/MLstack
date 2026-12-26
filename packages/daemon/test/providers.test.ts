@@ -11,6 +11,7 @@ import {
   createDaemonServer,
   History,
   type DaemonProviderRegistry,
+  type DaemonProviderSummary,
   type DaemonRegisteredProvider,
 } from '@mlstack/daemon';
 
@@ -140,9 +141,15 @@ test('daemon routes per-thread and per-study provider/model/effort selections wi
       headers: { 'X-MLStack-Token': adminToken },
     });
     assert.equal(listRes.status, 200);
-    const listData = (await listRes.json()) as { default_provider: string; providers: Array<{ id: string; available: boolean }> };
+    const listData = (await listRes.json()) as { default_provider: string; providers: DaemonProviderSummary[] };
     assert.equal(listData.default_provider, 'antigravity');
-    assert.deepEqual(listData.providers.map(p => p.id), ['antigravity', 'codex', 'claude']);
+    // The registry omits these optional fields. The route derives them from availability and auth state.
+    assert.deepEqual(listData.providers.map(({ id, installed, signedIn, verified }) =>
+      ({ id, installed, signedIn, verified })), [
+      { id: 'antigravity', installed: true, signedIn: 'yes', verified: true },
+      { id: 'codex', installed: true, signedIn: 'yes', verified: true },
+      { id: 'claude', installed: false, signedIn: 'no', verified: false },
+    ]);
 
     const checkClaude = await fetch(`${daemon.url}/api/providers/claude/check`, {
       method: 'POST',
@@ -150,9 +157,11 @@ test('daemon routes per-thread and per-study provider/model/effort selections wi
       body: '{}',
     });
     assert.equal(checkClaude.status, 200);
-    const checkData = (await checkClaude.json()) as { ok: boolean; state: string };
+    const checkData = (await checkClaude.json()) as { ok: boolean; state: string; signed_in: string; verified: boolean };
     assert.equal(checkData.ok, false);
     assert.equal(checkData.state, 'auth_required');
+    assert.equal(checkData.signed_in, 'no');
+    assert.equal(checkData.verified, false);
 
     // 2. Persist per-study provider/model/effort config
     const saveStudyCfg = await fetch(`${daemon.url}/api/studies/${studyId}/agent-config`, {

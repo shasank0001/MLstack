@@ -469,14 +469,15 @@ test('CLI approval requires an explicit dialog and strips caller executable and 
   const cliModule = import.meta.resolve('@mlstack/cli');
   const childSource = `
     import { requireHumanApproval } from ${JSON.stringify(cliModule)};
-    try { await requireHumanApproval('Approve?', { dialog: true }); }
-    catch { process.exitCode = 1; }
+    import assert from 'node:assert/strict';
+    await assert.rejects(requireHumanApproval('Approve?', { dialog: true }),
+      /trusted system executable|approval declined|approval dialog|approval cancelled/i);
   `;
-  assert.throws(() => execFileSync(process.execPath, ['--input-type=module', '-e', childSource], {
+  execFileSync(process.execPath, ['--input-type=module', '-e', childSource], {
     env: { ...process.env, PATH: dir, DISPLAY: ':99999', WAYLAND_DISPLAY: '', XDG_RUNTIME_DIR: '' },
     timeout: 3000,
     stdio: 'pipe',
-  }), { status: 1 });
+  });
   assert.equal(existsSync(sentinel), false);
 });
 

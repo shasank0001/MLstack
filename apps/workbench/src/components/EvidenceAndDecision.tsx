@@ -14,6 +14,7 @@ import { StudyReportHost } from './StudyReportHost.js';
 import { EmptyState } from './ui/PanelState.js';
 import {
   EvidenceTicks,
+  formatWallSec,
   humanizeComparability,
   humanizeMetricLabel,
   statusGlyphFor,
@@ -64,14 +65,6 @@ export function formatBootstrapCi(ci: BootstrapCiSummary | null | undefined): st
   const bounds = parseBootstrapCiBounds(ci);
   if (!bounds) return null;
   return `${bounds.pct}% CI [${bounds.lower}, ${bounds.upper}]`;
-}
-
-function fmtWallSec(sec: number): string {
-  if (!Number.isFinite(sec) || sec < 0) return '0s';
-  if (sec < 60) return `${Math.round(sec)}s`;
-  const m = Math.floor(sec / 60);
-  const s = Math.round(sec % 60);
-  return `${m}m ${s}s`;
 }
 
 /** Inline 28px SVG forest-plot strip plotting delta + 95% CI against a zero line. */
@@ -227,9 +220,9 @@ export const EvidenceAndDecision: React.FC<EvidenceAndDecisionProps> = ({
             {report.budget_used && (
               <span>
                 {report.budget_used.runs_used}/{report.budget_used.max_runs ?? '∞'} runs ·{' '}
-                {fmtWallSec(report.budget_used.total_wall_time_sec)}/
+                {formatWallSec(report.budget_used.total_wall_time_sec)}/
                 {report.budget_used.max_total_wall_time_sec !== null
-                  ? fmtWallSec(report.budget_used.max_total_wall_time_sec)
+                  ? formatWallSec(report.budget_used.max_total_wall_time_sec)
                   : '∞'}
               </span>
             )}

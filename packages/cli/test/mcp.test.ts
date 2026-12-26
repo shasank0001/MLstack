@@ -762,7 +762,7 @@ writeFileSync(process.env.MLSTACK_METRICS_PATH, JSON.stringify({ schema_version:
   }
 });
 
-test('Phase 7C regressions: roots/list fail-closed & coalescing, command-arg secret checks, cross-run decline cooldown, atomic approve+launch, ML log preservation, and optional systemd scope', async () => {
+test('Phase 7C regressions: roots/list fail-closed & coalescing, command-arg secret checks, cross-run decline cooldown, atomic approve+launch, ML log preservation, and optional systemd scope', async t => {
   const work = realpathSync(mkdtempSync(join(tmpdir(), 'mlstack-phase7c-')));
   const project = makeTempProject(work, 'repo', true);
 
@@ -962,14 +962,25 @@ test('Phase 7C regressions: roots/list fail-closed & coalescing, command-arg sec
     assert.doesNotMatch(truncEnd, /MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQ/);
     assert.match(truncEnd, /epoch=5 loss=0\.31/);
 
-    // 6. Conditional real E2E systemd-run --user --scope worker launch if available on host
-    if (probeSandboxCapabilities().systemdScope) {
+    await t.test('worker runs inside a systemd user scope', async t => {
+      try {
+        execFileSync('systemd-run', ['--user', '--scope', '--quiet', '--property=TasksMax=64', '--', 'true'],
+          { timeout: 5000, stdio: 'ignore' });
+      } catch {
+        return t.skip('Host cannot create systemd user scopes');
+      }
+      assert.equal(probeSandboxCapabilities(true).systemdScope, true);
       const s5 = new Store(project);
       let scopeRunId: string;
       try {
         const r = opProposeRun(s5, studyId, {
           name: 'systemd-scope-e2e',
-          command: [process.execPath, 'train.mjs'],
+          command: [process.execPath, '--input-type=module', '-e', `
+            import { readFileSync } from 'node:fs';
+            const groups = readFileSync('/proc/self/cgroup', 'utf8');
+            if (!groups.includes('/mlstack-worker-')) throw new Error('Missing MLStack worker scope');
+            await import('./train.mjs');
+          `],
           metric: 'val_acc',
           direction: 'maximize',
           protocol: { dataset: 'data.csv', split: 'val', evaluation: 'acc' },
@@ -996,7 +1007,7 @@ test('Phase 7C regressions: roots/list fail-closed & coalescing, command-arg sec
         if (prevScopeEnv === undefined) delete process.env.MLSTACK_WORKER_SYSTEMD_SCOPE;
         else process.env.MLSTACK_WORKER_SYSTEMD_SCOPE = prevScopeEnv;
       }
-    }
+    });
   } finally {
     rmSync(work, { recursive: true, force: true });
   }

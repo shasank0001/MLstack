@@ -18,7 +18,7 @@ import {
   prepareAutonomousRun,
   proposeStudyUnlock,
   readLiveMetrics,
-  reconcile,
+  metricPoints,
   runDirectory,
   saveCheckpoint,
   steerStudy,
@@ -29,6 +29,7 @@ import {
   runAutoModeStudy,
   type AgentAdapter,
 } from '@mlstack/autonomy';
+import { settled } from './fixtures.js';
 import { runMlctl } from '@mlstack/cli';
 import { evaluateAcpPermission } from '../integrations/agents/antigravity/index.js';
 
@@ -373,13 +374,9 @@ writeFileSync(process.env.MLSTACK_METRICS_PATH, JSON.stringify({
       // Run a baseline + save checkpoint via `mlctl checkpoint save` + run standalone eval (higher score 0.99)
       const baseRun = prepareAutonomousRun(store, study.id, { name: 'base-e1', seed: 1 });
       launch(store, baseRun.id);
-      const wait1 = Date.now() + 8000;
-      while (Date.now() < wait1) {
-        reconcile(store);
-        const r = store.run(baseRun.id);
-        if (r.status !== 'active' && r.ingestion !== 'pending') break;
-        await new Promise(res => setTimeout(res, 40));
-      }
+      const baseResult = await settled(store, baseRun.id, 8000);
+      assert.equal(baseResult.status, 'completed');
+      assert.equal(baseResult.ingestion, 'complete');
       const ckptRes = await runMlctl([
         'checkpoint', 'save', baseRun.id,
         '--step', '1',
@@ -396,13 +393,10 @@ writeFileSync(process.env.MLSTACK_METRICS_PATH, JSON.stringify({
         checkpoint_ref: ckptRef,
       });
       launch(store, evalRun.id);
-      const wait2 = Date.now() + 8000;
-      while (Date.now() < wait2) {
-        reconcile(store);
-        const r = store.run(evalRun.id);
-        if (r.status !== 'active' && r.ingestion !== 'pending') break;
-        await new Promise(res => setTimeout(res, 40));
-      }
+      const evalResult = await settled(store, evalRun.id, 8000);
+      assert.equal(evalResult.status, 'completed');
+      assert.equal(evalResult.ingestion, 'complete');
+      assert.ok(metricPoints(store, evalResult).some(p => p.name === 'val_acc' && p.value === 0.99));
 
       // Standalone eval run MUST be excluded from promotion gate and promotable candidates
       const gate = evaluatePromotionGate(store, study.id, [evalRun.id]);

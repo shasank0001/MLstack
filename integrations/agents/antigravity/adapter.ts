@@ -1,6 +1,7 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
+import { extractValidatedImageAttachments } from '../acp/proposals.js';
 import {
   UnsupportedAttachmentError,
   type AgentAdapter,
@@ -196,29 +197,9 @@ function saveTranscript(
   }
 }
 
-const SUPPORTED_ACP_IMAGE_MIME_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
-
 type AcpPromptContentBlock =
   | { type: 'text'; text: string }
   | { type: 'image'; mimeType: string; data: string };
-
-function extractValidatedImageAttachments(request: AgentTurnRequest) {
-  const images = (request.attachments ?? []).filter(att => att.kind === 'image');
-  for (const att of images) {
-    if (
-      !SUPPORTED_ACP_IMAGE_MIME_TYPES.has(att.mime_type) ||
-      !(att.image_bytes instanceof Uint8Array) ||
-      att.image_bytes.byteLength === 0 ||
-      att.image_bytes.byteLength !== att.size_bytes ||
-      createHash('sha256').update(att.image_bytes).digest('hex') !== att.sha256
-    ) {
-      throw new UnsupportedAttachmentError(
-        'Image attachment is missing validated image bytes or failed integrity validation.',
-      );
-    }
-  }
-  return images;
-}
 
 /**
  * Antigravity ACP (`Agent Client Protocol`) adapter implementing `@mlstack/autonomy`'s `AgentAdapter`.
@@ -642,5 +623,22 @@ export class AntigravityAcpAdapter implements AgentAdapter {
       request.signal?.removeEventListener('abort', onAbort);
       await client.close();
     }
+  }
+}
+
+export function resolveAntigravityAdapter() {
+  try {
+    const found = discoverAntigravityAcpBinary();
+    return {
+      adapter: new AntigravityAcpAdapter({ executablePath: found.executable, args: found.args }),
+      acpMode: 'antigravity' as const,
+      acpDetail: `CLI found via ${found.source}. Each turn opens a fresh ACP session. Run \`agy login\` to sign in before use.`,
+    };
+  } catch {
+    return {
+      adapter: null,
+      acpMode: 'antigravity' as const,
+      acpDetail: 'ACP unavailable. Install agy on PATH, sign in and restart, or explicitly launch with --mock-acp.',
+    };
   }
 }

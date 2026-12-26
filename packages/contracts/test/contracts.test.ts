@@ -200,11 +200,11 @@ test('inferSplitRole classifies holdout/test vs validation splits', () => {
   assert.equal(inferSplitRole('test', 'validation'), 'validation');
 });
 
-test('portable contract types and Phase 2 extension types compose cleanly', () => {
+test('evaluation specs normalize checkpoint digests and preserve the comparison metric', () => {
   const protocol: Protocol = validateProtocol({ dataset: 'd1', split: 'val', evaluation: 'rmse' });
   const kind: RunKind = 'managed';
   const jobKind: JobKind = 'eval';
-  const ckpt: CheckpointRef = { run_id: 'run-1', step: 100, path: 'checkpoints/step-100.pt', sha256: 'deadbeef' };
+  const ckpt: CheckpointRef = { run_id: 'train-1', step: 100, path: 'checkpoints/step-100.pt', sha256: 'AB'.repeat(32) };
   const study: StudyRecord = { id: 'study-1', title: 'T', hypothesis: 'H', created_at: '2026-12-14T00:00:00.000Z' };
   const diagnostics: RunDiagnostics = {
     schema_version: 1,
@@ -229,7 +229,9 @@ test('portable contract types and Phase 2 extension types compose cleanly', () =
     kind,
     spec: validateSpec({
       name: 'base',
-      command: ['python3', 'train.py'],
+      command: ['python3', 'eval.py'],
+      job_kind: jobKind,
+      checkpoint_ref: ckpt,
       metric: 'val_loss',
       direction: 'minimize',
       protocol,
@@ -254,10 +256,9 @@ test('portable contract types and Phase 2 extension types compose cleanly', () =
     interpretation: 'ok',
   };
 
-  assert.equal(jobKind, 'eval');
-  assert.equal(ckpt.step, 100);
-  assert.equal(run.kind, 'managed');
-  assert.equal(cmp.compatibility, 'comparable');
+  assert.equal(resolveJobKind(run.spec), 'eval');
+  assert.deepEqual(run.spec.checkpoint_ref, { ...ckpt, sha256: 'ab'.repeat(32) });
+  assert.equal(run.spec.metric, cmp.metric);
 });
 
 test('evidence provenance classification and external experiment import validation', () => {

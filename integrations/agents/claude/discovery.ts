@@ -1,6 +1,6 @@
-import { accessSync, constants, existsSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { delimiter, isAbsolute, join, resolve } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
+import { findInPath, isRunnableFile } from '../executable.js';
 
 export interface ClaudeDiscoveryOptions {
   /** Explicit path to the `claude` CLI binary (highest priority). */
@@ -25,27 +25,6 @@ export interface ClaudeDiscoveryReport {
 
 const CLAUDE_INSTALL_ACTION =
   'Install Claude Code (`claude`) on PATH and run `claude auth login` with your Claude Pro/Max subscription, or set MLSTACK_CLAUDE_BIN.';
-
-function isRunnableFile(filePath: string): boolean {
-  if (!existsSync(filePath)) return false;
-  try {
-    if (!statSync(filePath).isFile()) return false;
-    accessSync(filePath, constants.X_OK);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function findInPath(name: string, pathEnv: string | undefined): string | null {
-  if (!pathEnv) return null;
-  for (const dir of pathEnv.split(delimiter)) {
-    if (!dir) continue;
-    const candidate = join(dir, name);
-    if (isRunnableFile(candidate)) return candidate;
-  }
-  return null;
-}
 
 /**
  * Discover the `claude` CLI binary deterministically without shell expansion.

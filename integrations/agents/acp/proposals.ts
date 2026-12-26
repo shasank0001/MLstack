@@ -16,7 +16,7 @@ import {
 } from '@mlstack/autonomy';
 import { AcpProtocolError } from '../antigravity/protocol.js';
 
-export const SUPPORTED_IMAGE_MIME_TYPES = new Set([
+const SUPPORTED_IMAGE_MIME_TYPES = new Set([
   'image/png',
   'image/jpeg',
   'image/webp',

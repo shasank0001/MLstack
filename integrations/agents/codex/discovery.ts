@@ -1,6 +1,6 @@
-import { accessSync, constants, existsSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { delimiter, isAbsolute, join, resolve } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
+import { findInPath, isRunnableFile } from '../executable.js';
 
 export interface CodexDiscoveryOptions {
   /** Explicit path to the `codex` CLI binary (highest priority). */
@@ -31,27 +31,6 @@ export const DEFAULT_CODEX_APP_SERVER_ARGS = [
   '-c',
   'thread_unload_delay_secs=0',
 ] as const;
-
-function isRunnableFile(filePath: string): boolean {
-  if (!existsSync(filePath)) return false;
-  try {
-    if (!statSync(filePath).isFile()) return false;
-    accessSync(filePath, constants.X_OK);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function findInPath(name: string, pathEnv: string | undefined): string | null {
-  if (!pathEnv) return null;
-  for (const dir of pathEnv.split(delimiter)) {
-    if (!dir) continue;
-    const candidate = join(dir, name);
-    if (isRunnableFile(candidate)) return candidate;
-  }
-  return null;
-}
 
 function buildCodexArgs(extraArgs: readonly string[], isExplicitCustomScript: boolean): string[] {
   if (isExplicitCustomScript) return [...extraArgs];
