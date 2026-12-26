@@ -179,6 +179,8 @@ Validated `mlctl approve-remote --ssh ... --passphrase-dialog --dialog` across t
 
 **How to reproduce the inventory.** Use a consistent read-only snapshot of the Study 4 ledger and run directories. Parse the literal ARMS mapping in eval_holdout_suite.py without importing the module. Join each run ID to its seed, execution, ingestion, source and capture records. Check the manifest bytes against the recorded SHA-256. Hash each corresponding outputs/model.pt as bytes without deserializing it, then look for a matching manifest entry or registered checkpoint. Keep paths, per-run identifiers and the current hash list local.
 
+**Outcome unresolved.** Of 32 recorded training attempts, 29 completed validation and three unsuccessful baseline setups remain in the denominator. The unlaunched final evaluation is separate. Completion counts do not establish verified outcomes, comparable costs or a winning arm. Missing historical evidence limits claims about this cohort. New matched trials can proceed independently once their own preconditions are met.
+
 **Decision.** Leave the historical proposal unlaunched. The managed worker rejects test splits. A new approval alone cannot change this. A freeze can record a finalist without a checkpoint reference, which would leave model bytes unbound. Do not backfill today's hashes as proof of training-time integrity. Recover independent evidence or qualify a new, properly captured cohort before making a verified final claim. Follow the [external evaluation procedure](mlctl.md#freezing-finalists-for-an-external-test) with separately authorized evaluation, matched dataset identity and seed, an isolated evaluator and aggregate-only imports.
 
 ## R6 and R7 trial design
@@ -189,6 +191,12 @@ This is a preparation checklist. No live trial is authorized by this document.
 2. Use equal elapsed and compute limits across earlier-loop, repaired-loop and conventional-search arms. Pin provider, model and effort for both agent arms. Separate elapsed time including waits from worker and GPU time. Include failed setups, retries and unresolved jobs. Mark legacy intent verification as unknown.
 3. Compare validation quality only at matched budgets. Keep search and confirmation seeds disjoint. Use the same confirmation seeds across arms, report paired differences and uncertainty, and state when the sample is insufficient. Never reuse an inspected test split for a new blind claim.
 4. For R7, replay guidance on identical histories before varying any selector. A conventional optimizer proposes configurations. SearchStrategy only supplies guidance. Simulated trajectories test the harness. To measure a reviewer, pin the same underlying researcher and preregister the trigger, accepted changes, time, costs and resulting quality under the same total budget.
+
+### Acceptance checks before comparing arms
+
+- Reconcile each sanitized attempt ID to a local record of the proposal, any job and its outcome. Include setup failures with no job. Check against both the ledger and the setup log. Test by removing one failed attempt and by counting a retry twice. Either discrepancy must block a completeness claim.
+- Compare observed isolation, training steps and costs with the declared protocol. Replay Study 1’s 180 versus 600 steps as a negative control. A historical promotion or matched seeds alone cannot qualify this as equal-budget evidence. Report unknown GPU time separately from a measured zero.
+- For a checkpoint-based final claim, verify the frozen reference against the captured model bytes and require an independent split-use record. Test a missing reference and a changed file. Keep the outcome unresolved in both cases.
 
 ## R7 exhaustive offline replay
 

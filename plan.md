@@ -13,12 +13,12 @@ The release goal is one reproducible study history from baseline to confirmed re
 - [x] Inventory the 18 CIFAR-10 confirmation files across three arms and six seeds. [Evidence and limitations](docs/validation-v2.md#r6-study-4-checkpoint-inventory).
 - [ ] Recover a trusted training-time digest or independent immutable copy for each model. Record unresolved provenance and any exclusions before scoring. Never present a newly calculated digest as historical verification.
 - [ ] Establish prior split use and review the external evaluator, environment, manifest and approval. Keep labels and credentials outside the research project. The old managed holdout proposal stays unlaunched. Follow the [protected evaluation procedure](docs/mlctl.md#freezing-finalists-for-an-external-test) and document any legacy incompatibility.
-- [ ] Record aggregate results or an explicit unresolved outcome. Count all setup failures alongside the 29 completed runs.
+- [x] Record Study 4 as unresolved. The 32 training attempts include 29 completed validation runs and three unsuccessful setups.
 
 ### 2. Run matched trials and measure the workflow
 
 - [x] Establish an offline [workflow scorecard](benchmarks/README.md). Distinguish missing observations from measured zeros. Count failed and interrupted attempts in the denominator.
-- [ ] Connect sanitized attempt records to study evidence and verify completeness against the ledger before scoring a live comparison.
+- [ ] Connect sanitized attempt records to study evidence and verify [completeness and comparability](docs/validation-v2.md#acceptance-checks-before-comparing-arms) before scoring a live comparison.
 - [ ] Before live trials, pin both loop revisions, model, initial snapshot, data splits, hardware, isolation, elapsed budget, confirmation reserve, repetitions, paired seeds, quality threshold and stopping rules. Obtain separate live authorization.
 - [ ] Compare the earlier loop, repaired single-agent loop and conventional parameter search on CIFAR-100 and California Housing. Use fresh protected data for new blind claims if prior holdouts were inspected.
 - [ ] Report time to first verified result, changes implemented per attempt, interruptions, unintended compute, duplicate or unauthorized launches, unresolved jobs, recovery and confirmed quality at fixed time. Include GPU-hours by hypothesis where measured. Publish uncertainty and insufficient sample sizes.
