@@ -940,7 +940,13 @@ export async function createDaemonServer(
     try {
       const project = getLaunchProject();
       if (!project) throw new Error('Recovery requires a registered launch project');
-      recoverSupervisedStudy(getOrCreateContext(project), options.recoverStudyId);
+      const context = getOrCreateContext(project);
+      try {
+        recoverSupervisedStudy(context, options.recoverStudyId);
+      } catch {
+        // Keep inspection and human recovery available even when scheduling is blocked.
+        context.autoMode.recordRecoveryBlocked(options.recoverStudyId);
+      }
     } catch (error) {
       await close();
       throw error;

@@ -77,7 +77,12 @@ function startStudyController(ctx: ProjectRouteContext, studyId: string, body: R
   }
   const maxTurns = typeof body.max_turns === 'number' && Number.isInteger(body.max_turns) ? body.max_turns : undefined;
   const waitOnPause = typeof body.wait_on_pause === 'boolean' ? body.wait_on_pause : true;
-  const savedConfig = ctx.history.getStudyAgentConfig(ctx.project, studyId);
+  // A project ledger cannot select a subscription. Pin request overrides in private daemon state.
+  const pinned = recoverAttemptId ? ctx.history.db.prepare(
+    'SELECT provider, model, effort FROM study_recovery_config WHERE project_id=? AND study_id=? AND attempt_id=?',
+  ).get(ctx.project.id, studyId, recoverAttemptId) as { provider: string; model: string | null; effort: string | null } | undefined : undefined;
+  if (recoverAttemptId && !pinned) conflict('Missing private recovery binding for this attempt');
+  const savedConfig = pinned ?? ctx.history.getStudyAgentConfig(ctx.project, studyId);
   const requestedProvider = parseOptionalAgentConfigId(body.provider, 'provider') ?? savedConfig.provider;
   const model = parseOptionalAgentConfigId(body.model, 'model') ?? savedConfig.model;
   const effort = parseOptionalAgentConfigId(body.effort, 'effort') ?? savedConfig.effort;
@@ -93,6 +98,11 @@ function startStudyController(ctx: ProjectRouteContext, studyId: string, body: R
     verify: ctx.verify,
     providerId: resolvedAdapter.providerId,
     recoverAttemptId,
+    onAttemptStarted: attemptId => {
+      ctx.history.db.prepare(`INSERT OR REPLACE INTO study_recovery_config
+        (project_id, study_id, attempt_id, provider, model, effort) VALUES (?, ?, ?, ?, ?, ?)`)
+        .run(ctx.project.id, studyId, attemptId, resolvedAdapter.providerId, model, effort);
+    },
     canSchedule: detectAvailableGpuIds().length ? ctx.canSchedule : undefined,
     maxTurns,
     waitOnPause,

@@ -74,6 +74,13 @@ export class AutoModeController {
     return [...this.sessions.values()].some(s => !s.status.queue_reason);
   }
 
+  recordRecoveryBlocked(studyId: string): void {
+    this.history.set(studyId, {
+      ...makeIdleStatus(studyId), state: 'stopped', last_stopped_reason: 'recovery_blocked',
+      last_error: 'Inspect study readiness, worker status and the original provider binding before retrying recovery.',
+    });
+  }
+
   getStatus(studyId: string): LiveAutoModeStatus {
     const active = this.sessions.get(studyId);
     if (active) return { ...active.status };
@@ -130,6 +137,7 @@ export class AutoModeController {
       maxTurns?: number;
       providerId?: string;
       recoverAttemptId?: string;
+      onAttemptStarted?: (attemptId: string) => void;
       pollIntervalMs?: number;
       turnTimeoutSec?: number;
       waitOnPause?: boolean;
@@ -203,7 +211,7 @@ export class AutoModeController {
     };
 
     const runOptions: AutoModeOptions = {
-      identity, recoverAttemptId: options.recoverAttemptId,
+      identity, recoverAttemptId: options.recoverAttemptId, onAttemptStarted: options.onAttemptStarted,
       verifyProject: () => {
         options.verify?.();
         if (options.canSchedule && !options.canSchedule()) throw new Error('Shared GPU unavailable');

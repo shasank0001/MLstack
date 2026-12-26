@@ -1386,7 +1386,7 @@ test('R4 supervised restart after client disconnect reattaches without repeating
       } } });
     const res = await fetch(daemon.url + '/api/studies/' + process.argv[2] + '/auto-mode/start', {
       method: 'POST', headers: { 'X-MLStack-Token': daemon.coordinatorToken, 'Content-Type': 'application/json' },
-      body: JSON.stringify({max_turns: 1}),
+      body: JSON.stringify({max_turns: 1, model: 'fixture-model', effort: 'high'}),
     });
     if (!res.ok) throw new Error(await res.text());
     await res.text();
@@ -1407,11 +1407,13 @@ test('R4 supervised restart after client disconnect reattaches without repeating
   assert.equal(original.status, 'running');
   child.kill('SIGKILL');
   await exit;
+  const interrupted = store.getMeta('auto_mode_attempt:' + id)!;
   const restarted = await createDaemonServer({
     projectRoot: repo, port: 0, mockAcp: true, recoverStudyId: id,
     adapter: { name: 'offline-restart', async runTurn() { assert.fail('turn budget already spent'); } },
   });
-  onCleanup(() => restarted.close());
+  let closed = false;
+  onCleanup(async () => { if (!closed) await restarted.close(); });
   const status = async () => {
     const response = await fetch(`${restarted.url}/api/studies/${id}/auto-mode`, {
       headers: { 'X-MLStack-Token': restarted.coordinatorToken },
@@ -1439,4 +1441,25 @@ test('R4 supervised restart after client disconnect reattaches without repeating
   assert.equal(studyBudgetUsage(store, id).runs_used, 1);
   assert.equal(store.events({ type: 'job.exited', aggregate_id: original.id }).length, 1);
   assert.equal(store.events({ type: 'metrics.ingested', aggregate_id: candidate.id }).length, 1);
+
+  // Replay the interrupted ledger with an unverifiable supervisor in this disposable fixture.
+  await restarted.close();
+  closed = true;
+  store.setMeta('auto_mode_attempt:' + id, interrupted);
+  store.putJob({ ...original, worker: null, child: null });
+  store.put('runs', candidate);
+  const blocked = await createDaemonServer({
+    projectRoot: repo, port: 0, mockAcp: true, recoverStudyId: id,
+    adapter: { name: 'offline-restart', async runTurn() { assert.fail('unknown worker'); } },
+  });
+  onCleanup(() => blocked.close());
+  const response = await fetch(`${blocked.url}/api/studies/${id}/auto-mode`, {
+    headers: { 'X-MLStack-Token': blocked.coordinatorToken },
+  });
+  assert.equal(response.status, 200);
+  const body = await response.json() as {auto_mode: {last_stopped_reason: string; recovery: {unresolved_job_ids: string[]}}};
+  assert.equal(body.auto_mode.last_stopped_reason, 'recovery_blocked');
+  assert.deepEqual(body.auto_mode.recovery.unresolved_job_ids, [original.id]);
+  assert.equal(store.run(candidate.id).status, 'unknown');
+  assert.equal(store.runsForStudy(id).length, 1);
 });
