@@ -496,9 +496,20 @@ test('R4 resumes a charged dispatch once and blocks scheduling on a stale heartb
     releaseStudyControllerLease(store, id, 'before', lease.lease_token);
     assert.deepEqual(studyRecoveryStatus(store, id).prepared_run_ids, [run.id]);
     assert.equal(evaluateStudyReadiness(store, id).checks.find(c => c.id === 'budgets')?.status, 'pass');
-    const result = await runAutoModeStudy(store, id, {
+    const adapter: AgentAdapter = {
       name: 'offline', async runTurn() { assert.fail('spent turn'); },
-    }, { recoverAttemptId: attempt.attempt_id, pollIntervalMs: 50 });
+    };
+    const options = { recoverAttemptId: attempt.attempt_id, pollIntervalMs: 50 };
+    const source = join(root, run.worktree_path!, 'train.mjs');
+    const approved = readFileSync(source);
+    writeFileSync(source, '// changed after allocation');
+    await assert.rejects(runAutoModeStudy(store, id, adapter, options), /Prepared dispatch source changed/);
+    writeFileSync(source, approved);
+    const blocked = studyRecoveryStatus(store, id);
+    assert.equal(blocked.attempt?.stop_reason, 'dispatch_blocked');
+    assert.deepEqual(blocked.prepared_run_ids, [run.id]);
+    await assert.rejects(runAutoModeStudy(store, id, adapter), /recover-attempt/);
+    const result = await runAutoModeStudy(store, id, adapter, options);
     assert.equal(result.dispatched_runs.length, 1);
     assert.equal(store.run(run.id).status, 'completed');
     assert.equal(studyBudgetUsage(store, id).runs_used, 1);
@@ -510,6 +521,7 @@ test('R4 resumes a charged dispatch once and blocks scheduling on a stale heartb
     const status = studyRecoveryStatus(store, id);
     assert.deepEqual(status.stalled_job_ids, [job.id]);
     assert.match(status.recovery_action!, /heartbeat/);
+    assert.match(status.recovery_action!, /Cancellation stays pending/);
     assert.equal(evaluateStudyReadiness(store, id).checks.find(c => c.id === 'worker_recovery')?.status, 'fail');
   } finally {
     store.close();

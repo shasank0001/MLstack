@@ -40,6 +40,13 @@ export function readStudyAttempt(store: Store, studyId: string): StudyAttempt | 
   return a;
 }
 
+export function pendingTrainingDispatches(store: Store, attempt: StudyAttempt) {
+  if (attempt.phase !== 'dispatch') return [];
+  return store.runsForStudy(attempt.study_id).filter(run =>
+    run.attempt_id === attempt.attempt_id && run.status === 'approved' && !store.jobFor(run.id) &&
+    run.spec.job_kind !== 'eval' && run.dispatch_id?.startsWith(`${attempt.attempt_id}:${attempt.turns_started}:`));
+}
+
 export function beginAttempt(store: Store, studyId: string, identity: AttemptIdentity, turnLimit: number,
   retryLimit: number, recoverId?: string): StudyAttempt {
   const study = store.study(studyId);
@@ -51,7 +58,12 @@ export function beginAttempt(store: Store, studyId: string, identity: AttemptIde
     event_cursor: store.getAutoModeCheckpointState(studyId)?.wakeup_cursor_seq ?? 0, updated_at: now(),
   };
   const prior = readStudyAttempt(store, studyId);
-  if (!recoverId) return attempt;
+  if (!recoverId) {
+    if (prior && prior.transition_id === attempt.transition_id && pendingTrainingDispatches(store, prior).length) {
+      throw new Error('Recover the blocked dispatch with --recover-attempt before starting a new attempt.');
+    }
+    return attempt;
+  }
   if (!prior || prior.attempt_id !== recoverId || prior.phase === 'stopped' ||
       prior.transition_id !== attempt.transition_id || prior.grant_id !== attempt.grant_id ||
       prior.protocol_epoch !== attempt.protocol_epoch || prior.provider !== identity.provider ||
@@ -112,6 +124,7 @@ export function studyRecoveryStatus(store: Store, studyId: string) {
     unresolved_job_ids: uncertain.map(j => j.job_id),
     recovery_action: uncertain.length
       ? 'Inspect run logs and worker identities. Use mlctl cancel <run_id> --orphan --dialog only for a verified live orphan. Never relaunch an unknown outcome.'
-      : stalled.length ? 'Inspect the stalled supervisor. Restore its heartbeat or cancel the managed job before continuing.' : null,
+      : stalled.length ? 'Inspect the verified supervisor. Resume it if suspended and confirm its heartbeat. Cancellation stays pending until it responds. Keep the slot reserved while stalled.'
+      : attempt?.stop_reason === 'dispatch_blocked' ? 'Correct the launch failure and retry --recover-attempt with the same attempt ID.' : null,
   };
 }

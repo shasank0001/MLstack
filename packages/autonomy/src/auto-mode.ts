@@ -49,7 +49,7 @@ import {
   type StudyNextAction,
   type StudyStatePacket,
 } from './packet.js';
-import { beginAttempt, healthyWorkerWithinLimit, saveAttempt, type AttemptIdentity, type StudyAttempt } from './recovery.js';
+import { beginAttempt, healthyWorkerWithinLimit, pendingTrainingDispatches, saveAttempt, type AttemptIdentity, type StudyAttempt } from './recovery.js';
 import type { SearchStrategy } from './strategy.js';
 
 export type AutoModeWakeReason =
@@ -424,6 +424,7 @@ export async function runAutoModeStudy(
     const attempt = beginAttempt(store, studyId, options.identity ?? { provider: adapter.name, model: null, effort: null },
       limit, retries, options.recoverAttemptId);
     const persist = () => saveAttempt(store, attempt, acquiredLease.lease_token, currentNowMs());
+    attempt.stop_reason = null;
     options.onAttemptStarted?.(attempt.attempt_id);
     persist();
     try {
@@ -432,8 +433,14 @@ export async function runAutoModeStudy(
       attempt.stop_reason = result.stopped_reason;
       return result;
     } finally {
-      attempt.phase = 'stopped';
-      attempt.stop_reason ??= options.signal?.aborted ? 'aborted' : 'error';
+      // A failed preflight has no job to reattach to. Preserve only that exact
+      // allocation for recovery, without reopening cancellations or completed turns.
+      if (!attempt.stop_reason && !options.signal?.aborted && pendingTrainingDispatches(store, attempt).length) {
+        attempt.stop_reason = 'dispatch_blocked';
+      } else {
+        attempt.phase = 'stopped';
+        attempt.stop_reason ??= options.signal?.aborted ? 'aborted' : 'error';
+      }
       persist();
     }
   } finally {
@@ -655,9 +662,7 @@ async function runAutoModeStudyWithLease(
   // Crash between a charged allocation and queue commit. Only the exact interrupted
   // attempt may finish this dispatch. Once a job row exists, never spawn it again.
   if (options.recoverAttemptId && attempt.phase === 'dispatch') {
-    for (const run of studyRunsInit) {
-      if (run.attempt_id !== attempt.attempt_id || run.status !== 'approved' || store.jobFor(run.id) ||
-          run.spec.job_kind === 'eval' || !run.dispatch_id?.startsWith(`${attempt.attempt_id}:${attempt.turns_started}:`)) continue;
+    for (const run of pendingTrainingDispatches(store, attempt)) {
       if (options.signal?.aborted) return makeAbortedResult();
       options.verifyProject?.();
       renewLease();
@@ -1385,6 +1390,7 @@ async function runAutoModeStudyWithLease(
               timestamp: new Date().toISOString(),
             });
           } catch (err) {
+            if (pendingTrainingDispatches(store, attempt).length) throw err;
             emit({
               type: 'proposal_rejected',
               name: runName,
