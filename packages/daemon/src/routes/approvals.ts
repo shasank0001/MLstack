@@ -60,6 +60,24 @@ export async function handleApprovalRoutes(
     return true;
   }
 
+  // Record non-approved interactive run launch outcome (refused | cancelled | expired | display_failed):
+  // POST /api/runs/:id/launch/outcome
+  const runLaunchOutcomeMatch = /^\/api\/runs\/([^/]+)\/launch\/outcome$/.exec(pathname);
+  if (runLaunchOutcomeMatch && method === 'POST') {
+    const verifiedSession = requireDesktopAdminApprove(ctx, session);
+    const runId = decodeSegment(runLaunchOutcomeMatch[1]!);
+    const approvals = ctx.getApprovals(tabKey);
+    const body = await readJsonBody(req);
+    const result = ctx.withWriteStore(store =>
+      approvals.recordRunLaunchOutcome(store, ctx.projectRoot, runId, body, {
+        projectId: ctx.project.id,
+        sessionTokenId: verifiedSession.tokenId,
+      }),
+    );
+    sendJson(res, 200, result);
+    return true;
+  }
+
   // Confirmed interactive run launch commit: POST /api/runs/:id/launch
   const runLaunchCommitMatch = /^\/api\/runs\/([^/]+)\/launch$/.exec(pathname);
   if (runLaunchCommitMatch && method === 'POST') {

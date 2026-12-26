@@ -3,6 +3,12 @@ import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import {
+  normalizeHumanApprovalDecision,
+  type HumanApprovalDecision,
+  type HumanApprovalOutcome,
+  type HumanApprovalResult,
+} from '@mlstack/contracts';
+import {
   decodeChallengeToken,
   defaultApproverKeyPath,
   defaultApproverPubPath,
@@ -23,7 +29,7 @@ import type { AggregationPoint } from '@mlstack/evaluate';
 import { resolveMlctlExtensions, workbenchBindAddress, type MlctlExtensions } from './extensions.js';
 import { inspectMachineDoctor } from './doctor.js';
 import {
-  invokeTrustedGuiApproval,
+  invokeTrustedGuiApprovalDecision,
   invokeTrustedGuiPasswordPrompt,
   validateHumanApprovalMessage,
 } from './human-approval.js';
@@ -189,47 +195,79 @@ function parseIntFlag(value: string | undefined, label: string, min = 0): number
 
 export interface MlctlOptions {
   /** Programmatic confirmation hook for in-process callers/tests only (never reachable via CLI binary, env vars, or flags). */
-  confirm?: (message: string) => Promise<boolean>;
+  confirm?: (message: string) => Promise<HumanApprovalResult>;
   /** Programmatic Linux dialog runner override for in-process tests only (never reachable via CLI binary, env vars, or flags). */
-  dialogRunner?: (message: string) => Promise<boolean>;
+  dialogRunner?: (message: string) => Promise<HumanApprovalResult>;
   extensions?: Partial<MlctlExtensions>;
 }
 
 export interface HumanApprovalOptions {
   yes?: boolean;
   dialog?: boolean;
-  dialogRunner?: (message: string) => Promise<boolean>;
+  dialogRunner?: (message: string) => Promise<HumanApprovalResult>;
+}
+
+export class HumanApprovalOutcomeError extends Error {
+  readonly outcome: Exclude<HumanApprovalOutcome, 'approved'>;
+
+  constructor(outcome: Exclude<HumanApprovalOutcome, 'approved'>, message: string) {
+    super(message);
+    this.name = 'HumanApprovalOutcomeError';
+    this.outcome = outcome;
+  }
+}
+
+function formatOutcomeErrorMessage(
+  outcome: Exclude<HumanApprovalOutcome, 'approved'>,
+  reason?: string,
+): string {
+  if (outcome === 'refused') return 'Human approval declined';
+  if (outcome === 'expired') {
+    return reason || 'Human approval expired without confirmation. Revalidate and reopen the request to review again.';
+  }
+  if (outcome === 'cancelled') {
+    return reason || 'Human approval cancelled before confirmation.';
+  }
+  return reason || 'The approval dialog could not display and confirm the complete review.';
+}
+
+/** CLI entry points require an explicit graphical confirmation. Host callbacks stay in-process. */
+export async function requireHumanApprovalDecision(
+  message: string,
+  yesFlagOrOptions: boolean | HumanApprovalOptions,
+  confirmOverride?: (message: string) => Promise<HumanApprovalResult>,
+): Promise<HumanApprovalDecision> {
+  const opts = typeof yesFlagOrOptions === 'boolean' ? { yes: yesFlagOrOptions } : yesFlagOrOptions;
+  if (opts.yes) throw new Error('Non-interactive --yes approval is disabled for security. Use --dialog or MLStack Desktop.');
+  const confirm = confirmOverride ?? (opts.dialog ? opts.dialogRunner ?? invokeTrustedGuiApprovalDecision : undefined);
+  if (!confirm) {
+    throw new Error('Human approval requires explicit --dialog or MLStack Desktop. TTY input cannot approve actions.');
+  }
+  validateHumanApprovalMessage(message);
+  return normalizeHumanApprovalDecision(await confirm(message));
 }
 
 /** CLI entry points require an explicit graphical confirmation. Host callbacks stay in-process. */
 export async function requireHumanApproval(
   message: string,
   yesFlagOrOptions: boolean | HumanApprovalOptions,
-  confirmOverride?: (message: string) => Promise<boolean>,
+  confirmOverride?: (message: string) => Promise<HumanApprovalResult>,
 ): Promise<void> {
-  const opts = typeof yesFlagOrOptions === 'boolean' ? { yes: yesFlagOrOptions } : yesFlagOrOptions;
-  if (opts.yes) throw new Error('Non-interactive --yes approval is disabled for security. Use --dialog or MLStack Desktop.');
-  const confirm = confirmOverride ?? (opts.dialog ? opts.dialogRunner ?? invokeTrustedGuiApproval : undefined);
-  if (!confirm) {
-    throw new Error('Human approval requires explicit --dialog or MLStack Desktop. TTY input cannot approve actions.');
+  const decision = await requireHumanApprovalDecision(message, yesFlagOrOptions, confirmOverride);
+  if (decision.outcome !== 'approved') {
+    throw new HumanApprovalOutcomeError(
+      decision.outcome,
+      formatOutcomeErrorMessage(decision.outcome, decision.reason),
+    );
   }
-  validateHumanApprovalMessage(message);
-  if (await confirm(message) !== true) throw new Error('Human approval declined');
 }
 
 function makeHumanConfirm(
   opts: HumanApprovalOptions,
-  confirmOverride?: (message: string) => Promise<boolean>,
+  confirmOverride?: (message: string) => Promise<HumanApprovalResult>,
 ) {
-  return async (message: string): Promise<boolean> => {
-    try {
-      await requireHumanApproval(message, opts, confirmOverride);
-      return true;
-    } catch (error) {
-      if (error instanceof Error && error.message === 'Human approval declined') return false;
-      throw error;
-    }
-  };
+  return async (message: string): Promise<HumanApprovalDecision> =>
+    requireHumanApprovalDecision(message, opts, confirmOverride);
 }
 
 export async function runMlctl(argv: string[], options: MlctlOptions = {}): Promise<{ code: number; output: unknown }> {
@@ -590,11 +628,20 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
       { yes: false, dialog: true, dialogRunner: options.dialogRunner },
       options.confirm,
     );
-    const approved = await confirm(reviewText);
-    if (!approved) {
+    const decision = await confirm(reviewText);
+    if (decision.outcome !== 'approved') {
+      if (decision.outcome === 'display_failed') {
+        throw new HumanApprovalOutcomeError('display_failed', formatOutcomeErrorMessage('display_failed', decision.reason));
+      }
       return {
         code: 1,
-        output: { approved: false, signed: false, challenge_id: challenge.challenge_id },
+        output: {
+          approved: false,
+          signed: false,
+          outcome: decision.outcome,
+          ...(decision.reason ? { reason: decision.reason } : {}),
+          challenge_id: challenge.challenge_id,
+        },
       };
     }
 
@@ -779,8 +826,10 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
           case 'approve': {
             const studyId = required(arg3 ?? values.study, '<study_id>');
             const res = await opApproveStudy(store, studyId, humanConfirm);
-            if (!res.approved) throw new Error('Human approval declined');
-            return { code: 0, output: { study: res.study } };
+            if (!res.approved) {
+              throw new HumanApprovalOutcomeError(res.outcome, formatOutcomeErrorMessage(res.outcome, res.reason));
+            }
+            return { code: 0, output: { study: res.study, outcome: res.outcome } };
           }
           case 'adopt-baseline': {
             const studyId = required(arg3 ?? values.study, '<study_id>');
@@ -800,7 +849,9 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
             const studyId = required(arg3 ?? values.study, '<study_id>');
             const runId = required(values.run, '--run');
             const res = await opApplyStudyRun(store, studyId, runId, humanConfirm, { branchName: values.branch });
-            if (!res.applied) throw new Error('Human approval declined');
+            if (!res.applied) {
+              throw new HumanApprovalOutcomeError(res.outcome, formatOutcomeErrorMessage(res.outcome, res.reason));
+            }
             return { code: 0, output: res.result };
           }
           case 'decision': {
@@ -832,7 +883,9 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
           case 'approve-unlock': {
             const studyId = required(arg3 ?? values.study, '<study_id>');
             const res = await opApproveStudyUnlock(store, studyId, humanConfirm, { detailedPrompt: true });
-            if (!res.approved) throw new Error('Human approval declined');
+            if (!res.approved) {
+              throw new HumanApprovalOutcomeError(res.outcome, formatOutcomeErrorMessage(res.outcome, res.reason));
+            }
             return { code: 0, output: res.result };
           }
           case 'reject-unlock': {
@@ -841,7 +894,10 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
             const proposal = study.pending_unlock;
             if (!proposal) throw new Error('Study has no pending unlock proposal to reject');
             const review = `Reject unlock ${proposal.id} for study ${studyId}?\nReason for proposal: ${proposal.reason}\nPatch SHA-256: ${proposal.patch_sha256}\nRejection reason: ${values.reason ?? '(none)'}`;
-            if (!(await humanConfirm(review))) throw new Error('Human approval declined');
+            const decision = await humanConfirm(review);
+            if (decision.outcome !== 'approved') {
+              throw new HumanApprovalOutcomeError(decision.outcome, formatOutcomeErrorMessage(decision.outcome, decision.reason));
+            }
             const rejected = opRejectStudyUnlock(store, studyId, values.reason, {
               expectedUnlockId: proposal.id,
               expectedPatchSha256: proposal.patch_sha256,
@@ -972,12 +1028,16 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
             const runId = required(arg3 ?? values.run, '<run_id>');
             if (values.launch) {
               const res = await opApproveAndLaunchRun(store, runId, humanConfirm);
-              if (!res.launched) throw new Error('Human approval declined');
-              return { code: 0, output: { approved: true, launched: true, run: store.run(runId), job: res.job } };
+              if (!res.launched) {
+                throw new HumanApprovalOutcomeError(res.outcome, formatOutcomeErrorMessage(res.outcome, res.reason));
+              }
+              return { code: 0, output: { approved: true, launched: true, outcome: res.outcome, run: store.run(runId), job: res.job } };
             }
             const res = await opApproveRun(store, runId, humanConfirm);
-            if (!res.approved) throw new Error('Human approval declined');
-            return { code: 0, output: { run: res.run } };
+            if (!res.approved) {
+              throw new HumanApprovalOutcomeError(res.outcome, formatOutcomeErrorMessage(res.outcome, res.reason));
+            }
+            return { code: 0, output: { run: res.run, outcome: res.outcome } };
           }
           case 'launch': {
             const runId = required(arg3 ?? values.run, '<run_id>');

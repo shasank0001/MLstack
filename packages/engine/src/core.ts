@@ -3,6 +3,7 @@ import { join, dirname, relative } from 'node:path';
 import {
   externalImportToRunRecord,
   inferSplitRole,
+  normalizeHumanApprovalDecision,
   parseMetricsJsonl,
   resolveEvidenceProvenance,
   resolveJobKind,
@@ -10,6 +11,9 @@ import {
   validateMetrics,
   type ComparabilityTier,
   type Comparison,
+  type HumanApprovalDecision,
+  type HumanApprovalOutcome,
+  type HumanApprovalResult,
   type MetricPoint,
   type RunSpec,
 } from '@mlstack/contracts';
@@ -24,7 +28,7 @@ export { runWorkspaceRoot } from './provenance.js';
 export { inferSplitRole, parseMetricsJsonl, validateMetrics, type Comparison } from '@mlstack/contracts';
 
 export interface ApprovalRequest { kind: 'run' | 'stop' | 'command'; run_id?: string; spec?: RunSpec; command?: string; timeout?: number; }
-export type Confirm = (message: string, request?: ApprovalRequest) => Promise<boolean>;
+export type Confirm = (message: string, request?: ApprovalRequest) => Promise<HumanApprovalResult>;
 
 export function createStudy(store: Store, title: string, hypothesis: string): Study {
   if (!title.trim() || !hypothesis.trim()) throw new Error('Study title and hypothesis are required');
@@ -125,15 +129,17 @@ export function findRecentApprovalDecline(
   _runId: string,
   digest: string,
   cooldownMs = DEFAULT_APPROVAL_DECLINE_COOLDOWN_MS,
+  nowMs = Date.now(),
 ): { declined_at: string; digest: string } | null {
   if (cooldownMs <= 0) return null;
   // Query across the ledger (not just aggregate_id: runId) so re-proposing the exact same spec+source cannot bypass cooldown.
   const events = store.events({ type: 'run.declined', limit: 50 });
-  const nowMs = Date.now();
   for (let i = events.length - 1; i >= 0; i -= 1) {
     const ev = events[i]!;
     const payload = ev.payload && typeof ev.payload === 'object' ? (ev.payload as Record<string, unknown>) : null;
     if (!payload || payload.digest !== digest) continue;
+    // Ignore any legacy/malformed non-refusal records if an explicit outcome was recorded.
+    if (typeof payload.outcome === 'string' && payload.outcome !== 'refused') continue;
     const ts = typeof payload.declined_at === 'string' ? payload.declined_at : ev.created_at;
     const declinedMs = Date.parse(ts);
     if (Number.isFinite(declinedMs) && nowMs - declinedMs < cooldownMs) {
@@ -143,30 +149,97 @@ export function findRecentApprovalDecline(
   return null;
 }
 
-export async function approveWithConfirmation(
+export function recordNonApprovedRunOutcome(
+  store: Store,
+  runId: string,
+  digest: string,
+  decision: HumanApprovalDecision,
+): void {
+  const stamp = now();
+  store.transaction(() => {
+    if (decision.outcome === 'refused') {
+      store.event('run.declined', runId, {
+        author: 'user',
+        outcome: 'refused',
+        digest,
+        declined_at: stamp,
+        ...(decision.reason ? { reason: decision.reason } : {}),
+      });
+      return;
+    }
+    const eventType =
+      decision.outcome === 'expired'
+        ? 'run.approval_expired'
+        : decision.outcome === 'cancelled'
+          ? 'run.approval_cancelled'
+          : 'run.approval_display_failed';
+    store.event(eventType, runId, {
+      author: 'user',
+      outcome: decision.outcome,
+      digest,
+      recorded_at: stamp,
+      ...(decision.reason ? { reason: decision.reason } : {}),
+      ...(decision.exit_code !== undefined ? { exit_code: decision.exit_code } : {}),
+    });
+  });
+}
+
+export interface RunApprovalOutcomeResult {
+  approved: boolean;
+  outcome: HumanApprovalOutcome;
+  reason?: string;
+  run?: Run;
+}
+
+export async function approveWithOutcome(
   store: Store,
   runId: string,
   confirm: Confirm,
-  options: { declineCooldownMs?: number } = {},
-): Promise<boolean> {
+  options: { declineCooldownMs?: number; nowMs?: number } = {},
+): Promise<RunApprovalOutcomeResult> {
   const run = store.run(runId);
-  if (run.kind !== 'managed' || !['proposed', 'approved'].includes(run.status) || store.jobFor(runId)) throw new Error('Only unlaunched managed runs can be approved');
+  if (run.kind !== 'managed' || !['proposed', 'approved'].includes(run.status) || store.jobFor(runId)) {
+    throw new Error('Only unlaunched managed runs can be approved');
+  }
   const source = provenance(store.root, run.spec);
   const digest = executionDigest(run.spec, source);
   const cooldownMs = options.declineCooldownMs ?? DEFAULT_APPROVAL_DECLINE_COOLDOWN_MS;
-  const recentDecline = findRecentApprovalDecline(store, runId, digest, cooldownMs);
+  const recentDecline = findRecentApprovalDecline(store, runId, digest, cooldownMs, options.nowMs);
   if (recentDecline) {
     throw new Error(
       `Approval for run ${runId} with this exact specification and source was recently declined (${recentDecline.declined_at}). Revise the run specification or source before requesting approval again.`,
     );
   }
-  const accepted = await confirm(formatRunApprovalReview(runId, store.root, run.spec, source.source_digest), { kind: 'run', run_id: runId, spec: run.spec });
-  if (!accepted) {
-    store.transaction(() => store.event('run.declined', runId, { author: 'user', digest, declined_at: now() }));
-    return false;
+  const decision = normalizeHumanApprovalDecision(
+    await confirm(formatRunApprovalReview(runId, store.root, run.spec, source.source_digest), {
+      kind: 'run',
+      run_id: runId,
+      spec: run.spec,
+    }),
+  );
+  if (decision.outcome !== 'approved') {
+    recordNonApprovedRunOutcome(store, runId, digest, decision);
+    if (decision.outcome === 'display_failed') {
+      throw new Error(decision.reason || 'The approval dialog could not display and confirm the complete review.');
+    }
+    return {
+      approved: false,
+      outcome: decision.outcome,
+      ...(decision.reason ? { reason: decision.reason } : {}),
+    };
   }
-  approve(store, runId, digest);
-  return true;
+  const approvedRun = approve(store, runId, digest);
+  return { approved: true, outcome: 'approved', run: approvedRun };
+}
+
+export async function approveWithConfirmation(
+  store: Store,
+  runId: string,
+  confirm: Confirm,
+  options: { declineCooldownMs?: number; nowMs?: number } = {},
+): Promise<boolean> {
+  const res = await approveWithOutcome(store, runId, confirm, options);
+  return res.approved;
 }
 
 export function assertApproval(store: Store, run: Run): void {

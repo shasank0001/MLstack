@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { realpathSync, statSync } from 'node:fs';
 import { dirname } from 'node:path';
+import type { HumanApprovalDecision } from '@mlstack/contracts';
 import { MAX_IMMUTABLE_FILE_BYTES } from '@mlstack/engine';
 
 const ZENITY = '/usr/bin/zenity';
@@ -68,8 +69,53 @@ export function buildSanitizedGuiEnv(source: NodeJS.ProcessEnv = process.env): N
   return env;
 }
 
-/** Present the complete review as plain text and accept only a successful checked confirmation. */
-export async function invokeTrustedGuiApproval(message: string): Promise<boolean> {
+/**
+ * Map a `/usr/bin/zenity --text-info --checkbox --timeout=...` exit status to a distinct
+ * human approval outcome.
+ * - Exit 0 (clean stdin, no signal): approved
+ * - Exit 1 (no signal): explicit human refusal (Cancel / Close)
+ * - Exit 5 (no signal): dialog timeout / expiry (never accepted, never treated as refusal)
+ * - SIGINT / SIGTERM: cancelled before confirmation
+ * - Any other exit code, signal, or stdin/display failure: display_failed
+ */
+export function classifyZenityApprovalExit(
+  code: number | null,
+  signal: NodeJS.Signals | null,
+  inputError: boolean,
+): HumanApprovalDecision {
+  if (code === 0 && !signal && !inputError) {
+    return { outcome: 'approved', exit_code: 0 };
+  }
+  if (!signal && code === 1 && !inputError) {
+    return {
+      outcome: 'refused',
+      exit_code: 1,
+      reason: 'Human explicitly refused the approval dialog.',
+    };
+  }
+  if (!signal && code === 5 && !inputError) {
+    return {
+      outcome: 'expired',
+      exit_code: 5,
+      reason: 'Approval dialog expired without confirmation. Revalidate and reopen the request to review again.',
+    };
+  }
+  if (signal === 'SIGINT' || signal === 'SIGTERM') {
+    return {
+      outcome: 'cancelled',
+      exit_code: code,
+      reason: `Approval dialog was cancelled (${signal}) before confirmation.`,
+    };
+  }
+  return {
+    outcome: 'display_failed',
+    exit_code: code,
+    reason: 'The approval dialog could not display and confirm the complete review.',
+  };
+}
+
+/** Present the complete review as plain text and return a structured HumanApprovalDecision. */
+export async function invokeTrustedGuiApprovalDecision(message: string): Promise<HumanApprovalDecision> {
   const env = buildSanitizedGuiEnv();
   const child = spawn(trustedZenity(), [
     '--text-info',
@@ -81,23 +127,51 @@ export async function invokeTrustedGuiApproval(message: string): Promise<boolean
     '--checkbox=I have reviewed the details and confirm this action',
     '--timeout=300',
   ], { cwd: '/', env, stdio: ['pipe', 'ignore', 'ignore'] });
-  return new Promise((resolve, reject) => {
+  return new Promise((resolve) => {
     let inputError = false;
+    let settled = false;
+    let timedOutHard = false;
+    const finish = (decision: HumanApprovalDecision) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(deadline);
+      resolve(decision);
+    };
     child.stdin.on('error', () => { inputError = true; });
     child.stdin.end(message, 'utf8');
-    const deadline = setTimeout(() => child.kill('SIGKILL'), 305_000);
+    const deadline = setTimeout(() => {
+      timedOutHard = true;
+      child.kill('SIGKILL');
+    }, 305_000);
     deadline.unref();
     child.once('error', error => {
-      clearTimeout(deadline);
-      reject(error);
+      finish({
+        outcome: 'display_failed',
+        exit_code: null,
+        reason: `The approval dialog could not start: ${error instanceof Error ? error.message : String(error)}`,
+      });
     });
     child.once('close', (code, signal) => {
-      clearTimeout(deadline);
-      if (code === 0 && !signal && !inputError) resolve(true);
-      else if (!signal && (code === 1 || code === 5)) resolve(false);
-      else reject(new Error('The approval dialog could not display and confirm the complete review.'));
+      if (timedOutHard) {
+        finish({
+          outcome: 'expired',
+          exit_code: code,
+          reason: 'Approval dialog exceeded the display deadline and expired without confirmation.',
+        });
+        return;
+      }
+      finish(classifyZenityApprovalExit(code, signal, inputError));
     });
   });
+}
+
+/** Present the complete review as plain text and accept only a successful checked confirmation. */
+export async function invokeTrustedGuiApproval(message: string): Promise<boolean> {
+  const decision = await invokeTrustedGuiApprovalDecision(message);
+  if (decision.outcome === 'display_failed') {
+    throw new Error(decision.reason || 'The approval dialog could not display and confirm the complete review.');
+  }
+  return decision.outcome === 'approved';
 }
 
 /** Prompt the local human for a private-key passphrase using trusted system Zenity. */

@@ -817,8 +817,20 @@ export async function createDaemonServer(
             ? (error as { statusCode: number }).statusCode
             : 400;
         const msg = error instanceof Error ? error.message : String(error);
+        const outcome =
+          error && typeof error === 'object' && 'outcome' in error && typeof (error as { outcome: unknown }).outcome === 'string'
+            ? (error as { outcome: string }).outcome
+            : undefined;
+        const reopenable =
+          error && typeof error === 'object' && 'reopenable' in error && typeof (error as { reopenable: unknown }).reopenable === 'boolean'
+            ? (error as { reopenable: boolean }).reopenable
+            : undefined;
         if (!res.headersSent) {
-          sendJson(res, statusCode, { error: msg });
+          sendJson(res, statusCode, {
+            error: msg,
+            ...(outcome !== undefined ? { outcome } : {}),
+            ...(reopenable !== undefined ? { reopenable } : {}),
+          });
         } else {
           res.end();
         }

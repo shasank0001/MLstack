@@ -34,3 +34,46 @@ export function resolveEvidenceProvenance(run: {
  * Standalone or combined training/evaluation job kind.
  */
 export type JobKind = 'train' | 'eval' | 'train_eval';
+
+/**
+ * Distinct outcomes for human-in-the-loop approval reviews.
+ * Only `'refused'` triggers the refusal cooldown; `'expired'`, `'cancelled'`, and `'display_failed'`
+ * never accept a request and never masquerade as explicit human refusal.
+ */
+export type HumanApprovalOutcome =
+  | 'approved'
+  | 'refused'
+  | 'expired'
+  | 'cancelled'
+  | 'display_failed';
+
+export const HUMAN_APPROVAL_OUTCOMES: readonly HumanApprovalOutcome[] = [
+  'approved',
+  'refused',
+  'expired',
+  'cancelled',
+  'display_failed',
+] as const;
+
+export interface HumanApprovalDecision {
+  outcome: HumanApprovalOutcome;
+  reason?: string;
+  exit_code?: number | null;
+}
+
+export type HumanApprovalResult = boolean | HumanApprovalOutcome | HumanApprovalDecision;
+
+export function normalizeHumanApprovalDecision(raw: HumanApprovalResult): HumanApprovalDecision {
+  if (raw === true) return { outcome: 'approved' };
+  if (raw === false) return { outcome: 'refused', reason: 'Human explicitly declined the approval request.' };
+  if (typeof raw === 'string') {
+    if (HUMAN_APPROVAL_OUTCOMES.includes(raw)) {
+      return { outcome: raw };
+    }
+    return { outcome: 'display_failed', reason: `Unknown approval outcome: ${raw}` };
+  }
+  if (raw && typeof raw === 'object' && HUMAN_APPROVAL_OUTCOMES.includes(raw.outcome)) {
+    return raw;
+  }
+  return { outcome: 'display_failed', reason: 'Invalid approval decision payload.' };
+}

@@ -1,6 +1,12 @@
 import { existsSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
-import { validateExperimentProposal } from '@mlstack/contracts';
+import {
+  normalizeHumanApprovalDecision,
+  validateExperimentProposal,
+  type HumanApprovalDecision,
+  type HumanApprovalOutcome,
+  type HumanApprovalResult,
+} from '@mlstack/contracts';
 import {
   adoptBaselineRun,
   applyRetentionPolicy,
@@ -8,7 +14,7 @@ import {
   approveAndLaunchInteractiveRun,
   approveAutonomousStudy,
   approveStudyUnlock,
-  approveWithConfirmation,
+  approveWithOutcome,
   completeStudy,
   createAutonomousStudy,
   createStudy,
@@ -22,7 +28,6 @@ import {
   importExternalRun,
   launch,
   metricPoints,
-  now,
   pauseStudy,
   prepareAutonomousRun,
   prepareInteractiveRunLaunch,
@@ -38,6 +43,7 @@ import {
   readLiveMetrics,
   readTail,
   reconcile,
+  recordNonApprovedRunOutcome,
   rejectStudyUnlock,
   type RejectStudyUnlockOptions,
   requestCancellation,
@@ -75,7 +81,18 @@ import {
   type WriteStudyReportOptions,
 } from './report.js';
 
-export type OperationalConfirm = (message: string) => Promise<boolean>;
+export type OperationalConfirm = (message: string) => Promise<HumanApprovalResult>;
+
+async function resolveOperationalConfirm(
+  confirm: OperationalConfirm,
+  message: string,
+): Promise<HumanApprovalDecision> {
+  const decision = normalizeHumanApprovalDecision(await confirm(message));
+  if (decision.outcome === 'display_failed') {
+    throw new Error(decision.reason || 'The approval dialog could not display and confirm the complete review.');
+  }
+  return decision;
+}
 
 export function opInit(store: Store) {
   return { project: store.project, state_dir: store.state, ledger: store.dbPath };
@@ -182,11 +199,20 @@ export async function opApproveStudy(
   store: Store,
   studyId: string,
   confirm: OperationalConfirm,
-): Promise<{ approved: true; study: Study } | { approved: false; study_id: string }> {
+): Promise<
+  | { approved: true; outcome: 'approved'; study: Study }
+  | { approved: false; outcome: Exclude<HumanApprovalOutcome, 'approved'>; reason?: string; study_id: string }
+> {
   const prepared = prepareStudyApproval(store, studyId);
   const review = `${prepared.prompt}\nBase commit: ${prepared.baseRefSha}\nContract:\n${JSON.stringify(prepared.study.config, null, 2)}`;
-  if (!(await confirm(review))) {
-    return { approved: false, study_id: studyId };
+  const decision = await resolveOperationalConfirm(confirm, review);
+  if (decision.outcome !== 'approved') {
+    return {
+      approved: false,
+      outcome: decision.outcome,
+      ...(decision.reason ? { reason: decision.reason } : {}),
+      study_id: studyId,
+    };
   }
   const study = approveAutonomousStudy(store, studyId, {
     expectedImmutableDigest: prepared.immutableDigest,
@@ -199,7 +225,7 @@ export async function opApproveStudy(
     expectedPriorApprovedAt: prepared.study.config?.approved_at ?? null,
     expectedPriorApprovalDigest: prepared.study.config?.approval_digest ?? null,
   });
-  return { approved: true, study };
+  return { approved: true, outcome: 'approved', study };
 }
 
 export function opAdoptBaseline(store: Store, studyId: string, runId: string): Study {
@@ -238,11 +264,21 @@ export async function opApplyStudyRun(
   runId: string,
   confirm: OperationalConfirm,
   options: { branchName?: string } = {},
-): Promise<{ applied: true; result: ApplyStudyRunResult } | { applied: false; study_id: string; run_id: string }> {
+): Promise<
+  | { applied: true; outcome: 'approved'; result: ApplyStudyRunResult }
+  | { applied: false; outcome: Exclude<HumanApprovalOutcome, 'approved'>; reason?: string; study_id: string; run_id: string }
+> {
   const prepared = prepareStudyRunApply(store, studyId, runId, { branchName: options.branchName });
   const review = `${prepared.prompt}\nBase commit: ${prepared.base_ref_sha}\nRun commit: ${prepared.run_branch_sha}\n\n${prepared.patch}`;
-  if (!(await confirm(review))) {
-    return { applied: false, study_id: studyId, run_id: runId };
+  const decision = await resolveOperationalConfirm(confirm, review);
+  if (decision.outcome !== 'approved') {
+    return {
+      applied: false,
+      outcome: decision.outcome,
+      ...(decision.reason ? { reason: decision.reason } : {}),
+      study_id: studyId,
+      run_id: runId,
+    };
   }
   const result = applyStudyRunToBranch(store, studyId, runId, {
     branchName: prepared.branch,
@@ -254,7 +290,7 @@ export async function opApplyStudyRun(
     expectedProtocolEpoch: prepared.study.protocol_epoch ?? 1,
     expectedRunSourceDigest: prepared.run.provenance?.source_digest ?? null,
   });
-  return { applied: true, result };
+  return { applied: true, outcome: 'approved', result };
 }
 
 export function opStudyDecisionReport(
@@ -281,7 +317,10 @@ export async function opApproveStudyUnlock(
   studyId: string,
   confirm: OperationalConfirm,
   options: { detailedPrompt?: boolean } = {},
-): Promise<{ approved: true; result: ReturnType<typeof approveStudyUnlock> } | { approved: false; study_id: string }> {
+): Promise<
+  | { approved: true; outcome: 'approved'; result: ReturnType<typeof approveStudyUnlock> }
+  | { approved: false; outcome: Exclude<HumanApprovalOutcome, 'approved'>; reason?: string; study_id: string }
+> {
   const target = store.study(studyId);
   if (!target.pending_unlock) {
     throw new Error(
@@ -297,8 +336,14 @@ export async function opApproveStudyUnlock(
   const message = options.detailedPrompt
     ? `${summary}\nBase commit: ${prepared.baseRefSha}\n\n${new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(prepared.patchBytes)}`
     : summary;
-  if (!(await confirm(message))) {
-    return { approved: false, study_id: studyId };
+  const decision = await resolveOperationalConfirm(confirm, message);
+  if (decision.outcome !== 'approved') {
+    return {
+      approved: false,
+      outcome: decision.outcome,
+      ...(decision.reason ? { reason: decision.reason } : {}),
+      study_id: studyId,
+    };
   }
   const result = approveStudyUnlock(store, studyId, {
     expectedUnlockId: proposal.id,
@@ -313,7 +358,7 @@ export async function opApproveStudyUnlock(
     expectedRootRunId: prepared.rootRunId,
     expectedRootRunSourceDigest: prepared.rootRunSourceDigest,
   });
-  return { approved: true, result };
+  return { approved: true, outcome: 'approved', result };
 }
 
 export function opRejectStudyUnlock(
@@ -447,11 +492,20 @@ export async function opApproveRun(
   store: Store,
   runId: string,
   confirm: OperationalConfirm,
-  options: { declineCooldownMs?: number } = {},
-): Promise<{ approved: true; run: Run } | { approved: false }> {
-  const approved = await approveWithConfirmation(store, runId, confirm, options);
-  if (!approved) return { approved: false };
-  return { approved: true, run: store.run(runId) };
+  options: { declineCooldownMs?: number; nowMs?: number } = {},
+): Promise<
+  | { approved: true; outcome: 'approved'; run: Run }
+  | { approved: false; outcome: Exclude<HumanApprovalOutcome, 'approved'>; reason?: string }
+> {
+  const res = await approveWithOutcome(store, runId, confirm, options);
+  if (!res.approved || !res.run) {
+    return {
+      approved: false,
+      outcome: res.outcome as Exclude<HumanApprovalOutcome, 'approved'>,
+      ...(res.reason ? { reason: res.reason } : {}),
+    };
+  }
+  return { approved: true, outcome: 'approved', run: res.run };
 }
 
 export function opLaunchRun(store: Store, runId: string): { job: Job; run: Run } {
@@ -463,10 +517,13 @@ export async function opApproveAndLaunchRun(
   store: Store,
   runId: string,
   confirm: OperationalConfirm,
-  options: { declineCooldownMs?: number } = {},
-): Promise<{ launched: true; job: Job } | { launched: false }> {
+  options: { declineCooldownMs?: number; nowMs?: number } = {},
+): Promise<
+  | { launched: true; outcome: 'approved'; job: Job }
+  | { launched: false; outcome: Exclude<HumanApprovalOutcome, 'approved'>; reason?: string }
+> {
   const existing = store.jobFor(runId);
-  if (existing) return { launched: true, job: existing };
+  if (existing) return { launched: true, outcome: 'approved', job: existing };
 
   const run = store.run(runId);
   const study = store.study(run.study_id);
@@ -482,24 +539,25 @@ export async function opApproveAndLaunchRun(
   ) {
     const prep = prepareInteractiveRunLaunch(store, study.id, runId);
     const cooldownMs = options.declineCooldownMs ?? DEFAULT_APPROVAL_DECLINE_COOLDOWN_MS;
-    const recentDecline = findRecentApprovalDecline(store, runId, prep.approvalDigest, cooldownMs);
+    const recentDecline = findRecentApprovalDecline(store, runId, prep.approvalDigest, cooldownMs, options.nowMs);
     if (recentDecline) {
       throw new Error(
         `Approval for run ${runId} with this exact specification and source was recently declined (${recentDecline.declined_at}). Revise the run specification or source before requesting approval again.`,
       );
     }
-    const accepted = await confirm(
-      formatRunApprovalReview(runId, store.root, run.spec, prep.sourceDigest),
+    const decision = normalizeHumanApprovalDecision(
+      await confirm(formatRunApprovalReview(runId, store.root, run.spec, prep.sourceDigest)),
     );
-    if (!accepted) {
-      store.transaction(() =>
-        store.event('run.declined', runId, {
-          author: 'user',
-          digest: prep.approvalDigest,
-          declined_at: now(),
-        }),
-      );
-      return { launched: false };
+    if (decision.outcome !== 'approved') {
+      recordNonApprovedRunOutcome(store, runId, prep.approvalDigest, decision);
+      if (decision.outcome === 'display_failed') {
+        throw new Error(decision.reason || 'The approval dialog could not display and confirm the complete review.');
+      }
+      return {
+        launched: false,
+        outcome: decision.outcome,
+        ...(decision.reason ? { reason: decision.reason } : {}),
+      };
     }
     const result = approveAndLaunchInteractiveRun(store, study.id, runId, {
       expectedStudyId: study.id,
@@ -508,12 +566,18 @@ export async function opApproveAndLaunchRun(
       expectedApprovalDigest: prep.approvalDigest,
       expectedSpecJson: JSON.stringify(run.spec),
     });
-    return { launched: true, job: result.job };
+    return { launched: true, outcome: 'approved', job: result.job };
   }
 
   const approved = await opApproveRun(store, runId, confirm, options);
-  if (!approved.approved) return { launched: false };
-  return { launched: true, job: launch(store, runId) };
+  if (!approved.approved) {
+    return {
+      launched: false,
+      outcome: approved.outcome,
+      ...(approved.reason ? { reason: approved.reason } : {}),
+    };
+  }
+  return { launched: true, outcome: 'approved', job: launch(store, runId) };
 }
 
 export async function opWaitRun(store: Store, runId: string, timeoutSec = 120) {
@@ -670,7 +734,10 @@ export async function opCancelRun(
   store: Store,
   runId: string,
   options: { orphan?: boolean; confirm?: OperationalConfirm; message?: string } = {},
-): Promise<{ cancelled: true; job: Job } | { cancelled: false }> {
+): Promise<
+  | { cancelled: true; job: Job }
+  | { cancelled: false; outcome?: Exclude<HumanApprovalOutcome, 'approved'>; reason?: string }
+> {
   if (options.orphan) {
     if (!options.confirm) {
       throw new Error('Orphan cancellation requires an explicit confirmation callback');
@@ -678,8 +745,13 @@ export async function opCancelRun(
     const msg =
       options.message ??
       `Stop orphaned managed process group for run ${runId}? Original exit code and termination signal will remain unknown.`;
-    if (!(await options.confirm(msg))) {
-      return { cancelled: false };
+    const decision = await resolveOperationalConfirm(options.confirm, msg);
+    if (decision.outcome !== 'approved') {
+      return {
+        cancelled: false,
+        outcome: decision.outcome,
+        ...(decision.reason ? { reason: decision.reason } : {}),
+      };
     }
     const job = await stopManagedRun(store, runId);
     return { cancelled: true, job };

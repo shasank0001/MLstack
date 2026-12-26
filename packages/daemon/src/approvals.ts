@@ -1,15 +1,18 @@
 import { randomBytes } from 'node:crypto';
-import type { RunSpec } from '@mlstack/contracts';
+import type { HumanApprovalOutcome, RunSpec } from '@mlstack/contracts';
 import {
   approveAndLaunchInteractiveRun,
   approveAutonomousStudy,
   approveStudyUnlock,
   applyStudyRunToBranch,
+  DEFAULT_APPROVAL_DECLINE_COOLDOWN_MS,
+  findRecentApprovalDecline,
   MAX_IMMUTABLE_FILE_BYTES,
   prepareInteractiveRunLaunch,
   prepareStudyApproval,
   prepareStudyRunApply,
   prepareStudyUnlockApproval,
+  recordNonApprovedRunOutcome,
   rejectStudyUnlock,
   Store,
   type ApplyStudyRunResult,
@@ -173,8 +176,12 @@ interface StoredApprovalEntry<B extends ApprovalReviewBinding = ApprovalReviewBi
 const DEFAULT_APPROVAL_TTL_MS = 10 * 60 * 1000;
 const MAX_STORED_APPROVALS = 512;
 
-function httpError(statusCode: number, message: string): Error & { statusCode: number } {
-  return Object.assign(new Error(message), { statusCode });
+function httpError(
+  statusCode: number,
+  message: string,
+  extra?: { outcome?: HumanApprovalOutcome; reopenable?: boolean },
+): Error & { statusCode: number; outcome?: HumanApprovalOutcome; reopenable?: boolean } {
+  return Object.assign(new Error(message), { statusCode, ...extra });
 }
 
 function extractUnifiedDiffPaths(patchText: string): string[] {
@@ -310,7 +317,11 @@ export class ApprovalBindingStore {
     entry.used = true;
 
     if (this.now() > entry.expires_ms) {
-      throw httpError(409, 'Approval review expired; prepare a fresh review before confirming');
+      throw httpError(
+        409,
+        'Approval review expired; prepare a fresh review before confirming',
+        { outcome: 'expired', reopenable: true },
+      );
     }
     if (entry.binding.kind !== expectedKind) {
       throw httpError(
@@ -596,6 +607,20 @@ export class ApprovalBindingStore {
       const isNotFound = /^(?:(?:studies|runs): .+ not found|Unknown (?:study|run):)/i.test(msg);
       throw httpError(isNotFound ? 404 : 409, msg);
     }
+    const recentDecline = findRecentApprovalDecline(
+      store,
+      runId,
+      prepared.approvalDigest,
+      DEFAULT_APPROVAL_DECLINE_COOLDOWN_MS,
+      this.now(),
+    );
+    if (recentDecline) {
+      throw httpError(
+        409,
+        `Approval for run ${runId} with this exact specification and source was recently declined (${recentDecline.declined_at}). Revise the run specification or source before requesting approval again.`,
+        { outcome: 'refused', reopenable: false },
+      );
+    }
     const specClone = structuredClone(prepared.run.spec);
     const expectedSpecJson = JSON.stringify(prepared.run.spec);
     const binding: LaunchRunApprovalReviewBinding = {
@@ -792,6 +817,67 @@ export class ApprovalBindingStore {
       const msg = error instanceof Error ? error.message : String(error);
       throw httpError(409, msg);
     }
+  }
+
+  /**
+   * Record a non-approved review outcome (`refused`, `cancelled`, `expired`, `display_failed`)
+   * for a prepared interactive run launch review.
+   * Only `'refused'` writes `run.declined` and triggers the 5-minute refusal cooldown.
+   */
+  recordRunLaunchOutcome(
+    store: Store,
+    projectRoot: string,
+    urlRunId: string,
+    body: Record<string, unknown>,
+    options: { projectId?: string; sessionTokenId?: string | null } = {},
+  ): {
+    recorded: true;
+    outcome: Exclude<HumanApprovalOutcome, 'approved'>;
+    reopenable: boolean;
+    run_id: string;
+  } {
+    const rawOutcome = body.outcome;
+    if (
+      rawOutcome !== 'refused' &&
+      rawOutcome !== 'cancelled' &&
+      rawOutcome !== 'expired' &&
+      rawOutcome !== 'display_failed'
+    ) {
+      throw httpError(400, 'outcome must be refused, cancelled, expired, or display_failed');
+    }
+    const approvalIdRaw = body.approval_id;
+    if (typeof approvalIdRaw !== 'string' || !approvalIdRaw.trim()) {
+      throw httpError(400, 'approval_id is required');
+    }
+    const entry = this.entries.get(approvalIdRaw.trim());
+    if (!entry || entry.binding.kind !== 'launch_run') {
+      throw httpError(409, 'Unknown approval_id for run launch outcome');
+    }
+    if (entry.used) {
+      throw httpError(409, 'Approval has already been finalized');
+    }
+    const binding = entry.binding;
+    if (binding.project_root !== projectRoot || binding.run_id !== urlRunId) {
+      throw httpError(409, 'Approval binding does not match target run');
+    }
+    if (options.projectId !== undefined && options.projectId !== binding.project_id) {
+      throw httpError(409, 'Approval project mismatch');
+    }
+    if (entry.session_token_id !== null && entry.session_token_id !== (options.sessionTokenId ?? null)) {
+      throw httpError(409, 'Approval session mismatch');
+    }
+    entry.used = true;
+    const reason = typeof body.reason === 'string' && body.reason.trim() ? body.reason.trim().slice(0, 500) : undefined;
+    recordNonApprovedRunOutcome(store, binding.run_id, binding.approval_digest, {
+      outcome: rawOutcome,
+      ...(reason ? { reason } : {}),
+    });
+    return {
+      recorded: true,
+      outcome: rawOutcome,
+      reopenable: rawOutcome !== 'refused',
+      run_id: binding.run_id,
+    };
   }
 
   /**
