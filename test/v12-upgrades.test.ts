@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -140,7 +141,7 @@ test('v1.1: ledger v3 JSON indexes, events.seq wakeup cursor, and study lifecycl
   } finally { rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
 });
 
-test('v1.1: Linux bwrap sandbox enforces read-only immutable_paths and network isolation, and required mode fails closed when unavailable', async () => {
+test('v1.1: Linux bwrap sandbox enforces read-only immutable_paths and network isolation, and required mode fails closed when unavailable', async t => {
   const prevPy = process.env.MLSTACK_PYTHON;
   process.env.MLSTACK_PYTHON = '/nonexistent/mlstack-test-python';
   const root = mkdtempSync(join(tmpdir(), 'mlstack-v12-sandbox-'));
@@ -196,9 +197,15 @@ test('v1.1: Linux bwrap sandbox enforces read-only immutable_paths and network i
       assert.equal(fallback.info.effective_mode, 'none');
       assert.match(fallback.info.fallback_reason ?? '', /bwrap unavailable/);
 
-      // Live bwrap test when available on this Linux host
-      const caps = probeSandboxCapabilities();
-      if (caps.bwrap && caps.bwrapNet) {
+      await t.test('live bwrap isolation', async t => {
+        try {
+          execFileSync('bwrap', ['--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--unshare-net', '--die-with-parent', 'true'],
+            { timeout: 5000, stdio: 'ignore' });
+        } catch {
+          return t.skip('Host cannot run bwrap with network isolation');
+        }
+        const caps = probeSandboxCapabilities(true);
+        assert.ok(caps.bwrap && caps.bwrapNet);
         approveAutonomousStudy(store, study.id);
         const run = prepareAutonomousRun(store, study.id, {
           name: 'sandbox-live', command: [process.execPath, 'train.mjs'], metric: 'val_loss', direction: 'minimize',
@@ -213,7 +220,7 @@ test('v1.1: Linux bwrap sandbox enforces read-only immutable_paths and network i
         assert.equal(settled.summary_metrics?.primary_final, 1.0, 'bwrap must kernel-block writes to immutable eval.mjs');
         assert.ok(job?.sandbox?.effective_mode === 'bwrap' || job?.sandbox?.effective_mode === 'bwrap+systemd');
         assert.equal(job?.sandbox?.network_isolated, true);
-      }
+      });
     } finally { store.close(); }
   } finally {
     if (prevPy === undefined) delete process.env.MLSTACK_PYTHON;

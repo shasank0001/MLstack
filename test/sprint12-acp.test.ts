@@ -585,19 +585,19 @@ test('Sprint 12 ACP discovery resolves `agy acp`, prioritizes dedicated ACP bina
     assert.equal(idePathReport.skippedCandidates[0]?.kind, 'desktop_ide');
     assert.match(idePathReport.error ?? '', /Antigravity ACP binary not found/);
 
-    // 6. Real Snap symlink (`antigravity -> /usr/bin/snap`) when `/usr/bin/snap` exists is also blocked.
-    if (existsSync('/usr/bin/snap')) {
-      const snapLikeDir = join(dir, 'snap-like');
-      mkdirSync(snapLikeDir, { recursive: true });
-      symlinkSync('/usr/bin/snap', join(snapLikeDir, 'antigravity'));
-      const snapLinkReport = inspectAntigravityAcpDiscovery({
-        env: { PATH: snapLikeDir },
-        homeDir: dir,
-      });
-      assert.equal(snapLinkReport.found, false);
-      assert.equal(snapLinkReport.code, 'snap_ide_blocked');
-      assert.equal(snapLinkReport.skippedCandidates[0]?.kind, 'snap_ide');
-    }
+    // Use a disposable Snap target even on hosts without Snap installed.
+    const snapLikeDir = join(dir, 'snap-like');
+    mkdirSync(snapLikeDir, { recursive: true });
+    const snap = join(snapLikeDir, 'snap');
+    writeFileSync(snap, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    symlinkSync(snap, join(snapLikeDir, 'antigravity'));
+    const snapLinkReport = inspectAntigravityAcpDiscovery({
+      env: { PATH: snapLikeDir },
+      homeDir: dir,
+    });
+    assert.equal(snapLinkReport.found, false);
+    assert.equal(snapLinkReport.code, 'snap_ide_blocked');
+    assert.equal(snapLinkReport.skippedCandidates[0]?.kind, 'snap_ide');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
