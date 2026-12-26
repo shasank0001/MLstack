@@ -613,16 +613,43 @@ export function evaluationRole(spec: Pick<RunSpec, 'protocol' | 'split_role'>): 
 }
 
 export type StudyObjective =
-  | { kind: 'quality_at_fixed_time'; seconds: number }
+  | { kind: 'quality_at_fixed_time'; seconds: number; tolerance_sec?: number }
   | { kind: 'compute_at_quality'; threshold: number };
+
+export function fixedTimeToleranceSec(objective: Extract<StudyObjective, { kind: 'quality_at_fixed_time' }>): number {
+  return objective.tolerance_sec ?? Math.min(5, Math.round(objective.seconds * 0.05 * 100) / 100);
+}
 
 export function validateStudyObjective(input: unknown): StudyObjective {
   const obj = input as Record<string, unknown> | null;
-  if (obj && Object.keys(obj).length === 2) {
-    if (obj.kind === 'quality_at_fixed_time' && typeof obj.seconds === 'number' && Number.isSafeInteger(obj.seconds) && obj.seconds > 0)
-      return { kind: obj.kind, seconds: obj.seconds };
-    if (obj.kind === 'compute_at_quality' && typeof obj.threshold === 'number' && Number.isFinite(obj.threshold))
+  if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
+    const keys = Object.keys(obj);
+    if (
+      obj.kind === 'quality_at_fixed_time' &&
+      typeof obj.seconds === 'number' &&
+      Number.isSafeInteger(obj.seconds) &&
+      obj.seconds > 0 &&
+      keys.every(k => k === 'kind' || k === 'seconds' || k === 'tolerance_sec')
+    ) {
+      if (obj.tolerance_sec === undefined) return { kind: obj.kind, seconds: obj.seconds };
+      if (
+        typeof obj.tolerance_sec === 'number' &&
+        Number.isFinite(obj.tolerance_sec) &&
+        obj.tolerance_sec >= 0 &&
+        obj.tolerance_sec <= obj.seconds * 0.25
+      ) {
+        return { kind: obj.kind, seconds: obj.seconds, tolerance_sec: obj.tolerance_sec };
+      }
+      throw new Error('quality_at_fixed_time tolerance_sec must be a finite number between 0 and 25% of seconds.');
+    }
+    if (
+      obj.kind === 'compute_at_quality' &&
+      keys.length === 2 &&
+      typeof obj.threshold === 'number' &&
+      Number.isFinite(obj.threshold)
+    ) {
       return { kind: obj.kind, threshold: obj.threshold };
+    }
   }
-  throw new Error('Invalid objective. Declare quality_at_fixed_time with positive integer seconds or compute_at_quality with a finite threshold.');
+  throw new Error('Invalid objective. Declare quality_at_fixed_time with positive integer seconds (optional tolerance_sec) or compute_at_quality with a finite threshold.');
 }

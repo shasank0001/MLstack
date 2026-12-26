@@ -1008,8 +1008,8 @@ function validateCommonAutonomousStudyConfig(raw: unknown): ValidatedAutonomousS
   }
 
   const objective = cfg.objective === undefined ? undefined : validateStudyObjective(cfg.objective);
-  if (objective?.kind === 'quality_at_fixed_time' && objective.seconds !== cfg.max_wall_time_sec)
-    throw new Error('Fixed time objective must match max_wall_time_sec');
+  if (objective?.kind === 'quality_at_fixed_time' && cfg.max_wall_time_sec < objective.seconds)
+    throw new Error('Fixed time objective requires max_wall_time_sec >= objective.seconds');
   if (objective && (!cfg.metric || !cfg.direction)) throw new Error('Objectives require a metric and direction');
   let reserved_confirmations: number | undefined;
   if (cfg.reserved_confirmations !== undefined) {
@@ -2517,8 +2517,8 @@ export function prepareAutonomousRun(
   const timeoutSec = input.timeout_seconds ?? config.max_wall_time_sec;
   const metric = input.metric ?? config.metric;
   const direction = input.direction ?? config.direction;
-  if (config.objective?.kind === 'quality_at_fixed_time' && timeoutSec !== config.objective.seconds)
-    throw new Error('Run timeout must match the fixed time objective');
+  if (config.objective?.kind === 'quality_at_fixed_time' && timeoutSec < config.objective.seconds)
+    throw new Error('Run timeout must be at least the fixed time objective seconds');
 
   const currentEpoch = study.protocol_epoch ?? 1;
   const parentId = input.parent_run_id ?? input.baseline_run_id ?? study.root_run_id ?? null;
@@ -2697,6 +2697,12 @@ export function proposeStudyUnlock(
     if (!study.config) {
       throw new Error('Unlock proposals apply only to studies with an autonomous contract');
     }
+    if (study.finalists) {
+      throw new Error('Frozen finalist selection closes protocol unlocks');
+    }
+    if (study.status === 'completed' || study.status === 'stopped') {
+      throw new Error(`Cannot propose a protocol unlock while study is ${study.status}`);
+    }
     if (hasPendingStudyUnlock(study)) {
       throw new Error('Study already has a pending unlock proposal');
     }
@@ -2765,6 +2771,9 @@ export function prepareStudyUnlockApproval(store: Store, studyId: string): Prepa
   if (study.mode !== 'autonomous' || !study.config || !study.base_ref) {
     throw new Error('Study is not an autonomous study');
   }
+  if (study.finalists) {
+    throw new Error('Frozen finalist selection closes protocol unlocks');
+  }
   if (!study.pending_unlock) {
     throw new Error('Study has no pending unlock proposal to approve');
   }
@@ -2819,6 +2828,9 @@ function assertUnlockApprovalBinding(
 ): void {
   if (study.mode !== 'autonomous' || !study.config || !study.base_ref) {
     throw new Error('Study is not an autonomous study');
+  }
+  if (study.finalists) {
+    throw new Error('Frozen finalist selection closes protocol unlocks');
   }
   if (!study.pending_unlock) {
     throw new Error('Study has no pending unlock proposal to approve');
@@ -2974,6 +2986,9 @@ export function approveStudyUnlock(
         expectedRootRunId: expected?.expectedRootRunId !== undefined ? expected.expectedRootRunId : prepared.rootRunId,
         expectedRootRunSourceDigest: expected?.expectedRootRunSourceDigest !== undefined ? expected.expectedRootRunSourceDigest : prepared.rootRunSourceDigest,
       });
+      if (current.finalists) {
+        throw new Error('Frozen finalist selection closes protocol unlocks');
+      }
       if (
         liveCanonical.fullRef !== fullBaseRef ||
         liveBaseSha !== oldBaseSha ||
@@ -3529,13 +3544,13 @@ export function promoteCandidate(
   // concurrent workers or protocol unlocks cannot interleave between eligibility check and write,
   // and require explicit `allowBaselineEstablishment` intent (never silently diverging from dry-run).
   const result = store.transaction(() => {
-    const gate = evaluatePromotionGate(store, studyId, candidateRunIds, baselineRunIds, comparator, options);
     const current = store.study(studyId);
+    if (current.finalists) throw new Error('Frozen finalist selection closes promotion');
+    const gate = evaluatePromotionGate(store, studyId, candidateRunIds, baselineRunIds, comparator, options);
     store.event('study.comparison_decided', studyId, {
       version: 1, protocol_epoch: current.protocol_epoch ?? 1, gate,
     });
     if (!gate.eligible || !gate.promoted_run_id) return { study: current, gate };
-    if (current.finalists) throw new Error('Frozen finalist selection closes promotion');
     const previousRoot = current.root_run_id ?? null;
     const previousBaselineRunIds =
       gate.baseline_run_ids.length > 0
@@ -3975,9 +3990,12 @@ export function prepareStudyRunApply(
   const stats = parseNumstat(numstat);
   const patchSha = sha256(patchBytes);
   const fileList = [...modifiedFiles].sort();
+  const isExternal = run.kind === 'imported' || resolveEvidenceProvenance(run) === 'imported';
   const prompt =
-    (run.kind === 'imported' ? 'External evidence. Review this patch independently. Its performance is unverified.\n' : '') +
-    `Apply verified mutable diff from run ${run.id} (${run.spec.name}) onto NEW Git branch "${branch}" (from ${study.base_ref})?\n` +
+    (isExternal
+      ? `External evidence (evidence_provenance=${resolveEvidenceProvenance(run)}). Review this patch independently; its performance is unverified by MLStack.\n` +
+        `Apply external mutable diff from run ${run.id} (${run.spec.name}) onto NEW Git branch "${branch}" (from ${study.base_ref})?\n`
+      : `Apply verified mutable diff from run ${run.id} (${run.spec.name}) onto NEW Git branch "${branch}" (from ${study.base_ref})?\n`) +
     `Your current branch (e.g. main) will remain untouched.\n` +
     `Files (${fileList.length}): ${fileList.join(', ')}\n` +
     `Diff: +${stats.lines_added}/-${stats.lines_removed} lines | sha256: ${patchSha.slice(0, 16)}`;

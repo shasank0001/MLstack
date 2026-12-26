@@ -939,6 +939,16 @@ test('buildStudyStatePacket Pareto frontier prevents untimed runs from dominatin
       assert.equal(frontierIds.has(timedFast.id), true, 'timed run must not be dominated by untimed run');
       assert.equal(frontierIds.has(untimedBest.id), true, 'best untimed run remains non-dominated');
       assert.equal(frontierIds.has(timedDominated.id), false, 'slower worse timed run is still dominated');
+
+      // Under compute_at_quality, Pareto frontier labels elapsed seconds as wall_time_sec (not the quality metric).
+      const liveStudy = store.study(study.id);
+      liveStudy.config!.objective = { kind: 'compute_at_quality', threshold: 0.75 };
+      store.put('studies', liveStudy);
+      const computePacket = buildStudyStatePacket(store, study.id, { searchStrategy: defaultSearchStrategy });
+      assert.equal(computePacket.search_guidance.pareto_frontier.length, 1);
+      assert.equal(computePacket.search_guidance.pareto_frontier[0]?.run_id, timedFast.id);
+      assert.equal(computePacket.search_guidance.pareto_frontier[0]?.metric, 'wall_time_sec');
+      assert.equal(computePacket.search_guidance.pareto_frontier[0]?.value, 10);
     } finally {
       store.close();
     }

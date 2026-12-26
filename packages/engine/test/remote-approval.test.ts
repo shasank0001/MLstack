@@ -11,6 +11,7 @@ import {
   formatRemoteChallengeReview,
   generateApproverKeypair,
   getRemoteApprovalChallenge,
+  importExternalRun,
   loadTrustedApproverKeys,
   mintRemoteApprovalChallenge,
   propose,
@@ -223,6 +224,37 @@ if (out) writeFileSync(out, JSON.stringify({ schema_version: 1, metrics: [{ name
       });
       assert.equal(unlockRes.action, 'study_unlock');
       assert.equal(store.study(autoStudy.id).protocol_epoch, 2);
+
+      // 9b. Remote study_apply for an imported validation run carries the external-evidence warning
+      const extRun = importExternalRun(store, autoStudy.id, {
+        schema_version: 1,
+        name: 'external-cand',
+        evidence_provenance: 'imported',
+        metric: 'val_acc',
+        direction: 'maximize',
+        protocol: { dataset: 'synth', split: 'val', evaluation: 'acc' },
+        metrics: [{ name: 'val_acc', step: 1, value: 0.9 }],
+        seed: 7,
+      });
+      const extBranch = `mlstack/run-${extRun.id}`;
+      const extWt = join(work, `wt-${extRun.id}`);
+      execFileSync('git', ['worktree', 'add', '-b', extBranch, extWt, store.study(autoStudy.id).base_ref!], { cwd: store.root, stdio: 'pipe' });
+      writeFileSync(join(extWt, 'train.mjs'), 'console.log("external patch");\n');
+      execFileSync('git', ['add', 'train.mjs'], { cwd: extWt, stdio: 'pipe' });
+      execFileSync('git', ['commit', '-m', 'external patch'], { cwd: extWt, stdio: 'pipe' });
+      execFileSync('git', ['worktree', 'remove', '--force', extWt], { cwd: store.root, stdio: 'pipe' });
+      const extSaved = store.run(extRun.id);
+      extSaved.worktree_branch = extBranch;
+      store.put('runs', extSaved);
+      const extApplyCh = mintRemoteApprovalChallenge(store, {
+        action: 'study_apply',
+        studyId: autoStudy.id,
+        targetId: extRun.id,
+      });
+      const extReview = formatRemoteChallengeReview(extApplyCh.challenge);
+      assert.match(extReview, /Provenance:\s+imported/);
+      assert.match(extReview, /WARNING:\s+External evidence/i);
+      assert.match(extApplyCh.challenge.summary, /EXTERNAL/i);
 
       // 10. Revoked key rejected
       const rev = revokeApproverKey(gen.fingerprint, { trustStorePath: trustPath });

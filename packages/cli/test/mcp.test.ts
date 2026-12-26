@@ -1,4 +1,4 @@
-import { compare, promoteCandidate, propose, ingest, runDirectory, setStudyStatus, freezeFinalists } from '@mlstack/engine';
+import { compare, promoteCandidate, propose, ingest, runDirectory, setStudyStatus, freezeFinalists, previewExperimentProposal, proposeStudyUnlock } from '@mlstack/engine';
 import { buildStructuredReportEvidence, buildDecisionReportPreview, buildStudyStatePacket } from '@mlstack/autonomy';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -2506,6 +2506,15 @@ test('R5 replays explicit decisions across CLI, MCP and reports and isolates fin
   assert.equal(mixed.evidence.comparison?.n, 1);
   assert.equal(mixed.comparison?.n, 1);
   assert.match(mixed.caveats.join(' '), /external evidence_provenance/);
+  const savedOrigBase = store.study(study.id).original_baseline_run_ids;
+  const sTmp = store.study(study.id);
+  sTmp.original_baseline_run_ids = [external.id];
+  store.put('studies', sTmp);
+  const mixedExplicit = buildDecisionReportPreview(store, study.id, { candidateRunId: winner[0]! }).report;
+  assert.equal(mixedExplicit.comparison?.n, 1);
+  assert.equal(mixedExplicit.evidence.comparison?.n, 1);
+  sTmp.original_baseline_run_ids = savedOrigBase;
+  store.put('studies', sTmp);
   const externalHigh = importExternalRun(store, study.id, { schema_version: 1, name: 'external-high', metric: 'accuracy',
     direction: 'maximize', seed: 1, protocol, metrics: [{ name: 'accuracy', value: 0.95, step: 5 }] });
   assert.throws(() => promoteCandidate(store, study.id, [winner[0]!], [externalHigh.id]), /Promotion gate failed/);
@@ -2539,6 +2548,18 @@ test('R5 replays explicit decisions across CLI, MCP and reports and isolates fin
     assert.doesNotMatch(JSON.stringify(result), /0\.999123/);
   }
   assert.equal(store.listEvalPeeks({ split_role: 'holdout' })[0]?.peek_count, 1);
+  const disguisedPreview = previewExperimentProposal(store, study.id, {
+    name: 'disguised-test',
+    command: ['node', 'train.js'],
+    metric: 'accuracy',
+    direction: 'maximize',
+    timeout_seconds: 60,
+    protocol: { ...protocol, split: 'test' },
+    split_role: 'validation',
+  });
+  assert.equal(disguisedPreview.eligible, false);
+  assert.equal(disguisedPreview.dataset_version.split_role, 'holdout');
+  assert.ok(disguisedPreview.errors.some(e => /Protected split/i.test(e.message)));
   assert.throws(() => freezeFinalists(store, study.id, winner), /Complete/);
   const ckptStep1 = '1'.repeat(64);
   const ckptStep5 = '5'.repeat(64);
@@ -2555,6 +2576,28 @@ test('R5 replays explicit decisions across CLI, MCP and reports and isolates fin
   assert.equal(frozen.runs[1]?.checkpoints[0]?.sha256, ckptStep5);
   assert.throws(() => freezeFinalists(store, study.id, lost), /already frozen/);
   assert.throws(() => setStudyStatus(store, study.id, 'active'), /Frozen/);
+  const decisionsBeforeFrozenPromote = store.events({ aggregate_id: study.id, type: 'study.comparison_decided', limit: 20 }).length;
+  assert.throws(() => promoteCandidate(store, study.id, [failed], base), /Frozen/);
+  assert.equal(
+    store.events({ aggregate_id: study.id, type: 'study.comparison_decided', limit: 20 }).length,
+    decisionsBeforeFrozenPromote,
+  );
+  // Frozen autonomous study also refuses protocol unlocks (even if an autonomous config is attached).
+  const autoStudy = store.study(study.id);
+  autoStudy.config = {
+    command_template: ['node', 'train.js'],
+    immutable_paths: ['eval.js'],
+    mutable_paths: ['train.js'],
+    max_runs: 3,
+    max_wall_time_sec: 60,
+    max_total_wall_time_sec: 180,
+    immutable_digest: '0'.repeat(64),
+    approved_at: null,
+    approval_digest: null,
+  };
+  store.put('studies', autoStudy);
+  writeFileSync(join(project, 'unlock.patch'), 'diff --git a/eval.js b/eval.js\n--- a/eval.js\n+++ b/eval.js\n@@ -1 +1 @@\n-a\n+b\n');
+  assert.throws(() => proposeStudyUnlock(store, study.id, 'unlock.patch', 'Post-freeze unlock attempt', 'agent'), /Frozen/);
   assert.throws(() => importExternalRun(store, study.id, { ...historical, parent_run_id: lost[0] }), /frozen finalist/);
   const final = { ...historical, parent_run_id: winner[0], source_digest: frozen.runs[0]!.source_digest };
   assert.throws(() => importExternalRun(store, study.id, final), /seed/);

@@ -711,12 +711,25 @@ test('R5 compares qualified elapsed time and refuses misses, unequal caps and di
   assert.match(evaluatePromotionEligibility({ study: fixed, candidates: [fast], baseline: [base] }).reasons.join(' '), /Fixed time/);
   fast.run.spec.timeout_seconds = 60;
   const early = makeResult({ id: 'early', seed: 1, value: 0.18, wallSec: 55 });
-  assert.match(evaluatePromotionEligibility({ study: fixed, candidates: [early], baseline: [base], strict_auto: true })
+  const tiny = makeResult({ id: 'tiny', seed: 1, value: 0.25, wallSec: 10 });
+  assert.match(evaluatePromotionEligibility({ study: fixed, candidates: [early], baseline: [tiny], strict_auto: true })
+    .reasons.join(' '), /Fixed time/);
+  // Realistic managed worker wall times within default +/-3s tolerance (with headroom timeout) qualify.
+  early.run.spec.timeout_seconds = 65;
+  base.run.spec.timeout_seconds = 65;
+  early.run.summary_metrics!.wall_time_sec = 59.4;
+  base.run.summary_metrics!.wall_time_sec = 60.2;
+  assert.equal(evaluatePromotionEligibility({ study: fixed, candidates: [early], baseline: [base], strict_auto: true }).eligible, true);
+  // Explicit tolerance_sec: 0 enforces exact equality.
+  const exactFixed = { ...study, objective: { kind: 'quality_at_fixed_time' as const, seconds: 60, tolerance_sec: 0 } };
+  assert.match(evaluatePromotionEligibility({ study: exactFixed, candidates: [early], baseline: [base], strict_auto: true })
     .reasons.join(' '), /Fixed time/);
   early.run.summary_metrics!.wall_time_sec = 60;
   base.run.summary_metrics!.wall_time_sec = 60;
-  assert.equal(evaluatePromotionEligibility({ study: fixed, candidates: [early], baseline: [base], strict_auto: true }).eligible, true);
+  assert.equal(evaluatePromotionEligibility({ study: exactFixed, candidates: [early], baseline: [base], strict_auto: true }).eligible, true);
   fast.run.spec.protocol.split = 'test';
   fast.run.spec.split_role = 'validation';
   assert.match(gate().reasons.join(' '), /Protected/);
+  const disguisedCmp = compareExperimentGroups([base], [fast]);
+  assert.ok(disguisedCmp.warnings.some(w => /Holdout\/split_role mismatch/i.test(w)));
 });

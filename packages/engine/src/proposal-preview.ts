@@ -4,7 +4,6 @@ import { existsSync, readFileSync } from 'node:fs';
 import { extname, resolve } from 'node:path';
 import {
   computeEffectiveCommand,
-  inferSplitRole,
   REPEAT_PERMITTED_PURPOSES,
   resolveEvidenceProvenance,
   resolveJobKind,
@@ -616,6 +615,17 @@ export function previewExperimentProposal(
   };
   const timeoutSeconds = proposal?.timeout_seconds ?? config?.max_wall_time_sec ?? parentRun?.spec.timeout_seconds ?? null;
 
+  const effectiveSplitRole = evaluationRole({ protocol, split_role: proposal?.split_role });
+  if (effectiveSplitRole !== 'validation') {
+    errors.push({
+      code: 'invalid_field_type',
+      field: 'split_role',
+      severity: 'error',
+      message: `Protected split (${protocol.split ?? effectiveSplitRole}) is disallowed for managed training or research proposals.`,
+      correction: 'Target a validation split for managed runs; evaluate frozen finalists on protected test/holdout splits externally.',
+    });
+  }
+
   let sourceDigest: string | null = null;
   if (effectiveCommand.length > 0 && metric && direction && timeoutSeconds) {
     try {
@@ -935,7 +945,7 @@ export function previewExperimentProposal(
     dataset_version: {
       dataset: protocol.dataset,
       split: protocol.split,
-      split_role: inferSplitRole(protocol.split, proposal?.split_role),
+      split_role: effectiveSplitRole,
       split_digest: proposal?.split_digest ?? parentRun?.spec.split_digest ?? null,
     },
     device_request: {

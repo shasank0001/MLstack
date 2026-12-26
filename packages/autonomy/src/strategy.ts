@@ -59,6 +59,7 @@ export function computeParetoFrontier(
   entries: { run: Run; val: number; wallSec: number | null; diffLines: number | null }[],
   direction: 'maximize' | 'minimize',
   maxItems = 5,
+  metricOverride?: string,
 ): ParetoEntry[] {
   const frontier: typeof entries = [];
   for (const a of entries) {
@@ -86,7 +87,7 @@ export function computeParetoFrontier(
   return frontier.slice(0, maxItems).map(e => ({
     run_id: e.run.id,
     name: e.run.spec.name,
-    metric: e.run.spec.metric,
+    metric: metricOverride ?? e.run.spec.metric,
     value: e.val,
     wall_time_sec: e.wallSec,
     diff_lines: e.diffLines,
@@ -130,7 +131,12 @@ export const defaultSearchStrategy: SearchStrategy = {
         wallSec: x.run.diagnostics?.wall_time_sec ?? x.run.summary_metrics?.wall_time_sec ?? null,
         diffLines: x.run.diff_stats ? x.run.diff_stats.lines_added + x.run.diff_stats.lines_removed : null,
       }));
-    const paretoFrontier = computeParetoFrontier(paretoInputs, targetDir, 5);
+    const paretoFrontier = computeParetoFrontier(
+      paretoInputs,
+      targetDir,
+      5,
+      study.config?.objective?.kind === 'compute_at_quality' ? 'wall_time_sec' : undefined,
+    );
 
     const failedByParent = new Map<string, number>();
     const improvedByParent = new Set<string>();

@@ -21,6 +21,7 @@ import {
 } from 'node:fs';
 import { homedir, hostname } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { resolveEvidenceProvenance } from '@mlstack/contracts';
 import { resolveHostMachineId } from './backend.js';
 import type { Store } from './store.js';
 
@@ -533,6 +534,12 @@ export function formatRemoteChallengeReview(
   if (typeof b.branch === 'string') {
     lines.push(`Target Branch:   ${b.branch}`);
   }
+  if (typeof b.evidence_provenance === 'string') {
+    lines.push(`Provenance:      ${b.evidence_provenance}`);
+  }
+  if (typeof b.external_evidence_warning === 'string') {
+    lines.push(`WARNING:         ${b.external_evidence_warning}`);
+  }
   lines.push('');
   lines.push(`Canonical Binding SHA-256: ${sha256Hex(challengeSigningBytes(challenge))}`);
   return lines.join('\n');
@@ -728,7 +735,11 @@ export function mintRemoteApprovalChallenge(
       });
       studyId = prepared.study.id;
       protocolEpoch = prepared.study.protocol_epoch ?? 1;
-      summary = `Apply winner run ${run.id} to branch ${prepared.branch} in study ${studyId}`;
+      const prov = resolveEvidenceProvenance(prepared.run);
+      const isExternal = prepared.run.kind === 'imported' || prov === 'imported';
+      summary = isExternal
+        ? `Apply EXTERNAL run ${run.id} (unverified performance; review patch independently) to branch ${prepared.branch} in study ${studyId}`
+        : `Apply winner run ${run.id} to branch ${prepared.branch} in study ${studyId}`;
       binding = {
         branch: prepared.branch,
         expected_patch_sha256: prepared.patch_sha256,
@@ -738,6 +749,13 @@ export function mintRemoteApprovalChallenge(
         expected_run_branch_sha: prepared.run_branch_sha,
         expected_protocol_epoch: protocolEpoch,
         expected_run_source_digest: prepared.run.provenance?.source_digest ?? null,
+        evidence_provenance: prov,
+        ...(isExternal
+          ? {
+              external_evidence_warning:
+                'External evidence. Review this patch independently; its performance is unverified by MLStack.',
+            }
+          : {}),
       };
       break;
     }

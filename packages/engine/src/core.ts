@@ -3,7 +3,6 @@ import { realpathSync, existsSync, mkdirSync, readFileSync, writeFileSync, copyF
 import { join, dirname, relative } from 'node:path';
 import {
   externalImportToRunRecord,
-  inferSplitRole,
   normalizeHumanApprovalDecision,
   parseMetricsJsonl,
   resolveEvidenceProvenance,
@@ -583,8 +582,8 @@ export function comparisonFacts(store: Store, leftId: string, rightId: string): 
   if (Boolean(left.spec.split_digest) !== Boolean(right.spec.split_digest)) {
     warnings.push('Partial split_digest coverage: only one run declares split_digest');
   }
-  const leftRole = inferSplitRole(left.spec.protocol.split, left.spec.split_role);
-  const rightRole = inferSplitRole(right.spec.protocol.split, right.spec.split_role);
+  const leftRole = evaluationRole(left.spec);
+  const rightRole = evaluationRole(right.spec);
   if (leftRole !== rightRole) {
     warnings.push(`Holdout/split_role mismatch: ${leftRole} / ${rightRole}`);
   }

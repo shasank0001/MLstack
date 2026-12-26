@@ -136,12 +136,13 @@ export function buildDecisionReportPreview(
 
   const groups = resolveStudyBaselineAndPromotedGroups(store, studyId);
   const recorded = latestDecision(store, studyId);
-  const replay = !options.candidateRunId && recorded?.promotion_kind === 'competitive_promotion' ? recorded : null;
+  const competitiveRecorded = recorded?.promotion_kind === 'competitive_promotion' ? recorded : null;
+  const replay = !options.candidateRunId ? competitiveRecorded : null;
   const baselineEntries: Array<{ run: Run; summary: DecisionReportRunSummary }> = [];
   for (const bId of replay?.baseline_run_ids ?? groups.baselineRunIds) {
     try {
       const bRun = store.run(bId);
-      if (replayBaseline(bRun, replay) && (bRun.protocol_epoch ?? 1) === epoch && resolveJobKind(bRun.spec) !== 'eval') {
+      if (replayBaseline(bRun, competitiveRecorded) && (bRun.protocol_epoch ?? 1) === epoch && resolveJobKind(bRun.spec) !== 'eval') {
         const s = summarizeRun(store, bRun, objective);
         if (s) baselineEntries.push({ run: bRun, summary: s });
       }

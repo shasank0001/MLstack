@@ -385,8 +385,10 @@ export function objectiveValue(run: RunRecord, quality: number | null, objective
   if (!objective) return quality;
   const seconds = run.summary_metrics?.wall_time_sec ?? run.diagnostics?.wall_time_sec;
   if (seconds == null || !Number.isFinite(seconds) || seconds <= 0) return null;
-  if (objective.kind === 'quality_at_fixed_time')
-    return run.spec.timeout_seconds === objective.seconds && seconds === objective.seconds ? quality : null;
+  if (objective.kind === 'quality_at_fixed_time') {
+    const tol = objective.tolerance_sec ?? Math.min(5, Math.round(objective.seconds * 0.05 * 100) / 100);
+    return run.spec.timeout_seconds >= objective.seconds && Math.abs(seconds - objective.seconds) <= tol ? quality : null;
+  }
   const reached = run.spec.direction === 'maximize' ? quality >= objective.threshold : quality <= objective.threshold;
   return reached ? seconds : null;
 }
