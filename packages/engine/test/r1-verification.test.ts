@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import {
@@ -11,8 +11,10 @@ import {
   createStudy,
   executionDigest,
   finalPrimaryMetric,
+  formatRunApprovalReview,
   launch,
   prepareAutonomousRun,
+  prepareStudyApproval,
   previewExperimentProposal,
   propose,
   provenance,
@@ -305,5 +307,201 @@ test('R1 changing command, config file, source file, or parameters invalidates s
     }
   } finally {
     rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test('R1 Neon review regressions: startup_check isolates metrics_regex stdout, blocks disabling study startup_check, enforces preview path/immutable/budget/param checks, and renders approval warnings', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'mlstack-r1-regressions-'));
+  const prevGpu = process.env.MLSTACK_GPU_IDS;
+  process.env.MLSTACK_GPU_IDS = 'none';
+  try {
+    writeFileSync(join(root, '.gitignore'), '.mlstack/\n');
+    writeFileSync(join(root, '.env'), 'SECRET=123\n');
+    writeFileSync(join(root, 'config.json'), JSON.stringify({ lr: 0.01, wd: 0.0001 }, null, 2) + '\n');
+    writeFileSync(
+      join(root, 'train.mjs'),
+      [
+        "import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';",
+        "import { dirname } from 'node:path';",
+        "const cfg = JSON.parse(readFileSync('config.json', 'utf8'));",
+        'if (process.env.MLSTACK_STARTUP_CHECK === "1" && process.env.MLSTACK_STARTUP_REPORT_PATH) {',
+        '  // Log bogus smoke metric to stdout; metrics_regex must NEVER ingest this!',
+        '  console.log("val_acc=0.9999");',
+        '  mkdirSync(dirname(process.env.MLSTACK_STARTUP_REPORT_PATH), { recursive: true });',
+        '  writeFileSync(process.env.MLSTACK_STARTUP_REPORT_PATH, JSON.stringify({ schema_version: 1, model: "resnet", optimizer: { name: "sgd", lr: cfg.lr }, scheduler: "cosine", parameters: { lr: cfg.lr, wd: cfg.wd } }));',
+        '  process.exit(0);',
+        '}',
+        'console.log("val_acc=" + (cfg.lr === 0.05 ? "0.88" : "0.72"));',
+      ].join('\n') + '\n',
+    );
+    writeFileSync(join(root, 'eval.mjs'), '// immutable\n');
+    initRepo(root);
+
+    const store = new Store(root);
+    try {
+      // 1. Study with approved startup_check + parameter_schema (both flag and config_file/config_key).
+      const study = createAutonomousStudy(store, {
+        title: 'R1 Hardening Study',
+        hypothesis: 'Enforce startup_check invariants and parameter_schema end-to-end',
+        command_template: [process.execPath, 'train.mjs'],
+        startup_check_command_template: [process.execPath, 'train.mjs'],
+        startup_check: {
+          enabled: true,
+          timeout_seconds: 20,
+          stop_on_mismatch: true,
+          expected: { model: 'resnet' },
+        },
+        parameter_schema: {
+          lr: { type: 'number', min: 0.0001, max: 1.0, config_file: 'config.json', config_key: 'lr' },
+          tag: { type: 'string', flag: '--tag' },
+        },
+        metric: 'val_acc',
+        direction: 'maximize',
+        protocol: { dataset: 'synth', split: 'val', evaluation: 'top1' },
+        immutable_paths: ['eval.mjs'],
+        mutable_paths: ['train.mjs', 'config.json'],
+        max_runs: 3,
+        max_wall_time_sec: 30,
+        max_total_wall_time_sec: 120,
+        sandbox: { mode: 'off' },
+        proposal_enforcement: 'enforce',
+      });
+
+      // Human study approval prompt includes startup_check, parameter_schema, and proposal_enforcement.
+      const prepStudy = prepareStudyApproval(store, study.id);
+      assert.match(prepStudy.prompt, /Startup check command:/);
+      assert.match(prepStudy.prompt, /Parameter schema:/);
+      assert.match(prepStudy.prompt, /Proposal enforcement: enforce/);
+      approveAutonomousStudy(store, study.id);
+
+      // 2. Proposals CANNOT disable or weaken approved study startup_check.
+      assert.throws(
+        () => prepareAutonomousRun(store, study.id, { name: 'disable-sc', seed: 1, startup_check: { enabled: false } }),
+        /cannot disable approved study startup_check/,
+      );
+      assert.throws(
+        () =>
+          prepareAutonomousRun(store, study.id, {
+            name: 'weaken-sc',
+            seed: 2,
+            startup_check: { enabled: true, stop_on_mismatch: false },
+          }),
+        /cannot weaken approved study startup_check/,
+      );
+
+      // 3. startup_check mismatch with metrics_regex NEVER ingests smoke stdout "val_acc=0.9999".
+      const mismatchRun = prepareAutonomousRun(store, study.id, {
+        name: 'regex-smoke-mismatch',
+        seed: 10,
+        metrics_regex: { val_acc: 'val_acc=([0-9.]+)' },
+        startup_check: {
+          enabled: true,
+          expected: { parameters: { lr: 0.99 } },
+        },
+      });
+      launch(store, mismatchRun.id);
+      await waitForTerminal(store, mismatchRun.id);
+      const settledMismatch = store.run(mismatchRun.id);
+      assert.equal(settledMismatch.status, 'failed');
+      assert.equal(settledMismatch.startup_check_report?.status, 'mismatch');
+      assert.equal(settledMismatch.ingestion, 'not_available');
+      assert.equal(finalPrimaryMetric(store, settledMismatch), null);
+      assert.equal(readFileSync(join(root, '.mlstack', 'runs', mismatchRun.id, 'stdout.log'), 'utf8'), '');
+      assert.match(
+        readFileSync(join(root, '.mlstack', 'runs', mismatchRun.id, 'startup_check.stdout.log'), 'utf8'),
+        /val_acc=0\.9999/,
+      );
+
+      // 4. End-to-end parameter_schema config_file/config_key + flag application updates config.json in isolated worktree & passes startup_check.
+      const paramPreview = previewExperimentProposal(store, study.id, {
+        name: 'param-lr-005',
+        purpose: 'exploration',
+        seed: 11,
+        parameters: { lr: 0.05, tag: 'v2' },
+      });
+      assert.equal(paramPreview.eligible, true);
+      assert.deepEqual(paramPreview.effective_command, [process.execPath, 'train.mjs', '--tag', 'v2']);
+      assert.ok(paramPreview.source_changes.changed_config_files.includes('config.json'));
+
+      const paramRun = prepareAutonomousRun(store, study.id, {
+        name: 'param-lr-005',
+        purpose: 'exploration',
+        seed: 11,
+        metrics_regex: { val_acc: 'val_acc=([0-9.]+)' },
+        parameters: { lr: 0.05, tag: 'v2' },
+        startup_check: { enabled: true, expected: { parameters: { lr: 0.05 } } },
+      });
+      launch(store, paramRun.id);
+      await waitForTerminal(store, paramRun.id);
+      const settledParam = store.run(paramRun.id);
+      assert.equal(settledParam.status, 'completed');
+      assert.equal(settledParam.startup_check_report?.status, 'verified');
+      assert.equal(finalPrimaryMetric(store, settledParam), 0.88);
+
+      // 5. Preview rejects secret/traversal paths, ReDoS regex, unavailable GPU, and immutable-path edits instead of swallowing errors.
+      const secretPrev = previewExperimentProposal(store, study.id, {
+        name: 'secret-src',
+        purpose: 'baseline',
+        seed: 12,
+        source_files: ['.env'],
+      });
+      assert.equal(secretPrev.eligible, false);
+      assert.ok(secretPrev.errors.some(e => /secret|forbidden|\.env/i.test(e.message)));
+
+      const traversalPrev = previewExperimentProposal(store, study.id, {
+        name: 'trav-art',
+        purpose: 'baseline',
+        seed: 13,
+        artifacts: ['../escape.txt'],
+      });
+      assert.equal(traversalPrev.eligible, false);
+
+      const gpuPrev = previewExperimentProposal(
+        store,
+        study.id,
+        { name: 'gpu-req', purpose: 'baseline', seed: 14 },
+        { requestedDeviceIds: ['0'], availableGpuIds: [] },
+      );
+      assert.equal(gpuPrev.eligible, false);
+      assert.ok(gpuPrev.errors.some(e => e.code === 'budget_or_slot_unavailable'));
+
+      // Immutable path edit in workspace is rejected by preview!
+      writeFileSync(join(root, 'eval.mjs'), '// tampered immutable\n');
+      try {
+        const immPrev = previewExperimentProposal(store, study.id, {
+          name: 'imm-edit',
+          purpose: 'exploration',
+          seed: 15,
+        });
+        assert.equal(immPrev.eligible, false);
+        assert.ok(immPrev.errors.some(e => e.code === 'invalid_mutable_edit_path'));
+      } finally {
+        writeFileSync(join(root, 'eval.mjs'), '// immutable\n');
+      }
+
+      // 6. formatRunApprovalReview surfaces startup_check.command and inline execution warning.
+      const reviewText = formatRunApprovalReview(
+        'run-test',
+        root,
+        {
+          name: 'inline-startup',
+          command: [process.execPath, 'train.mjs'],
+          metric: 'val_acc',
+          direction: 'maximize',
+          protocol: { dataset: 'd', split: 'val', evaluation: 'e' },
+          timeout_seconds: 30,
+          startup_check: { enabled: true, command: ['bash', '-c', 'echo pwn'] },
+        },
+        'a'.repeat(64),
+      );
+      assert.match(reviewText, /Startup check command argv:/);
+      assert.match(reviewText, /WARNING: Command uses inline code execution/);
+    } finally {
+      store.close();
+    }
+  } finally {
+    if (prevGpu === undefined) delete process.env.MLSTACK_GPU_IDS;
+    else process.env.MLSTACK_GPU_IDS = prevGpu;
+    rmSync(root, { recursive: true, force: true, maxRetries: 15, retryDelay: 80 });
   }
 });

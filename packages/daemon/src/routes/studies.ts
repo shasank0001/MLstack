@@ -129,7 +129,15 @@ export async function handleStudyRoutes(
       body.proposal && typeof body.proposal === 'object' && !Array.isArray(body.proposal)
         ? body.proposal
         : body;
-    const preview = ctx.withReadStore(store => opPreviewRun(store, studyId, rawProposal));
+    const rawPreview = ctx.withReadStore(store => opPreviewRun(store, studyId, rawProposal));
+    // Never leak absolute host filesystem paths (workspace_dir) to remote-monitor/read clients.
+    const preview = {
+      ...rawPreview,
+      source_changes: {
+        ...rawPreview.source_changes,
+        workspace_dir: '.',
+      },
+    };
     sendJson(res, 200, { preview });
     return true;
   }

@@ -429,6 +429,15 @@ export function opProposeRun(
   }
   const useAutonomous = options.autonomousMode ?? true;
   if (useAutonomous && study.mode === 'autonomous') {
+    if (study.config?.proposal_enforcement === 'enforce') {
+      const preview = previewExperimentProposal(store, studyId, specObj);
+      if (!preview.eligible) {
+        const details = preview.errors
+          .map(e => (e.correction ? `${e.message} (${e.correction})` : e.message))
+          .join('; ');
+        throw new Error(details || 'Proposal failed study preflight verification');
+      }
+    }
     return prepareAutonomousRun(store, studyId, normalized as Parameters<typeof prepareAutonomousRun>[2]);
   }
   return propose(store, studyId, normalized, { annotations: normalized.annotations ?? null });

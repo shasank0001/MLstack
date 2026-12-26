@@ -455,6 +455,11 @@ export function formatRemoteChallengeReview(
     (b.eval_command as string[]).forEach((arg, idx) => lines.push(`  [${idx}] ${arg}`));
     lines.push('');
   }
+  if (Array.isArray(b.startup_check_command)) {
+    lines.push('Startup Check Command (argv):');
+    (b.startup_check_command as string[]).forEach((arg, idx) => lines.push(`  [${idx}] ${arg}`));
+    lines.push('');
+  }
   if (Array.isArray(b.command_template)) {
     lines.push('Command Template (argv):');
     (b.command_template as string[]).forEach((arg, idx) => lines.push(`  [${idx}] ${arg}`));
@@ -464,6 +469,20 @@ export function formatRemoteChallengeReview(
     lines.push('Eval Command Template (argv):');
     (b.eval_command_template as string[]).forEach((arg, idx) => lines.push(`  [${idx}] ${arg}`));
     lines.push('');
+  }
+  if (Array.isArray(b.startup_check_command_template)) {
+    lines.push('Startup Check Command Template (argv):');
+    (b.startup_check_command_template as string[]).forEach((arg, idx) => lines.push(`  [${idx}] ${arg}`));
+    lines.push('');
+  }
+  if (b.startup_check && typeof b.startup_check === 'object') {
+    lines.push(`Startup Check:   ${JSON.stringify(b.startup_check)}`);
+  }
+  if (b.parameter_schema && typeof b.parameter_schema === 'object') {
+    lines.push(`Param Schema:    ${Object.keys(b.parameter_schema as Record<string, unknown>).join(', ')}`);
+  }
+  if (typeof b.proposal_enforcement === 'string') {
+    lines.push(`Proposal Policy: ${b.proposal_enforcement}`);
   }
   if (typeof b.metric === 'string') {
     lines.push(`Primary Metric:  ${b.metric} (${String(b.direction ?? 'n/a')})`);
@@ -581,6 +600,10 @@ export function mintRemoteApprovalChallenge(
       binding = {
         command: prepared.run.spec.command,
         ...(prepared.run.spec.eval_command ? { eval_command: prepared.run.spec.eval_command } : {}),
+        ...(prepared.run.spec.startup_check?.enabled && prepared.run.spec.startup_check.command
+          ? { startup_check_command: prepared.run.spec.startup_check.command }
+          : {}),
+        ...(prepared.run.spec.startup_check ? { startup_check: prepared.run.spec.startup_check } : {}),
         expected_study_id: prepared.study.id,
         expected_protocol_epoch: protocolEpoch,
         expected_source_digest: prepared.sourceDigest,
@@ -604,6 +627,12 @@ export function mintRemoteApprovalChallenge(
               ...(cfg.eval_command_template
                 ? { eval_command_template: cfg.eval_command_template }
                 : {}),
+              ...(cfg.startup_check_command_template
+                ? { startup_check_command_template: cfg.startup_check_command_template }
+                : {}),
+              ...(cfg.startup_check ? { startup_check: cfg.startup_check } : {}),
+              ...(cfg.parameter_schema ? { parameter_schema: cfg.parameter_schema } : {}),
+              ...(cfg.proposal_enforcement ? { proposal_enforcement: cfg.proposal_enforcement } : {}),
               immutable_paths: cfg.immutable_paths,
               mutable_paths: cfg.mutable_paths,
               max_runs: cfg.max_runs,

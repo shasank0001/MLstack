@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   approve,
+  approveWithConfirmation,
   createAutonomousStudy,
   createStudy,
   importExternalRun,
@@ -879,12 +880,15 @@ test('R0: approval binding expiry under controlled clock, explicit refusal coold
     assert.equal(store.list<Job>('jobs').length, 0);
     assert.equal(existsSync(join(repo, 'launches-r0-exp.txt')), false);
 
-    // 3. Explicit refusal leaves run proposed and records zero jobs (documented baseline before R2 separates expiry vs refusal outcomes in CLI Zenity).
-    const prepared3 = bindings.prepareRunLaunch(store, repo, study.id, run.id, {
-      projectId: store.project.id,
-      sessionTokenId: 'tok-r0',
-    });
-    assert.equal(prepared3.binding.run_id, run.id);
+    // 3. Explicit refusal via approveWithConfirmation records run.declined and enforces refusal cooldown on identical retry.
+    const declined = await approveWithConfirmation(store, run.id, async () => false);
+    assert.equal(declined, false);
+    assert.equal(store.run(run.id).status, 'proposed');
+    assert.ok(store.events({ type: 'run.declined', aggregate_id: run.id }).length >= 1);
+    await assert.rejects(
+      () => approveWithConfirmation(store, run.id, async () => true),
+      /recently declined/i,
+    );
     assert.equal(store.run(run.id).status, 'proposed');
     assert.equal(store.list<Job>('jobs').length, 0);
   } finally {

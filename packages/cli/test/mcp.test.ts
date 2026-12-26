@@ -1080,6 +1080,7 @@ test('Phase 8A.1: read-only MCP tools (doctor, study_show, run_tree, run_metrics
       });
       const prevPayload = prevRes.result as {
         isError: boolean;
+        content: Array<{ type: string; text: string }>;
         structuredContent: {
           preview: {
             eligible: boolean;
@@ -1090,6 +1091,7 @@ test('Phase 8A.1: read-only MCP tools (doctor, study_show, run_tree, run_metrics
         };
       };
       assert.equal(prevPayload.isError, false);
+      assert.match(prevPayload.content[0]?.text ?? '', /Proposal preview .*eligible=false.*errors=/);
       assert.equal(prevPayload.structuredContent.preview.eligible, false);
       assert.ok(
         prevPayload.structuredContent.preview.errors.some(

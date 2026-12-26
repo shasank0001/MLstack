@@ -869,31 +869,29 @@ export async function dispatchMcpRequest(
         const studyId = typeof args.study_id === 'string' ? args.study_id.trim() : '';
         if (!studyId) return errTool('study_id is required');
         const { project_root: _pr, study_id: _sid, ...proposalPayload } = args;
-        const validated = validateExperimentProposal(
-          {
-            ...proposalPayload,
-            timeout_seconds: args.timeout_seconds ?? 300,
-          },
-          { requireName: true },
-        );
-        if (!validated.ok || !validated.proposal) {
-          const msg = validated.errors
-            .map(e => (e.correction ? `${e.message} (${e.correction})` : e.message))
-            .join('; ');
-          return errTool(msg || 'Invalid run proposal');
-        }
-        const spec = validateSpec(validated.proposal);
+        const rawProposal = {
+          ...proposalPayload,
+          timeout_seconds: args.timeout_seconds ?? 300,
+        };
         const { proposed, preview, remoteApproval } = host.withWriteStore(resolved.projectRoot, store => {
-          const prev = opPreviewRun(store, studyId, { ...validated.proposal });
-          const p = opProposeRun(
-            store,
-            studyId,
-            {
-              ...spec,
-              ...(validated.proposal!.annotations ? { annotations: validated.proposal!.annotations } : {}),
-            } as unknown as Record<string, unknown>,
-            { autonomousMode: false },
-          );
+          const study = store.study(studyId);
+          const validated = validateExperimentProposal(rawProposal, {
+            parameterSchema: study.config?.parameter_schema ?? null,
+            mutablePaths: study.config?.mutable_paths,
+            requireName: true,
+          });
+          if (!validated.ok || !validated.proposal) {
+            const msg = validated.errors
+              .map(e => (e.correction ? `${e.message} (${e.correction})` : e.message))
+              .join('; ');
+            throw new Error(msg || 'Invalid run proposal');
+          }
+          const prev = opPreviewRun(store, studyId, rawProposal);
+          // Forward full raw/validated proposal (including parent_ref, mutable_edits, annotations)
+          // to opProposeRun so parent aliases resolve consistently onto the persisted run!
+          const p = opProposeRun(store, studyId, rawProposal as Record<string, unknown>, {
+            autonomousMode: false,
+          });
           const remote = maybeMintRemoteApproval(store, {
             action: 'run_launch',
             targetId: p.id,

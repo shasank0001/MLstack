@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { existsSync, mkdirSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
 import type { CheckpointRef, ProposalIssue } from '@mlstack/contracts';
 import {
   checkpointKey,
@@ -273,18 +273,6 @@ function captureVerifiedTurnPatch(store: Store, studyId: string, wtDir: string):
   return patch.trim() ? patch : null;
 }
 
-function applyTurnPatchToRunWorktree(store: Store, run: Run, patch: string): void {
-  if (!run.worktree_path) return;
-  const wtAbs = resolve(store.root, run.worktree_path);
-  const tmpPatch = join(store.state, 'worktrees', `.turn-apply-${id('p')}.patch`);
-  writeFileSync(tmpPatch, patch, { mode: 0o600 });
-  try {
-    execFileSync('git', ['apply', tmpPatch], { cwd: wtAbs, stdio: ['ignore', 'pipe', 'pipe'] });
-  } finally {
-    rmSync(tmpPatch, { force: true });
-  }
-}
-
 /**
  * Single-agent, event-driven multi-GPU/CPU Auto Mode coordinator.
  *
@@ -399,6 +387,8 @@ export async function runAutoModeStudy(
       turns_executed: turnsExecuted,
       dispatched_runs: dispatchedRuns,
       checkpoint_evals_dispatched: checkpointEvals,
+      accepted_proposals: acceptedProposals,
+      excess_proposals: excessProposals,
       stopped_reason: 'aborted',
       packets,
       turns,
@@ -646,6 +636,8 @@ export async function runAutoModeStudy(
           turns_executed: turnsExecuted,
           dispatched_runs: dispatchedRuns,
           checkpoint_evals_dispatched: checkpointEvals,
+          accepted_proposals: acceptedProposals,
+          excess_proposals: excessProposals,
           stopped_reason: 'paused',
           packets,
           turns,
@@ -679,6 +671,8 @@ export async function runAutoModeStudy(
           turns_executed: turnsExecuted,
           dispatched_runs: dispatchedRuns,
           checkpoint_evals_dispatched: checkpointEvals,
+          accepted_proposals: acceptedProposals,
+          excess_proposals: excessProposals,
           stopped_reason: 'paused',
           packets,
           turns,
@@ -702,6 +696,8 @@ export async function runAutoModeStudy(
           turns_executed: turnsExecuted,
           dispatched_runs: dispatchedRuns,
           checkpoint_evals_dispatched: checkpointEvals,
+          accepted_proposals: acceptedProposals,
+          excess_proposals: excessProposals,
           stopped_reason: 'wait_timeout',
           packets,
           turns,
@@ -738,6 +734,8 @@ export async function runAutoModeStudy(
         turns_executed: turnsExecuted,
         dispatched_runs: dispatchedRuns,
         checkpoint_evals_dispatched: checkpointEvals,
+        accepted_proposals: acceptedProposals,
+        excess_proposals: excessProposals,
         stopped_reason: finalPacket.next_action,
         packets,
         turns,
@@ -899,11 +897,13 @@ export async function runAutoModeStudy(
               freshPool.free_slots <= 0
                 ? 'No free execution slots remaining for excess proposals.'
                 : 'Study max_runs budget reached for excess proposals.';
-            for (const extra of proposals.slice(idx)) {
+            const overflowSlice = proposals.slice(idx);
+            for (let off = 0; off < overflowSlice.length; off += 1) {
+              const extra = overflowSlice[off]!;
               const extraName =
                 typeof extra.name === 'string' && extra.name.trim()
                   ? extra.name.trim()
-                  : `auto-iter-${packet.iteration}-${idx + 1}`;
+                  : `auto-iter-${packet.iteration}-${idx + off + 1}`;
               turnOverflowNames.push(extraName);
               excessProposals.push({ iteration: packet.iteration, name: extraName, reason: overflowReason });
             }
@@ -957,10 +957,9 @@ export async function runAutoModeStudy(
               ...(resolvedParentId ? { parent_run_id: resolvedParentId } : {}),
               ...(preview.annotations ? { annotations: preview.annotations } : {}),
             };
-            const run = prepareAutonomousRun(store, studyId, preparedInput);
-            if (verifiedTurnPatch) {
-              applyTurnPatchToRunWorktree(store, run, verifiedTurnPatch);
-            }
+            // Pass verifiedTurnPatch into prepareAutonomousRun so patch application & lock checks happen
+            // BEFORE committing the run to SQLite (zero orphaned runs or budget leaks on patch conflicts).
+            const run = prepareAutonomousRun(store, studyId, preparedInput, { patch: verifiedTurnPatch });
             if (options.signal?.aborted || !isStudyExecutable(store.study(studyId))) break;
             options.verifyProject?.();
             const job = launch(store, run.id);

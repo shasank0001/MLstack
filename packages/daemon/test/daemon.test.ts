@@ -983,9 +983,15 @@ test('Phase 3: daemon report-evidence, report-html (JSON-only), and report-save 
   });
   assert.equal(previewRes.status, 200);
   const previewJson = (await previewRes.json()) as {
-    preview: { eligible: boolean; errors: Array<{ code: string; field?: string }>; corrections: string[] };
+    preview: {
+      eligible: boolean;
+      source_changes: { workspace_dir: string };
+      errors: Array<{ code: string; field?: string }>;
+      corrections: string[];
+    };
   };
   assert.equal(previewJson.preview.eligible, false);
+  assert.equal(previewJson.preview.source_changes.workspace_dir, '.', 'must not expose absolute host workspace_dir to remote-monitor');
   assert.ok(previewJson.preview.errors.some(e => e.code === 'unsupported_execution_field' && e.field === 'args'));
   assert.ok(previewJson.preview.corrections.length > 0);
 });

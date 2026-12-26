@@ -2,7 +2,10 @@ import type { JobKind } from './status.js';
 import {
   EXPERIMENT_PURPOSES,
   REPEAT_PERMITTED_PURPOSES,
+  artifactLimits,
   evaluateStartupCheckReport,
+  validateCheckpointRef,
+  validateProtocol,
   validateStartupCheckSpec,
   type CheckpointRef,
   type ExperimentPurpose,
@@ -209,10 +212,14 @@ function isCanonicalRelativePath(file: string): boolean {
 
 function isPrimitive(value: unknown): value is ProposalPrimitive {
   return (
-    typeof value === 'string' ||
+    (typeof value === 'string' && value.length > 0 && !value.includes('\0')) ||
     typeof value === 'boolean' ||
     (typeof value === 'number' && Number.isFinite(value))
   );
+}
+
+function normalizePathPrefix(path: string): string {
+  return path.replace(/\/+$/, '');
 }
 
 export function validateStudyParameterSchema(raw: unknown): StudyParameterSchema {
@@ -518,6 +525,15 @@ export function validateExperimentProposal(
       });
     } else {
       parent_ref = raw.parent_ref.trim();
+      if (parent_run_id && parent_run_id !== parent_ref) {
+        errors.push({
+          code: 'invalid_field_type',
+          field: 'parent_ref',
+          severity: 'error',
+          message: `Conflicting parent_ref ("${parent_ref}") and parent_run_id ("${parent_run_id}").`,
+          correction: 'Specify only the exact immutable "parent_run_id".',
+        });
+      }
     }
   }
   if (typeof raw.parent === 'string' && raw.parent.trim()) {
@@ -529,6 +545,14 @@ export function validateExperimentProposal(
         severity: 'error',
         message: `Conflicting parent ("${alias}") and parent_run_id ("${parent_run_id}").`,
         correction: 'Specify only the exact immutable "parent_run_id".',
+      });
+    } else if (parent_ref && parent_ref !== alias) {
+      errors.push({
+        code: 'invalid_field_type',
+        field: 'parent',
+        severity: 'error',
+        message: `Conflicting parent ("${alias}") and parent_ref ("${parent_ref}").`,
+        correction: 'Specify only one parent reference, preferring immutable "parent_run_id".',
       });
     } else if (!parent_ref) {
       parent_ref = alias;
@@ -728,7 +752,10 @@ export function validateExperimentProposal(
           continue;
         }
         if (options.mutablePaths && options.mutablePaths.length > 0) {
-          const allowed = options.mutablePaths.some(mp => trimmed === mp || trimmed.startsWith(`${mp}/`));
+          const allowed = options.mutablePaths.some(rawMp => {
+            const mp = normalizePathPrefix(rawMp);
+            return trimmed === mp || trimmed.startsWith(`${mp}/`);
+          });
           if (!allowed) {
             errors.push({
               code: 'invalid_mutable_edit_path',
@@ -761,46 +788,256 @@ export function validateExperimentProposal(
     }
   }
 
-  // Type-check optional RunSpec fields passed on the proposal.
-  if (raw.command !== undefined && (!Array.isArray(raw.command) || raw.command.length === 0 || raw.command.some(x => typeof x !== 'string' || !x || x.includes('\0')))) {
-    errors.push({
-      code: 'invalid_field_type',
-      field: 'command',
-      severity: 'error',
-      message: 'command must be a nonempty array of strings without NUL characters.',
-    });
+  // Validate all optional RunSpec fields passed on the proposal (never silently drop invalid values).
+  let command: string[] | undefined;
+  if (raw.command !== undefined) {
+    if (!Array.isArray(raw.command) || raw.command.length === 0 || raw.command.some(x => typeof x !== 'string' || !x || x.includes('\0'))) {
+      errors.push({
+        code: 'invalid_field_type',
+        field: 'command',
+        severity: 'error',
+        message: 'command must be a nonempty array of strings without NUL characters.',
+      });
+    } else {
+      command = [...(raw.command as string[])];
+    }
   }
-  if (raw.eval_command !== undefined && (!Array.isArray(raw.eval_command) || raw.eval_command.length === 0 || raw.eval_command.some(x => typeof x !== 'string' || !x || x.includes('\0')))) {
-    errors.push({
-      code: 'invalid_field_type',
-      field: 'eval_command',
-      severity: 'error',
-      message: 'eval_command must be a nonempty array of strings without NUL characters.',
-    });
+  let eval_command: string[] | undefined;
+  if (raw.eval_command !== undefined) {
+    if (!Array.isArray(raw.eval_command) || raw.eval_command.length === 0 || raw.eval_command.some(x => typeof x !== 'string' || !x || x.includes('\0'))) {
+      errors.push({
+        code: 'invalid_field_type',
+        field: 'eval_command',
+        severity: 'error',
+        message: 'eval_command must be a nonempty array of strings without NUL characters.',
+      });
+    } else {
+      eval_command = [...(raw.eval_command as string[])];
+    }
   }
-  if (raw.timeout_seconds !== undefined && (typeof raw.timeout_seconds !== 'number' || !Number.isInteger(raw.timeout_seconds) || raw.timeout_seconds < 1 || raw.timeout_seconds > 604800)) {
-    errors.push({
-      code: 'invalid_field_type',
-      field: 'timeout_seconds',
-      severity: 'error',
-      message: 'timeout_seconds must be an integer between 1 and 604800.',
-    });
+  let metric: string | undefined;
+  if (raw.metric !== undefined) {
+    if (typeof raw.metric !== 'string' || !raw.metric.trim() || raw.metric.includes('\0')) {
+      errors.push({
+        code: 'invalid_field_type',
+        field: 'metric',
+        severity: 'error',
+        message: 'metric must be a nonempty string without NUL characters.',
+      });
+    } else {
+      metric = raw.metric.trim();
+    }
   }
-  if (raw.direction !== undefined && raw.direction !== 'maximize' && raw.direction !== 'minimize') {
-    errors.push({
-      code: 'invalid_field_type',
-      field: 'direction',
-      severity: 'error',
-      message: 'direction must be maximize or minimize.',
-    });
+  let direction: OptimizationDirection | undefined;
+  if (raw.direction !== undefined) {
+    if (raw.direction !== 'maximize' && raw.direction !== 'minimize') {
+      errors.push({
+        code: 'invalid_field_type',
+        field: 'direction',
+        severity: 'error',
+        message: 'direction must be maximize or minimize.',
+      });
+    } else {
+      direction = raw.direction;
+    }
   }
-  if (raw.job_kind !== undefined && raw.job_kind !== 'train' && raw.job_kind !== 'eval' && raw.job_kind !== 'train_eval') {
+  let protocol: Protocol | undefined;
+  if (raw.protocol !== undefined) {
+    try {
+      protocol = validateProtocol(raw.protocol);
+    } catch (err) {
+      errors.push({
+        code: 'invalid_field_type',
+        field: 'protocol',
+        severity: 'error',
+        message: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+  let timeout_seconds: number | undefined;
+  if (raw.timeout_seconds !== undefined) {
+    if (typeof raw.timeout_seconds !== 'number' || !Number.isInteger(raw.timeout_seconds) || raw.timeout_seconds < 1 || raw.timeout_seconds > 604800) {
+      errors.push({
+        code: 'invalid_field_type',
+        field: 'timeout_seconds',
+        severity: 'error',
+        message: 'timeout_seconds must be an integer between 1 and 604800.',
+      });
+    } else {
+      timeout_seconds = raw.timeout_seconds;
+    }
+  }
+  let metrics_file: string | undefined;
+  if (raw.metrics_file !== undefined) {
+    if (typeof raw.metrics_file !== 'string' || !isCanonicalRelativePath(raw.metrics_file)) {
+      errors.push({
+        code: 'invalid_field_type',
+        field: 'metrics_file',
+        severity: 'error',
+        message: 'metrics_file must be a canonical project-relative path outside .mlstack.',
+      });
+    } else {
+      metrics_file = raw.metrics_file;
+    }
+  }
+  let metrics_regex: Record<string, string> | undefined;
+  if (raw.metrics_regex !== undefined) {
+    if (!isPlainObject(raw.metrics_regex)) {
+      errors.push({
+        code: 'invalid_field_type',
+        field: 'metrics_regex',
+        severity: 'error',
+        message: 'metrics_regex must be a nonempty object mapping metric names to regex patterns.',
+      });
+    } else {
+      const entries = Object.entries(raw.metrics_regex);
+      if (entries.length === 0 || entries.length > 32) {
+        errors.push({
+          code: 'invalid_field_type',
+          field: 'metrics_regex',
+          severity: 'error',
+          message: 'metrics_regex must contain between 1 and 32 entries.',
+        });
+      } else {
+        const canonical: Record<string, string> = {};
+        for (const [mName, pat] of entries.sort(([a], [b]) => a.localeCompare(b))) {
+          if (!mName.trim() || typeof pat !== 'string' || !pat.trim() || pat.length > 512) {
+            errors.push({
+              code: 'invalid_field_type',
+              field: `metrics_regex.${mName}`,
+              severity: 'error',
+              message: `metrics_regex pattern for "${mName}" must be a nonempty string (<= 512 chars).`,
+            });
+            continue;
+          }
+          try {
+            new RegExp(pat);
+          } catch (err) {
+            errors.push({
+              code: 'invalid_field_type',
+              field: `metrics_regex.${mName}`,
+              severity: 'error',
+              message: `Invalid regex in metrics_regex["${mName}"]: ${err instanceof Error ? err.message : String(err)}`,
+            });
+            continue;
+          }
+          if (/\([^)]*[+*][^)]*\)[+*]|\([^)]*\|[^)]*\)[+*]\{/.test(pat)) {
+            errors.push({
+              code: 'invalid_field_type',
+              field: `metrics_regex.${mName}`,
+              severity: 'error',
+              message: `metrics_regex pattern for "${mName}" contains nested quantifiers (ReDoS risk).`,
+            });
+            continue;
+          }
+          if (!/(?<!\\)\((?!\?(?:[:=!]|<[=!]))/.test(pat)) {
+            errors.push({
+              code: 'invalid_field_type',
+              field: `metrics_regex.${mName}`,
+              severity: 'error',
+              message: `metrics_regex pattern for "${mName}" must include a capturing group for the numeric value.`,
+            });
+            continue;
+          }
+          canonical[mName.trim()] = pat;
+        }
+        if (Object.keys(canonical).length > 0) metrics_regex = canonical;
+      }
+    }
+  }
+  let source_files: string[] | undefined;
+  if (raw.source_files !== undefined) {
+    if (!Array.isArray(raw.source_files) || raw.source_files.length === 0 || raw.source_files.some(x => typeof x !== 'string' || !isCanonicalRelativePath(x))) {
+      errors.push({
+        code: 'invalid_field_type',
+        field: 'source_files',
+        severity: 'error',
+        message: 'source_files must be a nonempty array of canonical project-relative paths outside .mlstack.',
+      });
+    } else {
+      source_files = [...(raw.source_files as string[])];
+    }
+  }
+  let artifacts: string[] | undefined;
+  if (raw.artifacts !== undefined) {
+    if (
+      !Array.isArray(raw.artifacts) ||
+      raw.artifacts.length > artifactLimits.files ||
+      raw.artifacts.some(x => typeof x !== 'string' || !isCanonicalRelativePath(x)) ||
+      new Set(raw.artifacts).size !== raw.artifacts.length
+    ) {
+      errors.push({
+        code: 'invalid_field_type',
+        field: 'artifacts',
+        severity: 'error',
+        message: 'artifacts must be a unique array of at most 32 canonical project-relative paths outside .mlstack.',
+      });
+    } else {
+      artifacts = [...(raw.artifacts as string[])];
+    }
+  }
+  let split_digest: string | undefined;
+  if (raw.split_digest !== undefined) {
+    if (typeof raw.split_digest !== 'string' || !raw.split_digest.trim()) {
+      errors.push({
+        code: 'invalid_field_type',
+        field: 'split_digest',
+        severity: 'error',
+        message: 'split_digest must be a nonempty string.',
+      });
+    } else {
+      split_digest = raw.split_digest;
+    }
+  }
+  let split_role: SplitRole | undefined;
+  if (raw.split_role !== undefined) {
+    if (raw.split_role !== 'validation' && raw.split_role !== 'holdout' && raw.split_role !== 'test') {
+      errors.push({
+        code: 'invalid_field_type',
+        field: 'split_role',
+        severity: 'error',
+        message: 'split_role must be validation, holdout, or test.',
+      });
+    } else {
+      split_role = raw.split_role;
+    }
+  }
+  let job_kind: JobKind | undefined;
+  if (raw.job_kind !== undefined) {
+    if (raw.job_kind !== 'train' && raw.job_kind !== 'eval' && raw.job_kind !== 'train_eval') {
+      errors.push({
+        code: 'invalid_field_type',
+        field: 'job_kind',
+        severity: 'error',
+        message: 'job_kind must be train, eval, or train_eval.',
+      });
+    } else {
+      job_kind = raw.job_kind;
+    }
+  } else if (purpose === 'eval') {
+    job_kind = 'eval';
+  }
+  if (purpose === 'eval' && job_kind !== undefined && job_kind !== 'eval') {
     errors.push({
       code: 'invalid_field_type',
       field: 'job_kind',
       severity: 'error',
-      message: 'job_kind must be train, eval, or train_eval.',
+      message: `purpose="eval" requires job_kind="eval" (got "${job_kind}").`,
+      correction: 'Set job_kind="eval" or omit job_kind for standalone evaluations.',
     });
+  }
+  let checkpoint_ref: CheckpointRef | undefined;
+  if (raw.checkpoint_ref !== undefined) {
+    try {
+      checkpoint_ref = validateCheckpointRef(raw.checkpoint_ref);
+    } catch (err) {
+      errors.push({
+        code: 'invalid_field_type',
+        field: 'checkpoint_ref',
+        severity: 'error',
+        message: err instanceof Error ? err.message : String(err),
+      });
+    }
   }
 
   const proposal: ExperimentProposal = {
@@ -816,20 +1053,20 @@ export function validateExperimentProposal(
     ...(repeat_reason !== undefined ? { repeat_reason } : {}),
     ...(Object.keys(annotations).length > 0 ? { annotations } : {}),
     ...(startup_check !== undefined ? { startup_check } : {}),
-    ...(Array.isArray(raw.command) ? { command: raw.command as string[] } : {}),
-    ...(Array.isArray(raw.eval_command) ? { eval_command: raw.eval_command as string[] } : {}),
-    ...(typeof raw.metric === 'string' && raw.metric.trim() ? { metric: raw.metric.trim() } : {}),
-    ...(raw.direction === 'maximize' || raw.direction === 'minimize' ? { direction: raw.direction } : {}),
-    ...(isPlainObject(raw.protocol) ? { protocol: raw.protocol as unknown as Protocol } : {}),
-    ...(typeof raw.timeout_seconds === 'number' ? { timeout_seconds: raw.timeout_seconds } : {}),
-    ...(typeof raw.metrics_file === 'string' && raw.metrics_file ? { metrics_file: raw.metrics_file } : {}),
-    ...(isPlainObject(raw.metrics_regex) ? { metrics_regex: raw.metrics_regex as Record<string, string> } : {}),
-    ...(Array.isArray(raw.source_files) ? { source_files: raw.source_files as string[] } : {}),
-    ...(Array.isArray(raw.artifacts) ? { artifacts: raw.artifacts as string[] } : {}),
-    ...(typeof raw.split_digest === 'string' && raw.split_digest ? { split_digest: raw.split_digest } : {}),
-    ...(raw.split_role === 'validation' || raw.split_role === 'holdout' || raw.split_role === 'test' ? { split_role: raw.split_role } : {}),
-    ...(raw.job_kind === 'train' || raw.job_kind === 'eval' || raw.job_kind === 'train_eval' ? { job_kind: raw.job_kind } : {}),
-    ...(isPlainObject(raw.checkpoint_ref) ? { checkpoint_ref: raw.checkpoint_ref as unknown as CheckpointRef } : {}),
+    ...(command !== undefined ? { command } : {}),
+    ...(eval_command !== undefined ? { eval_command } : {}),
+    ...(metric !== undefined ? { metric } : {}),
+    ...(direction !== undefined ? { direction } : {}),
+    ...(protocol !== undefined ? { protocol } : {}),
+    ...(timeout_seconds !== undefined ? { timeout_seconds } : {}),
+    ...(metrics_file !== undefined ? { metrics_file } : {}),
+    ...(metrics_regex !== undefined ? { metrics_regex } : {}),
+    ...(source_files !== undefined ? { source_files } : {}),
+    ...(artifacts !== undefined ? { artifacts } : {}),
+    ...(split_digest !== undefined ? { split_digest } : {}),
+    ...(split_role !== undefined ? { split_role } : {}),
+    ...(job_kind !== undefined ? { job_kind } : {}),
+    ...(checkpoint_ref !== undefined ? { checkpoint_ref } : {}),
   };
 
   return {

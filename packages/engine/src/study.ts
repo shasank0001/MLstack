@@ -897,8 +897,18 @@ function validateCommonAutonomousStudyConfig(raw: unknown): ValidatedAutonomousS
   if (cfg.parameter_schema !== undefined) {
     parameter_schema = validateStudyParameterSchema(cfg.parameter_schema);
     for (const [paramName, paramSpec] of Object.entries(parameter_schema)) {
-      if (paramSpec.config_file && !pathMatchesTier(paramSpec.config_file, mutable_paths)) {
-        throw new Error(`parameter_schema["${paramName}"].config_file must be inside mutable_paths: ${paramSpec.config_file}`);
+      if (!paramSpec.flag && !(paramSpec.config_file && paramSpec.config_key)) {
+        throw new Error(
+          `parameter_schema["${paramName}"] must declare a CLI "flag" or both "config_file" and "config_key" so the parameter affects execution`,
+        );
+      }
+      if (paramSpec.config_file) {
+        if (!pathMatchesTier(paramSpec.config_file, mutable_paths)) {
+          throw new Error(`parameter_schema["${paramName}"].config_file must be inside mutable_paths: ${paramSpec.config_file}`);
+        }
+        if (!paramSpec.config_file.toLowerCase().endsWith('.json')) {
+          throw new Error(`parameter_schema["${paramName}"].config_file must be a .json file: ${paramSpec.config_file}`);
+        }
       }
     }
   }
@@ -1383,8 +1393,20 @@ export function prepareStudyApproval(store: Store, studyId: string): {
   const evalLine = study.config.eval_command_template
     ? `\nEval command: ${JSON.stringify(study.config.eval_command_template)}`
     : '';
+  const startupCmdLine = study.config.startup_check_command_template
+    ? `\nStartup check command: ${JSON.stringify(study.config.startup_check_command_template)}`
+    : '';
+  const startupCfgLine = study.config.startup_check
+    ? `\nStartup check: ${JSON.stringify(study.config.startup_check)}`
+    : '';
+  const paramSchemaLine = study.config.parameter_schema
+    ? `\nParameter schema: ${JSON.stringify(study.config.parameter_schema)}`
+    : '';
+  const enforcementLine = study.config.proposal_enforcement
+    ? `\nProposal enforcement: ${study.config.proposal_enforcement}`
+    : '';
   const promoLine = `\nPromotion: promote_after_seeds=${study.config.promote_after_seeds ?? 1}, promote_require_ci=${String(Boolean(study.config.promote_require_ci))}, auto_promote=${String(Boolean(study.config.auto_promote))}, allow_budget_mismatch=${String(Boolean(study.config.allow_budget_mismatch))}`;
-  const prompt = `Approve autonomous study ${studyId} (${study.title})?\nCommand: ${JSON.stringify(study.config.command_template)}${evalLine}\nImmutable: ${JSON.stringify(study.config.immutable_paths)} (sha256: ${immutableDigest})\nMutable: ${JSON.stringify(study.config.mutable_paths)}\nCaps: max_runs=${study.config.max_runs}, max_wall=${study.config.max_wall_time_sec}s, max_total=${study.config.max_total_wall_time_sec}s${promoLine}`;
+  const prompt = `Approve autonomous study ${studyId} (${study.title})?\nCommand: ${JSON.stringify(study.config.command_template)}${evalLine}${startupCmdLine}${startupCfgLine}${paramSchemaLine}${enforcementLine}\nImmutable: ${JSON.stringify(study.config.immutable_paths)} (sha256: ${immutableDigest})\nMutable: ${JSON.stringify(study.config.mutable_paths)}\nCaps: max_runs=${study.config.max_runs}, max_wall=${study.config.max_wall_time_sec}s, max_total=${study.config.max_total_wall_time_sec}s${promoLine}`;
   return { study, baseRefSha, immutableDigest, approvalDigest, prompt };
 }
 
@@ -1531,11 +1553,172 @@ export function assertAutonomousStudyReady(store: Store, study: Study, options: 
   }
 }
 
+function mergeExpectedField(
+  field: string,
+  studyVal: string | Record<string, string | number | boolean> | undefined,
+  runVal: string | Record<string, string | number | boolean> | undefined,
+): string | Record<string, string | number | boolean> | undefined {
+  if (studyVal === undefined) return runVal;
+  if (runVal === undefined) return studyVal;
+  if (typeof studyVal === 'string' || typeof runVal === 'string') {
+    if (studyVal !== runVal) {
+      throw new Error(`Autonomous run startup_check.expected.${field} conflicts with approved study startup_check`);
+    }
+    return studyVal;
+  }
+  const merged: Record<string, string | number | boolean> = { ...runVal };
+  for (const [k, v] of Object.entries(studyVal)) {
+    if (Object.prototype.hasOwnProperty.call(runVal, k) && !Object.is(runVal[k], v)) {
+      throw new Error(`Autonomous run startup_check.expected.${field}.${k} conflicts with approved study startup_check`);
+    }
+    merged[k] = v;
+  }
+  return merged;
+}
+
+function mergeStudyStartupCheck(
+  studyCheck: StartupCheckSpec | undefined,
+  proposalCheck: StartupCheckSpec | undefined,
+  expectedStartupCmd: string[] | undefined,
+): StartupCheckSpec | undefined {
+  if (!studyCheck?.enabled) {
+    if (!proposalCheck) return undefined;
+    return {
+      ...proposalCheck,
+      ...(proposalCheck.command ? {} : expectedStartupCmd ? { command: expectedStartupCmd } : {}),
+    };
+  }
+  if (proposalCheck && proposalCheck.enabled === false) {
+    throw new Error('Autonomous run cannot disable approved study startup_check');
+  }
+  if (studyCheck.stop_on_mismatch !== false && proposalCheck?.stop_on_mismatch === false) {
+    throw new Error('Autonomous run cannot weaken approved study startup_check.stop_on_mismatch');
+  }
+  const mergedTimeout =
+    studyCheck.timeout_seconds !== undefined && proposalCheck?.timeout_seconds !== undefined
+      ? Math.min(studyCheck.timeout_seconds, proposalCheck.timeout_seconds)
+      : (proposalCheck?.timeout_seconds ?? studyCheck.timeout_seconds);
+  const studyExp = studyCheck.expected;
+  const propExp = proposalCheck?.expected;
+  const mergedExpected =
+    studyExp || propExp
+      ? {
+          ...(mergeExpectedField('model', studyExp?.model, propExp?.model) !== undefined
+            ? { model: mergeExpectedField('model', studyExp?.model, propExp?.model) }
+            : {}),
+          ...(mergeExpectedField('optimizer', studyExp?.optimizer, propExp?.optimizer) !== undefined
+            ? { optimizer: mergeExpectedField('optimizer', studyExp?.optimizer, propExp?.optimizer) }
+            : {}),
+          ...(mergeExpectedField('scheduler', studyExp?.scheduler, propExp?.scheduler) !== undefined
+            ? { scheduler: mergeExpectedField('scheduler', studyExp?.scheduler, propExp?.scheduler) }
+            : {}),
+          ...(studyExp?.parameters || propExp?.parameters
+            ? {
+                parameters: mergeExpectedField(
+                  'parameters',
+                  studyExp?.parameters,
+                  propExp?.parameters,
+                ) as Record<string, string | number | boolean>,
+              }
+            : {}),
+        }
+      : undefined;
+  const cmd = proposalCheck?.command ?? expectedStartupCmd ?? studyCheck.command;
+  return {
+    enabled: true,
+    ...(cmd ? { command: cmd } : {}),
+    ...(mergedTimeout !== undefined ? { timeout_seconds: mergedTimeout } : {}),
+    ...(mergedExpected && Object.keys(mergedExpected).length > 0 ? { expected: mergedExpected } : {}),
+    ...(studyCheck.stop_on_mismatch !== undefined || proposalCheck?.stop_on_mismatch !== undefined
+      ? { stop_on_mismatch: studyCheck.stop_on_mismatch !== false ? true : Boolean(proposalCheck?.stop_on_mismatch) }
+      : {}),
+  };
+}
+
+function assertStartupCheckMatchesStudy(
+  studyCheck: StartupCheckSpec | undefined,
+  runCheck: StartupCheckSpec | undefined,
+  allowedStartupCmd: string[],
+): void {
+  if (studyCheck?.enabled) {
+    if (!runCheck?.enabled) {
+      throw new Error('Autonomous run must keep approved study startup_check enabled');
+    }
+    if (studyCheck.stop_on_mismatch !== false && runCheck.stop_on_mismatch === false) {
+      throw new Error('Autonomous run cannot weaken approved study startup_check.stop_on_mismatch');
+    }
+    if (
+      studyCheck.timeout_seconds !== undefined &&
+      runCheck.timeout_seconds !== undefined &&
+      runCheck.timeout_seconds > studyCheck.timeout_seconds
+    ) {
+      throw new Error(
+        `Autonomous run startup_check.timeout_seconds (${runCheck.timeout_seconds}s) exceeds study startup_check.timeout_seconds (${studyCheck.timeout_seconds}s)`,
+      );
+    }
+    if (studyCheck.expected) {
+      for (const section of ['model', 'optimizer', 'scheduler'] as const) {
+        const sVal = studyCheck.expected[section];
+        if (sVal === undefined) continue;
+        const rVal = runCheck.expected?.[section];
+        if (rVal === undefined) {
+          throw new Error(`Autonomous run startup_check.expected.${section} cannot omit approved study expectation`);
+        }
+        mergeExpectedField(section, sVal, rVal);
+      }
+      if (studyCheck.expected.parameters) {
+        if (!runCheck.expected?.parameters) {
+          throw new Error('Autonomous run startup_check.expected.parameters cannot omit approved study expectations');
+        }
+        for (const [k, v] of Object.entries(studyCheck.expected.parameters)) {
+          if (!Object.prototype.hasOwnProperty.call(runCheck.expected.parameters, k) || !Object.is(runCheck.expected.parameters[k], v)) {
+            throw new Error(`Autonomous run startup_check.expected.parameters.${k} must match approved study expectation`);
+          }
+        }
+      }
+    }
+  }
+  if (runCheck?.command && !arraysEqual(runCheck.command, allowedStartupCmd)) {
+    throw new Error('Autonomous run startup_check.command does not match the approved study startup_check_command_template/command_template');
+  }
+}
+
+function applyDeclaredConfigParameters(
+  worktreePath: string,
+  parameterSchema: StudyParameterSchema | undefined,
+  parameters: Record<string, string | number | boolean> | undefined,
+): void {
+  if (!parameterSchema || !parameters) return;
+  const updatesByFile = new Map<string, Array<{ key: string; value: string | number | boolean }>>();
+  for (const key of Object.keys(parameters).sort()) {
+    const spec = parameterSchema[key];
+    if (!spec?.config_file || !spec.config_key) continue;
+    const list = updatesByFile.get(spec.config_file) ?? [];
+    list.push({ key: spec.config_key, value: parameters[key]! });
+    updatesByFile.set(spec.config_file, list);
+  }
+  for (const [relFile, updates] of updatesByFile.entries()) {
+    const { abs } = assertSafeProjectPath(worktreePath, relFile, { label: 'Parameter config file', requireExisting: true });
+    const parsed = JSON.parse(readFileSync(abs, 'utf8')) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error(`Parameter config file ${relFile} must contain a JSON object`);
+    }
+    const obj = parsed as Record<string, unknown>;
+    for (const u of updates) {
+      obj[u.key] = u.value;
+    }
+    writeFileSync(abs, JSON.stringify(obj, null, 2) + '\n', 'utf8');
+  }
+}
+
 /** Verify that an autonomous run's command, eval_command, timeout, and protocol_epoch match the approved study. */
 export function assertAutonomousRunMatchesStudy(study: Study, run: Run): void {
   const config = study.config;
   if (!config) throw new Error('Study has no autonomous configuration');
   const jobKind = resolveJobKind(run.spec);
+  if (run.spec.purpose === 'eval' && jobKind !== 'eval') {
+    throw new Error(`Autonomous run with purpose="eval" must have job_kind="eval" (got "${jobKind}")`);
+  }
   if (jobKind === 'eval') {
     const allowedEvalCmd = config.eval_command_template ?? config.command_template;
     if (!arraysEqual(run.spec.command, allowedEvalCmd)) {
@@ -1571,12 +1754,12 @@ export function assertAutonomousRunMatchesStudy(study: Study, run: Run): void {
     } else if (run.spec.eval_command !== undefined) {
       throw new Error('Autonomous study does not approve an eval_command');
     }
-    if (run.spec.startup_check?.command) {
-      const allowedStartupCmd = config.startup_check_command_template ?? config.command_template;
-      if (!arraysEqual(run.spec.startup_check.command, allowedStartupCmd)) {
-        throw new Error('Autonomous run startup_check.command does not match the approved study startup_check_command_template/command_template');
-      }
-    }
+    const allowedStartupCmd = computeEffectiveCommand(
+      config.startup_check_command_template ?? config.command_template,
+      config.parameter_schema,
+      run.spec.parameters,
+    );
+    assertStartupCheckMatchesStudy(config.startup_check, run.spec.startup_check, allowedStartupCmd);
   }
   if (run.spec.timeout_seconds > config.max_wall_time_sec) {
     throw new Error(`Run timeout_seconds (${run.spec.timeout_seconds}s) exceeds study max_wall_time_sec (${config.max_wall_time_sec}s)`);
@@ -1704,18 +1887,23 @@ export function verifyWorktreeLocks(study: Study, worktreePath: string, projectR
  * Create an autonomous run with isolated git worktree, enforced command template,
  * hard caps, and study-level approval binding.
  */
-export function prepareAutonomousRun(store: Store, studyId: string, input: Partial<RunSpec> & {
-  name: string;
-  metric?: string;
-  direction?: 'maximize' | 'minimize';
-  protocol?: RunSpec['protocol'];
-  annotations?: Record<string, unknown>;
-}): Run {
+export function prepareAutonomousRun(
+  store: Store,
+  studyId: string,
+  input: Partial<RunSpec> & {
+    name: string;
+    metric?: string;
+    direction?: 'maximize' | 'minimize';
+    protocol?: RunSpec['protocol'];
+    annotations?: Record<string, unknown>;
+  },
+  options: { patch?: string | null } = {},
+): Run {
   const study = store.study(studyId);
   assertAutonomousStudyReady(store, study, { checkNewRunCap: true });
   const config = study.config!;
 
-  const isStandaloneEval = input.job_kind === 'eval';
+  const isStandaloneEval = input.job_kind === 'eval' || input.purpose === 'eval';
   if (isStandaloneEval) {
     if (!input.checkpoint_ref) {
       throw new Error('Standalone eval run requires checkpoint_ref');
@@ -1731,7 +1919,17 @@ export function prepareAutonomousRun(store: Store, studyId: string, input: Parti
       ? (config.eval_command_template ?? config.command_template)
       : computeEffectiveCommand(config.command_template, config.parameter_schema, input.parameters));
   const evalCommand = isStandaloneEval ? undefined : (input.eval_command ?? config.eval_command_template);
-  const startupCheck = isStandaloneEval ? undefined : (input.startup_check ?? config.startup_check);
+  const expectedStartupCmd =
+    !isStandaloneEval && (config.startup_check_command_template || input.parameters)
+      ? computeEffectiveCommand(
+          config.startup_check_command_template ?? config.command_template,
+          config.parameter_schema,
+          input.parameters,
+        )
+      : undefined;
+  const startupCheck = isStandaloneEval
+    ? undefined
+    : mergeStudyStartupCheck(config.startup_check, input.startup_check, expectedStartupCmd);
   const timeoutSec = input.timeout_seconds ?? config.max_wall_time_sec;
   const metric = input.metric ?? config.metric;
   const direction = input.direction ?? config.direction;
@@ -1751,6 +1949,7 @@ export function prepareAutonomousRun(store: Store, studyId: string, input: Parti
 
   const spec = validateSpec({
     ...input,
+    ...(isStandaloneEval ? { job_kind: 'eval' as const } : {}),
     metric,
     direction,
     protocol,
@@ -1796,11 +1995,22 @@ export function prepareAutonomousRun(store: Store, studyId: string, input: Parti
   });
 
   try {
-    // Verify worktree starts with valid immutable digest matching current epoch.
-    const actualDigest = computeImmutableDigest(wt.worktreePath, config.immutable_paths);
-    if (actualDigest !== config.immutable_digest) {
-      throw new Error(`New worktree immutable_digest mismatch (expected ${config.immutable_digest.slice(0, 12)}, got ${actualDigest.slice(0, 12)})`);
+    // Apply verified turn patch & declared JSON config parameters BEFORE lock verification and SQLite commit
+    // so a patch conflict on a diverged non-root parent never leaves an orphaned approved run or burns max_runs.
+    if (options.patch && options.patch.trim()) {
+      const tmpPatch = join(store.state, 'worktrees', `.apply-${runId}.patch`);
+      writeFileSync(tmpPatch, options.patch, { mode: 0o600 });
+      try {
+        execFileSync('git', ['apply', tmpPatch], { cwd: wt.worktreePath, stdio: ['ignore', 'pipe', 'pipe'] });
+      } finally {
+        rmSync(tmpPatch, { force: true });
+      }
     }
+    if (!isStandaloneEval) {
+      applyDeclaredConfigParameters(wt.worktreePath, config.parameter_schema, spec.parameters);
+    }
+    // Verify worktree locks and immutable digest match current epoch after applying edits.
+    verifyWorktreeLocks(study, wt.worktreePath, store.root);
     draftRun.worktree_branch = wt.branch;
     draftRun.worktree_path = relative(store.root, wt.worktreePath);
     for (const file of spec.artifacts ?? []) {

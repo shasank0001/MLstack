@@ -398,6 +398,43 @@ test('R1 runAutoModeStudy in enforce mode branches from resolved non-root parent
       assert.deepEqual(overflowEv.accepted_names, ['wide2x-dropout01-s903']);
       assert.deepEqual(overflowEv.excess_names, ['excess-cand-2', 'excess-cand-3']);
       assert.equal(res2.excess_proposals?.length, 2);
+
+      // Turn 3 (P1 #6 regression): patch conflict on diverged non-root parent must leave ZERO orphaned approved runs and zero budget leak!
+      const runsBeforeConflict = store.runsForStudy(study.id).length;
+      const conflictEvents: AutoModeEvent[] = [];
+      const conflictAdapter: AgentAdapter = {
+        name: 'r1-conflict-adapter',
+        async runTurn(req) {
+          // Scratch worktree is based on baseline (WIDTH_MULT=1.0); editing WIDTH_MULT line conflicts with wide2x-s1 (WIDTH_MULT=2.0).
+          const trainPath = join(req.worktreeDir, 'train.mjs');
+          writeFileSync(
+            trainPath,
+            readFileSync(trainPath, 'utf8').replace('const WIDTH_MULT = 1.0;', 'const WIDTH_MULT = 3.0;'),
+          );
+          return {
+            summary: 'Conflicting patch against diverged parent wide2x-s1',
+            proposedRuns: [
+              {
+                name: 'wide2x-conflict-s999',
+                purpose: 'exploration',
+                parent: 'wide2x-s1',
+                seed: 999,
+              } as ProposedRunSpecInput,
+            ],
+            status: 'proposed',
+            transcriptRef: null,
+          };
+        },
+      };
+      const conflictRes = await runAutoModeStudy(store, study.id, conflictAdapter, {
+        maxTurns: 1,
+        pollIntervalMs: 40,
+        proposalEnforcement: 'enforce',
+        onEvent: ev => conflictEvents.push(ev),
+      });
+      assert.equal(conflictRes.dispatched_runs.length, 0);
+      assert.equal(store.runsForStudy(study.id).length, runsBeforeConflict, 'patch conflict must not leave an orphaned run or burn max_runs');
+      assert.ok(conflictEvents.some(e => e.type === 'proposal_rejected'));
     } finally {
       store.close();
     }

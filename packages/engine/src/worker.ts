@@ -21,6 +21,7 @@ import {
   snapshotSource,
   trainMetricsJsonlPath,
 } from './core.js';
+import { provenance } from './provenance.js';
 import { captureTrainingEnvironment } from './artifacts.js';
 import {
   assertAutonomousRunMatchesStudy,
@@ -100,6 +101,7 @@ export async function runWorker(root: string, jobId: string): Promise<void> {
   };
 
   let executionStart = Date.now();
+  let skipIngest = false;
   try {
     verifyPreLaunch();
     snapshotSource(store, run);
@@ -173,13 +175,22 @@ export async function runWorker(root: string, jobId: string): Promise<void> {
     };
 
     // Optional R1 startup check inside the authorized isolated job before full training.
-    // Smoke-test outputs stay strictly isolated from real metrics and never enter promotion.
+    // Uses dedicated log handles, isolated scratch output/checkpoint/slice paths, and a read-only
+    // worktree mount so smoke-test outputs can never leak into real metrics, artifacts, or source.
     let startupAbortedResult: Awaited<ReturnType<typeof runPhase>> | null = null;
     if (!isStandaloneEval && run.spec.startup_check?.enabled) {
       const startupSpec = run.spec.startup_check;
+      const preStartupDigest = provenance(execCwd, run.spec).source_digest;
       const startupReportPath = join(dir, 'startup_check.json');
       const startupMetricsJson = join(dir, 'startup_check.metrics.json');
       const startupMetricsJsonl = join(dir, 'startup_check.metrics.jsonl');
+      const startupSlicesPath = join(dir, 'startup_check.eval_slices.json');
+      const startupOutputsDir = join(dir, 'startup_check_outputs');
+      const startupCheckpointsDir = join(dir, 'startup_check_checkpoints');
+      mkdirSync(startupOutputsDir, { recursive: true, mode: 0o700 });
+      mkdirSync(startupCheckpointsDir, { recursive: true, mode: 0o700 });
+      const startupStdoutFd = openSync(join(dir, 'startup_check.stdout.log'), 'a', 0o600);
+      const startupStderrFd = openSync(join(dir, 'startup_check.stderr.log'), 'a', 0o600);
       const startupTimeout = Math.max(
         1,
         Math.min(startupSpec.timeout_seconds ?? 30, run.spec.timeout_seconds),
@@ -191,29 +202,69 @@ export async function runWorker(root: string, jobId: string): Promise<void> {
         MLSTACK_STARTUP_REPORT_PATH: startupReportPath,
         MLSTACK_METRICS_PATH: startupMetricsJson,
         MLSTACK_METRICS_JSONL_PATH: startupMetricsJsonl,
+        MLSTACK_OUTPUT_DIR: startupOutputsDir,
+        MLSTACK_CHECKPOINT_DIR: startupCheckpointsDir,
+        MLSTACK_ERROR_SLICES_PATH: startupSlicesPath,
       };
-      const startupRes = await runPhase({
-        store,
-        jobId,
-        run,
-        study,
-        command: startupSpec.command ?? run.spec.command,
-        cwd: execCwd,
-        env: startupEnv,
-        handles: [handles[0]!, handles[1]!],
-        executionStart,
-        timeoutSeconds: startupTimeout,
-        isEvalPhase: false,
-        phaseEventName: 'job.startup_check_started',
-        phaseMetricsJsonlPath: startupMetricsJsonl,
-        telemetry,
-        baselinePoints: [],
-        peerCurves: [],
-      });
+      let startupRes: Awaited<ReturnType<typeof runPhase>>;
+      try {
+        startupRes = await runPhase({
+          store,
+          jobId,
+          run,
+          study,
+          command: startupSpec.command ?? run.spec.command,
+          cwd: execCwd,
+          env: startupEnv,
+          handles: [startupStdoutFd, startupStderrFd],
+          executionStart,
+          timeoutSeconds: startupTimeout,
+          // Mount worktree read-only in bwrap during startup check so smoke code cannot mutate mutable_paths.
+          isEvalPhase: true,
+          phaseEventName: 'job.startup_check_started',
+          phaseMetricsJsonlPath: startupMetricsJsonl,
+          telemetry,
+          baselinePoints: [],
+          peerCurves: [],
+        });
+      } finally {
+        try { closeSync(startupStdoutFd); } catch { /* ignore */ }
+        try { closeSync(startupStderrFd); } catch { /* ignore */ }
+      }
+
+      // Check all real metric/slice output paths regardless of pass/fail so smoke runs never contaminate real outputs.
+      const contaminatedOutputs = [
+        output,
+        jsonlPath,
+        trainMetricsJson,
+        trainJsonl,
+        join(dir, 'eval_slices.json'),
+      ].filter(p => existsSync(p));
+      const postStartupDigest = provenance(execCwd, run.spec).source_digest;
 
       let report: StartupCheckReport;
       let abortReason: string | null = null;
-      if (startupRes.stopReason || startupRes.error || startupRes.code !== 0) {
+      if (contaminatedOutputs.length > 0) {
+        abortReason = 'Real metric or error-slice output appeared during startup check; refusing smoke-test contamination.';
+        report = {
+          schema_version: 1,
+          status: 'error',
+          checked_at: now(),
+          mismatches: [],
+          unverified_fields: [],
+          error: abortReason,
+        };
+      } else if (postStartupDigest !== preStartupDigest) {
+        abortReason = 'Source files changed during startup check; refusing to continue with mutated workspace.';
+        report = {
+          schema_version: 1,
+          status: 'error',
+          checked_at: now(),
+          mismatches: [],
+          unverified_fields: [],
+          error: abortReason,
+        };
+      } else if (startupRes.stopReason || startupRes.error || startupRes.code !== 0) {
         abortReason =
           startupRes.stopReason ||
           startupRes.error ||
@@ -258,10 +309,11 @@ export async function runWorker(root: string, jobId: string): Promise<void> {
         store.event('run.startup_check', run.id, report);
       });
 
-      if (report.status === 'mismatch' && startupSpec.stop_on_mismatch !== false) {
+      if (!abortReason && report.status === 'mismatch' && startupSpec.stop_on_mismatch !== false) {
         abortReason = report.mismatches.map(m => m.message).join('; ');
       }
       if (abortReason) {
+        skipIngest = true;
         startupAbortedResult = {
           code: startupRes.code === 0 ? 1 : startupRes.code,
           signal: startupRes.signal,
@@ -270,12 +322,10 @@ export async function runWorker(root: string, jobId: string): Promise<void> {
           watchdogTrigger: startupRes.watchdogTrigger,
         };
       } else {
-        // Re-verify approval/locks, clean metrics output, and cancellation before starting full training.
+        // Re-verify approval/locks and cancellation before starting full training.
         verifyPreLaunch();
-        if (existsSync(output)) {
-          throw new Error('Metrics output appeared during startup check; refusing smoke-test evidence');
-        }
         if (store.job(jobId).cancel_requested) {
+          skipIngest = true;
           startupAbortedResult = {
             code: null,
             signal: null,
@@ -372,7 +422,7 @@ export async function runWorker(root: string, jobId: string): Promise<void> {
   } finally {
     handles.forEach(handle => closeSync(handle));
   }
-  finalizeWorkerRun(store, run, study);
+  finalizeWorkerRun(store, run, study, { skipIngest });
   store.close();
 }
 

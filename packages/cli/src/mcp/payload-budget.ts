@@ -709,6 +709,26 @@ export function summarizeToolPayload(
       break;
     }
 
+    case 'mlstack_run_preview': {
+      const prev = asObj(p.preview);
+      const parent = asObj(prev.resolved_parent);
+      const errs = asArr(prev.errors);
+      const warns = asArr(prev.warnings);
+      const corrs = asArr(prev.corrections);
+      const dups = asArr(prev.duplicate_matches);
+      lines.push(
+        `Proposal preview (${safeToken(prev.study_id)}): eligible=${String(Boolean(prev.eligible))} · classification=${safeToken(prev.classification)} · parent=${safeToken(parent.run_id ?? 'none')} · errors=${errs.length} · warnings=${warns.length} · duplicates=${dups.length}.`,
+      );
+      for (const e of errs.slice(0, 3)) {
+        const eo = asObj(e);
+        lines.push(`- error [${safeToken(eo.code)}]: ${safeQuoted(eo.message, 160)}`);
+      }
+      for (const c of corrs.slice(0, 2)) {
+        lines.push(`- correction: ${safeQuoted(c, 160)}`);
+      }
+      break;
+    }
+
     case 'mlstack_dataset_inspect': {
       const cols = asArr(p.columns);
       lines.push(

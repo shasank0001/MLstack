@@ -90,8 +90,16 @@ export function formatRunApprovalReview(runId: string, projectRoot: string, spec
   const evalLines = spec.eval_command?.length
     ? `\nEval command argv:\n${spec.eval_command.map((arg, idx) => `  [${idx}] ${arg}`).join('\n')}`
     : '';
+  const startupCmd = spec.startup_check?.enabled ? spec.startup_check.command : undefined;
+  const startupLines = startupCmd?.length
+    ? `\nStartup check command argv:\n${startupCmd.map((arg, idx) => `  [${idx}] ${arg}`).join('\n')}`
+    : '';
   const warnings: string[] = [];
-  const allCmds = [spec.command, ...(spec.eval_command ? [spec.eval_command] : [])];
+  const allCmds = [
+    spec.command,
+    ...(spec.eval_command ? [spec.eval_command] : []),
+    ...(startupCmd?.length ? [startupCmd] : []),
+  ];
   for (const cmd of allCmds) {
     const interpreters = cmd
       .map(a => a.split('/').at(-1) ?? '')
@@ -107,7 +115,7 @@ export function formatRunApprovalReview(runId: string, projectRoot: string, spec
     }
   }
   const warningBlock = warnings.length ? `\n${[...new Set(warnings)].join('\n')}\n` : '';
-  return `Approve run ${runId}?\nProject root: ${projectRoot}\nWorking directory: ${projectRoot}\nCommand argv (${spec.command.length} args):\n${argvLines}${evalLines}${warningBlock}\n${JSON.stringify(spec, null, 2)}\nSource digest: ${sourceDigest}\n`;
+  return `Approve run ${runId}?\nProject root: ${projectRoot}\nWorking directory: ${projectRoot}\nCommand argv (${spec.command.length} args):\n${argvLines}${evalLines}${startupLines}${warningBlock}\n${JSON.stringify(spec, null, 2)}\nSource digest: ${sourceDigest}\n`;
 }
 
 export const DEFAULT_APPROVAL_DECLINE_COOLDOWN_MS = 5 * 60 * 1000;

@@ -76,7 +76,7 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 
 function isProposalPrimitive(value: unknown): value is ProposalPrimitive {
   return (
-    typeof value === 'string' ||
+    (typeof value === 'string' && value.length > 0 && !value.includes('\0')) ||
     typeof value === 'boolean' ||
     (typeof value === 'number' && Number.isFinite(value))
   );

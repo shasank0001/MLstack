@@ -12,8 +12,22 @@ import type { Run, Study } from './types.js';
  * ingest metrics, generate diagnostics, run optional autonomous auto-promote & auto-prune,
  * emit run.settled wakeup, and dispatch non-blocking telemetry sinks.
  */
-export function finalizeWorkerRun(store: Store, run: Run, study: Study): void {
-  ingest(store, run.id);
+export function finalizeWorkerRun(
+  store: Store,
+  run: Run,
+  study: Study,
+  options: { skipIngest?: boolean } = {},
+): void {
+  if (options.skipIngest) {
+    store.transaction(() => {
+      const current = store.run(run.id);
+      current.ingestion = 'not_available';
+      current.ingestion_error = null;
+      store.put('runs', current);
+    });
+  } else {
+    ingest(store, run.id);
+  }
   const diag = computeAndSaveDiagnostics(store, run.id);
   if (study.mode === 'autonomous') {
     const freshStudy = store.study(study.id);

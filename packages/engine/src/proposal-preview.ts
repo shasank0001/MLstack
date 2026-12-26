@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { extname, resolve } from 'node:path';
 import {
   computeEffectiveCommand,
@@ -15,14 +15,16 @@ import {
   type ProposalPrimitive,
   type RunSpec,
   type SplitRole,
+  type StudyParameterSchema,
 } from '@mlstack/contracts';
 import { finalPrimaryMetric } from './core.js';
+import { assertSafeProjectPath } from './path-safety.js';
 import { provenance } from './provenance.js';
 import { getSlotPoolStatus } from './scheduler.js';
 import { Store } from './store.js';
 import { studyBudgetUsage } from './study.js';
 import type { Run, Study } from './types.js';
-import { gitRefExists, gitStatusEntries, parseNumstat } from './worktree.js';
+import { gitRefExists, gitStatusEntries } from './worktree.js';
 
 const CONFIG_EXTENSIONS = new Set(['.json', '.yaml', '.yml', '.toml', '.cfg', '.ini']);
 
@@ -169,6 +171,9 @@ export function resolveParentReference(
   const pickGitRef = (run: Run | null): string | null => {
     if (run && (run.protocol_epoch ?? 1) === currentEpoch && run.worktree_branch && gitRefExists(store.root, run.worktree_branch)) {
       return run.worktree_branch;
+    }
+    if (run && (run.protocol_epoch ?? 1) === currentEpoch && run.provenance?.git_commit && gitRefExists(store.root, run.provenance.git_commit)) {
+      return run.provenance.git_commit;
     }
     if (study.base_ref && gitRefExists(store.root, study.base_ref)) {
       return study.base_ref;
@@ -371,6 +376,40 @@ export function resolveParentReference(
   };
 }
 
+function pathMatchesPrefix(file: string, prefixes: readonly string[]): boolean {
+  return prefixes.some(raw => {
+    const clean = raw.replace(/\/+$/, '');
+    return file === clean || file.startsWith(`${clean}/`);
+  });
+}
+
+function parseNulNumstat(raw: string): { files: string[]; lines_added: number; lines_removed: number } {
+  const tokens = raw.split('\0');
+  const files: string[] = [];
+  let linesAdded = 0;
+  let linesRemoved = 0;
+  for (let i = 0; i < tokens.length; i += 1) {
+    const entry = tokens[i];
+    if (!entry) continue;
+    const parts = entry.split('\t');
+    if (parts.length < 3) continue;
+    const add = Number.parseInt(parts[0]!, 10);
+    const del = Number.parseInt(parts[1]!, 10);
+    if (Number.isFinite(add)) linesAdded += add;
+    if (Number.isFinite(del)) linesRemoved += del;
+    // In `git diff --numstat -z`, renames emit `add\tdel\t` followed by two NUL-separated paths (old, new).
+    if (parts[2] === '') {
+      const oldPath = tokens[++i];
+      const newPath = tokens[++i];
+      if (oldPath) files.push(oldPath);
+      if (newPath) files.push(newPath);
+    } else {
+      files.push(parts[2]!);
+    }
+  }
+  return { files, lines_added: linesAdded, lines_removed: linesRemoved };
+}
+
 function inspectWorkspaceDiff(
   repoRoot: string,
   workspaceDir: string,
@@ -389,29 +428,24 @@ function inspectWorkspaceDiff(
 
   if (existsSync(workspaceDir)) {
     try {
-      // Read-only git diff against parentGitRef (or HEAD if parentGitRef unavailable).
+      // Read-only NUL-delimited git diff against parentGitRef (or HEAD if parentGitRef unavailable).
       const diffTarget = parentGitRef && gitRefExists(repoRoot, parentGitRef) ? parentGitRef : 'HEAD';
-      const numstat = execFileSync('git', ['diff', '--numstat', '--no-ext-diff', diffTarget, '--'], {
+      const numstat = execFileSync('git', ['diff', '--numstat', '-z', '--no-ext-diff', diffTarget, '--'], {
         cwd: workspaceDir,
         encoding: 'utf8',
         timeout: 10_000,
         stdio: ['ignore', 'pipe', 'pipe'],
       });
-      const parsed = parseNumstat(numstat);
+      const parsed = parseNulNumstat(numstat);
       linesAdded += parsed.lines_added;
       linesRemoved += parsed.lines_removed;
-      for (const line of numstat.split('\n')) {
-        const trimmed = line.trim();
-        if (!trimmed) continue;
-        const parts = trimmed.split('\t');
-        if (parts[2]) changedSet.add(parts[2]);
-      }
+      for (const f of parsed.files) changedSet.add(f);
 
       // Also include untracked files inside mutable_paths (read-only status check).
       const statusEntries = gitStatusEntries(workspaceDir, true);
       for (const entry of statusEntries) {
         if (entry.status === '??') {
-          if (!allowedPaths || allowedPaths.length === 0 || allowedPaths.some(p => entry.path === p || entry.path.startsWith(`${p}/`))) {
+          if (!allowedPaths || allowedPaths.length === 0 || pathMatchesPrefix(entry.path, allowedPaths)) {
             changedSet.add(entry.path);
           }
         }
@@ -431,6 +465,46 @@ function inspectWorkspaceDiff(
     lines_added: linesAdded,
     lines_removed: linesRemoved,
   };
+}
+
+function detectDeclaredConfigParamChanges(
+  repoRoot: string,
+  workspaceDir: string,
+  parentGitRef: string | null,
+  parameterSchema: StudyParameterSchema | null | undefined,
+  parameters: Record<string, ProposalPrimitive>,
+): string[] {
+  if (!parameterSchema || Object.keys(parameters).length === 0) return [];
+  const changedConfigFiles = new Set<string>();
+  for (const key of Object.keys(parameters).sort()) {
+    const spec = parameterSchema[key];
+    if (!spec?.config_file || !spec.config_key) continue;
+    const targetVal = parameters[key];
+    let baselineVal: unknown = undefined;
+    try {
+      let rawText: string | null = null;
+      if (parentGitRef && gitRefExists(repoRoot, parentGitRef)) {
+        rawText = execFileSync('git', ['show', `${parentGitRef}:${spec.config_file}`], {
+          cwd: repoRoot,
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+      } else {
+        const { abs } = assertSafeProjectPath(workspaceDir, spec.config_file, { label: 'Parameter config file', requireExisting: true });
+        rawText = readFileSync(abs, 'utf8');
+      }
+      const parsed = JSON.parse(rawText) as Record<string, unknown>;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        baselineVal = parsed[spec.config_key];
+      }
+    } catch {
+      baselineVal = undefined;
+    }
+    if (!Object.is(baselineVal, targetVal)) {
+      changedConfigFiles.add(spec.config_file);
+    }
+  }
+  return [...changedConfigFiles].sort();
 }
 
 /**
@@ -472,6 +546,19 @@ export function previewExperimentProposal(
 
   const isStandaloneEval = proposal?.job_kind === 'eval' || proposal?.purpose === 'eval';
   const effectiveParameters: Record<string, ProposalPrimitive> = { ...(proposal?.parameters ?? {}) };
+
+  // P1 #7: Reject parameters on studies without a declared parameter_schema so they can never be silently ignored.
+  if (Object.keys(effectiveParameters).length > 0 && !config?.parameter_schema) {
+    for (const paramKey of Object.keys(effectiveParameters).sort()) {
+      errors.push({
+        code: 'undeclared_parameter',
+        field: `parameters.${paramKey}`,
+        severity: 'error',
+        message: `Parameter "${paramKey}" cannot be applied because this study declares no parameter_schema.`,
+        correction: 'Edit config or code files directly (inside mutable_paths for autonomous studies) or declare parameter_schema on the study.',
+      });
+    }
+  }
 
   // Resolve effective command arrays.
   let effectiveCommand: string[] = [];
@@ -553,31 +640,81 @@ export function previewExperimentProposal(
         ...(proposal?.startup_check ? { startup_check: proposal.startup_check } : {}),
         ...(proposal?.seed !== undefined ? { seed: proposal.seed } : {}),
       });
+      for (const art of tempSpec.artifacts ?? []) {
+        assertSafeProjectPath(workspaceDir, art, { label: 'Artifact', requireExisting: false });
+      }
+      if (tempSpec.metrics_file) {
+        assertSafeProjectPath(workspaceDir, tempSpec.metrics_file, { label: 'Metrics file', requireExisting: false });
+      }
       sourceDigest = provenance(workspaceDir, tempSpec).source_digest;
-    } catch {
+    } catch (err) {
       sourceDigest = null;
+      errors.push({
+        code: 'invalid_field_type',
+        severity: 'error',
+        message: err instanceof Error ? err.message : String(err),
+        correction: 'Fix invalid paths, secret references, regexes, or spec fields before proposing.',
+      });
     }
   }
 
   const diffRef = options.baseDiffRef ?? resolvedParent.git_ref;
   const diffInfo = inspectWorkspaceDiff(store.root, workspaceDir, diffRef, config?.mutable_paths);
+  const declaredConfigChangedFiles = detectDeclaredConfigParamChanges(
+    store.root,
+    workspaceDir,
+    resolvedParent.git_ref,
+    config?.parameter_schema,
+    effectiveParameters,
+  );
+  const mergedChangedFiles = [...new Set([...diffInfo.changed_files, ...declaredConfigChangedFiles])].sort();
+  const mergedChangedConfigFiles = [...new Set([...diffInfo.changed_config_files, ...declaredConfigChangedFiles])].sort();
+  const mergedChangedCodeFiles = diffInfo.changed_code_files;
+
+  // Reject edits touching immutable_paths or outside mutable_paths in autonomous studies.
+  if (study.mode === 'autonomous' && config) {
+    for (const file of diffInfo.changed_files) {
+      if (pathMatchesPrefix(file, config.immutable_paths)) {
+        errors.push({
+          code: 'invalid_mutable_edit_path',
+          field: 'mutable_edits',
+          severity: 'error',
+          message: `Workspace modifies immutable path "${file}".`,
+          correction: 'Revert edits to immutable_paths or submit an unlock proposal via mlctl study propose-unlock.',
+        });
+      } else if (!pathMatchesPrefix(file, config.mutable_paths)) {
+        errors.push({
+          code: 'invalid_mutable_edit_path',
+          field: 'mutable_edits',
+          severity: 'error',
+          message: `Workspace modifies "${file}", which is outside study mutable_paths ([${config.mutable_paths.join(', ')}]).`,
+          correction: `Restrict edits strictly to mutable_paths: ${config.mutable_paths.join(', ')}.`,
+        });
+      }
+    }
+  }
+
   const parentSourceDigest = resolvedParent.source_digest;
   const usingAlternateBaseCheckout = Boolean(
     options.baseDiffRef && resolvedParent.git_ref && options.baseDiffRef !== resolvedParent.git_ref,
   );
+  // When workspaceDir is checked out from an alternate base with non-empty edits, do not misattribute
+  // the baseline+patch digest to resolvedParent+patch (avoids false duplicate matches across branches).
   const effectiveSourceDigest =
-    usingAlternateBaseCheckout && diffInfo.changed_files.length === 0
-      ? parentSourceDigest
+    usingAlternateBaseCheckout
+      ? diffInfo.changed_files.length === 0 && declaredConfigChangedFiles.length === 0
+        ? parentSourceDigest
+        : null
       : sourceDigest;
   const sameSourceAsParent = usingAlternateBaseCheckout
-    ? diffInfo.changed_files.length === 0
+    ? mergedChangedFiles.length === 0
     : parentSourceDigest !== null && effectiveSourceDigest !== null
-      ? effectiveSourceDigest === parentSourceDigest && diffInfo.changed_files.length === 0
-      : diffInfo.changed_files.length === 0;
+      ? effectiveSourceDigest === parentSourceDigest && mergedChangedFiles.length === 0
+      : mergedChangedFiles.length === 0;
 
   // Check declared mutable_edits against actual workspace changes.
   if (proposal?.mutable_edits && proposal.mutable_edits.length > 0) {
-    const missingEdits = proposal.mutable_edits.filter(f => !diffInfo.changed_files.includes(f));
+    const missingEdits = proposal.mutable_edits.filter(f => !mergedChangedFiles.includes(f));
     if (missingEdits.length > 0) {
       errors.push({
         code: 'mutable_edit_mismatch',
@@ -626,12 +763,11 @@ export function previewExperimentProposal(
     }
   }
 
-  // Determine whether effective inputs changed relative to the resolved parent.
+  // Determine whether effective inputs (source/config OR actual effective command arrays) changed vs resolved parent.
   const sameCommandAsParent = parentRun
     ? arraysEqual(effectiveCommand, parentRun.spec.command) &&
-      arraysEqual(effectiveEvalCommand, parentRun.spec.eval_command ?? null) &&
-      paramsEqual(effectiveParameters, parentRun.spec.parameters)
-    : Object.keys(effectiveParameters).length === 0;
+      arraysEqual(effectiveEvalCommand, parentRun.spec.eval_command ?? null)
+    : true;
   const hasEffectiveChange = !sameSourceAsParent || !sameCommandAsParent;
   const isInitialStudyRun = epochRuns.length === 0 && !parentRun;
   const purpose = proposal?.purpose;
@@ -697,18 +833,57 @@ export function previewExperimentProposal(
   const wallRemaining =
     maxTotalWall !== null ? Math.max(0, Math.round((maxTotalWall - usage.total_wall_time_sec) * 100) / 100) : null;
 
+  // Check hard budget limits and explicit GPU device requests.
+  if (runsRemaining !== null && runsRemaining <= 0) {
+    errors.push({
+      code: 'budget_or_slot_unavailable',
+      severity: 'error',
+      message: `Study max_runs budget exhausted (${usage.runs_used}/${maxRuns}).`,
+      correction: 'Increase budget via a new reviewed study contract or inspect completed results.',
+    });
+  }
+  if (wallRemaining !== null && wallRemaining <= 0) {
+    errors.push({
+      code: 'budget_or_slot_unavailable',
+      severity: 'error',
+      message: `Study max_total_wall_time_sec budget exhausted (${usage.total_wall_time_sec}s/${maxTotalWall}s).`,
+      correction: 'Review completed runs or create a new study with additional wall-time budget.',
+    });
+  }
+  if (options.requestedDeviceIds && options.requestedDeviceIds.length > 0) {
+    if (slotPool.mode === 'cpu') {
+      errors.push({
+        code: 'budget_or_slot_unavailable',
+        severity: 'error',
+        message: `Requested GPU device(s) [${options.requestedDeviceIds.join(', ')}], but no GPUs are available on this host (mode=cpu).`,
+        correction: 'Verify GPU availability with mlctl doctor or run in CPU mode.',
+      });
+    } else {
+      const availSet = new Set(slotPool.available_device_ids);
+      const missingDevs = options.requestedDeviceIds.filter(d => !availSet.has(d));
+      if (missingDevs.length > 0) {
+        errors.push({
+          code: 'budget_or_slot_unavailable',
+          severity: 'error',
+          message: `Requested GPU device(s) [${missingDevs.join(', ')}] not in available_device_ids ([${slotPool.available_device_ids.join(', ')}]).`,
+          correction: `Select from available GPU IDs: ${slotPool.available_device_ids.join(', ')}.`,
+        });
+      }
+    }
+  }
+
   const eligible = errors.length === 0;
   let classification: ProposalPreviewClassification;
   if (isStandaloneEval && eligible) {
     classification = 'standalone_eval';
   } else if (!eligible) {
     classification =
-      diffInfo.changed_files.length > 0 && validation.unsupported_execution_fields.length > 0
+      mergedChangedFiles.length > 0 && validation.unsupported_execution_fields.length > 0
         ? 'partial_implementation'
         : 'broken_execution';
   } else if (!hasEffectiveChange) {
     classification = 'intentional_repeat';
-  } else if (diffInfo.changed_code_files.length === 0 && diffInfo.changed_config_files.length > 0) {
+  } else if (mergedChangedCodeFiles.length === 0 && mergedChangedConfigFiles.length > 0) {
     classification = 'valid_config_change';
   } else {
     classification = 'valid_change';
@@ -742,7 +917,11 @@ export function previewExperimentProposal(
       workspace_dir: workspaceDir,
       source_digest: effectiveSourceDigest,
       same_source_as_parent: sameSourceAsParent,
-      ...diffInfo,
+      changed_files: mergedChangedFiles,
+      changed_code_files: mergedChangedCodeFiles,
+      changed_config_files: mergedChangedConfigFiles,
+      lines_added: diffInfo.lines_added,
+      lines_removed: diffInfo.lines_removed,
     },
     evaluator: {
       evaluation: protocol.evaluation,

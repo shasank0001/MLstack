@@ -335,6 +335,11 @@ export function prepareInteractiveRunLaunch(
     `Approve and launch run ${run.id} (${run.spec.name}) in study ${study.id} (${study.title})?`,
     `Command: ${JSON.stringify(run.spec.command)}`,
     ...(run.spec.eval_command ? [`Eval command: ${JSON.stringify(run.spec.eval_command)}`] : []),
+    ...(run.spec.startup_check?.enabled
+      ? [
+          `Startup check: enabled${run.spec.startup_check.command ? ` (${JSON.stringify(run.spec.startup_check.command)})` : ''}`,
+        ]
+      : []),
     `Source digest: ${liveProvenance.source_digest}`,
     `Approval digest: ${approvalDigest}`,
     `Working directory: ${store.root}`,
