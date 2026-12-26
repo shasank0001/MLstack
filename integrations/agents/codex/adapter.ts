@@ -1,4 +1,3 @@
-import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -303,57 +302,6 @@ function extractCommandString(params: Record<string, unknown>): string {
   if (Array.isArray(params.command)) return params.command.map(String).join(' ');
   if (typeof params.reason === 'string') return params.reason;
   return 'commandExecution';
-}
-
-function isCodexCliBinary(executable: string): boolean {
-  return /(?:^|\/)codex(?:\.exe)?$/i.test(executable);
-}
-
-/**
- * Non-billable `codex login status` check run only on the real `codex` binary
- * (never on custom mock scripts) with API-key env vars stripped.
- */
-export async function probeCodexCliLoginStatus(options: CodexProbeOptions = {}): Promise<{
-  checked: boolean;
-  loggedIn: boolean;
-  rejectedApiKey: boolean;
-  detail: string;
-}> {
-  const env = sanitizeChildEnv(options.env, Boolean(options.allowApiKeyAuth));
-  const discovery = inspectCodexDiscovery({
-    executablePath: options.executablePath,
-    args: options.args,
-    env,
-    homeDir: options.homeDir,
-  });
-  if (!discovery.found || !discovery.executable || !isCodexCliBinary(discovery.executable)) {
-    return { checked: false, loggedIn: false, rejectedApiKey: false, detail: '' };
-  }
-  const timeoutMs = Math.max(250, Math.floor(options.timeoutMs ?? 4000));
-  return new Promise(resolveStatus => {
-    execFile(
-      discovery.executable!,
-      ['login', 'status'],
-      { cwd: options.cwd ?? process.cwd(), env, timeout: timeoutMs, maxBuffer: 32 * 1024 },
-      (error, stdout, stderr) => {
-        const combined = `${stdout ?? ''}\n${stderr ?? ''}`.trim();
-        const allowApiKey = Boolean(options.allowApiKeyAuth);
-        if (!error) {
-          if (!allowApiKey && /\bapi[\s_-]?key\b/i.test(combined) && !/\bchatgpt\b/i.test(combined)) {
-            resolveStatus({ checked: true, loggedIn: false, rejectedApiKey: true, detail: combined });
-            return;
-          }
-          resolveStatus({ checked: true, loggedIn: true, rejectedApiKey: false, detail: combined });
-          return;
-        }
-        if (/\bnot\s+logged\s+in\b/i.test(combined) || (error as { code?: number }).code === 1) {
-          resolveStatus({ checked: true, loggedIn: false, rejectedApiKey: false, detail: combined || 'Not logged in' });
-          return;
-        }
-        resolveStatus({ checked: false, loggedIn: false, rejectedApiKey: false, detail: combined });
-      },
-    );
-  });
 }
 
 /**

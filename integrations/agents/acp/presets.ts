@@ -266,12 +266,6 @@ export const GEMINI_CLI_ACP_PRESET: AcpProviderSpec = {
   installHint: 'Install Gemini CLI (`gemini`) on PATH, or set MLSTACK_GEMINI_ACP_BIN.',
 };
 
-export const BUILTIN_ACP_PRESETS: readonly AcpProviderSpec[] = [
-  ANTIGRAVITY_ACP_PRESET,
-  MISTRAL_VIBE_ACP_PRESET,
-  GEMINI_CLI_ACP_PRESET,
-];
-
 /**
  * Validate and create a custom ACP Registry provider spec (`{ id, command, args, env }`),
  * supporting direct binaries, `npx`, or `uvx` without shell interpolation.
