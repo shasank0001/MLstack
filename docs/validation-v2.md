@@ -164,3 +164,28 @@ Validated `mlctl approve-remote --ssh ... --passphrase-dialog --dialog` across t
 | 5 | `study_unlock` | Propose patch modifying locked `eval.py` (`EVAL_VERSION 1 → 2`) → mint `study_unlock` challenge → sign on laptop | **PASS** — `protocol_epoch` bumped `1 → 2`, `immutable_digest` updated on `study.base_ref`, `main` untouched (`EVAL_VERSION = 1`) |
 
 **Operational note captured during qualification:** `--remote-mlctl` is quoted as a single `argv[0]` token over SSH, so remote hosts using `nvm` should expose a tiny executable wrapper (e.g. `~/.local/bin/mlctl`) pointing at the Node 22 binary and `dist/mlctl.js`.
+
+## R6 Study 4 checkpoint inventory
+
+**26 December 2026 · CIFAR-10 · read-only inventory.** All 18 confirmation files are present. Their training-time contents remain unverified. No evaluation was launched and no protected data was opened.
+
+| Check | Observation |
+| --- | --- |
+| Attempt coverage | The ledger contains 33 runs. There are 29 completed validation runs, two cancelled runs, one proposed baseline and one proposed final evaluation. Exclude the unlaunched final evaluation from training attempts. Retain all three unsuccessful baseline setups. |
+| Confirmation files | The baseline, random-search and Mistral arms each have seeds 101–106. All 18 distinct IDs match the recorded seeds and completed ingestion. The 18 nonempty files total 202,320,198 bytes and have 18 distinct SHA-256 values at inspection time. |
+| Historical integrity | All 18 capture manifests match their ledger digests. None includes model.pt or its current hash. The ledger has no registered checkpoint references or startup verification reports. No independent training-time copy is known. A completed run cannot establish that every intended setting took effect. |
+| Comparability | Baseline seed 101 used no sandbox. Seeds 102–106 used bwrap. Their five common source files match byte for byte. The later snapshots additionally include eval_holdout.py. The two search arms had different exploration budgets. Treat these results as historical observations. |
+| Protected evaluation | The ledger records 29 validation accesses. This cannot rule out external test access. All four studies are active and none has frozen finalists. The test proposal has no job. |
+
+**How to reproduce the inventory.** Use a consistent read-only snapshot of the Study 4 ledger and run directories. Parse the literal ARMS mapping in eval_holdout_suite.py without importing the module. Join each run ID to its seed, execution, ingestion, source and capture records. Check the manifest bytes against the recorded SHA-256. Hash each corresponding outputs/model.pt as bytes without deserializing it, then look for a matching manifest entry or registered checkpoint. Keep paths, per-run identifiers and the current hash list local.
+
+**Decision.** Leave the historical proposal unlaunched. The managed worker rejects test splits. A new approval alone cannot change this. A freeze can record a finalist without a checkpoint reference, which would leave model bytes unbound. Do not backfill today's hashes as proof of training-time integrity. Recover independent evidence or qualify a new, properly captured cohort before making a verified final claim. Follow the [external evaluation procedure](mlctl.md#freezing-finalists-for-an-external-test) with separately authorized evaluation, matched dataset identity and seed, an isolated evaluator and aggregate-only imports.
+
+## R6 and R7 trial design
+
+This is a preparation checklist. No live trial is authorized by this document.
+
+1. Record two exact loop revisions, training snapshot, environment, dataset and split digests, immutable evaluator, device and required isolation. For each dataset, predeclare the metric and direction, elapsed limit and tolerance, search repetitions, exploration allowance, reserved confirmation seeds, stopping rule and treatment of failures.
+2. Use equal elapsed and compute limits across earlier-loop, repaired-loop and conventional-search arms. Pin provider, model and effort for both agent arms. Separate elapsed time including waits from worker and GPU time. Include failed setups, retries and unresolved jobs. Mark legacy intent verification as unknown.
+3. Compare validation quality only at matched budgets. Keep search and confirmation seeds disjoint. Use the same confirmation seeds across arms, report paired differences and uncertainty, and state when the sample is insufficient. Never reuse an inspected test split for a new blind claim.
+4. For R7, replay guidance on identical histories before varying any selector. A conventional optimizer proposes configurations. SearchStrategy only supplies guidance. Simulated trajectories test the harness. To measure a reviewer, pin the same underlying researcher and preregister the trigger, accepted changes, time, costs and resulting quality under the same total budget.

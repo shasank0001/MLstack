@@ -2,7 +2,7 @@
 
 MLStack (`2.0.0-rc.1`, Apache-2.0) is a Linux-only local ML experiment workbench and Desktop control plane built with Node.js 22.19+, TypeScript (`NodeNext` ESM), built-in `node:sqlite`, multi-provider subscription-backed coding agents, a React 19 + Vite 6 Workbench UI, an Electron Linux Desktop shell (`AppImage`/`.deb`), and an isolated Python MLflow adapter.
 
-Always check [plan.md](plan.md) before starting substantial work — it holds the locked product direction, Phase 1 modular refactoring roadmap (Sprints 2–7, feature-frozen), Phase 2–3 plans, and active checklist.
+Always check [plan.md](plan.md) before starting substantial work — it holds the active roadmap and delivery rules. [plan-history.md](plan-history.md) preserves earlier phases, decisions and validation records.
 
 ## Git Workflow: Keep Making Small Commits
 

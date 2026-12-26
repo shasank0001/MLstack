@@ -148,7 +148,7 @@ See [Desktop app](apps/desktop/README.md) and [projects and private conversation
 | [Memory & Research](docs/memory.md) | Scoped local SQLite preferences (`user`/`project`) and freeform `research/**/*.md` |
 | [Desktop App (`@mlstack/desktop`)](apps/desktop/README.md) | Frozen local companion: Electron architecture, IPC isolation, IDE launcher, AppImage/`.deb` packaging |
 | [Documentation Index](docs/README.md) | Current guides, architecture records, and historical notes |
-| [Project Plan](plan.md) | Full milestone tracker (Sprints 0–24, Phase 7–8 MCP-First, and upcoming improvement roadmap) |
+| [Project Plan](plan.md) | Active R6 and R7 checklist, engineering backlog and [milestone history](plan-history.md) |
 
 ## Development
 
