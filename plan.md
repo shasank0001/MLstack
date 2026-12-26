@@ -1,5 +1,143 @@
 # MLStack — project plan and progress
 
+## Active roadmap · Reliable research with one study history
+
+**26 December 2026 · Planning baseline `2.0.0-rc.1` at `f0d4d8e`.** Start with R0. R0–R7 describe proposed changes. The dated record below preserves earlier decisions and shipped behavior. This roadmap takes precedence for sequencing. It grants no new permissions and changes no existing approval rules.
+
+**Goal.** A researcher can establish a baseline, ask an agent to explore alternatives, leave an approved study running overnight, then return to a reproducible comparison. They can change who chooses the next experiment without losing their history or silently expanding what can run.
+
+| In order | Outcome | Proof required |
+|---|---|---|
+| [R0](#r0--capture-the-failures) | Reproduce the problems offline | Fixtures distinguish broken execution, negative results and intentional repeats |
+| [R1](#r1--verify-experiment-intent) | Verify what will run | Preview, captured inputs and observed settings agree |
+| [R2](#r2--reduce-prompts-with-bounded-approval) | Reduce unnecessary prompts | In-scope work continues, scope changes and loss of required isolation stop dispatch |
+| [R3](#r3--keep-one-study-through-handoffs) | Move between interactive, assisted and autonomous research | Same study, lineage and budget across handoffs |
+| [R4](#r4--recover-unattended-work) | Survive restarts and timeouts | Reconnect to acknowledged jobs without a second launch |
+| [R5](#r5--preserve-findings-and-protect-evaluation) | Remember findings and protect evaluation | Reports distinguish what was tried, verified, rejected and left open |
+| [R6](#r6--qualify-the-workflow-and-release) | Validate with real repositories and package the release | Reproducible comparisons, migration tests and clean Linux install |
+| [R7](#r7--test-optional-extensions) | Evaluate extensions independently | Evidence of incremental value over the single-agent workflow |
+
+### What stays and what changes
+
+Keep the Linux monorepo, `mlctl --json`, T3 Code and MCP as the primary workflow, the existing Desktop approval surface, SQLite ledger, Git worktrees, detached supervisors, evidence capture, statistical checks and offline reports. Limit UI changes to the controls and diagnostics needed for these milestones. No new dashboard or general-purpose agent.
+
+Separate three decisions that users currently encounter together.
+
+| Decision | Proposed options | Invariant |
+|---|---|---|
+| Who chooses the next experiment? | Interactive — the researcher chooses. Assisted — the agent proposes and the researcher selects. Autonomous — the agent chooses inside the approved study. | Selecting a mode never approves execution. |
+| When is the human interrupted? | Ask per launch, or explicitly approve a bounded study once. For exceptions, request review while attended or park the request while unattended. | No consent by silence, no blanket trust inherited from a directory. |
+| Where can work execute? | Show verified capabilities separately for provider tools and managed workers on the selected host. | Less prompting never expands filesystem, network, command or budget access. |
+
+Keep `discuss`, `plan` and `act` as independent host-enforced tool restrictions. Keep exact per-run approval for interactive launches. Reuse the existing autonomous contract for unattended dispatch. A broader grant for interactive work would require a separately reviewed policy change. Defer unrestricted host execution.
+
+**Example handoff.** After confirming a baseline, the researcher reviews a request to use GPU 0 on Beru for six hours or 20 launches, whichever comes first. Five launches are reserved for confirmation. The agent can edit `train.py` and `model.py` in isolated worktrees. The evaluator stays locked and external tools stay disabled. If an idea needs a new dependency, record it for review and continue only with independent work already covered by the grant. If required isolation disappears, stop new dispatch entirely.
+
+### Evidence behind the priorities
+
+| Observed in December 2026 | Consequence for the design |
+|---|---|
+| Study 4, CIFAR-10. Four baseline proposals included a GPU detection problem, an expired dialog recorded as a decline, a wall-time stop and a successful run. The GPU probe fix shipped in `bc1da24`. | Distinguish expiry from refusal and verify device and expected duration before review. |
+| Studies 5 and 6. Across 29 model turns, 15 dispatched search jobs and 14 timed out. Six additional controller wait stops occurred while three healthy GPU jobs continued. | Track attempts, controller waits and worker outcomes separately. |
+| On Beru, six of eleven search jobs ran the baseline recipe under different labels, costing about 697 job-seconds. A seventh applied PreAct but kept 1× width. Only one of the six repeated a previous seed. | Compare intended changes with effective inputs. A fresh seed or a nonempty patch alone proves little. |
+| Provider journals recorded shell decisions without host approval callbacks. All 14 Beru pass-two jobs reported degraded isolation. On jarvis, 19 jobs completed with unwanted MLflow errors and one earlier job remained unreconciled. | Verify both enforcement boundaries, honor disabled sinks and keep unknown outcomes visible. |
+
+These are historical observations from the study ledgers, captured source, proposal streams and provider tool records. They do not establish that denials caused every timeout. Keep private traces and machine-specific paths out of Git.
+
+### R0 · Capture the failures
+
+**First implementation change.** Build small, sanitized fixtures from the observed behaviors. Start in [Autonomy tests](packages/autonomy/test/autonomy.test.ts), [launch approvals](packages/daemon/test/run-launch-approvals.test.ts) and [storage recovery](packages/daemon/test/storage-recovery.test.ts). Use mock ACP, disposable projects, controlled clocks and fake workers.
+
+- [ ] Reconstruct the eleven Beru search cases with the intended parent, proposal fields, actual patch, seed, effective command and expected classification. Include the valid winner with extra descriptive metadata, intentional unchanged confirmations, a configuration-only change and a silently ignored parameter.
+- [ ] Add scenarios for dialog expiry, refusal, source drift, a missing GPU, provider tools outside the host callback path, loss of isolation, repeated event delivery, interrupted acknowledgement and disabled sinks.
+- [ ] Record current behavior and expected outcomes separately. Add fresh cases unseen during design, including a different parent and a valid negative result. Keep the suite green by landing each new behavioral assertion with its fix.
+
+**Exit.** A clean checkout can reproduce the observed failure classes without private ledgers, a model subscription, network access or GPU training. Publish the test commands and fixture provenance.
+
+### R1 · Verify experiment intent
+
+**Owners.** [Contracts](packages/contracts/src/protocol.ts), [ACP proposals](integrations/agents/acp/proposals.ts), [Engine](packages/engine/src/study.ts), [Autonomy](packages/autonomy/src/auto-mode.ts), CLI and daemon.
+
+- [ ] Define a versioned proposal with purpose, exact parent, seed, declared parameter changes, mutable-file edits and optional annotations. Distinguish baseline, exploration, repair, replication, confirmation, ablation and standalone evaluation. Keep one validator across adapters, CLI, MCP and daemon entry points.
+- [ ] Build a side-effect-free preview showing the resolved parent snapshot, command arrays, source and config changes, evaluator, dataset version, device request, limits and available slots. Resolve aliases to immutable IDs before review. Return field-specific corrections for unsupported execution inputs. Keep prose as metadata and never execute inline patches or arbitrary arguments from unknown fields.
+- [ ] Branch from the selected parent and compare against that parent. Check both queued and completed work for duplicates. Require a reason to repeat unchanged inputs. Report accepted and excess proposals explicitly without silently truncating or launching the remainder.
+- [ ] Revalidate the reviewed snapshot at launch. Inside an authorized isolated job, optionally run a small startup check that reports the constructed model, optimizer and scheduler before full training. Stop on observable mismatches. Mark unsupported checks as unverified. Never execute project code during a read-only preview or mix smoke-test scores into promotion.
+
+**Exit.** All six unintended baseline recipes and the partial width change receive actionable feedback. The valid winner and intentional repeats remain eligible. A changed command, config or source invalidates stale approval. Verify the same behavior on fresh fixtures before enabling any new rejection by default.
+
+### R2 · Reduce prompts with bounded approval
+
+**Owners.** [CLI review](packages/cli/src/human-approval.ts), [Engine approval](packages/engine/src/core.ts), [daemon approvals](packages/daemon/src/approvals.ts), [sandbox](packages/engine/src/sandbox.ts), provider adapters and Desktop.
+
+- [ ] Give expiry, explicit refusal, cancellation and display failure distinct outcomes. Only explicit refusal triggers the refusal cooldown. A user may reopen an expired request after revalidation. Never accept a timeout or automatically re-prompt a refusal.
+- [ ] Present one human-readable study review covering host and project identity, protocol epoch, command templates, mutable and locked paths, data and evaluator identities, allowed tools, network, isolation, devices, expiry, run and time caps, and reserved confirmations. Show remaining authority, pause and revoke. Keep grants outside project-controlled files. Recheck scope and remaining budget atomically at dispatch.
+- [ ] Keep trusted Zenity, Desktop administrator and existing verified remote approval paths. Preserve read-only and proposal-only MCP boundaries and restricted daemon scopes. Keep unlock, apply, broader access, installs, uploads and cloud submissions outside ordinary study approval.
+- [ ] Test each provider and version under the actual service account. Offer scoped file listing, diff and validation tools. Verify provider-side actions independently of ACP callbacks and test worker isolation inside the launch environment. If required capabilities cannot be enforced, block unattended execution and explain the remedy. Surface degraded legacy `auto` mode explicitly.
+
+**Exit.** One reviewed autonomous study can run eligible trials with zero repeat prompts. Expiry, revocation, changed scope or missing required isolation prevents new launches. Tests cover concurrent requests, source changes during review, direct provider tools, path escapes and unauthorized clients. Stopping a study and revoking future dispatch have explicit, distinct effects on active jobs.
+
+### R3 · Keep one study through handoffs
+
+**Owners.** [Store](packages/engine/src/store.ts), [supervisor](packages/engine/src/supervisor.ts), [Auto Mode controller](packages/daemon/src/auto-mode-controller.ts), CLI, MCP and Workbench.
+
+- [ ] Separate the researcher's choice of workflow from the stored execution authority. Add a transition record with study ID, prior state, next state, actor, reason, protocol epoch and approval reference. Assisted selection creates a reviewed draft, never an implicit launch.
+- [ ] Implement interactive baseline → assisted selection → contract preview → approved autonomous search → pause, steer and return to interactive review. Preserve original baseline groups, promoted parent, run IDs, history, queued work and budget charges. Reconcile active jobs before switching control. Prevent concurrent controllers from spending the same slot.
+- [ ] Expose the same transition status and reason codes through CLI JSON, daemon REST/SSE, MCP and Desktop. Support old clients through additive fields. Never give a legacy interactive study autonomous authority during migration.
+
+**Exit.** Run the full handoff on a disposable existing repository, reload midway, and reconnect from a second client. One history survives, accounting agrees across clients, and stale sessions cannot approve or dispatch.
+
+### R4 · Recover unattended work
+
+**Owners.** [Auto Mode](packages/autonomy/src/auto-mode.ts), daemon controller, Engine reconciliation, watchdogs and [sink dispatch](packages/engine/src/telemetry-sink.ts).
+
+- [ ] Persist attempt ID, dispatch identity, job link, event cursor, retry count and stop reason. On recovery, reconcile before scheduling. Attach to verified workers. Keep uncertain outcomes unresolved with an explicit recovery path. Distinguish resuming a checkpoint from restarting training.
+- [ ] Separate the model deadline, scheduler polling, worker heartbeat and hard study limits. Keep waiting for healthy work within its approved lifetime. Retry only transient model failures with bounded backoff, fresh scratch state, remaining budget and a repeat limit. Preserve steering until delivered successfully. Never retry refusal, cancellation or a policy failure as a timeout.
+- [ ] Support supervised daemon restart and client disconnect without project-specific wrapper scripts. Deduplicate replayed events. Report process exit, ingestion, artifacts, isolation and publication separately. Resolve sink precedence once across in-process and detached workers. An explicit empty list disables publication.
+
+**Exit.** Simulate a 342-second job under a 420-second cap, a lost acknowledgement, a daemon restart, a replayed event and an unreconciled worker. No duplicate job, charge or result. Verify a real deadline still stops execution and disabled sinks produce no publication attempts.
+
+### R5 · Preserve findings and protect evaluation
+
+**Owners.** [Study packet](packages/autonomy/src/packet.ts), [search strategy](packages/autonomy/src/strategy.ts), [Evaluate](packages/evaluate/src), [decision reports](packages/autonomy/src/decision-report.ts) and Engine.
+
+- [ ] Separate persistent objectives and constraints, one-time steering, verified observations and open questions. Link findings to run IDs and protocol epochs. A failed implementation leaves the hypothesis open. Rebuild bounded context from durable evidence across sessions and explicit provider changes.
+- [ ] Record search seeds, reserved confirmations and protected final evaluation separately. Establish the original baseline group once. Keep it distinct from the current winner and preserve explicit comparison groups even after a rejected promotion. Count external holdout use and retain provenance restrictions for imported results.
+- [ ] Support declared objectives such as quality at fixed time or compute at a quality threshold. Show uncertainty, actual compute, split use and comparison caveats. Reject silent budget mismatches in unattended promotion. Keep final labels outside the research agent's reach and freeze finalist selection before the final test.
+
+**Exit.** Replay a rejected candidate and a promoted group. CLI, MCP and reports agree on the baseline, intended treatment, sample size, exclusions and costs. A fresh session distinguishes “mixup never ran” from “mixup ran and lost.” A test score cannot leak into search feedback.
+
+### R6 · Qualify the workflow and release
+
+- [ ] **Study 4, CIFAR-10.** The three comparison arms completed with 29 successful runs including the shared baseline. The 18-checkpoint final holdout remains proposed. Verify surviving artifacts and obtain the existing required launch approval before evaluating. Record missing artifacts or unresolved results in [validation notes](docs/validation-v2.md). Keep earlier setup failures in the workflow metrics.
+- [ ] **Matched trials.** With separate authorization for live evaluations, compare the current loop and the repaired single-agent loop on CIFAR-100 and California Housing. Hold model, initial snapshot, data, hardware, isolation and budget fixed within each comparison. Include conventional search for tunable parameters. Predeclare search repetitions, confirmation seeds, quality criteria and stopping rules. Use fresh protected data for new final-test claims where prior holdouts were inspected.
+- [ ] **Scorecard.** Report time to first verified result, user interruptions, intended changes implemented per attempt, unintended compute, duplicate launches, unresolved jobs, restart recovery and confirmed quality at fixed elapsed time. Include all failed attempts. Require zero unauthorized or duplicate launches, no silent input loss and no regression in protected evaluation. Publish limitations when sample sizes are insufficient.
+- [ ] **Onboarding and distribution.** Detect an existing training entry point, offer a reviewed calibration run and support Lightning and Hugging Face Trainer callbacks plus TensorBoard and MLflow imports. Verify provenance on import. Test global `mlctl` install, upgrade, offline replay and removal on a clean Linux machine before deciding on `v2.0.0-rc.2` and stable release.
+
+**Exit.** Record the evidence, skipped checks, unresolved risks and release decision. A passing software suite alone cannot substantiate ML performance.
+
+### R7 · Test optional extensions
+
+- [ ] Compare the single researcher with an optional reviewer invoked on stagnation or high-cost decisions. Require explicit model selection and measure incremental benefit, latency and cost. Do not silently substitute providers.
+- [ ] Benchmark a conventional parameter optimizer behind the existing search strategy interface. Test branch exploration, combined changes and ablations under equal budgets. Keep scientific decisions reviewable.
+- [ ] Revisit remote Linux execution through `ExecutionBackend` after local restart, identity, isolation and evidence tests pass. Remote approval qualification does not qualify remote compute. Defer persistent remote workers, additional sinks and parallel agent scheduling until measured demand.
+
+### Delivery and rollback
+
+1. Land R0 fixtures first. R1 and R2 can then progress independently. Require both before R3. Recovery fixes and evidence corrections can ship earlier in existing paths. Qualify the integrated workflow only after R3–R5 pass.
+2. Add versioned contracts and readers before new writers. Exercise schemas 2 and 3, copied-ledger upgrade, backup and restore, interrupted migration, unsupported newer formats and read-only replay. Preserve IDs, source digests and historical decisions. Never infer a new grant from legacy data.
+3. Start previews in observation mode. Compare outcomes with recorded evidence before enforcement. Roll out handoffs and recovery behind separate opt-ins. To roll back, stop new dispatch, reconcile existing workers, retain evidence and return to the established approval path. Restore a compatible copy only after preserving newer events. Never blindly downgrade a live ledger.
+4. For implementation commits run focused regression tests and `git diff --check`. Run `npm run check`, `npm run test:mcp` for MCP changes, and `npm test` at integration gates. Use mock providers by default. Record actual results and remaining risks here before checking off a milestone.
+
+### Design references
+
+[AutoResearch](https://github.com/karpathy/autoresearch) informs fixed-time experiments. [R&D-Agent](https://arxiv.org/abs/2505.14738) motivates cheap debugging before full evaluation. [AI Scientist-v2](https://arxiv.org/abs/2504.08066) distinguishes replication and ablation. [AIRA₂](https://arxiv.org/abs/2603.26499) motivates separating search and selection. [Ray Tune](https://docs.ray.io/en/latest/tune/api/doc/ray.tune.Tuner.restore.html) distinguishes resume from restart. These are design precedents. R6 and R7 test whether they help MLStack.
+
+---
+
+## Prior milestones and design history
+
+Entries below retain their original dates and context. Use the [active roadmap](#active-roadmap--reliable-research-with-one-study-history) for current priorities, dependencies and release gates.
+
 **Agent-Native Visualization & Portable Reporting (Phases 1–4) · 25 December 2026.** Shifted reporting from fixed 5-widget dashboards to deterministic MLStack evidence + agent-generated self-contained HTML across T3 Code and MLStack Desktop (with independent `gemini-4-neon` reviews & remediation after every phase):
 - [x] **Phase 1 · Study 4 Experience Validation:** Prototyped and visually validated 3 editorial HTML visualizations (`comparison`, `training-curves`, `research-report`) directly against live Study 4 CIFAR-10 evidence (`+2.89 pp` vs Baseline, `+0.59 pp` vs Random across `n=6` matched seeds) via T3 `html_preview` at 728px desktop (dark/light) and 390px mobile widths.
 - [x] **Phase 2 · Simplified MCP, Unified Report Evidence & `ml-visualization` Skill:** Unified CLI, MCP, and Daemon report assembly in `@mlstack/autonomy` (`assembleStudyReportData` + `buildStructuredReportEvidence`); added `--ui minimal|full|none` presentation modes (default `minimal` keeping only live monitoring & run cards, disabling comparison/decision/lineage auto-widgets unless `--ui full`, and matching `MLSTACK_MCP_UI` parity on daemon HTTP MCP); exposed bounded `mlstack_run_metrics` (`visibility: ["model","app"]`, `all_metrics`, `seed`) and added strictly read-only `mlstack_report_data` (works under `--access read` with zero file writes); fixed `compare-view` unpaired index bug, `lineage-tree` SVG stretch bug, and `decision-report` group-mean vs representative-run labeling; shipped portable `skills/ml-visualization/` (`SKILL.md`, 4 references, 3 XSS/mobile-hardened HTML examples) integrated into `workflows/index.ts` and `mlctl integrate`.
@@ -14,8 +152,8 @@
 - [x] **Evidence Integrity & Agent-Guided Promotion Judgment:** Fixed factual-integrity bugs in `@mlstack/evaluate` / `@mlstack/engine` (unpaired seeds now classify as `label_matched_unpaired` and fail closed under `promote_require_ci`, missing baseline fails closed for competitive promotion unless explicit initial `baseline_establishment`, both `reported` and `imported` provenance are blocked from promotion/auto-recommendation, and Engine ↔ Evaluate promotion gates maintain parity), surfaced `min_achievable_permutation_p_value` (e.g. `0.0625` at `n=5`, `0.03125` at `n=6`) plus structured `readiness` / `warnings` / `warning_codes` (`budget_mismatch`, `low_n_exact_p_floor`, `unpaired_seeds`, etc.) for agent-guided trade-off decisions, and gated unattended `auto_promote` against silent budget mismatches unless `allow_budget_mismatch=true`.
 - [x] **MCP Stage 3 · Payload Budgets & Two-Way Widget Handoffs:** Replaced duplicated full-JSON `content[0].text` with concise UTF-8-bounded summaries (`packages/cli/src/mcp/payload-budget.ts`), enforced hard UTF-8 `max_bytes` guarantees with minimal-envelope fallback on `mlstack_study_next_packet`, added pagination on `mlstack_study_show` (`runs_offset`) and `mlstack_run_tree` (`limit`/`offset`) verified at 1,000 runs, added `mcp-t3-cockpit.test.js` + `design-tokens-parity.test.js` to `npm run test:mcp`, and wired ID-sanitized `ui/update-model-context` + allowlisted `ui/message` templates (with clipboard fallback) in `bridge.ts` and the interactive MCP App widgets.
 - [x] **Live 2-Machine SSH Ed25519 Remote Approval Qualification (25 December 2026):** Completed end-to-end across two separate Linux hosts over LAN SSH (`approver-laptop` running passphrase-encrypted Ed25519 key + Zenity `--dialog`, `gpu-host` running root-owned `/etc/mlstack/trusted-approvers.pub` with `trust_store_writable_by_user: false`). Verified all 6 scenarios on the first pass: (1) `run_launch` signed approval → verified launch (`bwrap` exit `0`, 5 metrics ingested, capture complete, MLflow synced, challenge `consumed`); (2A) pre-Zenity replay rejection (`exit 1` immediately with zero Zenity popup on consumed challenge); (2B) live TOCTOU source-drift rejection (`train.py` mutated after minting → valid Ed25519 receipt rejected on `gpu-host` with `"Source files changed while launch approval was pending"`, zero jobs launched, atomic challenge rollback); (3) `study_approve` autonomous contract activation (`immutable_digest` + `approval_digest` + `study.base_ref`); (4) `study_apply` winner candidate (`train.py` `+1/-1`) applied onto `mlstack/apply-<run_id>` with `main` untouched; and (5) `study_unlock` patching locked `eval.py` (`protocol_epoch 1 → 2`, updated `immutable_digest` on `study.base_ref`, `main` untouched). Recorded in [docs/validation-v2.md](docs/validation-v2.md).
-- [ ] **Real-World Non-Synthetic Validation ("Study 4"):** Run a controlled non-synthetic GPU study on a public benchmark driven over T3 Code + `mlctl mcp` (3-arm comparison: fixed expert baseline vs. budget-matched random search vs. MLStack autonomous search using Mistral Vibe `mistral-5-0-flash`, with untouched holdout + workflow telemetry).
-- [ ] **Real-Repo Onboarding & `v2.0.0-rc.2` → `v2.0.0` Release Hygiene:** Ship installable global `mlctl` distribution + drop-in PyTorch Lightning / Hugging Face `Trainer` callback and TensorBoard/MLflow importer, add a clean-machine release CI workflow, and cut `v2.0.0-rc.2` → `v2.0.0`.
+- [x] **Study 4 comparison arms · 25 December 2026.** Completed the CIFAR-10 fixed baseline, random search and Mistral Vibe `mistral-5-0-flash` search. The final holdout remains open in [R6](#r6--qualify-the-workflow-and-release).
+- **Carried forward to [R6](#r6--qualify-the-workflow-and-release).** Real-repository onboarding, callbacks, importers, global CLI packaging and clean-machine release CI remain pending.
 
 **Phase 8 · MCP-First & Seamless T3 Code Integration locked · 24 December 2026.** Freeze `apps/workbench` and `apps/desktop` (P0/P1 bugfixes only; kept intact for `mlctl ui` dashboards and standalone offline fallback), stay in this monorepo (`MLstack`), and invest in `mlctl mcp` + interactive MCP Apps (`ui://`) + cryptographic remote TOCTOU approvals + `t3.json` integration so stock T3 Code works seamlessly as the primary coding & multi-machine host (zero fork).
 - [x] **8A.1 · Read-Only MCP Foundation & Fast Tests:** `npm run test:mcp`, catalog-level `FORBIDDEN_APPROVAL_TOOL_RE` assertion, tool `annotations` + explicit `_meta.ui.visibility`, side-effect-free daemon Auto Mode status query, `mlstack_doctor` (+ `mlctl doctor`), `mlstack_study_show`, `mlstack_run_tree`, `mlstack_events`, `mlstack_decision_preview`, and app-only `mlstack_run_metrics`.
@@ -92,6 +230,8 @@ Verified with `npm run check`, the production Vite build and `npm test`. All 349
 - `npm run check` passed. `npm test` passed **270/270** tests across the eight workspaces and root suite with zero skips, including local MLflow integration. Sandboxed Electron smoke tests under Xvfb with mock ACP verified projectless startup, normal quit and unexpected daemon loss. Vite still warns about the diff viewer chunk size. Live provider evaluation and Linux installer builds were outside this verification.
 
 ### Active v2.0 Refactor Roadmap (Sprints 18–23 · Post-Sprint 17)
+
+This checklist records the completed refactor through Sprint 24. The [rewrite checklist](#r0--capture-the-failures) starts at R0.
 
 - [x] **Sprint 18 · Legacy Retirement & Clean Baseline:** Retire `integrations/pi/` (drop Pi 1.3.0 pin, `typebox`, `undici`/`zod` overrides) and Classic Web UI (`?ui=classic`, `ProjectPicker.tsx`, `ChatPanel.tsx`); preserve `mlctl --json`, offline HTML5 reports, `npm run demo`, and all non-Pi regression coverage.
 - [x] **Sprint 19 · Headless `mlstackd` Extraction & Core P0/P1 Fixes:** Extracted `packages/daemon/` (`@mlstack/daemon` / `mlstackd`, commits `fb3cc7d`, `7dc0774`, `cccb26e`, `57229f4`, `a101d16`) with scoped auth (`desktop-admin`, loopback-only `browser-local` CSRF, `remote-monitor`, `coordinator`) and private-network socket filter; removed P0 CLI/agent approval forgery bypass (`MLSTACK_ALLOW_NON_INTERACTIVE_APPROVAL=1` / `--yes`, added `--dialog` with `zenity --no-markup`); wired durable `onCheckpointSaved` checkpoint evals in SQLite WAL `meta` table (zero schema bump); fixed group-level Morning Decision Report stats (`decision-report.ts` / `study.ts`); added headless `mlctl study auto <study_id>` (`--detach|--show-status|--stop`). Clean rebuild verified: **229/229 tests** (`9` contracts + `10` engine + `7` evaluate + `6` autonomy + `6` cli + `3` daemon + `16` workbench + `172` root), `0` failures, `0` skips, `0` cycles, `npm run demo` (`val_accuracy` `0.484375` → `0.71875`, `delta=+0.234375`, `strict_matched`), `git diff --check` clean.
@@ -467,9 +607,8 @@ If rollback is needed, select the previous UI for the original root. Preserve ot
 
 ## Phase 3 · Scale-out & extended harnesses
 
-- [ ] **Multi-machine compute (`SSHBackend`):** Plug remote Linux GPU boxes into Engine's `ExecutionBackend` (`git diff`/`bundle` code sync, read-only cached datasets with hash verification, live metrics/heartbeat streaming, on-demand checkpoint transfer for cross-machine mid-training evals).
-- [ ] **Codex harness (extended goal):** Implement `integrations/agents/codex/` behind the exact same `AgentAdapter` interface.
-- [ ] **Optional later items (demand-driven):** Persistent `mlworker` daemon, additional tracking sinks (e.g., W&B), parallel multi-agent scheduling (only if single-agent + multi-GPU becomes a bottleneck), and comparative research-strategy benchmarks (`MLE-bench` / `RE-Bench` style).
+- [x] **Codex adapter.** Sprint 22 delivered [Codex app-server support](integrations/agents/codex/) behind `AgentAdapter`.
+- **Deferred to [R7](#r7--test-optional-extensions).** Remote Linux GPU execution still needs code synchronization, verified read-only datasets, heartbeat and metric streaming, and on-demand checkpoint transfer. Persistent workers, additional sinks, parallel agents and comparative search benchmarks remain demand-driven.
 
 ---
 
