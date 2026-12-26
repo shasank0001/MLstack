@@ -1,0 +1,382 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import {
+  allocateSlotForRun,
+  approveAutonomousStudy,
+  createAutonomousStudy,
+  finalPrimaryMetric,
+  ingest,
+  launch,
+  prepareAutonomousRun,
+  registerTelemetrySink,
+  resolveConfiguredSinks,
+  resolveStudyConcurrency,
+  runDirectory,
+  Store,
+  wrapCommandWithSandbox,
+} from '@mlstack/engine';
+import {
+  runAutoModeStudy,
+  type AgentAdapter,
+  type AgentTurnEvent,
+  type ProposedRunSpecInput,
+} from '@mlstack/autonomy';
+import {
+  R0_BASELINE_CONFIG_JSON,
+  R0_BASELINE_TRAIN_SOURCE,
+  R0_BERU_COMMAND_TEMPLATE,
+  R0_BERU_SEARCH_CASES,
+  R0_FIXTURE_PROVENANCE,
+  R0_FRESH_CASES,
+  R0_IMMUTABLE_EVAL_SOURCE,
+  R0_INTENTIONAL_CONFIRMATION_CASES,
+  type R0ExperimentFixtureCase,
+} from './r0-fixtures.js';
+
+function initGitRepo(root: string): void {
+  execFileSync('git', ['init', '-b', 'main'], { cwd: root, stdio: 'ignore' });
+  execFileSync('git', ['config', 'user.email', 'r0@mlstack.local'], { cwd: root, stdio: 'ignore' });
+  execFileSync('git', ['config', 'user.name', 'MLStack R0 Fixture'], { cwd: root, stdio: 'ignore' });
+  execFileSync('git', ['add', '.'], { cwd: root, stdio: 'ignore' });
+  execFileSync('git', ['commit', '-m', 'r0 baseline'], { cwd: root, stdio: 'ignore' });
+}
+
+function createR0Project(): { root: string; cleanup: () => void } {
+  const root = mkdtempSync(join(tmpdir(), 'mlstack-r0-fixture-'));
+  writeFileSync(join(root, '.gitignore'), '.mlstack/\n');
+  writeFileSync(join(root, 'train.mjs'), R0_BASELINE_TRAIN_SOURCE);
+  writeFileSync(join(root, 'config.json'), R0_BASELINE_CONFIG_JSON);
+  writeFileSync(join(root, 'eval.mjs'), R0_IMMUTABLE_EVAL_SOURCE);
+  initGitRepo(root);
+  return {
+    root,
+    cleanup: () => rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }),
+  };
+}
+
+function applyFixturePatches(worktreeDir: string, fixture: R0ExperimentFixtureCase): void {
+  if (!fixture.actual_patches) return;
+  for (const patch of fixture.actual_patches) {
+    const abs = join(worktreeDir, patch.file);
+    const before = readFileSync(abs, 'utf8');
+    assert.ok(before.includes(patch.search), `Fixture ${fixture.id} patch target missing in ${patch.file}`);
+    writeFileSync(abs, before.replace(patch.search, patch.replace));
+  }
+}
+
+test('R0 fixture catalog covers all 11 Beru search cases, intentional confirmations, and fresh unseen cases with clean provenance', () => {
+  assert.equal(R0_FIXTURE_PROVENANCE.requires_network, false);
+  assert.equal(R0_FIXTURE_PROVENANCE.requires_gpu, false);
+  assert.equal(R0_FIXTURE_PROVENANCE.requires_model_subscription, false);
+
+  // Exact 11 Beru search cases: 4 eligible changes (incl. wide2x-s1 winner), 6 unchanged baseline recipes, 1 partial width change.
+  assert.equal(R0_BERU_SEARCH_CASES.length, 11);
+  const eligibleBeru = R0_BERU_SEARCH_CASES.filter(c => c.expected_outcome.eligible);
+  const brokenBeru = R0_BERU_SEARCH_CASES.filter(c => c.expected_outcome.classification === 'broken_execution');
+  const partialBeru = R0_BERU_SEARCH_CASES.filter(c => c.expected_outcome.classification === 'partial_implementation');
+  assert.equal(eligibleBeru.length, 4);
+  assert.equal(brokenBeru.length, 6);
+  assert.equal(partialBeru.length, 1);
+  assert.equal(partialBeru[0]!.label, 'preact2x-s501');
+
+  const winner = R0_BERU_SEARCH_CASES.find(c => c.label === 'wide2x-s1');
+  assert.ok(winner);
+  assert.equal(winner.expected_outcome.eligible, true);
+  assert.ok('hypothesis' in winner.proposal_fields && 'diff' in winner.proposal_fields);
+
+  // Intentional unchanged confirmations & fresh unseen cases are recorded with distinct current vs expected behavior.
+  assert.equal(R0_INTENTIONAL_CONFIRMATION_CASES.length, 3);
+  assert.ok(R0_INTENTIONAL_CONFIRMATION_CASES.every(c => c.actual_patches === null && c.expected_outcome.classification === 'intentional_repeat'));
+  assert.equal(R0_FRESH_CASES.length, 4);
+  assert.ok(R0_FRESH_CASES.some(c => c.id === 'fresh-01-config-only-change'));
+  assert.ok(R0_FRESH_CASES.some(c => c.id === 'fresh-02-silently-ignored-parameter'));
+  assert.ok(R0_FRESH_CASES.some(c => c.id === 'fresh-03-different-non-root-parent'));
+  assert.ok(R0_FRESH_CASES.some(c => c.id === 'fresh-04-valid-negative-result'));
+});
+
+test('R0 reproduces Beru failure classes offline: unchanged recipes, ignored extra keys, partial width edit, and valid negative result vs broken execution', () => {
+  const { root, cleanup } = createR0Project();
+  try {
+    const store = new Store(root);
+    try {
+      const study = createAutonomousStudy(store, {
+        title: 'R0 Beru Reconstruction',
+        hypothesis: 'Reproduce observed Beru search failures and distinguish valid negative results',
+        command_template: R0_BERU_COMMAND_TEMPLATE,
+        metric: 'val_acc',
+        direction: 'maximize',
+        protocol: { dataset: 'synth-cifar', split: 'val', evaluation: 'top1' },
+        immutable_paths: ['eval.mjs'],
+        mutable_paths: ['train.mjs', 'config.json'],
+        max_runs: 30,
+        max_wall_time_sec: 30,
+        max_total_wall_time_sec: 600,
+        sandbox: { mode: 'off' },
+      });
+      approveAutonomousStudy(store, study.id);
+
+      // Establish baseline at seed 101 so cosine-s101 duplicates both code and seed.
+      const baseRun = prepareAutonomousRun(store, study.id, {
+        name: 'baseline-s101',
+        seed: 101,
+      });
+      const baseDir = runDirectory(store, baseRun.id);
+      mkdirSync(baseDir, { recursive: true });
+      writeFileSync(join(baseDir, 'metrics.jsonl'), JSON.stringify({ name: 'val_acc', value: 0.72, step: 1 }) + '\n');
+      baseRun.status = 'completed';
+      store.put('runs', baseRun);
+      ingest(store, baseRun.id);
+      const baseDigest = baseRun.provenance!.source_digest;
+
+      // Record baseline behavior: prepareAutonomousRun currently accepts all 11 cases without rejecting extra keys or unchanged code.
+      const unchangedIds: string[] = [];
+      for (const fx of R0_BERU_SEARCH_CASES) {
+        const run = prepareAutonomousRun(store, study.id, {
+          ...(fx.proposal_fields as ProposedRunSpecInput),
+          name: fx.label,
+        });
+        if (fx.actual_patches && run.worktree_path) {
+          applyFixturePatches(join(root, run.worktree_path), fx);
+        }
+        // Without file edits, provenance matches baseline digest verbatim regardless of fresh seed.
+        if (!fx.actual_patches) {
+          assert.equal(run.provenance?.source_digest, baseDigest);
+          unchangedIds.push(fx.label);
+        }
+        // Extra execution keys like args/overrides/changes/train_args were silently dropped by validateSpec.
+        for (const ignoredKey of fx.current_behavior.extra_keys_silently_ignored) {
+          assert.equal(Object.hasOwn(run.spec, ignoredKey), false, `expected legacy validateSpec to drop ${ignoredKey}`);
+        }
+      }
+      assert.equal(unchangedIds.length, 6, 'all six Beru unchanged recipes reproduced with baseline source_digest');
+
+      // Distinguish valid negative result (ran edited code, accuracy dropped) from broken execution.
+      const negFixture = R0_FRESH_CASES.find(c => c.id === 'fresh-04-valid-negative-result')!;
+      const negRun = prepareAutonomousRun(store, study.id, { name: negFixture.label, seed: negFixture.seed });
+      applyFixturePatches(join(root, negRun.worktree_path!), negFixture);
+      const negDir = runDirectory(store, negRun.id);
+      mkdirSync(negDir, { recursive: true });
+      writeFileSync(
+        join(negDir, 'metrics.jsonl'),
+        JSON.stringify({ name: 'val_acc', value: negFixture.simulated_metric, step: 1 }) + '\n',
+      );
+      negRun.status = 'completed';
+      store.put('runs', negRun);
+      ingest(store, negRun.id);
+      assert.equal(finalPrimaryMetric(store, store.run(negRun.id)), 0.61);
+      assert.ok(finalPrimaryMetric(store, store.run(negRun.id))! < finalPrimaryMetric(store, store.run(baseRun.id))!);
+    } finally {
+      store.close();
+    }
+  } finally {
+    cleanup();
+  }
+});
+
+test('R0 reproduces missing GPU, loss of isolation, provider tools outside host callback, and disabled sinks offline', async () => {
+  const { root, cleanup } = createR0Project();
+  const prevGpuIds = process.env.MLSTACK_GPU_IDS;
+  try {
+    const store = new Store(root);
+    try {
+      const study = createAutonomousStudy(store, {
+        title: 'R0 Environment Failures',
+        hypothesis: 'Reproduce missing GPU, sandbox fallback, callback bypass, and disabled sinks',
+        command_template: R0_BERU_COMMAND_TEMPLATE,
+        metric: 'val_acc',
+        direction: 'maximize',
+        protocol: { dataset: 'synth-cifar', split: 'val', evaluation: 'top1' },
+        immutable_paths: ['eval.mjs'],
+        mutable_paths: ['train.mjs', 'config.json'],
+        max_runs: 10,
+        max_wall_time_sec: 30,
+        max_total_wall_time_sec: 300,
+        sandbox: { mode: 'auto' },
+        sinks: [],
+      });
+      approveAutonomousStudy(store, study.id);
+
+      // 1. Missing GPU: MLSTACK_GPU_IDS=none switches concurrency to CPU-only; requesting an unknown GPU ID throws when GPU mode has other IDs.
+      process.env.MLSTACK_GPU_IDS = 'none';
+      const cpuInfo = resolveStudyConcurrency(study.config);
+      assert.equal(cpuInfo.mode, 'cpu');
+      assert.deepEqual(cpuInfo.available_device_ids, []);
+
+      assert.throws(
+        () => allocateSlotForRun(store, study, { requestedDeviceIds: ['0'], availableGpuIds: ['1'] }),
+        /not in available_device_ids/,
+      );
+
+      // 2. Loss of isolation: auto mode silently degrades to effective_mode="none" when bwrap fails, while required mode fails closed.
+      const runDir = join(root, '.mlstack', 'runs', 'r0-sandbox-probe');
+      mkdirSync(runDir, { recursive: true });
+      const degraded = wrapCommandWithSandbox({
+        command: R0_BERU_COMMAND_TEMPLATE,
+        env: {},
+        cwd: root,
+        projectRoot: root,
+        runDir,
+        outputsDir: join(runDir, 'outputs'),
+        checkpointsDir: join(runDir, 'checkpoints'),
+        study,
+        phase: 'train',
+        capabilities: { bwrap: false, bwrapNet: false, systemdScope: false, bwrapError: 'AppArmor userns blocked' },
+      });
+      assert.equal(degraded.info.effective_mode, 'none');
+      assert.equal(degraded.info.network_isolated, false);
+      assert.match(degraded.info.fallback_reason ?? '', /bwrap unavailable/);
+
+      const requiredStudy = { ...study, config: { ...study.config!, sandbox: { mode: 'required' as const } } };
+      assert.throws(
+        () =>
+          wrapCommandWithSandbox({
+            command: R0_BERU_COMMAND_TEMPLATE,
+            env: {},
+            cwd: root,
+            projectRoot: root,
+            runDir,
+            outputsDir: join(runDir, 'outputs'),
+            checkpointsDir: join(runDir, 'checkpoints'),
+            study: requiredStudy,
+            phase: 'train',
+            capabilities: { bwrap: false, bwrapNet: false, systemdScope: false, bwrapError: 'AppArmor userns blocked' },
+          }),
+        /requires Linux sandbox/,
+      );
+
+      // 3. Provider tools executed outside host permission callback: mock adapter emits tool_call + tool_result with zero permission events.
+      const observedEvents: AgentTurnEvent[] = [];
+      const bypassAdapter: AgentAdapter = {
+        name: 'r0-provider-bypass-mock',
+        async runTurn(req) {
+          const ts = new Date().toISOString();
+          const toolCall: AgentTurnEvent = {
+            type: 'tool_call',
+            callId: 'tc-1',
+            name: 'bash',
+            status: 'in_progress',
+            input: { cmd: 'ls -la' },
+            timestamp: ts,
+          };
+          const toolResult: AgentTurnEvent = {
+            type: 'tool_result',
+            callId: 'tc-1',
+            name: 'bash',
+            output: 'completed under provider config without host callback',
+            timestamp: ts,
+          };
+          req.onEvent?.(toolCall);
+          req.onEvent?.(toolResult);
+          return {
+            summary: 'Provider executed shell tool without host permission callback',
+            status: 'idle',
+            transcriptRef: null,
+            events: [toolCall, toolResult],
+          };
+        },
+      };
+      const bypassRes = await runAutoModeStudy(store, study.id, bypassAdapter, {
+        maxTurns: 1,
+        onTurnEvent: ev => observedEvents.push(ev),
+      });
+      assert.equal(bypassRes.turns_executed, 1);
+      assert.equal(observedEvents.filter(e => e.type === 'tool_call').length, 1);
+      assert.equal(observedEvents.filter(e => e.type === 'permission').length, 0, 'provider tool ran without a host permission event');
+
+      // 4. Disabled sinks (`sinks: []`): document current behavior where explicit empty list falls back to registered builtin sinks.
+      const probeRun = prepareAutonomousRun(store, study.id, { name: 'r0-disabled-sinks-probe', seed: 1 });
+      registerTelemetrySink({
+        name: 'mlflow',
+        async publish() {
+          return { sink: 'mlflow', ok: false, error: 'MLflow disabled in fixture' };
+        },
+      });
+      const currentResolved = resolveConfiguredSinks(store, probeRun.id);
+      // Current behavior (tracked for R4 fix): empty study.config.sinks falls back to registered mlflow sink instead of [].
+      assert.ok(currentResolved.some(s => s.name === 'mlflow'));
+    } finally {
+      store.close();
+    }
+  } finally {
+    if (prevGpuIds === undefined) delete process.env.MLSTACK_GPU_IDS;
+    else process.env.MLSTACK_GPU_IDS = prevGpuIds;
+    cleanup();
+  }
+});
+
+test('R0 reproduces controller wait_timeout while a healthy fake worker is still running', async () => {
+  const { root, cleanup } = createR0Project();
+  const prevGpuIds = process.env.MLSTACK_GPU_IDS;
+  process.env.MLSTACK_GPU_IDS = 'none';
+  try {
+    writeFileSync(
+      join(root, 'slow-worker.mjs'),
+      [
+        "import { writeFileSync, mkdirSync } from 'node:fs';",
+        "import { dirname } from 'node:path';",
+        'await new Promise(r => setTimeout(r, 2200));',
+        'const out = process.env.MLSTACK_METRICS_JSONL_PATH;',
+        'mkdirSync(dirname(out), { recursive: true });',
+        "writeFileSync(out, JSON.stringify({ name: 'val_acc', value: 0.77, step: 1 }) + '\\n');",
+      ].join('\n') + '\n',
+    );
+    execFileSync('git', ['add', 'slow-worker.mjs'], { cwd: root, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'add slow worker'], { cwd: root, stdio: 'ignore' });
+
+    const store = new Store(root);
+    try {
+      const study = createAutonomousStudy(store, {
+        title: 'R0 Wait Timeout',
+        hypothesis: 'Reproduce wait_timeout during healthy job execution',
+        command_template: [process.execPath, 'slow-worker.mjs'],
+        metric: 'val_acc',
+        direction: 'maximize',
+        protocol: { dataset: 'synth', split: 'val', evaluation: 'top1' },
+        immutable_paths: ['eval.mjs'],
+        mutable_paths: ['train.mjs', 'config.json'],
+        max_runs: 2,
+        max_wall_time_sec: 30,
+        max_total_wall_time_sec: 120,
+        max_concurrent_runs: 1,
+        sandbox: { mode: 'off' },
+      });
+      approveAutonomousStudy(store, study.id);
+
+      const running = prepareAutonomousRun(store, study.id, { name: 'healthy-slow-job', seed: 1 });
+      launch(store, running.id);
+
+      const neverCalledAdapter: AgentAdapter = {
+        name: 'r0-never-called',
+        async runTurn() {
+          assert.fail('adapter should not be called while slot is occupied');
+        },
+      };
+
+      // Controlled short maxWaitMs (1000ms) simulates the 120s wait cap firing during a 342s healthy GPU run.
+      const res = await runAutoModeStudy(store, study.id, neverCalledAdapter, {
+        maxTurns: 1,
+        pollIntervalMs: 50,
+        maxWaitMs: 1000,
+        waitForDrain: false,
+      });
+      assert.equal(res.stopped_reason, 'wait_timeout');
+
+      // Meanwhile, the healthy job continues and completes independently!
+      const deadline = Date.now() + 10_000;
+      while (Date.now() < deadline && store.run(running.id).status === 'active') {
+        await new Promise(r => setTimeout(r, 50));
+      }
+      assert.equal(store.run(running.id).status, 'completed');
+    } finally {
+      store.close();
+    }
+  } finally {
+    if (prevGpuIds === undefined) delete process.env.MLSTACK_GPU_IDS;
+    else process.env.MLSTACK_GPU_IDS = prevGpuIds;
+    cleanup();
+  }
+});

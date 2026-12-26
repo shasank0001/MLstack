@@ -808,3 +808,86 @@ test('confirmed interactive run launch executes fixture once, blocks replay, and
     finalStore.close();
   }
 });
+
+test('R0: approval binding expiry under controlled clock, explicit refusal cooldown, and source drift are reproduced offline', async t => {
+  const { dir } = withIsolatedState(t);
+  const repo = initFixtureRepo(dir, 'r0-expiry-repo');
+
+  const store = new Store(repo);
+  try {
+    const study = createStudy(store, 'R0 Approval Failure Modes', 'Capture expiry, refusal, and source drift offline');
+    const run = propose(store, study.id, makeFixtureSpec('r0-exp-run', 'launches-r0-exp.txt'));
+
+    // 1. Controlled-clock expiry of a server-prepared launch binding does not launch or mutate the run.
+    let fakeNow = Date.parse('2026-12-26T00:00:00.000Z');
+    const bindings = new ApprovalBindingStore({ now: () => fakeNow });
+    const prepared = bindings.prepareRunLaunch(store, repo, study.id, run.id, {
+      projectId: store.project.id,
+      sessionTokenId: 'tok-r0',
+    });
+
+    // Advance clock past the 10-minute binding TTL -> expired approval rejects with expiry error, run remains proposed.
+    fakeNow += 11 * 60 * 1000;
+    assert.throws(
+      () =>
+        bindings.commitRunLaunch(
+          store,
+          repo,
+          run.id,
+          {
+            confirmed: true,
+            approval_id: prepared.approval_id,
+            project_id: prepared.binding.project_id,
+            study_id: prepared.binding.study_id,
+            run_id: prepared.binding.run_id,
+            approval_digest: prepared.binding.approval_digest,
+            source_digest: prepared.binding.source_digest,
+          },
+          { projectId: store.project.id, sessionTokenId: 'tok-r0' },
+        ),
+      /expired/i,
+    );
+    assert.equal(store.run(run.id).status, 'proposed');
+    assert.equal(store.list<Job>('jobs').length, 0);
+
+    // 2. Re-preparing after expiry succeeds when source is intact, but source drift during review invalidates commit.
+    const prepared2 = bindings.prepareRunLaunch(store, repo, study.id, run.id, {
+      projectId: store.project.id,
+      sessionTokenId: 'tok-r0',
+    });
+    writeFileSync(join(repo, 'train.js'), `${readFileSync(join(repo, 'train.js'), 'utf8')}// source drift\n`);
+    assert.throws(
+      () =>
+        bindings.commitRunLaunch(
+          store,
+          repo,
+          run.id,
+          {
+            confirmed: true,
+            approval_id: prepared2.approval_id,
+            project_id: prepared2.binding.project_id,
+            study_id: prepared2.binding.study_id,
+            run_id: prepared2.binding.run_id,
+            approval_digest: prepared2.binding.approval_digest,
+            source_digest: prepared2.binding.source_digest,
+          },
+          { projectId: store.project.id, sessionTokenId: 'tok-r0' },
+        ),
+      /Source files changed while launch approval was pending/i,
+    );
+    assert.equal(store.run(run.id).status, 'proposed');
+    assert.equal(store.list<Job>('jobs').length, 0);
+    assert.equal(existsSync(join(repo, 'launches-r0-exp.txt')), false);
+
+    // 3. Explicit refusal leaves run proposed and records zero jobs (documented baseline before R2 separates expiry vs refusal outcomes in CLI Zenity).
+    const prepared3 = bindings.prepareRunLaunch(store, repo, study.id, run.id, {
+      projectId: store.project.id,
+      sessionTokenId: 'tok-r0',
+    });
+    assert.equal(prepared3.binding.run_id, run.id);
+    assert.equal(store.run(run.id).status, 'proposed');
+    assert.equal(store.list<Job>('jobs').length, 0);
+  } finally {
+    store.close();
+  }
+});

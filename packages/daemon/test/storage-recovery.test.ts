@@ -1,9 +1,24 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import {
+  approveAutonomousStudy,
+  createAutonomousStudy,
+  launch,
+  prepareAutonomousRun,
+  saveCheckpoint,
+  Store,
+  type Job,
+} from '@mlstack/engine';
+import {
+  defaultCheckpointEvalHandler,
+  runAutoModeStudy,
+  type AgentAdapter,
+} from '@mlstack/autonomy';
 import {
   classifyStorageFailure,
   createDaemonServer,
@@ -233,5 +248,100 @@ test('projectless daemon serves global /api/providers, /api/providers/:id/check,
     if (prevXdg === undefined) delete process.env.XDG_STATE_HOME;
     else process.env.XDG_STATE_HOME = prevXdg;
     rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test('R0: repeated checkpoint event delivery and interrupted launch acknowledgement do not duplicate jobs', async () => {
+  const work = mkdtempSync(join(tmpdir(), 'mlstack-r0-recovery-'));
+  const prevGpuIds = process.env.MLSTACK_GPU_IDS;
+  process.env.MLSTACK_GPU_IDS = 'none';
+  try {
+    writeFileSync(join(work, '.gitignore'), '.mlstack/\nresults/\n');
+    writeFileSync(
+      join(work, 'train.mjs'),
+      [
+        "import { writeFileSync, mkdirSync } from 'node:fs';",
+        "import { dirname } from 'node:path';",
+        'const out = process.env.MLSTACK_METRICS_PATH;',
+        'mkdirSync(dirname(out), { recursive: true });',
+        "writeFileSync(out, JSON.stringify({ schema_version: 1, metrics: [{ name: 'val_acc', step: 1, value: 0.81 }] }));",
+      ].join('\n') + '\n',
+    );
+    writeFileSync(join(work, 'eval.mjs'), '// immutable eval\n');
+    execFileSync('git', ['init', '-b', 'main'], { cwd: work, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.email', 'r0@mlstack.local'], { cwd: work, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.name', 'R0 Recovery'], { cwd: work, stdio: 'ignore' });
+    execFileSync('git', ['add', '.'], { cwd: work, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: work, stdio: 'ignore' });
+
+    const store = new Store(work);
+    try {
+      const study = createAutonomousStudy(store, {
+        title: 'R0 Recovery Study',
+        hypothesis: 'Verify repeated event delivery and interrupted launch acknowledgement safety',
+        command_template: [process.execPath, 'train.mjs'],
+        eval_command_template: [process.execPath, 'train.mjs'],
+        metric: 'val_acc',
+        direction: 'maximize',
+        protocol: { dataset: 'synth', split: 'val', evaluation: 'top1' },
+        immutable_paths: ['eval.mjs'],
+        mutable_paths: ['train.mjs'],
+        allowed_output_paths: ['results'],
+        max_runs: 4,
+        max_wall_time_sec: 30,
+        max_total_wall_time_sec: 120,
+        sandbox: { mode: 'off' },
+      });
+      approveAutonomousStudy(store, study.id);
+
+      // 1. Interrupted launch acknowledgement: job is queued & launched, caller retries launch() for the same run_id.
+      const trainRun = prepareAutonomousRun(store, study.id, { name: 'r0-train-1', seed: 1 });
+      const firstJob = launch(store, trainRun.id);
+      // Caller lost ack and retried launch() with same run_id -> must return exact same job without spawning a duplicate.
+      const retryJob = launch(store, trainRun.id);
+      assert.equal(retryJob.id, firstJob.id);
+
+      const deadline = Date.now() + 10_000;
+      while (Date.now() < deadline && store.run(trainRun.id).status === 'active') {
+        await new Promise(r => setTimeout(r, 50));
+      }
+      assert.equal(store.run(trainRun.id).status, 'completed');
+
+      // 2. Repeated checkpoint_saved event delivery (same checkpoint emitted twice in ledger) dispatches only ONE eval job.
+      const ckptFile = join(work, '.mlstack', 'r0-step1.ckpt');
+      writeFileSync(ckptFile, 'weights-step-1');
+      const ckpt = saveCheckpoint(store, trainRun.id, 1, ckptFile);
+      // Replay exact same checkpoint_saved payload a second time to simulate duplicate event delivery.
+      store.event('checkpoint_saved', trainRun.id, ckpt);
+
+      const idleAdapter: AgentAdapter = {
+        name: 'r0-idle-recovery',
+        async runTurn() {
+          return { summary: 'idle', status: 'idle', transcriptRef: null };
+        },
+      };
+
+      const pass1 = await runAutoModeStudy(store, study.id, idleAdapter, {
+        maxTurns: 1,
+        pollIntervalMs: 40,
+        onCheckpointSaved: defaultCheckpointEvalHandler,
+      });
+      assert.equal(pass1.checkpoint_evals_dispatched.length, 1);
+
+      // Second controller restart after event replay must not dispatch a second eval job.
+      const pass2 = await runAutoModeStudy(store, study.id, idleAdapter, {
+        maxTurns: 1,
+        pollIntervalMs: 40,
+        onCheckpointSaved: defaultCheckpointEvalHandler,
+      });
+      assert.equal(pass2.checkpoint_evals_dispatched.length, 0);
+      assert.equal(store.list<Job>('jobs').filter(j => j.job_kind === 'eval').length, 1);
+    } finally {
+      store.close();
+    }
+  } finally {
+    if (prevGpuIds === undefined) delete process.env.MLSTACK_GPU_IDS;
+    else process.env.MLSTACK_GPU_IDS = prevGpuIds;
+    rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });

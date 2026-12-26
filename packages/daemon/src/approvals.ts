@@ -235,14 +235,16 @@ function checkOptionalNumberField(
 export class ApprovalBindingStore {
   private readonly entries = new Map<string, StoredApprovalEntry>();
   private readonly ttlMs: number;
+  private readonly now: () => number;
 
-  constructor(options: { ttlMs?: number } = {}) {
+  constructor(options: { ttlMs?: number; now?: () => number } = {}) {
     this.ttlMs = Math.max(50, options.ttlMs ?? DEFAULT_APPROVAL_TTL_MS);
+    this.now = options.now ?? (() => Date.now());
   }
 
   private pruneOld(): void {
     if (this.entries.size <= MAX_STORED_APPROVALS) return;
-    const nowMs = Date.now();
+    const nowMs = this.now();
     for (const [key, entry] of this.entries.entries()) {
       if (entry.expires_ms <= nowMs) {
         this.entries.delete(key);
@@ -269,7 +271,7 @@ export class ApprovalBindingStore {
   } {
     this.pruneOld();
     const approval_id = `appr-${randomBytes(20).toString('hex')}`;
-    const nowMs = Date.now();
+    const nowMs = this.now();
     const expiresMs = nowMs + this.ttlMs;
     const created_at = new Date(nowMs).toISOString();
     const expires_at = new Date(expiresMs).toISOString();
@@ -307,7 +309,7 @@ export class ApprovalBindingStore {
     // Mark single-use immediately (synchronously) before any async/mutation step to block replays and races.
     entry.used = true;
 
-    if (Date.now() > entry.expires_ms) {
+    if (this.now() > entry.expires_ms) {
       throw httpError(409, 'Approval review expired; prepare a fresh review before confirming');
     }
     if (entry.binding.kind !== expectedKind) {
