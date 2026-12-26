@@ -1,7 +1,7 @@
+import { execFileSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import {
   chmodSync,
-  existsSync,
   lstatSync,
   mkdirSync,
   readFileSync,
@@ -9,6 +9,7 @@ import {
   renameSync,
   rmSync,
   writeFileSync,
+  type Stats,
 } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -73,12 +74,25 @@ function sha256Hex(value: string): string {
   return createHash('sha256').update(value).digest('hex');
 }
 
+function lstatOrNull(targetPath: string): Stats | null {
+  try {
+    return lstatSync(targetPath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
 function canonicalExistingAncestor(targetPath: string): string {
   let cur = resolve(targetPath);
-  while (!existsSync(cur)) {
+  while (lstatOrNull(cur) === null) {
     const parent = dirname(cur);
     if (parent === cur) break;
     cur = parent;
+  }
+  const st = lstatOrNull(cur);
+  if (st?.isSymbolicLink()) {
+    throw new Error(`External study grant store ancestor must not be a symlink: ${cur}`);
   }
   try {
     return realpathSync(cur);
@@ -125,9 +139,9 @@ export function resolveExternalGrantStoreDir(projectRoot: string, overrideDir?: 
       `External study grant store resolves inside project-controlled files (refusing ${resolvedDir})`,
     );
   }
-  if (existsSync(resolvedDir)) {
-    const st = lstatSync(resolvedDir);
-    if (st.isSymbolicLink() || !st.isDirectory()) {
+  const dirStat = lstatOrNull(resolvedDir);
+  if (dirStat !== null) {
+    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
       throw new Error(`External study grant store must be a regular non-symlink directory: ${resolvedDir}`);
     }
     const realDir = realpathSync(resolvedDir);
@@ -147,8 +161,8 @@ export function externalGrantFilePath(projectRoot: string, studyId: string, over
 }
 
 function assertNotSymlinkIfExists(filePath: string, label: string): void {
-  if (!existsSync(filePath)) return;
-  const st = lstatSync(filePath);
+  const st = lstatOrNull(filePath);
+  if (st === null) return;
   if (st.isSymbolicLink() || !st.isFile()) {
     throw new Error(`${label} must be a regular non-symlink file: ${filePath}`);
   }
@@ -192,11 +206,14 @@ export function readExternalStudyGrant(
   overrideDir?: string,
 ): { path: string; record: ExternalStudyGrantRecord | null; error?: string } {
   const filePath = externalGrantFilePath(projectRoot, studyId, overrideDir);
-  if (!existsSync(filePath)) {
+  const st = lstatOrNull(filePath);
+  if (st === null) {
     return { path: filePath, record: null };
   }
   try {
-    assertNotSymlinkIfExists(filePath, 'External study grant');
+    if (st.isSymbolicLink() || !st.isFile()) {
+      throw new Error(`External study grant must be a regular non-symlink file: ${filePath}`);
+    }
     const parsed = JSON.parse(readFileSync(filePath, 'utf8')) as ExternalStudyGrantRecord;
     if (!parsed || parsed.version !== 1 || typeof parsed.grant_id !== 'string' || typeof parsed.study_id !== 'string') {
       return { path: filePath, record: null, error: 'Malformed external study grant record' };
@@ -269,7 +286,7 @@ function sameStringArray(a: readonly string[] | null | undefined, b: readonly st
   return arrA.length === arrB.length && arrA.every((v, i) => v === arrB[i]);
 }
 
-function earlierIsoTimestamp(a: string | null | undefined, b: string | null | undefined): string | null {
+export function earlierIsoTimestamp(a: string | null | undefined, b: string | null | undefined): string | null {
   const msA = a ? Date.parse(a) : Number.NaN;
   const msB = b ? Date.parse(b) : Number.NaN;
   if (Number.isFinite(msA) && Number.isFinite(msB)) {
@@ -278,6 +295,19 @@ function earlierIsoTimestamp(a: string | null | undefined, b: string | null | un
   if (Number.isFinite(msA)) return a!;
   if (Number.isFinite(msB)) return b!;
   return null;
+}
+
+function resolveLiveBaseRefSha(projectRoot: string, ref: string | null | undefined): string | null {
+  if (!ref) return null;
+  try {
+    return execFileSync('git', ['rev-parse', '--verify', `${ref}^{commit}`], {
+      cwd: projectRoot,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    }).trim();
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -367,44 +397,48 @@ export function verifyStudyGrantAuthority(
     };
   }
 
-  // If the study has an R2 grant_id OR an external record exists, enforce strict parity between
-  // the external host-side grant store and the project ledger so ledger tampering cannot widen scope.
-  if (cfg.grant_id || ext) {
-    if (!ext) {
-      return {
-        ...baseResult,
-        ok: false,
-        status: 'missing_external_grant',
-        reason: `External study grant record is missing outside project files (${loaded.path}). Re-approve the study to issue a verified host grant.`,
-      };
-    }
-    const mismatches: string[] = [];
-    if (cfg.grant_id && ext.grant_id !== cfg.grant_id) mismatches.push('grant_id');
-    if (ext.host_id !== hostId) mismatches.push('host_id');
-    if (ext.project_root !== realProject) mismatches.push('project_root');
-    if (ext.study_id !== study.id) mismatches.push('study_id');
-    if (ext.protocol_epoch !== (study.protocol_epoch ?? 1)) mismatches.push('protocol_epoch');
-    if (ext.approval_digest !== options.expectedApprovalDigest) mismatches.push('approval_digest');
-    if (ext.immutable_digest !== cfg.immutable_digest) mismatches.push('immutable_digest');
-    if (ext.max_runs !== cfg.max_runs) mismatches.push('max_runs');
-    if (ext.reserved_confirmations !== (cfg.reserved_confirmations ?? 0)) mismatches.push('reserved_confirmations');
-    if (ext.max_wall_time_sec !== cfg.max_wall_time_sec) mismatches.push('max_wall_time_sec');
-    if (ext.max_total_wall_time_sec !== cfg.max_total_wall_time_sec) mismatches.push('max_total_wall_time_sec');
-    if (!sameStringArray(ext.allowed_tools, cfg.allowed_tools ?? [])) mismatches.push('allowed_tools');
-    if ((ext.allowed_device_ids === null) !== (!cfg.allowed_device_ids) || !sameStringArray(ext.allowed_device_ids, cfg.allowed_device_ids)) {
-      mismatches.push('allowed_device_ids');
-    }
-    if (ext.network_isolated !== !(cfg.sandbox?.allow_network ?? false)) mismatches.push('network_isolated');
-    if (ext.isolation_mode !== (cfg.sandbox?.mode ?? 'auto')) mismatches.push('isolation_mode');
+  // Fail closed whenever the host-side external study grant record is missing outside project files.
+  // Never infer autonomous dispatch authority from project-controlled `.mlstack/ledger.db` alone.
+  if (!ext) {
+    return {
+      ...baseResult,
+      ok: false,
+      status: 'missing_external_grant',
+      reason: `External study grant record is missing outside project files (${loaded.path}). Re-approve the study on this host to issue a verified bounded grant.`,
+    };
+  }
 
-    if (mismatches.length > 0) {
-      return {
-        ...baseResult,
-        ok: false,
-        status: 'scope_changed',
-        reason: `Study grant scope differs from host-side external grant record (${mismatches.join(', ')}); re-approve the study.`,
-      };
-    }
+  const mismatches: string[] = [];
+  if (cfg.grant_id && ext.grant_id !== cfg.grant_id) mismatches.push('grant_id');
+  if (ext.host_id !== hostId) mismatches.push('host_id');
+  if (ext.project_root !== realProject) mismatches.push('project_root');
+  if (ext.study_id !== study.id) mismatches.push('study_id');
+  if (ext.protocol_epoch !== (study.protocol_epoch ?? 1)) mismatches.push('protocol_epoch');
+  if (ext.approval_digest !== options.expectedApprovalDigest) mismatches.push('approval_digest');
+  if (ext.immutable_digest !== cfg.immutable_digest) mismatches.push('immutable_digest');
+  if (ext.base_ref && study.base_ref && ext.base_ref !== study.base_ref) mismatches.push('base_ref');
+  if (ext.base_ref_sha && study.base_ref) {
+    const liveSha = resolveLiveBaseRefSha(realProject, study.base_ref);
+    if (!liveSha || liveSha !== ext.base_ref_sha) mismatches.push('base_ref_sha');
+  }
+  if (ext.max_runs !== cfg.max_runs) mismatches.push('max_runs');
+  if (ext.reserved_confirmations !== (cfg.reserved_confirmations ?? 0)) mismatches.push('reserved_confirmations');
+  if (ext.max_wall_time_sec !== cfg.max_wall_time_sec) mismatches.push('max_wall_time_sec');
+  if (ext.max_total_wall_time_sec !== cfg.max_total_wall_time_sec) mismatches.push('max_total_wall_time_sec');
+  if (!sameStringArray(ext.allowed_tools, cfg.allowed_tools ?? [])) mismatches.push('allowed_tools');
+  if ((ext.allowed_device_ids === null) !== (!cfg.allowed_device_ids) || !sameStringArray(ext.allowed_device_ids, cfg.allowed_device_ids)) {
+    mismatches.push('allowed_device_ids');
+  }
+  if (ext.network_isolated !== !(cfg.sandbox?.allow_network ?? false)) mismatches.push('network_isolated');
+  if (ext.isolation_mode !== (cfg.sandbox?.mode ?? 'auto')) mismatches.push('isolation_mode');
+
+  if (mismatches.length > 0) {
+    return {
+      ...baseResult,
+      ok: false,
+      status: 'scope_changed',
+      reason: `Study grant scope differs from host-side external grant record (${mismatches.join(', ')}); re-approve the study.`,
+    };
   }
 
   if (effectiveExpires && Number.isFinite(Date.parse(effectiveExpires)) && nowMs >= Date.parse(effectiveExpires)) {
@@ -412,7 +446,7 @@ export function verifyStudyGrantAuthority(
       ...baseResult,
       ok: false,
       status: 'expired',
-      external_grant_verified: Boolean(ext),
+      external_grant_verified: true,
       reason: `Autonomous study grant expired at ${effectiveExpires}. Re-approve the study to continue.`,
     };
   }
@@ -421,7 +455,7 @@ export function verifyStudyGrantAuthority(
     ...baseResult,
     ok: true,
     status: 'active',
-    external_grant_verified: Boolean(ext),
+    external_grant_verified: true,
     reason: null,
   };
 }

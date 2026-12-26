@@ -184,6 +184,27 @@ test('R2 scoped workspace listing and diff enforce study boundaries, reject path
       assert.throws(() => diffScopedWorkspace(root, { study, path: 'eval.py' }), /outside study mutable_paths/i);
       assert.throws(() => diffScopedWorkspace(root, { path: '../outside' }), /canonical project-relative path/i);
       assert.throws(() => diffScopedWorkspace(root, { path: '.env' }), /protected or secret/i);
+
+      // P1 #5 & P2 #13 regressions: nested secrets (.env, .npmrc, credentials.json) are excluded from unscoped & directory diffs,
+      // and multi-byte UTF-8 truncation never splits a character into U+FFFD!
+      execFileSync('mkdir', ['-p', join(root, 'src')]);
+      writeFileSync(join(root, 'src', '.env'), 'NESTED_SECRET_PLAIN=topsecretvalue\n');
+      writeFileSync(join(root, '.npmrc'), '//registry.npmjs.org/:_authToken=npm_plain_token\n');
+      writeFileSync(join(root, 'credentials.json'), '{"password":"plain-json-password"}\n');
+      writeFileSync(join(root, 'src', 'notes.txt'), 'ok\n');
+      execFileSync('git', ['add', '-f', 'src/.env', '.npmrc', 'credentials.json', 'src/notes.txt'], { cwd: root, stdio: 'ignore' });
+      execFileSync('git', ['commit', '-m', 'add tracked secret fixtures'], { cwd: root, stdio: 'ignore' });
+      writeFileSync(join(root, 'src', '.env'), 'NESTED_SECRET_PLAIN=changed_secret_val\n');
+      writeFileSync(join(root, '.npmrc'), '//registry.npmjs.org/:_authToken=changed_npm_val\n');
+      writeFileSync(join(root, 'credentials.json'), '{"password":"changed-json-password"}\n');
+      writeFileSync(join(root, 'src', 'notes.txt'), `${'αβγδε'.repeat(400)}\n`);
+
+      const unscopedDiff = diffScopedWorkspace(root, { maxBytes: 1025 });
+      assert.doesNotMatch(unscopedDiff.patch, /changed_secret_val/);
+      assert.doesNotMatch(unscopedDiff.patch, /changed_npm_val/);
+      assert.doesNotMatch(unscopedDiff.patch, /changed-json-password/);
+      assert.equal(unscopedDiff.patch_truncated, true);
+      assert.equal(unscopedDiff.patch.includes('\uFFFD'), false, 'UTF-8 truncation must never produce replacement char');
     } finally {
       store.close();
     }

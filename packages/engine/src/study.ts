@@ -33,7 +33,9 @@ import { verifyWorkerIsolation, type SandboxCapabilities, type WorkerIsolationCh
 import { resolveStudyConcurrency, getSlotPoolStatus } from './scheduler.js';
 export { resolveStudyConcurrency, type StudyConcurrencyInfo } from './scheduler.js';
 import {
+  earlierIsoTimestamp,
   generateGrantId,
+  readExternalStudyGrant,
   revokeExternalStudyGrant,
   verifyStudyGrantAuthority,
   writeExternalStudyGrant,
@@ -2387,6 +2389,7 @@ export function prepareAutonomousRun(
     runPurpose: input.purpose ?? null,
     nowMs: options.nowMs,
     grantStoreDir: options.grantStoreDir,
+    forceIsolationProbe: !options.sandboxCapabilities && study.config?.sandbox?.mode === 'required',
     sandboxCapabilities: options.sandboxCapabilities,
   });
   const config = study.config!;
@@ -2426,12 +2429,38 @@ export function prepareAutonomousRun(
   const currentEpoch = study.protocol_epoch ?? 1;
   const parentId = input.parent_run_id ?? input.baseline_run_id ?? study.root_run_id ?? null;
   let baseRef = study.base_ref!;
+  let parentRun: Run | null = null;
   if (parentId) {
-    const parent = store.run(parentId);
+    parentRun = store.run(parentId);
     // Only branch from parent's worktree if it belongs to the same protocol_epoch;
     // after an unlock bump, branch from the updated study.base_ref so immutable_paths match!
-    if ((parent.protocol_epoch ?? 1) === currentEpoch && parent.worktree_branch && gitRefExists(store.root, parent.worktree_branch)) {
-      baseRef = parent.worktree_branch;
+    if ((parentRun.protocol_epoch ?? 1) === currentEpoch && parentRun.worktree_branch && gitRefExists(store.root, parentRun.worktree_branch)) {
+      baseRef = parentRun.worktree_branch;
+    }
+  }
+
+  // Prevent agents from spoofing purpose="confirmation" with new code/parameter mutations
+  // to spend confirmation-reserved launches on ordinary exploration.
+  if (!isStandaloneEval && (config.reserved_confirmations ?? 0) > 0 && input.purpose === 'confirmation') {
+    if (!parentRun) {
+      throw new Error(
+        'Confirmation runs in a study with reserved_confirmations must reference an existing parent_run_id.',
+      );
+    }
+    if (options.patch && options.patch.trim()) {
+      throw new Error(
+        'Confirmation runs cannot introduce new mutable-file edits when reserved_confirmations is configured; use purpose="exploration" instead.',
+      );
+    }
+    const parentParams = parentRun.spec.parameters ?? {};
+    const nextParams = input.parameters ?? {};
+    const keys = new Set([...Object.keys(parentParams), ...Object.keys(nextParams)]);
+    for (const key of keys) {
+      if (!Object.is(parentParams[key], nextParams[key])) {
+        throw new Error(
+          `Confirmation runs cannot mutate parameter "${key}" relative to parent ${parentRun.id} when reserved_confirmations is configured; use purpose="exploration" instead.`,
+        );
+      }
     }
   }
 
@@ -2869,12 +2898,32 @@ export function approveStudyUnlock(
       current.adopted_baseline_run_id = null;
       current.baseline_run_ids = null;
       current.config!.immutable_digest = newDigest;
-      const unlockApprovedAt = now();
-      current.config!.approved_at = unlockApprovedAt;
-      const updatedDigest = studyApprovalDigest(current);
-      current.config!.approval_digest = updatedDigest;
-      // Refresh external study grant for the newly approved protocol epoch (preserving existing expiry if set).
-      if (current.config!.grant_id || !current.config!.grant_revoked_at) {
+      const unlockNowMs = Date.now();
+      const unlockApprovedAt = new Date(unlockNowMs).toISOString();
+      const priorExternal = readExternalStudyGrant(store.root, current.id, options?.grantStoreDir);
+      const priorRevoked = Boolean(priorExternal.record?.revoked_at || current.config!.grant_revoked_at);
+      const effectivePriorExpiry = earlierIsoTimestamp(
+        priorExternal.record?.expires_at,
+        current.config!.grant_expires_at ?? current.config!.expires_at ?? null,
+      );
+      const priorExpired = Boolean(
+        effectivePriorExpiry &&
+          Number.isFinite(Date.parse(effectivePriorExpiry)) &&
+          unlockNowMs >= Date.parse(effectivePriorExpiry),
+      );
+      const priorActiveApproved = Boolean(
+        current.config!.approved_at &&
+          current.config!.approval_digest &&
+          priorExternal.record &&
+          !priorExternal.error &&
+          !priorRevoked &&
+          !priorExpired,
+      );
+
+      if (priorActiveApproved) {
+        current.config!.approved_at = unlockApprovedAt;
+        const updatedDigest = studyApprovalDigest(current);
+        current.config!.approval_digest = updatedDigest;
         const refreshedGrantId = generateGrantId();
         const grantRecord: ExternalStudyGrantRecord = {
           version: 1,
@@ -2888,7 +2937,7 @@ export function approveStudyUnlock(
           base_ref: current.base_ref!,
           base_ref_sha: newBaseSha,
           approved_at: unlockApprovedAt,
-          expires_at: current.config!.grant_expires_at ?? current.config!.expires_at ?? null,
+          expires_at: effectivePriorExpiry,
           revoked_at: null,
           revoked_reason: null,
           revoked_by: null,
@@ -2904,8 +2953,17 @@ export function approveStudyUnlock(
         };
         writeExternalStudyGrant(store.root, grantRecord, options?.grantStoreDir);
         current.config!.grant_id = refreshedGrantId;
+        current.config!.grant_expires_at = effectivePriorExpiry;
         current.config!.grant_revoked_at = null;
         current.config!.grant_revoked_reason = null;
+      } else {
+        // Never silently resurrect a revoked, expired, or unapproved study grant on protocol unlock.
+        current.config!.approved_at = null;
+        current.config!.approval_digest = null;
+        if (priorExternal.record?.revoked_at && !current.config!.grant_revoked_at) {
+          current.config!.grant_revoked_at = priorExternal.record.revoked_at;
+          current.config!.grant_revoked_reason = priorExternal.record.revoked_reason;
+        }
       }
       current.pending_unlock = null;
       if (current.status === 'paused_awaiting_approval') {

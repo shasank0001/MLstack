@@ -219,6 +219,32 @@ test('mlctl mcp stdio enforces tool allowlist, stdout purity, project_root pin, 
       assert.equal((res.result as { isError: boolean }).isError, true, `Expected rejection for root ${badRoot}`);
     }
 
+    // 3b. R2 scoped read-only workspace tools (mlstack_workspace_files & mlstack_workspace_diff) over stdio JSON-RPC
+    const wsFilesRes = await client.request('tools/call', {
+      name: 'mlstack_workspace_files',
+      arguments: { project_root: project, scope: 'all' },
+    });
+    const wsFilesResult = wsFilesRes.result as {
+      isError: boolean;
+      structuredContent: { files: Array<{ path: string }> };
+    };
+    assert.equal(wsFilesResult.isError, false);
+    assert.equal(
+      wsFilesResult.structuredContent.files.some(f => f.path === '.env' || f.path.includes('.mlstack')),
+      false,
+      'mlstack_workspace_files must exclude .env and .mlstack',
+    );
+    const wsDiffRes = await client.request('tools/call', {
+      name: 'mlstack_workspace_diff',
+      arguments: { project_root: project },
+    });
+    const wsDiffResult = wsDiffRes.result as {
+      isError: boolean;
+      structuredContent: { untrusted_output: boolean; patch: string };
+    };
+    assert.equal(wsDiffResult.isError, false);
+    assert.equal(wsDiffResult.structuredContent.untrusted_output, true);
+
     // 4. Create interactive study & propose run
     const created = await client.request('tools/call', {
       name: 'mlstack_study_create',

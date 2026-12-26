@@ -654,8 +654,10 @@ export class CodexAppServerAdapter implements AgentAdapter {
           if (itemType === 'commandExecution' && !request.permissions.allow_execution) {
             const cmdLabel = extractCommandString(item);
             policyViolation = `Codex attempted unapproved command execution ("${sanitizeDiagnosticText(cmdLabel, 80)}") bypassing MLStack host policy.`;
+            const callId = typeof item.id === 'string' ? item.id : undefined;
             emit({
               type: 'permission',
+              ...(callId ? { callId } : {}),
               action: `execute:${cmdLabel}`,
               allowed: false,
               reason: policyViolation,
@@ -688,6 +690,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
                 : 'Codex attempted a file change without host approval.';
               emit({
                 type: 'permission',
+                ...(callId ? { callId } : {}),
                 action: decision.action,
                 allowed: false,
                 reason: policyViolation,
@@ -774,9 +777,16 @@ export class CodexAppServerAdapter implements AgentAdapter {
             request.permissions,
             request.worktreeDir,
           );
+          const reqCallId =
+            typeof rec.itemId === 'string'
+              ? rec.itemId
+              : typeof rec.callId === 'string'
+                ? rec.callId
+                : undefined;
           emit({
             type: 'permission',
             requestId: reqId,
+            ...(reqCallId ? { callId: reqCallId } : {}),
             action: decision.action,
             allowed: decision.allowed,
             reason: decision.reason,
@@ -808,9 +818,16 @@ export class CodexAppServerAdapter implements AgentAdapter {
                   : null;
             if (approvedId) approvedItemIds.add(approvedId);
           }
+          const reqCallId =
+            typeof rec.itemId === 'string'
+              ? rec.itemId
+              : typeof rec.callId === 'string'
+                ? rec.callId
+                : undefined;
           emit({
             type: 'permission',
             requestId: reqId,
+            ...(reqCallId ? { callId: reqCallId } : {}),
             action: decision.action,
             allowed: decision.allowed,
             reason: decision.reason,

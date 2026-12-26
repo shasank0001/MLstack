@@ -6,19 +6,24 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import {
   approveAutonomousStudy,
+  approveStudyUnlock,
   approveWithOutcome,
   assertAutonomousStudyReady,
   createAutonomousStudy,
   createStudy,
   evaluateStudyReadiness,
   externalGrantFilePath,
+  formatRemoteChallengeReview,
   getStudyAuthorityStatus,
   launch,
+  mintRemoteApprovalChallenge,
   prepareAutonomousRun,
   prepareStudyApproval,
   propose,
+  proposeStudyUnlock,
   readExternalStudyGrant,
   resolveExternalGrantStoreDir,
+  resolveStudyConcurrency,
   revokeStudyGrant,
   stopStudy,
   Store,
@@ -171,7 +176,14 @@ test('R2 bounded study review, external grant store outside project, tamper resi
     symlinkSync(root, linkInside);
     assert.throws(
       () => resolveExternalGrantStoreDir(root, linkInside),
-      /non-symlink directory|inside project-controlled files/i,
+      /symlink|inside project-controlled files/i,
+    );
+    // Dangling symlink pointing inside project files is ALSO refused (P1 #6).
+    const danglingLink = join(grantsDir, 'dangling-escape');
+    symlinkSync(join(root, 'nonexistent-grants'), danglingLink);
+    assert.throws(
+      () => resolveExternalGrantStoreDir(root, danglingLink),
+      /non-symlink|symlink|inside project-controlled files/i,
     );
 
     const study = createAutonomousStudy(store, {
@@ -255,8 +267,73 @@ test('R2 bounded study review, external grant store outside project, tamper resi
     restored.config!.max_runs = savedMaxRuns;
     store.put('studies', restored);
 
+    // Ledger tamper attempt #2 (stripping grant_id & forging approval on a study without an external grant) MUST fail closed (P0 #1)!
+    const forgedStudy = createAutonomousStudy(store, {
+      title: 'Forged Ledger Study',
+      hypothesis: 'No external grant exists',
+      command_template: [process.execPath, 'train.mjs'],
+      metric: 'val_acc',
+      direction: 'maximize',
+      protocol: { dataset: 'cifar10-v1', split: 'val', evaluation: 'eval-v1' },
+      immutable_paths: ['eval.mjs'],
+      mutable_paths: ['train.mjs'],
+      max_runs: 5,
+      max_wall_time_sec: 30,
+      max_total_wall_time_sec: 300,
+    });
+    const preparedForged = prepareStudyApproval(store, forgedStudy.id, { sandboxCapabilities: GOOD_SANDBOX });
+    const rawForged = store.study(forgedStudy.id);
+    rawForged.config!.approved_at = new Date(t0).toISOString();
+    rawForged.config!.approval_digest = preparedForged.approvalDigest;
+    rawForged.config!.grant_id = null;
+    store.put('studies', rawForged);
+    const forgedAuth = getStudyAuthorityStatus(store, forgedStudy.id, {
+      nowMs: t0 + 1000,
+      grantStoreDir: grantsDir,
+      sandboxCapabilities: GOOD_SANDBOX,
+    });
+    assert.equal(forgedAuth?.grant_status, 'missing_external_grant');
+    assert.throws(
+      () =>
+        assertAutonomousStudyReady(store, store.study(forgedStudy.id), {
+          checkNewRunCap: true,
+          nowMs: t0 + 1000,
+          grantStoreDir: grantsDir,
+          sandboxCapabilities: GOOD_SANDBOX,
+        }),
+      /External study grant record is missing/i,
+    );
+
+    // Remote study_approve challenge includes protocol data/eval and isolation info (P2 #11).
+    const mintedStudyChallenge = mintRemoteApprovalChallenge(store, {
+      action: 'study_approve',
+      targetId: study.id,
+    });
+    const remoteReviewText = formatRemoteChallengeReview(mintedStudyChallenge.challenge);
+    assert.match(remoteReviewText, /Data & Eval:\s+dataset=cifar10-v1, split=val, evaluation=eval-v1/);
+    assert.match(remoteReviewText, /Isolation Mode:\s+required/);
+
+    // allowed_device_ids with no matching GPUs fails closed (P1 #8).
+    const noMatchConcurrency = resolveStudyConcurrency(study.config, { availableGpuIds: [] });
+    assert.equal(noMatchConcurrency.effective_max_concurrent_runs, 0);
+    const prevGpuEnv = process.env.MLSTACK_GPU_IDS;
+    process.env.MLSTACK_GPU_IDS = 'none';
+    try {
+      const noGpuReadiness = evaluateStudyReadiness(store, study.id, {
+        nowMs: t0 + 1000,
+        grantStoreDir: grantsDir,
+        sandboxCapabilities: GOOD_SANDBOX,
+      });
+      assert.equal(noGpuReadiness.can_start_auto_mode, false);
+      assert.equal(noGpuReadiness.checks.find(c => c.id === 'concurrency_and_gpus')?.status, 'fail');
+    } finally {
+      if (prevGpuEnv === undefined) delete process.env.MLSTACK_GPU_IDS;
+      else process.env.MLSTACK_GPU_IDS = prevGpuEnv;
+    }
+
     // Reserved confirmations enforcement: 2 exploration runs succeed, 3rd exploration run blocked,
-    // while 2 confirmation runs succeed!
+    // spoofing confirmation with a new patch or missing parent is blocked (P1 #9),
+    // while 2 legitimate confirmation runs referencing r1 succeed!
     const r1 = prepareAutonomousRun(
       store,
       study.id,
@@ -280,10 +357,37 @@ test('R2 bounded study review, external grant store outside project, tamper resi
         ),
       /reserves 2 remaining launch\(es\) for confirmation/i,
     );
+    // Spoofed confirmation without parent_run_id -> rejected!
+    assert.throws(
+      () =>
+        prepareAutonomousRun(
+          store,
+          study.id,
+          { name: 'spoof-no-parent', purpose: 'confirmation', seed: 10 },
+          { nowMs: t0 + 3500, grantStoreDir: grantsDir, sandboxCapabilities: GOOD_SANDBOX },
+        ),
+      /must reference an existing parent_run_id/i,
+    );
+    // Spoofed confirmation carrying a new code patch -> rejected!
+    assert.throws(
+      () =>
+        prepareAutonomousRun(
+          store,
+          study.id,
+          { name: 'spoof-with-patch', purpose: 'confirmation', parent_run_id: r1.id, seed: 10 },
+          {
+            patch: 'diff --git a/train.mjs b/train.mjs\n--- a/train.mjs\n+++ b/train.mjs\n@@ -1 +1 @@\n-a\n+b\n',
+            nowMs: t0 + 3600,
+            grantStoreDir: grantsDir,
+            sandboxCapabilities: GOOD_SANDBOX,
+          },
+        ),
+      /cannot introduce new mutable-file edits/i,
+    );
     const c1 = prepareAutonomousRun(
       store,
       study.id,
-      { name: 'conf-1', purpose: 'confirmation', seed: 10 },
+      { name: 'conf-1', purpose: 'confirmation', parent_run_id: r1.id, seed: 10 },
       { nowMs: t0 + 4000, grantStoreDir: grantsDir, sandboxCapabilities: GOOD_SANDBOX },
     );
     assert.ok(c1.id);
@@ -301,7 +405,7 @@ test('R2 bounded study review, external grant store outside project, tamper resi
         prepareAutonomousRun(
           store,
           study.id,
-          { name: 'conf-after-expiry', purpose: 'confirmation', seed: 11 },
+          { name: 'conf-after-expiry', purpose: 'confirmation', parent_run_id: r1.id, seed: 11 },
           { nowMs: t0 + 3600_000, grantStoreDir: grantsDir, sandboxCapabilities: GOOD_SANDBOX },
         ),
       /grant expired/i,
@@ -313,7 +417,7 @@ test('R2 bounded study review, external grant store outside project, tamper resi
         prepareAutonomousRun(
           store,
           study.id,
-          { name: 'conf-no-bwrap', purpose: 'confirmation', seed: 12 },
+          { name: 'conf-no-bwrap', purpose: 'confirmation', parent_run_id: r1.id, seed: 12 },
           { nowMs: t0 + 5000, grantStoreDir: grantsDir, sandboxCapabilities: NO_SANDBOX },
         ),
       /requires Linux sandbox/i,
@@ -330,18 +434,18 @@ test('R2 bounded study review, external grant store outside project, tamper resi
     const c2 = prepareAutonomousRun(
       store,
       study.id,
-      { name: 'conf-2', purpose: 'confirmation', seed: 13 },
+      { name: 'conf-2', purpose: 'confirmation', parent_run_id: r1.id, seed: 13 },
       { nowMs: t0 + 5000, grantStoreDir: grantsDir, sandboxCapabilities: GOOD_SANDBOX },
     );
     assert.ok(c2.id);
 
-    // Concurrent-style 5th request hits atomic max_runs cap cleanly.
+    // 5th request hits atomic max_runs cap cleanly.
     assert.throws(
       () =>
         prepareAutonomousRun(
           store,
           study.id,
-          { name: 'conf-overflow', purpose: 'confirmation', seed: 14 },
+          { name: 'conf-overflow', purpose: 'confirmation', parent_run_id: r1.id, seed: 14 },
           { nowMs: t0 + 6000, grantStoreDir: grantsDir, sandboxCapabilities: GOOD_SANDBOX },
         ),
       /reached max_runs cap/i,
@@ -422,6 +526,107 @@ test('R2 revoke vs stop semantics: revoking future dispatch lets active detached
     // Contrast with stopStudy: transitions study to terminal 'stopped'.
     const stopped = stopStudy(store, study.id, 'Researcher finished study');
     assert.equal(stopped.status, 'stopped');
+  } finally {
+    store.close();
+    if (prevGrantsEnv === undefined) delete process.env.MLSTACK_GRANTS_DIR;
+    else process.env.MLSTACK_GRANTS_DIR = prevGrantsEnv;
+    cleanup();
+  }
+});
+
+test('R2 Neon regressions: approveStudyUnlock never resurrects revoked grants and concurrent dispatch never overspends max_runs', async () => {
+  const { root, grantsDir, cleanup } = makeProject();
+  const prevGrantsEnv = process.env.MLSTACK_GRANTS_DIR;
+  process.env.MLSTACK_GRANTS_DIR = grantsDir;
+  const store = new Store(root);
+  try {
+    // 1. approveStudyUnlock on a revoked grant MUST NOT resurrect autonomous authority (P0 #2).
+    const study = createAutonomousStudy(store, {
+      title: 'Unlock Revoked Guard',
+      hypothesis: 'Unlocking eval.mjs must not un-revoke a revoked grant',
+      command_template: [process.execPath, 'train.mjs'],
+      metric: 'val_acc',
+      direction: 'maximize',
+      protocol: { dataset: 'ds-v1', split: 'val', evaluation: 'eval-v1' },
+      immutable_paths: ['eval.mjs'],
+      mutable_paths: ['train.mjs'],
+      max_runs: 3,
+      max_wall_time_sec: 30,
+      max_total_wall_time_sec: 120,
+      sandbox: { mode: 'off' },
+    });
+    approveAutonomousStudy(store, study.id, undefined, { grantStoreDir: grantsDir });
+    revokeStudyGrant(store, study.id, { reason: 'Revoked before unlock', grantStoreDir: grantsDir });
+
+    const patchFile = join(root, 'unlock.patch');
+    writeFileSync(
+      patchFile,
+      [
+        'diff --git a/eval.mjs b/eval.mjs',
+        '--- a/eval.mjs',
+        '+++ b/eval.mjs',
+        '@@ -1 +1 @@',
+        '-// immutable evaluator',
+        '+// immutable evaluator v2',
+        '',
+      ].join('\n'),
+    );
+    proposeStudyUnlock(store, study.id, 'unlock.patch', 'Fix evaluator bug', 'researcher');
+    rmSync(patchFile, { force: true });
+    const unlocked = approveStudyUnlock(store, study.id, undefined, { grantStoreDir: grantsDir });
+    assert.equal(unlocked.new_epoch, 2);
+    assert.equal(unlocked.study.config?.approved_at, null, 'revoked grant must remain unapproved after unlock');
+    assert.equal(unlocked.study.config?.approval_digest, null);
+    assert.throws(
+      () => prepareAutonomousRun(store, study.id, { name: 'post-unlock-blocked', seed: 1 }, { grantStoreDir: grantsDir }),
+      /revoked/i,
+    );
+
+    // 2. Concurrent dispatch calls racing against max_runs=2 never overspend cap (P2 #14).
+    const raceStudy = createAutonomousStudy(store, {
+      title: 'Concurrent Dispatch Race',
+      hypothesis: 'SQLite BEGIN IMMEDIATE enforces max_runs under concurrent dispatches',
+      command_template: [process.execPath, 'train.mjs'],
+      metric: 'val_acc',
+      direction: 'maximize',
+      protocol: { dataset: 'ds-v1', split: 'val', evaluation: 'eval-v1' },
+      immutable_paths: ['eval.mjs'],
+      mutable_paths: ['train.mjs'],
+      max_runs: 2,
+      max_wall_time_sec: 30,
+      max_total_wall_time_sec: 120,
+      sandbox: { mode: 'off' },
+    });
+    approveAutonomousStudy(store, raceStudy.id, undefined, { grantStoreDir: grantsDir });
+
+    const attempts = await Promise.allSettled(
+      [1, 2, 3, 4].map(
+        i =>
+          new Promise<string>((resolveAttempt, rejectAttempt) => {
+            setImmediate(() => {
+              const s2 = new Store(root);
+              try {
+                const run = prepareAutonomousRun(
+                  s2,
+                  raceStudy.id,
+                  { name: `race-${i}`, purpose: 'exploration', seed: i },
+                  { grantStoreDir: grantsDir },
+                );
+                resolveAttempt(run.id);
+              } catch (err) {
+                rejectAttempt(err);
+              } finally {
+                s2.close();
+              }
+            });
+          }),
+      ),
+    );
+    const succeeded = attempts.filter(a => a.status === 'fulfilled');
+    const rejected = attempts.filter(a => a.status === 'rejected');
+    assert.equal(succeeded.length, 2, 'exactly max_runs=2 concurrent dispatches may succeed');
+    assert.equal(rejected.length, 2, 'remaining concurrent dispatches must fail atomically');
+    assert.equal(store.runsForStudy(raceStudy.id).length, 2);
   } finally {
     store.close();
     if (prevGrantsEnv === undefined) delete process.env.MLSTACK_GRANTS_DIR;

@@ -431,7 +431,21 @@ export function evaluateStudyReadiness(
   }
 
   // 8. GPU slots / concurrency config
-  if (concurrency.note) {
+  if (concurrency.effective_max_concurrent_runs <= 0) {
+    checks.push({
+      id: 'concurrency_and_gpus',
+      label: 'GPU slots & concurrency',
+      status: 'fail',
+      message: concurrency.note ?? 'No matching execution devices available for this study.',
+      remediation: 'Verify GPU availability on this host or update allowed_device_ids in a new Study Contract.',
+      details: {
+        mode: concurrency.mode,
+        available_device_ids: concurrency.available_device_ids,
+        configured_max_concurrent_runs: concurrency.configured_max_concurrent_runs,
+        effective_max_concurrent_runs: concurrency.effective_max_concurrent_runs,
+      },
+    });
+  } else if (concurrency.note) {
     checks.push({
       id: 'concurrency_and_gpus',
       label: 'GPU slots & concurrency',
@@ -466,6 +480,7 @@ export function evaluateStudyReadiness(
   // 9. Worker isolation inside launch environment (blocks required mode; explicitly surfaces degraded legacy auto)
   const isolation = verifyWorkerIsolation(study, {
     capabilities: options.sandboxCapabilities,
+    forceProbe: !options.sandboxCapabilities && study.config?.sandbox?.mode === 'required',
   });
   if (study.mode === 'autonomous') {
     if (!isolation.ok) {

@@ -11,15 +11,21 @@ export interface SandboxCapabilities {
   systemdError?: string;
 }
 
+const SANDBOX_PROBE_CACHE_TTL_MS = 5_000;
 let cachedCaps: SandboxCapabilities | null = null;
+let cachedCapsAtMs = 0;
 
 export function resetSandboxProbeCache(): void {
   cachedCaps = null;
+  cachedCapsAtMs = 0;
 }
 
 /** Probe whether unprivileged Linux `bwrap` (with `--unshare-net`) and `systemd-run --user --scope` work on this host. */
 export function probeSandboxCapabilities(force = false): SandboxCapabilities {
-  if (cachedCaps && !force) return cachedCaps;
+  const nowMs = Date.now();
+  if (cachedCaps && !force && nowMs - cachedCapsAtMs < SANDBOX_PROBE_CACHE_TTL_MS) {
+    return cachedCaps;
+  }
   let bwrap = false;
   let bwrapNet = false;
   let systemdScope = false;
@@ -59,6 +65,7 @@ export function probeSandboxCapabilities(force = false): SandboxCapabilities {
   }
 
   cachedCaps = { bwrap, bwrapNet, systemdScope, bwrapError, systemdError };
+  cachedCapsAtMs = Date.now();
   return cachedCaps;
 }
 

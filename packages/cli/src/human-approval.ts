@@ -116,8 +116,19 @@ export function classifyZenityApprovalExit(
 
 /** Present the complete review as plain text and return a structured HumanApprovalDecision. */
 export async function invokeTrustedGuiApprovalDecision(message: string): Promise<HumanApprovalDecision> {
-  const env = buildSanitizedGuiEnv();
-  const child = spawn(trustedZenity(), [
+  let env: NodeJS.ProcessEnv;
+  let zenityPath: string;
+  try {
+    env = buildSanitizedGuiEnv();
+    zenityPath = trustedZenity();
+  } catch (error) {
+    return {
+      outcome: 'display_failed',
+      exit_code: null,
+      reason: error instanceof Error ? error.message : String(error),
+    };
+  }
+  const child = spawn(zenityPath, [
     '--text-info',
     '--title=MLStack Approval',
     '--width=840',
@@ -174,35 +185,88 @@ export async function invokeTrustedGuiApproval(message: string): Promise<boolean
   return decision.outcome === 'approved';
 }
 
+export interface TrustedPasswordPromptResult {
+  outcome: 'entered' | 'refused' | 'expired' | 'cancelled' | 'display_failed';
+  passphrase: string | null;
+  reason?: string;
+}
+
+/** Prompt the local human for a private-key passphrase with distinct refusal vs expiry outcomes. */
+export async function invokeTrustedGuiPasswordPromptDecision(
+  title = 'MLStack Approver Key Passphrase',
+): Promise<TrustedPasswordPromptResult> {
+  let env: NodeJS.ProcessEnv;
+  let zenityPath: string;
+  try {
+    env = buildSanitizedGuiEnv();
+    zenityPath = trustedZenity();
+  } catch (error) {
+    return {
+      outcome: 'display_failed',
+      passphrase: null,
+      reason: error instanceof Error ? error.message : String(error),
+    };
+  }
+  const child = spawn(
+    zenityPath,
+    ['--password', `--title=${title}`, '--timeout=120'],
+    { cwd: '/', env, stdio: ['ignore', 'pipe', 'ignore'] },
+  );
+  return new Promise((resolve) => {
+    const chunks: Buffer[] = [];
+    let settled = false;
+    let timedOutHard = false;
+    const finish = (res: TrustedPasswordPromptResult) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(deadline);
+      resolve(res);
+    };
+    child.stdout.on('data', (chunk: Buffer) => chunks.push(chunk));
+    const deadline = setTimeout(() => {
+      timedOutHard = true;
+      child.kill('SIGKILL');
+    }, 125_000);
+    deadline.unref();
+    child.once('error', error => {
+      finish({
+        outcome: 'display_failed',
+        passphrase: null,
+        reason: error instanceof Error ? error.message : String(error),
+      });
+    });
+    child.once('close', (code, signal) => {
+      if (timedOutHard) {
+        finish({ outcome: 'expired', passphrase: null, reason: 'Passphrase prompt expired.' });
+        return;
+      }
+      if (code === 0 && !signal) {
+        const text = Buffer.concat(chunks).toString('utf8').replace(/\r?\n$/, '');
+        finish({ outcome: 'entered', passphrase: text });
+      } else if (!signal && code === 1) {
+        finish({ outcome: 'refused', passphrase: null, reason: 'Passphrase prompt cancelled by user.' });
+      } else if (!signal && code === 5) {
+        finish({ outcome: 'expired', passphrase: null, reason: 'Passphrase prompt timed out and expired.' });
+      } else if (signal === 'SIGINT' || signal === 'SIGTERM') {
+        finish({ outcome: 'cancelled', passphrase: null, reason: `Passphrase prompt interrupted (${signal}).` });
+      } else {
+        finish({
+          outcome: 'display_failed',
+          passphrase: null,
+          reason: 'Passphrase prompt could not complete via /usr/bin/zenity.',
+        });
+      }
+    });
+  });
+}
+
 /** Prompt the local human for a private-key passphrase using trusted system Zenity. */
 export async function invokeTrustedGuiPasswordPrompt(
   title = 'MLStack Approver Key Passphrase',
 ): Promise<string | null> {
-  const env = buildSanitizedGuiEnv();
-  const child = spawn(
-    trustedZenity(),
-    ['--password', `--title=${title}`, '--timeout=120'],
-    { cwd: '/', env, stdio: ['ignore', 'pipe', 'ignore'] },
-  );
-  return new Promise((resolve, reject) => {
-    const chunks: Buffer[] = [];
-    child.stdout.on('data', (chunk: Buffer) => chunks.push(chunk));
-    const deadline = setTimeout(() => child.kill('SIGKILL'), 125_000);
-    deadline.unref();
-    child.once('error', error => {
-      clearTimeout(deadline);
-      reject(error);
-    });
-    child.once('close', (code, signal) => {
-      clearTimeout(deadline);
-      if (code === 0 && !signal) {
-        const text = Buffer.concat(chunks).toString('utf8').replace(/\r?\n$/, '');
-        resolve(text);
-      } else if (!signal && (code === 1 || code === 5)) {
-        resolve(null);
-      } else {
-        reject(new Error('Passphrase prompt could not complete via /usr/bin/zenity.'));
-      }
-    });
-  });
+  const res = await invokeTrustedGuiPasswordPromptDecision(title);
+  if (res.outcome === 'display_failed') {
+    throw new Error(res.reason || 'Passphrase prompt could not complete via /usr/bin/zenity.');
+  }
+  return res.outcome === 'entered' ? res.passphrase : null;
 }

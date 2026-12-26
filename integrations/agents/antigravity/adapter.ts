@@ -310,6 +310,7 @@ export class AntigravityAcpAdapter implements AgentAdapter {
           emit({
             type: 'permission',
             requestId: reqId,
+            ...(permParams.toolCall?.toolCallId ? { callId: permParams.toolCall.toolCallId } : {}),
             action,
             allowed: false,
             reason: 'Turn was cancelled or timed out before permission decision',
@@ -348,6 +349,7 @@ export class AntigravityAcpAdapter implements AgentAdapter {
         emit({
           type: 'permission',
           requestId: reqId,
+          ...(permParams.toolCall?.toolCallId ? { callId: permParams.toolCall.toolCallId } : {}),
           action: hostDecision.action,
           allowed,
           reason,

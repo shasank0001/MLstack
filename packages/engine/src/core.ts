@@ -220,7 +220,10 @@ export async function approveWithOutcome(
   if (decision.outcome !== 'approved') {
     recordNonApprovedRunOutcome(store, runId, digest, decision);
     if (decision.outcome === 'display_failed') {
-      throw new Error(decision.reason || 'The approval dialog could not display and confirm the complete review.');
+      throw Object.assign(
+        new Error(decision.reason || 'The approval dialog could not display and confirm the complete review.'),
+        { outcome: 'display_failed' as const },
+      );
     }
     return {
       approved: false,

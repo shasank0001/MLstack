@@ -208,6 +208,63 @@ test('R2 independent provider audit detects direct provider tools outside ACP ca
     assert.equal(directAudit.disallowed_tool_calls.length, 2);
     assert.ok(directAudit.remedy);
 
+    // 1b. P0 #4 regressions:
+    // (a) Compliant ACP denial (pending tool_call + denied permission + no execution) is NOT a false positive!
+    const compliantDenialAudit = auditProviderTurnActions(
+      [
+        { type: 'tool_call', callId: 'acp-deny-1', name: 'bash', status: 'pending', timestamp: new Date().toISOString() },
+        { type: 'permission', callId: 'acp-deny-1', action: 'execute:bash', allowed: false, reason: 'Blocked', timestamp: new Date().toISOString() },
+        { type: 'tool_result', callId: 'acp-deny-1', name: 'bash', output: { status: 'cancelled' }, timestamp: new Date().toISOString() },
+      ],
+      {
+        permissions: {
+          mode: 'act',
+          mutable_paths: ['train.mjs'],
+          immutable_paths: ['eval.mjs'],
+          allow_execution: false,
+        },
+        allowedTools: [],
+      },
+    );
+    assert.equal(compliantDenialAudit.ok, true, 'compliant ACP denial must not trigger false-positive provider ban');
+
+    // (b) Keyed approved write (callId w1) must NOT grant a free unkeyed credit to unmediated write (callId w2)!
+    const doubleCreditAudit = auditProviderTurnActions(
+      [
+        { type: 'permission', callId: 'w1', action: 'write:train.mjs', allowed: true, reason: 'Allowed', timestamp: new Date().toISOString() },
+        { type: 'tool_call', callId: 'w1', name: 'write_file', status: 'completed', timestamp: new Date().toISOString() },
+        { type: 'tool_call', callId: 'w2', name: 'write_file', status: 'completed', timestamp: new Date().toISOString() },
+      ],
+      {
+        permissions: {
+          mode: 'act',
+          mutable_paths: ['train.mjs'],
+          immutable_paths: ['eval.mjs'],
+          allow_execution: false,
+        },
+      },
+    );
+    assert.equal(doubleCreditAudit.ok, false, 'keyed approval must not leak an unkeyed write credit');
+    assert.equal(doubleCreditAudit.unmediated_tool_calls.length, 1);
+    assert.equal(doubleCreditAudit.unmediated_tool_calls[0]?.call_id, 'w2');
+
+    // (c) Direct unmediated provider read_file outside scoped MLStack MCP tools is flagged!
+    const unmediatedReadAudit = auditProviderTurnActions(
+      [
+        { type: 'tool_call', callId: 'r-direct', name: 'read_file', input: { path: '.env' }, timestamp: new Date().toISOString() },
+      ],
+      {
+        permissions: {
+          mode: 'discuss',
+          mutable_paths: [],
+          immutable_paths: ['eval.mjs'],
+          allow_execution: false,
+        },
+      },
+    );
+    assert.equal(unmediatedReadAudit.ok, false, 'unmediated direct provider read_file must be flagged');
+    assert.equal(unmediatedReadAudit.unmediated_tool_calls[0]?.action_kind, 'read');
+
     // 2. End-to-end Auto Mode stops with provider_capability_violation and dispatches ZERO runs.
     const events: AutoModeEvent[] = [];
     let violationRecorded = false;

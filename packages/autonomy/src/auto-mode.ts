@@ -228,6 +228,7 @@ function isStudyExecutable(
     if (!grant.ok) return false;
     const isolation = verifyWorkerIsolation(study, {
       capabilities: options.sandboxCapabilities,
+      forceProbe: !options.sandboxCapabilities && study.config.sandbox?.mode === 'required',
     });
     if (!isolation.ok) return false;
   }
@@ -590,7 +591,9 @@ export async function runAutoModeStudy(
         const usage = studyBudgetUsage(store, studyId);
         if (usage.total_wall_time_sec >= max_total_wall_time_sec || usage.runs_used > max_runs) break;
 
-        const canAllocate = usage.runs_used < max_runs;
+        const reservedConf = freshStudy.config.reserved_confirmations ?? 0;
+        const confirmationsRemaining = Math.max(0, reservedConf - usage.confirmations_used);
+        const canAllocate = usage.runs_used < max_runs - confirmationsRemaining;
         const checkpointIndex = canAllocate ? 0 : pendingCheckpoints.findIndex(
           ckpt => preparedEvalRunsByKey.has(checkpointKey(ckpt)),
         );
@@ -688,7 +691,7 @@ export async function runAutoModeStudy(
           });
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
-          if (/reached max_(runs|total_wall_time_sec) cap/.test(msg)) {
+          if (/reached max_(runs|total_wall_time_sec) cap|reserves \d+ remaining launch/i.test(msg)) {
             pendingCheckpoints.splice(checkpointIndex, 0, ckpt);
             persistCheckpointState();
             break;
@@ -911,7 +914,9 @@ export async function runAutoModeStudy(
 
     const pool = packet.slot_pool ?? getSlotPoolStatus(store, studyId);
     const runsRemaining = packet.locks_and_budget?.runs_remaining ?? 1;
-    const maxProposedRuns = Math.max(1, Math.min(pool.free_slots || 1, runsRemaining));
+    const explorationRemaining = packet.locks_and_budget?.exploration_runs_remaining ?? runsRemaining;
+    const effectiveRemaining = explorationRemaining > 0 ? explorationRemaining : runsRemaining;
+    const maxProposedRuns = Math.max(1, Math.min(pool.free_slots || 1, effectiveRemaining));
 
     emit({
       type: 'wake',

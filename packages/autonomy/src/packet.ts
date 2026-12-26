@@ -254,10 +254,19 @@ export function renderFreshTurnPrompt(
   ];
   if (packet.locks_and_budget) {
     const b = packet.locks_and_budget;
+    const reserveNote =
+      b.reserved_confirmations && b.reserved_confirmations > 0
+        ? ` (${b.exploration_runs_remaining ?? 0} exploration left, ${b.confirmations_remaining ?? 0}/${b.reserved_confirmations} confirmation slots reserved)`
+        : '';
     lines.push(
-      `Budget: ${b.runs_remaining}/${b.max_runs} runs left, ${Math.round(b.wall_time_remaining_sec)}s/${b.max_total_wall_time_sec}s total wall time left (max ${b.max_wall_time_sec}s/run)`,
+      `Budget: ${b.runs_remaining}/${b.max_runs} runs left${reserveNote}, ${Math.round(b.wall_time_remaining_sec)}s/${b.max_total_wall_time_sec}s total wall time left (max ${b.max_wall_time_sec}s/run)`,
       `Locks: mutable=[${b.mutable_paths.join(', ')}] | immutable=[${b.immutable_paths.join(', ')}] | command=${JSON.stringify(b.command_template)}`,
     );
+    if (b.isolation_degraded) {
+      lines.push(
+        `ISOLATION WARNING: Legacy sandbox.mode="auto" is DEGRADED to unisolated execution (effective_mode="${b.isolation_effective ?? 'none'}").`,
+      );
+    }
     if (b.concurrency_note) {
       lines.push(`Concurrency note: ${b.concurrency_note}`);
     }
@@ -496,6 +505,18 @@ export function buildStudyStatePacket(
   } else if (study.mode === 'autonomous' && authority && authority.grant_status === 'expired') {
     nextAction = 'grant_expired';
     nextReason = `Autonomous study grant expired at ${authority.expires_at ?? 'expiry time'}. Re-approve the study to continue.`;
+  } else if (
+    study.mode === 'autonomous' &&
+    Boolean(study.config?.approved_at && study.config.approval_digest) &&
+    authority?.grant_status === 'missing_external_grant' &&
+    locksAndBudget &&
+    (locksAndBudget.runs_remaining <= 0 || locksAndBudget.wall_time_remaining_sec <= 0) &&
+    activeRunIds.length === 0
+  ) {
+    // Historical / read-only replay of an already-exhausted pre-R2 study: preserve budget_exhausted
+    // summary without ever inferring an active host grant (authority.grant_status remains missing_external_grant).
+    nextAction = 'budget_exhausted';
+    nextReason = `Study budget exhausted (runs_remaining=${locksAndBudget.runs_remaining}, wall_time_remaining_sec=${locksAndBudget.wall_time_remaining_sec}).`;
   } else if (
     study.mode === 'autonomous' &&
     (!study.config?.approved_at ||

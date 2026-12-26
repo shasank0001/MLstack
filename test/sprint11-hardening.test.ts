@@ -1010,6 +1010,7 @@ test('Sprint 11.1 (5): paused vs running status, zero dispatch after stop, and d
   const handle = await createWorkbenchServer({
     projectRoot: dir,
     port: 0,
+    mockAcp: true,
     adapter: barrierAdapter,
     ssePollIntervalMs: 60,
   });

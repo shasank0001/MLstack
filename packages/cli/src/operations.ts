@@ -91,7 +91,10 @@ async function resolveOperationalConfirm(
 ): Promise<HumanApprovalDecision> {
   const decision = normalizeHumanApprovalDecision(await confirm(message));
   if (decision.outcome === 'display_failed') {
-    throw new Error(decision.reason || 'The approval dialog could not display and confirm the complete review.');
+    throw Object.assign(
+      new Error(decision.reason || 'The approval dialog could not display and confirm the complete review.'),
+      { outcome: 'display_failed' as const },
+    );
   }
   return decision;
 }
@@ -362,19 +365,24 @@ export async function opApproveStudyUnlock(
       study_id: studyId,
     };
   }
-  const result = approveStudyUnlock(store, studyId, {
-    expectedUnlockId: proposal.id,
-    expectedPatchSha256: proposal.patch_sha256,
-    expectedProtocolEpoch: prepared.study.protocol_epoch ?? 1,
-    expectedBaseRef: prepared.study.base_ref ?? undefined,
-    expectedBaseRefSha: prepared.baseRefSha,
-    expectedImmutableDigest: prepared.immutableDigest,
-    expectedPreUnlockApprovalDigest: prepared.preUnlockApprovalDigest,
-    expectedPriorApprovedAt: prepared.priorApprovedAt,
-    expectedPriorApprovalDigest: prepared.priorApprovalDigest,
-    expectedRootRunId: prepared.rootRunId,
-    expectedRootRunSourceDigest: prepared.rootRunSourceDigest,
-  });
+  const result = approveStudyUnlock(
+    store,
+    studyId,
+    {
+      expectedUnlockId: proposal.id,
+      expectedPatchSha256: proposal.patch_sha256,
+      expectedProtocolEpoch: prepared.study.protocol_epoch ?? 1,
+      expectedBaseRef: prepared.study.base_ref ?? undefined,
+      expectedBaseRefSha: prepared.baseRefSha,
+      expectedImmutableDigest: prepared.immutableDigest,
+      expectedPreUnlockApprovalDigest: prepared.preUnlockApprovalDigest,
+      expectedPriorApprovedAt: prepared.priorApprovedAt,
+      expectedPriorApprovalDigest: prepared.priorApprovalDigest,
+      expectedRootRunId: prepared.rootRunId,
+      expectedRootRunSourceDigest: prepared.rootRunSourceDigest,
+    },
+    { approverChannel: 'cli_dialog' },
+  );
   return { approved: true, outcome: 'approved', result };
 }
 
@@ -568,7 +576,10 @@ export async function opApproveAndLaunchRun(
     if (decision.outcome !== 'approved') {
       recordNonApprovedRunOutcome(store, runId, prep.approvalDigest, decision);
       if (decision.outcome === 'display_failed') {
-        throw new Error(decision.reason || 'The approval dialog could not display and confirm the complete review.');
+        throw Object.assign(
+          new Error(decision.reason || 'The approval dialog could not display and confirm the complete review.'),
+          { outcome: 'display_failed' as const },
+        );
       }
       return {
         launched: false,

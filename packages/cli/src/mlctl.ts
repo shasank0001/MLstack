@@ -1131,7 +1131,10 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
           orphan: values.orphan,
           confirm: values.orphan ? humanConfirm : undefined,
         });
-        if (!res.cancelled) throw new Error('Human approval declined');
+        if (!res.cancelled) {
+          const outcome = res.outcome ?? 'refused';
+          throw new HumanApprovalOutcomeError(outcome, formatOutcomeErrorMessage(outcome, res.reason));
+        }
         return { code: 0, output: { job: res.job } };
       }
 
@@ -1220,7 +1223,17 @@ export async function runMlctlCli(
     process.exitCode = code;
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);
-    console.error(compact ? JSON.stringify({ error: msg }) : JSON.stringify({ error: msg }, null, 2));
+    const outcome =
+      error instanceof HumanApprovalOutcomeError
+        ? error.outcome
+        : error && typeof error === 'object' && 'outcome' in error && typeof (error as { outcome: unknown }).outcome === 'string'
+          ? (error as { outcome: string }).outcome
+          : undefined;
+    const payload =
+      outcome !== undefined
+        ? { error: msg, outcome, reopenable: outcome !== 'refused' }
+        : { error: msg };
+    console.error(compact ? JSON.stringify(payload) : JSON.stringify(payload, null, 2));
     process.exitCode = 1;
   }
 }

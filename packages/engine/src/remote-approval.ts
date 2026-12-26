@@ -471,6 +471,12 @@ export function formatRemoteChallengeReview(
   if (typeof b.metric === 'string') {
     lines.push(`Primary Metric:  ${b.metric} (${String(b.direction ?? 'n/a')})`);
   }
+  if (b.protocol && typeof b.protocol === 'object') {
+    const proto = b.protocol as { dataset?: string | null; split?: string | null; evaluation?: string | null };
+    lines.push(
+      `Data & Eval:     dataset=${proto.dataset ?? '(unset)'}, split=${proto.split ?? '(unset)'}, evaluation=${proto.evaluation ?? '(unset)'}`,
+    );
+  }
   if (Array.isArray(b.immutable_paths)) {
     lines.push(`Immutable Paths: ${(b.immutable_paths as string[]).join(', ') || '(none)'}`);
   }
@@ -492,7 +498,12 @@ export function formatRemoteChallengeReview(
     lines.push(`Network Policy:  ${b.network_isolated ? 'isolated (--unshare-net)' : 'allowed'}`);
   }
   if (typeof b.isolation_mode === 'string') {
-    lines.push(`Isolation Mode:  ${b.isolation_mode}`);
+    const eff = typeof b.isolation_effective === 'string' ? b.isolation_effective : 'unknown';
+    const degradedStr =
+      b.isolation_degraded === true
+        ? ` -> DEGRADED (${typeof b.isolation_fallback_reason === 'string' ? b.isolation_fallback_reason : 'bwrap unavailable'})`
+        : ` (effective: ${eff})`;
+    lines.push(`Isolation Mode:  ${b.isolation_mode}${degradedStr}`);
   }
   if (typeof b.grant_ttl_sec === 'number' || typeof b.expires_at === 'string') {
     lines.push(`Grant Expiry:    ${typeof b.expires_at === 'string' ? b.expires_at : ''}${typeof b.grant_ttl_sec === 'number' ? ` (+${b.grant_ttl_sec}s)` : ''}`.trim());
@@ -622,6 +633,7 @@ export function mintRemoteApprovalChallenge(
           ? {
               metric: cfg.metric,
               direction: cfg.direction,
+              ...(cfg.protocol ? { protocol: cfg.protocol } : {}),
               command_template: cfg.command_template,
               ...(cfg.eval_command_template
                 ? { eval_command_template: cfg.eval_command_template }
@@ -641,7 +653,12 @@ export function mintRemoteApprovalChallenge(
               allowed_tools: cfg.allowed_tools ?? [],
               ...(cfg.allowed_device_ids ? { allowed_device_ids: cfg.allowed_device_ids } : {}),
               network_isolated: !(cfg.sandbox?.allow_network ?? false),
-              isolation_mode: cfg.sandbox?.mode ?? 'auto',
+              isolation_mode: prepared.isolation.requested_mode,
+              isolation_effective: prepared.isolation.effective_mode,
+              isolation_degraded: prepared.isolation.degraded,
+              ...(prepared.isolation.fallback_reason
+                ? { isolation_fallback_reason: prepared.isolation.fallback_reason }
+                : {}),
               ...(cfg.grant_ttl_sec !== undefined ? { grant_ttl_sec: cfg.grant_ttl_sec } : {}),
               ...(cfg.expires_at ? { expires_at: cfg.expires_at } : {}),
               promote_after_seeds: cfg.promote_after_seeds ?? 1,

@@ -914,9 +914,16 @@ export class ClaudeAgentAdapter implements AgentAdapter {
                 ? (ctrlReq.input as Record<string, unknown>)
                 : {};
             const dec = evaluateClaudeToolPermission(toolName, toolInput, request.permissions, request.worktreeDir);
+            const toolUseId =
+              typeof ctrlReq.tool_use_id === 'string'
+                ? ctrlReq.tool_use_id
+                : typeof ctrlReq.call_id === 'string'
+                  ? ctrlReq.call_id
+                  : undefined;
             emit({
               type: 'permission',
               requestId: reqId || undefined,
+              ...(toolUseId ? { callId: toolUseId } : {}),
               action: dec.action,
               allowed: dec.allowed,
               reason: dec.reason,

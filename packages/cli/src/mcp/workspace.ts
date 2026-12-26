@@ -134,6 +134,23 @@ export function listScopedWorkspaceFiles(
   };
 }
 
+function truncateUtf8Safe(text: string, maxBytes: number): { text: string; truncated: boolean; fullBytes: number } {
+  const buf = Buffer.from(text, 'utf8');
+  if (buf.byteLength <= maxBytes) {
+    return { text, truncated: false, fullBytes: buf.byteLength };
+  }
+  let end = maxBytes;
+  // Never slice in the middle of a multi-byte UTF-8 sequence (continuation bytes have 10xxxxxx).
+  while (end > 0 && (buf[end]! & 0xc0) === 0x80) {
+    end -= 1;
+  }
+  return {
+    text: `${buf.subarray(0, end).toString('utf8')}\n... [truncated]`,
+    truncated: true,
+    fullBytes: buf.byteLength,
+  };
+}
+
 /**
  * Strictly read-only, sanitized workspace diff scoped to safe non-secret paths
  * (or the study's `mutable_paths` when an autonomous `study` is supplied).
@@ -191,56 +208,79 @@ export function diffScopedWorkspace(
     throw new Error('Project root is not a Git repository; workspace diff requires Git.');
   }
 
-  // Filter out non-existent paths when git diff is given explicit pathspecs only if needed;
-  // git diff accepts pathspecs cleanly even for deleted files, so we exclude .mlstack and secret patterns.
-  const gitArgs = ['diff', '--no-ext-diff', 'HEAD', '--'];
-  if (scopedPaths.length > 0) {
-    gitArgs.push(...scopedPaths);
-  } else {
-    gitArgs.push(
-      '.',
-      ':(exclude).mlstack',
-      ':(exclude).env',
-      ':(exclude)*.env',
-      ':(exclude).env.*',
-      ':(exclude)*.pem',
-      ':(exclude)*.key',
-    );
-  }
-
-  let rawDiff = '';
+  // Step 1: Enumerate changed file paths first so EVERY file (including nested `.env`, `.npmrc`,
+  // `credentials.json`, private keys, and symlinks inside directory pathspecs) is filtered before diffing.
+  const listArgs = ['diff', '--name-only', '-z', 'HEAD', '--', ...(scopedPaths.length > 0 ? scopedPaths : ['.'])];
+  let useHead = true;
+  let rawNames = '';
   try {
-    rawDiff = execFileSync('git', gitArgs, {
+    rawNames = execFileSync('git', listArgs, {
       cwd: realRoot,
       encoding: 'utf8',
-      maxBuffer: 8 * 1024 * 1024,
+      maxBuffer: 4 * 1024 * 1024,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
   } catch (error) {
-    // Fallback when repo has no HEAD commit yet (unborn branch).
-    if (!existsSync(join(realRoot, '.git'))) {
-      throw error;
-    }
-    rawDiff = execFileSync(
+    if (!existsSync(join(realRoot, '.git'))) throw error;
+    useHead = false;
+    rawNames = execFileSync(
       'git',
-      gitArgs.filter(a => a !== 'HEAD'),
+      listArgs.filter(a => a !== 'HEAD'),
       {
         cwd: realRoot,
         encoding: 'utf8',
-        maxBuffer: 8 * 1024 * 1024,
+        maxBuffer: 4 * 1024 * 1024,
         stdio: ['ignore', 'pipe', 'pipe'],
       },
     );
   }
 
-  const sanitized = sanitizePublicLogText(rawDiff);
-  const fullBytes = Buffer.byteLength(sanitized, 'utf8');
-  let patch = sanitized;
-  let truncated = false;
-  if (fullBytes > maxBytes) {
-    truncated = true;
-    patch = `${Buffer.from(sanitized, 'utf8').subarray(0, maxBytes).toString('utf8')}\n... [truncated]`;
+  const changedFiles = rawNames
+    .split('\0')
+    .map(p => p.trim())
+    .filter(Boolean);
+
+  const safeFiles: string[] = [];
+  for (const rel of changedFiles) {
+    const norm = rel.replace(/\\/g, '/').replace(/^\.\//, '');
+    if (!norm || norm.startsWith('..') || isSecretRelativePath(norm)) continue;
+    if (study?.mode === 'autonomous' && study.config && !pathMatchesTier(norm, study.config.mutable_paths)) {
+      continue;
+    }
+    const abs = join(realRoot, norm);
+    if (existsSync(abs)) {
+      try {
+        if (lstatSync(abs).isSymbolicLink()) continue;
+      } catch {
+        continue;
+      }
+    }
+    safeFiles.push(norm);
   }
+
+  if (safeFiles.length === 0) {
+    return {
+      scoped_paths: scopedPaths,
+      patch: '',
+      patch_bytes: 0,
+      patch_truncated: false,
+      untrusted_output: true,
+    };
+  }
+
+  const diffArgs = useHead
+    ? ['diff', '--no-ext-diff', 'HEAD', '--', ...safeFiles]
+    : ['diff', '--no-ext-diff', '--', ...safeFiles];
+
+  const rawDiff = execFileSync('git', diffArgs, {
+    cwd: realRoot,
+    encoding: 'utf8',
+    maxBuffer: 8 * 1024 * 1024,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+
+  const sanitized = sanitizePublicLogText(rawDiff);
+  const { text: patch, truncated, fullBytes } = truncateUtf8Safe(sanitized, maxBytes);
 
   return {
     scoped_paths: scopedPaths,

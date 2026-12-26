@@ -85,6 +85,19 @@ function wrapSingleAdapterAsRegistry(
     !resolved.adapter ? 'not_configured' : isMock ? 'ready' : 'unverified';
   let verified = isMock && resolved.adapter !== null;
   let checkedAt: string | null = null;
+  let enforcementStatus: {
+    provider_id: string;
+    callback_mediation: 'verified' | 'unverified' | 'bypass_observed';
+    supports_unattended_enforcement: boolean;
+    warnings: string[];
+    remedy: string | null;
+  } = {
+    provider_id: id,
+    callback_mediation: isMock ? 'verified' : 'unverified',
+    supports_unattended_enforcement: isMock && resolved.adapter !== null,
+    warnings: isMock ? [] : [`Provider "${id}" has not been verified for unattended permission enforcement.`],
+    remedy: isMock ? null : `Verify provider "${id}" permission mediation before running unattended Auto Mode.`,
+  };
   const signInCommand = id === 'antigravity' && !isMock ? 'agy login' : null;
   const signedInState = (): 'yes' | 'no' | 'unknown' => {
     if (!resolved.adapter || authState === 'not_configured' || authState === 'auth_required') return 'no';
@@ -129,6 +142,23 @@ function wrapSingleAdapterAsRegistry(
     getAdapter: target => {
       const want = target && target.trim() ? target.trim() : id;
       return want === id ? resolved.adapter : null;
+    },
+    getEnforcementCapability: target => {
+      const want = target && target.trim() ? target.trim() : id;
+      return want === id ? enforcementStatus : null;
+    },
+    recordProviderBoundaryViolation: (target, summary, remedy) => {
+      const want = target && target.trim() ? target.trim() : id;
+      if (want !== id) return;
+      enforcementStatus = {
+        provider_id: id,
+        callback_mediation: 'bypass_observed',
+        supports_unattended_enforcement: false,
+        warnings: [summary],
+        remedy:
+          remedy ??
+          `Provider "${id}" executed tools outside host permission callbacks. Disable provider-local shell/web tools before resuming Auto Mode.`,
+      };
     },
     checkProvider: async (target, opts) => {
       const nowIso = new Date().toISOString();

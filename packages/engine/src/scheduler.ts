@@ -105,13 +105,16 @@ export function resolveStudyConcurrency(
   const availableGpus = allowedFilter
     ? detectedGpus.filter(dev => allowedFilter.has(dev))
     : detectedGpus;
-  if (allowedFilter && detectedGpus.length > 0 && availableGpus.length === 0) {
+  if (allowedFilter && availableGpus.length === 0) {
     return {
       configured_max_concurrent_runs: configured,
       effective_max_concurrent_runs: 0,
       mode: 'gpu',
       available_device_ids: [],
-      note: `Configured allowed_device_ids=[${[...allowedFilter].join(', ')}] matched none of the detected GPU(s) ([${detectedGpus.join(', ')}]).`,
+      note:
+        detectedGpus.length === 0
+          ? `Configured allowed_device_ids=[${[...allowedFilter].join(', ')}], but no GPUs were detected on this host.`
+          : `Configured allowed_device_ids=[${[...allowedFilter].join(', ')}] matched none of the detected GPU(s) ([${detectedGpus.join(', ')}]).`,
     };
   }
   if (availableGpus.length > 0) {

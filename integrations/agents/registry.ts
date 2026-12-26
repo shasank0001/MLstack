@@ -21,7 +21,10 @@ import {
   type ProviderSignedInState,
 } from './readiness.js';
 import {
+  capabilityStoreKey,
+  loadPersistedProviderCapabilities,
   resolveCurrentServiceAccount,
+  savePersistedProviderCapability,
   type ProviderEnforcementCapability,
 } from './capability-probe.js';
 
@@ -102,8 +105,17 @@ export class AgentProviderRegistry {
   private readonly latestActions = new Map<string, string | null>();
   private readonly cachedConfigs = new Map<string, AcpSessionConfigSummary | null>();
   private readonly enforcementMap = new Map<string, ProviderEnforcementCapability>();
+  private readonly providerVersions = new Map<string, string | null>();
+  private readonly capabilityStorePath?: string;
 
-  constructor(entries: RegisteredAgentProvider[], defaultProviderId?: string) {
+  constructor(
+    entries: RegisteredAgentProvider[],
+    defaultProviderId?: string,
+    options: { capabilityStorePath?: string } = {},
+  ) {
+    this.capabilityStorePath = options.capabilityStorePath;
+    const persisted = loadPersistedProviderCapabilities(this.capabilityStorePath);
+    const account = resolveCurrentServiceAccount();
     for (const entry of entries) {
       this.providers.set(entry.id, entry);
       const isMock = entry.kind === 'mock';
@@ -119,6 +131,14 @@ export class AgentProviderRegistry {
       this.latestActions.set(entry.id, entry.action);
       if (entry.sessionConfig !== undefined) {
         this.cachedConfigs.set(entry.id, entry.sessionConfig);
+      }
+      // Restore persisted capability or bypass_observed ban for this provider under the active service account.
+      const matched = Object.values(persisted).find(
+        rec => rec.provider_id === entry.id && rec.service_account.uid === account.uid,
+      );
+      if (matched) {
+        this.enforcementMap.set(entry.id, matched);
+        if (matched.provider_version) this.providerVersions.set(entry.id, matched.provider_version);
       }
     }
     this.defaultId =
@@ -170,16 +190,34 @@ export class AgentProviderRegistry {
     if (!entry) return null;
     const existing = this.enforcementMap.get(id);
     if (existing) return existing;
+    const account = resolveCurrentServiceAccount();
+    const version = this.providerVersions.get(id) ?? null;
+    const persisted = loadPersistedProviderCapabilities(this.capabilityStorePath);
+    const persistedRecord =
+      persisted[capabilityStoreKey(id, version, account.uid)] ??
+      Object.values(persisted).find(r => r.provider_id === id && r.service_account.uid === account.uid);
+    if (persistedRecord) {
+      this.enforcementMap.set(id, persistedRecord);
+      return persistedRecord;
+    }
     const isMock = entry.kind === 'mock';
+    // Fail closed for unverified live providers: unattended Auto Mode requires verified capability
+    // enforcement under the active service account (mock providers are deterministic in-process fixtures).
     return {
       provider_id: entry.id,
       provider_label: entry.label,
-      provider_version: null,
-      service_account: resolveCurrentServiceAccount(),
+      provider_version: version,
+      service_account: account,
       callback_mediation: isMock ? 'verified' : 'unverified',
-      supports_unattended_enforcement: entry.available,
-      warnings: [],
-      remedy: null,
+      supports_unattended_enforcement: isMock && entry.available,
+      warnings: isMock
+        ? []
+        : [
+            `Provider "${entry.id}" has not yet been verified for host permission enforcement under service account "${account.username}".`,
+          ],
+      remedy: isMock
+        ? null
+        : `Verify provider "${entry.id}" under service account "${account.username}" (and confirm host callback mediation) before starting unattended Auto Mode.`,
       checked_at: this.checkedAtMap.get(id) ?? new Date().toISOString(),
     };
   }
@@ -192,10 +230,10 @@ export class AgentProviderRegistry {
     const id = providerId && providerId.trim() ? providerId.trim() : this.defaultId;
     const entry = this.providers.get(id);
     const prev = this.enforcementMap.get(id);
-    this.enforcementMap.set(id, {
+    const cap: ProviderEnforcementCapability = {
       provider_id: id,
       provider_label: entry?.label ?? id,
-      provider_version: prev?.provider_version ?? null,
+      provider_version: prev?.provider_version ?? this.providerVersions.get(id) ?? null,
       service_account: resolveCurrentServiceAccount(),
       callback_mediation: 'bypass_observed',
       supports_unattended_enforcement: false,
@@ -204,11 +242,25 @@ export class AgentProviderRegistry {
         remedy ??
         `Provider "${id}" executed tools outside host permission callbacks under this service account. Disable provider-local shell/web tools or switch to a verified provider before resuming Auto Mode.`,
       checked_at: new Date().toISOString(),
-    });
+    };
+    this.enforcementMap.set(id, cap);
+    try {
+      savePersistedProviderCapability(cap, this.capabilityStorePath);
+    } catch {
+      /* Best-effort persistence if host state dir is read-only. */
+    }
   }
 
   setProviderEnforcementCapability(capability: ProviderEnforcementCapability): void {
     this.enforcementMap.set(capability.provider_id, capability);
+    if (capability.provider_version) {
+      this.providerVersions.set(capability.provider_id, capability.provider_version);
+    }
+    try {
+      savePersistedProviderCapability(capability, this.capabilityStorePath);
+    } catch {
+      /* Best-effort persistence if host state dir is read-only. */
+    }
   }
 
   /**

@@ -12,7 +12,9 @@ import {
   createAutonomousStudy,
   createStudy,
   importExternalRun,
+  launch,
   pauseStudy,
+  prepareAutonomousRun,
   propose,
   runDirectory,
   stopStudy,
@@ -984,7 +986,7 @@ test('R2 daemon enforces desktop-admin-only revoke and outcome recording, and di
     headers: {
       Authorization: `Bearer ${adminToken}`,
       'Content-Type': 'application/json',
-      'X-MLStack-Tab': 'tab-r2',
+      'X-MLStack-Client': 'tab-r2',
     },
     body: JSON.stringify({ project_id: projectId, study_id: iStudy.id }),
   });
@@ -996,7 +998,7 @@ test('R2 daemon enforces desktop-admin-only revoke and outcome recording, and di
     headers: {
       Authorization: `Bearer ${adminToken}`,
       'Content-Type': 'application/json',
-      'X-MLStack-Tab': 'tab-r2',
+      'X-MLStack-Client': 'tab-r2',
     },
     body: JSON.stringify({ approval_id: prep1Json.approval_id, outcome: 'expired' }),
   });
@@ -1011,7 +1013,7 @@ test('R2 daemon enforces desktop-admin-only revoke and outcome recording, and di
     headers: {
       Authorization: `Bearer ${adminToken}`,
       'Content-Type': 'application/json',
-      'X-MLStack-Tab': 'tab-r2',
+      'X-MLStack-Client': 'tab-r2',
     },
     body: JSON.stringify({ project_id: projectId, study_id: iStudy.id }),
   });
@@ -1024,7 +1026,7 @@ test('R2 daemon enforces desktop-admin-only revoke and outcome recording, and di
     headers: {
       Authorization: `Bearer ${adminToken}`,
       'Content-Type': 'application/json',
-      'X-MLStack-Tab': 'tab-r2',
+      'X-MLStack-Client': 'tab-r2',
     },
     body: JSON.stringify({ approval_id: prep2Json.approval_id, outcome: 'refused' }),
   });
@@ -1038,11 +1040,56 @@ test('R2 daemon enforces desktop-admin-only revoke and outcome recording, and di
     headers: {
       Authorization: `Bearer ${adminToken}`,
       'Content-Type': 'application/json',
-      'X-MLStack-Tab': 'tab-r2',
+      'X-MLStack-Client': 'tab-r2',
     },
     body: JSON.stringify({ project_id: projectId, study_id: iStudy.id }),
   });
   assert.equal(prepBlocked.status, 409);
+
+  // 3b. P1 #10 & P2 #12 regressions: expired review cannot be mis-recorded as 'refused' (no refusal cooldown),
+  // and study approval binds sessionTokenId so another session cannot commit it.
+  {
+    let clock = 2_000_000;
+    const controlledBindings = new ApprovalBindingStore({ ttlMs: 100, now: () => clock });
+    const s = new Store(repo);
+    try {
+      const runExp = propose(s, iStudy.id, makeFixtureSpec('daemon-exp-outcome', 'launches-exp-out.txt'));
+      const p = controlledBindings.prepareRunLaunch(s, repo, iStudy.id, runExp.id, {
+        projectId,
+        sessionTokenId: 'sess-1',
+      });
+      clock += 250; // Expire binding.
+      assert.throws(
+        () =>
+          controlledBindings.recordRunLaunchOutcome(
+            s,
+            repo,
+            runExp.id,
+            { approval_id: p.approval_id, outcome: 'refused' },
+            { projectId, sessionTokenId: 'sess-1' },
+          ),
+        (err: unknown) =>
+          Boolean(err && typeof err === 'object' && (err as { outcome?: string; reopenable?: boolean }).outcome === 'expired' && (err as { reopenable?: boolean }).reopenable === true),
+      );
+      assert.equal(s.events({ type: 'run.declined', aggregate_id: runExp.id }).length, 0);
+      assert.equal(s.events({ type: 'run.approval_expired', aggregate_id: runExp.id }).length, 1);
+
+      const sp = controlledBindings.prepareStudy(s, repo, aStudy.id, { sessionTokenId: 'sess-A' });
+      assert.throws(
+        () =>
+          controlledBindings.commitStudyApproval(
+            s,
+            repo,
+            aStudy.id,
+            { approval_id: sp.approval_id, confirmed: true },
+            { sessionTokenId: 'sess-B' },
+          ),
+        /Approval session mismatch/i,
+      );
+    } finally {
+      s.close();
+    }
+  }
 
   // 4. desktop-admin can revoke study grant cleanly.
   const revokeOk = await fetch(`${handle.url}/api/projects/${projectId}/studies/${aStudy.id}/revoke`, {
@@ -1057,4 +1104,209 @@ test('R2 daemon enforces desktop-admin-only revoke and outcome recording, and di
   const revokeJson = (await revokeOk.json()) as { effect: string; grant: { revoked_at: string | null } };
   assert.equal(revokeJson.effect, 'future_dispatch_revoked_active_jobs_continue');
   assert.ok(revokeJson.grant.revoked_at);
+});
+
+test('R2 daemon blocks unverified non-mock provider on auto-mode/start (409) and revoke stops active AutoMode without killing active detached job', async t => {
+  const { dir, onCleanup } = withIsolatedState(t);
+  const repo = initFixtureRepo(dir, 'r2-provider-revoke-repo');
+  const grantsDir = mkdtempSync(join(tmpdir(), 'mlstack-r2-prov-grants-'));
+  const prevGrantsEnv = process.env.MLSTACK_GRANTS_DIR;
+  process.env.MLSTACK_GRANTS_DIR = grantsDir;
+  onCleanup(() => {
+    if (prevGrantsEnv === undefined) delete process.env.MLSTACK_GRANTS_DIR;
+    else process.env.MLSTACK_GRANTS_DIR = prevGrantsEnv;
+    rmSync(grantsDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  });
+
+  // Add eval.py and a short sleeping training script that writes valid metrics so we can observe an active detached job surviving revoke.
+  writeFileSync(join(repo, 'eval.py'), '# locked evaluator\n', 'utf8');
+  writeFileSync(
+    join(repo, 'slow_train.js'),
+    [
+      `const fs = require('node:fs');`,
+      `const delay = Number(process.env.SLOW_DELAY_MS ?? '700');`,
+      `setTimeout(() => {`,
+      `  const p = process.env.MLSTACK_METRICS_PATH;`,
+      `  if (p) fs.writeFileSync(p, JSON.stringify({ schema_version: 1, metrics: [{ name: 'val_acc', value: 0.91, step: 1 }] }));`,
+      `}, delay);`,
+      '',
+    ].join('\n'),
+    'utf8',
+  );
+  execFileSync('git', ['add', 'eval.py', 'slow_train.js'], { cwd: repo, stdio: ['ignore', 'pipe', 'pipe'] });
+  execFileSync('git', ['commit', '-m', 'add eval.py and slow_train'], { cwd: repo, stdio: ['ignore', 'pipe', 'pipe'] });
+
+  const store = new Store(repo);
+  const initStudy = createStudy(store, 'Init Baseline', 'Seed baseline for R2 daemon test');
+  const baseRun = propose(store, initStudy.id, {
+    name: 'baseline',
+    command: [process.execPath, '-e', `const fs=require('node:fs'); if(process.env.MLSTACK_METRICS_PATH) fs.writeFileSync(process.env.MLSTACK_METRICS_PATH, JSON.stringify({schema_version:1,metrics:[{name:'val_acc',value:0.8,step:1}]}));`],
+    metric: 'val_acc',
+    direction: 'maximize',
+    protocol: { dataset: 'ds', split: 'val', evaluation: 'ev' },
+    timeout_seconds: 30,
+    source_files: ['slow_train.js', 'eval.py'],
+  });
+  approve(store, baseRun.id);
+  launch(store, baseRun.id);
+  {
+    const deadline = Date.now() + 8000;
+    while (Date.now() < deadline && !['completed', 'failed'].includes(store.run(baseRun.id).status)) {
+      await new Promise(r => setTimeout(r, 40));
+    }
+  }
+  assert.equal(store.run(baseRun.id).status, 'completed');
+
+  const aStudy = createAutonomousStudy(store, {
+    title: 'R2 Provider & Revoke Lifecycle',
+    hypothesis: 'Unverified provider blocked; revoke stops controller while active job completes',
+    root_run_id: baseRun.id,
+    command_template: [process.execPath, 'slow_train.js'],
+    metric: 'val_acc',
+    direction: 'maximize',
+    protocol: { dataset: 'ds', split: 'val', evaluation: 'ev' },
+    immutable_paths: ['eval.py'],
+    mutable_paths: ['slow_train.js'],
+    max_runs: 3,
+    max_wall_time_sec: 30,
+    max_total_wall_time_sec: 120,
+  });
+  approveAutonomousStudy(store, aStudy.id, undefined, { grantStoreDir: grantsDir });
+  store.close();
+
+  const adminToken = 'admin-secret-r2-prov-123456';
+
+  // 1. Unverified non-mock adapter MUST fail closed with HTTP 409 on auto-mode/start.
+  const unverifiedHandle = await createDaemonServer({
+    host: '127.0.0.1',
+    port: 0,
+    projectRoot: repo,
+    mockAcp: false,
+    adapter: {
+      name: 'unverified-live-provider',
+      async runTurn() {
+        return { status: 'completed', summary: 'should never run', transcriptRef: null };
+      },
+    },
+    adminToken,
+    requireAuthForReads: true,
+    browserLocal: false,
+  });
+  try {
+    const pRes = await fetch(`${unverifiedHandle.url}/api/projects`, {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    const projectId = ((await pRes.json()) as { projects: Array<{ id: string }> }).projects[0]!.id;
+    const startRes = await fetch(`${unverifiedHandle.url}/api/projects/${projectId}/studies/${aStudy.id}/auto-mode/start`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    assert.equal(startRes.status, 409);
+    const body = (await startRes.json()) as { error?: string };
+    assert.match(body.error ?? '', /has not been verified for unattended permission enforcement/i);
+  } finally {
+    await unverifiedHandle.close();
+  }
+
+  // 2. With an active detached job AND an active AutoModeController, POST /revoke stops AutoModeController
+  // while letting the already-running detached job finish cleanly.
+  let enteredTurn: (() => void) | null = null;
+  const turnStarted = new Promise<void>(resolve => {
+    enteredTurn = resolve;
+  });
+  const handle = await createDaemonServer({
+    host: '127.0.0.1',
+    port: 0,
+    projectRoot: repo,
+    mockAcp: true,
+    adapter: {
+      name: 'barrier-mock',
+      async runTurn(req) {
+        enteredTurn?.();
+        await new Promise<void>(resolve => {
+          const timer = setTimeout(resolve, 4000);
+          req.signal?.addEventListener(
+            'abort',
+            () => {
+              clearTimeout(timer);
+              resolve();
+            },
+            { once: true },
+          );
+        });
+        return { status: req.signal?.aborted ? 'cancelled' : 'completed', summary: 'done', transcriptRef: null };
+      },
+    },
+    adminToken,
+    requireAuthForReads: true,
+    browserLocal: false,
+  });
+  onCleanup(() => handle.close());
+
+  const pRes = await fetch(`${handle.url}/api/projects`, {
+    headers: { Authorization: `Bearer ${adminToken}` },
+  });
+  const projectId = ((await pRes.json()) as { projects: Array<{ id: string }> }).projects[0]!.id;
+
+  // Launch an independent detached autonomous job and wait until worker transitions queued -> running.
+  const runStore = new Store(repo);
+  const activeRun = prepareAutonomousRun(
+    runStore,
+    aStudy.id,
+    {
+      name: 'active-detached-job',
+      command: [process.execPath, 'slow_train.js'],
+      metric: 'val_acc',
+      direction: 'maximize',
+      protocol: { dataset: 'ds', split: 'val', evaluation: 'ev' },
+      timeout_seconds: 30,
+      source_files: ['slow_train.js'],
+    },
+    { grantStoreDir: grantsDir },
+  );
+  const launchedJob = launch(runStore, activeRun.id);
+  {
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline && runStore.job(launchedJob.id).status === 'queued') {
+      await new Promise(r => setTimeout(r, 30));
+    }
+  }
+
+  // Start Auto Mode and wait until the controller turn is active.
+  const startOk = await fetch(`${handle.url}/api/projects/${projectId}/studies/${aStudy.id}/auto-mode/start`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({}),
+  });
+  assert.equal(startOk.status, 200);
+  await turnStarted;
+
+  // Revoke grant: controller must stop, active detached job must still finish with status='completed'!
+  const revRes = await fetch(`${handle.url}/api/projects/${projectId}/studies/${aStudy.id}/revoke`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ reason: 'Revoke during live auto mode' }),
+  });
+  assert.equal(revRes.status, 200);
+
+  // Poll for Auto Mode loop inactive and detached job completed.
+  const deadline = Date.now() + 8000;
+  let loopActive = true;
+  while (Date.now() < deadline) {
+    const stRes = await fetch(`${handle.url}/api/projects/${projectId}/studies/${aStudy.id}/auto-mode`, {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    const stJson = (await stRes.json()) as { auto_mode?: { loop_active?: boolean; status?: string } };
+    loopActive = Boolean(stJson.auto_mode?.loop_active);
+    const curRun = runStore.run(activeRun.id);
+    if (!loopActive && (curRun.status === 'completed' || curRun.status === 'failed')) break;
+    await new Promise(r => setTimeout(r, 50));
+  }
+  try {
+    assert.equal(loopActive, false, 'revoke must stop active AutoModeController');
+    assert.equal(runStore.run(activeRun.id).status, 'completed', 'active detached job must finish cleanly on revoke');
+  } finally {
+    runStore.close();
+  }
 });
