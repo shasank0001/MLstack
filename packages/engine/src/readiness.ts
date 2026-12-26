@@ -1,4 +1,12 @@
-import { resolveEvidenceProvenance, type StudyMode, type StudyStatus } from '@mlstack/contracts';
+import {
+  resolveEvidenceProvenance,
+  resolveStudyWorkflowMode,
+  type StudyExecutionAuthorityMode,
+  type StudyMode,
+  type StudyStatus,
+  type StudyWorkflowMode,
+} from '@mlstack/contracts';
+import { resolveStudyExecutionAuthority } from './controller-lease.js';
 import { finalPrimaryMetric } from './core.js';
 import { verifyWorkerIsolation, type SandboxCapabilities, type WorkerIsolationCheckResult } from './sandbox.js';
 import type { Store } from './store.js';
@@ -33,6 +41,8 @@ export interface StudyReadinessReport {
   study_id: string;
   title: string;
   mode: StudyMode;
+  workflow_mode: StudyWorkflowMode;
+  authority_mode: StudyExecutionAuthorityMode;
   study_status: StudyStatus;
   readiness: StudyReadinessStatus;
   ready_for_auto_mode: boolean;
@@ -111,13 +121,17 @@ export function evaluateStudyReadiness(
   }
 
   // 2. Study contract attached
-  if (study.mode === 'autonomous' && config) {
+  const workflowMode = resolveStudyWorkflowMode(study);
+  if (config) {
     checks.push({
       id: 'study_contract',
       label: 'Study contract',
       status: 'pass',
-      message: 'Autonomous Study Contract is attached.',
-      details: { mode: study.mode, protocol_epoch: study.protocol_epoch ?? 1 },
+      message:
+        workflowMode === 'autonomous' && study.mode === 'autonomous'
+          ? 'Autonomous Study Contract is attached.'
+          : `Autonomous Study Contract is attached (workflow currently in ${workflowMode} mode).`,
+      details: { mode: study.mode ?? 'interactive', workflow_mode: workflowMode, protocol_epoch: study.protocol_epoch ?? 1 },
     });
   } else {
     checks.push({
@@ -125,7 +139,7 @@ export function evaluateStudyReadiness(
       label: 'Study contract',
       status: 'fail',
       message: 'Study is in interactive mode without an autonomous Study Contract.',
-      remediation: 'Create an autonomous study contract via: mlctl study create --title "<title>" --hypothesis "<hypothesis>" --mode autonomous --config <contract.json> --root-run <baseline_run_id>',
+      remediation: `Attach an autonomous contract to this study via: mlctl study contract attach ${studyId} --config <contract.json> (or create a new autonomous study via mlctl study create --mode autonomous --config <contract.json>)`,
     });
   }
 
@@ -482,7 +496,7 @@ export function evaluateStudyReadiness(
     capabilities: options.sandboxCapabilities,
     forceProbe: !options.sandboxCapabilities && study.config?.sandbox?.mode === 'required',
   });
-  if (study.mode === 'autonomous') {
+  if (config) {
     if (!isolation.ok) {
       checks.push({
         id: 'worker_isolation',
@@ -547,16 +561,19 @@ export function evaluateStudyReadiness(
   }
 
   // 10. Study contract approval & external host grant state
-  const authority =
-    study.mode === 'autonomous' && config
-      ? getStudyAuthorityStatus(store, studyId, {
-          nowMs: options.nowMs,
-          grantStoreDir: options.grantStoreDir,
-          sandboxCapabilities: options.sandboxCapabilities,
-        })
-      : null;
+  const authority = config
+    ? getStudyAuthorityStatus(store, studyId, {
+        nowMs: options.nowMs,
+        grantStoreDir: options.grantStoreDir,
+        sandboxCapabilities: options.sandboxCapabilities,
+      })
+    : null;
+  const resolvedAuthority = resolveStudyExecutionAuthority(store, study, {
+    nowMs: options.nowMs,
+    grantStoreDir: options.grantStoreDir,
+  });
 
-  if (study.mode === 'autonomous' && config) {
+  if (config) {
     const grantCheck = verifyStudyGrantAuthority(store.root, study, {
       expectedApprovalDigest: studyApprovalDigest(study),
       nowMs: options.nowMs,
@@ -601,6 +618,16 @@ export function evaluateStudyReadiness(
           reserved_confirmations: config.reserved_confirmations ?? 0,
         },
       });
+      if (workflowMode !== 'autonomous' || study.mode !== 'autonomous') {
+        checks.push({
+          id: 'workflow_handoff',
+          label: 'Workflow handoff',
+          status: 'fail',
+          message: `Study returned to ${workflowMode} review; explicit handoff to autonomous mode is required before starting Auto Mode.`,
+          remediation: `Hand off to autonomous mode: mlctl study handoff ${studyId} --to autonomous`,
+          details: { workflow_mode: workflowMode, authority_mode: resolvedAuthority.authority_mode },
+        });
+      }
     }
   } else {
     checks.push({
@@ -630,6 +657,8 @@ export function evaluateStudyReadiness(
     study_id: study.id,
     title: study.title,
     mode: study.mode ?? 'interactive',
+    workflow_mode: workflowMode,
+    authority_mode: resolvedAuthority.authority_mode,
     study_status: study.status ?? 'active',
     readiness,
     ready_for_auto_mode: fail === 0,

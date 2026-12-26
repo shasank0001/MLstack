@@ -2,7 +2,17 @@ import type { RunDiagnostics } from './diagnostics.js';
 import type { ArtifactCapture, CheckpointRef, DiffStats, EvidenceRef, Provenance } from './evidence.js';
 import { validateMetrics, type MetricPoint, type RunSummaryMetrics } from './metrics.js';
 import { validateProtocol, type OptimizationDirection, type Protocol, type RunSpec, type SplitRole, type StartupCheckReport } from './protocol.js';
-import type { EvidenceProvenance, IngestionStatus, RunKind, RunStatus, StudyMode, StudyStatus } from './status.js';
+import type {
+  EvidenceProvenance,
+  IngestionStatus,
+  RunKind,
+  RunStatus,
+  StudyExecutionAuthorityMode,
+  StudyMode,
+  StudyStatus,
+  StudyTransitionReasonCode,
+  StudyWorkflowMode,
+} from './status.js';
 
 export interface Project {
   id: string;
@@ -25,12 +35,76 @@ export interface SteeringNote {
   idempotency_key?: string | null;
 }
 
+export interface StudyTransitionStateSnapshot {
+  workflow_mode: StudyWorkflowMode;
+  study_mode: StudyMode;
+  study_status: StudyStatus;
+  authority_mode: StudyExecutionAuthorityMode;
+  grant_status: string | null;
+  controller_owner: string | null;
+}
+
+export interface StudyTransitionRecord {
+  id: string;
+  study_id: string;
+  prior_state: StudyTransitionStateSnapshot;
+  next_state: StudyTransitionStateSnapshot;
+  actor: string;
+  reason: string;
+  reason_code: StudyTransitionReasonCode;
+  protocol_epoch: number;
+  approval_reference: string | null;
+  reconciled_active_job_ids?: string[];
+  reconciled_unreconciled_job_ids?: string[];
+  created_at: string;
+}
+
+export interface StudyControllerLeaseSummary {
+  study_id: string;
+  controller_id: string;
+  actor: string;
+  acquired_at: string;
+  heartbeat_at: string;
+  expires_at: string;
+  alive: boolean;
+}
+
+export interface StudyAllowedTransition {
+  target: StudyWorkflowMode;
+  allowed: boolean;
+  reason_code: StudyTransitionReasonCode | null;
+  reason: string | null;
+}
+
+export interface StudyHandoffStatus {
+  study_id: string;
+  workflow_mode: StudyWorkflowMode;
+  study_mode: StudyMode;
+  study_status: StudyStatus;
+  authority_mode: StudyExecutionAuthorityMode;
+  has_contract: boolean;
+  contract_approved: boolean;
+  grant_status: string | null;
+  protocol_epoch: number;
+  original_baseline_run_ids: string[];
+  current_baseline_run_ids: string[];
+  root_run_id: string | null;
+  active_job_ids: string[];
+  queued_job_ids: string[];
+  unreconciled_job_ids: string[];
+  controller_lease: StudyControllerLeaseSummary | null;
+  last_transition: StudyTransitionRecord | null;
+  transitions: StudyTransitionRecord[];
+  allowed_transitions: StudyAllowedTransition[];
+}
+
 export interface StudyRecord {
   id: string;
   title: string;
   hypothesis: string;
   created_at: string;
   mode?: StudyMode;
+  workflow_mode?: StudyWorkflowMode;
   status?: StudyStatus;
   paused_reason?: string | null;
   steering_notes?: SteeringNote[];
@@ -39,6 +113,8 @@ export interface StudyRecord {
   root_run_id?: string | null;
   adopted_baseline_run_id?: string | null;
   baseline_run_ids?: string[] | null;
+  original_baseline_run_ids?: string[] | null;
+  last_transition?: StudyTransitionRecord | null;
 }
 
 export interface ImportSource {

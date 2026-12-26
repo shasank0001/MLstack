@@ -141,7 +141,7 @@ export function verifyWorkerIsolation(
 ): WorkerIsolationCheckResult {
   const cfg: SandboxConfig = study.config?.sandbox ?? {};
   const requestedMode: 'auto' | 'required' | 'off' =
-    cfg.mode ?? (study.mode === 'autonomous' ? 'auto' : 'off');
+    cfg.mode ?? (study.mode === 'autonomous' || study.config ? 'auto' : 'off');
   const wantNetIsolation = !(cfg.allow_network ?? false);
   const cgroupsRequested = Boolean(cfg.memory_max || cfg.cpu_quota || cfg.tasks_max);
   const checkedAt = new Date().toISOString();

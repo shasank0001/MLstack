@@ -34,8 +34,9 @@ export function createStudy(store: Store, title: string, hypothesis: string): St
   if (!title.trim() || !hypothesis.trim()) throw new Error('Study title and hypothesis are required');
   const study: Study = {
     id: id('study'), title, hypothesis, created_at: now(),
-    mode: 'interactive', status: 'active', protocol_epoch: 1,
-    base_ref: null, root_run_id: null, config: null, pending_unlock: null,
+    mode: 'interactive', workflow_mode: 'interactive', status: 'active', protocol_epoch: 1,
+    base_ref: null, root_run_id: null, original_baseline_run_ids: null, last_transition: null,
+    config: null, pending_unlock: null,
   };
   store.transaction(() => { store.put('studies', study); store.event('study.created', study.id, study); });
   return study;

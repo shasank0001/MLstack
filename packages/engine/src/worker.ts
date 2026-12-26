@@ -90,9 +90,12 @@ export async function runWorker(root: string, jobId: string): Promise<void> {
   }
 
   const verifyPreLaunch = () => {
-    if (study.mode === 'autonomous') {
-      const freshStudy = store.study(run.study_id);
-      assertAutonomousStudyReady(store, freshStudy);
+    const freshStudy = store.study(run.study_id);
+    const isAutonomousWorktreeRun = Boolean(run.worktree_path && freshStudy.config);
+    if (freshStudy.mode === 'autonomous' || isAutonomousWorktreeRun) {
+      assertAutonomousStudyReady(store, freshStudy, {
+        allowReturnedInteractiveQueuedWork: isAutonomousWorktreeRun,
+      });
       assertAutonomousRunMatchesStudy(freshStudy, run);
       verifyWorktreeLocks(freshStudy, execCwd, store.root);
     } else {

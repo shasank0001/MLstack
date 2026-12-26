@@ -172,6 +172,33 @@ export function generateGrantId(): string {
   return `grant-${randomBytes(8).toString('hex')}`;
 }
 
+/**
+ * Compute the canonical approval digest over the immutable contract configuration of a study.
+ * Strips approval/grant lifecycle fields so re-computing detects any silent contract tampering.
+ */
+export function studyApprovalDigest(study: Study): string {
+  if (!study.config) throw new Error('Study has no autonomous configuration');
+  const {
+    approved_at: _a,
+    approval_digest: _d,
+    grant_id: _gid,
+    grant_expires_at: _gexp,
+    grant_revoked_at: _grev,
+    grant_revoked_reason: _grevr,
+    ...rest
+  } = study.config;
+  return createHash('sha256')
+    .update(
+      JSON.stringify({
+        study_id: study.id,
+        base_ref: study.base_ref,
+        protocol_epoch: study.protocol_epoch ?? 1,
+        config: rest,
+      }),
+    )
+    .digest('hex');
+}
+
 /** Atomically write a mode-0600 study grant record outside project-controlled files. */
 export function writeExternalStudyGrant(
   projectRoot: string,
