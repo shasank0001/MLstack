@@ -178,6 +178,7 @@ export type FolderPickerRunner = (options: {
 }) => Promise<FolderPickerResult>;
 
 export interface DaemonServerOptions {
+  recoverStudyId?: string;
   /** Optional launch project root; omit or pass `null` for projectless mode. */
   projectRoot?: string | null;
   host?: string;

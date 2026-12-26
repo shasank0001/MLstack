@@ -12,7 +12,7 @@ import { sendJson } from './http-utils.js';
 import { MOCK_ACP_SESSION_CONFIG, MockAntigravityAcpAdapter } from './mock-acp.js';
 import { acceptsPrivateNetworkConnection, isAllowedHostHeader, isLoopbackAddress, isPrivateIpAddress } from './net.js';
 import { handleApprovalRoutes } from './routes/approvals.js';
-import { handleAutoModeRoutes } from './routes/auto-mode.js';
+import { handleAutoModeRoutes, recoverSupervisedStudy } from './routes/auto-mode.js';
 import { handleChatRoutes } from './routes/chat.js';
 import type { ActiveChatTurn, DaemonRouteContext, ProjectRouteContext, SseClient } from './routes/context.js';
 import { handleEventRoutes } from './routes/events.js';
@@ -936,6 +936,16 @@ export async function createDaemonServer(
     history.db.close();
   };
 
+  if (options.recoverStudyId) {
+    try {
+      const project = getLaunchProject();
+      if (!project) throw new Error('Recovery requires a registered launch project');
+      recoverSupervisedStudy(getOrCreateContext(project), options.recoverStudyId);
+    } catch (error) {
+      await close();
+      throw error;
+    }
+  }
   return {
     server,
     host,

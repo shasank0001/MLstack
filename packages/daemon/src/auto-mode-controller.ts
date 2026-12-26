@@ -1,8 +1,11 @@
 import {
   evaluateStudyReadiness,
+  getStudyControllerLease,
+  reconcile,
   Store,
 } from '@mlstack/engine';
 import {
+  beginAttempt,
   defaultCheckpointEvalHandler,
   runAutoModeStudy,
   type AgentAdapter,
@@ -125,6 +128,8 @@ export class AutoModeController {
       verify?: () => void;
       canSchedule?: () => boolean;
       maxTurns?: number;
+      providerId?: string;
+      recoverAttemptId?: string;
       pollIntervalMs?: number;
       turnTimeoutSec?: number;
       waitOnPause?: boolean;
@@ -148,8 +153,17 @@ export class AutoModeController {
       return { ...existing.status };
     }
 
-    const checkStore = new Store(projectRoot, { readOnly: true });
+    const identity = { provider: JSON.stringify([options.providerId ?? null, adapter.name]), model: options.model ?? null, effort: options.effort ?? null };
+    const checkStore = new Store(projectRoot);
     try {
+      options.verify?.();
+      reconcile(checkStore);
+      if (getStudyControllerLease(checkStore, studyId)) {
+        throw Object.assign(new Error('Study already has a live controller'), { statusCode: 409 });
+      }
+      if (options.recoverAttemptId) {
+        beginAttempt(checkStore, studyId, identity, 1, 0, options.recoverAttemptId);
+      }
       const readiness = evaluateStudyReadiness(checkStore, studyId);
       if (!readiness.can_start_auto_mode) {
         throw new Error(
@@ -189,6 +203,7 @@ export class AutoModeController {
     };
 
     const runOptions: AutoModeOptions = {
+      identity, recoverAttemptId: options.recoverAttemptId,
       verifyProject: () => {
         options.verify?.();
         if (options.canSchedule && !options.canSchedule()) throw new Error('Shared GPU unavailable');

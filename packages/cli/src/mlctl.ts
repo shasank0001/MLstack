@@ -118,7 +118,7 @@ Commands (read-only commands read .mlstack/ledger.db directly in WAL mode):
   mlctl study promote <study_id> --runs <id1,id2,...> [--baseline <id1,...>] [--establish-baseline] [--dry-run]
   mlctl study prune <study_id> [--keep-top-k <k>] [--dry-run]
   mlctl study readiness <study_id>
-  mlctl study auto <study_id> [--max-turns <n>] [--detach|--show-status|--stop] [--daemon-url <url>] [--host <addr>] [--port <n>] [--model <m>] [--effort <e>] [--wait-on-pause] [--mock-acp]
+  mlctl study auto <study_id> [--recover-attempt <id>] [--max-turns <n>] [--detach|--show-status|--stop] [--daemon-url <url>] [--host <addr>] [--port <n>] [--model <m>] [--effort <e>] [--wait-on-pause] [--mock-acp]
   mlctl study step <study_id> [--prompt]
   mlctl study report <study_id> [--out <file.html>] [--name <slug>] [--list]
   mlctl profile show [name]
@@ -479,6 +479,7 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
       host: { type: 'string' },
       'mock-acp': { type: 'boolean', default: false },
       'max-turns': { type: 'string' },
+      'recover-attempt': { type: 'string' },
       model: { type: 'string' },
       effort: { type: 'string' },
       'daemon-url': { type: 'string' },
@@ -739,6 +740,7 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
       ...(port !== undefined ? { port } : {}),
       ...(values['daemon-url'] ? { daemonUrl: values['daemon-url'] } : {}),
       ...(maxTurns !== undefined ? { maxTurns } : {}),
+      ...(values['recover-attempt'] !== undefined ? { recoverAttemptId: required(values['recover-attempt'], '--recover-attempt') } : {}),
       ...(values.model ? { model: values.model } : {}),
       ...(values.effort ? { effort: values.effort } : {}),
       ...(values['wait-on-pause'] ? { waitOnPause: true } : {}),

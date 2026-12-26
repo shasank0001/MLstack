@@ -28,6 +28,7 @@ export interface StudyAutoLaunchOptions {
   daemonUrl?: string;
   daemonToken?: string;
   maxTurns?: number;
+  recoverAttemptId?: string;
   model?: string | null;
   effort?: string | null;
   waitOnPause?: boolean;

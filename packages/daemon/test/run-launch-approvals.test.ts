@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -18,6 +19,7 @@ import {
   propose,
   runDirectory,
   stopStudy,
+  studyBudgetUsage,
   Store,
   type Job,
   type Run,
@@ -1354,4 +1356,87 @@ test('R3 Desktop prepares drafts without execution and rejects stale or unauthor
   assert.equal(store.study(study.id).workflow_mode, 'interactive');
   assert.equal(store.runsForStudy(study.id)[0]?.status, 'proposed');
   assert.equal(store.list('jobs').length, 0);
+});
+
+test('R4 supervised restart after client disconnect reattaches without repeating a dispatch or a charge', { timeout: 30_000 }, async t => {
+  const { dir, onCleanup } = withIsolatedState(t);
+  const repo = initFixtureRepo(dir);
+  const store = new Store(repo);
+  onCleanup(() => store.close());
+  const baseline = createStudy(store, 'Baseline', 'Recovery baseline');
+  const run = propose(store, baseline.id, makeFixtureSpec('baseline'));
+  approve(store, run.id);
+  launch(store, run.id);
+  assert.equal((await waitForSettledRun(repo, run.id)).run.status, 'completed');
+  const { id } = createAutonomousStudy(store, {
+    title: 'Restart', hypothesis: 'Only one allocation', root_run_id: run.id,
+    command_template: [process.execPath, '-e', `setTimeout(() => require('fs').writeFileSync(
+      process.env.MLSTACK_METRICS_PATH, JSON.stringify({schema_version:1,metrics:[{name:'val_acc',value:0.9,step:1}]})), 2500)`],
+    metric: 'val_acc', direction: 'maximize', protocol: run.spec.protocol,
+    immutable_paths: ['eval.py'], mutable_paths: ['train.js'],
+    max_runs: 1, max_wall_time_sec: 30, max_total_wall_time_sec: 30, sinks: [], sandbox: { mode: 'off' },
+  });
+  approveAutonomousStudy(store, id);
+  // Use a real process so the persisted controller PID is dead after the simulated crash.
+  const child = spawn(process.execPath, ['--input-type=module', '-e', `
+    import { createDaemonServer } from '@mlstack/daemon';
+    const daemon = await createDaemonServer({ projectRoot: process.argv[1], port: 0, mockAcp: true,
+      adapter: { name: 'offline-restart', async runTurn() {
+        return { status: 'proposed', summary: 'one', proposedRunSpec: {name: 'once', seed: 23}, transcriptRef: null };
+      } } });
+    const res = await fetch(daemon.url + '/api/studies/' + process.argv[2] + '/auto-mode/start', {
+      method: 'POST', headers: { 'X-MLStack-Token': daemon.coordinatorToken, 'Content-Type': 'application/json' },
+      body: JSON.stringify({max_turns: 1}),
+    });
+    if (!res.ok) throw new Error(await res.text());
+    await res.text();
+  `, repo, id], { stdio: ['ignore', 'ignore', 'pipe'] });
+  let stderr = '';
+  child.stderr.on('data', chunk => { stderr += String(chunk); });
+  const exit = once(child, 'exit');
+  onCleanup(async () => { if (child.exitCode === null && !child.signalCode) child.kill('SIGKILL'); await exit; });
+  const deadline = Date.now() + 10_000;
+  while (Date.now() < deadline && child.exitCode === null) {
+    const candidate = store.runsForStudy(id)[0];
+    if (candidate && store.jobFor(candidate.id)?.status === 'running') break;
+    await new Promise(r => setTimeout(r, 30));
+  }
+  const candidate = store.runsForStudy(id)[0];
+  assert.ok(candidate?.attempt_id && candidate.dispatch_id, stderr);
+  const original = store.jobFor(candidate.id)!;
+  assert.equal(original.status, 'running');
+  child.kill('SIGKILL');
+  await exit;
+  const restarted = await createDaemonServer({
+    projectRoot: repo, port: 0, mockAcp: true, recoverStudyId: id,
+    adapter: { name: 'offline-restart', async runTurn() { assert.fail('turn budget already spent'); } },
+  });
+  onCleanup(() => restarted.close());
+  const status = async () => {
+    const response = await fetch(`${restarted.url}/api/studies/${id}/auto-mode`, {
+      headers: { 'X-MLStack-Token': restarted.coordinatorToken },
+    });
+    return (await response.json() as {auto_mode: {loop_active: boolean; recovery: {
+      attempt: {attempt_id: string; stop_reason: string; turns_started: number};
+      jobs: {job_id: string; worker_verified: boolean; publication: object}[];
+    }}}).auto_mode;
+  };
+  const attached = await status();
+  assert.equal(attached.loop_active, true);
+  assert.equal(attached.recovery.jobs[0]?.worker_verified, true);
+  assert.equal(attached.recovery.jobs[0]?.job_id, original.id);
+  assert.equal(launch(store, candidate.id).id, original.id);
+  const settled = await waitForSettledRun(repo, candidate.id);
+  assert.equal(settled.run.status, 'completed');
+  const end = Date.now() + 5000;
+  while ((await status()).loop_active && Date.now() < end) await new Promise(r => setTimeout(r, 50));
+  const final = (await status()).recovery;
+  assert.equal(final.attempt.attempt_id, candidate.attempt_id);
+  assert.equal(final.attempt.turns_started, 1);
+  assert.equal(final.attempt.stop_reason, 'budget_exhausted');
+  assert.equal(final.jobs.length, 1);
+  assert.deepEqual(final.jobs[0]?.publication, {});
+  assert.equal(studyBudgetUsage(store, id).runs_used, 1);
+  assert.equal(store.events({ type: 'job.exited', aggregate_id: original.id }).length, 1);
+  assert.equal(store.events({ type: 'metrics.ingested', aggregate_id: candidate.id }).length, 1);
 });
