@@ -286,7 +286,9 @@ test('R1 runAutoModeStudy in enforce mode branches from resolved non-root parent
       const baseline = prepareAutonomousRun(store, study.id, { name: 'baseline-s101', purpose: 'baseline', seed: 101 });
       launch(store, baseline.id);
       const d1 = Date.now() + 10_000;
-      while (Date.now() < d1 && store.run(baseline.id).status === 'active') {
+      while (Date.now() < d1) {
+        const cur = store.run(baseline.id);
+        if (cur.status !== 'active' && cur.ingestion !== 'pending' && (cur.capture || cur.capture_error)) break;
         await new Promise(r => setTimeout(r, 40));
       }
       const s = store.study(study.id);
@@ -303,7 +305,9 @@ test('R1 runAutoModeStudy in enforce mode branches from resolved non-root parent
       applyPatches(join(root, winnerRun.worktree_path!), winnerFx);
       launch(store, winnerRun.id);
       const d2 = Date.now() + 10_000;
-      while (Date.now() < d2 && store.run(winnerRun.id).status === 'active') {
+      while (Date.now() < d2) {
+        const cur = store.run(winnerRun.id);
+        if (cur.status !== 'active' && cur.ingestion !== 'pending' && (cur.capture || cur.capture_error)) break;
         await new Promise(r => setTimeout(r, 40));
       }
       assert.equal(finalPrimaryMetric(store, store.run(winnerRun.id)), 0.77);

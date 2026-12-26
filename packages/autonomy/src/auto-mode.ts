@@ -1004,6 +1004,21 @@ export async function runAutoModeStudy(
       });
       if (!turnAudit.ok) {
         options.onProviderBoundaryViolation?.(turnAudit);
+        const rejectedProposals: ProposedRunSpecInput[] =
+          turnResult.proposedRuns && turnResult.proposedRuns.length > 0
+            ? turnResult.proposedRuns
+            : turnResult.proposedRunSpec
+              ? [turnResult.proposedRunSpec]
+              : [];
+        if (rejectedProposals.length > 0) {
+          const detailErr = turnAudit.filesystem_violations[0] ?? turnAudit.summary;
+          emit({
+            type: 'proposal_rejected',
+            name: rejectedProposals[0]?.name ?? `auto-iter-${packet.iteration}`,
+            error: detailErr,
+            timestamp: new Date().toISOString(),
+          });
+        }
         emit({
           type: 'provider_boundary_violation',
           iteration: packet.iteration,

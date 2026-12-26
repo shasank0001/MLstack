@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   approve,
+  approveAutonomousStudy,
   approveWithConfirmation,
   createAutonomousStudy,
   createStudy,
@@ -894,4 +895,166 @@ test('R0: approval binding expiry under controlled clock, explicit refusal coold
   } finally {
     store.close();
   }
+});
+
+test('R2 daemon enforces desktop-admin-only revoke and outcome recording, and distinguishes expiry from refusal', async t => {
+  const { dir, onCleanup } = withIsolatedState(t);
+  const repo = initFixtureRepo(dir, 'r2-repo');
+  const grantsDir = mkdtempSync(join(tmpdir(), 'mlstack-r2-daemon-grants-'));
+  const prevGrantsEnv = process.env.MLSTACK_GRANTS_DIR;
+  process.env.MLSTACK_GRANTS_DIR = grantsDir;
+  onCleanup(() => {
+    if (prevGrantsEnv === undefined) delete process.env.MLSTACK_GRANTS_DIR;
+    else process.env.MLSTACK_GRANTS_DIR = prevGrantsEnv;
+    rmSync(grantsDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  });
+
+  const store = new Store(repo);
+  const iStudy = createStudy(store, 'R2 Daemon Outcomes', 'Expiry vs refusal over HTTP');
+  const run = propose(store, iStudy.id, makeFixtureSpec('daemon-outcome-run', 'launches-r2.txt'));
+  const aStudy = createAutonomousStudy(store, {
+    title: 'R2 Daemon Revoke',
+    hypothesis: 'Only desktop-admin can revoke grants',
+    command_template: [process.execPath, 'train.js'],
+    metric: 'val_acc',
+    direction: 'maximize',
+    protocol: { dataset: 'ds', split: 'val', evaluation: 'ev' },
+    immutable_paths: ['eval.py'],
+    mutable_paths: ['train.js'],
+    max_runs: 3,
+    max_wall_time_sec: 30,
+    max_total_wall_time_sec: 120,
+  });
+  approveAutonomousStudy(store, aStudy.id, undefined, { grantStoreDir: grantsDir });
+  store.close();
+
+  const adminToken = 'admin-secret-r2-daemon-token-123456';
+  const remoteToken = 'remote-secret-r2-daemon-token-123456';
+  const coordToken = 'coord-secret-r2-daemon-token-123456';
+
+  const handle = await createDaemonServer({
+    host: '127.0.0.1',
+    port: 0,
+    projectRoot: repo,
+    mockAcp: true,
+    adminToken,
+    remoteMonitorTokens: [remoteToken],
+    coordinatorToken: coordToken,
+    requireAuthForReads: true,
+    browserLocal: true,
+  });
+  onCleanup(() => handle.close());
+
+  const projRes = await fetch(`${handle.url}/api/projects`, {
+    headers: { Authorization: `Bearer ${adminToken}` },
+  });
+  const projJson = (await projRes.json()) as { projects: Array<{ id: string }> };
+  const projectId = projJson.projects[0]!.id;
+
+  // 1. Unauthorized roles (browser-local, remote-monitor, coordinator) get 403 on revoke & launch/outcome.
+  for (const tok of [handle.token!, remoteToken, coordToken]) {
+    const revRes = await fetch(`${handle.url}/api/projects/${projectId}/studies/${aStudy.id}/revoke`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${tok}`,
+        'Content-Type': 'application/json',
+        Origin: handle.url,
+        'Sec-Fetch-Site': 'same-origin',
+      },
+      body: JSON.stringify({ reason: 'unauthorized attempt' }),
+    });
+    assert.equal(revRes.status, 403);
+
+    const outRes = await fetch(`${handle.url}/api/projects/${projectId}/runs/${run.id}/launch/outcome`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${tok}`,
+        'Content-Type': 'application/json',
+        Origin: handle.url,
+        'Sec-Fetch-Site': 'same-origin',
+      },
+      body: JSON.stringify({ approval_id: 'appr-none', outcome: 'expired' }),
+    });
+    assert.equal(outRes.status, 403);
+  }
+
+  // 2. desktop-admin records 'expired' outcome -> reopenable: true, next /prepare succeeds!
+  const prep1 = await fetch(`${handle.url}/api/projects/${projectId}/runs/${run.id}/launch/prepare`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${adminToken}`,
+      'Content-Type': 'application/json',
+      'X-MLStack-Tab': 'tab-r2',
+    },
+    body: JSON.stringify({ project_id: projectId, study_id: iStudy.id }),
+  });
+  assert.equal(prep1.status, 200);
+  const prep1Json = (await prep1.json()) as { approval_id: string };
+
+  const expOutcome = await fetch(`${handle.url}/api/projects/${projectId}/runs/${run.id}/launch/outcome`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${adminToken}`,
+      'Content-Type': 'application/json',
+      'X-MLStack-Tab': 'tab-r2',
+    },
+    body: JSON.stringify({ approval_id: prep1Json.approval_id, outcome: 'expired' }),
+  });
+  assert.equal(expOutcome.status, 200);
+  const expJson = (await expOutcome.json()) as { outcome: string; reopenable: boolean };
+  assert.equal(expJson.outcome, 'expired');
+  assert.equal(expJson.reopenable, true);
+
+  // Reopen succeeds after expiry!
+  const prep2 = await fetch(`${handle.url}/api/projects/${projectId}/runs/${run.id}/launch/prepare`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${adminToken}`,
+      'Content-Type': 'application/json',
+      'X-MLStack-Tab': 'tab-r2',
+    },
+    body: JSON.stringify({ project_id: projectId, study_id: iStudy.id }),
+  });
+  assert.equal(prep2.status, 200);
+  const prep2Json = (await prep2.json()) as { approval_id: string };
+
+  // 3. desktop-admin records explicit 'refused' outcome -> cooldown blocks immediate reopen (409)!
+  const refOutcome = await fetch(`${handle.url}/api/projects/${projectId}/runs/${run.id}/launch/outcome`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${adminToken}`,
+      'Content-Type': 'application/json',
+      'X-MLStack-Tab': 'tab-r2',
+    },
+    body: JSON.stringify({ approval_id: prep2Json.approval_id, outcome: 'refused' }),
+  });
+  assert.equal(refOutcome.status, 200);
+  const refJson = (await refOutcome.json()) as { outcome: string; reopenable: boolean };
+  assert.equal(refJson.outcome, 'refused');
+  assert.equal(refJson.reopenable, false);
+
+  const prepBlocked = await fetch(`${handle.url}/api/projects/${projectId}/runs/${run.id}/launch/prepare`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${adminToken}`,
+      'Content-Type': 'application/json',
+      'X-MLStack-Tab': 'tab-r2',
+    },
+    body: JSON.stringify({ project_id: projectId, study_id: iStudy.id }),
+  });
+  assert.equal(prepBlocked.status, 409);
+
+  // 4. desktop-admin can revoke study grant cleanly.
+  const revokeOk = await fetch(`${handle.url}/api/projects/${projectId}/studies/${aStudy.id}/revoke`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${adminToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ reason: 'Admin revoked grant' }),
+  });
+  assert.equal(revokeOk.status, 200);
+  const revokeJson = (await revokeOk.json()) as { effect: string; grant: { revoked_at: string | null } };
+  assert.equal(revokeJson.effect, 'future_dispatch_revoked_active_jobs_continue');
+  assert.ok(revokeJson.grant.revoked_at);
 });
