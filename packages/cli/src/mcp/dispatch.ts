@@ -41,6 +41,7 @@ import {
   opListStudyReports,
   opPauseStudy,
   opPreviewRun,
+  opPreviewStudyContract,
   opProposeRun,
   opProposeStudyUnlock,
   opResumeStudy,
@@ -567,6 +568,17 @@ export async function dispatchMcpRequest(
         return okTool({ project_root: resolved.projectRoot, ...readiness });
       }
 
+      case 'mlstack_study_contract_preview': {
+        const { projectRoot } = await host.resolveProject(args);
+        const studyId = typeof args.study_id === 'string' ? args.study_id.trim() : '';
+        if (!studyId || !args.config || typeof args.config !== 'object' || Array.isArray(args.config)) {
+          return errTool('study_id and config are required');
+        }
+        const config = { ...args.config, ...(typeof args.root_run_id === 'string' ? { root_run_id: args.root_run_id } : {}) };
+        const preview = host.withReadStore(projectRoot, store =>
+          opPreviewStudyContract(store, studyId, config as Parameters<typeof opPreviewStudyContract>[2]));
+        return okTool({ project_root: projectRoot, preview });
+      }
       case 'mlstack_study_show': {
         const resolved = await host.resolveProject(args);
         const studyId = typeof args.study_id === 'string' ? args.study_id.trim() : '';

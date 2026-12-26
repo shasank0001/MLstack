@@ -263,6 +263,7 @@ function WorkspaceStage({
     fetchProviders,
     fetchStudyAgentConfig,
     saveStudyAgentConfig,
+    handoffStudy,
     pauseStudy,
     prepareApplyStudyRun,
     prepareApproveStudy,
@@ -1720,6 +1721,9 @@ function WorkspaceStage({
           onRetryReadiness={selectedStudyId ? () => void refreshStudyDetails(selectedStudyId) : undefined}
           busy={busy}
           theme={theme}
+          onHandoff={(sid, target, transitionId) => runAction(`Workflow changed to ${target}.`, async () => {
+            await handoffStudy(sid, target, transitionId);
+          })}
           onPrepareApproveStudy={sid => handlePrepare(() => prepareApproveStudy(sid))}
           onApproveStudy={handleApproveStudy}
           onPrepareApproveUnlock={sid => handlePrepare(() => prepareApproveUnlock(sid))}

@@ -1023,6 +1023,31 @@ export function buildCoreMcpTools(options: {
         max_bytes: { type: 'integer', minimum: 1024, maximum: 262144, description: 'Maximum diff bytes returned (default 65536).' },
       }),
     },
+    {
+      name: 'mlstack_study_contract_preview',
+      description:
+        'Preview an autonomous Study Contract against an existing study side-effect-free (validates locks, isolation, devices, budget, and renders review summary without mutating ledger or Git).',
+      requiredScope: 'read',
+      annotations: {
+        title: 'Preview Study Contract on Existing Study',
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+      },
+      _meta: { ui: { visibility: ['model'] } },
+      inputSchema: withProjectRootSchema(
+        reqRoot,
+        {
+          study_id: { type: 'string', description: 'Existing study ID.' },
+          config: {
+            type: 'object',
+            description: 'Proposed Study Contract configuration ({ command_template, mutable_paths, immutable_paths, max_runs, max_wall_time_sec, max_total_wall_time_sec, ... }).',
+          },
+          root_run_id: { type: 'string', description: 'Optional baseline run ID to bind.' },
+        },
+        ['study_id', 'config'],
+      ),
+    },
   ];
   assertSafeMcpCatalog(tools);
   return tools;

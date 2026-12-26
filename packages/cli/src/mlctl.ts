@@ -70,6 +70,10 @@ import {
   opSaveCheckpoint,
   opShowRun,
   opShowStudy,
+  opAttachStudyContract,
+  opPreviewStudyContract,
+  opSelectAssistedCandidate,
+  opTransitionStudyWorkflow,
   opSinkList,
   opSinkRetry,
   opSinkStatus,
@@ -98,6 +102,9 @@ Commands (read-only commands read .mlstack/ledger.db directly in WAL mode):
   mlctl study create --title <t> --hypothesis <h> [--mode interactive|autonomous] [--config <json>] [--root-run <id>]
   mlctl study list
   mlctl study show <study_id>
+  mlctl study handoff <study_id> --to interactive|assisted|autonomous [--reason <text>]
+  mlctl study assist <study_id> --file <proposal.json> [--reason <text>]
+  mlctl study contract preview|attach <study_id> --config <contract.json> [--root-run <id>]
   mlctl study approve <study_id> --dialog
   mlctl study adopt-baseline <study_id> --run <run_id>
   mlctl study pause|stop|complete|resume <study_id> [--reason <text>]
@@ -426,6 +433,7 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
       'establish-baseline': { type: 'boolean', default: false },
       prompt: { type: 'boolean', default: false },
       patch: { type: 'string' },
+      to: { type: 'string' },
       reason: { type: 'string' },
       note: { type: 'string' },
       branch: { type: 'string' },
@@ -777,7 +785,7 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
     cmd === 'events' ||
     (cmd === 'sink' && (sub === 'list' || sub === 'status')) ||
     (cmd === 'challenge' && sub === 'show') ||
-    (cmd === 'study' && (sub === 'list' || sub === 'show' || sub === 'readiness' || sub === 'step' || sub === 'candidates' || sub === 'report' || sub === 'decision' || (sub === 'prune' && values['dry-run']) || (sub === 'promote' && values['dry-run']))) ||
+    (cmd === 'study' && ((sub === 'contract' && arg3 === 'preview') || sub === 'list' || sub === 'show' || sub === 'readiness' || sub === 'step' || sub === 'candidates' || sub === 'report' || sub === 'decision' || (sub === 'prune' && values['dry-run']) || (sub === 'promote' && values['dry-run']))) ||
     (cmd === 'run' && (sub === 'show' || sub === 'wait' || sub === 'preview'));
 
   const humanConfirm = makeHumanConfirm(
@@ -803,6 +811,27 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
           case 'show': {
             const studyId = required(arg3 ?? values.study, '<study_id>');
             return { code: 0, output: opShowStudy(store, studyId) };
+          }
+          case 'handoff': {
+            const target = values.to;
+            if (target !== 'interactive' && target !== 'assisted' && target !== 'autonomous') {
+              throw new Error('--to must be interactive, assisted or autonomous');
+            }
+            return { code: 0, output: opTransitionStudyWorkflow(store, required(arg3 ?? values.study, '<study_id>'),
+              target, { actor: 'cli', reason: values.reason }) };
+          }
+          case 'assist': {
+            const proposal = JSON.parse(readFileSync(resolve(required(values.file, '--file')), 'utf8'));
+            return { code: 0, output: opSelectAssistedCandidate(store, required(arg3 ?? values.study, '<study_id>'),
+              proposal, { actor: 'cli', reason: values.reason }) };
+          }
+          case 'contract': {
+            const studyId = required(positionals[3] ?? values.study, '<study_id>');
+            const config = JSON.parse(readFileSync(resolve(required(values.config, '--config')), 'utf8'));
+            if (values['root-run']) config.root_run_id = values['root-run'];
+            if (arg3 === 'preview') return { code: 0, output: { preview: opPreviewStudyContract(store, studyId, config) } };
+            if (arg3 !== 'attach') throw new Error('Expected contract preview or attach');
+            return { code: 0, output: opAttachStudyContract(store, studyId, config, { actor: 'cli', reason: values.reason }) };
           }
           case 'create': {
             const title = required(values.title, '--title');

@@ -195,6 +195,7 @@ test('mlctl mcp stdio enforces tool allowlist, stdout purity, project_root pin, 
       'mlstack_dataset_inspect',
       'mlstack_workspace_files',
       'mlstack_workspace_diff',
+      'mlstack_study_contract_preview',
     ]);
     for (const tool of tools) {
       assert.equal(

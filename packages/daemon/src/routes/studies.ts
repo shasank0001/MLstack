@@ -19,6 +19,7 @@ import {
   opResumeStudy,
   opRunTree,
   opShowStudy,
+  opTransitionStudyWorkflow,
   opSteerStudy,
   opStopStudy,
   opStudyReadiness,
@@ -152,6 +153,21 @@ export async function handleStudyRoutes(
     checkRead(ctx, session);
     const data = ctx.withReadStore(store => opShowStudy(store, studyId));
     sendJson(res, 200, { ...data, auto_mode: ctx.autoMode.getStatusForStudy(studyId, data.study.status) });
+    return true;
+  }
+  if (method === 'POST' && action === 'handoff') {
+    const admin = ctx.requireScope(session, 'approve');
+    const body = await readJsonBody(req);
+    const target = body.to;
+    if (target !== 'assisted' && target !== 'interactive' && target !== 'autonomous') {
+      sendJson(res, 400, { error: 'Invalid workflow target' });
+      return true;
+    }
+    const result = ctx.withWriteStore(store => opTransitionStudyWorkflow(store, studyId, target, {
+      actor: admin.role, reason: typeof body.reason === 'string' ? body.reason : undefined,
+      expectedTransitionId: typeof body.transition_id === 'string' ? body.transition_id : null,
+    }));
+    sendJson(res, 200, result);
     return true;
   }
   if (method === 'GET' && action === 'readiness') {

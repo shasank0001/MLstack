@@ -383,6 +383,12 @@ export function projectApi(project: string, tab: string, thread: string | null, 
       }),
     });
 
+  const handoffStudy = (studyId: string, to: string, transitionId: string | null) =>
+    apiFetch<unknown>(`/api/studies/${encodeURIComponent(studyId)}/handoff`, {
+      method: 'POST',
+      body: JSON.stringify({ to, transition_id: transitionId }),
+    });
+
   const pauseStudy = (studyId: string, reason?: string) =>
     apiFetch<{ study: unknown; auto_mode?: unknown }>(`/api/studies/${encodeURIComponent(studyId)}/pause`, {
       method: 'POST',
@@ -589,6 +595,7 @@ export function projectApi(project: string, tab: string, thread: string | null, 
     prepareApproveUnlock,
     approveUnlock,
     rejectUnlock,
+    handoffStudy,
     pauseStudy,
     steerStudy,
     resumeStudy,

@@ -489,7 +489,7 @@ export function opStudyStep(store: Store, studyId: string) {
 }
 
 export function opStudyReadiness(store: Store, studyId: string) {
-  return evaluateStudyReadiness(store, studyId);
+  return { ...evaluateStudyReadiness(store, studyId), handoff: getStudyHandoffStatus(store, studyId) };
 }
 
 export function opStudyReport(

@@ -395,6 +395,8 @@ export function summarizeToolPayload(
 
     case 'mlstack_study_show': {
       const study = asObj(p.study);
+      const handoff = asObj(p.handoff);
+      if (handoff.workflow_mode) lines.push(`Workflow ${safeToken(handoff.workflow_mode)} · authority ${safeToken(handoff.authority_mode)} · last transition ${safeToken(asObj(handoff.last_transition).reason_code ?? 'none')}`);
       const state = asObj(p.state_summary);
       const counts = asObj(p.run_status_counts);
       const primary = asObj(p.primary_result);
@@ -753,6 +755,18 @@ export function summarizeToolPayload(
       lines.push(
         `Workspace diff (untrusted_output): ${String(p.patch_bytes ?? 0)} B${p.patch_truncated ? ' [truncated]' : ''}${asArr(p.scoped_paths).length ? ` · scoped=[${asArr(p.scoped_paths).slice(0, 4).map(x => safeToken(x, 40)).join(', ')}]` : ''}.`,
       );
+      break;
+    }
+
+    case 'mlstack_study_contract_preview': {
+      const prev = asObj(p.preview);
+      const warns = asArr(prev.warnings);
+      lines.push(
+        `Contract preview (${safeToken(prev.study_id)}): workflow=${safeToken(prev.current_workflow_mode)} · epoch=${String(prev.protocol_epoch ?? 1)} · root=${safeToken(prev.resolved_root_run_id ?? 'none')} · warnings=${warns.length} [DRAFT — NOT APPROVED].`,
+      );
+      for (const w of warns.slice(0, 2)) {
+        lines.push(`- warning: ${safeQuoted(w, 160)}`);
+      }
       break;
     }
 
