@@ -982,6 +982,47 @@ export function buildCoreMcpTools(options: {
         ['path'],
       ),
     },
+    {
+      name: 'mlstack_workspace_files',
+      description:
+        'List project files scoped to a study (mutable, immutable, or all) strictly read-only, excluding symlinks, .git/, .mlstack/, and secret files.',
+      requiredScope: 'read',
+      annotations: {
+        title: 'List Scoped Workspace Files',
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+      },
+      _meta: ui(['model', 'app']),
+      inputSchema: withProjectRootSchema(reqRoot, {
+        study_id: { type: 'string', description: 'Optional study ID to classify mutable vs immutable paths.' },
+        scope: {
+          type: 'string',
+          enum: ['mutable', 'immutable', 'all'],
+          description: 'Filter files by study lock tier (defaults to "mutable" for autonomous studies, else "all").',
+        },
+        subdir: { type: 'string', description: 'Optional project-relative subdirectory.' },
+        limit: { type: 'integer', minimum: 1, maximum: 500, description: 'Maximum files returned (default 100).' },
+      }),
+    },
+    {
+      name: 'mlstack_workspace_diff',
+      description:
+        'Read a bounded, secret-redacted Git diff scoped to a study mutable_paths or safe project path (read-only; untrusted_output).',
+      requiredScope: 'read',
+      annotations: {
+        title: 'Inspect Scoped Workspace Diff',
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+      },
+      _meta: ui(['model', 'app']),
+      inputSchema: withProjectRootSchema(reqRoot, {
+        study_id: { type: 'string', description: 'Optional autonomous study ID to scope diff to mutable_paths.' },
+        path: { type: 'string', description: 'Optional project-relative file or directory path.' },
+        max_bytes: { type: 'integer', minimum: 1024, maximum: 262144, description: 'Maximum diff bytes returned (default 65536).' },
+      }),
+    },
   ];
   assertSafeMcpCatalog(tools);
   return tools;

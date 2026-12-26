@@ -79,6 +79,11 @@ import {
   type McpToolDefinition,
 } from './catalog.js';
 import { inspectProjectDataset } from './dataset.js';
+import {
+  diffScopedWorkspace,
+  listScopedWorkspaceFiles,
+  type WorkspaceFileScope,
+} from './workspace.js';
 import type { McpHost } from './host.js';
 
 const MAX_WAIT_SECONDS = 50;
@@ -2104,6 +2109,47 @@ export async function dispatchMcpRequest(
         const sampleRows = typeof args.sample_rows === 'number' ? args.sample_rows : 5;
         const inspected = inspectProjectDataset(resolved.projectRoot, rawPath, sampleRows);
         return okTool({ project_root: resolved.projectRoot, ...inspected });
+      }
+
+      case 'mlstack_workspace_files': {
+        const resolved = await host.resolveProject(args);
+        const studyId = typeof args.study_id === 'string' && args.study_id.trim() ? args.study_id.trim() : undefined;
+        const rawScope = typeof args.scope === 'string' && args.scope.trim() ? args.scope.trim() : undefined;
+        if (rawScope && rawScope !== 'mutable' && rawScope !== 'immutable' && rawScope !== 'all') {
+          return errTool('scope must be mutable, immutable, or all');
+        }
+        const subdir = typeof args.subdir === 'string' && args.subdir.trim() ? args.subdir.trim() : undefined;
+        const limit = typeof args.limit === 'number' && Number.isFinite(args.limit) ? args.limit : undefined;
+        const study = studyId ? host.withReadStore(resolved.projectRoot, store => store.study(studyId)) : null;
+        const listed = listScopedWorkspaceFiles(resolved.projectRoot, {
+          study,
+          scope: rawScope as WorkspaceFileScope | undefined,
+          subdir,
+          limit,
+        });
+        return okTool({
+          project_root: resolved.projectRoot,
+          ...(studyId ? { study_id: studyId } : {}),
+          ...listed,
+        });
+      }
+
+      case 'mlstack_workspace_diff': {
+        const resolved = await host.resolveProject(args);
+        const studyId = typeof args.study_id === 'string' && args.study_id.trim() ? args.study_id.trim() : undefined;
+        const pathArg = typeof args.path === 'string' && args.path.trim() ? args.path.trim() : undefined;
+        const maxBytes = typeof args.max_bytes === 'number' && Number.isFinite(args.max_bytes) ? args.max_bytes : undefined;
+        const study = studyId ? host.withReadStore(resolved.projectRoot, store => store.study(studyId)) : null;
+        const diff = diffScopedWorkspace(resolved.projectRoot, {
+          study,
+          path: pathArg,
+          maxBytes,
+        });
+        return okTool({
+          project_root: resolved.projectRoot,
+          ...(studyId ? { study_id: studyId } : {}),
+          ...diff,
+        });
       }
 
       default:

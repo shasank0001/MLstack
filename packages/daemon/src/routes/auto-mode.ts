@@ -67,6 +67,26 @@ export async function handleAutoModeRoutes(
       waitOnPause,
       model,
       effort,
+      providerCapabilityCheck: ctx.providerRegistry.getEnforcementCapability
+        ? () => {
+            const cap = ctx.providerRegistry.getEnforcementCapability!(resolvedAdapter.providerId);
+            if (cap && !cap.supports_unattended_enforcement) {
+              return {
+                ok: false,
+                reason: cap.warnings[0] ?? `Provider "${resolvedAdapter.providerId}" failed unattended capability enforcement.`,
+                remedy: cap.remedy,
+              };
+            }
+            return { ok: true };
+          }
+        : undefined,
+      onProviderBoundaryViolation: audit => {
+        ctx.providerRegistry.recordProviderBoundaryViolation?.(
+          resolvedAdapter.providerId,
+          audit.summary,
+          audit.remedy,
+        );
+      },
       onAutoModeEvent: (sid: string, ev: AutoModeEvent) => {
         if (ev.type === 'turn_started') {
           autoTurn = randomBytes(16).toString('hex');

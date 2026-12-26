@@ -133,6 +133,8 @@ export class AutoModeController {
       onCheckpointSaved?: AutoModeOptions['onCheckpointSaved'];
       onAutoModeEvent?: (studyId: string, event: AutoModeEvent) => void;
       onTurnEvent?: (studyId: string, event: SafeUiTurnEvent) => void;
+      providerCapabilityCheck?: AutoModeOptions['providerCapabilityCheck'];
+      onProviderBoundaryViolation?: AutoModeOptions['onProviderBoundaryViolation'];
     } = {},
   ): LiveAutoModeStatus {
     const existing = this.sessions.get(studyId);
@@ -156,6 +158,18 @@ export class AutoModeController {
       }
     } finally {
       checkStore.close();
+    }
+
+    if (options.providerCapabilityCheck) {
+      const capCheck = options.providerCapabilityCheck();
+      if (!capCheck.ok) {
+        throw Object.assign(
+          new Error(
+            `${capCheck.reason ?? `Provider "${adapter.name}" cannot enforce required unattended capabilities.`}${capCheck.remedy ? ` Remedy: ${capCheck.remedy}` : ''}`,
+          ),
+          { statusCode: 409 },
+        );
+      }
     }
 
     const controller = new AbortController();
@@ -186,6 +200,8 @@ export class AutoModeController {
       waitForDrain: true,
       signal: controller.signal,
       onCheckpointSaved: options.onCheckpointSaved ?? defaultCheckpointEvalHandler,
+      providerCapabilityCheck: options.providerCapabilityCheck,
+      onProviderBoundaryViolation: options.onProviderBoundaryViolation,
       onEvent: (ev) => {
         if (ev.type === 'turn_completed') {
           status.turns_executed += 1;

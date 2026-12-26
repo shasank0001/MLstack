@@ -20,6 +20,10 @@ import {
   type ProviderKind,
   type ProviderSignedInState,
 } from './readiness.js';
+import {
+  resolveCurrentServiceAccount,
+  type ProviderEnforcementCapability,
+} from './capability-probe.js';
 
 export type AgentProviderKind = ProviderKind;
 
@@ -37,6 +41,7 @@ export interface ProviderSummary {
   detail: string;
   action: string | null;
   sessionConfig: AcpSessionConfigSummary | null;
+  enforcement?: ProviderEnforcementCapability;
 }
 
 export interface ProviderCheckResult {
@@ -51,6 +56,7 @@ export interface ProviderCheckResult {
   detail: string;
   action: string | null;
   sessionConfig: AcpSessionConfigSummary | null;
+  enforcement?: ProviderEnforcementCapability;
 }
 
 export interface RegisteredAgentProvider {
@@ -95,6 +101,7 @@ export class AgentProviderRegistry {
   private readonly latestDetails = new Map<string, string>();
   private readonly latestActions = new Map<string, string | null>();
   private readonly cachedConfigs = new Map<string, AcpSessionConfigSummary | null>();
+  private readonly enforcementMap = new Map<string, ProviderEnforcementCapability>();
 
   constructor(entries: RegisteredAgentProvider[], defaultProviderId?: string) {
     for (const entry of entries) {
@@ -152,8 +159,56 @@ export class AgentProviderRegistry {
         detail: this.latestDetails.get(p.id) ?? p.detail,
         action: this.latestActions.has(p.id) ? (this.latestActions.get(p.id) ?? null) : p.action,
         sessionConfig: this.cachedConfigs.get(p.id) ?? p.sessionConfig ?? null,
+        enforcement: this.getEnforcementCapability(p.id) ?? undefined,
       };
     });
+  }
+
+  getEnforcementCapability(providerId?: string | null): ProviderEnforcementCapability | null {
+    const id = providerId && providerId.trim() ? providerId.trim() : this.defaultId;
+    const entry = this.providers.get(id);
+    if (!entry) return null;
+    const existing = this.enforcementMap.get(id);
+    if (existing) return existing;
+    const isMock = entry.kind === 'mock';
+    return {
+      provider_id: entry.id,
+      provider_label: entry.label,
+      provider_version: null,
+      service_account: resolveCurrentServiceAccount(),
+      callback_mediation: isMock ? 'verified' : 'unverified',
+      supports_unattended_enforcement: entry.available,
+      warnings: [],
+      remedy: null,
+      checked_at: this.checkedAtMap.get(id) ?? new Date().toISOString(),
+    };
+  }
+
+  recordProviderBoundaryViolation(
+    providerId: string | null | undefined,
+    summary: string,
+    remedy?: string | null,
+  ): void {
+    const id = providerId && providerId.trim() ? providerId.trim() : this.defaultId;
+    const entry = this.providers.get(id);
+    const prev = this.enforcementMap.get(id);
+    this.enforcementMap.set(id, {
+      provider_id: id,
+      provider_label: entry?.label ?? id,
+      provider_version: prev?.provider_version ?? null,
+      service_account: resolveCurrentServiceAccount(),
+      callback_mediation: 'bypass_observed',
+      supports_unattended_enforcement: false,
+      warnings: [summary],
+      remedy:
+        remedy ??
+        `Provider "${id}" executed tools outside host permission callbacks under this service account. Disable provider-local shell/web tools or switch to a verified provider before resuming Auto Mode.`,
+      checked_at: new Date().toISOString(),
+    });
+  }
+
+  setProviderEnforcementCapability(capability: ProviderEnforcementCapability): void {
+    this.enforcementMap.set(capability.provider_id, capability);
   }
 
   /**

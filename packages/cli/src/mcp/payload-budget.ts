@@ -737,6 +737,25 @@ export function summarizeToolPayload(
       break;
     }
 
+    case 'mlstack_workspace_files': {
+      const files = asArr(p.files);
+      lines.push(
+        `Workspace files (scope=${safeToken(p.scope ?? 'all')}): ${files.length} file(s)${p.truncated ? ' [truncated]' : ''}.`,
+      );
+      for (const f of files.slice(0, 8)) {
+        const fo = asObj(f);
+        lines.push(`- ${safeQuoted(fo.path, 100)} (${safeToken(fo.tier)}, ${String(fo.size_bytes ?? 0)} B)`);
+      }
+      break;
+    }
+
+    case 'mlstack_workspace_diff': {
+      lines.push(
+        `Workspace diff (untrusted_output): ${String(p.patch_bytes ?? 0)} B${p.patch_truncated ? ' [truncated]' : ''}${asArr(p.scoped_paths).length ? ` · scoped=[${asArr(p.scoped_paths).slice(0, 4).map(x => safeToken(x, 40)).join(', ')}]` : ''}.`,
+      );
+      break;
+    }
+
     default: {
       // Never echo raw full JSON verbatim; emit compact key/scalar summary pointing to structuredContent.
       const entries = Object.entries(p)
