@@ -11,6 +11,7 @@
 
 ## Validation
 
+- [R6 and R7 architecture audit](architecture/r6-r7-audit.md) covers release blockers, recovery risks and acceptance tests.
 - [Validation and release evidence](validation-v2.md) covers three live RTX studies, the Study 4 inventory, R6 release checks and R7 offline replay. See the [Sprint 23 evidence archive](validation-v2/evidence-summary.json).
 
 ## Architecture & Refactoring

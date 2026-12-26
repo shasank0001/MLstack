@@ -10,15 +10,26 @@ The release goal is one reproducible study history from baseline to confirmed re
 
 **Study 4 remains unresolved.** The [inventory](docs/validation-v2.md#r6-study-4-checkpoint-inventory) covers all 18 model files and 32 training attempts, including three unsuccessful setups. Reopen historical verification only if independent training-time evidence becomes available. Prior split use remains unknown. Leave the old holdout proposal unlaunched.
 
-### 1. Protect attempts and evidence before live trials
+### 1. Resolve six release blockers before live trials
 
-- [ ] Test cancellation and grant loss between preparation and launch. Account for approved runs without jobs. Never revive cancelled work automatically.
+The [full audit and implementation plan](docs/architecture/r6-r7-audit.md) gives evidence, counterexamples and acceptance tests for each item. Start with a failing offline test for each change. Keep automatic pruning off for irreplaceable studies until retention is verified.
+
+- [ ] Require one effective training configuration across confirmation seeds. Reject mixed learning rates even when source hashes match.
+- [ ] Exclude protected and ineligible results from early stopping and retention rankings. Verify that adding a protected score leaves decisions unchanged.
+- [ ] Pin frozen checkpoints and their dependencies before pruning. Verify every retained reference after a dry run and deletion on disposable fixtures.
+- [ ] Recheck approved source and command bindings before each process starts, including interactive evaluation.
+- [ ] Reject ambiguous or incomplete proposal blocks before dispatch. Account for every entry in a valid array.
+- [ ] Persist process exit before telemetry writes. Report failures in telemetry, ingestion and publication independently.
+
+### 2. Protect attempts and evidence before live trials
+
+- [ ] Test cancellation and grant loss between preparation and launch. Account for approved runs without jobs. Never revive cancelled work automatically. Keep devices reserved while child ownership is unresolved.
 - [ ] Interrupt approval between writing a grant and committing the ledger. Require consistent authority or explicit reconciliation. Test unlocks against stale transitions and unresolved workers.
 - [ ] Interrupt finalization after process exit. Surface pending ingestion and recover once without relaunching training or publishing duplicate results.
 - [ ] Check finalist evidence and checkpoint integrity before making checkpoint-based claims. Require the same startup verification for baselines and candidates in both promotion paths.
 - [ ] Rehearse the [protected evaluation procedure](docs/mlctl.md#freezing-finalists-for-an-external-test) with isolated fixtures. Keep labels and credentials outside the project.
 
-### 2. Run matched trials and measure the workflow
+### 3. Run matched trials and measure the workflow
 
 - [x] Establish an offline [workflow scorecard](benchmarks/README.md). Distinguish missing observations from measured zeros. Count failed and interrupted attempts in the denominator.
 - [ ] Connect sanitized attempt records to study evidence and verify [completeness and comparability](docs/validation-v2.md#acceptance-checks-before-comparing-arms) before scoring a live comparison.
@@ -26,7 +37,7 @@ The release goal is one reproducible study history from baseline to confirmed re
 - [ ] Compare the earlier loop, repaired single-agent loop and conventional parameter search on CIFAR-100 and California Housing. Use fresh protected data for new blind claims if prior holdouts were inspected.
 - [ ] Report time to first verified result, changes implemented per attempt, interruptions, unintended compute, duplicate or unauthorized launches, unresolved jobs, recovery and confirmed quality at fixed time. Include GPU-hours by hypothesis where measured. Publish uncertainty and insufficient sample sizes.
 
-### 3. Qualify onboarding, recovery and packaging
+### 4. Qualify onboarding, recovery and packaging
 
 - [ ] Detect the training entry point. Offer a separately approved calibration run to check device, inputs, observed parameters, metrics and checkpoint capture. Label runtime and VRAM estimates with their assumptions.
 - [ ] Verify Lightning and Hugging Face Trainer callbacks and provenance-preserving TensorBoard and MLflow imports.
