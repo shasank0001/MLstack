@@ -3,10 +3,14 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join, relative, resolve, sep, isAbsolute } from 'node:path';
 import {
+  computeEffectiveCommand,
   inferSplitRole,
   resolveEvidenceProvenance,
   resolveJobKind,
+  validateExperimentProposal,
   validateProtocol,
+  validateStartupCheckSpec,
+  validateStudyParameterSchema,
   type CheckpointRef,
   type ComparabilityTier,
   type PromotionKind,
@@ -14,7 +18,9 @@ import {
   type PromotionWarningCode,
   type Protocol,
   type RunSpec,
+  type StartupCheckSpec,
   type SteeringNote,
+  type StudyParameterSchema,
   type StudyStatus,
 } from '@mlstack/contracts';
 import { Store, id, now } from './store.js';
@@ -436,6 +442,10 @@ export interface CreateAutonomousStudyInput {
   sandbox?: SandboxConfig;
   sinks?: string[];
   watchdogs?: WatchdogConfig;
+  parameter_schema?: StudyParameterSchema;
+  startup_check_command_template?: string[];
+  startup_check?: StartupCheckSpec;
+  proposal_enforcement?: 'observe' | 'enforce';
   root_run_id?: string;
 }
 
@@ -480,6 +490,10 @@ export interface ValidatedAutonomousStudyConfig {
   sandbox?: SandboxConfig;
   sinks?: string[];
   watchdogs?: WatchdogConfig;
+  parameter_schema?: StudyParameterSchema;
+  startup_check_command_template?: string[];
+  startup_check?: StartupCheckSpec;
+  proposal_enforcement?: 'observe' | 'enforce';
 }
 
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
@@ -879,6 +893,48 @@ function validateCommonAutonomousStudyConfig(raw: unknown): ValidatedAutonomousS
     watchdogs = validateWatchdogConfig(cfg.watchdogs);
   }
 
+  let parameter_schema: StudyParameterSchema | undefined;
+  if (cfg.parameter_schema !== undefined) {
+    parameter_schema = validateStudyParameterSchema(cfg.parameter_schema);
+    for (const [paramName, paramSpec] of Object.entries(parameter_schema)) {
+      if (paramSpec.config_file && !pathMatchesTier(paramSpec.config_file, mutable_paths)) {
+        throw new Error(`parameter_schema["${paramName}"].config_file must be inside mutable_paths: ${paramSpec.config_file}`);
+      }
+    }
+  }
+
+  let startup_check_command_template: string[] | undefined;
+  if (cfg.startup_check_command_template !== undefined) {
+    if (
+      !Array.isArray(cfg.startup_check_command_template) ||
+      cfg.startup_check_command_template.length === 0 ||
+      cfg.startup_check_command_template.some(x => typeof x !== 'string' || !x || x.includes('\0')) ||
+      !(cfg.startup_check_command_template[0] as string).trim()
+    ) {
+      throw new Error('startup_check_command_template must be a nonempty array of strings');
+    }
+    startup_check_command_template = [...(cfg.startup_check_command_template as string[])];
+  }
+
+  let startup_check: StartupCheckSpec | undefined;
+  if (cfg.startup_check !== undefined) {
+    startup_check = validateStartupCheckSpec(cfg.startup_check);
+    if (startup_check.command) {
+      const allowedStartupCmd = startup_check_command_template ?? command_template;
+      if (!arraysEqual(startup_check.command, allowedStartupCmd)) {
+        throw new Error('startup_check.command must match startup_check_command_template or command_template');
+      }
+    }
+  }
+
+  let proposal_enforcement: 'observe' | 'enforce' | undefined;
+  if (cfg.proposal_enforcement !== undefined) {
+    if (cfg.proposal_enforcement !== 'observe' && cfg.proposal_enforcement !== 'enforce') {
+      throw new Error('proposal_enforcement must be observe or enforce when specified');
+    }
+    proposal_enforcement = cfg.proposal_enforcement;
+  }
+
   return {
     command_template,
     ...(eval_command_template ? { eval_command_template } : {}),
@@ -903,6 +959,10 @@ function validateCommonAutonomousStudyConfig(raw: unknown): ValidatedAutonomousS
     ...(sandbox ? { sandbox } : {}),
     ...(sinks ? { sinks } : {}),
     ...(watchdogs ? { watchdogs } : {}),
+    ...(parameter_schema ? { parameter_schema } : {}),
+    ...(startup_check_command_template ? { startup_check_command_template } : {}),
+    ...(startup_check ? { startup_check } : {}),
+    ...(proposal_enforcement ? { proposal_enforcement } : {}),
   };
 }
 
@@ -1488,7 +1548,20 @@ export function assertAutonomousRunMatchesStudy(study: Study, run: Run): void {
       throw new Error('Autonomous standalone eval run requires an immutable checkpoint_ref');
     }
   } else {
-    if (!arraysEqual(run.spec.command, config.command_template)) {
+    if (run.spec.parameters && Object.keys(run.spec.parameters).length > 0) {
+      if (!config.parameter_schema) {
+        throw new Error('Autonomous run specifies parameters, but study does not declare parameter_schema');
+      }
+      const paramCheck = validateExperimentProposal(
+        { name: run.spec.name, parameters: run.spec.parameters },
+        { parameterSchema: config.parameter_schema },
+      );
+      if (!paramCheck.ok) {
+        throw new Error(paramCheck.errors.map(e => e.message).join('; '));
+      }
+    }
+    const expectedCmd = computeEffectiveCommand(config.command_template, config.parameter_schema, run.spec.parameters);
+    if (!arraysEqual(run.spec.command, expectedCmd)) {
       throw new Error('Autonomous run command does not match the approved study command_template');
     }
     if (config.eval_command_template) {
@@ -1497,6 +1570,12 @@ export function assertAutonomousRunMatchesStudy(study: Study, run: Run): void {
       }
     } else if (run.spec.eval_command !== undefined) {
       throw new Error('Autonomous study does not approve an eval_command');
+    }
+    if (run.spec.startup_check?.command) {
+      const allowedStartupCmd = config.startup_check_command_template ?? config.command_template;
+      if (!arraysEqual(run.spec.startup_check.command, allowedStartupCmd)) {
+        throw new Error('Autonomous run startup_check.command does not match the approved study startup_check_command_template/command_template');
+      }
     }
   }
   if (run.spec.timeout_seconds > config.max_wall_time_sec) {
@@ -1630,6 +1709,7 @@ export function prepareAutonomousRun(store: Store, studyId: string, input: Parti
   metric?: string;
   direction?: 'maximize' | 'minimize';
   protocol?: RunSpec['protocol'];
+  annotations?: Record<string, unknown>;
 }): Run {
   const study = store.study(studyId);
   assertAutonomousStudyReady(store, study, { checkNewRunCap: true });
@@ -1645,8 +1725,13 @@ export function prepareAutonomousRun(store: Store, studyId: string, input: Parti
       throw new Error(`Checkpoint integrity check failed (${ckptState}): ${input.checkpoint_ref.path}`);
     }
   }
-  const command = input.command ?? (isStandaloneEval ? (config.eval_command_template ?? config.command_template) : config.command_template);
+  const command =
+    input.command ??
+    (isStandaloneEval
+      ? (config.eval_command_template ?? config.command_template)
+      : computeEffectiveCommand(config.command_template, config.parameter_schema, input.parameters));
   const evalCommand = isStandaloneEval ? undefined : (input.eval_command ?? config.eval_command_template);
+  const startupCheck = isStandaloneEval ? undefined : (input.startup_check ?? config.startup_check);
   const timeoutSec = input.timeout_seconds ?? config.max_wall_time_sec;
   const metric = input.metric ?? config.metric;
   const direction = input.direction ?? config.direction;
@@ -1671,9 +1756,15 @@ export function prepareAutonomousRun(store: Store, studyId: string, input: Parti
     protocol,
     command,
     ...(evalCommand ? { eval_command: evalCommand } : {}),
+    ...(startupCheck ? { startup_check: startupCheck } : {}),
     timeout_seconds: timeoutSec,
     ...(parentId ? { parent_run_id: parentId } : {}),
   });
+
+  const annotations =
+    input.annotations && typeof input.annotations === 'object' && !Array.isArray(input.annotations) && Object.keys(input.annotations).length > 0
+      ? { ...input.annotations }
+      : null;
 
   const runId = id('run');
   const draftRun: Run = {
@@ -1693,6 +1784,7 @@ export function prepareAutonomousRun(store: Store, studyId: string, input: Parti
     worktree_path: null,
     protocol_epoch: currentEpoch,
     diff_stats: null,
+    ...(annotations ? { annotations } : {}),
     mlflow: null,
     mlflow_error: null,
   };

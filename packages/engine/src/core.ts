@@ -37,7 +37,12 @@ export function createStudy(store: Store, title: string, hypothesis: string): St
   return study;
 }
 
-export function propose(store: Store, studyId: string, input: unknown): Run {
+export function propose(
+  store: Store,
+  studyId: string,
+  input: unknown,
+  options?: { annotations?: Record<string, unknown> | null },
+): Run {
   const study = store.study(studyId);
   const spec = validateSpec(input);
   const parentId = spec.parent_run_id ?? spec.baseline_run_id ?? null;
@@ -45,11 +50,16 @@ export function propose(store: Store, studyId: string, input: unknown): Run {
   if (spec.parent_run_id) store.run(spec.parent_run_id);
   for (const file of spec.artifacts ?? []) selectedArtifactPath(store.root, file);
   if (spec.metrics_file) assertSafeProjectPath(store.root, spec.metrics_file, { label: 'Metrics file', requireExisting: false });
+  const annotations =
+    options?.annotations && typeof options.annotations === 'object' && !Array.isArray(options.annotations) && Object.keys(options.annotations).length > 0
+      ? { ...options.annotations }
+      : null;
   const run: Run = {
     id: id('run'), study_id: studyId, kind: 'managed', evidence_provenance: 'managed', spec, provenance: provenance(store.root, spec),
     status: 'proposed', ingestion: 'pending', ingestion_error: null, approval_digest: null, approved_at: null,
     created_at: now(), parent_run_id: parentId, worktree_branch: null, worktree_path: null,
     protocol_epoch: study.protocol_epoch ?? 1, diff_stats: null,
+    ...(annotations ? { annotations } : {}),
     mlflow: null, mlflow_error: null,
   };
   store.transaction(() => { store.put('runs', run); store.event('run.proposed', run.id, run); });

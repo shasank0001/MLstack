@@ -378,7 +378,7 @@ export function renderFreshTurnPrompt(
   if (audience === 'agent') {
     lines.push(
       '3. Respect host permissions. Never run commands, start jobs, promote candidates or change locks.',
-      '4. Return proposed runs as a JSON array in a fenced mlstack-proposal block. Include a name and integer seed for each candidate. The Engine validates proposals against the approved study before dispatch.',
+      '4. Return proposed runs as a JSON array in a fenced mlstack-proposal block with canonical fields (`name`, `purpose`, `parent_run_id`, `seed`, optional `parameters` / `mutable_edits` / `repeat_reason` / `annotations`). Never pass unsupported execution keys like `args`, `train_args`, `overrides`, or `changes` — edit `mutable_paths` directly. The Engine previews and validates proposals against the approved study before dispatch.',
       'If blocked, explain why and omit the proposal block.',
     );
   } else {

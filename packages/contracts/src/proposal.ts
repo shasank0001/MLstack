@@ -1120,3 +1120,23 @@ export function validateExperimentProposal(
     hoisted_annotation_fields,
   };
 }
+
+/**
+ * Deterministically resolve an effective command array from a study's approved command template
+ * and validated declared parameters. Only parameters with a declared `flag` in `parameterSchema`
+ * may append tokens — arbitrary unknown arguments are never appended.
+ */
+export function computeEffectiveCommand(
+  baseTemplate: readonly string[],
+  parameterSchema: StudyParameterSchema | null | undefined,
+  parameters: Record<string, ProposalPrimitive> | null | undefined,
+): string[] {
+  const cmd = [...baseTemplate];
+  if (!parameterSchema || !parameters) return cmd;
+  for (const key of Object.keys(parameters).sort()) {
+    const spec = parameterSchema[key];
+    if (!spec?.flag) continue;
+    cmd.push(spec.flag, String(parameters[key]));
+  }
+  return cmd;
+}

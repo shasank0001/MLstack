@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import type { CheckpointRef } from '@mlstack/contracts';
+import type { CheckpointRef, ProposalIssue } from '@mlstack/contracts';
 import {
   checkpointKey,
   consumeSteeringNotes,
@@ -13,10 +13,12 @@ import {
   launch,
   linkSymlinkCaches,
   prepareAutonomousRun,
+  previewExperimentProposal,
   reconcile,
   Store,
   studyBudgetUsage,
   verifyWorktreeLocks,
+  type ExperimentProposalPreview,
   type Job,
   type Run,
   type Study,
@@ -48,7 +50,29 @@ export type AutoModeEvent =
   | { type: 'turn_started'; iteration: number; max_proposed_runs: number; worktree_dir: string; timestamp: string }
   | { type: 'turn_completed'; iteration: number; status: AgentTurnResult['status']; dispatched_run_ids: string[]; timestamp: string }
   | { type: 'job_dispatched'; run_id: string; job_id: string; job_kind: string; device_ids: string[]; timestamp: string }
-  | { type: 'proposal_rejected'; name: string; error: string; timestamp: string }
+  | {
+      type: 'proposal_previewed';
+      name: string;
+      eligible: boolean;
+      classification: ExperimentProposalPreview['classification'];
+      resolved_parent_id: string | null;
+      enforcement: 'observe' | 'enforce';
+      errors: ProposalIssue[];
+      warnings: ProposalIssue[];
+      corrections: string[];
+      timestamp: string;
+    }
+  | {
+      type: 'proposals_overflow';
+      iteration: number;
+      accepted_names: string[];
+      excess_names: string[];
+      free_slots: number;
+      runs_remaining: number;
+      reason: string;
+      timestamp: string;
+    }
+  | { type: 'proposal_rejected'; name: string; error: string; errors?: ProposalIssue[]; corrections?: string[]; timestamp: string }
   | { type: 'checkpoint_eval_dispatched'; checkpoint: CheckpointRef; run_id: string; job_id: string; device_ids: string[]; timestamp: string }
   | { type: 'paused'; reason: string; timestamp: string }
   | { type: 'resumed'; timestamp: string }
@@ -83,6 +107,12 @@ export interface AutoModeOptions {
    */
   autoDispatchProposals?: boolean;
   /**
+   * Proposal preview enforcement mode:
+   * - `'observe'` (default unless configured on study): preview every proposal, emit diagnostics & corrections, and preserve legacy dispatch.
+   * - `'enforce'`: reject ineligible proposals (unsupported execution fields, unresolved parents, unchanged repeats, duplicates) with actionable corrections.
+   */
+  proposalEnforcement?: 'observe' | 'enforce';
+  /**
    * Optional hook invoked whenever a new `checkpoint_saved` event is observed for a run in this study.
    * Return a standalone `eval` run spec (e.g. `{ name, job_kind: 'eval', checkpoint_ref }`) to dispatch
    * immediately into a free GPU/CPU slot without interrupting live training.
@@ -113,6 +143,8 @@ export interface AutoModeRunResult {
   turns_executed: number;
   dispatched_runs: Array<{ run_id: string; job_id: string; job_kind: string; device_ids: string[] }>;
   checkpoint_evals_dispatched: Array<{ checkpoint: CheckpointRef; run_id: string; job_id: string; device_ids: string[] }>;
+  accepted_proposals?: Array<{ iteration: number; name: string; run_id: string | null; classification: ExperimentProposalPreview['classification'] }>;
+  excess_proposals?: Array<{ iteration: number; name: string; reason: string }>;
   stopped_reason: StudyNextAction | 'max_turns_reached' | 'adapter_stopped' | 'idle' | 'aborted' | 'wait_timeout';
   packets: StudyStatePacket[];
   turns: AgentTurnResult[];
@@ -282,6 +314,10 @@ export async function runAutoModeStudy(
   const turns: AgentTurnResult[] = [];
   const dispatchedRuns: AutoModeRunResult['dispatched_runs'] = [];
   const checkpointEvals: AutoModeRunResult['checkpoint_evals_dispatched'] = [];
+  const acceptedProposals: NonNullable<AutoModeRunResult['accepted_proposals']> = [];
+  const excessProposals: NonNullable<AutoModeRunResult['excess_proposals']> = [];
+  const proposalEnforcement: 'observe' | 'enforce' =
+    options.proposalEnforcement ?? store.study(studyId).config?.proposal_enforcement ?? 'observe';
   const persistedState = store.getAutoModeCheckpointState(studyId);
   const studyRunsInit = store.runsForStudy(studyId);
   const currentEpochInit = initial.study.protocol_epoch ?? 1;
@@ -747,8 +783,9 @@ export async function runAutoModeStudy(
     // Pre-allocate an isolated turn worktree when auto-dispatching so ACP agents can edit `mutable_paths`
     // safely without touching `store.root` (`main`) or `.mlstack/`.
     let scratchWorktree: string | null = null;
+    let turnBaseRef: string | null = null;
     if (isolateTurnWorktree) {
-      const turnBaseRef = resolveTurnBaseRef(store, studyId);
+      turnBaseRef = resolveTurnBaseRef(store, studyId);
       if (turnBaseRef) {
         options.verifyProject?.();
         scratchWorktree = createTurnScratchWorktree(store, store.study(studyId), turnBaseRef);
@@ -819,10 +856,22 @@ export async function runAutoModeStudy(
       ) {
         const proposals: ProposedRunSpecInput[] =
           turnResult.proposedRuns && turnResult.proposedRuns.length > 0
-            ? turnResult.proposedRuns
+            ? [...turnResult.proposedRuns]
             : turnResult.proposedRunSpec
               ? [turnResult.proposedRunSpec]
               : [];
+        const adapterExcess: ProposedRunSpecInput[] = [...(turnResult.excessProposedRuns ?? [])];
+        const turnAcceptedNames: string[] = [];
+        const turnOverflowNames: string[] = adapterExcess.map(
+          (p, idx) => (typeof p.name === 'string' && p.name.trim() ? p.name.trim() : `excess-${packet.iteration}-${idx + 1}`),
+        );
+        for (const name of turnOverflowNames) {
+          excessProposals.push({
+            iteration: packet.iteration,
+            name,
+            reason: `Exceeded maxProposedRuns (${maxProposedRuns}) available for this turn.`,
+          });
+        }
 
         let verifiedTurnPatch: string | null = null;
         if (scratchWorktree && proposals.length > 0) {
@@ -839,20 +888,76 @@ export async function runAutoModeStudy(
           }
         }
 
-        for (const proposal of proposals) {
+        for (let idx = 0; idx < proposals.length; idx += 1) {
+          const proposal = proposals[idx]!;
           if (options.signal?.aborted) break;
           const freshPool = getSlotPoolStatus(store, studyId);
           const freshPacket = buildStudyStatePacket(store, studyId, packetOpts);
-          if (freshPool.free_slots <= 0) break;
-          if (freshPacket.locks_and_budget && freshPacket.locks_and_budget.runs_remaining <= 0) break;
+          const remainingRuns = freshPacket.locks_and_budget?.runs_remaining ?? 1;
+          if (freshPool.free_slots <= 0 || remainingRuns <= 0) {
+            const overflowReason =
+              freshPool.free_slots <= 0
+                ? 'No free execution slots remaining for excess proposals.'
+                : 'Study max_runs budget reached for excess proposals.';
+            for (const extra of proposals.slice(idx)) {
+              const extraName =
+                typeof extra.name === 'string' && extra.name.trim()
+                  ? extra.name.trim()
+                  : `auto-iter-${packet.iteration}-${idx + 1}`;
+              turnOverflowNames.push(extraName);
+              excessProposals.push({ iteration: packet.iteration, name: extraName, reason: overflowReason });
+            }
+            break;
+          }
           if (freshPacket.study.status !== 'active' || !isStudyExecutable(store.study(studyId))) break;
 
-          const runName = proposal.name ?? `auto-iter-${packet.iteration}-${turnDispatchedIds.length + 1}`;
-          try {
-            const run = prepareAutonomousRun(store, studyId, {
-              ...proposal,
+          const runName =
+            typeof proposal.name === 'string' && proposal.name.trim()
+              ? proposal.name.trim()
+              : `auto-iter-${packet.iteration}-${turnDispatchedIds.length + 1}`;
+
+          const preview = previewExperimentProposal(
+            store,
+            studyId,
+            { ...proposal, name: runName },
+            { workspaceDir: turnWorktreeDir, baseDiffRef: turnBaseRef },
+          );
+          emit({
+            type: 'proposal_previewed',
+            name: runName,
+            eligible: preview.eligible,
+            classification: preview.classification,
+            resolved_parent_id: preview.resolved_parent.run_id,
+            enforcement: proposalEnforcement,
+            errors: preview.errors,
+            warnings: preview.warnings,
+            corrections: preview.corrections,
+            timestamp: new Date().toISOString(),
+          });
+
+          if (proposalEnforcement === 'enforce' && !preview.eligible) {
+            const summaryErr =
+              preview.errors.map(e => e.message).join('; ') || `Proposal "${runName}" failed R1 preflight preview.`;
+            emit({
+              type: 'proposal_rejected',
               name: runName,
+              error: summaryErr,
+              errors: preview.errors,
+              corrections: preview.corrections,
+              timestamp: new Date().toISOString(),
             });
+            continue;
+          }
+
+          try {
+            const resolvedParentId = preview.resolved_parent.run_id ?? proposal.parent_run_id;
+            const preparedInput = {
+              ...(preview.proposal ?? proposal),
+              name: runName,
+              ...(resolvedParentId ? { parent_run_id: resolvedParentId } : {}),
+              ...(preview.annotations ? { annotations: preview.annotations } : {}),
+            };
+            const run = prepareAutonomousRun(store, studyId, preparedInput);
             if (verifiedTurnPatch) {
               applyTurnPatchToRunWorktree(store, run, verifiedTurnPatch);
             }
@@ -868,6 +973,13 @@ export async function runAutoModeStudy(
             };
             dispatchedRuns.push(rec);
             turnDispatchedIds.push(run.id);
+            turnAcceptedNames.push(runName);
+            acceptedProposals.push({
+              iteration: packet.iteration,
+              name: runName,
+              run_id: run.id,
+              classification: preview.classification,
+            });
             emit({
               type: 'job_dispatched',
               ...rec,
@@ -881,6 +993,21 @@ export async function runAutoModeStudy(
               timestamp: new Date().toISOString(),
             });
           }
+        }
+
+        if (turnOverflowNames.length > 0) {
+          const postPool = getSlotPoolStatus(store, studyId);
+          const postPacket = buildStudyStatePacket(store, studyId, packetOpts);
+          emit({
+            type: 'proposals_overflow',
+            iteration: packet.iteration,
+            accepted_names: turnAcceptedNames,
+            excess_names: turnOverflowNames,
+            free_slots: postPool.free_slots,
+            runs_remaining: postPacket.locks_and_budget?.runs_remaining ?? 0,
+            reason: `Reported ${turnOverflowNames.length} excess proposal(s) beyond available slot/budget capacity without launching them.`,
+            timestamp: new Date().toISOString(),
+          });
         }
       }
     } finally {
@@ -906,6 +1033,8 @@ export async function runAutoModeStudy(
         turns_executed: turnsExecuted,
         dispatched_runs: dispatchedRuns,
         checkpoint_evals_dispatched: checkpointEvals,
+        accepted_proposals: acceptedProposals,
+        excess_proposals: excessProposals,
         stopped_reason: 'aborted',
         packets,
         turns,
@@ -928,6 +1057,8 @@ export async function runAutoModeStudy(
         turns_executed: turnsExecuted,
         dispatched_runs: dispatchedRuns,
         checkpoint_evals_dispatched: checkpointEvals,
+        accepted_proposals: acceptedProposals,
+        excess_proposals: excessProposals,
         stopped_reason: reason,
         packets,
         turns,
@@ -955,6 +1086,8 @@ export async function runAutoModeStudy(
             turns_executed: turnsExecuted,
             dispatched_runs: dispatchedRuns,
             checkpoint_evals_dispatched: checkpointEvals,
+            accepted_proposals: acceptedProposals,
+            excess_proposals: excessProposals,
             stopped_reason: stopReason,
             packets,
             turns,
@@ -970,6 +1103,8 @@ export async function runAutoModeStudy(
           turns_executed: turnsExecuted,
           dispatched_runs: dispatchedRuns,
           checkpoint_evals_dispatched: checkpointEvals,
+          accepted_proposals: acceptedProposals,
+          excess_proposals: excessProposals,
           stopped_reason: 'idle',
           packets,
           turns,
@@ -997,6 +1132,8 @@ export async function runAutoModeStudy(
     turns_executed: turnsExecuted,
     dispatched_runs: dispatchedRuns,
     checkpoint_evals_dispatched: checkpointEvals,
+    accepted_proposals: acceptedProposals,
+    excess_proposals: excessProposals,
     stopped_reason: reason,
     packets,
     turns,

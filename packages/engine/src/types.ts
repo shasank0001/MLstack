@@ -5,6 +5,8 @@ import type {
   JobStatus,
   Protocol,
   RunRecord,
+  StartupCheckSpec,
+  StudyParameterSchema,
   StudyRecord,
   TelemetrySummary,
   WatchdogTrigger,
@@ -66,6 +68,10 @@ export interface AutonomousStudyConfig {
   sandbox?: SandboxConfig;
   sinks?: string[];
   watchdogs?: WatchdogConfig;
+  parameter_schema?: StudyParameterSchema;
+  startup_check_command_template?: string[];
+  startup_check?: StartupCheckSpec;
+  proposal_enforcement?: 'observe' | 'enforce';
   approved_at: string | null;
   approval_digest: string | null;
 }
