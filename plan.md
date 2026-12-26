@@ -17,7 +17,8 @@ The release goal is one reproducible study history from baseline to confirmed re
 
 ### 2. Run matched trials and measure the workflow
 
-- [ ] Establish an offline [workflow scorecard](benchmarks/README.md). Distinguish missing observations from measured zeros. Count failed and interrupted attempts in the denominator.
+- [x] Establish an offline [workflow scorecard](benchmarks/README.md). Distinguish missing observations from measured zeros. Count failed and interrupted attempts in the denominator.
+- [ ] Connect sanitized attempt records to study evidence and verify completeness against the ledger before scoring a live comparison.
 - [ ] Before live trials, pin both loop revisions, model, initial snapshot, data splits, hardware, isolation, elapsed budget, confirmation reserve, repetitions, paired seeds, quality threshold and stopping rules. Obtain separate live authorization.
 - [ ] Compare the earlier loop, repaired single-agent loop and conventional parameter search on CIFAR-100 and California Housing. Use fresh protected data for new blind claims if prior holdouts were inspected.
 - [ ] Report time to first verified result, changes implemented per attempt, interruptions, unintended compute, duplicate or unauthorized launches, unresolved jobs, recovery and confirmed quality at fixed time. Include GPU-hours by hypothesis where measured. Publish uncertainty and insufficient sample sizes.
@@ -36,10 +37,12 @@ The release goal is one reproducible study history from baseline to confirmed re
 
 Start offline harnesses alongside R6. Keep live comparisons and adoption decisions dependent on the R6 baseline.
 
-- [ ] Replay default and disabled guidance on the same synthetic histories. Establish a reproducible conventional search baseline. Keep guidance, candidate selection and measured outcomes separate.
+- [x] Replay default and disabled guidance on identical synthetic histories. The [offline benchmark](benchmarks/README.md#r7-strategy-replay) separates a scripted selector from guidance and charges the same initial point to every arm.
 - [ ] Compare conventional search, branch exploration, combined changes and ablations with equal budgets. Reserve independent confirmation seeds. Report the contribution and cost of each change.
 - [ ] Compare a single researcher with an explicitly selected reviewer triggered by stagnation or a costly decision. Record acceptance, added latency, compute and verified benefit. No provider substitution.
 - [ ] Revisit remote Linux execution through ExecutionBackend only after local identity, restart, isolation and evidence tests pass. Remote approval alone does not qualify remote execution.
+
+**Offline validation (26 December 2026).** Type checks and all 451 tests passed with no skips. Live comparisons and historical model verification remain open.
 
 ## Engineering and product backlog
 
