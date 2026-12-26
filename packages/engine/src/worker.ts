@@ -165,6 +165,9 @@ export async function runWorker(root: string, jobId: string): Promise<void> {
           }
         : {}),
     };
+    if (!run.spec.checkpoint_ref) {
+      for (const key of ['PATH', 'RUN_ID', 'STEP', 'SHA256']) delete baseEnv['MLSTACK_CHECKPOINT_' + key];
+    }
     if (Array.isArray(job.device_ids)) {
       // Explicit empty string hides host GPUs from PyTorch/CUDA in CPU-slot mode.
       baseEnv.CUDA_VISIBLE_DEVICES = job.device_ids.join(',');

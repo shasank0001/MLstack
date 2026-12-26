@@ -1,3 +1,4 @@
+import { needsWorkerReview } from './backend.js';
 import {
   resolveEvidenceProvenance,
   resolveStudyWorkflowMode,
@@ -91,11 +92,11 @@ export function evaluateStudyReadiness(
   const studyRuns = store.list<Run>('runs').filter(r => r.study_id === studyId);
   const checks: StudyReadinessCheck[] = [];
 
-  const unresolved = studyRuns.filter(r => store.jobFor(r.id)?.status === 'unreconciled');
+  const unresolved = studyRuns.filter(r => needsWorkerReview(store.jobFor(r.id)));
   if (unresolved.length) {
     checks.push({
       id: 'worker_recovery', label: 'Worker recovery', status: 'fail',
-      message: 'Unverified managed jobs require inspection before scheduling.',
+      message: 'Stalled or unverified managed jobs require inspection before scheduling.',
       remediation: 'Inspect study show and run logs. Do not relaunch an unknown job.',
       details: { run_ids: unresolved.map(r => r.id) },
     });
@@ -345,6 +346,8 @@ export function evaluateStudyReadiness(
 
   // 6. Budgets valid and remaining
   const usage = studyBudgetUsage(store, studyId);
+  const pendingDispatch = studyRuns.some(r => r.status === 'active' ||
+    (r.status === 'approved' && r.attempt_id && !store.jobFor(r.id)));
   const recoveringCheckpointEval = config && usage.runs_used === config.max_runs &&
     usage.total_wall_time_sec < config.max_total_wall_time_sec &&
     getCheckpointEvalRecovery(store, study, studyRuns, store.getAutoModeCheckpointState(studyId)?.dispatched_keys)
@@ -374,7 +377,7 @@ export function evaluateStudyReadiness(
         max_total_wall_time_sec: config.max_total_wall_time_sec,
       },
     });
-  } else if ((usage.runs_used >= config.max_runs && !recoveringCheckpointEval && !studyRuns.some(r => r.status === 'active')) ||
+  } else if ((usage.runs_used >= config.max_runs && !recoveringCheckpointEval && !pendingDispatch) ||
              usage.total_wall_time_sec >= config.max_total_wall_time_sec) {
     checks.push({
       id: 'budgets',

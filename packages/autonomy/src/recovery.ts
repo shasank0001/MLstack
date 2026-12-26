@@ -1,5 +1,5 @@
 import {
-  alive, assertDispatchLease, getStudyControllerLease, id, now, type Job, type Run, type Store,
+  alive, stalledLocalWorker, assertDispatchLease, getStudyControllerLease, id, now, type Job, type Run, type Store,
 } from '@mlstack/engine';
 
 export interface AttemptIdentity {
@@ -84,12 +84,15 @@ function outcome(run: Run, job?: Job) {
   return {
     run_id: run.id, dispatch_id: run.dispatch_id ?? run.id, attempt_id: run.attempt_id ?? null,
     job_id: job?.id ?? null, worker_verified: Boolean(job && alive(job.worker)),
+    stalled: stalledLocalWorker(job),
     execution: run.spec.job_kind === 'eval' ? 'checkpoint_evaluation'
       : run.spec.checkpoint_ref ? 'checkpoint_input' : 'fresh_training',
     checkpoint: run.spec.checkpoint_ref ? { run_id: run.spec.checkpoint_ref.run_id, step: run.spec.checkpoint_ref.step } : null,
     process: { status: job?.status ?? 'not_dispatched', exit_code: job?.exit_code ?? null, signal: job?.signal ?? null },
     ingestion: run.ingestion, artifacts: run.capture_error ? 'error' : run.capture ? 'captured' : 'not_recorded',
-    isolation: job?.sandbox?.effective_mode ?? null, publication: run.sink_status ?? {},
+    isolation: job?.sandbox?.effective_mode ?? null, publication: Object.fromEntries(
+      Object.entries(run.sink_status ?? {}).map(([name, { status, updated_at }]) => [name, { status, updated_at }]),
+    ),
   };
 }
 
@@ -99,13 +102,16 @@ export function studyRecoveryStatus(store: Store, studyId: string) {
     const job = store.jobFor(run.id);
     return job || run.attempt_id ? [outcome(run, job)] : [];
   });
+  const stalled = jobs.filter(j => j.stalled);
   const uncertain = jobs.filter(j => j.process.status === 'unreconciled');
   return {
     attempt, event_cursor: store.getAutoModeCheckpointState(studyId)?.wakeup_cursor_seq ?? 0,
     controller: getStudyControllerLease(store, studyId), jobs,
+    prepared_run_ids: jobs.filter(j => j.process.status === 'not_dispatched' && store.run(j.run_id).status === 'approved').map(j => j.run_id),
+    stalled_job_ids: stalled.map(j => j.job_id),
     unresolved_job_ids: uncertain.map(j => j.job_id),
     recovery_action: uncertain.length
       ? 'Inspect run logs and worker identities. Use mlctl cancel <run_id> --orphan --dialog only for a verified live orphan. Never relaunch an unknown outcome.'
-      : null,
+      : stalled.length ? 'Inspect the stalled supervisor. Restore its heartbeat or cancel the managed job before continuing.' : null,
   };
 }

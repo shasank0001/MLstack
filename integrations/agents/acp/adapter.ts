@@ -22,6 +22,7 @@ import {
 } from '../antigravity/permissions.js';
 import {
   AcpProtocolError,
+  AcpRpcError,
   AcpStdioClient,
   AcpTimeoutError,
   DEFAULT_ACP_CLIENT_CAPABILITIES,
@@ -854,6 +855,8 @@ export class GenericAcpAdapter implements AgentAdapter {
       }
       return {
         summary: `${this.providerLabel} ACP turn failed: ${formatProviderSummary(this.providerLabel, failure.summary)}`,
+        ...(!failure.authRequired && error instanceof AcpRpcError && [502, 503, 504].includes(error.code)
+          ? { failure_kind: 'transient' as const } : {}),
         status: 'failed',
         transcriptRef: maybeSaveTranscript(),
         events,

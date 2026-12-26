@@ -49,6 +49,16 @@ export function visibleDeviceIds(): string[] | null {
   return parts.length > 0 ? parts : null;
 }
 
+export function stalledLocalWorker(job: Job | undefined, atMs = Date.now()): boolean {
+  if (!job || (job.backend && job.backend !== 'local') || !['running', 'starting'].includes(job.status)) return false;
+  const last = Date.parse(job.heartbeat_at ?? job.started_at ?? job.created_at);
+  return (!Number.isFinite(last) || atMs - last >= 15_000) && alive(job.worker);
+}
+
+export function needsWorkerReview(job: Job | undefined): boolean {
+  return job?.status === 'unreconciled' || stalledLocalWorker(job);
+}
+
 export function reconcileLocalJob(store: Store, job: Job): Job | null {
   if (!['queued', 'starting', 'running'].includes(job.status)) return null;
   if (job.status === 'queued' && Date.now() - Date.parse(job.created_at) < 15000) return null;

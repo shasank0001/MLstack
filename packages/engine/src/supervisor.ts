@@ -477,6 +477,9 @@ export function launch(store: Store, runId: string, options: LaunchOptions = {})
       const wtPath = resolve(store.root, initialRun.worktree_path);
       if (!existsSync(wtPath)) throw new Error(`Run worktree is missing: ${initialRun.worktree_path}`);
       const verified = verifyWorktreeLocks(initialStudy, wtPath, store.root);
+      if (initialRun.attempt_id && executionDigest(initialRun.spec, provenance(wtPath, initialRun.spec)) !== initialRun.approval_digest) {
+        throw new Error('Prepared dispatch source changed. Inspect the worktree before continuing.');
+      }
       let parentRef = initialStudy.base_ref!;
       if (initialRun.parent_run_id) {
         const parent = store.run(initialRun.parent_run_id);
@@ -503,6 +506,10 @@ export function launch(store: Store, runId: string, options: LaunchOptions = {})
         throw new Error('Study workflow changed before dispatch');
       }
       if (study.mode === 'autonomous') {
+        if (run.attempt_id && (run.approval_digest !== preparedDigest || run.dispatch_id !== initialRun.dispatch_id ||
+            executionDigest(run.spec, preparedProvenance!) !== preparedDigest)) {
+          throw new Error('Prepared dispatch changed before queueing');
+        }
         assertAutonomousStudyReady(store, study, {
           runPurpose: run.spec.purpose ?? null,
           nowMs: options.nowMs,

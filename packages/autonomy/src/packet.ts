@@ -1,3 +1,4 @@
+import { needsWorkerReview } from '@mlstack/engine';
 import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readSync } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
 import {
@@ -522,7 +523,7 @@ export function buildStudyStatePacket(
   } else if (study.status && study.status !== 'active') {
     nextAction = 'study_inactive';
     nextReason = `Study status is ${study.status}.`;
-  } else if (handoff.unreconciled_job_ids.length) {
+  } else if (handoff.unreconciled_job_ids.length || studyRuns.some(r => needsWorkerReview(store.jobFor(r.id)))) {
     nextAction = 'unreconciled_jobs';
     nextReason = 'Worker outcome unknown. Inspect study show and run logs before continuing. No automatic relaunch.';
   } else if (study.config && (workflowMode !== 'autonomous' || study.mode !== 'autonomous')) {

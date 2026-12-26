@@ -992,6 +992,14 @@ export class CodexAppServerAdapter implements AgentAdapter {
         }),
       ]);
 
+      if (policyViolation) {
+        return {
+          summary: `Codex turn blocked: ${policyViolation}`,
+          status: 'failed', failure_kind: 'policy',
+          transcriptRef: maybeSaveTranscript(),
+          events,
+        };
+      }
       if (timedOut) {
         return {
           summary: `Codex turn timed out after ${request.timeout}s`,
@@ -1004,14 +1012,6 @@ export class CodexAppServerAdapter implements AgentAdapter {
         return {
           summary: 'Codex turn cancelled',
           status: 'cancelled',
-          transcriptRef: maybeSaveTranscript(),
-          events,
-        };
-      }
-      if (policyViolation) {
-        return {
-          summary: `Codex turn blocked: ${policyViolation}`,
-          status: 'failed',
           transcriptRef: maybeSaveTranscript(),
           events,
         };
@@ -1061,6 +1061,14 @@ export class CodexAppServerAdapter implements AgentAdapter {
       if (error instanceof UnsupportedAttachmentError) {
         throw error;
       }
+      if (policyViolation) {
+        return {
+          summary: `Codex turn blocked: ${policyViolation}`,
+          status: 'failed', failure_kind: 'policy',
+          transcriptRef: maybeSaveTranscript(),
+          events,
+        };
+      }
       if (timedOut || error instanceof AcpTimeoutError) {
         return {
           summary: `Codex turn timed out after ${request.timeout}s`,
@@ -1096,6 +1104,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
       }
       return {
         summary: `Codex turn failed: ${sanitizeDiagnosticText(error instanceof Error ? error.message : String(error), 200)}`,
+        ...(error instanceof AcpRpcError && [502, 503, 504].includes(error.code)
+          ? { failure_kind: 'transient' as const } : {}),
         status: 'failed',
         transcriptRef: maybeSaveTranscript(),
         events,

@@ -1,3 +1,4 @@
+import { needsWorkerReview } from '@mlstack/engine';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -117,6 +118,7 @@ export interface AutoModeOptions {
   pollIntervalMs?: number;
   /** Only recover a specific interrupted attempt, never a stopped or superseded one. */
   recoverAttemptId?: string;
+  onAttemptStarted?: (attemptId: string) => void;
   identity?: AttemptIdentity;
   maxTransientRetries?: number;
   /** Scheduler inactivity window. A verified healthy worker can outlive it. */
@@ -244,7 +246,7 @@ async function runBoundedTurn(adapter: AgentAdapter, request: AgentTurnRequest):
   });
   try {
     const result = await Promise.race([adapter.runTurn({ ...request, signal }), stalled]);
-    if (deadline.signal.aborted && (result.status === 'completed' || result.status === 'proposed')) {
+    if (deadline.signal.aborted && (result.status === 'completed' || result.status === 'proposed' || result.failure_kind === 'transient')) {
       return { ...result, status: 'cancelled', summary: 'Result arrived after the model deadline' };
     }
     return result;
@@ -422,6 +424,7 @@ export async function runAutoModeStudy(
     const attempt = beginAttempt(store, studyId, options.identity ?? { provider: adapter.name, model: null, effort: null },
       limit, retries, options.recoverAttemptId);
     const persist = () => saveAttempt(store, attempt, acquiredLease.lease_token, currentNowMs());
+    options.onAttemptStarted?.(attempt.attempt_id);
     persist();
     try {
       const result = await runAutoModeStudyWithLease(store, studyId, adapter, options, currentNowMs, renewLease,
@@ -649,6 +652,25 @@ async function runAutoModeStudyWithLease(
     };
   };
 
+  // Crash between a charged allocation and queue commit. Only the exact interrupted
+  // attempt may finish this dispatch. Once a job row exists, never spawn it again.
+  if (options.recoverAttemptId && attempt.phase === 'dispatch') {
+    for (const run of studyRunsInit) {
+      if (run.attempt_id !== attempt.attempt_id || run.status !== 'approved' || store.jobFor(run.id) ||
+          run.spec.job_kind === 'eval' || !run.dispatch_id?.startsWith(`${attempt.attempt_id}:${attempt.turns_started}:`)) continue;
+      if (options.signal?.aborted) return makeAbortedResult();
+      options.verifyProject?.();
+      renewLease();
+      const job = launch(store, run.id, {
+        controllerLeaseToken, nowMs: currentNowMs(), grantStoreDir: options.grantStoreDir,
+        sandboxCapabilities: options.sandboxCapabilities,
+      });
+      const rec = { run_id: run.id, job_id: job.id, job_kind: job.job_kind ?? 'train', device_ids: job.device_ids ?? [] };
+      dispatchedRuns.push(rec);
+      emit({ type: 'job_dispatched', ...rec, timestamp: new Date().toISOString() });
+    }
+  }
+
   const processCheckpointEvents = async (): Promise<boolean> => {
     const epoch = store.study(studyId).protocol_epoch ?? 1;
     const scopedRuns = store.runsForStudy(studyId).filter(r => (r.protocol_epoch ?? 1) === epoch);
@@ -690,7 +712,7 @@ async function runAutoModeStudyWithLease(
 
     // A prepared eval already holds a run allocation. Only new allocations need unused run budget.
     if (!interruptedModel && options.onCheckpointSaved && pendingCheckpoints.length > 0 &&
-        !scopedRuns.some(r => store.jobFor(r.id)?.status === 'unreconciled')) {
+        !scopedRuns.some(r => needsWorkerReview(store.jobFor(r.id)))) {
       while (pendingCheckpoints.length > 0) {
         if (options.signal?.aborted) break;
         const freshStudy = store.study(studyId);
@@ -856,6 +878,7 @@ async function runAutoModeStudyWithLease(
       if (options.signal?.aborted) return 'aborted';
       reconcile(store);
       renewLease();
+      if (store.activeRunsForStudy(studyId).some(r => needsWorkerReview(store.jobFor(r.id)))) return 'woke';
       const sawEvent = await processCheckpointEvents();
       if (options.signal?.aborted) return 'aborted';
 
@@ -899,7 +922,7 @@ async function runAutoModeStudyWithLease(
       await processCheckpointEvents();
       if (options.signal?.aborted) return;
       const active = store.runsForStudy(studyId).filter(r => r.status === 'active');
-      if (active.length === 0 || (Date.now() >= deadline && !healthyWork())) return;
+      if (active.length === 0 || active.some(r => needsWorkerReview(store.jobFor(r.id))) || (Date.now() >= deadline && !healthyWork())) return;
       await sleep(pollMs, options.signal);
     }
   };
@@ -1418,9 +1441,9 @@ async function runAutoModeStudyWithLease(
       };
     }
 
-    const transient = turnResult.status === 'timeout' ||
-      (turnResult.status === 'failed' && turnResult.failure_kind === 'transient');
-    if (transient && (!turnResult.failure_kind || turnResult.failure_kind === 'transient') &&
+    const transient = (turnResult.status === 'timeout' || turnResult.status === 'failed') &&
+      turnResult.failure_kind === 'transient';
+    if (transient &&
         !turnResult.events?.some(e => e.type === 'permission' && !e.allowed) &&
         !turnResult.proposedRunSpec && !turnResult.proposedRuns?.length &&
         scratchWorktree && attempt.retry_count < attempt.retry_limit && turnsExecuted < maxTurns &&

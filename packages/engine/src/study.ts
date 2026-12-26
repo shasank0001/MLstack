@@ -1,3 +1,4 @@
+import { needsWorkerReview } from './backend.js';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -1660,8 +1661,8 @@ export function approveAutonomousStudy(
       throw new Error('Study is paused awaiting unlock approval; resolve unlock first');
     }
     assertDispatchLease(store, studyId, undefined, options?.nowMs);
-    if (store.runsForStudy(studyId).some(run => store.jobFor(run.id)?.status === 'unreconciled')) {
-      throw new StudyTransitionError('unreconciled_jobs_present', 'Resolve unreconciled jobs before approving autonomous control.');
+    if (store.runsForStudy(studyId).some(run => needsWorkerReview(store.jobFor(run.id)))) {
+      throw new StudyTransitionError('unreconciled_jobs_present', 'Resolve stalled or unreconciled jobs before approving autonomous control.');
     }
     if (study.status === 'completed' || study.status === 'stopped') throw new Error('Cannot approve a terminal study');
     if (expected && (study.last_transition?.id ?? null) !== (expected.expectedTransitionId ?? null)) {
@@ -2053,8 +2054,8 @@ export function assertAutonomousStudyReady(
   if (!study.config) {
     throw new Error('Study does not have an autonomous contract');
   }
-  if (!options.allowReturnedInteractiveQueuedWork && store.runsForStudy(study.id).some(r => store.jobFor(r.id)?.status === 'unreconciled')) {
-    throw new StudyTransitionError('unreconciled_jobs_present', 'Unreconciled jobs require inspection before further dispatch.');
+  if (!options.allowReturnedInteractiveQueuedWork && store.runsForStudy(study.id).some(r => needsWorkerReview(store.jobFor(r.id)))) {
+    throw new StudyTransitionError('unreconciled_jobs_present', 'Stalled or unreconciled jobs require inspection before further dispatch.');
   }
   const workflowMode = resolveStudyWorkflowMode(study);
   if (!options.allowReturnedInteractiveQueuedWork && (study.mode !== 'autonomous' || workflowMode !== 'autonomous')) {
@@ -2475,10 +2476,8 @@ export function prepareAutonomousRun(
   const config = study.config!;
 
   const isStandaloneEval = input.job_kind === 'eval' || input.purpose === 'eval';
-  if (isStandaloneEval) {
-    if (!input.checkpoint_ref) {
-      throw new Error('Standalone eval run requires checkpoint_ref');
-    }
+  if (isStandaloneEval && !input.checkpoint_ref) throw new Error('Standalone eval run requires checkpoint_ref');
+  if (input.checkpoint_ref) {
     const ckptState = verifyCheckpointRef(store, input.checkpoint_ref);
     if (ckptState !== 'verified') {
       throw new Error(`Checkpoint integrity check failed (${ckptState}): ${input.checkpoint_ref.path}`);

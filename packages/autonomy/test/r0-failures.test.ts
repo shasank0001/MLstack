@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import {
   allocateSlotForRun,
+  acquireStudyControllerLease, releaseStudyControllerLease, evaluateStudyReadiness,
   alive,
   identity,
   steerStudy,
@@ -28,6 +29,7 @@ import {
 } from '@mlstack/engine';
 import {
   runAutoModeStudy,
+  beginAttempt, saveAttempt,
   studyRecoveryStatus,
   healthyWorkerWithinLimit,
   type AgentAdapter,
@@ -431,7 +433,7 @@ test('R4 retries transient turns in fresh worktrees, retains steering and stops 
         assert.equal(readFileSync(join(req.worktreeDir, 'train.mjs'), 'utf8'), R0_BASELINE_TRAIN_SOURCE);
         if (paths.length === 1) {
           writeFileSync(join(req.worktreeDir, 'train.mjs'), '// interrupted');
-          return { status: 'timeout', summary: 'deadline', transcriptRef: null };
+          return { status: 'timeout', failure_kind: 'transient', summary: 'deadline', transcriptRef: null };
         }
         return { status: 'completed', summary: 'delivered', transcriptRef: null };
       },
@@ -451,6 +453,16 @@ test('R4 retries transient turns in fresh worktrees, retains steering and stops 
       }, { maxTurns: 4 });
       assert.equal(stopped.turns_executed, 1);
     }
+    for (const status of ['cancelled', 'timeout'] as const) {
+      const expired = await runAutoModeStudy(store, id, {
+        name: 'offline',
+        async runTurn(req) {
+          await new Promise<void>(resolve => req.signal!.addEventListener('abort', () => resolve(), { once: true }));
+          return { status, summary: 'deadline', transcriptRef: null };
+        },
+      }, { maxTurns: 3, turnTimeoutSec: 0.02 });
+      assert.equal(expired.turns_executed, 1);
+    }
     const limited = await runAutoModeStudy(store, id, {
       name: 'offline',
       async runTurn() { return { status: 'failed', failure_kind: 'transient', summary: 'unavailable', transcriptRef: null }; },
@@ -458,4 +470,49 @@ test('R4 retries transient turns in fresh worktrees, retains steering and stops 
     assert.equal(limited.turns_executed, 2);
     assert.equal(studyBudgetUsage(store, id).runs_used, 0);
   } finally { store.close(); cleanup(); }
+});
+
+test('R4 resumes a charged dispatch once and blocks scheduling on a stale heartbeat', async () => {
+  const { root, cleanup } = createR0Project();
+  const store = new Store(root);
+  try {
+    const { id } = createAutonomousStudy(store, {
+      title: 'Prepared', hypothesis: 'Recover before queue commit',
+      command_template: [process.execPath, '-e', `require('fs').writeFileSync(process.env.MLSTACK_METRICS_PATH,
+        JSON.stringify({schema_version:1,metrics:[{name:'val_acc',value:0.9,step:1}]}))`],
+      metric: 'val_acc', direction: 'maximize', protocol: { dataset: 'synth', split: 'val', evaluation: 'top1' },
+      immutable_paths: ['eval.mjs'], mutable_paths: ['train.mjs', 'config.json'],
+      max_runs: 1, max_wall_time_sec: 30, max_total_wall_time_sec: 90, sandbox: { mode: 'off' }, sinks: [],
+    });
+    approveAutonomousStudy(store, id);
+    const lease = acquireStudyControllerLease(store, id, { controllerId: 'before' });
+    const attempt = beginAttempt(store, id, { provider: 'offline', model: null, effort: null }, 1, 0);
+    attempt.phase = 'dispatch';
+    attempt.turns_started = 1;
+    saveAttempt(store, attempt, lease.lease_token, Date.now());
+    const run = prepareAutonomousRun(store, id, { name: 'prepared', seed: 1 }, {
+      attemptId: attempt.attempt_id, dispatchId: attempt.attempt_id + ':1:0', controllerLeaseToken: lease.lease_token,
+    });
+    releaseStudyControllerLease(store, id, 'before', lease.lease_token);
+    assert.deepEqual(studyRecoveryStatus(store, id).prepared_run_ids, [run.id]);
+    assert.equal(evaluateStudyReadiness(store, id).checks.find(c => c.id === 'budgets')?.status, 'pass');
+    const result = await runAutoModeStudy(store, id, {
+      name: 'offline', async runTurn() { assert.fail('spent turn'); },
+    }, { recoverAttemptId: attempt.attempt_id, pollIntervalMs: 50 });
+    assert.equal(result.dispatched_runs.length, 1);
+    assert.equal(store.run(run.id).status, 'completed');
+    assert.equal(studyBudgetUsage(store, id).runs_used, 1);
+    const job = store.jobFor(run.id)!;
+    store.putJob({ ...job, status: 'running', worker: identity(process.pid), heartbeat_at: new Date(Date.now() - 20000).toISOString() });
+    const active = store.run(run.id);
+    active.status = 'active';
+    store.put('runs', active);
+    const status = studyRecoveryStatus(store, id);
+    assert.deepEqual(status.stalled_job_ids, [job.id]);
+    assert.match(status.recovery_action!, /heartbeat/);
+    assert.equal(evaluateStudyReadiness(store, id).checks.find(c => c.id === 'worker_recovery')?.status, 'fail');
+  } finally {
+    store.close();
+    cleanup();
+  }
 });
