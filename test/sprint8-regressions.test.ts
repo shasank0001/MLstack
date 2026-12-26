@@ -11,15 +11,13 @@ import { compareRunsStatistical } from '../src/compare.js';
 
 const ROOT = resolve(import.meta.dirname, '..', '..');
 
-test('Sprint 8 behavioral regressions (E1, E2, A1, A2) on disposable Sprint 0 replay fixtures when present', () => {
+test('Sprint 8 behavioral regressions (E1, E2, A1, A2) on disposable Sprint 0 replay fixtures when present', t => {
   const sprint0Dir = resolve(ROOT, 'work/sprint-0/v1.2.0');
   const demoDir = join(sprint0Dir, 'demo');
   const overnightDir = join(sprint0Dir, 'overnight');
 
   if (!existsSync(join(demoDir, '.mlstack/ledger.db')) || !existsSync(join(overnightDir, '.mlstack/ledger.db'))) {
-    // CI checkouts do not carry ignored work/sprint-0 fixtures; verify the workspace is still clean.
-    assert.ok(true);
-    return;
+    return t.skip('Sprint 0 demo and overnight replay ledgers are required');
   }
 
   const scratch = mkdtempSync(join(tmpdir(), 'mlstack-sprint8-replay-'));
@@ -33,24 +31,24 @@ test('Sprint 8 behavioral regressions (E1, E2, A1, A2) on disposable Sprint 0 re
       assert.ok(studies.length > 0);
       const study = studies[0]!;
       const runs = demoStore.runsForStudy(study.id).filter(r => r.status === 'completed');
-      const baseline = runs[0]!;
+      const baseline = runs[0];
+      assert.ok(baseline, 'Demo replay requires a completed baseline');
       const cands = runs.filter(r => r.id !== baseline.id && r.provenance?.source_digest === runs.at(-1)?.provenance?.source_digest);
-      if (cands.length > 0) {
-        const cmp = compareRunsStatistical(demoStore, [baseline.id], cands.map(c => c.id));
-        assert.equal(cmp.compatibility, 'comparable');
-        assert.equal(cmp.comparability_tier, 'label_matched_budget_differs');
-        assert.ok(cmp.warnings.some(w => /step\/budget/.test(w)));
+      assert.ok(cands.length > 0, 'Demo replay requires completed candidates');
+      const cmp = compareRunsStatistical(demoStore, [baseline.id], cands.map(c => c.id));
+      assert.equal(cmp.compatibility, 'comparable');
+      assert.equal(cmp.comparability_tier, 'label_matched_budget_differs');
+      assert.ok(cmp.warnings.some(w => /step\/budget/.test(w)));
 
-        // Override promote_require_ci=true on disposable copy -> E1 must fail closed when n < 5
-        demoStore.transaction(() => {
-          const s = demoStore.study(study.id);
-          if (s.config) s.config.promote_require_ci = true;
-          demoStore.put('studies', s);
-        });
-        const gate = evaluatePromotionGate(demoStore, study.id, cands.map(c => c.id), [baseline.id]);
-        assert.equal(gate.eligible, false);
-        assert.ok(gate.reasons.some(r => /requires n >= 5/.test(r)));
-      }
+      // Override promote_require_ci=true on disposable copy -> E1 must fail closed when n < 5
+      demoStore.transaction(() => {
+        const s = demoStore.study(study.id);
+        if (s.config) s.config.promote_require_ci = true;
+        demoStore.put('studies', s);
+      });
+      const gate = evaluatePromotionGate(demoStore, study.id, cands.map(c => c.id), [baseline.id]);
+      assert.equal(gate.eligible, false);
+      assert.ok(gate.reasons.some(r => /requires n >= 5/.test(r)));
     } finally {
       demoStore.close();
     }
@@ -69,14 +67,15 @@ test('Sprint 8 behavioral regressions (E1, E2, A1, A2) on disposable Sprint 0 re
       // A1: ancestors of best_run must never be flagged as dead branches
       const deadIds = new Set(packet.search_guidance.dead_branches.map(d => d.parent_run_id));
       const allRuns = new Map(overStore.runsForStudy(study.id).map(r => [r.id, r]));
-      let cur: string | null | undefined = packet.best_run?.id;
+      assert.ok(packet.best_run?.id, 'Overnight replay requires a best run');
+      let cur: string | null | undefined = packet.best_run.id;
       while (cur) {
         assert.equal(deadIds.has(cur), false, `best_run ancestor ${cur} must not be flagged as dead branch`);
         cur = allRuns.get(cur)?.parent_run_id ?? null;
       }
       // A2: budget_summary present, root unchanged (no silent promotion)
       assert.ok(packet.budget_summary);
-      assert.equal(packet.budget_summary.best_run?.id, packet.best_run?.id);
+      assert.equal(packet.budget_summary.best_run?.id, packet.best_run.id);
       assert.ok(packet.budget_summary.recommended_next_command.startsWith('mlctl '));
       assert.equal(overStore.study(study.id).root_run_id, rootBefore);
     } finally {
