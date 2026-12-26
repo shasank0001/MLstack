@@ -89,6 +89,7 @@ export function approve(store: Store, runId: string, expectedDigest?: string, ex
     if (expectedDigest && digest !== expectedDigest) {
       throw new Error('Source changed while approval was pending. Review and approve again.');
     }
+    run.approval_transition_id = store.study(run.study_id).last_transition?.id ?? null;
     run.approval_digest = digest;
     run.approved_at = now(); run.status = 'approved';
     store.put('runs', run); store.event('run.approved', run.id, { digest: run.approval_digest, author: 'user' });

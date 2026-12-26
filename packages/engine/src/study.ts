@@ -1838,7 +1838,8 @@ export function studyBudgetUsage(store: Store, studyId: string): {
         ? [study.adopted_baseline_run_id]
         : [],
   );
-  const runs = store.list<Run>('runs').filter(r => r.study_id === studyId && !excludedBaselineIds.has(r.id));
+  const runs = store.list<Run>('runs').filter(r => r.study_id === studyId && !excludedBaselineIds.has(r.id) &&
+    !(r.status === 'proposed' && r.annotations?.assisted_selection));
   let totalWallSec = 0;
   let confirmationsUsed = 0;
   for (const run of runs) {
@@ -2432,12 +2433,14 @@ export function prepareAutonomousRun(
   },
   options: {
     patch?: string | null;
+    controllerLeaseToken?: string;
     nowMs?: number;
     grantStoreDir?: string;
     sandboxCapabilities?: SandboxCapabilities;
   } = {},
 ): Run {
   const study = store.study(studyId);
+  assertDispatchLease(store, studyId, options.controllerLeaseToken, options.nowMs);
   assertAutonomousStudyReady(store, study, {
     checkNewRunCap: true,
     runPurpose: input.purpose ?? null,
@@ -2597,6 +2600,9 @@ export function prepareAutonomousRun(
       // Re-check grant, isolation, reserved confirmations, caps, and study state atomically under BEGIN IMMEDIATE
       // to prevent concurrent dispatch races.
       const freshStudy = store.study(studyId);
+      assertDispatchLease(store, studyId, options.controllerLeaseToken, options.nowMs);
+      if (freshStudy.last_transition?.id !== study.last_transition?.id) throw new Error('Study workflow changed during preparation');
+      draftRun.approval_transition_id = freshStudy.last_transition?.id ?? null;
       assertAutonomousStudyReady(store, freshStudy, {
         checkNewRunCap: true,
         runPurpose: draftRun.spec.purpose ?? null,

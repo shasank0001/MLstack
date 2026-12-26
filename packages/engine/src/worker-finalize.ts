@@ -31,7 +31,7 @@ export function finalizeWorkerRun(
   const diag = computeAndSaveDiagnostics(store, run.id);
   if (study.mode === 'autonomous') {
     const freshStudy = store.study(study.id);
-    if (freshStudy.config?.auto_promote) {
+    if (freshStudy.mode === 'autonomous' && freshStudy.config?.auto_promote) {
       try {
         const resolvedBase = resolveCurrentEpochBaselineIds(store, freshStudy);
         if (resolvedBase.missingIds.length === 0) {

@@ -59,7 +59,13 @@ export async function runWorker(root: string, jobId: string): Promise<void> {
   });
   if (!claimed) { store.close(); return; }
   const job = store.job(jobId); const run = store.run(job.run_id);
+  // Keep queued work under its original isolation and budget policy across handoffs.
   const study = store.study(run.study_id);
+  if (run.worktree_path) study.mode = 'autonomous';
+  else {
+    study.mode = 'interactive';
+    study.config = undefined;
+  }
   const execCwd = runWorkspaceRoot(store, run);
   const handles: number[] = [];
   const telemetry = new TelemetryCollector();
@@ -91,10 +97,9 @@ export async function runWorker(root: string, jobId: string): Promise<void> {
 
   const verifyPreLaunch = () => {
     const freshStudy = store.study(run.study_id);
-    const isAutonomousWorktreeRun = Boolean(run.worktree_path && freshStudy.config);
-    if (freshStudy.mode === 'autonomous' || isAutonomousWorktreeRun) {
+    if (run.worktree_path) {
       assertAutonomousStudyReady(store, freshStudy, {
-        allowReturnedInteractiveQueuedWork: isAutonomousWorktreeRun,
+        allowReturnedInteractiveQueuedWork: true,
       });
       assertAutonomousRunMatchesStudy(freshStudy, run);
       verifyWorktreeLocks(freshStudy, execCwd, store.root);
@@ -364,7 +369,7 @@ export async function runWorker(root: string, jobId: string): Promise<void> {
       // Two-phase train -> eval: re-verify study readiness/approval, run match, and immutable locks before separate eval process.
       if (study.mode === 'autonomous') {
         const freshStudy = store.study(run.study_id);
-        assertAutonomousStudyReady(store, freshStudy);
+        assertAutonomousStudyReady(store, freshStudy, { allowReturnedInteractiveQueuedWork: true });
         assertAutonomousRunMatchesStudy(freshStudy, run);
         verifyWorktreeLocks(freshStudy, execCwd, store.root);
       }

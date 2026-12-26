@@ -463,6 +463,9 @@ export function launch(store: Store, runId: string, options: LaunchOptions = {})
       throw new Error('Approve this managed run before launching it');
     }
     const initialStudy = store.study(initialRun.study_id);
+    if ((initialRun.approval_transition_id ?? null) !== (initialStudy.last_transition?.id ?? null)) {
+      throw new Error('Study workflow changed since run approval. Review again.');
+    }
     let preparedDiffStats = initialRun.diff_stats ?? null;
     let preparedProvenance = initialRun.provenance;
     let preparedDigest = initialRun.approval_digest;

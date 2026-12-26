@@ -702,6 +702,7 @@ async function runAutoModeStudyWithLease(
                 checkpoint_ref: evalSpec.checkpoint_ref ?? ckpt,
               },
               {
+                controllerLeaseToken,
                 nowMs: currentNowMs(),
                 grantStoreDir: options.grantStoreDir,
                 sandboxCapabilities: options.sandboxCapabilities,
@@ -1236,6 +1237,7 @@ async function runAutoModeStudyWithLease(
             // Pass verifiedTurnPatch into prepareAutonomousRun so patch application & lock checks happen
             // BEFORE committing the run to SQLite (zero orphaned runs or budget leaks on patch conflicts).
             const run = prepareAutonomousRun(store, studyId, preparedInput, {
+              controllerLeaseToken,
               patch: verifiedTurnPatch,
               nowMs: currentNowMs(),
               grantStoreDir: options.grantStoreDir,

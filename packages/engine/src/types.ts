@@ -109,6 +109,7 @@ export interface Study extends StudyRecord {
 }
 
 export interface Run extends RunRecord {
+  approval_transition_id?: string | null;
   approval_digest: string | null;
   approved_at: string | null;
   worktree_branch?: string | null;

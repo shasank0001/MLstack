@@ -576,7 +576,7 @@ export function selectAssistedCandidate(
 
   const preview = previewExperimentProposal(store, studyId, proposalInput);
   if (!preview.eligible || !preview.proposal || preview.effective_command.length === 0) {
-    const details = preview.errors.map(e => `${e.field}: ${e.message}`).join('; ');
+    const details = preview.errors.map(e => e.field ? `${e.field}: ${e.message}` : e.message).join('; ');
     throw new Error(`Assisted candidate proposal validation failed: ${details || 'invalid proposal'}`);
   }
   const proposal = preview.proposal;
@@ -680,6 +680,7 @@ export function selectAssistedCandidate(
 }
 
 export interface TransitionStudyWorkflowOptions {
+  expectedTransitionId?: string | null;
   actor?: string;
   reason?: string;
   nowMs?: number;
@@ -716,6 +717,9 @@ export function transitionStudyWorkflow(
   const result = store.transaction(() => {
     const study = store.study(studyId);
     const jobs = collectStudyJobs(store, studyId, nowMs);
+    if (options.expectedTransitionId !== undefined && (study.last_transition?.id ?? null) !== options.expectedTransitionId) {
+      throw new StudyTransitionError('controller_conflict', 'Study workflow changed. Refresh before handing off.');
+    }
     const lease = getStudyControllerLease(store, studyId, nowMs);
     const check = evaluateTargetTransition(store, study, targetMode, jobs, lease, {
       nowMs,
