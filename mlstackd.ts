@@ -13,27 +13,12 @@ import {
 } from '@mlstack/daemon';
 import './src/supervisor.js';
 import './src/telemetry-sink.js';
-import { AntigravityAcpAdapter, discoverAntigravityAcpBinary } from './integrations/agents/antigravity/index.js';
+import { resolveAntigravityAdapter } from './integrations/agents/antigravity/index.js';
 import { createDefaultProviderRegistry } from './integrations/agents/registry.js';
 
-export function resolveAntigravityDaemonAdapter() {
-  try {
-    const found = discoverAntigravityAcpBinary();
-    return {
-      adapter: new AntigravityAcpAdapter({ executablePath: found.executable, args: found.args }),
-      acpMode: 'antigravity' as const,
-      acpDetail: `CLI found via ${found.source}. Each turn opens a fresh ACP session. Run \`agy login\` to sign in before use.`,
-    };
-  } catch {
-    return {
-      adapter: null,
-      acpMode: 'antigravity' as const,
-      acpDetail: 'ACP unavailable. Install agy on PATH, sign in and restart, or explicitly launch with --mock-acp.',
-    };
-  }
-}
+export { resolveAntigravityAdapter as resolveAntigravityDaemonAdapter };
 
-registerDaemonAdapterResolver(resolveAntigravityDaemonAdapter);
+registerDaemonAdapterResolver(resolveAntigravityAdapter);
 registerDaemonProviderRegistryResolver(() => createDefaultProviderRegistry());
 
 const isEntrypoint = (() => {

@@ -36,15 +36,11 @@ import { fileURLToPath } from 'node:url';
 import {
   createDaemonServer,
   startDaemonServer,
-  type DaemonAdapterResolver,
   type DaemonServerHandle,
   type DaemonServerOptions,
   type StartDaemonOptions,
 } from '@mlstack/daemon';
-import {
-  AntigravityAcpAdapter,
-  discoverAntigravityAcpBinary,
-} from '../../../integrations/agents/antigravity/index.js';
+export { resolveAntigravityAdapter as resolveAntigravityDefaultAdapter } from '../../../integrations/agents/antigravity/index.js';
 import { createDefaultProviderRegistry } from '../../../integrations/agents/registry.js';
 
 export type WorkbenchServerOptions = DaemonServerOptions;
@@ -59,23 +55,6 @@ function defaultStaticDir(): string {
   // Fallback when invoked from source tree
   return resolve(here, '../dist/web');
 }
-
-export const resolveAntigravityDefaultAdapter: DaemonAdapterResolver = () => {
-  try {
-    const found = discoverAntigravityAcpBinary();
-    return {
-      adapter: new AntigravityAcpAdapter({ executablePath: found.executable, args: found.args }),
-      acpMode: 'antigravity',
-      acpDetail: `CLI found via ${found.source}. Each turn opens a fresh ACP session. Run \`agy login\` to sign in before use.`,
-    };
-  } catch {
-    return {
-      adapter: null,
-      acpMode: 'antigravity',
-      acpDetail: 'ACP unavailable. Install agy on PATH, sign in and restart, or explicitly launch with --mock-acp.',
-    };
-  }
-};
 
 /**
  * Compatibility launcher wiring Version A static assets and Antigravity ACP discovery into `@mlstack/daemon`.
