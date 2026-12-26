@@ -72,15 +72,15 @@ const SCHEMA_V3_INDEXES = `
   CREATE INDEX IF NOT EXISTS idx_events_type_seq ON events(type, seq);
 `;
 
-const CURRENT_SCHEMA_VERSION = 3;
-const READABLE_SCHEMA_VERSIONS = new Set(['2', '3']);
+function ledgerVersion(db: DatabaseSync): 2 | 3 {
+  const row = db.prepare("SELECT value FROM meta WHERE key='schema_version'").get();
+  if (row?.value === '2') return 2;
+  if (row?.value === '3') return 3;
+  throw new Error(`Unsupported ledger schema version ${row?.value ?? 'unknown'}`);
+}
 
 function applyLedgerMigrations(db: DatabaseSync): void {
-  const versionRow = db.prepare("SELECT value FROM meta WHERE key='schema_version'").get() as { value: string } | undefined;
-  const current = Number(versionRow?.value ?? '0');
-  if (!Number.isInteger(current) || current < 2 || current > CURRENT_SCHEMA_VERSION) {
-    throw new Error(`Unsupported ledger schema version ${versionRow?.value ?? 'unknown'}`);
-  }
+  const current = ledgerVersion(db);
   if (current < 3) {
     db.exec('BEGIN IMMEDIATE');
     try {
@@ -310,10 +310,11 @@ export class Store {
       }
       this.db = new DatabaseSync(source, { readOnly: true });
       this.db.exec('PRAGMA busy_timeout=10000;');
-      const version = this.db.prepare("SELECT value FROM meta WHERE key='schema_version'").get() as { value: string } | undefined;
-      if (!version || !READABLE_SCHEMA_VERSIONS.has(version.value)) {
+      try {
+        ledgerVersion(this.db);
+      } catch (error) {
         this.db.close();
-        throw new Error(`Unsupported ledger schema version ${version?.value ?? 'unknown'}`);
+        throw error;
       }
       const proj = this.db.prepare("SELECT value FROM meta WHERE key='project'").get() as { value: string } | undefined;
       if (!proj) {
@@ -335,9 +336,14 @@ export class Store {
 
     assertNotSymlink(this.dbPath, '.mlstack/ledger.db');
     this.db = new DatabaseSync(this.dbPath);
-    this.db.exec('PRAGMA busy_timeout=10000; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;');
-    this.db.exec(SCHEMA_V2);
     try {
+      this.db.exec('PRAGMA busy_timeout=10000;');
+      // Reject an existing incompatible ledger before changing its journal mode or tables.
+      if (this.db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='meta'").get()) {
+        ledgerVersion(this.db);
+      }
+      this.db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;');
+      this.db.exec(SCHEMA_V2);
       applyLedgerMigrations(this.db);
     } catch (error) {
       this.db.close();
