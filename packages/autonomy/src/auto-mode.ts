@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { resolveStudyWorkflowMode, type CheckpointRef, type ProposalIssue } from '@mlstack/contracts';
 import {
   acquireStudyControllerLease,
+  assertDispatchLease,
   checkpointKey,
   consumeSteeringNotes,
   getCheckpointEvalRecovery,
@@ -47,6 +48,7 @@ import {
   type StudyNextAction,
   type StudyStatePacket,
 } from './packet.js';
+import { beginAttempt, healthyWorkerWithinLimit, saveAttempt, type AttemptIdentity, type StudyAttempt } from './recovery.js';
 import type { SearchStrategy } from './strategy.js';
 
 export type AutoModeWakeReason =
@@ -113,7 +115,11 @@ export interface AutoModeOptions {
   maxTurns?: number;
   /** Event/slot polling interval in milliseconds (default 150ms). */
   pollIntervalMs?: number;
-  /** Maximum time in milliseconds to wait for an active run or slot before timing out (default 120_000ms). */
+  /** Only recover a specific interrupted attempt, never a stopped or superseded one. */
+  recoverAttemptId?: string;
+  identity?: AttemptIdentity;
+  maxTransientRetries?: number;
+  /** Scheduler inactivity window. A verified healthy worker can outlive it. */
   maxWaitMs?: number;
   /** Per-turn timeout in seconds passed to the adapter. */
   turnTimeoutSec?: number;
@@ -196,6 +202,7 @@ export interface AutoModeRunResult {
     | 'adapter_stopped'
     | 'idle'
     | 'aborted'
+    | 'interrupted_model'
     | 'wait_timeout'
     | 'provider_capability_violation';
   packets: StudyStatePacket[];
@@ -221,6 +228,32 @@ async function sleep(ms: number, signal?: AbortSignal): Promise<void> {
 const MAX_PERSISTED_DISPATCHED_KEYS = 2000;
 
 export { checkpointKey };
+
+async function runBoundedTurn(adapter: AgentAdapter, request: AgentTurnRequest): Promise<AgentTurnResult> {
+  const deadline = new AbortController();
+  const signal = request.signal ? AbortSignal.any([request.signal, deadline.signal]) : deadline.signal;
+  const timeout = setTimeout(() => deadline.abort(), Math.max(1, request.timeout * 1000));
+  let grace: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: () => void;
+  const stalled = new Promise<AgentTurnResult>(resolve => {
+    onAbort = () => {
+      // Never start a competing retry if the provider will not acknowledge cancellation.
+      grace = setTimeout(() => resolve({ status: 'cancelled', summary: 'Provider did not acknowledge cancellation', transcriptRef: null }), 1000);
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+  try {
+    const result = await Promise.race([adapter.runTurn({ ...request, signal }), stalled]);
+    if (deadline.signal.aborted && (result.status === 'completed' || result.status === 'proposed')) {
+      return { ...result, status: 'cancelled', summary: 'Result arrived after the model deadline' };
+    }
+    return result;
+  } finally {
+    clearTimeout(timeout);
+    clearTimeout(grace);
+    signal.removeEventListener('abort', onAbort!);
+  }
+}
 
 function isStudyExecutable(
   store: Store,
@@ -381,7 +414,25 @@ export async function runAutoModeStudy(
   }, Math.max(250, Math.floor((options.controllerLeaseTtlMs ?? 30_000) / 3)));
   heartbeat.unref();
   try {
-    return await runAutoModeStudyWithLease(store, studyId, adapter, options, currentNowMs, renewLease, acquiredLease.lease_token);
+    const study = store.study(studyId);
+    const remaining = study.config ? study.config.max_runs - studyBudgetUsage(store, studyId).runs_used : 10;
+    const limit = Math.max(1, Math.min(200, Math.floor(options.maxTurns ?? remaining + 2)));
+    const retries = Math.max(0, Math.min(3, Math.floor(options.maxTransientRetries ?? 2)));
+    if (!Number.isFinite(limit) || !Number.isFinite(retries)) throw new Error('Invalid attempt limits');
+    const attempt = beginAttempt(store, studyId, options.identity ?? { provider: adapter.name, model: null, effort: null },
+      limit, retries, options.recoverAttemptId);
+    const persist = () => saveAttempt(store, attempt, acquiredLease.lease_token, currentNowMs());
+    persist();
+    try {
+      const result = await runAutoModeStudyWithLease(store, studyId, adapter, options, currentNowMs, renewLease,
+        acquiredLease.lease_token, attempt, persist);
+      attempt.stop_reason = result.stopped_reason;
+      return result;
+    } finally {
+      attempt.phase = 'stopped';
+      attempt.stop_reason ??= options.signal?.aborted ? 'aborted' : 'error';
+      persist();
+    }
   } finally {
     clearInterval(heartbeat);
     try {
@@ -400,6 +451,8 @@ async function runAutoModeStudyWithLease(
   currentNowMs: () => number,
   renewLease: () => void,
   controllerLeaseToken: string,
+  attempt: StudyAttempt,
+  persist: () => void,
 ): Promise<AutoModeRunResult> {
   const buildPacket = () =>
     buildStudyStatePacket(store, studyId, {
@@ -423,7 +476,9 @@ async function runAutoModeStudyWithLease(
   const isolateTurnWorktree = options.isolateTurnWorktree ?? (autoDispatch && !options.worktreeDir);
 
   const initial = buildPacket();
-  const maxTurns = Math.max(1, Math.min(200, options.maxTurns ?? (initial.locks_and_budget?.runs_remaining ?? 10) + 2));
+  // An interrupted model call has no verified outcome. Observe existing work without replaying it.
+  const interruptedModel = attempt.phase === 'model';
+  const maxTurns = interruptedModel ? 0 : attempt.turn_limit - attempt.turns_started;
 
   const packets: StudyStatePacket[] = [];
   const turns: AgentTurnResult[] = [];
@@ -455,7 +510,8 @@ async function runAutoModeStudyWithLease(
   let lastEventSeq = persistedState !== null ? persistedState.wakeup_cursor_seq : 0;
 
   const persistCheckpointState = () => {
-    try {
+    store.transaction(() => {
+      assertDispatchLease(store, studyId, controllerLeaseToken, currentNowMs());
       const cappedDispatched = [...dispatchedKeys].slice(-MAX_PERSISTED_DISPATCHED_KEYS);
       store.putAutoModeCheckpointState({
         study_id: studyId,
@@ -464,9 +520,7 @@ async function runAutoModeStudyWithLease(
         dispatched_keys: cappedDispatched,
         updated_at: new Date().toISOString(),
       });
-    } catch {
-      /* Best-effort persistence (e.g. if ledger became read-only). */
-    }
+    });
   };
 
   if (persistedState === null) {
@@ -596,7 +650,10 @@ async function runAutoModeStudyWithLease(
   };
 
   const processCheckpointEvents = async (): Promise<boolean> => {
-    const studyRunIds = new Set(store.runsForStudy(studyId).map(r => r.id));
+    const epoch = store.study(studyId).protocol_epoch ?? 1;
+    const scopedRuns = store.runsForStudy(studyId).filter(r => (r.protocol_epoch ?? 1) === epoch);
+    const studyRunIds = new Set(scopedRuns.map(r => r.id));
+    const jobIds = new Set(scopedRuns.map(r => store.jobFor(r.id)?.id));
     let sawWakeEvent = false;
     let stateDirty = false;
 
@@ -608,7 +665,7 @@ async function runAutoModeStudyWithLease(
           lastEventSeq = ev.seq;
           stateDirty = true;
         }
-        if (ev.type === 'job.exited' || ev.type === 'job.failed') {
+        if ((ev.type === 'job.exited' || ev.type === 'job.failed') && jobIds.has(ev.aggregate_id)) {
           sawWakeEvent = true;
           wakeReason = 'run_finished';
         }
@@ -632,7 +689,8 @@ async function runAutoModeStudyWithLease(
     }
 
     // A prepared eval already holds a run allocation. Only new allocations need unused run budget.
-    if (options.onCheckpointSaved && pendingCheckpoints.length > 0) {
+    if (!interruptedModel && options.onCheckpointSaved && pendingCheckpoints.length > 0 &&
+        !scopedRuns.some(r => store.jobFor(r.id)?.status === 'unreconciled')) {
       while (pendingCheckpoints.length > 0) {
         if (options.signal?.aborted) break;
         const freshStudy = store.study(studyId);
@@ -703,6 +761,8 @@ async function runAutoModeStudyWithLease(
               },
               {
                 controllerLeaseToken,
+                attemptId: attempt.attempt_id,
+                dispatchId: `checkpoint:${key}`,
                 expectedTransitionId: freshStudy.last_transition?.id ?? null,
                 nowMs: currentNowMs(),
                 grantStoreDir: options.grantStoreDir,
@@ -773,6 +833,16 @@ async function runAutoModeStudyWithLease(
     return sawWakeEvent;
   };
 
+  const healthyWork = () => {
+    const study = store.study(studyId);
+    if (!study.config || studyBudgetUsage(store, studyId).total_wall_time_sec >= study.config.max_total_wall_time_sec) return false;
+    const cap = study.config.max_wall_time_sec;
+    return store.activeRunsForStudy(studyId).some(run => {
+      const job = store.jobFor(run.id);
+      return job && healthyWorkerWithinLimit(job, Math.min(cap, run.spec.timeout_seconds), currentNowMs());
+    });
+  };
+
   const waitForNextEventOrSlot = async (requireRunStateChange = false): Promise<'woke' | 'aborted' | 'timeout'> => {
     const deadline = Date.now() + maxWaitMs;
     const initialActiveSnapshot = store
@@ -782,7 +852,7 @@ async function runAutoModeStudyWithLease(
       .sort()
       .join(',');
 
-    while (Date.now() < deadline) {
+    while (true) {
       if (options.signal?.aborted) return 'aborted';
       reconcile(store);
       renewLease();
@@ -812,21 +882,24 @@ async function runAutoModeStudyWithLease(
           return 'woke';
         }
       }
+      if (Date.now() >= deadline && !healthyWork()) {
+        // A worker may have settled between the packet and the heartbeat read.
+        return store.activeRunsForStudy(studyId).length ? 'timeout' : 'woke';
+      }
       await sleep(pollMs, options.signal);
-      if (options.signal?.aborted) return 'aborted';
     }
-    return options.signal?.aborted ? 'aborted' : 'timeout';
   };
 
   const drainActiveRuns = async (): Promise<void> => {
     const deadline = Date.now() + maxWaitMs;
-    while (Date.now() < deadline) {
+    while (true) {
       if (options.signal?.aborted) return;
       reconcile(store);
+      renewLease();
       await processCheckpointEvents();
       if (options.signal?.aborted) return;
       const active = store.runsForStudy(studyId).filter(r => r.status === 'active');
-      if (active.length === 0) return;
+      if (active.length === 0 || (Date.now() >= deadline && !healthyWork())) return;
       await sleep(pollMs, options.signal);
     }
   };
@@ -1024,6 +1097,9 @@ async function runAutoModeStudyWithLease(
       if (!canExecuteStudy(store.study(studyId))) {
         continue;
       }
+      if (options.providerCapabilityCheck && !options.providerCapabilityCheck().ok) {
+        throw new Error('Provider capability changed before the next turn');
+      }
 
       const request: AgentTurnRequest = {
         worktreeDir: turnWorktreeDir,
@@ -1038,12 +1114,16 @@ async function runAutoModeStudyWithLease(
           immutable_paths: options.permissions?.immutable_paths ?? packet.locks_and_budget?.immutable_paths ?? [],
           allow_execution: false,
         },
-        timeout: options.turnTimeoutSec ?? packet.locks_and_budget?.max_wall_time_sec ?? 300,
+        timeout: options.turnTimeoutSec ?? 120,
         maxProposedRuns,
         onEvent: options.onTurnEvent,
         signal: options.signal,
       };
 
+      attempt.phase = 'model';
+      attempt.transition_id = turnTransitionId;
+      attempt.turns_started++;
+      persist();
       emit({
         type: 'turn_started',
         iteration: packet.iteration,
@@ -1052,7 +1132,7 @@ async function runAutoModeStudyWithLease(
         timestamp: new Date().toISOString(),
       });
 
-      turnResult = await adapter.runTurn(request);
+      turnResult = await runBoundedTurn(adapter, request);
       renewLease();
       options.verifyProject?.();
       turns.push(turnResult);
@@ -1112,6 +1192,10 @@ async function runAutoModeStudyWithLease(
         };
       }
 
+      if (turnResult.status === 'completed' || turnResult.status === 'proposed') {
+        attempt.phase = 'dispatch';
+        persist();
+      }
       const abortedAfterTurn = Boolean(options.signal?.aborted);
       const postTurnExecutable = canExecuteStudy(studyAfterTurn) && (studyAfterTurn.last_transition?.id ?? null) === turnTransitionId;
 
@@ -1240,6 +1324,8 @@ async function runAutoModeStudyWithLease(
             // BEFORE committing the run to SQLite (zero orphaned runs or budget leaks on patch conflicts).
             const run = prepareAutonomousRun(store, studyId, preparedInput, {
               controllerLeaseToken,
+              attemptId: attempt.attempt_id,
+              dispatchId: `${attempt.attempt_id}:${attempt.turns_started}:${idx}`,
               expectedTransitionId: turnTransitionId,
               patch: verifiedTurnPatch,
               nowMs: currentNowMs(),
@@ -1332,6 +1418,20 @@ async function runAutoModeStudyWithLease(
       };
     }
 
+    const transient = turnResult.status === 'timeout' ||
+      (turnResult.status === 'failed' && turnResult.failure_kind === 'transient');
+    if (transient && (!turnResult.failure_kind || turnResult.failure_kind === 'transient') &&
+        !turnResult.events?.some(e => e.type === 'permission' && !e.allowed) &&
+        !turnResult.proposedRunSpec && !turnResult.proposedRuns?.length &&
+        scratchWorktree && attempt.retry_count < attempt.retry_limit && turnsExecuted < maxTurns &&
+        (store.study(studyId).last_transition?.id ?? null) === turnTransitionId && buildPacket().can_continue) {
+      attempt.phase = 'backoff';
+      attempt.retry_count++;
+      persist();
+      await sleep(250 * 2 ** (attempt.retry_count - 1), options.signal);
+      continue;
+    }
+
     if (
       turnResult.status === 'paused' ||
       turnResult.status === 'failed' ||
@@ -1356,6 +1456,8 @@ async function runAutoModeStudyWithLease(
       };
     }
 
+    attempt.phase = 'waiting';
+    persist();
     // Prevent tight spin loops when the adapter dispatches 0 runs (and created no runs directly).
     if (!canExecuteStudy(store.study(studyId))) {
       continue;
@@ -1412,6 +1514,7 @@ async function runAutoModeStudyWithLease(
   const finalPacket = buildPacket();
   const reason = options.signal?.aborted
     ? 'aborted'
+    : interruptedModel ? 'interrupted_model'
     : finalPacket.can_continue
       ? 'max_turns_reached'
       : finalPacket.next_action;

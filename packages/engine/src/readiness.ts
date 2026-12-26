@@ -91,6 +91,15 @@ export function evaluateStudyReadiness(
   const studyRuns = store.list<Run>('runs').filter(r => r.study_id === studyId);
   const checks: StudyReadinessCheck[] = [];
 
+  const unresolved = studyRuns.filter(r => store.jobFor(r.id)?.status === 'unreconciled');
+  if (unresolved.length) {
+    checks.push({
+      id: 'worker_recovery', label: 'Worker recovery', status: 'fail',
+      message: 'Unverified managed jobs require inspection before scheduling.',
+      remediation: 'Inspect study show and run logs. Do not relaunch an unknown job.',
+      details: { run_ids: unresolved.map(r => r.id) },
+    });
+  }
   // 1. Study status
   if (hasPendingStudyUnlock(study)) {
     checks.push({
@@ -365,7 +374,7 @@ export function evaluateStudyReadiness(
         max_total_wall_time_sec: config.max_total_wall_time_sec,
       },
     });
-  } else if ((usage.runs_used >= config.max_runs && !recoveringCheckpointEval) ||
+  } else if ((usage.runs_used >= config.max_runs && !recoveringCheckpointEval && !studyRuns.some(r => r.status === 'active')) ||
              usage.total_wall_time_sec >= config.max_total_wall_time_sec) {
     checks.push({
       id: 'budgets',

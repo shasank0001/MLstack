@@ -2053,6 +2053,9 @@ export function assertAutonomousStudyReady(
   if (!study.config) {
     throw new Error('Study does not have an autonomous contract');
   }
+  if (!options.allowReturnedInteractiveQueuedWork && store.runsForStudy(study.id).some(r => store.jobFor(r.id)?.status === 'unreconciled')) {
+    throw new StudyTransitionError('unreconciled_jobs_present', 'Unreconciled jobs require inspection before further dispatch.');
+  }
   const workflowMode = resolveStudyWorkflowMode(study);
   if (!options.allowReturnedInteractiveQueuedWork && (study.mode !== 'autonomous' || workflowMode !== 'autonomous')) {
     throw new Error(`Study is not in autonomous mode (workflow_mode=${workflowMode}, mode=${study.mode ?? 'interactive'})`);
@@ -2447,6 +2450,8 @@ export function prepareAutonomousRun(
   },
   options: {
     patch?: string | null;
+    attemptId?: string;
+    dispatchId?: string;
     controllerLeaseToken?: string;
     expectedTransitionId?: string | null;
     nowMs?: number;
@@ -2559,6 +2564,7 @@ export function prepareAutonomousRun(
 
   const runId = id('run');
   const draftRun: Run = {
+    ...(options.attemptId ? { attempt_id: options.attemptId, dispatch_id: options.dispatchId ?? runId } : {}),
     id: runId,
     study_id: studyId,
     kind: 'managed',
@@ -2620,6 +2626,9 @@ export function prepareAutonomousRun(
       const freshStudy = store.study(studyId);
       assertDispatchLease(store, studyId, options.controllerLeaseToken, options.nowMs);
       if (freshStudy.last_transition?.id !== study.last_transition?.id) throw new Error('Study workflow changed during preparation');
+      if (draftRun.dispatch_id && store.runsForStudy(studyId).some(r => r.dispatch_id === draftRun.dispatch_id)) {
+        throw new Error('Dispatch already allocated. Reconnect to the existing run.');
+      }
       draftRun.approval_transition_id = freshStudy.last_transition?.id ?? null;
       assertAutonomousStudyReady(store, freshStudy, {
         checkNewRunCap: true,

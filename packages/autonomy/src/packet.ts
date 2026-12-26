@@ -38,6 +38,7 @@ import { defaultSearchStrategy, type SearchGuidance, type SearchStrategy } from 
 
 export type StudyNextAction =
   | 'ready_for_iteration'
+  | 'unreconciled_jobs'
   | 'awaiting_active_run'
   | 'paused'
   | 'paused_awaiting_unlock'
@@ -521,6 +522,9 @@ export function buildStudyStatePacket(
   } else if (study.status && study.status !== 'active') {
     nextAction = 'study_inactive';
     nextReason = `Study status is ${study.status}.`;
+  } else if (handoff.unreconciled_job_ids.length) {
+    nextAction = 'unreconciled_jobs';
+    nextReason = 'Worker outcome unknown. Inspect study show and run logs before continuing. No automatic relaunch.';
   } else if (study.config && (workflowMode !== 'autonomous' || study.mode !== 'autonomous')) {
     nextAction = 'returned_to_interactive';
     nextReason = `Study workflow is currently in ${workflowMode} mode (authority: ${handoff.authority_mode}). Hand off to autonomous mode before unattended dispatch.`;

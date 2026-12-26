@@ -7,3 +7,4 @@ export * from './loop.js';
 export * from './auto-mode.js';
 export * from './decision-report.js';
 export * from './report-evidence.js';
+export * from './recovery.js';

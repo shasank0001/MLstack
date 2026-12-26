@@ -6,6 +6,10 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import {
   allocateSlotForRun,
+  alive,
+  identity,
+  steerStudy,
+  studyBudgetUsage,
   approveAutonomousStudy,
   createAutonomousStudy,
   dispatchAsyncSinks,
@@ -24,6 +28,8 @@ import {
 } from '@mlstack/engine';
 import {
   runAutoModeStudy,
+  studyRecoveryStatus,
+  healthyWorkerWithinLimit,
   type AgentAdapter,
   type AgentTurnEvent,
   type ProposedRunSpecInput,
@@ -318,7 +324,7 @@ test('R0 reproduces missing GPU, loss of isolation, provider tools outside host 
   }
 });
 
-test('R0 reproduces controller wait_timeout while a healthy fake worker is still running', async () => {
+test('R4 waits past the scheduler window for a healthy live worker', async () => {
   const { root, cleanup } = createR0Project();
   const prevGpuIds = process.env.MLSTACK_GPU_IDS;
   process.env.MLSTACK_GPU_IDS = 'none';
@@ -359,28 +365,39 @@ test('R0 reproduces controller wait_timeout while a healthy fake worker is still
       const running = prepareAutonomousRun(store, study.id, { name: 'healthy-slow-job', seed: 1 });
       launch(store, running.id);
 
-      const neverCalledAdapter: AgentAdapter = {
-        name: 'r0-never-called',
+      const afterWorker: AgentAdapter = {
+        name: 'r4-after-worker',
         async runTurn() {
-          assert.fail('adapter should not be called while slot is occupied');
+          assert.equal(store.run(running.id).status, 'completed');
+          return { status: 'idle', summary: 'done', transcriptRef: null };
         },
       };
 
       // Controlled short maxWaitMs (1000ms) simulates the 120s wait cap firing during a 342s healthy GPU run.
-      const res = await runAutoModeStudy(store, study.id, neverCalledAdapter, {
+      const res = await runAutoModeStudy(store, study.id, afterWorker, {
         maxTurns: 1,
         pollIntervalMs: 50,
         maxWaitMs: 1000,
         waitForDrain: false,
       });
-      assert.equal(res.stopped_reason, 'wait_timeout');
+      assert.equal(res.stopped_reason, 'idle');
+      assert.equal(res.turns_executed, 1);
+      const finished = store.jobFor(running.id)!;
+      const at = Date.now();
+      const simulated = { ...finished, status: 'running' as const, worker: identity(process.pid),
+        started_at: new Date(at - 342_000).toISOString(), heartbeat_at: new Date(at).toISOString() };
+      assert.equal(healthyWorkerWithinLimit(simulated, 420, at), true);
+      assert.equal(healthyWorkerWithinLimit(simulated, 420, at + 16_000), false);
+      assert.equal(healthyWorkerWithinLimit({ ...simulated, heartbeat_at: new Date(at + 78_000).toISOString() }, 420, at + 78_000), false);
 
-      // Meanwhile, the healthy job continues and completes independently!
+      const timed = prepareAutonomousRun(store, study.id, { name: 'real-deadline', seed: 2, timeout_seconds: 1 });
+      launch(store, timed.id);
       const deadline = Date.now() + 10_000;
-      while (Date.now() < deadline && store.run(running.id).status === 'active') {
+      while (Date.now() < deadline && (store.run(timed.id).status === 'active' || alive(store.jobFor(timed.id)!.worker))) {
         await new Promise(r => setTimeout(r, 50));
       }
-      assert.equal(store.run(running.id).status, 'completed');
+      assert.equal(store.jobFor(timed.id)?.watchdog_trigger?.code, 'wall_time');
+      assert.equal(store.run(timed.id).status, 'cancelled');
     } finally {
       store.close();
     }
@@ -389,4 +406,56 @@ test('R0 reproduces controller wait_timeout while a healthy fake worker is still
     else process.env.MLSTACK_GPU_IDS = prevGpuIds;
     cleanup();
   }
+});
+
+test('R4 retries transient turns in fresh worktrees, retains steering and stops on refusal or cancellation', async () => {
+  const { root, cleanup } = createR0Project();
+  const store = new Store(root);
+  try {
+    const { id } = createAutonomousStudy(store, {
+      title: 'Recovery', hypothesis: 'Validate retry policy',
+      command_template: [process.execPath, 'train.mjs'], metric: 'val_acc', direction: 'maximize',
+      protocol: { dataset: 'synth', split: 'val', evaluation: 'top1' },
+      immutable_paths: ['eval.mjs'], mutable_paths: ['train.mjs', 'config.json'],
+      max_runs: 3, max_wall_time_sec: 30, max_total_wall_time_sec: 90,
+      sandbox: { mode: 'off' }, sinks: [],
+    });
+    approveAutonomousStudy(store, id);
+    steerStudy(store, id, 'Preserve this guidance');
+    const paths: string[] = [];
+    const result = await runAutoModeStudy(store, id, {
+      name: 'offline',
+      async runTurn(req) {
+        assert.match(req.prompt, /Preserve this guidance/);
+        paths.push(req.worktreeDir);
+        assert.equal(readFileSync(join(req.worktreeDir, 'train.mjs'), 'utf8'), R0_BASELINE_TRAIN_SOURCE);
+        if (paths.length === 1) {
+          writeFileSync(join(req.worktreeDir, 'train.mjs'), '// interrupted');
+          return { status: 'timeout', summary: 'deadline', transcriptRef: null };
+        }
+        return { status: 'completed', summary: 'delivered', transcriptRef: null };
+      },
+    }, { maxTurns: 3, maxTransientRetries: 1 });
+    assert.equal(result.turns_executed, 2);
+    assert.notEqual(paths[0], paths[1]);
+    assert.ok(store.study(id).steering_notes?.[0]?.consumed_at);
+    const { attempt } = studyRecoveryStatus(store, id);
+    assert.equal(attempt?.retry_count, 1);
+    assert.equal(attempt?.stop_reason, result.stopped_reason);
+    for (const status of ['cancelled', 'failed', 'timeout'] as const) {
+      const stopped = await runAutoModeStudy(store, id, {
+        name: 'offline',
+        async runTurn() {
+          return { status, failure_kind: status === 'timeout' ? 'policy' : 'refused', summary: 'timeout', transcriptRef: null };
+        },
+      }, { maxTurns: 4 });
+      assert.equal(stopped.turns_executed, 1);
+    }
+    const limited = await runAutoModeStudy(store, id, {
+      name: 'offline',
+      async runTurn() { return { status: 'failed', failure_kind: 'transient', summary: 'unavailable', transcriptRef: null }; },
+    }, { maxTurns: 6, maxTransientRetries: 1 });
+    assert.equal(limited.turns_executed, 2);
+    assert.equal(studyBudgetUsage(store, id).runs_used, 0);
+  } finally { store.close(); cleanup(); }
 });

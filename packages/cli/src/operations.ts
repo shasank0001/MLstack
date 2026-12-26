@@ -84,6 +84,7 @@ import type { AggregationPoint } from '@mlstack/evaluate';
 import {
   buildRunTree,
   buildStudyStatePacket,
+  studyRecoveryStatus,
   compareRunsStatistical,
   runMutableDiffVsParent,
   writeDecisionReport,
@@ -183,6 +184,7 @@ export function opShowStudy(store: Store, studyId: string) {
   return {
     study,
     handoff,
+    recovery: studyRecoveryStatus(store, studyId),
     budget_usage: studyBudgetUsage(store, studyId),
     ...(authority ? { authority } : {}),
     ...(concurrency ? {

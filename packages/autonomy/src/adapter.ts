@@ -94,6 +94,7 @@ export interface AgentTurnRequest {
 export type AgentTurnStatus = 'completed' | 'proposed' | 'idle' | 'paused' | 'failed' | 'timeout' | 'cancelled';
 
 export interface AgentTurnResult {
+  failure_kind?: 'transient' | 'refused' | 'policy' | 'permanent';
   summary: string;
   proposedRunSpec?: ProposedRunSpecInput;
   proposedRuns?: ProposedRunSpecInput[];

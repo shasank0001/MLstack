@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { join } from 'node:path';
 import type { MetricPoint, WatchdogTrigger } from '@mlstack/contracts';
 import { Store, now } from './store.js';
+import { studyBudgetUsage } from './study.js';
 import { runDirectory } from './core.js';
 import { groupMembers, sameProcess, type GroupMember } from './supervisor.js';
 import { runOutputDirectories } from './worktree.js';
@@ -189,6 +190,17 @@ export async function runPhase(input: RunPhaseInput): Promise<PhaseResult> {
             return;
           }
 
+          if (study.mode === 'autonomous' && study.config) {
+            const total = studyBudgetUsage(store, study.id).total_wall_time_sec;
+            const limit = study.config.max_total_wall_time_sec;
+            if (total >= limit) {
+              stop('Study wall-time limit reached', {
+                tier: 2, code: 'study_wall_time', reason: 'Study wall-time limit reached', triggered_at: now(),
+                evidence: { study_wall_time_sec: total, max_total_wall_time_sec: limit },
+              });
+              return;
+            }
+          }
           // Run watchdogs & non-blocking GPU telemetry on heartbeat cadence (2-5s) to keep WAL contention-free.
           if (!watchdogInFlight && nowMs - lastWatchdogCheckMs >= heartbeatIntervalMs) {
             lastWatchdogCheckMs = nowMs;
