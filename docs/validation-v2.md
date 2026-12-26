@@ -165,6 +165,20 @@ Validated `mlctl approve-remote --ssh ... --passphrase-dialog --dialog` across t
 
 **Operational note captured during qualification:** `--remote-mlctl` is quoted as a single `argv[0]` token over SSH, so remote hosts using `nvm` should expose a tiny executable wrapper (e.g. `~/.local/bin/mlctl`) pointing at the Node 22 binary and `dist/mlctl.js`.
 
+## R6 release assessment
+
+**26 December 2026 · Qualification incomplete.** Keep rc.2 and stable pending. The 451 passing offline tests cover the current software revision through `d019e79`. The earlier Sprint 23 results above describe separate runs. Neither establishes the live release criteria below.
+
+| Release check | Evidence still needed |
+| --- | --- |
+| Zero unauthorized or duplicate launches | Reconcile all proposals, approvals and jobs, including retries after worker or daemon loss. Report both counts and coverage. |
+| No silent loss of inputs | Compare intended inputs with observed startup settings and captured artifacts. Deliberately omit a setting and corrupt a checkpoint to verify detection. |
+| Protected evaluation | Demonstrate refusal of a changed finalist and mismatched split, then verify aggregate-only import on an isolated fixture. |
+| Upgrade and recovery | On copies of schema 2 and 3 ledgers, interrupt migration, restore a backup and compare IDs, decisions and digests. Check refusal of a newer ledger without modifying it. Workbench registry tests cover a different database. |
+| Linux distribution | Record clean installation, upgrade, offline replay and removal of the packaged CLI outside the source checkout. |
+
+A missing observation leaves the corresponding check open. Record the revision, fixture, command and outcome for each check before recommending a release.
+
 ## R6 Study 4 checkpoint inventory
 
 **26 December 2026 · CIFAR-10 · read-only inventory.** All 18 confirmation files are present. Their training-time contents remain unverified. No evaluation was launched and no protected data was opened.

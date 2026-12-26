@@ -31,7 +31,7 @@ The release goal is one reproducible study history from baseline to confirmed re
 - [ ] Test schema 2 and 3 upgrades on copies, interrupted migration, backup and restore, newer-schema refusal and offline replay. Preserve IDs, decisions and digests. Never infer grants from legacy state.
 - [ ] Verify global CLI install, upgrade, offline replay and removal on clean Linux. Record skipped checks, limitations and the decision on rc.2 and stable release.
 
-**Release gate.** Require zero unauthorized or duplicate launches, no silent loss of inputs and no regression in protected evaluation. Separate software checks from evidence about model quality.
+**[Release gate](docs/validation-v2.md#r6-release-assessment) remains open.** Require zero unauthorized or duplicate launches, no silent loss of inputs and no regression in protected evaluation. Separate software checks from evidence about model quality.
 
 ## R7 · Test optional extensions
 

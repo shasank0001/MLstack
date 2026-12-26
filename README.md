@@ -142,7 +142,7 @@ See [Desktop app](apps/desktop/README.md) and [projects and private conversation
 | [mlctl & Autonomous Studies](docs/mlctl.md) | Canonical `mlctl --json` CLI, `mlstackd` flags, sandbox, watchdogs, reports, sinks |
 | [Metrics & Error Slices](docs/metrics.md) | `metrics.jsonl` streaming, `mlstack_log.py`, `eval_slices.json`, statistical comparison |
 | [Artifacts & Telemetry](docs/artifacts.md) | Immutable capture manifests, GPU/CUDA/lockfile env probing, MLflow & Trackio sinks |
-| [v2.0 Live RTX GPU Validation](docs/validation-v2.md) | 3 live RTX 5060 + Mistral Vibe studies (multi-seed CI, watchdog + LAN steer, checkpoint eval, tamper block, unlock `1 → 2`) and offline HTML5 reports |
+| [Validation and release evidence](docs/validation-v2.md) | Three live RTX studies, Study 4 checkpoint inventory, R6 release checks and R7 offline replay |
 | [Workflows & Skills](docs/workflows.md) | `discuss`/`plan`/`act` modes, `/ml` routes, bundled skills & profiles |
 | [Provider & Environment Configuration](docs/configuration.md) | Multi-provider subscription setup, custom ACP specs, Python helper interpreters |
 | [Memory & Research](docs/memory.md) | Scoped local SQLite preferences (`user`/`project`) and freeform `research/**/*.md` |

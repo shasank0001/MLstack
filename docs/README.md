@@ -11,7 +11,7 @@
 
 ## Validation
 
-- [v2.0 Live RTX GPU Validation (`Sprint 23`)](validation-v2.md) — 3 live RTX 5060 + Mistral Vibe studies, LAN mobile supervision 403 matrix, checkpoint eval, tamper block, unlock `1 → 2`, and [offline HTML5 reports](validation-v2/evidence-summary.json)
+- [Validation and release evidence](validation-v2.md) covers three live RTX studies, the Study 4 inventory, R6 release checks and R7 offline replay. See the [Sprint 23 evidence archive](validation-v2/evidence-summary.json).
 
 ## Architecture & Refactoring
 
