@@ -112,8 +112,8 @@ test('R6 CLI derives workflow metrics without dropping failed attempts and prese
   assert.equal(output.metrics.duplicate_launches, 1);
   assert.equal(output.metrics.unauthorized_launches, 0);
   assert.equal(output.metrics.unresolved_jobs, 3);
-  assert.equal(output.metrics.restart_recovered_attempts, 1);
-  assert.equal(output.metrics.restart_failed_attempts, 1);
+  assert.equal(output.metrics.restart_recovered_attempts, null);
+  assert.equal(output.metrics.restart_failed_attempts, null);
   assert.equal(output.metrics.compute_seconds, 33);
   assert.equal(output.metrics.wasted_compute_seconds, 12);
   assert.equal(output.metrics.wasted_compute_fraction, 12 / 33);
@@ -149,16 +149,16 @@ test('R6 CLI distinguishes absent measurements from explicit zero and fails clos
   assert.equal(output.metrics.failed_attempts, 1);
   assert.equal(output.metrics.unresolved_attempts, 1);
   assert.equal(output.metrics.time_to_first_verified_seconds, null);
-  assert.equal(output.metrics.interruptions, 0);
-  assert.equal(output.metrics.duplicate_launches, 0);
+  assert.equal(output.metrics.interruptions, null);
+  assert.equal(output.metrics.duplicate_launches, null);
   assert.deepEqual(output.coverage.duplicate_launches, { observed: 1, missing: 1 });
   assert.equal(output.gates.zero_duplicate_launches.status, 'unknown');
   assert.equal(output.gates.zero_duplicate_launches.value, null);
   assert.equal(output.metrics.unauthorized_launches, null);
   assert.deepEqual(output.coverage.unauthorized_launches, { observed: 0, missing: 2 });
   assert.equal(output.gates.zero_unauthorized_launches.status, 'unknown');
-  assert.equal(output.metrics.compute_seconds, 0);
-  assert.equal(output.metrics.wasted_compute_seconds, 0);
+  assert.equal(output.metrics.compute_seconds, null);
+  assert.equal(output.metrics.wasted_compute_seconds, null);
   assert.equal(output.metrics.wasted_compute_fraction, null);
   assert.equal(output.metrics.input_loss_incidents, null);
   assert.equal(output.gates.no_silent_input_loss.status, 'unknown');
@@ -184,6 +184,11 @@ test('R6 CLI rejects malformed, contradictory, and secret-bearing input without 
   const valid = attempt('valid', start, 'failed');
   const cases = [
     '{',
+    JSON.stringify({ schema_version: 1, attempts: [{ ...valid, 'do-not-echo-this': 0 }] }),
+    JSON.stringify({ schema_version: 1, attempts: [{ ...valid, started_at: '2026-02-30T00:00:00Z' }] }),
+    JSON.stringify({ schema_version: 1, attempts: [{ ...valid, intended_changes: 1, implemented_changes: 2 }] }),
+    JSON.stringify({ schema_version: 1, attempts: [{ ...valid, outcome: 'verified', ended_at: start, verified_at: '2026-01-01T00:01:00Z' }] }),
+    JSON.stringify({ schema_version: 1, attempts: [], fixed_elapsed: { seconds: 20, quality: 0.5, sample_size: 1, verified: true } }),
     JSON.stringify({ schema_version: 1, attempts: [{ ...valid, token: 'do-not-echo-this' }] }),
     JSON.stringify({ schema_version: 2, attempts: [] }),
     JSON.stringify({ schema_version: 1, attempts: [valid, valid] }),
@@ -216,4 +221,13 @@ test('R6 CLI is executable, accepts stdin, and documents its schema', t => {
   assert.match(help.stdout, /attempt_id/);
   assert.match(help.stdout, /null means unmeasured/);
   assert.match(help.stdout, /Unknown fields are rejected/);
+});
+
+test('R6 incomplete measurements cannot hide an observed safety violation', t => {
+  const result = score(t, { schema_version: 1, attempts: [
+    attempt('unknown', start, 'failed'),
+    attempt('known', start, 'failed', { duplicate_launches: 1 }),
+  ] });
+  assert.equal(result.metrics.duplicate_launches, null);
+  assert.equal(result.gates.zero_duplicate_launches.status, 'fail');
 });

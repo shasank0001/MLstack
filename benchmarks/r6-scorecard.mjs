@@ -4,69 +4,21 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-/*
- * R6 offline scorecard input (schema_version 1).  This is deliberately a
- * sanitized attempt-record format, not a log or transcript format. Unknown
- * fields are rejected so commands, environment variables and secrets are not
- * consumed accidentally. Timestamps are ISO 8601 strings with a timezone.
- *
- * {
- *   "schema_version": 1,
- *   "attempts": [{
- *     "attempt_id": "attempt-1",             // required, unique, non-empty
- *     "started_at": "2026-01-01T00:00:00Z", // required
- *     "ended_at": "2026-01-01T00:01:00Z",   // optional ISO timestamp or null
- *     "outcome": "verified",                 // verified|failed|interrupted|unresolved
- *     "verified_at": "2026-01-01T00:00:30Z", // required for verified; otherwise null
- *     "intended_changes": 2,                 // optional non-negative integer or null
- *     "implemented_changes": 1,              // optional non-negative integer or null
- *     "interruptions": 0,                    // optional user interruptions or null
- *     "duplicate_launches": 0,               // optional non-negative integer or null
- *     "unauthorized_launches": 0,            // optional non-negative integer or null
- *     "unresolved_jobs": 0,                  // optional non-negative integer or null
- *     "restart_recovered": true,              // optional boolean or null (null = not observed)
- *     "compute_seconds": 60.5,               // optional non-negative number or null
- *     "wasted_compute_seconds": 4.5,          // optional unintended portion or null
- *     "input_loss": false,                   // optional boolean or null
- *     "protected_evaluation_regression": false // optional boolean or null
- *   }],
- *   "fixed_elapsed": {                       // optional object or null
- *     "seconds": 300,                        // required non-negative number
- *     "quality": 0.87,                       // required finite number or null
- *     "verified": true,                      // required boolean
- *     "sample_size": 12                      // required non-negative integer
- *   }
- * }
- *
- * Omitted optional attempt measurements and null both mean unmeasured. An
- * explicit 0 or false is a measurement. Aggregates include coverage counts;
- * safety gates are unknown unless their zero-incident claim is fully observed.
- * fixed_elapsed.quality is reported separately from confirmed_quality; the
- * latter is null unless verified is true. No raw secrets are accepted.
- */
-
 const SCHEMA_VERSION = 1;
 const OUTCOMES = new Set(['verified', 'failed', 'interrupted', 'unresolved']);
-const ATTEMPT_FIELDS = new Set([
-  'attempt_id', 'started_at', 'ended_at', 'outcome', 'verified_at',
-  'intended_changes', 'implemented_changes', 'interruptions',
-  'duplicate_launches', 'unauthorized_launches', 'unresolved_jobs',
-  'restart_recovered', 'compute_seconds', 'wasted_compute_seconds',
-  'input_loss', 'protected_evaluation_regression',
-]);
 const TOP_LEVEL_FIELDS = new Set(['schema_version', 'attempts', 'fixed_elapsed']);
 const FIXED_FIELDS = new Set(['seconds', 'quality', 'verified', 'sample_size']);
-const NUMBER_FIELDS = [
-  'intended_changes', 'implemented_changes', 'interruptions',
-  'duplicate_launches', 'unauthorized_launches', 'unresolved_jobs',
-  'compute_seconds', 'wasted_compute_seconds',
-];
 const INTEGER_FIELDS = new Set([
   'intended_changes', 'implemented_changes', 'interruptions',
   'duplicate_launches', 'unauthorized_launches', 'unresolved_jobs',
 ]);
+const NUMBER_FIELDS = [...INTEGER_FIELDS, 'compute_seconds', 'wasted_compute_seconds'];
 const BOOLEAN_FIELDS = ['restart_recovered', 'input_loss', 'protected_evaluation_regression'];
 const COVERAGE_FIELDS = [...NUMBER_FIELDS, ...BOOLEAN_FIELDS];
+
+const ATTEMPT_FIELDS = new Set([
+  'attempt_id', 'started_at', 'ended_at', 'outcome', 'verified_at', ...COVERAGE_FIELDS,
+]);
 
 const HELP = `Usage:
   node benchmarks/r6-scorecard.mjs <attempts.json>
@@ -77,7 +29,7 @@ Input is a schema_version: 1 JSON object with an attempts array and an
 optional fixed_elapsed object. Each attempt requires attempt_id, started_at
 (ISO 8601 with timezone), and outcome (verified, failed, interrupted, or
 unresolved). ended_at and verified_at are ISO timestamps or null; verified_at
-is required for verified outcomes and forbidden for other outcomes.
+is required within verified attempts and forbidden for other outcomes.
 
 Optional attempt measurements (omitted or null means unmeasured):
   intended_changes, implemented_changes, interruptions, duplicate_launches,
@@ -115,7 +67,7 @@ function pathFor(path, key) {
 function rejectUnknownFields(value, allowed, path) {
   for (const key of Object.keys(value)) {
     if (!allowed.has(key)) {
-      throw new InputError(`unknown field ${pathFor(path, JSON.stringify(key))}`);
+      throw new InputError(`unknown field in ${path}`);
     }
   }
 }
@@ -128,7 +80,7 @@ function requiredObject(value, path) {
 function optionalNumber(record, key, path, integer = false) {
   if (!Object.hasOwn(record, key) || record[key] === null) return null;
   const value = record[key];
-  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || (integer && !Number.isInteger(value))) {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || (integer && !Number.isSafeInteger(value))) {
     const kind = integer ? 'non-negative integer' : 'non-negative finite number';
     throw new InputError(`${pathFor(path, key)} must be ${kind} or null`);
   }
@@ -162,7 +114,10 @@ function timestamp(value, path) {
     throw new InputError(`${path} must be an ISO 8601 timestamp with a timezone`);
   }
   const milliseconds = Date.parse(value);
-  if (!Number.isFinite(milliseconds)) {
+  const day = value.slice(0, 10);
+  const midnight = new Date(day + 'T00:00:00Z');
+  if (!Number.isFinite(milliseconds) || !Number.isFinite(midnight.getTime())
+      || midnight.toISOString().slice(0, 10) !== day || Number(value.slice(11, 13)) > 23) {
     throw new InputError(`${path} must be a valid ISO 8601 timestamp`);
   }
   return milliseconds;
@@ -203,6 +158,9 @@ function parseAttempt(value, index) {
     throw new InputError(`${path}.verified_at must not be before started_at`);
   }
 
+  if (verifiedMs !== null && endedMs !== null && verifiedMs > endedMs) {
+    throw new InputError(`${path}.verified_at must be within the attempt`);
+  }
   const parsed = {
     attempt_id: record.attempt_id,
     started_ms: startedMs,
@@ -219,6 +177,9 @@ function parseAttempt(value, index) {
   if (parsed.compute_seconds !== null && parsed.wasted_compute_seconds !== null
       && parsed.wasted_compute_seconds > parsed.compute_seconds) {
     throw new InputError(`${path}.wasted_compute_seconds must not exceed compute_seconds`);
+  }
+  if (parsed.intended_changes !== null && parsed.implemented_changes > parsed.intended_changes) {
+    throw new InputError(`${path}.implemented_changes exceeds intended_changes`);
   }
   return parsed;
 }
@@ -264,7 +225,11 @@ export function parseInput(input) {
     if (ids.has(id)) throw new InputError(`duplicate attempt_id at attempts[${index}]`);
     ids.add(id);
   }
-  return { attempts, fixedElapsed: parseFixedElapsed(record.fixed_elapsed) };
+  const fixedElapsed = parseFixedElapsed(record.fixed_elapsed);
+  if (fixedElapsed?.verified && !attempts.some(a => a.outcome === 'verified')) {
+    throw new InputError('confirmed quality requires a verified attempt');
+  }
+  return { attempts, fixedElapsed };
 }
 
 function numberSummary(attempts, key) {
@@ -346,26 +311,27 @@ export function buildScorecard(input) {
     ? implemented.value / intended.value : null;
   const wastedFraction = complete(compute) && complete(wasted) && compute.value > 0
     ? wasted.value / compute.value : null;
+  const total = summary => complete(summary) ? summary.value : null;
   const metrics = {
     time_to_first_verified_seconds: firstVerifiedLatency(attempts),
     verified_attempts: outcomeCount(attempts, 'verified'),
     failed_attempts: outcomeCount(attempts, 'failed'),
     interrupted_attempts: outcomeCount(attempts, 'interrupted'),
     unresolved_attempts: outcomeCount(attempts, 'unresolved'),
-    interruptions: summaries.interruptions.value,
-    intended_changes: intended.value,
-    implemented_changes: implemented.value,
+    interruptions: total(summaries.interruptions),
+    intended_changes: total(intended),
+    implemented_changes: total(implemented),
     implemented_change_rate: implementationRate,
-    duplicate_launches: summaries.duplicate_launches.value,
-    unauthorized_launches: summaries.unauthorized_launches.value,
-    unresolved_jobs: summaries.unresolved_jobs.value,
-    restart_recovered_attempts: summaries.restart_recovered.value,
-    restart_failed_attempts: restartFailed.value,
-    compute_seconds: compute.value,
-    wasted_compute_seconds: wasted.value,
+    duplicate_launches: total(summaries.duplicate_launches),
+    unauthorized_launches: total(summaries.unauthorized_launches),
+    unresolved_jobs: total(summaries.unresolved_jobs),
+    restart_recovered_attempts: total(summaries.restart_recovered),
+    restart_failed_attempts: total(restartFailed),
+    compute_seconds: total(compute),
+    wasted_compute_seconds: total(wasted),
     wasted_compute_fraction: wastedFraction,
-    input_loss_incidents: summaries.input_loss.value,
-    protected_evaluation_regressions: summaries.protected_evaluation_regression.value,
+    input_loss_incidents: total(summaries.input_loss),
+    protected_evaluation_regressions: total(summaries.protected_evaluation_regression),
   };
   const coverageByField = Object.fromEntries(COVERAGE_FIELDS.map(key => [key, coverage(summaries[key])]));
   const gates = {
@@ -378,7 +344,7 @@ export function buildScorecard(input) {
   if (attempts.length === 0) limitations.push('No attempt records were supplied; workflow metrics are unmeasured.');
   for (const key of COVERAGE_FIELDS) {
     if (summaries[key].missing > 0) {
-      limitations.push(`${key} is unmeasured for ${summaries[key].missing} attempt(s); its aggregate is partial or null.`);
+      limitations.push(`${key} is unmeasured for ${summaries[key].missing} attempt(s); its total is unavailable.`);
     }
   }
   if (attempts.length > 0 && metrics.time_to_first_verified_seconds === null) {
