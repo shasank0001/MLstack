@@ -9,7 +9,7 @@
 | **Workbench** | `mlctl ui [--project <dir>] [--host <loopback>] [--port <n>] [--mock-acp]` |
 | **Project** | `mlctl init`, `mlctl status [--study <id>]`, `mlctl reconcile`, `mlctl events [--since <seq>] [--limit <n>] [--aggregate <id>] [--type <type>]` |
 | **Studies** | `mlctl study create --title <t> --hypothesis <h> [--mode interactive\|autonomous] [--config <json>] [--root-run <id>]`, `study list`, `study show <id>`, `study approve <id> --dialog`, `study adopt-baseline <id> --run <run_id>`, `study stop\|complete\|resume <id> [--reason <text>]` |
-| **Autonomous Loop** | `mlctl study auto <id> [--max-turns <n>] [--detach\|--show-status\|--stop] [--daemon-url <url>] [--host <addr>] [--port <n>] [--model <m>] [--effort <e>] [--wait-on-pause] [--mock-acp]`, `mlctl study step <id> [--prompt]`, `study candidates <id>`, `study promote <id> --runs <ids> [--baseline <ids>] [--dry-run]`, `study prune <id> [--keep-top-k <k>] [--dry-run]`, `study report <id> [--out <file.html>]` |
+| **Autonomous Loop** | `mlctl study auto <id> [--recover-attempt <id>] [--max-turns <n>] [--detach\|--show-status\|--stop] [--daemon-url <url>] [--host <addr>] [--port <n>] [--model <m>] [--effort <e>] [--wait-on-pause] [--mock-acp]`, `mlctl study step <id> [--prompt]`, `study candidates <id>`, `study promote <id> --runs <ids> [--baseline <ids>] [--dry-run]`, `study prune <id> [--keep-top-k <k>] [--dry-run]`, `study report <id> [--out <file.html>]` |
 | **Unlock Escape Hatch** | `mlctl study propose-unlock <id> --patch <file> --reason <text> [--by <author>]`, `study approve-unlock <id> --dialog`, `study reject-unlock <id> --dialog [--reason <text>]` |
 | **Runs & Evidence** | `mlctl run propose --study <id> (--spec <file> \| --spec-json <json> \| --name <n> [--parent <id>] [--seed <int>] [--timeout <sec>] [--artifacts <a,b>])`, `run approve <id> --dialog`, `run launch <id>`, `run wait <id> [--timeout <sec>]`, `run show <id>`, `runs [--study <id>] [--status <s>]`, `runs tree [--study <id>]`, `diff <id>`, `logs <id> [--tail <bytes>]`, `cancel <id> [--orphan --dialog]` |
 | **Checkpoints** | `mlctl checkpoint save <run_id> --step <int> --file <path>` (records immutable `0o400` SHA-256 `CheckpointRef` and emits `checkpoint_saved` for standalone `job_kind: "eval"` runs) |
@@ -60,6 +60,32 @@ A pending unlock stays blocked until a human decides on the reviewed proposal. P
 - With no daemon running, the CLI hosts the coordinator until completion or an interrupt. Add `--detach` to launch it in the background. If startup fails, the CLI cleans up the daemon it launched.
 - An attached coordinator keeps its original lifetime. Quitting Desktop ends its coordinator loop. Already launched training jobs continue independently.
 - Use `--show-status` or `--stop` to manage an existing loop. Neither option starts a daemon.
+
+### Recovering an interrupted study
+
+Run the coordinator under a process supervisor with an explicit project and study. For example, use this command as the service entry point with a restart-on-failure policy. Keep the same Linux account, private state directory and provider configuration across restarts. Configure the supervisor to preserve detached workers when the daemon exits.
+
+```bash
+mlstackd --project "$PWD" --recover-study "$study"
+```
+
+This option recovers an interrupted attempt only. It leaves a stopped or never-started study alone. Start the first attempt through the usual approved workflow. A disconnected CLI client can inspect the existing loop with `mlctl study auto "$study" --show-status`.
+
+For manual recovery, inspect `mlctl study show "$study" --json`. Copy the interrupted `recovery.attempt.attempt_id` into `attempt`, then run the following command once.
+
+```bash
+mlctl study auto "$study" --detach --recover-attempt "$attempt"
+```
+
+The daemon checks the original provider, model and effort against its private records and verifies the study grant, workflow transition and protocol epoch. Recovery preserves the turn limit and retry count. A prepared allocation can finish queueing after source verification. An existing job keeps its ID and budget charge. The controller observes verified workers and never repeats an interrupted model call with an unknown outcome.
+
+If recovery is blocked, inspect the Auto Mode status, study readiness and `mlctl logs "$run"`. A stale heartbeat on a verified worker keeps its slot reserved. Inspect the supervisor and restore its heartbeat or cancel the managed job. For an unverifiable worker, preserve the logs and inspect the recorded process identities. Use `mlctl cancel "$run" --orphan --dialog` only for a verified live orphan. Leave unknown outcomes unresolved until you can establish what happened.
+
+The `recovery.jobs` entries separate process exit, ingestion, artifact capture, isolation and publication. A new training run with a verified checkpoint input receives `MLSTACK_CHECKPOINT_PATH` and its provenance. The training program must restore its own state. Fresh training and standalone checkpoint evaluation are labeled separately.
+
+A scheduler poll timeout does not end healthy work within its approved lifetime. The worker enforces hard run and study limits independently. Only explicitly transient failures qualify for bounded retries with fresh scratch files and remaining turn budget. Cancellation, refusal, policy failures and unclassified timeouts stop the turn. Undelivered steering remains pending.
+
+The study sink list takes precedence over project settings, followed by defaults. An explicit `sinks: []` disables publication in both in-process and detached execution.
 
 ## Local workbench boundaries
 

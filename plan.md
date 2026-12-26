@@ -95,11 +95,13 @@ These are historical observations from the study ledgers, captured source, propo
 
 **Owners.** [Auto Mode](packages/autonomy/src/auto-mode.ts), daemon controller, Engine reconciliation, watchdogs and [sink dispatch](packages/engine/src/telemetry-sink.ts).
 
-- [ ] Persist attempt ID, dispatch identity, job link, event cursor, retry count and stop reason. On recovery, reconcile before scheduling. Attach to verified workers. Keep uncertain outcomes unresolved with an explicit recovery path. Distinguish resuming a checkpoint from restarting training.
-- [ ] Separate the model deadline, scheduler polling, worker heartbeat and hard study limits. Keep waiting for healthy work within its approved lifetime. Retry only transient model failures with bounded backoff, fresh scratch state, remaining budget and a repeat limit. Preserve steering until delivered successfully. Never retry refusal, cancellation or a policy failure as a timeout.
-- [ ] Support supervised daemon restart and client disconnect without project-specific wrapper scripts. Deduplicate replayed events. Report process exit, ingestion, artifacts, isolation and publication separately. Resolve sink precedence once across in-process and detached workers. An explicit empty list disables publication.
+- [x] Persist attempt ID, dispatch identity, job link, event cursor, retry count and stop reason. On recovery, reconcile before scheduling. Attach to verified workers. Keep uncertain outcomes unresolved with an explicit recovery path. Distinguish resuming a checkpoint from restarting training.
+- [x] Separate the model deadline, scheduler polling, worker heartbeat and hard study limits. Keep waiting for healthy work within its approved lifetime. Retry only transient model failures with bounded backoff, fresh scratch state, remaining budget and a repeat limit. Preserve steering until delivered successfully. Never retry refusal, cancellation or a policy failure as a timeout.
+- [x] Support supervised daemon restart and client disconnect without project-specific wrapper scripts. Deduplicate replayed events. Report process exit, ingestion, artifacts, isolation and publication separately. Resolve sink precedence once across in-process and detached workers. An explicit empty list disables publication.
 
 **Exit.** Simulate a 342-second job under a 420-second cap, a lost acknowledgement, a daemon restart, a replayed event and an unreconciled worker. No duplicate job, charge or result. Verify a real deadline still stops execution and disabled sinks produce no publication attempts.
+
+**Validation.** `npm run check`, `git diff --check`, all 437 tests and all 20 focused MCP checks passed with no failures or skips. The [recovery guide](docs/mlctl.md#recovering-an-interrupted-study) covers both opt-ins. Local CPU tests killed and restarted a daemon during training, recovered a prepared run before queue commit, replayed a checkpoint event, checked stale and missing supervisors, enforced a real deadline and verified disabled sinks. A simulated clock covered 342 seconds under a 420-second cap. Sol's review led to fixes for prepared allocations, blocked startup, provider settings, deadline classification and stale heartbeats. No live subscription, GPU training or production service manager was exercised.
 
 ### R5 · Preserve findings and protect evaluation
 
