@@ -207,6 +207,16 @@ At `1786abd`, a second rehearsal used disposable copies of three historical ledg
 
 All nine cases passed SQLite integrity checks. Before commit the original schema remained visible. After commit and on retry the schema was 3. Studies, runs, jobs, comparisons, events, evaluation access records and metadata other than the schema version matched the original rows. The original database, WAL and shared memory file digests were unchanged. These checks cover process termination, not power loss or model provenance.
 
+### Preflight and adapter qualification
+
+At `b887311`, `npm run check` and all 625 offline tests passed with zero skips. The separate installed Trainer check is reproducible at `68a3c9d`.
+
+The [CLI rehearsal](../packages/cli/test/r6-cli-operations.test.ts) uses a temporary Git project and a programmatic test dialog. Inspection leaves the ledger untouched. A calibration proposal creates one proposed run and no job. The test separately approves the synthetic CPU command, waits for finalization and verifies that missing, mismatched or uncaptured checkpoints cannot supply calibrated estimates. Registering and capturing the correct checkpoint preserves earlier artifact entries, including logs changed in the workspace after capture. A repeated capture is a no-op. [Engine tests](../packages/engine/test/r6-preflight.test.ts) also check startup observations, source integrity, remaining budget, uncertainty and refusal after checkpoint tampering.
+
+The [adapter tests](../test/r6-callbacks-imports.test.ts) exercise callback-shaped inputs, synthetic TensorBoard event records and MLflow import fixtures. They cover repeated steps, invalid values, source attribution and study boundaries. The optional [Trainer benchmark](../benchmarks/r6-hf-callback.mjs) also ran against Transformers 4.57.0, Accelerate 1.13.0 and PyTorch 2.8.0 on CPU. At step 7 the Trainer logged loss 0.5 and evaluated two synthetic examples with mean squared error 2.5. The parser reduced 11 raw records to six distinct metric points, including one evaluation loss despite two callbacks.
+
+No target model was trained. The test dialog does not exercise the desktop UI. The startup VRAM fixture is an estimate. Lightning and TensorBoard were unavailable in the inspected Python environments, so the corresponding fixture results do not establish compatibility with installed framework versions.
+
 ### Clean Linux CLI rehearsal
 
 At `1786abd`, [all 33 CLI checks](validation-v2/r6-linux-cli.json) passed on Debian 13 x64 in a disposable non-root container with networking disabled, no capabilities, a read-only root filesystem and executable temporary storage. The local `python:3.12-slim` image ID was `sha256:a33c10a97f11005523814c6eee013986119fe41f3122f444518117536675c8e1`. Only Node 22.23.5, npm 10.9.9, the verifier and the two tarballs were streamed into the container. No source checkout or existing npm cache was mounted.

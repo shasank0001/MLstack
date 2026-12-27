@@ -45,8 +45,9 @@ The [full audit and implementation plan](docs/architecture/r6-r7-audit.md) gives
 
 ### 4. Qualify onboarding, recovery and packaging
 
-- [ ] Detect the training entry point. Offer a separately approved calibration run to check device, inputs, observed parameters, metrics and checkpoint capture. Label runtime and VRAM estimates with their assumptions.
-- [ ] Verify Lightning and Hugging Face Trainer callbacks and provenance-preserving TensorBoard and MLflow imports.
+- [x] Verify [preflight and separate calibration](docs/mlctl.md#inspect-inputs-and-calibrate) on a disposable CPU fixture. Check the entry point, declared inputs, device, observed parameters, metrics and checkpoint capture before using calibrated estimates. Label runtime and VRAM assumptions.
+- [x] Check [callback and import fixtures](docs/validation-v2.md#preflight-and-adapter-qualification) for Lightning, Hugging Face Trainer, TensorBoard and MLflow. Replay the installed Hugging Face Trainer on synthetic CPU samples.
+- [ ] Verify the Lightning callback with an installed Trainer and check an event file from a real TensorBoard writer. Validate runtime and VRAM estimates on separately authorized target hardware.
 - [ ] Exercise worker and daemon loss, delayed acknowledgements, malformed proposals, source drift, unavailable GPUs, full disks, corrupt checkpoints and sink failures. Use targeted mutations to prove critical checks fail.
 - [x] Test schema 2 and 3 upgrades on disposable fixture copies, interrupted migration, backup and restore, newer-schema refusal and offline replay. Preserve IDs, decisions and digests. Never infer grants from legacy state.
 - [x] Verify global CLI install, upgrade, offline replay and removal on [clean Linux](docs/validation-v2.md#clean-linux-cli-rehearsal). All 33 checks passed with two version labels on one build. [Historical recovery](docs/validation-v2.md#ledger-refusal-and-migration-rehearsal) also passed on three copied ledgers.
