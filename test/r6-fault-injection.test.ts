@@ -21,6 +21,7 @@ import {
   approveAutonomousStudy,
   createAutonomousStudy,
   createStudy,
+  dispatchAsyncSinks,
   evaluatePromotionGate,
   evidenceState,
   freezeFinalists,
@@ -1284,4 +1285,102 @@ test('R6-FI-8d: forging approved_at in SQLite without matching external grant fi
     verification2.status === 'scope_changed' || verification2.status === 'missing_external_grant',
     `expected scope_changed or missing_external_grant, got ${verification2.status}`,
   );
+});
+
+test('R6 sink retries ignore stale acknowledgements and recover a crashed detached runner', async t => {
+  const { root, store } = makeProject(t);
+  const study = createStudy(store, 'Sink retry', 'Only the current attempt can settle a publication');
+  const run = propose(store, study.id, {
+    name: 'publication', command: [process.execPath, 'train.mjs'], timeout_seconds: 30,
+    metric: 'val_acc', direction: 'maximize', protocol: { dataset: 'fixture', split: 'val', evaluation: 'accuracy' },
+  });
+  run.status = 'completed';
+  store.put('runs', run);
+  const name = 'delayed';
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const delayed = publishToSinks(store, run.id, [{
+    name, async publish() { await gate; return { sink: name, ok: false, error: 'old failure' }; },
+  }]);
+  await publishToSinks(store, run.id, [{ name, async publish() { return { sink: name, ok: true }; } }]);
+  const latest = store.run(run.id).sink_status?.[name];
+  assert.equal(latest?.status, 'synced');
+  release();
+  await delayed;
+  assert.deepEqual(store.run(run.id).sink_status?.[name], latest);
+  assert.equal(store.events({ aggregate_id: run.id, type: 'sink.error' }).length, 0);
+
+  const runner = join(root, 'crash.mjs');
+  writeFileSync(runner, 'process.exit(17);');
+  writeFileSync(join(store.state, 'sinks.json'), JSON.stringify({ sinks: ['trackio'] }));
+  setAsyncSinkRunnerScript(runner);
+  t.after(() => setAsyncSinkRunnerScript(null));
+  const dispatcher = new Store(root);
+  try { dispatchAsyncSinks(dispatcher, run.id); } finally { dispatcher.close(); }
+  const deadline = Date.now() + 5000;
+  while (store.run(run.id).sink_status?.trackio?.status === 'pending' && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+  assert.equal(store.run(run.id).sink_status?.trackio?.status, 'error');
+  assert.match(store.run(run.id).sink_status?.trackio?.error ?? '', /17/);
+  assert.equal(store.run(run.id).status, 'completed');
+});
+
+test('R6 late sink success cannot certify changed evidence or revive an expired publication after restart', async t => {
+  const { root, store } = makeProject(t);
+  const study = createStudy(store, 'Sink expiry', 'No success for a different revision');
+  const run = propose(store, study.id, {
+    name: 'revision', command: [process.execPath, 'train.mjs'], timeout_seconds: 30,
+    metric: 'val_acc', direction: 'maximize', protocol: { dataset: 'fixture', split: 'val', evaluation: 'accuracy' },
+  });
+  approve(store, run.id);
+  const finished = store.run(run.id);
+  finished.status = 'completed';
+  store.put('runs', finished);
+  const dir = runDirectory(store, run.id);
+  mkdirSync(dir, { recursive: true });
+  const record = (value: number) => {
+    writeFileSync(join(dir, 'metrics.json'), JSON.stringify({ schema_version: 1, metrics: [{ name: 'val_acc', step: 1, value }] }));
+    ingest(store, run.id);
+  };
+  record(0.2);
+  const [stale] = await publishToSinks(store, run.id, [{
+    name: 'fixture', async publish() { record(0.8); return { sink: 'fixture', ok: true }; },
+  }]);
+  assert.equal(stale?.ok, false);
+  assert.match(store.run(run.id).sink_status?.fixture?.error ?? '', /evidence changed/i);
+  assert.equal(store.run(run.id).summary_metrics?.primary_final, 0.8);
+
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const delayed = publishToSinks(store, run.id, [{
+    name: 'fixture', async publish() { await gate; return { sink: 'fixture', ok: true }; },
+  }]);
+  const snapshot = store.run(run.id);
+  const pending = snapshot.sink_status!.fixture!;
+  assert.ok(pending.attempt_id && pending.deadline_at);
+  pending.deadline_at = new Date(Date.now() - 1000).toISOString();
+  snapshot.sink_status!.legacy = { status: 'pending', updated_at: pending.updated_at };
+  store.put('runs', snapshot);
+  const restarted = new Store(root);
+  try {
+    reconcile(restarted);
+    // The original publisher can be permanently lost. Reconciliation alone must
+    // record the timeout before any response is allowed to arrive.
+    const expired = restarted.run(run.id).sink_status?.fixture;
+    assert.equal(expired?.status, 'error');
+    assert.match(expired.error ?? '', /deadline expired/i);
+    reconcile(restarted);
+    assert.deepEqual(restarted.run(run.id).sink_status?.fixture, expired);
+  } finally {
+    restarted.close();
+    release();
+  }
+  const [late] = await delayed;
+  assert.equal(late?.ok, false);
+  const after = store.run(run.id);
+  assert.equal(after.sink_status?.legacy?.status, 'pending');
+  assert.match(after.sink_status?.fixture?.error ?? '', /deadline expired/i);
+  assert.equal(store.events({ aggregate_id: run.id, type: 'sink.error' }).length, 2);
+  assert.equal(store.events({ aggregate_id: run.id, type: 'sink.published' }).length, 0);
 });

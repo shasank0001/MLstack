@@ -18,7 +18,7 @@ import { recoverJobFinalization } from './worker-finalize.js';
 import { allocateSlotForRun } from './scheduler.js';
 import { probeSandboxCapabilities, type SandboxCapabilities } from './sandbox.js';
 import { verifyCheckpointRef } from './evidence.js';
-import { getAsyncSinkRunnerScript } from './telemetry-sink.js';
+import { getAsyncSinkRunnerScript, reconcileSinkDeadlines } from './telemetry-sink.js';
 import type { Job, ProcessIdentity, Run, Study } from './types.js';
 
 let configuredWorkerScript: string | null = null;
@@ -546,6 +546,7 @@ export function launch(store: Store, runId: string, options: LaunchOptions = {})
 export function reconcile(store: Store, backend: ExecutionBackend = localPosixBackend): Job[] {
   const pendingFinalizationIds: string[] = [];
   store.transaction(() => {
+    reconcileSinkDeadlines(store);
     for (const original of store.list<Job>('jobs')) {
       const job = store.job(original.id);
       backend.reconcileJob(store, job);

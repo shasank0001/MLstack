@@ -42,12 +42,12 @@ const isEntrypoint = (() => {
   catch { return false; }
 })();
 if (isEntrypoint) {
-  const [root, runId, sinkFilter] = process.argv.slice(2);
+  const [root, runId, sinkFilter, attemptId] = process.argv.slice(2);
   if (root && runId && existsSync(join(root, '.mlstack', 'ledger.db'))) {
     const store = new Store(root);
     // The worker selected this exact list before marking the sinks pending.
     const toRun = resolveConfiguredSinks(store, runId, sinkFilter?.split(',').filter(Boolean));
-    publishToSinks(store, runId, toRun)
+    publishToSinks(store, runId, toRun, attemptId)
       .catch(() => { /* Errors are already recorded in sink_status/mlflow_error. */ })
       .finally(() => store.close());
   }

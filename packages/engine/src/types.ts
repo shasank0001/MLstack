@@ -125,7 +125,15 @@ export interface Run extends RunRecord {
   worktree_path?: string | null;
   mlflow: { uri: string; run_id: string } | null;
   mlflow_error: string | null;
-  sink_status?: Record<string, { status: 'pending' | 'synced' | 'error'; updated_at: string; error?: string | null }>;
+  sink_status?: Record<string, {
+    status: 'pending' | 'synced' | 'error';
+    updated_at: string;
+    error?: string | null;
+    attempt_id?: string;
+    deadline_at?: string;
+    metrics_sha256?: string | null;
+    capture_sha256?: string | null;
+  }>;
 }
 
 export interface ProcessIdentity {

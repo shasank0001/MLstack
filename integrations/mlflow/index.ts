@@ -50,9 +50,11 @@ export function helper(store: Store, request: unknown): Promise<Record<string, a
   });
 }
 
-export async function syncMlflow(store: Store, runId: string): Promise<Run> {
+export async function syncMlflow(store: Store, runId: string, attemptId?: string): Promise<Run> {
   const run = store.run(runId);
   if (run.kind !== 'managed' || !['completed', 'failed', 'cancelled'].includes(run.status)) throw new Error('Only finished managed runs can sync');
+  const superseded = (current: Run) => attemptId !== undefined &&
+    (current.sink_status?.mlflow?.attempt_id !== attemptId || current.sink_status.mlflow.status !== 'pending');
   const uri = `sqlite:///${join(store.state, 'mlflow.sqlite')}`;
   try {
     if (run.ingestion === 'pending') throw new Error('Wait for metrics ingestion before syncing MLflow');
@@ -74,6 +76,7 @@ export async function syncMlflow(store: Store, runId: string): Promise<Run> {
       status: run.status === 'completed' ? 'FINISHED' : run.status === 'cancelled' ? 'KILLED' : 'FAILED' });
     return store.transaction(() => {
       const current = store.run(runId);
+      if (superseded(current)) return current;
       const changed = current.capture?.sha256 !== captured.capture?.sha256 || JSON.stringify({ schema_version: 1, metrics: metricPoints(store, current) }) !== JSON.stringify(document);
       if (!changed) current.mlflow = { uri, run_id: value.run_id };
       current.mlflow_error = changed ? 'Metric evidence changed during synchronization; sync again to publish the latest revision' : null;
@@ -81,7 +84,9 @@ export async function syncMlflow(store: Store, runId: string): Promise<Run> {
     });
   } catch (error) {
     return store.transaction(() => {
-      const current = store.run(runId); current.mlflow_error = error instanceof Error ? error.message : String(error);
+      const current = store.run(runId);
+      if (superseded(current)) return current;
+      current.mlflow_error = error instanceof Error ? error.message : String(error);
       store.put('runs', current); store.event('mlflow.error', runId, { error: current.mlflow_error }); return current;
     });
   }
@@ -371,8 +376,8 @@ export async function importMlflow(
 
 export class MlflowTelemetrySink implements TelemetrySink {
   readonly name = 'mlflow';
-  async publish(store: Store, runId: string): Promise<SinkPublishResult> {
-    const run = await syncMlflow(store, runId);
+  async publish(store: Store, runId: string, attemptId?: string): Promise<SinkPublishResult> {
+    const run = await syncMlflow(store, runId, attemptId);
     const ok = !run.mlflow_error && !!run.mlflow;
     return {
       sink: this.name,

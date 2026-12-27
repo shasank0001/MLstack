@@ -1,6 +1,8 @@
 import { spawn } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import type { Run } from './types.js';
 import { Store, now } from './store.js';
 
 export interface SinkPublishResult {
@@ -13,7 +15,7 @@ export interface SinkPublishResult {
 /** Pluggable non-blocking telemetry sink interface (external sinks such as MLflow/Trackio register into Engine). */
 export interface TelemetrySink {
   readonly name: string;
-  publish(store: Store, runId: string): Promise<SinkPublishResult>;
+  publish(store: Store, runId: string, attemptId?: string): Promise<SinkPublishResult>;
 }
 
 export interface ProjectSinksFile {
@@ -82,35 +84,86 @@ export function resolveConfiguredSinks(store: Store, runId?: string, selected?: 
   return sinkPlan(store, runId, selected).sinks;
 }
 
-/** Publish a run synchronously through all configured/provided sinks and record per-sink status. */
+// Allow both built-in helpers (45s and 30s) to run sequentially, plus startup and I/O.
+const PUBLICATION_WINDOW_MS = 5 * 60_000;
+
+function beginPublication(store: Store, runId: string, names: string[]): string {
+  const attemptId = randomUUID();
+  const deadline = new Date(Date.now() + PUBLICATION_WINDOW_MS).toISOString();
+  store.transaction(() => {
+    const run = store.run(runId);
+    const statuses: NonNullable<Run['sink_status']> = Object.assign(Object.create(null), run.sink_status);
+    for (const name of names) {
+      statuses[name] = {
+        status: 'pending', attempt_id: attemptId, deadline_at: deadline, updated_at: now(), error: null,
+        metrics_sha256: run.metrics_evidence?.sha256 ?? null, capture_sha256: run.capture?.sha256 ?? null,
+      };
+    }
+    run.sink_status = statuses;
+    store.put('runs', run);
+  });
+  return attemptId;
+}
+
+function pendingError(run: Run, name: string, attemptId: string): string | null {
+  const entry = run.sink_status?.[name];
+  if (entry?.attempt_id !== attemptId || entry.status !== 'pending') return 'Publication superseded';
+  if (entry.deadline_at && Date.parse(entry.deadline_at) <= Date.now()) return 'Publication deadline expired. External outcome unknown.';
+  if (entry.metrics_sha256 !== (run.metrics_evidence?.sha256 ?? null) ||
+      (entry.capture_sha256 && entry.capture_sha256 !== run.capture?.sha256)) {
+    return 'Evidence changed during publication. Review before retrying.';
+  }
+  return null;
+}
+
+// Call inside a write transaction. Never let an earlier response settle a newer retry.
+function settle(store: Store, run: Run, name: string, attemptId: string, result: SinkPublishResult): SinkPublishResult {
+  const entry = run.sink_status?.[name];
+  const error = pendingError(run, name, attemptId);
+  if (error) result = { sink: name, ok: false, error };
+  if (entry?.attempt_id !== attemptId || entry.status !== 'pending') return result;
+  entry.status = result.ok ? 'synced' : 'error';
+  entry.updated_at = now();
+  entry.error = result.error ?? null;
+  delete entry.deadline_at;
+  if (name === 'mlflow' && !result.ok) run.mlflow_error = entry.error;
+  store.put('runs', run);
+  store.event(result.ok ? 'sink.published' : 'sink.error', run.id, { sink: name, attempt_id: attemptId, error: entry.error });
+  return result;
+}
+
+/** Reconcile only bounded attempts. Legacy pending records have no known deadline. */
+export function reconcileSinkDeadlines(store: Store): void {
+  const rows = store.db.prepare(`SELECT id FROM runs WHERE instr(data, '"deadline_at"') > 0`).all();
+  for (const row of rows) {
+    const run = store.run(String(row.id));
+    for (const [name, entry] of Object.entries(run.sink_status ?? {})) {
+      if (entry.status === 'pending' && entry.attempt_id && entry.deadline_at && Date.parse(entry.deadline_at) <= Date.now()) {
+        settle(store, run, name, entry.attempt_id, { sink: name, ok: false });
+      }
+    }
+  }
+}
+
 export async function publishToSinks(
   store: Store,
   runId: string,
   sinks?: TelemetrySink[],
+  dispatchedAttempt?: string,
 ): Promise<SinkPublishResult[]> {
   const activeSinks = sinks ?? resolveConfiguredSinks(store, runId);
+  if (!activeSinks.length) return [];
+  const attemptId = dispatchedAttempt ?? beginPublication(store, runId, activeSinks.map(s => s.name));
   const results: SinkPublishResult[] = [];
   for (const sink of activeSinks) {
     let result: SinkPublishResult;
     try {
-      result = await sink.publish(store, runId);
+      const error = pendingError(store.run(runId), sink.name, attemptId);
+      result = error ? { sink: sink.name, ok: false, error } : await sink.publish(store, runId, attemptId);
     } catch (error) {
       result = { sink: sink.name, ok: false, error: error instanceof Error ? error.message : String(error) };
     }
-    results.push(result);
-    store.transaction(() => {
-      const run = store.run(runId);
-      run.sink_status = {
-        ...(run.sink_status ?? {}),
-        [sink.name]: {
-          status: result.ok ? 'synced' : 'error',
-          updated_at: now(),
-          error: result.error ?? null,
-        },
-      };
-      store.put('runs', run);
-      store.event(result.ok ? 'sink.published' : 'sink.error', runId, { sink: sink.name, error: result.error ?? null });
-    });
+    results.push(store.transaction(() => settle(store, store.run(runId), sink.name, attemptId, result)));
   }
   return results;
 }
@@ -132,24 +185,18 @@ export function dispatchAsyncSinks(store: Store, runId: string): void {
   ];
   if (allDispatchedNames.length === 0) return;
 
-  store.transaction(() => {
-    const run = store.run(runId);
-    const pending: NonNullable<typeof run.sink_status> = { ...(run.sink_status ?? {}) };
-    for (const name of allDispatchedNames) {
-      if (name === 'mlflow' && mlflowMissing) {
-        const msg = `MLflow Python interpreter not found: ${process.env.MLSTACK_PYTHON}`;
-        run.mlflow_error = msg;
-        pending[name] = { status: 'error', updated_at: now(), error: msg };
-      } else if (builtinNames.includes(name) && runnerMissing) {
-        const msg = `Async sink runner script not found: ${runnerScript}`;
-        pending[name] = { status: 'error', updated_at: now(), error: msg };
-      } else {
-        pending[name] = { status: 'pending', updated_at: now(), error: null };
+  const attemptId = beginPublication(store, runId, allDispatchedNames);
+  if (mlflowMissing || runnerMissing) {
+    store.transaction(() => {
+      const run = store.run(runId);
+      for (const name of builtinNames) {
+        const error = name === 'mlflow' && mlflowMissing
+          ? `MLflow Python interpreter not found: ${process.env.MLSTACK_PYTHON}`
+          : runnerMissing ? `Async sink runner script not found: ${runnerScript}` : null;
+        if (error) settle(store, run, name, attemptId, { sink: name, ok: false, error });
       }
-    }
-    run.sink_status = pending;
-    store.put('runs', run);
-  });
+    });
+  }
 
   // Dispatch custom in-memory sinks asynchronously using a fresh store connection so caller may close its store.
   if (customSinks.length > 0) {
@@ -158,7 +205,7 @@ export function dispatchAsyncSinks(store: Store, runId: string): void {
       let asyncStore: Store | undefined;
       try {
         asyncStore = new Store(root);
-        void publishToSinks(asyncStore, runId, customSinks)
+        void publishToSinks(asyncStore, runId, customSinks, attemptId)
           .catch(() => { /* Recorded per-sink. */ })
           .finally(() => asyncStore?.close());
       } catch {
@@ -170,24 +217,31 @@ export function dispatchAsyncSinks(store: Store, runId: string): void {
   const spawnableBuiltins = builtinNames.filter(name => !(name === 'mlflow' && mlflowMissing));
   if (spawnableBuiltins.length === 0 || !runnerScript || runnerMissing) return;
 
-  const child = spawn(process.execPath, [runnerScript, store.root, runId, spawnableBuiltins.join(',')], {
-    detached: true,
-    stdio: 'ignore',
-    cwd: store.root,
-  });
-  child.on('error', error => {
+  const root = store.root;
+  const runnerStopped = (error: string) => {
+    // The originating worker normally closes its connection immediately after spawn.
+    if (!existsSync(store.dbPath)) return;
+    let fresh: Store | undefined;
     try {
-      store.transaction(() => {
-        const run = store.run(runId);
-        const msg = `Async sink spawn failed: ${error.message}`;
-        const nextStatus = { ...(run.sink_status ?? {}) };
+      const db = new Store(root);
+      fresh = db;
+      db.transaction(() => {
+        const run = db.run(runId);
         for (const name of spawnableBuiltins) {
-          nextStatus[name] = { status: 'error', updated_at: now(), error: msg };
+          settle(db, run, name, attemptId, { sink: name, ok: false, error });
         }
-        run.sink_status = nextStatus;
-        store.put('runs', run);
       });
-    } catch { /* Store may already be closed. */ }
-  });
-  child.unref();
+    } catch { /* A later reconcile can still expire the pending attempt. */ }
+    finally { fresh?.close(); }
+  };
+  try {
+    const child = spawn(process.execPath, [runnerScript, root, runId, spawnableBuiltins.join(','), attemptId], {
+      detached: true, stdio: 'ignore', cwd: root,
+    });
+    child.once('error', error => runnerStopped(`Async sink spawn failed: ${error.message}`));
+    child.once('exit', (code, signal) => runnerStopped(`Sink runner exited before acknowledgement (${signal ?? code})`));
+    child.unref();
+  } catch (error) {
+    runnerStopped(`Async sink spawn failed: ${String(error)}`);
+  }
 }
