@@ -517,6 +517,7 @@ export function projectApi(project: string, tab: string, thread: string | null, 
       provider?: string | null;
       model?: string | null;
       effort?: string | null;
+      reviewEdits?: boolean;
       attachments?: ChatAttachmentInput[];
       signal?: AbortSignal;
     } = {},
@@ -534,9 +535,28 @@ export function projectApi(project: string, tab: string, thread: string | null, 
         ...(options.provider !== undefined ? { provider: options.provider } : {}),
         ...(options.model !== undefined ? { model: options.model } : {}),
         ...(options.effort !== undefined ? { effort: options.effort } : {}),
+        ...(options.reviewEdits ? { review_edits: true } : {}),
         ...(options.attachments && options.attachments.length > 0 ? { attachments: options.attachments } : {}),
       }),
     });
+
+  const listChatEditReviews = (options: { threadId?: string; clientId?: string; turnId?: string } = {}) => {
+    const q = new URLSearchParams();
+    if (options.threadId ?? thread) q.set('thread_id', options.threadId ?? thread ?? '');
+    if (options.clientId) q.set('client_id', options.clientId);
+    if (options.turnId) q.set('turn_id', options.turnId);
+    const suffix = q.toString() ? `?${q.toString()}` : '';
+    return apiFetch<{ reviews: import('./types.js').PendingChatEditReview[] }>(`/api/chat/edit-reviews${suffix}`);
+  };
+
+  const decideChatEditReview = (
+    reviewId: string,
+    body: { project_id: string; turn_id: string; decision: 'allow' | 'deny' },
+  ) =>
+    apiFetch<{ ok: true; review_id: string; decision: 'allow' | 'deny' }>(
+      `/api/chat/edit-reviews/${encodeURIComponent(reviewId)}/decide`,
+      { method: 'POST', body: JSON.stringify(body) },
+    );
 
   const cancelChatTurn = (options: { turnId?: string; clientId?: string; studyId?: string | null }) =>
     apiFetch<{ cancelled: boolean; turn_ids: string[] }>('/api/chat/cancel', {
@@ -644,6 +664,8 @@ export function projectApi(project: string, tab: string, thread: string | null, 
     cancelRun,
     sendChatTurn,
     cancelChatTurn,
+    listChatEditReviews,
+    decideChatEditReview,
     fetchProviders,
     checkProvider,
     fetchStudyAgentConfig,

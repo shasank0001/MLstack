@@ -1871,6 +1871,104 @@
   font-size: 12.5px;
 }
 
+.version-a .edit-permission-prompt {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--r-2);
+  border: 1px solid var(--border-strong);
+  border-left: 3px solid var(--warn-text);
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-popover);
+}
+
+.version-a .edit-permission-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.version-a .edit-permission-icon {
+  color: var(--warn-text);
+  display: inline-flex;
+  margin-top: 2px;
+  flex-shrink: 0;
+}
+
+.version-a .edit-permission-titles {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.version-a .edit-permission-titles strong {
+  font-size: 13px;
+  color: var(--text);
+}
+
+.version-a .edit-permission-titles small {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.version-a .edit-permission-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  font-size: 11px;
+  font-family: var(--mono);
+}
+
+.version-a .edit-permission-op {
+  padding: 2px 6px;
+  border-radius: var(--r-1);
+  background: var(--warn-tint);
+  color: var(--warn-text);
+  font-weight: 600;
+  text-transform: uppercase;
+}
+
+.version-a .edit-permission-queue,
+.version-a .edit-permission-ttl {
+  color: var(--text-muted);
+}
+
+.version-a .edit-permission-paths {
+  list-style: none;
+  margin: 0;
+  padding: 6px 8px;
+  border-radius: var(--r-1);
+  background: var(--surface-sunken, var(--compose-bg));
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 110px;
+  overflow-y: auto;
+}
+
+.version-a .edit-permission-paths code {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--text);
+  word-break: break-all;
+}
+
+.version-a .edit-permission-error {
+  font-size: 12px;
+  color: var(--danger-text, var(--warn-text));
+}
+
+.version-a .edit-permission-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
 .mock-note {
   display: inline-flex;
   align-items: center;

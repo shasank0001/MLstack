@@ -1,6 +1,7 @@
 import {
   UnsupportedAttachmentError,
   type AgentAdapter,
+  type AgentEditRequest,
   type AgentTurnEvent,
   type AgentTurnRequest,
   type AgentTurnResult,
@@ -35,6 +36,8 @@ export interface MockAntigravityOptions {
   delayMs?: number;
   /** Optional canned proposal returned when running in act mode with a study statePacket. */
   proposalFactory?: (request: AgentTurnRequest) => ProposedRunSpecInput[] | null;
+  /** Optional interactive edit review request for deterministic permission-popup tests. */
+  editReviewFactory?: (request: AgentTurnRequest) => AgentEditRequest | null;
   /** Whether the mock adapter accepts image attachments (default false — refuses explicitly). */
   supportsImagePrompts?: boolean;
 }
@@ -195,6 +198,28 @@ export class MockAntigravityAcpAdapter implements AgentAdapter {
     }
 
     if (request.signal?.aborted) return cancelledResult();
+
+    const mockEdit = mode !== 'discuss' ? (this.options.editReviewFactory?.(request) ?? null) : null;
+    if (mockEdit) {
+      const allowed = request.reviewEdit ? await request.reviewEdit(mockEdit) : true;
+      if (
+        !(await emit({
+          type: 'permission',
+          requestId: 'mock-edit-review',
+          action: `${mockEdit.operation}:${mockEdit.paths.join(', ')}`,
+          allowed,
+          reason: allowed ? 'Approved once by Desktop reviewer' : 'File access declined or review expired',
+          timestamp: new Date().toISOString(),
+        }))
+      ) {
+        return cancelledResult();
+      }
+      if (!allowed) {
+        const declinedText = `File ${mockEdit.operation} declined for ${mockEdit.paths.join(', ')}.`;
+        await emit({ type: 'message', text: declinedText, timestamp: new Date().toISOString() });
+        return { summary: declinedText, status: 'completed', transcriptRef: null, events };
+      }
+    }
 
     const customProposals = this.options.proposalFactory?.(request) ?? null;
     if (customProposals && customProposals.length > 0 && mode === 'act') {

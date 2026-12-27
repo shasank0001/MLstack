@@ -5,6 +5,7 @@ import { extname, join, normalize, resolve, sep } from 'node:path';
 import { alive, Store, type Job } from '@mlstack/engine';
 import { workbenchBindAddress } from '@mlstack/cli';
 import { ApprovalBindingStore } from './approvals.js';
+import { ChatEditReviewBroker } from './chat-edit-review.js';
 import { DaemonAuthManager, hasReverseProxyHeaders, isLoopbackHostHeader } from './auth.js';
 import { AutoModeController } from './auto-mode-controller.js';
 import { History, conflict, type Project } from './history.js';
@@ -503,6 +504,7 @@ export async function createDaemonServer(
     const autoMode = new AutoModeController();
     const delegatedTasks = new DelegatedTaskManager();
     const reviews = new Map<string, ApprovalBindingStore>();
+    const editReviews = new ChatEditReviewBroker();
     const sseClients = new Set<SseClient>();
     const sseTimers = new Set<ReturnType<typeof setInterval>>();
     const activeChatTurns = new Map<string, ActiveChatTurn>();
@@ -626,6 +628,7 @@ export async function createDaemonServer(
       autoMode,
       delegatedTasks,
       reviews,
+      editReviews,
       sseClients,
       sseTimers,
       activeChatTurns,
@@ -919,6 +922,7 @@ export async function createDaemonServer(
     for (const ctx of contexts.values()) {
       for (const active of ctx.activeChatTurns.values()) active.controller.abort();
       ctx.activeChatTurns.clear();
+      ctx.editReviews.cancelAll();
       await ctx.delegatedTasks.cancelAllAndWait();
       await ctx.autoMode.stopAll();
       for (const timer of ctx.sseTimers) clearInterval(timer);

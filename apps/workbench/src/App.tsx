@@ -81,8 +81,10 @@ import type {
   AggregationPoint,
   ChatAttachmentInput,
   ChatMessage,
+  ChatEditReviewResolvedPayload,
   ChatSsePayload,
   Conversation,
+  PendingChatEditReview,
   DecisionReportResponse,
   DesktopEditorInfo,
   HealthResponse,
@@ -274,6 +276,8 @@ function WorkspaceStage({
     rejectUnlock,
     resumeStudy,
     sendChatTurn,
+    listChatEditReviews,
+    decideChatEditReview,
     startAutoMode,
     steerStudy,
     stopAutoMode,
@@ -284,6 +288,7 @@ function WorkspaceStage({
   const [remoteBusy, setRemoteBusy] = useState(
     Boolean(thread && ((pending?.has(key) ?? false) || thread.messages.some(m => m.status === 'running'))),
   );
+  const [pendingEditReviews, setPendingEditReviews] = useState<PendingChatEditReview[]>([]);
   const scope = studyScopeKey(selectedStudyId);
   useEffect(() => () => { if (!remoteMonitor) void api.invalidate().catch(() => {}); }, [api, remoteMonitor]);
 
@@ -1239,7 +1244,17 @@ function WorkspaceStage({
         if (disposed || connectionStateRef.current.generation !== gen) return;
         dispatchConn({ type: 'connected', generation: gen, now: Date.now() });
         scheduleRefreshRef.current();
-        if (threadId) void syncRef.current().catch(() => {});
+        if (threadId) {
+          void syncRef.current().catch(() => {});
+          if (getDesktopBridge()?.getBootstrap && !remoteMonitor) {
+            void listChatEditReviews({ threadId, clientId: tabClientId })
+              .then(res => {
+                if (disposed || connectionStateRef.current.generation !== gen) return;
+                setPendingEditReviews(res.reviews.filter(r => r.project_id === projectId && r.thread_id === threadId));
+              })
+              .catch(() => {});
+          }
+        }
         triggerAutoRunDetailRefreshRef.current();
       });
 
@@ -1292,6 +1307,34 @@ function WorkspaceStage({
             /* ignore */
           }
         });
+        es.addEventListener('chat_edit_review', (ev: MessageEvent) => {
+          if (disposed || connectionStateRef.current.generation !== gen) return;
+          try {
+            const parsed = JSON.parse(ev.data) as PendingChatEditReview;
+            if (
+              parsed.project_id !== projectId ||
+              parsed.thread_id !== threadId ||
+              (parsed.client_id && parsed.client_id !== tabClientId)
+            ) {
+              return;
+            }
+            setPendingEditReviews(prev =>
+              prev.some(item => item.review_id === parsed.review_id) ? prev : [...prev, parsed],
+            );
+          } catch {
+            /* ignore */
+          }
+        });
+        es.addEventListener('chat_edit_review_resolved', (ev: MessageEvent) => {
+          if (disposed || connectionStateRef.current.generation !== gen) return;
+          try {
+            const parsed = JSON.parse(ev.data) as ChatEditReviewResolvedPayload;
+            if (parsed.project_id && parsed.project_id !== projectId) return;
+            setPendingEditReviews(prev => prev.filter(item => item.review_id !== parsed.review_id));
+          } catch {
+            /* ignore */
+          }
+        });
       }
 
       es.onerror = () => {
@@ -1329,6 +1372,7 @@ function WorkspaceStage({
         clearTimeout(refreshTimerRef.current);
         refreshTimerRef.current = null;
       }
+      setPendingEditReviews([]);
     };
   }, [api.prefix, access, projectId, selectedStudyId, thread?.id]);
 
@@ -1399,6 +1443,7 @@ function WorkspaceStage({
         provider: selectedProvider || null,
         model: selectedModel || null,
         effort: selectedEffort || null,
+        reviewEdits: Boolean(getDesktopBridge()?.getBootstrap) && !remoteMonitor && chatMode !== 'discuss',
         attachments,
         signal: controller.signal,
       });
@@ -1432,7 +1477,17 @@ function WorkspaceStage({
         pending.delete(key);
         void sync().catch(() => {});
       }
+      setPendingEditReviews(prev => prev.filter(item => item.turn_id !== turnId));
     }
+  };
+
+  const handleDecideEditReview = async (review: PendingChatEditReview, decision: 'allow' | 'deny') => {
+    await decideChatEditReview(review.review_id, {
+      project_id: review.project_id,
+      turn_id: review.turn_id,
+      decision,
+    });
+    setPendingEditReviews(prev => prev.filter(item => item.review_id !== review.review_id));
   };
 
   const handleCancelChat = async () => {
@@ -2235,6 +2290,8 @@ function WorkspaceStage({
                 busy={currentChatBusy || remoteBusy}
                 onSend={handleSendChat}
                 memory={desktopChat && initialized && !remoteMonitor && thread ? api.memory : undefined}
+                pendingEditReviews={desktopChat && !remoteMonitor ? pendingEditReviews : undefined}
+                onDecideEditReview={desktopChat && !remoteMonitor ? handleDecideEditReview : undefined}
                 editScope={page === 'Chat' && interactive ? {
                   projectRoot: resolvedProjectRoot, study: selectedStudy.title,
                   mutable: selectedStudy.config?.mutable_paths ?? [],

@@ -86,3 +86,52 @@ test('switching an interactive study to Act shows paths and preserves the draft 
     env.restore();
   }
 });
+
+test('interactive edit permission popup renders operation, target paths, and submits Allow once or Deny', async () => {
+  const env = installDom();
+  const { createRoot } = await import('react-dom/client');
+  const { default: AgentChat } = await import('../src/components/AgentChat.js');
+  const root = createRoot(env.host);
+  const decisions: Array<{ id: string; decision: string }> = [];
+  const review = {
+    review_id: 'edrev-1',
+    project_id: 'proj-1',
+    thread_id: 'thr-1',
+    study_id: 'st-1',
+    client_id: 'desk-1',
+    turn_id: 'turn-1',
+    mode: 'act' as const,
+    operation: 'edit' as const,
+    paths: ['train.py', 'configs/lr.yaml'],
+    expires_at: new Date(Date.now() + 45_000).toISOString(),
+  };
+  const render = (reviews = [review]) => act(async () => root.render(<AgentChat
+    available acpMode="mock" acpDetail="Test" mode="act" onModeChange={() => {}}
+    messages={[]} liveEvents={[]} draft="" onDraftChange={() => {}}
+    busy onSend={async () => {}}
+    pendingEditReviews={reviews}
+    onDecideEditReview={async (item, decision) => { decisions.push({ id: item.review_id, decision }); }}
+  />));
+  const click = (name: string) => act(async () => {
+    const button = [...env.host.querySelectorAll('button')].find(b => b.textContent === name);
+    assert.ok(button && !button.disabled, name);
+    button.click();
+  });
+  try {
+    await render();
+    const dlg = env.host.querySelector('[role="alertdialog"]');
+    assert.ok(dlg, 'EditPermissionPrompt must render alertdialog');
+    assert.match(dlg.textContent!, /File permission requested/);
+    assert.match(dlg.textContent!, /Edit/);
+    assert.deepEqual([...dlg.querySelectorAll('code')].map(el => el.textContent), ['train.py', 'configs/lr.yaml']);
+    await click('Allow once');
+    await click('Deny');
+    assert.deepEqual(decisions, [
+      { id: 'edrev-1', decision: 'allow' },
+      { id: 'edrev-1', decision: 'deny' },
+    ]);
+  } finally {
+    await act(async () => root.unmount());
+    env.restore();
+  }
+});

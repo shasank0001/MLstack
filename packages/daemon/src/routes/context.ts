@@ -2,6 +2,7 @@ import type { ServerResponse } from 'node:http';
 import type { Store } from '@mlstack/engine';
 import type { AgentAdapter } from '@mlstack/autonomy';
 import type { ApprovalBindingStore } from '../approvals.js';
+import type { ChatEditReviewBroker } from '../chat-edit-review.js';
 import type { DaemonAuthManager } from '../auth.js';
 import type { AutoModeController } from '../auto-mode-controller.js';
 import type { History, Project } from '../history.js';
@@ -53,6 +54,7 @@ export interface ProjectRouteContext {
   autoMode: AutoModeController;
   delegatedTasks: DelegatedTaskManager;
   reviews: Map<string, ApprovalBindingStore>;
+  editReviews: ChatEditReviewBroker;
   sseClients: Set<SseClient>;
   sseTimers: Set<ReturnType<typeof setInterval>>;
   activeChatTurns: Map<string, ActiveChatTurn>;

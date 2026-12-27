@@ -1115,8 +1115,33 @@ export interface PreferenceAccess {
   forget(record: PreferenceRecord): Promise<void>;
 }
 
+export interface PendingChatEditReview {
+  review_id: string;
+  project_id: string;
+  thread_id: string | null;
+  study_id: string | null;
+  client_id: string | null;
+  turn_id: string;
+  mode: 'plan' | 'act';
+  operation: 'edit' | 'write' | 'move' | 'rename' | 'delete';
+  paths: string[];
+  expires_at: string;
+}
+
+export interface ChatEditReviewResolvedPayload {
+  review_id: string;
+  project_id?: string;
+  thread_id?: string | null;
+  study_id?: string | null;
+  client_id?: string | null;
+  turn_id?: string;
+  outcome: 'allowed' | 'denied' | 'cancelled' | 'expired';
+}
+
 export interface ChatPanelProps {
   memory?: PreferenceAccess;
+  pendingEditReviews?: PendingChatEditReview[];
+  onDecideEditReview?: (review: PendingChatEditReview, decision: 'allow' | 'deny') => Promise<void>;
   editScope?: { projectRoot: string | null; study: string; mutable: string[]; immutable: string[] };
   renderLaunch?: (runId: string) => import('react').ReactNode;
   onProposeRun?: (proposal: ChatProposal) => Promise<void>;

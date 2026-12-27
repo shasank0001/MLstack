@@ -14,6 +14,7 @@ import type {
 } from '../types.js';
 import { reviewText } from '../approval-review.js';
 import { ConfirmModal } from './ConfirmModal.js';
+import { EditPermissionPrompt } from './EditPermissionPrompt.js';
 import { MemoryPicker } from './MemoryPicker.js';
 import { Copy, RichText } from './RichText.js';
 import { Disclosure } from './ui/Disclosure.js';
@@ -674,6 +675,9 @@ export default function AgentChat(props: ChatPanelProps) {
               <button disabled={Boolean(blockedFor(previous.text))} onClick={() => runtime.thread.append(previous.text)}>Retry</button>}
           </div>}
         {acpMode === 'mock' && <small className="mock-note">Simulated responses · --mock-acp</small>}
+        {props.pendingEditReviews && props.pendingEditReviews.length > 0 && props.onDecideEditReview && (
+          <EditPermissionPrompt reviews={props.pendingEditReviews} onDecide={props.onDecideEditReview} />
+        )}
         <div className="compose"
           onDragOver={event => { if (event.dataTransfer.types.includes('Files')) event.preventDefault(); }}
           onDrop={event => {

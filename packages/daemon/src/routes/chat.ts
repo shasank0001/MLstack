@@ -11,6 +11,7 @@ import {
 import { conflict } from '../history.js';
 import { parseChatProposal, proposeChatRun } from '../chat-proposal.js';
 import {
+  decodeSegment,
   emptyOnboardingPacket,
   parseMode,
   parseOptionalAgentConfigId,
@@ -192,6 +193,20 @@ function formatAttachmentPromptBlock(attachments: ReadonlyArray<AgentTurnAttachm
   return `\n\nAttached context (sanitized in-memory, not written to repository):\n${blocks.join('\n\n')}`;
 }
 
+function requireDesktopAdminEditReview(
+  ctx: ProjectRouteContext,
+  session: AuthenticatedSession | null,
+): AuthenticatedSession {
+  const verified = ctx.requireScope(session, 'approve');
+  if (verified.role !== 'desktop-admin') {
+    throw Object.assign(
+      new Error(`Forbidden: role "${verified.role}" cannot perform desktop-admin interactive edit review`),
+      { statusCode: 403 },
+    );
+  }
+  return verified;
+}
+
 export async function handleChatRoutes(
   ctx: ProjectRouteContext,
   req: IncomingMessage,
@@ -370,6 +385,54 @@ export async function handleChatRoutes(
     return true;
   }
 
+  if (method === 'GET' && pathname === '/api/chat/edit-reviews') {
+    const verified = requireDesktopAdminEditReview(ctx, session);
+    const threadParam = urlObj.searchParams.get('thread_id');
+    const clientParam = urlObj.searchParams.get('client_id');
+    const turnParam = urlObj.searchParams.get('turn_id');
+    const reviews = ctx.editReviews.listForSession(verified.tokenId, {
+      ...(threadParam !== null ? { threadId: threadParam.trim() || null } : {}),
+      ...(clientParam !== null ? { clientId: clientParam.trim() || null } : {}),
+      ...(turnParam !== null ? { turnId: turnParam.trim() || null } : {}),
+    });
+    sendJson(res, 200, { reviews });
+    return true;
+  }
+
+  const editReviewDecideMatch = /^\/api\/chat\/edit-reviews\/([^/]+)\/decide$/.exec(pathname);
+  if (editReviewDecideMatch && method === 'POST') {
+    const verified = requireDesktopAdminEditReview(ctx, session);
+    const reviewId = decodeSegment(editReviewDecideMatch[1]!);
+    const body = await readJsonBody(req);
+    const projectId = typeof body.project_id === 'string' ? body.project_id.trim() : '';
+    const turnId = typeof body.turn_id === 'string' ? body.turn_id.trim() : '';
+    const decision = body.decision;
+    if (!projectId || !turnId || (decision !== 'allow' && decision !== 'deny')) {
+      sendJson(res, 400, { error: 'project_id, turn_id, and decision ("allow" | "deny") are required' });
+      return true;
+    }
+    if (projectId !== ctx.project.id) {
+      conflict(`Wrong project for edit permission decision: expected ${ctx.project.id}, received ${projectId}`);
+    }
+    const decided = ctx.editReviews.decide({
+      reviewId,
+      projectId,
+      turnId,
+      sessionTokenId: verified.tokenId,
+      decision,
+    });
+    if (!decided.ok) {
+      sendJson(res, decided.statusCode, { error: decided.error });
+      return true;
+    }
+    sendJson(res, 200, {
+      ok: true,
+      review_id: decided.review.review_id,
+      decision: decided.decision,
+    });
+    return true;
+  }
+
   if (method === 'POST' && pathname === '/api/chat/propose' && scoped) {
     ctx.requireScope(session, 'write');
     const body = await readJsonBody(req);
@@ -396,6 +459,8 @@ export async function handleChatRoutes(
     }));
     const adapterPrompt = attachments.length > 0 ? `${prompt}${formatAttachmentPromptBlock(attachments)}` : prompt;
     const mode = parseMode(body.mode ?? 'discuss');
+    const reviewEdits = body.review_edits === true;
+    const reviewSession = reviewEdits ? requireDesktopAdminEditReview(ctx, session) : null;
     const model = parseOptionalAgentConfigId(body.model, 'model');
     const effort = parseOptionalAgentConfigId(body.effort, 'effort');
     const clientId = typeof body.client_id === 'string' && body.client_id.trim() ? body.client_id.trim() : null;
@@ -533,6 +598,45 @@ export async function handleChatRoutes(
         // Never persist interactive chat transcripts into the repository for any outcome.
         persistTranscript: false,
         signal: turnController.signal,
+        ...(reviewSession && mode !== 'discuss'
+          ? {
+              reviewEdit: async edit =>
+                ctx.editReviews.request({
+                  projectId: ctx.project.id,
+                  threadId: thread,
+                  studyId,
+                  clientId,
+                  turnId,
+                  mode,
+                  sessionTokenId: reviewSession.tokenId,
+                  edit,
+                  ttlMs: ctx.approvalTtlMs ?? 60_000,
+                  signal: turnController.signal,
+                  onOpen: review => {
+                    ctx.broadcastSse('chat_edit_review', review, {
+                      thread,
+                      studyId,
+                      clientId,
+                      interactive: true,
+                    });
+                  },
+                  onClose: (review, outcome) => {
+                    ctx.broadcastSse(
+                      'chat_edit_review_resolved',
+                      {
+                        review_id: review.review_id,
+                        thread_id: review.thread_id,
+                        study_id: review.study_id,
+                        client_id: review.client_id,
+                        turn_id: review.turn_id,
+                        outcome,
+                      },
+                      { thread, studyId, clientId, interactive: true },
+                    );
+                  },
+                }),
+            }
+          : {}),
         onEvent: ev => {
           if (ctx.activeChatTurns.get(key) !== activeTurn || turnController.signal.aborted) return;
           turnEvents.push(ev);
@@ -573,6 +677,7 @@ export async function handleChatRoutes(
       return true;
     } finally {
       res.removeListener('close', onDisconnect);
+      ctx.editReviews.cancelTurn(turnId);
       ctx.activeChatTurns.delete(key);
     }
 
