@@ -3189,3 +3189,11 @@
 .launch-argv { padding-left: 42px; font: 12px/1.55 var(--mono); }
 .launch-argv li:first-child { color: var(--accent); }
 .launch-details summary { cursor: pointer; }
+
+.preference-picker, .preference-picker label { display: grid; gap: 10px; min-width: 0; }
+.preference-picker :is(label, input, textarea) { width: 100%; min-width: 0; }
+.preference-picker article { padding: 12px 0 2px; border-top: 1px solid var(--border); }
+.preference-picker small { color: var(--text-secondary); }
+.preference-picker p { margin: 5px 0 10px; white-space: pre-wrap; }
+.preference-picker :is(p, strong, small) { overflow-wrap: anywhere; unicode-bidi: plaintext; }
+.preference-picker textarea { resize: vertical; }

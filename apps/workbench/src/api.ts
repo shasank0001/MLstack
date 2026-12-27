@@ -13,6 +13,7 @@ import type {
   FolderPickerResponse,
   HealthResponse,
   MlstackDesktopBridge,
+  PreferenceAccess,
   PreparedApplyApprovalResponse,
   PreparedLaunch,
   PreparedStudyApprovalResponse,
@@ -214,6 +215,17 @@ export function projectApi(project: string, tab: string, thread: string | null, 
       headers: { ...(init.headers ? Object.fromEntries(new Headers(init.headers).entries()) : {}), 'X-MLStack-Client': tab },
     });
   }
+  const memory: PreferenceAccess = {
+    list: (scope, query, offset) => apiFetch('/api/memory', {
+      method: 'POST', body: JSON.stringify({ action: 'list', scope, query, offset }),
+    }),
+    save: input => apiFetch('/api/memory', {
+      method: 'POST', body: JSON.stringify({ action: 'save', ...input }),
+    }),
+    forget: ({ scope, id, revision }) => apiFetch('/api/memory', {
+      method: 'POST', body: JSON.stringify({ action: 'forget', scope, id, revision }),
+    }),
+  };
   const invalidate = () => apiFetch('/api/navigation', { method: 'POST' });
 
   const fetchHealth = () => apiFetch<HealthResponse>('/api/health');
@@ -583,6 +595,7 @@ export function projectApi(project: string, tab: string, thread: string | null, 
     );
   return {
     prefix,
+    memory,
     invalidate,
     fetchHealth,
     fetchStatus,

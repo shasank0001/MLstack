@@ -1078,7 +1078,24 @@ export interface StudyWorkspaceProps {
   onNewStudyThread: (studyId: string) => void;
 }
 
+export type PreferenceScope = 'project' | 'user';
+export interface PreferenceRecord {
+  id: string;
+  scope: PreferenceScope;
+  key: string;
+  text: string;
+  source?: string;
+  updated_at: string;
+  revision: string;
+}
+export interface PreferenceAccess {
+  list(scope: PreferenceScope, query: string, offset: number): Promise<{ records: PreferenceRecord[]; total: number }>;
+  save(input: { scope: PreferenceScope; key: string; text: string; revision: string | null }): Promise<void>;
+  forget(record: PreferenceRecord): Promise<void>;
+}
+
 export interface ChatPanelProps {
+  memory?: PreferenceAccess;
   renderLaunch?: (runId: string) => import('react').ReactNode;
   onProposeRun?: (proposal: ChatProposal) => Promise<void>;
   studyPreview?: {

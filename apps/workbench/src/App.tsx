@@ -2222,6 +2222,7 @@ function WorkspaceStage({
                 onDraftChange={updateDraft}
                 busy={currentChatBusy || remoteBusy}
                 onSend={handleSendChat}
+                memory={desktopChat && !remoteMonitor && thread ? api.memory : undefined}
                 renderLaunch={desktopChat ? id => renderLaunch(id, true) : undefined}
                 onProposeRun={interactive && !busy ? async proposal => {
                   if (proposal.run_id) return inspect(proposal.run_id);

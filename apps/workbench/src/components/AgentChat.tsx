@@ -4,7 +4,7 @@ import {
   AssistantRuntimeProvider, ThreadPrimitive, useAuiState, useExternalStoreRuntime,
   type ThreadMessageLike,
 } from '@assistant-ui/react';
-import { ChevronDown, FileText, Paperclip, ShieldAlert, ShieldCheck, Wrench, X } from 'lucide-react';
+import { BookMarked, ChevronDown, FileText, Paperclip, ShieldAlert, ShieldCheck, Wrench, X } from 'lucide-react';
 import type {
   ChatAttachmentInput,
   ChatAttachmentMeta,
@@ -12,6 +12,7 @@ import type {
   ChatProposal,
   ChatPanelProps,
 } from '../types.js';
+import { MemoryPicker } from './MemoryPicker.js';
 import { Copy, RichText } from './RichText.js';
 import { Disclosure } from './ui/Disclosure.js';
 import { EffortGlyph, resolveEffortGlyph } from './ui/EffortGlyph.js';
@@ -57,6 +58,7 @@ const EXT_TO_MIME: Record<string, string> = {
 interface PendingAttachment extends ChatAttachmentInput {
   id: string;
   size_bytes: number;
+  preferenceKey?: string;
   previewUrl?: string;
 }
 
@@ -333,6 +335,7 @@ export default function AgentChat(props: ChatPanelProps) {
   const [checking, setChecking] = useState(false);
   const [diagnostic, setDiagnostic] = useState('');
   const [showProviderSetup, setShowProviderSetup] = useState(false);
+  const [memoryOpen, setMemoryOpen] = useState(false);
   const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
   const [attachError, setAttachError] = useState('');
   const [interrupted, setInterrupted] = useState<{ prompt: string; files: PendingAttachment[] } | null>(null);
@@ -348,6 +351,8 @@ export default function AgentChat(props: ChatPanelProps) {
     el.style.height = 'auto';
     el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
   }, [draft]);
+
+  useEffect(() => { if (!props.memory) setMemoryOpen(false); }, [props.memory]);
 
   const handleFilesSelected = async (fileList: FileList | null) => {
     if (busy || props.archived || readingRef.current || !fileList?.length) return;
@@ -670,12 +675,14 @@ export default function AgentChat(props: ChatPanelProps) {
                   ) : (
                     <FileText size={14} aria-hidden="true" />
                   )}
-                  <span className="attachment-name" title={att.name}>{att.name}</span>
+                  <span className="attachment-name" title={att.preferenceKey ? att.content : att.name}>
+                    {att.preferenceKey ?? att.name}
+                  </span>
                   <small>{fmtBytes(att.size_bytes)}</small>
                   <button
                     type="button"
                     className="attachment-remove"
-                    aria-label={`Remove ${att.name}`}
+                    aria-label={`Remove ${att.preferenceKey ?? att.name}`}
                     disabled={busy}
                     onClick={() => setAttachments(prev => prev.filter(item => item.id !== att.id))}
                   >
@@ -713,6 +720,10 @@ export default function AgentChat(props: ChatPanelProps) {
             >
               <Paperclip size={14} aria-hidden="true" />
             </button>
+            {props.memory && <button type="button" className="attach-btn" title="Saved preferences"
+              aria-label="Saved preferences" disabled={busy || reading || props.archived} onClick={() => setMemoryOpen(true)}>
+              <BookMarked size={15} aria-hidden="true" />
+            </button>}
             <div className="mode-segment" role="group" aria-label="Permission mode" data-mode={mode}>
               {([
                 { id: 'discuss', label: 'Discuss', title: 'Discuss · read only' },
@@ -852,6 +863,29 @@ export default function AgentChat(props: ChatPanelProps) {
           </div>
         </div>
       </div>
+      {memoryOpen && props.memory && <MemoryPicker memory={props.memory} onClose={() => setMemoryOpen(false)}
+        onChange={id => {
+          const keep = (file: PendingAttachment) => file.id !== 'preference-' + id;
+          setAttachments(files => files.filter(keep));
+          setInterrupted(prev => prev && { ...prev, files: prev.files.filter(keep) });
+        }}
+        onAttach={record => {
+          if (busy || readingRef.current || props.archived) return 'Wait until the composer is available.';
+          const id = 'preference-' + record.id;
+          const files = attachmentsRef.current.filter(file => file.id !== id);
+          if (files.length >= MAX_CHAT_ATTACHMENTS) return 'Remove an attachment first. Each message can include four.';
+          const content = JSON.stringify({ scope: record.scope, key: record.key, text: record.text, source: record.source });
+          const size_bytes = new TextEncoder().encode(content).length;
+          if (content.length > 16000 || files.reduce((sum, f) => sum + f.size_bytes, size_bytes) > MAX_TOTAL_ATTACHMENT_BYTES) {
+            return 'This preference exceeds the remaining attachment budget.';
+          }
+          setAttachments([...files, {
+            id, name: 'preference.json', preferenceKey: record.scope + ' / ' + record.key,
+            mime_type: 'application/json', kind: 'text', content, size_bytes,
+          }]);
+          setAttachError('');
+          return null;
+        }} />}
     </ThreadPrimitive.Root>
   </AssistantRuntimeProvider>;
 }
