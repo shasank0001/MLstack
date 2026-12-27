@@ -208,9 +208,13 @@ test('P1 #10: cross-study GPU device quarantine for unreconciled/dead-worker liv
     /No free execution slot/i,
   );
 
-  // Mark jobA1 terminal to clear Case 1 and test Case 2: dead worker + REAL live orphan child.
+  // Terminal job with started_at and missing child identity stays quarantined (H1);
+  // clearing with a confirmed-dead child identity releases the device cleanly.
   jobA1.status = 'terminated';
   jobA1.finished_at = now();
+  store.putJob(jobA1);
+  assert.equal(resolveJobDeviceOwnership(store.job(jobA1.id)), 'quarantined_unresolved_child');
+  jobA1.child = DEAD_WORKER;
   store.putJob(jobA1);
   assert.equal(resolveJobDeviceOwnership(store.job(jobA1.id)), 'released_terminal');
 
@@ -550,9 +554,10 @@ test('Unlock races: refuses active/unresolved workers, stale transitions, revoca
   assert.equal(store.job(activeJob.id).status, 'unreconciled');
   assert.equal(store.study(study.id).protocol_epoch ?? 1, 1);
 
-  // Clear job to terminal so we can test stale transitions & revocation races.
+  // Clear job to terminal with a confirmed-dead child so we can test stale transitions & revocation races.
   const resolvedJob = store.job(activeJob.id);
   resolvedJob.status = 'exited';
+  resolvedJob.child = DEAD_WORKER;
   resolvedJob.finished_at = now();
   store.putJob(resolvedJob);
 
@@ -1523,4 +1528,80 @@ test('H4: approveStudyUnlock refuses refreshing an invalid or scope-mismatched e
   });
   assert.equal(validCheck.ok, true);
   assert.equal(validCheck.status, 'active');
+});
+
+test('Astra final H1 regression: unresolved spawned child markers stay quarantined on terminal jobs and fast-exiting leaders never clear job.child to null', async t => {
+  const { grantsDir, store } = makeProject(t);
+  const study = createDefaultAutonomousStudy(store, 'H1 Final Regression');
+  approveAutonomousStudy(store, study.id, undefined, { grantStoreDir: grantsDir });
+
+  // 1. Terminal GPU job with unresolved child marker stays quarantined.
+  const runUnresolved = prepareAutonomousRun(store, study.id, { name: 'h1-unresolved-marker', seed: 11 }, { grantStoreDir: grantsDir });
+  const jobUnresolved = seedJob(store, runUnresolved.id, {
+    id: 'job-h1-unresolved-marker',
+    status: 'exited',
+    exit_code: 0,
+    finished_at: now(),
+    child: { pid: 999_999_997, start: 'unresolved', boot: 'unresolved' },
+    device_ids: ['0'],
+  });
+  assert.equal(resolveJobDeviceOwnership(jobUnresolved), 'quarantined_unresolved_child');
+  assert.equal(isJobQuarantiningDevices(jobUnresolved), true);
+
+  // 2. Terminal GPU job with started_at set and child === null stays quarantined.
+  const runMissingChild = prepareAutonomousRun(store, study.id, { name: 'h1-missing-child', seed: 12 }, { grantStoreDir: grantsDir });
+  const jobMissingChild = seedJob(store, runMissingChild.id, {
+    id: 'job-h1-missing-child',
+    status: 'exited',
+    exit_code: 0,
+    started_at: now(),
+    finished_at: now(),
+    child: null,
+    device_ids: ['1'],
+  });
+  assert.equal(resolveJobDeviceOwnership(jobMissingChild), 'quarantined_unresolved_child');
+  assert.equal(isJobQuarantiningDevices(jobMissingChild), true);
+
+  // 3. Real fast-exiting leader via runPhase never leaves active.child as null.
+  const runFast = prepareAutonomousRun(store, study.id, { name: 'h1-fast-leader', seed: 13 }, { grantStoreDir: grantsDir });
+  const runFastObj = store.run(runFast.id);
+  const jobFast = seedJob(store, runFast.id, {
+    id: 'job-h1-fast-leader',
+    status: 'starting',
+    worker: identity(process.pid),
+    child: null,
+    started_at: null,
+    device_ids: ['2'],
+  });
+  const runDir = runDirectory(store, runFast.id);
+  mkdirSync(runDir, { recursive: true });
+  const stdoutFd = openSync(join(runDir, 'stdout.log'), 'w');
+  const stderrFd = openSync(join(runDir, 'stderr.log'), 'w');
+  try {
+    const res = await runPhase({
+      store,
+      jobId: jobFast.id,
+      run: runFastObj,
+      study: store.study(study.id),
+      command: [process.execPath, '-e', 'process.exit(0)'],
+      cwd: store.root,
+      env: { ...process.env },
+      handles: [stdoutFd, stderrFd],
+      executionStart: Date.now(),
+      timeoutSeconds: 10,
+      isEvalPhase: false,
+      phaseMetricsJsonlPath: join(runDir, 'metrics.jsonl'),
+      telemetry: new TelemetryCollector(),
+      baselinePoints: [],
+      peerCurves: [],
+      verifyBeforeSpawn: () => {},
+    });
+    assert.equal(res.code, 0);
+  } finally {
+    closeSync(stdoutFd);
+    closeSync(stderrFd);
+  }
+  const afterFast = store.job(jobFast.id);
+  assert.ok(afterFast.child, 'fast-exiting leader must persist non-null child identity (or unresolved marker)');
+  assert.ok(afterFast.child.pid > 0);
 });

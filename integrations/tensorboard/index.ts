@@ -230,7 +230,9 @@ function assertSafeMlstackRunsState(store: Store): string {
 }
 
 function compareCodePoints(a: string, b: string): number {
-  return a < b ? -1 : a > b ? 1 : 0;
+  // UTF-8 byte order strictly matches Unicode code-point order (matching Python's sorted()),
+  // unlike JS UTF-16 code-unit comparison which orders U+10000+ before U+E000..U+FFFF.
+  return Buffer.from(a, 'utf8').compare(Buffer.from(b, 'utf8'));
 }
 
 function normalizeMetricMap(tagMap?: Record<string, string>): Record<string, string> | null {

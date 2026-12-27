@@ -1237,27 +1237,47 @@ test('R6 Item 2 (Astra M3 & H15): Event oneof what follows last-field-wins, tag_
   );
   assert.equal(store.runsForStudy(study.id).length, 1);
 
-  // 3. H15b: logdir with both events.out.tfevents.1.A and events.out.tfevents.1.a sorts identically in TS & Python and imports cleanly
+  // 3. H15b: logdir with ASCII case (A vs a) AND supplementary Unicode (U+E000 vs U+10000)
+  //    sorts identically in TS (UTF-8 / Unicode code-point order) & Python sorted(), and imports cleanly
   const caseDir = makeTempDir(t, 'mlstack-r6-tb-h15-case-');
+  const fileA = 'events.out.tfevents.1.A';
+  const fileLowerA = 'events.out.tfevents.1.a';
+  const fileBmpHigh = 'events.out.tfevents.1.\uE000';
+  const fileSupp = 'events.out.tfevents.1.\u{10000}';
   writeFileSync(
-    join(caseDir, 'events.out.tfevents.1.A'),
+    join(caseDir, fileA),
     Buffer.concat([
       encodeFileVersionEvent(1700000400.0),
       encodeSimpleValueEvent(1700000401.0, 1, 'val_acc', 0.61),
     ]),
   );
   writeFileSync(
-    join(caseDir, 'events.out.tfevents.1.a'),
+    join(caseDir, fileLowerA),
     Buffer.concat([
       encodeFileVersionEvent(1700000402.0),
-      encodeSimpleValueEvent(1700000403.0, 2, 'val_acc', 0.89),
+      encodeSimpleValueEvent(1700000403.0, 2, 'val_acc', 0.72),
+    ]),
+  );
+  writeFileSync(
+    join(caseDir, fileBmpHigh),
+    Buffer.concat([
+      encodeFileVersionEvent(1700000404.0),
+      encodeSimpleValueEvent(1700000405.0, 3, 'val_acc', 0.81),
+    ]),
+  );
+  writeFileSync(
+    join(caseDir, fileSupp),
+    Buffer.concat([
+      encodeFileVersionEvent(1700000406.0),
+      encodeSimpleValueEvent(1700000407.0, 4, 'val_acc', 0.89),
     ]),
   );
 
+  const expectedOrder = [fileA, fileLowerA, fileBmpHigh, fileSupp];
   const tsFp = computeTensorBoardLogdirFingerprint(caseDir);
   const pyOut = await readTensorBoardLogdir(caseDir);
-  assert.deepEqual(tsFp.files, ['events.out.tfevents.1.A', 'events.out.tfevents.1.a']);
-  assert.deepEqual(pyOut.files, ['events.out.tfevents.1.A', 'events.out.tfevents.1.a']);
+  assert.deepEqual(tsFp.files, expectedOrder);
+  assert.deepEqual(pyOut.files, expectedOrder);
   assert.equal(tsFp.fingerprint, pyOut.logdir_fingerprint);
 
   const caseRun = await importTensorBoard(store, study.id, {
@@ -1273,7 +1293,7 @@ test('R6 Item 2 (Astra M3 & H15): Event oneof what follows last-field-wins, tag_
   assert.equal(caseAttr.logdir_fingerprint, tsFp.fingerprint);
   assert.equal(caseAttr.metric_map, null);
   assert.match(caseAttr.metrics_digest, /^[a-f0-9]{64}$/);
-  assert.deepEqual(caseAttr.files, ['events.out.tfevents.1.A', 'events.out.tfevents.1.a']);
+  assert.deepEqual(caseAttr.files, expectedOrder);
 });
 
 // ---------------------------------------------------------------------------

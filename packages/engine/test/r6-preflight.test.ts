@@ -908,6 +908,46 @@ test('H14 re-review: evaluateCalibrationResult rejects empty run.approved payloa
       const restoredEval = evaluateCalibrationResult(store, validProp.run.id, { studyId: study.id });
       assert.equal(restoredEval.ready_for_baseline, true);
       assert.equal(restoredEval.metrics.evidence_state, 'verified');
+
+      // 5. Astra final H14 regression: nonhuman/arbitrary approval payloads MUST fail
+      //    ({ channel: 'background' }, { author: 'bot', digest }, { channel: 'cli_dialog' } without digest)
+      const nonhumanPayloads: Array<Record<string, unknown>> = [
+        { channel: 'background' },
+        { channel: 'background', digest: noEvidenceRun.approval_digest },
+        { author: 'bot', digest: noEvidenceRun.approval_digest },
+        { channel: 'cli_dialog' },
+        { author: 'user', channel: 'background', digest: noEvidenceRun.approval_digest },
+      ];
+      for (const badPayload of nonhumanPayloads) {
+        store.db
+          .prepare("DELETE FROM events WHERE aggregate_id=? AND type='run.approved'")
+          .run(validProp.run.id);
+        store.event('run.approved', validProp.run.id, badPayload);
+        const badEval = evaluateCalibrationResult(store, validProp.run.id, { studyId: study.id });
+        assert.equal(
+          badEval.ready_for_baseline,
+          false,
+          `approval payload ${JSON.stringify(badPayload)} must be rejected`,
+        );
+        assert.equal(
+          badEval.checks.find(c => c.id === 'calibration_execution')?.status,
+          'fail',
+          `calibration_execution must fail for ${JSON.stringify(badPayload)}`,
+        );
+      }
+
+      // Restore legitimate human approval event with matching digest and confirm pass again
+      store.db
+        .prepare("DELETE FROM events WHERE aggregate_id=? AND type='run.approved'")
+        .run(validProp.run.id);
+      store.event('run.approved', validProp.run.id, {
+        digest: noEvidenceRun.approval_digest,
+        author: 'user',
+      });
+      assert.equal(
+        evaluateCalibrationResult(store, validProp.run.id, { studyId: study.id }).ready_for_baseline,
+        true,
+      );
     } finally {
       store.close();
     }

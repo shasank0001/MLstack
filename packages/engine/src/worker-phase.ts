@@ -236,15 +236,27 @@ export async function runPhase(input: RunPhaseInput): Promise<PhaseResult> {
     const result = await new Promise<{ code: number | null; signal: string | null; error?: string }>(resolve => {
       child.once('error', error => resolve({ code: null, signal: null, error: error.message }));
       child.once('spawn', () => {
-        childRef = identity(child.pid!);
+        const spawnedId = child.pid ? identity(child.pid) : null;
+        if (spawnedId) {
+          childRef = spawnedId;
+        }
+        const persistedChild: ProcessIdentity | null =
+          childRef ?? (child.pid ? { pid: child.pid, start: 'unresolved', boot: 'unresolved' } : null);
         store.transaction(() => {
           const active = store.job(jobId);
-          active.child = childRef;
+          if (
+            persistedChild &&
+            (!active.child || active.child.boot === 'unresolved' || persistedChild.boot !== 'unresolved')
+          ) {
+            active.child = persistedChild;
+          }
           active.status = 'running';
           if (!active.started_at) active.started_at = now();
           active.heartbeat_at = now();
           store.putJob(active);
-          store.event(phaseEventName ?? (isEvalPhase ? 'job.eval_started' : 'job.started'), jobId, { child: childRef });
+          store.event(phaseEventName ?? (isEvalPhase ? 'job.eval_started' : 'job.started'), jobId, {
+            child: active.child ?? persistedChild,
+          });
         });
       });
       child.once('close', (code, signal) => resolve({ code, signal }));

@@ -200,9 +200,15 @@ function inspectSurvivingChildSession(
   child: ProcessIdentity,
   proc?: ProcInspectionDeps,
 ): 'live' | 'exited' | 'unresolved' {
+  if (!child.boot || child.boot === 'unresolved') {
+    return 'unresolved';
+  }
   const boot = proc?.readBootId ? proc.readBootId() : currentBootId();
   if (!boot) return 'unresolved';
   if (boot !== child.boot) return 'exited';
+  if (!child.start || child.start === 'unresolved') {
+    return 'unresolved';
+  }
   let childStartTicks: bigint;
   try {
     childStartTicks = BigInt(child.start);
@@ -267,15 +273,19 @@ export function resolveJobDeviceOwnership(
   proc?: ProcInspectionDeps,
 ): DeviceOwnershipResolution {
   if (job.status === 'exited' || job.status === 'failed' || job.status === 'terminated') {
-    if (job.child && (job.device_ids?.length ?? 0) > 0) {
-      if (alive(job.child)) {
-        return 'quarantined_live_child';
-      }
-      const sessionState = inspectSurvivingChildSession(job.child, proc);
-      if (sessionState === 'live') {
-        return 'quarantined_live_child';
-      }
-      if (sessionState === 'unresolved') {
+    if ((job.device_ids?.length ?? 0) > 0) {
+      if (job.child) {
+        if (alive(job.child)) {
+          return 'quarantined_live_child';
+        }
+        const sessionState = inspectSurvivingChildSession(job.child, proc);
+        if (sessionState === 'live') {
+          return 'quarantined_live_child';
+        }
+        if (sessionState === 'unresolved') {
+          return 'quarantined_unresolved_child';
+        }
+      } else if (job.started_at) {
         return 'quarantined_unresolved_child';
       }
     }

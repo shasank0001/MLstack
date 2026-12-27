@@ -694,6 +694,35 @@ test('H6: syncMlflow and captureRunArtifacts refuse symlinked .mlstack/runs and 
     /must not traverse symlinks/i,
   );
   assert.deepEqual(readdirSync(outsideCaptures), [], 'symlinked captures directory must remain completely empty');
+
+  // Restore real captures dir and verify symlinked state inputs (source/ ancestor, environment.json, fallback metrics.snapshot.json)
+  // fail closed instead of copying external secrets into captures/blobs/.
+  rmSync(runCapturesDir);
+  const runDir = runDirectory(store, seeded.run.id);
+  const secretSourceDir = join(outside, 'secret-source');
+  mkdirSync(secretSourceDir, { recursive: true });
+  writeFileSync(join(secretSourceDir, 'train.py'), 'SECRET_TOKEN_SHOULD_NEVER_BE_CAPTURED=1\n');
+  const sourceDir = join(runDir, 'source');
+  rmSync(sourceDir, { recursive: true, force: true });
+  symlinkSync(secretSourceDir, sourceDir);
+
+  assert.throws(
+    () => captureRunArtifacts(store, seeded.run.id, { refresh: true }),
+    /must not traverse symlinks/i,
+  );
+  rmSync(sourceDir);
+
+  const secretEnv = join(outside, 'secret-env.json');
+  writeFileSync(secretEnv, JSON.stringify({ secret: 'SHOULD_NOT_LEAK' }));
+  const envPath = join(runDir, 'environment.json');
+  rmSync(envPath, { force: true });
+  symlinkSync(secretEnv, envPath);
+
+  assert.throws(
+    () => captureRunArtifacts(store, seeded.run.id, { refresh: true }),
+    /must not traverse symlinks/i,
+  );
+  rmSync(envPath);
 });
 
 test('P1 #11: Trackio sink fails closed on corrupt complete evidence without invoking helper, while preserving metadata-only and valid publications', async t => {

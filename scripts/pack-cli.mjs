@@ -95,9 +95,9 @@ function parseArgs(argv) {
 export const STRICT_SEMVER_RE =
   /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$/;
 
-// Detect electron / electron-builder static imports, side-effect imports, dynamic imports, and CommonJS requires.
+// Detect electron / electron-builder static imports (including compact syntax), side-effect imports, dynamic imports, and CommonJS requires.
 export const ELECTRON_IMPORT_RE =
-  /\b(?:from\s+|import\s*\(\s*|import\s+|require\s*\(\s*)['"]electron(?:-builder)?(?:\/[^'"]*)?['"]/;
+  /(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s*|\brequire\s*\(\s*)['"]electron(?:-builder)?(?:\/[^'"]*)?['"]/;
 
 function lstatOrNull(path) {
   try {

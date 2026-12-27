@@ -223,16 +223,30 @@ export function captureRunArtifacts(store: Store, runId: string, options: { refr
       add(path, role, boundedFile(physical));
     } catch (error) { errors.push(error instanceof Error ? error.message : String(error)); }
   };
-  addFile('spec.json', 'specification', join(dir, 'spec.json'), false);
+  const addStateFile = (path: string, role: CapturedFile['role'], physical: string, required = false) => {
+    // Reject symlinked state inputs/ancestors before reading; never swallow containment violations.
+    assertNoSymlinkStatePath(store, physical);
+    addFile(path, role, physical, required);
+  };
+  addStateFile('spec.json', 'specification', join(dir, 'spec.json'), false);
   if (!files.some(f => f.role === 'specification')) add('spec.json', 'specification', Buffer.from(JSON.stringify({ spec: run.spec, provenance: run.provenance, approved_at: run.approved_at }, null, 2)));
-  for (const filename of ['stdout.log', 'stderr.log']) addFile(filename, 'log', join(dir, filename), false);
-  for (const file of run.provenance?.files ?? []) addFile(`source/${file}`, 'source', join(dir, 'source', file), false);
+  for (const filename of ['stdout.log', 'stderr.log']) addStateFile(filename, 'log', join(dir, filename), false);
+  if ((run.provenance?.files?.length ?? 0) > 0) {
+    assertNoSymlinkStatePath(store, join(dir, 'source'));
+  }
+  for (const file of run.provenance?.files ?? []) addStateFile(`source/${file}`, 'source', join(dir, 'source', file), false);
   let environment: Record<string, unknown> = { status: 'unknown', interpreter: null, packages: null, gpu: 'unknown', reason: 'No execution-side environment probe is available for this run.' };
-  try { if (existsSync(join(dir, 'environment.json'))) environment = JSON.parse(readFileSync(join(dir, 'environment.json'), 'utf8')); } catch (error) { errors.push(`Environment capture unreadable: ${String(error)}`); }
+  const environmentPath = join(dir, 'environment.json');
+  assertNoSymlinkStatePath(store, environmentPath);
+  try { if (existsSync(environmentPath)) environment = JSON.parse(readFileSync(environmentPath, 'utf8')); } catch (error) { errors.push(`Environment capture unreadable: ${String(error)}`); }
   add('environment.json', 'environment', Buffer.from(JSON.stringify(environment, null, 2)));
   if (run.ingestion === 'complete') {
+    const metricsFallbackPath = join(dir, 'metrics.snapshot.json');
+    if (!run.metrics_evidence) {
+      assertNoSymlinkStatePath(store, metricsFallbackPath);
+    }
     try {
-      const document = run.metrics_evidence ? readEvidence(store, run.metrics_evidence) : JSON.parse(readFileSync(join(dir, 'metrics.snapshot.json'), 'utf8'));
+      const document = run.metrics_evidence ? readEvidence(store, run.metrics_evidence) : JSON.parse(readFileSync(metricsFallbackPath, 'utf8'));
       add('metrics.snapshot.json', 'metrics', Buffer.from(JSON.stringify(document, null, 2)));
     } catch (error) { errors.push(`Metrics evidence unavailable: ${String(error)}`); }
   }

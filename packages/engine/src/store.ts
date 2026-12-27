@@ -1,6 +1,6 @@
 import { pathToFileURL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
-import { closeSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, constants as fsConstants, cpSync, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, basename } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
@@ -161,21 +161,119 @@ function isAuthoritativeLedgerError(msg: string): boolean {
   );
 }
 
+interface SnapshotFileFingerprint {
+  exists: boolean;
+  size: number;
+  mtimeMs: number;
+  ctimeMs: number;
+  ino: number;
+  sha256: string | null;
+}
+
+function captureSnapshotFingerprint(filePath: string, label: string): SnapshotFileFingerprint {
+  let fd: number | null = null;
+  try {
+    fd = openSync(filePath, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+    const st = fstatSync(fd);
+    if (!st.isFile()) {
+      throw new Error(`${label} must be a regular file, not a symlink`);
+    }
+    const bytes = readFileSync(fd);
+    return {
+      exists: true,
+      size: st.size,
+      mtimeMs: st.mtimeMs,
+      ctimeMs: st.ctimeMs,
+      ino: st.ino,
+      sha256: createHash('sha256').update(bytes).digest('hex'),
+    };
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT') {
+      return { exists: false, size: 0, mtimeMs: 0, ctimeMs: 0, ino: 0, sha256: null };
+    }
+    if (code === 'ELOOP') {
+      throw new Error(`${label} must be a regular file, not a symlink`);
+    }
+    throw err;
+  } finally {
+    if (fd !== null) {
+      try {
+        closeSync(fd);
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+}
+
+function snapshotFingerprintsMatch(a: SnapshotFileFingerprint, b: SnapshotFileFingerprint): boolean {
+  if (a.exists !== b.exists) return false;
+  if (!a.exists) return true;
+  return (
+    a.size === b.size &&
+    a.mtimeMs === b.mtimeMs &&
+    a.ctimeMs === b.ctimeMs &&
+    a.ino === b.ino &&
+    a.sha256 === b.sha256
+  );
+}
+
 function openSnapshotCopy(dbPath: string): { db: DatabaseSync; snapshotDir: string; project: Project } {
+  const MAX_SNAPSHOT_ATTEMPTS = 6;
+  const walPath = `${dbPath}-wal`;
   let lastErr: unknown = null;
-  for (let attempt = 0; attempt < 3; attempt++) {
+  let sawInconsistency = false;
+  for (let attempt = 0; attempt < MAX_SNAPSHOT_ATTEMPTS; attempt++) {
     let snapshotDir: string | null = null;
     let db: DatabaseSync | null = null;
     try {
       assertLedgerNotSymlink(dbPath);
       snapshotDir = mkdtempSync(join(tmpdir(), 'mlstack-ledger-snapshot-'));
       const snapshotDb = join(snapshotDir, 'ledger.db');
-      cpSync(dbPath, snapshotDb);
-      try {
-        cpSync(`${dbPath}-wal`, `${snapshotDb}-wal`);
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+      const snapshotWal = `${snapshotDb}-wal`;
+
+      const beforeDb = captureSnapshotFingerprint(dbPath, '.mlstack/ledger.db');
+      if (!beforeDb.exists) {
+        throw new Error('MLStack ledger not found (.mlstack/ledger.db). Initialize the project first.');
       }
+      const beforeWal = captureSnapshotFingerprint(walPath, '.mlstack/ledger.db-wal');
+
+      cpSync(dbPath, snapshotDb);
+      let walCopyMissing = false;
+      if (beforeWal.exists) {
+        try {
+          cpSync(walPath, snapshotWal);
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+            walCopyMissing = true;
+          } else {
+            throw err;
+          }
+        }
+      }
+
+      const afterDb = captureSnapshotFingerprint(dbPath, '.mlstack/ledger.db');
+      const afterWal = captureSnapshotFingerprint(walPath, '.mlstack/ledger.db-wal');
+      const copiedDbSha = createHash('sha256').update(readFileSync(snapshotDb)).digest('hex');
+      const copiedWalSha =
+        beforeWal.exists && !walCopyMissing
+          ? createHash('sha256').update(readFileSync(snapshotWal)).digest('hex')
+          : null;
+
+      const dbConsistent = snapshotFingerprintsMatch(beforeDb, afterDb) && copiedDbSha === beforeDb.sha256;
+      const walConsistent =
+        !walCopyMissing &&
+        snapshotFingerprintsMatch(beforeWal, afterWal) &&
+        (!beforeWal.exists || copiedWalSha === beforeWal.sha256);
+
+      if (!dbConsistent || !walConsistent) {
+        sawInconsistency = true;
+        rmSync(snapshotDir, { recursive: true, force: true });
+        snapshotDir = null;
+        continue;
+      }
+
       db = new DatabaseSync(snapshotDb);
       db.exec('PRAGMA busy_timeout=10000;');
       assertLedgerSchemaCompatible(db, { requireMeta: true });
@@ -200,10 +298,13 @@ function openSnapshotCopy(dbPath: string): { db: DatabaseSync; snapshotDir: stri
         throw err;
       }
       lastErr = err;
-      if (attempt === 2 || (code !== 'ERR_SQLITE_ERROR' && code !== 'ENOENT')) {
+      if (attempt === MAX_SNAPSHOT_ATTEMPTS - 1 || (code !== 'ERR_SQLITE_ERROR' && code !== 'ENOENT')) {
         throw err;
       }
     }
+  }
+  if (sawInconsistency) {
+    throw new Error('Inconsistent live WAL snapshot; retry after writer quiesces');
   }
   throw lastErr;
 }

@@ -1221,6 +1221,19 @@ export function evaluateCalibrationResult(
   // 1. Separate approval & clean completion
   const nonEmptyString = (value: unknown): value is string =>
     typeof value === 'string' && value.trim().length > 0;
+  const RECOGNIZED_HUMAN_AUTHORS = new Set([
+    'user',
+    'human',
+    'researcher',
+    'desktop_admin',
+    'cli_dialog',
+    'remote_ed25519',
+  ]);
+  const RECOGNIZED_HUMAN_CHANNELS = new Set([
+    'cli_dialog',
+    'desktop_admin',
+    'remote_ed25519',
+  ]);
   const approvalEvents = store.events({ aggregate_id: run.id, type: 'run.approved', limit: 20 });
   const hasExplicitApprovalEvent = Boolean(run.approval_digest) && approvalEvents.some(ev => {
     const payload =
@@ -1228,14 +1241,12 @@ export function evaluateCalibrationResult(
         ? (ev.payload as Record<string, unknown>)
         : null;
     if (!payload) return false;
-    if (payload.author === 'autonomous_study') return false;
     const payloadDigest =
       payload.digest !== undefined
         ? payload.digest
         : payload.approval_digest !== undefined
           ? payload.approval_digest
           : undefined;
-    if (payloadDigest !== undefined && payloadDigest !== run.approval_digest) return false;
     if (
       payload.digest !== undefined &&
       payload.approval_digest !== undefined &&
@@ -1244,9 +1255,26 @@ export function evaluateCalibrationResult(
       return false;
     }
     const digestBound = nonEmptyString(payloadDigest) && payloadDigest === run.approval_digest;
-    const actorBound =
-      nonEmptyString(payload.by) || nonEmptyString(payload.approver) || nonEmptyString(payload.channel);
-    return digestBound || actorBound;
+    if (!digestBound) return false;
+
+    // Require an explicitly recognized human approval actor/channel; reject arbitrary/nonhuman fields.
+    const authorFields = [payload.author, payload.by, payload.approver];
+    let recognizedHumanActor = false;
+    for (const rawActor of authorFields) {
+      if (rawActor === undefined) continue;
+      if (!nonEmptyString(rawActor)) return false;
+      const normalized = rawActor.trim().toLowerCase();
+      if (!RECOGNIZED_HUMAN_AUTHORS.has(normalized)) return false;
+      recognizedHumanActor = true;
+    }
+    let recognizedHumanChannel = false;
+    if (payload.channel !== undefined) {
+      if (!nonEmptyString(payload.channel)) return false;
+      const normalizedChannel = payload.channel.trim().toLowerCase();
+      if (!RECOGNIZED_HUMAN_CHANNELS.has(normalizedChannel)) return false;
+      recognizedHumanChannel = true;
+    }
+    return recognizedHumanActor || recognizedHumanChannel;
   });
   const expectedApprovalDigest =
     run.provenance &&
