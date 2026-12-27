@@ -22,7 +22,7 @@
  *      evidence untouched, then reinstall and clean replay.
  *
  * Usage:
- *   node scripts/verify-linux-package.mjs --tarball <path> [--upgrade-tarball <path>] [--work-dir <dir>] [--keep]
+ *   node scripts/verify-linux-package.mjs --tarball <path> [--upgrade-tarball <path> | --previous-tarball <path>] [--work-dir <dir>] [--keep]
  *
  * Emits a structured JSON report on stdout with Node version, tarball SHA-256
  * digests, commands, timings, pass/fail per step, and skipped checks.
@@ -51,6 +51,8 @@ const HELP = `Usage:
 
 Options:
   --tarball <path>          Path to the mlstack-<version>.tgz to install (required)
+  --previous-tarball <path> Create the ledger with an older build, then upgrade to --tarball.
+                            Requires a different compiled mlctl implementation.
   --upgrade-tarball <path>  Path to a newer mlstack-<version>.tgz for upgrade rehearsal
   --work-dir <dir>          Working directory (default: auto-created temp dir)
   --keep                    Keep the work directory after completion (for debugging)
@@ -64,11 +66,15 @@ verification against an isolated npm prefix outside the source checkout.`;
 // ---------------------------------------------------------------------------
 
 function parseArgs(argv) {
-  const args = { tarball: null, upgradeTarball: null, workDir: null, keep: false, help: false };
+  const args = { tarball: null, previousTarball: null, upgradeTarball: null, workDir: null, keep: false, help: false };
   for (let i = 0; i < argv.length; i++) {
     const token = argv[i];
     if (token === '--help' || token === '-h') args.help = true;
     else if (token === '--tarball') args.tarball = argv[++i] ?? null;
+    else if (token === '--previous-tarball') {
+      args.previousTarball = argv[++i];
+      if (!args.previousTarball) throw new Error('--previous-tarball requires a path');
+    }
     else if (token === '--upgrade-tarball') args.upgradeTarball = argv[++i] ?? null;
     else if (token === '--work-dir') args.workDir = argv[++i] ?? null;
     else if (token === '--keep') args.keep = true;
@@ -513,27 +519,19 @@ export async function main(argv = process.argv.slice(2)) {
 
   const v = new Verifier(args);
   const tarballPath = resolve(args.tarball);
-  const upgradeTarballPath = args.upgradeTarball ? resolve(args.upgradeTarball) : null;
-
-  if (!existsSync(tarballPath)) {
-    throw new Error(`Tarball not found: ${tarballPath}`);
+  if (args.previousTarball && args.upgradeTarball) {
+    throw new Error('Specify only one of --previous-tarball and --upgrade-tarball');
   }
-  if (upgradeTarballPath && !existsSync(upgradeTarballPath)) {
-    throw new Error(`Upgrade tarball not found: ${upgradeTarballPath}`);
-  }
+  const previousTarballPath = args.previousTarball ? resolve(args.previousTarball) : null;
+  const nextTarballPath = args.upgradeTarball ? resolve(args.upgradeTarball) : null;
+  const upgradeTarballPath = previousTarballPath ? tarballPath : nextTarballPath;
 
-  // Record tarball digests.
-  v.report.tarballs.primary = {
-    path: tarballPath,
-    sha256: sha256File(tarballPath),
-    size_bytes: readFileSync(tarballPath).length,
-  };
-  if (upgradeTarballPath) {
-    v.report.tarballs.upgrade = {
-      path: upgradeTarballPath,
-      sha256: sha256File(upgradeTarballPath),
-      size_bytes: readFileSync(upgradeTarballPath).length,
-    };
+  for (const [role, path] of Object.entries({
+    primary: tarballPath, previous: previousTarballPath, upgrade: nextTarballPath,
+  })) {
+    if (!path) continue;
+    if (!existsSync(path)) throw new Error(`Missing ${role} tarball: ${path}`);
+    v.report.tarballs[role] = { path, sha256: sha256File(path), size_bytes: readFileSync(path).length };
   }
 
   // Set up an owned unique temporary child directory inside --work-dir (or tmpdir()).
@@ -874,6 +872,18 @@ export async function main(argv = process.argv.slice(2)) {
       return { present: true, index: indexPath.replace(pkgDir, '.') };
     });
 
+    // Check modern features on the primary package first. Older builds may
+    // predate those commands, but must create and replay their own evidence.
+    if (previousTarballPath) {
+      v.step('install-previous', () => {
+        v.uninstallPackage();
+        v.installTarball(previousTarballPath);
+        v.installedVersion = v.readInstalledVersion();
+        if (!v.installedVersion) throw new Error('Missing previous package version');
+        return { version: v.installedVersion };
+      });
+    }
+
     // -----------------------------------------------------------------
     // Step 13: Initialize project in unrelated temp directory
     // -----------------------------------------------------------------
@@ -977,10 +987,15 @@ export async function main(argv = process.argv.slice(2)) {
     // -----------------------------------------------------------------
     // Step 18: Verify offline replay via mlctl study report --list --json
     // -----------------------------------------------------------------
-    v.step('offline-replay-report', () => {
+    const verifyReportList = () => {
       const out = v.runBinJson('mlctl', ['study', 'report', studyId, '--list', '--json'], { cwd: v.projectDir });
-      return { study_id: out.study_id, reports_count: (out.reports ?? []).length };
-    });
+      if (out.study_id !== studyId || !Array.isArray(out.reports)) {
+        throw new Error('Unexpected report list for imported study');
+      }
+      return { study_id: out.study_id, reports_count: out.reports.length };
+    };
+    // rc.1 predates --list. Verify it against the same study on the current CLI.
+    if (!previousTarballPath) v.step('offline-replay-report', verifyReportList);
 
     // -----------------------------------------------------------------
     // Step 19: Capture logical SQLite records AND evidence file SHA-256 digests before upgrade
@@ -1026,7 +1041,10 @@ export async function main(argv = process.argv.slice(2)) {
     if (upgradeTarballPath) {
       let upgradedVersion;
       v.step('global-upgrade', () => {
+        const mlctl = join(v.installedPackageDir(), 'node_modules', '@mlstack', 'cli', 'dist', 'mlctl.js');
+        const before = sha256File(mlctl);
         v.installTarball(upgradeTarballPath);
+        const after = sha256File(mlctl);
         upgradedVersion = v.readInstalledVersion();
         if (!upgradedVersion) {
           throw new Error('Installed package.json not found after upgrade');
@@ -1034,7 +1052,13 @@ export async function main(argv = process.argv.slice(2)) {
         if (upgradedVersion === v.installedVersion) {
           throw new Error(`Upgrade did not change version (still ${upgradedVersion})`);
         }
-        return { from: v.installedVersion, to: upgradedVersion };
+        if (previousTarballPath && before === after) {
+          throw new Error('Previous and current builds contain identical compiled mlctl');
+        }
+        return {
+          from: v.installedVersion, to: upgradedVersion,
+          mlctl_changed: before !== after, mlctl_sha256_before: before, mlctl_sha256_after: after,
+        };
       });
 
       // -----------------------------------------------------------------
@@ -1099,6 +1123,7 @@ export async function main(argv = process.argv.slice(2)) {
       // -----------------------------------------------------------------
       // Step 24: Verify logical SQLite records & evidence SHA-256 digests after upgrade
       // -----------------------------------------------------------------
+      if (previousTarballPath) v.step('offline-replay-report', verifyReportList);
       v.step('post-upgrade-evidence', () => {
         const mlstackDir = join(v.projectDir, '.mlstack');
         const ledgerPath = join(mlstackDir, 'ledger.db');

@@ -60,10 +60,11 @@ function pack(outDir: string, version?: string): PackResult {
 function verify(
   tarball: string,
   upgradeTarball?: string,
-  options: { workDir?: string; env?: NodeJS.ProcessEnv } = {},
+  options: { workDir?: string; env?: NodeJS.ProcessEnv; previousTarball?: string } = {},
 ): { status: number | null; report: VerifyReport; stderr: string } {
   const args = [VERIFY_SCRIPT, '--tarball', tarball];
   if (upgradeTarball) args.push('--upgrade-tarball', upgradeTarball);
+  if (options.previousTarball) args.push('--previous-tarball', options.previousTarball);
   if (options.workDir) args.push('--work-dir', options.workDir);
   const result = spawnSync(process.execPath, args, {
     encoding: 'utf8',
@@ -623,9 +624,15 @@ test('R6 Linux packaging: full clean-Linux install, upgrade, offline replay, and
   // --- Verify upgrade changed the version ---
   const upgradeStep = steps.get('global-upgrade');
   assert.ok(upgradeStep?.detail, 'Upgrade step should have detail');
-  const upgradeDetail = upgradeStep.detail as { from: string; to: string };
+  const upgradeDetail = upgradeStep.detail as { from: string; to: string; mlctl_changed: boolean };
   assert.equal(upgradeDetail.from, '2.0.0-rc.1');
   assert.equal(upgradeDetail.to, '2.0.0-rc.2');
+  assert.equal(upgradeDetail.mlctl_changed, false);
+
+  // A relabelled build cannot serve as evidence of a distinct historical CLI.
+  const relabelled = verify(v2.tarball, undefined, { previousTarball: v1.tarball });
+  assert.equal(relabelled.status, 1);
+  assert.match(relabelled.report.error ?? '', /identical compiled mlctl/);
 
   // --- Verify offline replay preserved IDs across upgrade ---
   const replayStep = steps.get('post-upgrade-offline-replay');
