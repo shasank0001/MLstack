@@ -466,8 +466,8 @@ export function resolveSeedReplicates<
 
   selected.push(...unseeded);
 
-  if (runs.some(r => r.spec.purpose === 'confirmation') && runs.some(r => r.spec.purpose === 'exploration')) {
-    reasons.push('Exploration cannot supply missing confirmation seeds');
+  if (runs.some(r => r.spec.purpose === 'confirmation') && runs.some(r => r.spec.purpose !== 'confirmation')) {
+    reasons.push('Non-confirmation or unlabelled runs cannot supply confirmation seeds');
   }
   if (duplicateSeeds.length > 0 && policy === 'reject') {
     reasons.push(

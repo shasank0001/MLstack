@@ -129,8 +129,8 @@ export function evaluatePromotionEligibility(
     if (!baseSeedResolution.ok) {
       reasons.push(...baseSeedResolution.reasons.map(r => `Baseline: ${r}`));
     }
-    const managedBaseline = uniqueBaseline.filter(b => !!b.run.provenance?.source_digest);
-    if (managedBaseline.length > 1) {
+    const managedBaseline = uniqueBaseline.filter(b => b.run.kind !== 'imported');
+    if (managedBaseline.length > 0) {
       const baseTreatment = checkTreatmentGroupConsistency(
         managedBaseline.map(b => b.run),
         treatmentContext,
@@ -365,30 +365,34 @@ export function findPromotableCandidateGroups(
       ? { ...study, root_run_id: null, baseline_run_ids: null }
       : study;
 
-  const eligibleRuns = results.filter(item => {
+  const epochResults = results.filter(
+    item => item.run.study_id === study.id && (item.run.protocol_epoch ?? 1) === currentEpoch,
+  );
+  const eligibleRuns = epochResults.filter(item => {
     const r = item.run;
     const prov = resolveEvidenceProvenance(r);
     return (
-      r.study_id === study.id &&
+      evaluationRole(r.spec) === 'validation' &&
+      r.kind !== 'imported' &&
       r.status === 'completed' &&
       r.ingestion === 'complete' &&
       prov !== 'reported' &&
       prov !== 'imported' &&
       resolveJobKind(r.spec) !== 'eval' &&
-      (r.protocol_epoch ?? 1) === currentEpoch &&
       !!r.provenance?.source_digest &&
       (!study.metric || r.spec.metric === study.metric) &&
       (!study.direction || r.spec.direction === study.direction)
     );
   });
 
+  const compute = study.objective?.kind === 'compute_at_quality';
   const scoredByRunId = new Map<string, { item: ExperimentResult; val: number }>();
-  const scoredRuns: ExperimentResult['run'][] = [];
   for (const item of eligibleRuns) {
-    const val = resolveFinalPrimaryMetric(item);
-    if (val === null) continue;
+    const val = compute
+      ? (item.run.summary_metrics?.wall_time_sec ?? item.run.diagnostics?.wall_time_sec ?? null)
+      : resolveFinalPrimaryMetric(item);
+    if (val == null || !Number.isFinite(val) || (compute && val <= 0)) continue;
     scoredByRunId.set(item.run.id, { item, val });
-    scoredRuns.push(item.run);
   }
 
   const baselineTreatmentIds = new Set(
@@ -397,7 +401,10 @@ export function findPromotableCandidateGroups(
       .filter((k): k is string => k !== null),
   );
   const retryPolicy = options.retry_policy ?? 'reject';
-  const grouped = groupRunsByTreatment(scoredRuns, options.treatment_context);
+  const grouped = groupRunsByTreatment(
+    epochResults.map(item => item.run),
+    options.treatment_context,
+  );
 
   const candidates: PromotableCandidateGroup[] = [];
   for (const group of grouped.groups) {
@@ -405,15 +412,17 @@ export function findPromotableCandidateGroups(
       continue;
     }
     const { confirmation, nonConfirmation } = splitConfirmationCohort(group.runs);
-    const cohortRuns = confirmation.length ? confirmation : nonConfirmation;
-    const resolved = resolveSeedReplicates(cohortRuns, retryPolicy);
+    const cohortRuns = confirmation.length > 0 ? confirmation : nonConfirmation;
+    const eligibleCohortRuns = cohortRuns.filter(r => scoredByRunId.has(r.id));
+    if (eligibleCohortRuns.length === 0) continue;
+    const resolved = resolveSeedReplicates(eligibleCohortRuns, retryPolicy);
     if (!resolved.ok || resolved.selected.length === 0) continue;
     const entries = resolved.selected
       .map(r => scoredByRunId.get(r.id))
       .filter((e): e is { item: ExperimentResult; val: number } => e !== undefined);
     if (entries.length === 0) continue;
-    const direction = entries[0]!.item.run.spec.direction;
-    const metric = entries[0]!.item.run.spec.metric;
+    const direction = compute ? 'minimize' : entries[0]!.item.run.spec.direction;
+    const metric = compute ? 'wall_time_sec' : entries[0]!.item.run.spec.metric;
     const sorted = [...entries].sort((a, b) => (direction === 'maximize' ? b.val - a.val : a.val - b.val));
     const groupResults = sorted.map(e => e.item);
     const gate = evaluatePromotionEligibility(

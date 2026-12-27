@@ -498,3 +498,125 @@ test('P0 #1: retry policies (failed attempt + completed retry, duplicate complet
   assert.deepEqual([...latestPolicy[0]!.run_ids].sort(), ['cand-s1-late', 'cand-s2']);
   assert.equal(latestPolicy[0]!.mean_value, 1.05);
 });
+
+test('P0 #1/#2 follow-ups: unlabelled mixing, aux-only confirmation blocking exploration fallback, null-provenance managed baseline, and compute_at_quality discovery ranking', () => {
+  const bundle = loadEvidenceBundle();
+  const template = bundle.baseline[0]!;
+
+  const baseline = [1, 2].map(seed =>
+    cloneResult(template, {
+      id: `f-base-s${seed}`,
+      seed,
+      value: 2.0,
+      step: 2,
+      source_digest: 'digest-base-f',
+      command: ['python3', 'train.py', '--lr', '0.01'],
+      purpose: 'confirmation',
+    }),
+  );
+  const policy: PromotionStudyPolicy = {
+    id: bundle.study.id,
+    protocol_epoch: 1,
+    baseline_run_ids: baseline.map(b => b.run.id),
+    promote_after_seeds: 2,
+    promote_require_ci: false,
+    metric: 'val_loss',
+    direction: 'minimize',
+  };
+
+  // 1. Explicit gate rejects mixing confirmation with unlabelled or non-confirmation runs.
+  const conf1 = cloneResult(template, {
+    id: 'f-conf-1', seed: 1, value: 1.0, step: 2,
+    source_digest: 'digest-cand-f', command: ['python3', 'train.py', '--lr', '0.05'], purpose: 'confirmation',
+  });
+  const unlabelled2 = cloneResult(template, {
+    id: 'f-unlabelled-2', seed: 2, value: 1.0, step: 2,
+    source_digest: 'digest-cand-f', command: ['python3', 'train.py', '--lr', '0.05'],
+  });
+  const ablation2 = cloneResult(template, {
+    id: 'f-ablation-2', seed: 2, value: 1.0, step: 2,
+    source_digest: 'digest-cand-f', command: ['python3', 'train.py', '--lr', '0.05'], purpose: 'ablation',
+  });
+  assert.equal(evaluatePromotionEligibility({ study: policy, candidates: [conf1, unlabelled2], baseline }).eligible, false);
+  assert.equal(evaluatePromotionEligibility({ study: policy, candidates: [conf1, ablation2], baseline }).eligible, false);
+
+  // 2. Aux-only confirmation run blocks fallback to exploration runs in findPromotableCandidateGroups.
+  const explRuns = [1, 2].map(seed =>
+    cloneResult(template, {
+      id: `f-expl-s${seed}`, seed, value: 0.9, step: 2,
+      source_digest: 'digest-aux-f', command: ['python3', 'train.py', '--lr', '0.08'], purpose: 'exploration',
+    }),
+  );
+  const auxConf = cloneResult(template, {
+    id: 'f-aux-conf-1', seed: 1, value: 0.9, step: 2,
+    source_digest: 'digest-aux-f', command: ['python3', 'train.py', '--lr', '0.08'], purpose: 'confirmation',
+  });
+  auxConf.run.summary_metrics = null;
+  auxConf.metrics = [{ name: 'aux_loss', step: 1, value: 0.5 }];
+  assert.deepEqual(
+    findPromotableCandidateGroups(policy, [...baseline, ...explRuns, auxConf]),
+    [],
+    'Aux-only confirmation run must prevent falling back to exploration runs',
+  );
+
+  // 3. Managed multi-seed baseline with null provenance must be rejected.
+  const nullBase1 = cloneResult(template, {
+    id: 'f-null-base-1', seed: 1, value: 2.0, step: 2,
+    provenance: null, command: ['python3', 'train.py', '--lr', '0.01'], purpose: 'confirmation',
+  });
+  const conf2 = cloneResult(template, {
+    id: 'f-conf-2', seed: 2, value: 1.0, step: 2,
+    source_digest: 'digest-cand-f', command: ['python3', 'train.py', '--lr', '0.05'], purpose: 'confirmation',
+  });
+  const nullBaseGate = evaluatePromotionEligibility({
+    study: policy,
+    candidates: [conf1, conf2],
+    baseline: [nullBase1, baseline[1]!],
+  });
+  assert.equal(nullBaseGate.eligible, false);
+  assert.ok(nullBaseGate.reasons.some(r => /Baseline:.*source_digest|Baseline:.*Unresolvable/i.test(r)));
+
+  // 4. Pure Evaluate discovery ranks compute_at_quality by measured wall_time_sec (minimize, units, mean).
+  const makeComputeRun = (id: string, seed: number, acc: number, wallSec: number, lr: string): ExperimentResult => {
+    const res = cloneResult(template, {
+      id, seed, value: acc, step: 2,
+      source_digest: 'digest-compute', command: ['python3', 'train.py', '--lr', lr],
+    });
+    res.run.spec.metric = 'val_acc';
+    res.run.spec.direction = 'maximize';
+    res.run.summary_metrics = { primary_final: acc, primary_best: acc, wall_time_sec: wallSec };
+    res.metrics = [{ name: 'val_acc', step: 2, value: acc }];
+    return res;
+  };
+  const compBase = [
+    makeComputeRun('cb-1', 1, 0.81, 60, '0.01'),
+    makeComputeRun('cb-2', 2, 0.81, 60, '0.01'),
+  ];
+  const fastArm = [
+    makeComputeRun('cf-1', 1, 0.82, 20, '0.05'),
+    makeComputeRun('cf-2', 2, 0.82, 30, '0.05'),
+  ];
+  const slowHighAccArm = [
+    makeComputeRun('cs-1', 1, 0.96, 40, '0.02'),
+    makeComputeRun('cs-2', 2, 0.96, 50, '0.02'),
+  ];
+  const computePolicy: PromotionStudyPolicy = {
+    id: bundle.study.id,
+    protocol_epoch: 1,
+    baseline_run_ids: compBase.map(b => b.run.id),
+    promote_after_seeds: 2,
+    promote_require_ci: false,
+    metric: 'val_acc',
+    direction: 'maximize',
+    objective: { kind: 'compute_at_quality', threshold: 0.80 },
+  };
+  const ranked = findPromotableCandidateGroups(computePolicy, [...compBase, ...slowHighAccArm, ...fastArm]);
+  assert.equal(ranked.length, 2);
+  assert.equal(ranked[0]!.metric, 'wall_time_sec');
+  assert.equal(ranked[0]!.direction, 'minimize');
+  assert.equal(ranked[0]!.mean_value, 25);
+  assert.equal(ranked[0]!.representative_run_id, 'cf-1');
+  assert.equal(ranked[1]!.metric, 'wall_time_sec');
+  assert.equal(ranked[1]!.direction, 'minimize');
+  assert.equal(ranked[1]!.mean_value, 45);
+});

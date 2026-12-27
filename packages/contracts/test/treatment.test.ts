@@ -169,4 +169,14 @@ test('groupRunsByTreatment, checkTreatmentGroupConsistency, and resolveSeedRepli
   assert.equal(latest.ok, true);
   assert.deepEqual(latest.selected.map(r => r.id), ['a1-retry', 'a2']);
   assert.deepEqual(latest.dropped_retries.map(r => r.id), ['a1']);
+
+  // Mixing confirmation with ANY unlabelled or non-confirmation run must fail.
+  const conf1 = makeRun({ id: 'conf-1', spec: { seed: 1, purpose: 'confirmation', command: ['python3', 'train.py', '--lr', '0.05'] } });
+  const unlabelled2 = makeRun({ id: 'unlabelled-2', spec: { seed: 2, command: ['python3', 'train.py', '--lr', '0.05'] } });
+  const baseline2 = makeRun({ id: 'baseline-2', spec: { seed: 2, purpose: 'baseline', command: ['python3', 'train.py', '--lr', '0.05'] } });
+  const ablation2 = makeRun({ id: 'ablation-2', spec: { seed: 2, purpose: 'ablation', command: ['python3', 'train.py', '--lr', '0.05'] } });
+
+  assert.equal(resolveSeedReplicates([conf1, unlabelled2], 'reject').ok, false);
+  assert.equal(resolveSeedReplicates([conf1, baseline2], 'reject').ok, false);
+  assert.equal(resolveSeedReplicates([conf1, ablation2], 'reject').ok, false);
 });

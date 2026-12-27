@@ -1,12 +1,19 @@
-import { objectiveValue } from '@mlstack/contracts';
+import {
+  checkTreatmentGroupConsistency,
+  computeTreatmentIdentity,
+  groupRunsByTreatment,
+  objectiveValue,
+  resolveEvidenceProvenance,
+  resolveJobKind,
+  resolveSeedReplicates,
+  splitConfirmationCohort,
+} from '@mlstack/contracts';
 import { compareObjectiveGroups } from '@mlstack/evaluate';
 import { loadExperimentResult } from './analysis.js';
 import { studyEvidence, latestDecision, replayBaseline } from './findings.js';
-import { verifiedSearchRun } from '@mlstack/engine';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
-import { resolveEvidenceProvenance, resolveJobKind } from '@mlstack/contracts';
 import {
   finalPrimaryMetric,
   findPromotableCandidates,
@@ -15,6 +22,8 @@ import {
   resolveStudyBaselineAndPromotedGroups,
   Store,
   studyBudgetUsage,
+  studyTreatmentContext,
+  verifiedSearchRun,
   type PromotableCandidate,
   type Run,
 } from '@mlstack/engine';
@@ -171,6 +180,11 @@ export function buildDecisionReportPreview(
     .filter((x): x is { run: Run; summary: DecisionReportRunSummary } => x.summary !== null);
   const completedById = new Map(completedEpochRuns.map(x => [x.run.id, x]));
 
+  const treatmentCtx = studyTreatmentContext(study);
+  const unresolvedHistory = new Map<string, string[]>();
+  const treatmentCaveats: string[] = [];
+  let candidateTreatmentBlocked = false;
+
   let candidateEntries: Array<{ run: Run; summary: DecisionReportRunSummary }> = [];
   let candidateRepId: string | null = null;
   let chosenRun: { run: Run; summary: DecisionReportRunSummary } | null = null;
@@ -204,13 +218,41 @@ export function buildDecisionReportPreview(
         candidateEntries = groups.promotedRunIds
           .map(id => completedById.get(id))
           .filter((x): x is { run: Run; summary: DecisionReportRunSummary } => !!x);
-      } else if (r.provenance?.source_digest) {
-        const siblings = completedEpochRuns.filter(
-          x => x.run.provenance?.source_digest === r.provenance!.source_digest && !baselineSet.has(x.run.id),
-        );
-        candidateEntries = siblings.some(x => x.run.id === r.id) ? siblings : [explicit];
       } else {
-        candidateEntries = [explicit];
+        const targetIdentity = computeTreatmentIdentity(r, treatmentCtx);
+        if (targetIdentity.resolvable && targetIdentity.treatment_key) {
+          const groupedSiblings = groupRunsByTreatment(
+            completedEpochRuns.filter(x => !baselineSet.has(x.run.id)).map(x => x.run),
+            treatmentCtx,
+          );
+          for (const u of groupedSiblings.unresolvable) {
+            unresolvedHistory.set(u.run.id, u.reasons);
+          }
+          const matchGroup = groupedSiblings.groups.find(g => g.treatment_key === targetIdentity.treatment_key);
+          if (matchGroup) {
+            const { confirmation, nonConfirmation } = splitConfirmationCohort(matchGroup.runs);
+            const cohort = r.spec.purpose === 'confirmation' ? confirmation : nonConfirmation;
+            const resolved = resolveSeedReplicates(cohort, 'reject');
+            if (!resolved.ok) {
+              for (const reason of resolved.reasons) {
+                if (!treatmentCaveats.includes(reason)) treatmentCaveats.push(reason);
+              }
+              candidateTreatmentBlocked = true;
+              candidateEntries = [explicit];
+            } else {
+              const siblings = resolved.selected
+                .map(run => completedById.get(run.id))
+                .filter((x): x is { run: Run; summary: DecisionReportRunSummary } => !!x);
+              candidateEntries = siblings.some(x => x.run.id === r.id) ? siblings : [explicit];
+            }
+          } else {
+            candidateEntries = [explicit];
+          }
+        } else {
+          unresolvedHistory.set(r.id, targetIdentity.unresolved_reasons);
+          candidateTreatmentBlocked = true;
+          candidateEntries = [explicit];
+        }
       }
       candidateRepId = r.id;
       chosenRun = explicit;
@@ -239,17 +281,34 @@ export function buildDecisionReportPreview(
       x => x.summary.metric === targetMetric && x.summary.direction === targetDir && !baselineSet.has(x.run.id),
     );
     const pool = nonBaseline.length > 0 ? nonBaseline : completedEpochRuns;
-    const byDigest = new Map<string, Array<{ run: Run; summary: DecisionReportRunSummary }>>();
-    for (const entry of pool) {
-      const key = entry.run.provenance?.source_digest ?? `run:${entry.run.id}`;
-      const bucket = byDigest.get(key) ?? [];
-      bucket.push(entry);
-      byDigest.set(key, bucket);
+    const poolById = new Map(pool.map(e => [e.run.id, e]));
+    const epochRunsForGrouping = runs.filter(
+      r => (r.protocol_epoch ?? 1) === epoch && (nonBaseline.length === 0 || !baselineSet.has(r.id)),
+    );
+    const groupedAll = groupRunsByTreatment(epochRunsForGrouping, treatmentCtx);
+    for (const u of groupedAll.unresolvable) {
+      if (poolById.has(u.run.id)) unresolvedHistory.set(u.run.id, u.reasons);
     }
-    const rankedGroups = [...byDigest.values()].map(entries => ({
-      entries,
-      mean: entries.reduce((acc, e) => acc + e.summary.value, 0) / entries.length,
-    }));
+    const rankedGroups: Array<{ entries: Array<{ run: Run; summary: DecisionReportRunSummary }>; mean: number }> = [];
+    for (const group of groupedAll.groups) {
+      const { confirmation, nonConfirmation } = splitConfirmationCohort(group.runs);
+      const cohortRuns = confirmation.length > 0 ? confirmation : nonConfirmation;
+      const eligibleCohortRuns = cohortRuns.filter(r => poolById.has(r.id));
+      if (eligibleCohortRuns.length === 0) continue;
+      const resolved = resolveSeedReplicates(eligibleCohortRuns, 'reject');
+      if (!resolved.ok) {
+        for (const reason of resolved.reasons) {
+          if (!treatmentCaveats.includes(reason)) treatmentCaveats.push(reason);
+        }
+        continue;
+      }
+      const entries = resolved.selected
+        .map(run => poolById.get(run.id))
+        .filter((e): e is { run: Run; summary: DecisionReportRunSummary } => !!e);
+      if (entries.length === 0) continue;
+      const mean = entries.reduce((acc, e) => acc + e.summary.value, 0) / entries.length;
+      rankedGroups.push({ entries, mean });
+    }
     rankedGroups.sort((a, b) => (targetDir === 'maximize' ? b.mean - a.mean : a.mean - b.mean));
     const bestGroup = rankedGroups[0];
     if (bestGroup) {
@@ -259,6 +318,22 @@ export function buildDecisionReportPreview(
       );
       chosenRun = sortedReps[0] ?? null;
       candidateRepId = chosenRun?.run.id ?? null;
+    }
+  }
+
+  if (candidateEntries.length > 1) {
+    const consistency = checkTreatmentGroupConsistency(
+      candidateEntries.map(e => e.run),
+      treatmentCtx,
+    );
+    if (!consistency.consistent) {
+      for (const reason of consistency.reasons) {
+        if (!treatmentCaveats.includes(reason)) treatmentCaveats.push(reason);
+      }
+      for (const rid of consistency.unresolvable_run_ids) {
+        if (!unresolvedHistory.has(rid)) unresolvedHistory.set(rid, consistency.reasons);
+      }
+      candidateTreatmentBlocked = true;
     }
   }
 
@@ -370,10 +445,20 @@ export function buildDecisionReportPreview(
     caveats.push(`Top observed candidate ${chosenRun.run.id} did not beat baseline ${baselineRun.id}; apply_command omitted.`);
   }
 
+  if (unresolvedHistory.size > 0) {
+    const ids = [...unresolvedHistory.keys()];
+    caveats.push(
+      `Unresolved treatment history for ${ids.length} run(s) (${ids.join(', ')}); excluded from treatment grouping.`,
+    );
+  }
+  for (const c of treatmentCaveats) {
+    if (!caveats.includes(c)) caveats.push(c);
+  }
+
   const evidence = studyEvidence(store, studyId);
   if (replay) caveats.push(...evidence.caveats.filter(c => !caveats.includes(c)));
   const applyCommand =
-    (!objective || !!comparison || !baselineEntries.length && !groups.baselineRunIds.length) && completeGroups && (!replay || replay.eligible) && chosenRun && chosenRun.run.worktree_branch && (beatsBaseline || Boolean(options.candidateRunId))
+    !candidateTreatmentBlocked && (!objective || !!comparison || !baselineEntries.length && !groups.baselineRunIds.length) && completeGroups && (!replay || replay.eligible) && chosenRun && chosenRun.run.worktree_branch && (beatsBaseline || Boolean(options.candidateRunId))
       ? `mlctl study apply ${studyId} --run ${chosenRun.run.id} --dialog`
       : null;
 

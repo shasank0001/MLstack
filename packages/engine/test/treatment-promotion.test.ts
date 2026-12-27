@@ -391,3 +391,96 @@ test('Engine discovery handles duplicate seeds, failed-attempt retries, and disj
   assert.equal(latestOnly.length, 1);
   assert.deepEqual([...latestOnly[0]!.run_ids].sort(), ['conf-s101-retry', 'conf-s102-ok']);
 });
+
+test('Engine follow-ups: reject unlabelled/non-confirmation mixing, block aux-only confirmation fallback, and validate null-provenance managed baselines', t => {
+  const root = makeProjectRoot(t);
+  const store = new Store(root);
+  t.after(() => store.close());
+
+  const study = seedAutonomousStudy(store, {
+    id: 'study-followups',
+    promote_after_seeds: 2,
+  });
+
+  const base1 = seedCompletedRun(store, {
+    id: 'base-s1', studyId: study.id, name: 'base-s1', seed: 1, value: 2.0,
+    source_digest: 'd'.repeat(64), command: ['python3', 'train.py', '--lr', '0.01'], purpose: 'confirmation',
+  });
+  const base2 = seedCompletedRun(store, {
+    id: 'base-s2', studyId: study.id, name: 'base-s2', seed: 2, value: 2.0,
+    source_digest: 'd'.repeat(64), command: ['python3', 'train.py', '--lr', '0.01'], purpose: 'confirmation',
+  });
+  study.root_run_id = base1.id;
+  study.baseline_run_ids = [base1.id, base2.id];
+  store.put('studies', study);
+
+  // 1. Explicit gate rejects mixing confirmation with unlabelled or non-confirmation runs.
+  const candConf1 = seedCompletedRun(store, {
+    id: 'cand-conf-1', studyId: study.id, name: 'cand-conf-1', seed: 1, value: 1.0,
+    source_digest: 'e'.repeat(64), command: ['python3', 'train.py', '--lr', '0.05'], purpose: 'confirmation',
+  });
+  const candUnlabelled2 = seedCompletedRun(store, {
+    id: 'cand-unlabelled-2', studyId: study.id, name: 'cand-unlabelled-2', seed: 2, value: 1.0,
+    source_digest: 'e'.repeat(64), command: ['python3', 'train.py', '--lr', '0.05'],
+  });
+  const candAblation2 = seedCompletedRun(store, {
+    id: 'cand-ablation-2', studyId: study.id, name: 'cand-ablation-2', seed: 2, value: 1.0,
+    source_digest: 'e'.repeat(64), command: ['python3', 'train.py', '--lr', '0.05'], purpose: 'ablation',
+  });
+  const unlabelledGate = evaluatePromotionGate(store, study.id, [candConf1.id, candUnlabelled2.id]);
+  assert.equal(unlabelledGate.eligible, false);
+  assert.ok(unlabelledGate.reasons.some(r => /confirmation/i.test(r)));
+  const ablationGate = evaluatePromotionGate(store, study.id, [candConf1.id, candAblation2.id]);
+  assert.equal(ablationGate.eligible, false);
+  assert.ok(ablationGate.reasons.some(r => /confirmation/i.test(r)));
+
+  // 2. Aux-only (unscored) confirmation run prevents exploration fallback in findPromotableCandidates.
+  const auxStudy = seedAutonomousStudy(store, { id: 'study-aux-conf', promote_after_seeds: 2 });
+  const auxBase = [10, 11].map(seed =>
+    seedCompletedRun(store, {
+      id: `aux-base-${seed}`, studyId: auxStudy.id, name: `aux-base-${seed}`, seed, value: 2.0,
+      source_digest: 'f'.repeat(64), command: ['python3', 'train.py', '--lr', '0.01'], purpose: 'confirmation',
+    }),
+  );
+  auxStudy.root_run_id = auxBase[0]!.id;
+  auxStudy.baseline_run_ids = auxBase.map(r => r.id);
+  store.put('studies', auxStudy);
+  // Two scored exploration runs that would beat baseline if fallback occurred.
+  for (const seed of [10, 11]) {
+    seedCompletedRun(store, {
+      id: `aux-expl-${seed}`, studyId: auxStudy.id, name: `aux-expl-${seed}`, seed, value: 0.9,
+      source_digest: 'f'.repeat(64), command: ['python3', 'train.py', '--lr', '0.08'], purpose: 'exploration',
+    });
+  }
+  // One completed confirmation run that only logged an auxiliary metric (no primary val_loss).
+  const auxConf = seedCompletedRun(store, {
+    id: 'aux-conf-10', studyId: auxStudy.id, name: 'aux-conf-10', seed: 10, value: 0.9,
+    source_digest: 'f'.repeat(64), command: ['python3', 'train.py', '--lr', '0.08'], purpose: 'confirmation',
+  });
+  auxConf.summary_metrics = null;
+  store.put('runs', auxConf);
+  writeFileSync(
+    join(store.state, 'runs', auxConf.id, 'metrics.snapshot.json'),
+    JSON.stringify({ schema_version: 1, metrics: [{ name: 'aux_loss', step: 1, value: 0.5 }] }),
+  );
+  assert.deepEqual(
+    findPromotableCandidates(store, auxStudy.id),
+    [],
+    'Aux-only confirmation run must block falling back to exploration runs for the same treatment',
+  );
+
+  // 3. Managed multi-seed baseline with null provenance must be rejected by explicit gate.
+  const nullBase1 = seedCompletedRun(store, {
+    id: 'null-base-1', studyId: study.id, name: 'null-base-1', seed: 1, value: 2.0,
+    source_digest: 'd'.repeat(64), command: ['python3', 'train.py', '--lr', '0.01'], purpose: 'confirmation',
+  });
+  nullBase1.provenance = null;
+  store.put('runs', nullBase1);
+  const candConf2 = seedCompletedRun(store, {
+    id: 'cand-conf-2', studyId: study.id, name: 'cand-conf-2', seed: 2, value: 1.0,
+    source_digest: 'e'.repeat(64), command: ['python3', 'train.py', '--lr', '0.05'], purpose: 'confirmation',
+  });
+  const nullBaseGate = evaluatePromotionGate(store, study.id, [candConf1.id, candConf2.id], [nullBase1.id, base2.id]);
+  assert.equal(nullBaseGate.eligible, false);
+  assert.ok(nullBaseGate.reasons.some(r => /Baseline:.*source_digest|Baseline:.*Unresolvable/i.test(r)));
+});

@@ -3469,8 +3469,8 @@ export function evaluatePromotionGate(
       if (!baseSeedResolution.ok) {
         reasons.push(...baseSeedResolution.reasons.map(r => `Baseline: ${r}`));
       }
-      const managedBaseline = loadedBaselineRuns.filter(b => !!b.provenance?.source_digest);
-      if (managedBaseline.length > 1) {
+      const managedBaseline = loadedBaselineRuns.filter(b => b.kind !== 'imported');
+      if (managedBaseline.length > 0) {
         const baseTreatment = checkTreatmentGroupConsistency(managedBaseline, treatmentCtx);
         if (!baseTreatment.consistent) {
           reasons.push(...baseTreatment.reasons.map(r => `Baseline: ${r}`));
@@ -3867,16 +3867,18 @@ export function findPromotableCandidates(
     allowBaselineEstablishment: Boolean(options?.allowBaselineEstablishment),
   };
 
-  const runs = store.list<Run>('runs').filter(r => {
+  const studyEpochRuns = store.list<Run>('runs').filter(
+    r => r.study_id === studyId && (r.protocol_epoch ?? 1) === currentEpoch,
+  );
+  const runs = studyEpochRuns.filter(r => {
     const prov = resolveEvidenceProvenance(r);
     return (
-      r.study_id === studyId && evaluationRole(r.spec) === 'validation' && r.kind === 'managed' &&
+      evaluationRole(r.spec) === 'validation' && r.kind === 'managed' &&
       r.status === 'completed' &&
       r.ingestion === 'complete' &&
       prov !== 'reported' &&
       prov !== 'imported' &&
       resolveJobKind(r.spec) !== 'eval' &&
-      (r.protocol_epoch ?? 1) === currentEpoch &&
       !!r.provenance?.source_digest &&
       (!study.config?.metric || r.spec.metric === study.config.metric) &&
       (!study.config?.direction || r.spec.direction === study.config.direction)
@@ -3884,24 +3886,24 @@ export function findPromotableCandidates(
   });
 
   const scoredByRunId = new Map<string, { run: Run; val: number }>();
-  const scoredRuns: Run[] = [];
   const compute = study.config?.objective?.kind === 'compute_at_quality';
   for (const run of runs) {
     const val = compute ? run.summary_metrics?.wall_time_sec ?? run.diagnostics?.wall_time_sec : finalPrimaryMetric(store, run);
-    if (val == null) continue;
+    if (val == null || !Number.isFinite(val) || (compute && val <= 0)) continue;
     scoredByRunId.set(run.id, { run, val });
-    scoredRuns.push(run);
   }
 
-  const grouped = groupRunsByTreatment(scoredRuns, treatmentCtx);
+  const grouped = groupRunsByTreatment(studyEpochRuns, treatmentCtx);
   const candidates: PromotableCandidate[] = [];
   for (const group of grouped.groups) {
     if (group.runs.some(r => baselineSet.has(r.id)) || baselineTreatmentIds.has(group.treatment_key)) {
       continue;
     }
     const { confirmation, nonConfirmation } = splitConfirmationCohort(group.runs);
-    const cohortRuns = confirmation.length ? confirmation : nonConfirmation;
-    const resolved = resolveSeedReplicates(cohortRuns, retryPolicy);
+    const cohortRuns = confirmation.length > 0 ? confirmation : nonConfirmation;
+    const eligibleCohortRuns = cohortRuns.filter(r => scoredByRunId.has(r.id));
+    if (eligibleCohortRuns.length === 0) continue;
+    const resolved = resolveSeedReplicates(eligibleCohortRuns, retryPolicy);
     if (!resolved.ok || resolved.selected.length === 0) continue;
     const entries = resolved.selected
       .map(r => scoredByRunId.get(r.id))
