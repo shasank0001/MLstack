@@ -21,7 +21,7 @@ The [full audit and implementation plan](docs/architecture/r6-r7-audit.md) gives
 - [ ] Reject ambiguous or incomplete proposal blocks before dispatch. Account for every entry in a valid array.
 - [ ] Persist process exit before telemetry writes. Report failures in telemetry, ingestion and publication independently.
 
-**Integration in progress.** Focused worker tests cover early stopping, source drift, archive integrity and telemetry failures on success, failure and cancellation. Keep the six items open until integration and independent review.
+**Independent review pending.** All six fixes are implemented. At `ca8906e`, type checks and 486 offline tests passed with no skips. Keep these items open until review findings are resolved.
 
 ### 2. Protect attempts and evidence before live trials
 
@@ -58,7 +58,7 @@ Start offline harnesses alongside R6. Keep live comparisons and adoption decisio
 - [ ] Compare a single researcher with an explicitly selected reviewer triggered by stagnation or a costly decision. Record acceptance, added latency, compute and verified benefit. No provider substitution.
 - [ ] Revisit remote Linux execution through ExecutionBackend only after local identity, restart, isolation and evidence tests pass. Remote approval alone does not qualify remote execution.
 
-**Offline validation (27 December 2026).** Type checks and all 452 tests passed with no skips. Live comparisons and historical model verification remain open.
+**Offline validation (27 December 2026).** Type checks and all 486 tests passed with no skips. Live comparisons and historical model verification remain open.
 
 ## Architecture improvements
 
