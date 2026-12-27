@@ -19,7 +19,7 @@ import {
 } from '@mlstack/contracts';
 import { captureRunArtifacts, selectedArtifactPath } from './artifacts.js';
 import { Store, id, now } from './store.js';
-import { saveEvidence, readEvidence, readTail } from './evidence.js';
+import { saveEvidence, readEvidence, readTail, verifyCheckpointRef } from './evidence.js';
 import { digestSourceFiles, provenance, executionDigest, projectPath, runWorkspaceRoot, validateSpec } from './provenance.js';
 import { assertSafeProjectPath } from './path-safety.js';
 import type { Run, Study } from './types.js';
@@ -637,6 +637,76 @@ export function compare(store: Store, leftId: string, rightId: string): Comparis
   return result;
 }
 
+export interface FinalistImportBindingInput {
+  study: Study;
+  spec: Pick<RunSpec, 'protocol' | 'split_role' | 'split_digest' | 'seed' | 'parent_run_id'>;
+  protocol_epoch: number;
+  source_digest?: string;
+  checkpoint_sha256?: string;
+}
+
+export interface FinalistImportBinding {
+  source_digest: string;
+  checkpoint_sha256: string | null;
+  frozen_at: string;
+}
+
+/**
+ * Shared Engine import policy enforced by both `importExternalRun` and external
+ * tracking adapters (such as MLflow): binds post-freeze imports to a frozen finalist
+ * and verifies that any recorded finalist checkpoint bytes remain intact on disk.
+ */
+export function validateFinalistImportBinding(
+  store: Store,
+  input: FinalistImportBindingInput,
+): FinalistImportBinding | undefined {
+  const { study, spec, protocol_epoch } = input;
+  if (!study.finalists) return undefined;
+  const role = evaluationRole(spec);
+  const finalist = study.finalists.runs.find(f => f.run_id === spec.parent_run_id);
+  if (role === 'validation' || study.finalists.protocol_epoch !== protocol_epoch || !finalist) {
+    throw new Error('After freeze only protected imports linked to a frozen finalist are allowed');
+  }
+  const parent = store.run(finalist.run_id);
+  if (finalist.checkpoints.length > 1 && new Set(finalist.checkpoints.map(c => c.sha256)).size > 1) {
+    throw new Error(`Frozen finalist ${finalist.run_id} has ambiguous checkpoint hashes`);
+  }
+  const checkpoint = finalist.checkpoints[0]?.sha256;
+  if (
+    parent.provenance?.source_digest !== finalist.source_digest ||
+    input.source_digest !== finalist.source_digest ||
+    input.checkpoint_sha256 !== checkpoint ||
+    parent.spec.protocol.dataset !== spec.protocol.dataset ||
+    (spec.seed ?? null) !== finalist.seed
+  ) {
+    throw new Error('Protected import does not match frozen source, checkpoint, dataset or seed');
+  }
+  for (const ckpt of finalist.checkpoints) {
+    const state = verifyCheckpointRef(store, ckpt);
+    if (state !== 'verified') {
+      throw new Error(`Frozen finalist ${finalist.run_id} checkpoint is ${state} on disk: ${ckpt.path}`);
+    }
+  }
+  return {
+    source_digest: finalist.source_digest,
+    checkpoint_sha256: checkpoint ?? null,
+    frozen_at: study.finalists.frozen_at,
+  };
+}
+
+/** Record protected split access (`holdout` / `test`) inside an active import transaction. */
+export function recordProtectedImportEvalPeek(store: Store, run: Pick<Run, 'id' | 'spec'>): void {
+  const role = evaluationRole(run.spec);
+  if (role !== 'validation') {
+    store.recordEvalPeek(
+      run.spec.protocol.dataset ?? 'unknown',
+      run.spec.split_digest ?? run.spec.protocol.split ?? 'unknown',
+      role,
+      run.id,
+    );
+  }
+}
+
 /**
  * Validate and persist an externally supplied or historical experiment run into `ledger.db`
  * with explicit `evidence_provenance` (`reported` | `imported` | `reproduced`) and immutable
@@ -654,20 +724,14 @@ export function importExternalRun(store: Store, studyId: string, input: unknown)
     createdAt,
     defaultProtocolEpoch: study.protocol_epoch ?? 1,
   });
-  const role = evaluationRole(baseRecord.spec);
-  const checkSelection = (fresh: Study) => {
-    if (!fresh.finalists) return;
-    const finalist = fresh.finalists.runs.find(f => f.run_id === baseRecord.parent_run_id);
-    if (role === 'validation' || fresh.finalists.protocol_epoch !== baseRecord.protocol_epoch || !finalist)
-      throw new Error('After freeze only protected imports linked to a frozen finalist are allowed');
-    const parent = store.run(finalist.run_id);
-    const checkpoint = finalist.checkpoints[0]?.sha256;
-    if (parent.provenance?.source_digest !== finalist.source_digest ||
-        validated.source_digest !== finalist.source_digest || validated.checkpoint_sha256 !== checkpoint ||
-        parent.spec.protocol.dataset !== baseRecord.spec.protocol.dataset || (baseRecord.spec.seed ?? null) !== finalist.seed)
-      throw new Error('Protected import does not match frozen source, checkpoint, dataset or seed');
-    return { source_digest: finalist.source_digest, checkpoint_sha256: checkpoint ?? null, frozen_at: fresh.finalists.frozen_at };
-  };
+  const checkSelection = (fresh: Study) =>
+    validateFinalistImportBinding(store, {
+      study: fresh,
+      spec: baseRecord.spec,
+      protocol_epoch: baseRecord.protocol_epoch ?? 1,
+      source_digest: validated.source_digest,
+      checkpoint_sha256: validated.checkpoint_sha256,
+    });
   checkSelection(study);
   const doc = validateMetrics({ schema_version: 1, metrics });
   const dir = runDirectory(store, runId);
@@ -689,9 +753,7 @@ export function importExternalRun(store: Store, studyId: string, input: unknown)
     const binding = checkSelection(store.study(studyId));
     if (binding) run.final_evaluation = binding;
     store.put('runs', run);
-    if (role !== 'validation') {
-      store.recordEvalPeek(run.spec.protocol.dataset ?? 'unknown', run.spec.split_digest ?? run.spec.protocol.split ?? 'unknown', role, run.id);
-    }
+    recordProtectedImportEvalPeek(store, run);
     store.event('run.imported', run.id, {
       study_id: studyId,
       evidence_provenance: run.evidence_provenance,

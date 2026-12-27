@@ -19,11 +19,21 @@ export class TrackioTelemetrySink implements TelemetrySink {
   async publish(store: Store, runId: string): Promise<SinkPublishResult> {
     const run = store.run(runId);
     const study = store.study(run.study_id);
+    let points: ReturnType<typeof metricPoints> = [];
+    if (run.ingestion === 'complete') {
+      try {
+        points = metricPoints(store, run);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        return {
+          sink: this.name,
+          ok: false,
+          error: `Trackio publication aborted: unreadable metric evidence for ${run.id}: ${message}`,
+        };
+      }
+    }
     const py = helperPython({ kind: 'trackio', root: store.root, python: this.options.python });
     const helper = fileURLToPath(new URL('../../../python/trackio_helper.py', import.meta.url));
-    const points = run.ingestion === 'complete' ? (() => {
-      try { return metricPoints(store, run); } catch { return []; }
-    })() : [];
     const payload = {
       project: this.options.project ?? store.project.name ?? 'mlstack',
       run_id: run.id,

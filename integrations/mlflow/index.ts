@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { validateMetrics, type MetricsDocument, type RunSpec } from '@mlstack/contracts';
@@ -8,11 +8,13 @@ import {
   id,
   metricPoints,
   now,
+  recordProtectedImportEvalPeek,
   registerBuiltinSinkFactory,
   registerTelemetrySink,
   runDirectory,
   saveEvidence,
   Store,
+  validateFinalistImportBinding,
   verifyCapture,
   type Run,
   type SinkPublishResult,
@@ -77,28 +79,172 @@ export async function syncMlflow(store: Store, runId: string): Promise<Run> {
   }
 }
 
-export async function importMlflow(store: Store, studyId: string, uri: string, externalId: string, details: Pick<RunSpec, 'name' | 'metric' | 'direction' | 'protocol'>, options: { refresh?: boolean } = {}): Promise<Run> {
-  store.study(studyId);
+export type MlflowImportDetails = Pick<RunSpec, 'name' | 'metric' | 'direction' | 'protocol'> &
+  Partial<Pick<RunSpec, 'seed' | 'split_digest' | 'split_role' | 'parent_run_id'>>;
+
+export interface MlflowImportOptions {
+  refresh?: boolean;
+  protocol_epoch?: number;
+  source_digest?: string;
+  checkpoint_sha256?: string;
+  /** Optional helper transport override (defaults to `helper`). */
+  fetchRun?: (store: Store, request: unknown) => Promise<Record<string, any>>;
+}
+
+export async function importMlflow(
+  store: Store,
+  studyId: string,
+  uri: string,
+  externalId: string,
+  details: MlflowImportDetails,
+  options: MlflowImportOptions = {},
+): Promise<Run> {
+  const study = store.study(studyId);
   if (!uri || !externalId) throw new Error('Tracking URI and external run ID are required');
-  const duplicate = store.list<Run>('runs').reverse().find(run => run.kind === 'imported' && run.mlflow?.uri === uri && run.mlflow.run_id === externalId);
+  for (const [field, value] of [
+    ['source_digest', options.source_digest],
+    ['checkpoint_sha256', options.checkpoint_sha256],
+  ] as const) {
+    if (value !== undefined && (typeof value !== 'string' || !/^[a-f0-9]{64}$/.test(value))) {
+      throw new Error(`${field} must be a lowercase SHA-256 digest`);
+    }
+  }
+  if (details.parent_run_id) store.run(details.parent_run_id);
+
+  const spec: RunSpec = {
+    name: details.name,
+    metric: details.metric,
+    direction: details.direction,
+    protocol: details.protocol,
+    command: ['<imported: command unknown>'],
+    timeout_seconds: 1,
+    ...(details.seed !== undefined ? { seed: details.seed } : {}),
+    ...(details.split_digest !== undefined ? { split_digest: details.split_digest } : {}),
+    ...(details.split_role !== undefined ? { split_role: details.split_role } : {}),
+    ...(details.parent_run_id !== undefined ? { parent_run_id: details.parent_run_id } : {}),
+  };
+  const protocolEpoch = options.protocol_epoch ?? study.protocol_epoch ?? 1;
+
+  const findStudyDuplicate = (): Run | undefined =>
+    store
+      .runsForStudy(studyId)
+      .reverse()
+      .find(run => run.kind === 'imported' && run.mlflow?.uri === uri && run.mlflow.run_id === externalId);
+
+  const duplicate = findStudyDuplicate();
   if (duplicate && !options.refresh) return duplicate;
-  const result = await helper(store, { operation: 'import', uri, run_id: externalId });
+
+  validateFinalistImportBinding(store, {
+    study,
+    spec,
+    protocol_epoch: protocolEpoch,
+    source_digest: options.source_digest,
+    checkpoint_sha256: options.checkpoint_sha256,
+  });
+
+  const fetchFn = options.fetchRun ?? helper;
+  const result = await fetchFn(store, { operation: 'import', uri, run_id: externalId });
   const document = result.document as MetricsDocument;
   if (document.metrics.length) validateMetrics(document);
-  const run: Run = {
-    id: id('run'), study_id: studyId, kind: 'imported',
-    spec: { ...details, command: ['<imported: command unknown>'], timeout_seconds: 1 }, provenance: null,
-    status: result.status === 'FINISHED' ? 'completed' : result.status === 'FAILED' ? 'failed' : result.status === 'KILLED' ? 'cancelled' : 'unknown',
-    ingestion: document.metrics.length ? 'complete' : 'not_available', ingestion_error: null,
-    import_source: { uri, run_id: externalId, captured_at: now(), ...(duplicate ? { previous_snapshot_id: duplicate.id } : {}), artifact_uri: result.artifact_uri },
-    approval_digest: null, approved_at: null, created_at: now(), mlflow: { uri, run_id: externalId }, mlflow_error: null,
-  };
-  const dir = runDirectory(store, run.id); mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, 'metrics.snapshot.json'), JSON.stringify(document, null, 2));
-  writeFileSync(join(dir, 'import.snapshot.json'), JSON.stringify({ ...result, source_uri: uri, captured_at: now() }, null, 2));
-  if (document.metrics.length) run.metrics_evidence = saveEvidence(store, run.id, 'metrics', document);
-  store.transaction(() => { store.put('runs', run); store.event('run.imported', run.id, { source_uri: uri, source_run_id: externalId, refresh: !!options.refresh, previous_snapshot_id: duplicate?.id }); });
-  return run;
+
+  const runId = id('run');
+  const createdAt = now();
+  const dir = runDirectory(store, runId);
+  const primaryPts = document.metrics
+    .filter(p => p.name === spec.metric)
+    .sort((a, b) => a.step - b.step);
+  const primaryFinal = primaryPts.at(-1)?.value ?? null;
+  const primaryBest = primaryPts.length > 0
+    ? (spec.direction === 'maximize'
+      ? Math.max(...primaryPts.map(p => p.value))
+      : Math.min(...primaryPts.map(p => p.value)))
+    : null;
+
+  let committed: Run | undefined;
+  let returnedExisting = false;
+  try {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'metrics.snapshot.json'), JSON.stringify(document, null, 2));
+    writeFileSync(join(dir, 'import.snapshot.json'), JSON.stringify({ ...result, source_uri: uri, captured_at: createdAt }, null, 2));
+    const metricsEvidence = document.metrics.length ? saveEvidence(store, runId, 'metrics', document) : undefined;
+
+    committed = store.transaction(() => {
+      const freshStudy = store.study(studyId);
+      const latestDuplicate = findStudyDuplicate();
+      if (latestDuplicate && !options.refresh) {
+        returnedExisting = true;
+        return latestDuplicate;
+      }
+      const binding = validateFinalistImportBinding(store, {
+        study: freshStudy,
+        spec,
+        protocol_epoch: protocolEpoch,
+        source_digest: options.source_digest,
+        checkpoint_sha256: options.checkpoint_sha256,
+      });
+      const run: Run = {
+        id: runId,
+        study_id: studyId,
+        kind: 'imported',
+        evidence_provenance: 'imported',
+        spec,
+        provenance: null,
+        status:
+          result.status === 'FINISHED'
+            ? 'completed'
+            : result.status === 'FAILED'
+              ? 'failed'
+              : result.status === 'KILLED'
+                ? 'cancelled'
+                : 'unknown',
+        ingestion: document.metrics.length ? 'complete' : 'not_available',
+        ingestion_error: null,
+        parent_run_id: details.parent_run_id ?? null,
+        protocol_epoch: protocolEpoch,
+        ...(document.metrics.length
+          ? { summary_metrics: { primary_final: primaryFinal, primary_best: primaryBest, wall_time_sec: null } }
+          : {}),
+        ...(metricsEvidence ? { metrics_evidence: metricsEvidence } : {}),
+        ...(binding ? { final_evaluation: binding } : {}),
+        import_source: {
+          uri,
+          run_id: externalId,
+          captured_at: createdAt,
+          ...(latestDuplicate ? { previous_snapshot_id: latestDuplicate.id } : {}),
+          ...(typeof result.artifact_uri === 'string' ? { artifact_uri: result.artifact_uri } : {}),
+        },
+        approval_digest: null,
+        approved_at: null,
+        created_at: createdAt,
+        mlflow: { uri, run_id: externalId },
+        mlflow_error: null,
+      };
+      store.put('runs', run);
+      recordProtectedImportEvalPeek(store, run);
+      const revisionDigest =
+        result.tags &&
+        typeof result.tags === 'object' &&
+        typeof (result.tags as Record<string, unknown>)['mlstack.revision_digest'] === 'string'
+          ? ((result.tags as Record<string, unknown>)['mlstack.revision_digest'] as string)
+          : undefined;
+      store.event('run.imported', run.id, {
+        study_id: studyId,
+        evidence_provenance: run.evidence_provenance,
+        source_uri: uri,
+        source_run_id: externalId,
+        status: run.status,
+        ...(revisionDigest ? { revision_digest: revisionDigest } : {}),
+        refresh: !!options.refresh,
+        previous_snapshot_id: latestDuplicate?.id,
+      });
+      return run;
+    });
+  } finally {
+    if (!committed || returnedExisting) {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+  return committed;
 }
 
 export class MlflowTelemetrySink implements TelemetrySink {

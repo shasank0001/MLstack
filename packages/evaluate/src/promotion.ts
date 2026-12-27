@@ -14,7 +14,7 @@ import {
   type TreatmentRetryPolicy,
 } from '@mlstack/contracts';
 import { compareObjectiveGroups, objectiveResult } from './objective.js';
-import { compareExperimentGroups, resolveFinalPrimaryMetric } from './compare.js';
+import { compareExperimentGroups } from './compare.js';
 import type {
   AggregationPoint,
   ExperimentResult,
@@ -43,6 +43,43 @@ function addWarning(
 ): void {
   if (!warningCodes.includes(code)) warningCodes.push(code);
   if (!warnings.includes(message)) warnings.push(message);
+}
+
+/**
+ * Extract the final primary metric strictly from verified/readable metric points,
+ * never trusting a cached `summary_metrics` value when evidence is unreadable or absent.
+ */
+function readableFinalPrimaryMetric(item: ExperimentResult): number | null {
+  const { run } = item;
+  if (run.ingestion !== 'complete') return null;
+  if (item.metrics_error) return null;
+  const pts = (item.metrics ?? [])
+    .filter(p => p.name === run.spec.metric)
+    .sort((a, b) => a.step - b.step);
+  if (pts.length === 0) return null;
+  if (pts.some(p => typeof p.value !== 'number' || !Number.isFinite(p.value))) return null;
+  return pts.at(-1)!.value;
+}
+
+function withReadablePrimarySummary(item: ExperimentResult, primary: number): ExperimentResult {
+  return {
+    ...item,
+    run: {
+      ...item.run,
+      summary_metrics: {
+        primary_final: primary,
+        primary_best: item.run.summary_metrics?.primary_best ?? primary,
+        wall_time_sec: item.run.summary_metrics?.wall_time_sec ?? null,
+      },
+    },
+  };
+}
+
+function checkStartupVerification(run: ExperimentResult['run'], reasons: string[]): void {
+  const status = run.startup_check_report?.status;
+  if ((run.spec.startup_check?.enabled || run.startup_check_report) && status !== 'verified') {
+    reasons.push(`Unverified implementation: ${run.id}${status ? ` (${status})` : ''}`);
+  }
 }
 
 /**
@@ -141,14 +178,25 @@ export function evaluatePromotionEligibility(
     }
   }
   const all = [...uniqueCandidates, ...uniqueBaseline];
+  const readablePrimaryById = new Map<string, number | null>();
   for (const item of all) {
     const r = item.run;
     if (evaluationRole(r.spec) !== 'validation') reasons.push('Protected split cannot influence promotion: ' + r.id);
-    if ((r.spec.startup_check?.enabled || r.startup_check_report) && r.startup_check_report?.status !== 'verified')
-      reasons.push('Unverified implementation: ' + r.id);
+    checkStartupVerification(r, reasons);
+    if (item.metrics_error) {
+      reasons.push(`Metric evidence unreadable for ${r.id}: ${item.metrics_error}`);
+    }
+    const readablePrimary = readableFinalPrimaryMetric(item);
+    readablePrimaryById.set(r.id, readablePrimary);
     if (study.objective) {
       if (r.spec.metric !== study.metric || r.spec.direction !== study.direction) reasons.push('Objective metric mismatch: ' + r.id);
-      try { objectiveResult(item, study.objective); } catch (error) { reasons.push((error as Error).message); }
+      if (!item.metrics_error) {
+        if (readablePrimary === null) {
+          reasons.push(`Primary metric unavailable for ${r.id}`);
+        } else {
+          try { objectiveResult(withReadablePrimarySummary(item, readablePrimary), study.objective); } catch (error) { reasons.push((error as Error).message); }
+        }
+      }
     }
   }
   if (input.strict_auto && !study.allow_budget_mismatch && new Set(all.map(x => x.run.spec.timeout_seconds)).size > 1)
@@ -169,6 +217,12 @@ export function evaluatePromotionEligibility(
 
   let delta: number | null = null;
   if (isBaselineEstablishment) {
+    for (const item of uniqueCandidates) {
+      if (!item.metrics_error && (readablePrimaryById.get(item.run.id) ?? null) === null) {
+        const msg = `Primary metric unavailable for ${item.run.id}`;
+        if (!reasons.includes(msg)) reasons.push(msg);
+      }
+    }
     addWarning(
       warnings,
       warningCodes,
@@ -205,7 +259,12 @@ export function evaluatePromotionEligibility(
 
   if (!isBaselineEstablishment && uniqueBaseline.length > 0 && reasons.length === 0) {
     try {
-      const cmp = study.objective ? compareObjectiveGroups(uniqueBaseline, uniqueCandidates, study.objective)
+      const cmp = study.objective
+        ? compareObjectiveGroups(
+            uniqueBaseline.map(b => withReadablePrimarySummary(b, readablePrimaryById.get(b.run.id)!)),
+            uniqueCandidates.map(c => withReadablePrimarySummary(c, readablePrimaryById.get(c.run.id)!)),
+            study.objective,
+          )
         : input.comparison ?? compareExperimentGroups(uniqueBaseline, uniqueCandidates, input.compareOptions);
       const maxObservableN = Math.min(uniqueBaseline.length, uniqueCandidates.length);
       if (cmp.compatibility !== 'comparable') {
@@ -389,9 +448,11 @@ export function findPromotableCandidateGroups(
   const compute = study.objective?.kind === 'compute_at_quality';
   const scoredByRunId = new Map<string, { item: ExperimentResult; val: number }>();
   for (const item of eligibleRuns) {
+    const readablePrimary = readableFinalPrimaryMetric(item);
+    if (readablePrimary === null) continue;
     const val = compute
       ? (item.run.summary_metrics?.wall_time_sec ?? item.run.diagnostics?.wall_time_sec ?? null)
-      : resolveFinalPrimaryMetric(item);
+      : readablePrimary;
     if (val == null || !Number.isFinite(val) || (compute && val <= 0)) continue;
     scoredByRunId.set(item.run.id, { item, val });
   }
