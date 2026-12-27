@@ -49,7 +49,8 @@ The [full audit and implementation plan](docs/architecture/r6-r7-audit.md) gives
 - [ ] Verify Lightning and Hugging Face Trainer callbacks and provenance-preserving TensorBoard and MLflow imports.
 - [ ] Exercise worker and daemon loss, delayed acknowledgements, malformed proposals, source drift, unavailable GPUs, full disks, corrupt checkpoints and sink failures. Use targeted mutations to prove critical checks fail.
 - [x] Test schema 2 and 3 upgrades on disposable fixture copies, interrupted migration, backup and restore, newer-schema refusal and offline replay. Preserve IDs, decisions and digests. Never infer grants from legacy state.
-- [ ] Verify global CLI install, upgrade, offline replay and removal on clean Linux. Record skipped checks, limitations and the decision on rc.2 and stable release.
+- [x] Verify global CLI install, upgrade, offline replay and removal on [clean Linux](docs/validation-v2.md#clean-linux-cli-rehearsal). All 33 checks passed with two version labels on one build. [Historical recovery](docs/validation-v2.md#ledger-refusal-and-migration-rehearsal) also passed on three copied ledgers.
+- [ ] Repeat the CLI upgrade with distinct release builds and qualify Desktop packages before release.
 
 **[Release gate](docs/validation-v2.md#r6-release-assessment) remains open.** Require zero unauthorized or duplicate launches, no silent loss of inputs and no regression in protected evaluation. Separate software checks from evidence about model quality.
 

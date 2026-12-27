@@ -181,8 +181,8 @@ At `8daa6dd`, `npm run check` passed, `npm test` passed all 621 tests with no sk
 | Zero unauthorized or duplicate launches | Reconcile all proposals, approvals and jobs, including retries after worker or daemon loss. Report both counts and coverage. |
 | No silent loss of inputs | Compare intended inputs with observed startup settings and captured artifacts. Deliberately omit a setting and corrupt a checkpoint to verify detection. |
 | Protected evaluation | Repeat the isolated refusal and aggregate-only import checks with the authorized trial evaluator and its pinned inputs. |
-| Upgrade and recovery | Repeat the [fixture rehearsal](#ledger-refusal-and-migration-rehearsal) on disposable copies of historical ledgers before release. Workbench registry tests cover a different database. |
-| Linux distribution | Record clean installation, upgrade, offline replay and removal of the packaged CLI outside the source checkout. |
+| Upgrade and recovery | Historical copies passed the [recovery rehearsal](#ledger-refusal-and-migration-rehearsal). Repeat if the schema or migration changes. Workbench registry tests cover a different database. |
+| Linux distribution | Repeat the [CLI rehearsal](#clean-linux-cli-rehearsal) with distinct release builds. Desktop packages remain unqualified. |
 
 A missing observation leaves the corresponding check open. Record the revision, fixture, command and outcome for each check before recommending a release.
 
@@ -203,7 +203,17 @@ node_modules/.bin/tsc
 node --test packages/engine/dist/test/{r6-attempt-protection,r6-evidence-parity,r6-ledger-migration,post-exit-recovery}.test.js dist/test/{r6-protected-eval-rehearsal,r6-fault-injection}.test.js
 ```
 
-The crash tests cover process termination on Linux. Power loss and historical production ledgers remain untested in this rehearsal.
+At `1786abd`, a second rehearsal used disposable copies of three historical ledgers with empty WAL files. The demo bundle used schema 2 (4 runs, 53 events). Study 4 and Study 5 used schema 3 (33 and 26 runs, 514 and 513 events). For each ledger, copy the database into a private temporary backup, verify its digest and create three independent working copies. Kill the writable Store process immediately before commit on one copy and immediately after commit on another. Restore the third directly from backup. Reopen each with writable and snapshot Stores.
+
+All nine cases passed SQLite integrity checks. Before commit the original schema remained visible. After commit and on retry the schema was 3. Studies, runs, jobs, comparisons, events, evaluation access records and metadata other than the schema version matched the original rows. The original database, WAL and shared memory file digests were unchanged. These checks cover process termination, not power loss or model provenance.
+
+### Clean Linux CLI rehearsal
+
+At `1786abd`, [all 33 CLI checks](validation-v2/r6-linux-cli.json) passed on Debian 13 x64 in a disposable non-root container with networking disabled, no capabilities, a read-only root filesystem and executable temporary storage. The local `python:3.12-slim` image ID was `sha256:a33c10a97f11005523814c6eee013986119fe41f3122f444518117536675c8e1`. Only Node 22.23.5, npm 10.9.9, the verifier and the two tarballs were streamed into the container. No source checkout or existing npm cache was mounted.
+
+Build both tarballs with `scripts/pack-cli.mjs --out-dir <temporary-directory> --version <version>`. Run `node verify-linux-package.mjs --tarball mlstack-2.0.0-rc.1.tgz --upgrade-tarball mlstack-2.0.0-rc.2.tgz` inside the isolated environment. The upgrade retained project, study and run IDs. Uninstall and reinstall preserved the logical ledger and all five evidence file digests.
+
+Both version labels used the same code. This checks package replacement and replay only. AppImage and Debian desktop packages were skipped. The live daemon, GUI, Electron IPC and GPU execution were outside scope. Keep rc.2 and stable pending distinct release builds and live qualification.
 
 ## R6 Study 4 checkpoint inventory
 

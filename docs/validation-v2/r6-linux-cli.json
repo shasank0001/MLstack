@@ -1,0 +1,457 @@
+{
+  "verifier": "verify-linux-package.mjs",
+  "started_at": "2026-12-27T17:00:18.040Z",
+  "node_version": "v22.23.5",
+  "platform": "linux",
+  "arch": "x64",
+  "tarballs": {
+    "primary": {
+      "path": "/tmp/mlstack-2.0.0-rc.1.tgz",
+      "sha256": "93219c42498a730c162d018791fb32c43bc763177c4c7192f8a7a045d3409e54",
+      "size_bytes": 5457887
+    },
+    "upgrade": {
+      "path": "/tmp/mlstack-2.0.0-rc.2.tgz",
+      "sha256": "dda77aaff1e151f43b26225bb4a121a2f4b80492f5d150ecf61e56fe24323dea",
+      "size_bytes": 5457887
+    }
+  },
+  "steps": [
+    {
+      "name": "install-primary",
+      "status": "pass",
+      "started_at": "2026-12-27T17:00:18.055Z",
+      "duration_ms": 1145,
+      "detail": {
+        "version": "2.0.0-rc.1",
+        "prefix": "/tmp/mlstack-verify-RA0JaT/prefix"
+      }
+    },
+    {
+      "name": "bins-exist",
+      "status": "pass",
+      "started_at": "2026-12-27T17:00:19.200Z",
+      "duration_ms": 0,
+      "detail": {
+        "bins": [
+          {
+            "name": "mlstack",
+            "path": "/tmp/mlstack-verify-RA0JaT/prefix/bin/mlstack"
+          },
+          {
+            "name": "mlctl",
+            "path": "/tmp/mlstack-verify-RA0JaT/prefix/bin/mlctl"
+          },
+          {
+            "name": "mlstackd",
+            "path": "/tmp/mlstack-verify-RA0JaT/prefix/bin/mlstackd"
+          }
+        ]
+      }
+    },
+    {
+      "name": "mlstack-help",
+      "status": "pass",
+      "started_at": "2026-12-27T17:00:19.200Z",
+      "duration_ms": 115,
+      "detail": {
+        "bytes": 5022
+      }
+    },
+    {
+      "name": "mlctl-help",
+      "status": "pass",
+      "started_at": "2026-12-27T17:00:19.315Z",
+      "duration_ms": 104,
+      "detail": {
+        "bytes": 5022
+      }
+    },
+    {
+      "name": "mlctl-doctor",
+      "status": "pass",
+      "started_at": "2026-12-27T17:00:19.419Z",
+      "duration_ms": 147,
+      "detail": {
+        "keys": [
+          "machine",
+          "project",
+          "git",
+          "gpu",
+          "sandbox",
+          "isolation_assessment",
+          "python",
+          "remote_approval",
+          "daemon"
+        ]
+      }
+    },
+    {
+      "name": "mlstackd-resolves",
+      "status": "pass",
+      "started_at": "2026-12-27T17:00:19.566Z",
+      "duration_ms": 202,
+      "detail": {
+        "bin_path": "/tmp/mlstack-verify-RA0JaT/prefix/bin/mlstackd",
+        "daemon_dist": "/tmp/mlstack-verify-RA0JaT/prefix/lib/node_modules/mlstack/node_modules/@mlstack/daemon/dist/bin.js",
+        "esm_import_ok": true,
+        "cli_status": 1
+      }
+    },
+    {
+      "name": "python-helpers",
+      "status": "pass",
+      "started_at": "2026-12-27T17:00:19.768Z",
+      "duration_ms": 0,
+      "detail": {
+        "helpers": [
+          "./python/mlstack_log.py",
+          "./python/mlstack_callbacks.py",
+          "./python/tensorboard_helper.py",
+          "./python/dataset_inspect.py",
+          "./python/mlflow_helper.py",
+          "./python/trackio_helper.py",
+          "./node_modules/@mlstack/engine/python/mlstack_log.py"
+        ]
+      }
+    },
+    {
+      "name": "skills-resolve",
+      "status": "pass",
+      "started_at": "2026-12-27T17:00:19.768Z",
+      "duration_ms": 100,
+      "detail": {
+        "skill_path": "./skills/ml-research/SKILL.md",
+        "profiles": {
+          "profiles": [
+            {
+              "name": "researcher",
+              "directory": "/tmp/mlstack-verify-RA0JaT/prefix/lib/node_modules/mlstack/profiles/researcher"
+            },
+            {
+              "name": "perf-optimizer",
+              "directory": "/tmp/mlstack-verify-RA0JaT/prefix/lib/node_modules/mlstack/profiles/perf-optimizer"
+            },
+            {
+              "name": "data-curator",
+              "directory": "/tmp/mlstack-verify-RA0JaT/prefix/lib/node_modules/mlstack/profiles/data-curator"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "profiles-resolve",
+      "status": "pass",
+      "started_at": "2026-12-27T17:00:19.868Z",
+      "duration_ms": 105,
+      "detail": {
+        "profile_path": "./profiles/researcher/profile.yaml"
+      }
+    },
+    {
+      "name": "workflows-resolve",
+      "status": "pass",
+      "started_at": "2026-12-27T17:00:19.973Z",
+      "duration_ms": 106,
+      "detail": {
+        "bytes": 1443
+      }
+    },
+    {
+      "name": "worker-resolves",
+      "status": "pass",
+      "started_at": "2026-12-27T17:00:20.079Z",
+      "duration_ms": 61,
+      "detail": {
+        "root_worker": "./dist/src/worker.js",
+        "worker": "./node_modules/@mlstack/engine/dist/worker.js",
+        "supervisor": "./dist/src/supervisor.js",
+        "resolved_python_dir": "<prefix>/lib/node_modules/mlstack/node_modules/@mlstack/engine/python"
+      }
+    },
+    {
+      "name": "integrations-hosts-discover",
+      "status": "pass",
+      "started_at": "2026-12-27T17:00:20.140Z",
+      "duration_ms": 108,
+      "detail": {
+        "host": "antigravity",
+        "files_count": 21,
+        "skills_count": 7
+      }
+    },
+    {
+      "name": "workbench-static",
+      "status": "pass",
+      "started_at": "2026-12-27T17:00:20.248Z",
+      "duration_ms": 0,
+      "detail": {
+        "present": true,
+        "index": "./apps/workbench/dist/web/index.html"
+      }
+    },
+    {
+      "name": "project-init",
+      "status": "pass",
+      "started_at": "2026-12-27T17:00:20.248Z",
+      "duration_ms": 106,
+      "detail": {
+        "project": {
+          "id": "project-5e0bdfc0-082",
+          "name": "project",
+          "root_at_creation": "/tmp/mlstack-verify-RA0JaT/project",
+          "created_at": "2026-12-27T17:00:20.340Z"
+        },
+        "ledger": "/tmp/mlstack-verify-RA0JaT/project/.mlstack/ledger.db"
+      }
+    },
+    {
+      "name": "study-create",
+      "status": "pass",
+      "started_at": "2026-12-27T17:00:20.354Z",
+      "duration_ms": 104,
+      "detail": {
+        "study_id": "study-c20a5075-b1a",
+        "title": "Packaging Verification Study"
+      }
+    },
+    {
+      "name": "run-import",
+      "status": "pass",
+      "started_at": "2026-12-27T17:00:20.458Z",
+      "duration_ms": 101,
+      "detail": {
+        "run_id": "run-a3716851-f67",
+        "name": "packaging-verifier-baseline"
+      }
+    },
+    {
+      "name": "study-adopt-baseline",
+      "status": "pass",
+      "started_at": "2026-12-27T17:00:20.559Z",
+      "duration_ms": 108,
+      "detail": {
+        "study_id": "study-c20a5075-b1a",
+        "root_run_id": "run-a3716851-f67"
+      }
+    },
+    {
+      "name": "offline-replay-status",
+      "status": "pass",
+      "started_at": "2026-12-27T17:00:20.667Z",
+      "duration_ms": 102,
+      "detail": {
+        "runs_count": 1,
+        "studies": 1,
+        "run_status_counts": {
+          "active": 0,
+          "proposed": 0,
+          "completed": 1,
+          "failed": 0,
+          "cancelled": 0,
+          "unknown": 0
+        }
+      }
+    },
+    {
+      "name": "offline-replay-study-show",
+      "status": "pass",
+      "started_at": "2026-12-27T17:00:20.769Z",
+      "duration_ms": 106,
+      "detail": {
+        "study_id": "study-c20a5075-b1a",
+        "status": "active"
+      }
+    },
+    {
+      "name": "offline-replay-report",
+      "status": "pass",
+      "started_at": "2026-12-27T17:00:20.875Z",
+      "duration_ms": 118,
+      "detail": {
+        "study_id": "study-c20a5075-b1a",
+        "reports_count": 0
+      }
+    },
+    {
+      "name": "evidence-capture-pre-upgrade",
+      "status": "pass",
+      "started_at": "2026-12-27T17:00:20.993Z",
+      "duration_ms": 1,
+      "detail": {
+        "project_id": "project-5e0bdfc0-082",
+        "study_ids": [
+          "study-c20a5075-b1a"
+        ],
+        "run_ids": [
+          "run-a3716851-f67"
+        ],
+        "decision_events": 1,
+        "evidence_files_hashed": 5
+      }
+    },
+    {
+      "name": "global-upgrade",
+      "status": "pass",
+      "started_at": "2026-12-27T17:00:20.994Z",
+      "duration_ms": 1090,
+      "detail": {
+        "from": "2.0.0-rc.1",
+        "to": "2.0.0-rc.2"
+      }
+    },
+    {
+      "name": "upgrade-version-check",
+      "status": "pass",
+      "started_at": "2026-12-27T17:00:22.084Z",
+      "duration_ms": 0,
+      "detail": {
+        "version": "2.0.0-rc.2"
+      }
+    },
+    {
+      "name": "post-upgrade-bins",
+      "status": "pass",
+      "started_at": "2026-12-27T17:00:22.084Z",
+      "duration_ms": 203,
+      "detail": {
+        "ok": true
+      }
+    },
+    {
+      "name": "post-upgrade-offline-replay",
+      "status": "pass",
+      "started_at": "2026-12-27T17:00:22.287Z",
+      "duration_ms": 315,
+      "detail": {
+        "project": "project-5e0bdfc0-082",
+        "study_ids": [
+          "study-c20a5075-b1a"
+        ],
+        "runs_count": 1,
+        "run_id": "run-a3716851-f67"
+      }
+    },
+    {
+      "name": "post-upgrade-evidence",
+      "status": "pass",
+      "started_at": "2026-12-27T17:00:22.602Z",
+      "duration_ms": 1,
+      "detail": {
+        "ledger_exists": true,
+        "logical_ledger_unchanged": true,
+        "evidence_digests_unchanged": true,
+        "evidence_files_hashed": 5,
+        "run_dir_exists": true,
+        "metrics_points": 3
+      }
+    },
+    {
+      "name": "evidence-capture-pre-uninstall",
+      "status": "pass",
+      "started_at": "2026-12-27T17:00:22.603Z",
+      "duration_ms": 0,
+      "detail": {
+        "file_count": 8
+      }
+    },
+    {
+      "name": "global-uninstall",
+      "status": "pass",
+      "started_at": "2026-12-27T17:00:22.603Z",
+      "duration_ms": 143,
+      "detail": {
+        "ok": true
+      }
+    },
+    {
+      "name": "post-uninstall-bins-removed",
+      "status": "pass",
+      "started_at": "2026-12-27T17:00:22.746Z",
+      "duration_ms": 0,
+      "detail": {
+        "ok": true
+      }
+    },
+    {
+      "name": "post-uninstall-evidence-untouched",
+      "status": "pass",
+      "started_at": "2026-12-27T17:00:22.746Z",
+      "duration_ms": 1,
+      "detail": {
+        "file_count": 8,
+        "evidence_files_hashed": 5,
+        "logical_ledger_unchanged": true,
+        "unchanged": true
+      }
+    },
+    {
+      "name": "reinstall",
+      "status": "pass",
+      "started_at": "2026-12-27T17:00:22.747Z",
+      "duration_ms": 1096,
+      "detail": {
+        "version": "2.0.0-rc.1"
+      }
+    },
+    {
+      "name": "post-reinstall-bins",
+      "status": "pass",
+      "started_at": "2026-12-27T17:00:23.843Z",
+      "duration_ms": 97,
+      "detail": {
+        "ok": true
+      }
+    },
+    {
+      "name": "post-reinstall-offline-replay",
+      "status": "pass",
+      "started_at": "2026-12-27T17:00:23.940Z",
+      "duration_ms": 238,
+      "detail": {
+        "project": "project-5e0bdfc0-082",
+        "study_ids": [
+          "study-c20a5075-b1a"
+        ],
+        "runs_count": 1,
+        "logical_ledger_unchanged": true,
+        "evidence_digests_unchanged": true,
+        "evidence_files_hashed": 5
+      }
+    }
+  ],
+  "skipped": [
+    {
+      "name": "appimage",
+      "reason": "AppImage packaging not tested (CLI tarball only)"
+    },
+    {
+      "name": "deb",
+      "reason": "Debian .deb packaging not tested (CLI tarball only)"
+    }
+  ],
+  "limitations": [
+    {
+      "name": "desktop-gui",
+      "reason": "Desktop AppImage/.deb GUI checks not run in headless CLI test"
+    },
+    {
+      "name": "electron-ipc",
+      "reason": "Electron IPC and resource path checks not run (zero electron in CLI tarball)"
+    },
+    {
+      "name": "daemon-live",
+      "reason": "Live daemon HTTP server listen loop not started (mlstackd CLI invocation and ESM imports verified from installed prefix)"
+    },
+    {
+      "name": "gpu-execution",
+      "reason": "No GPU training runs executed; offline replay uses imported fixture evidence only"
+    }
+  ],
+  "ok": true,
+  "work_dir": "/tmp/mlstack-verify-RA0JaT",
+  "prefix_dir": "/tmp/mlstack-verify-RA0JaT/prefix",
+  "finished_at": "2026-12-27T17:00:24.178Z",
+  "cleaned_up": true
+}
