@@ -13,6 +13,10 @@ files:
   - "!dist/tests/**/*"
   - "!dist/release/**/*"
 extraResources:
+  - from: ../../LICENSE
+    to: mlstack/LICENSE
+  - from: ../../THIRD_PARTY_NOTICES.md
+    to: mlstack/THIRD_PARTY_NOTICES.md
   - from: ../../dist
     to: mlstack/dist
     filter:

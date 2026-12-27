@@ -51,6 +51,14 @@ function captureWindowState(win: BrowserWindow, statePath: string): void {
   }
 }
 
+// AppImage launchers may inject --no-sandbox when the user namespace probe
+// fails. Refuse before starting the privileged backend or creating a renderer.
+if (app.commandLine.hasSwitch('no-sandbox')) {
+  console.error('MLStack Desktop requires the Chromium sandbox. Check Linux user namespace support.');
+  process.exit(1);
+}
+app.enableSandbox();
+
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
 if (!gotSingleInstanceLock) {
   app.quit();
