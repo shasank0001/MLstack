@@ -16,15 +16,19 @@ stdlib only (no ``tensorboard`` or ``tensorflow`` required):
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import os
 from pathlib import Path
+import stat
 import struct
 import sys
 from typing import Any
 
 MAX_RECORD_BYTES = 64 * 1024 * 1024  # 64 MiB safety cap per TFRecord entry
+MAX_FILE_BYTES = 64 * 1024 * 1024  # 64 MiB safety cap per event file
+_STREAM_CHUNK_BYTES = 1024 * 1024  # 1 MiB streaming read chunk
 _CRC32C_POLY = 0x82F63B78
 _MASK_DELTA = 0xA282EAD8
 
@@ -83,12 +87,12 @@ def _read_varint(buf: bytes, pos: int, end: int) -> tuple[int, int]:
             raise ValueError("Truncated protobuf varint")
         b = buf[pos]
         pos += 1
+        if shift == 63 and b > 1:
+            raise ValueError("Varint overflows uint64")
         result |= (b & 0x7F) << shift
         if not (b & 0x80):
             return result, pos
         shift += 7
-        if shift >= 70:
-            raise ValueError("Malformed protobuf varint exceeds 64 bits")
 
 
 def _to_int64(val: int) -> int:
@@ -251,10 +255,11 @@ def _decode_scalar_tensor_proto(buf: bytes) -> float | None:
 
 
 def _decode_summary_value(buf: bytes) -> tuple[str, float] | None:
+    """Decode a ``Summary.Value`` using protobuf3 ``oneof value`` last-field-wins semantics."""
     tag = ""
-    has_simple = False
+    active_oneof: str | None = None
     simple_val = 0.0
-    tensor_bytes: bytes | None = None
+    tensor_chunks: list[bytes] = []
 
     for field_num, wire_type, payload in _iter_proto_fields(buf):
         if field_num == 1 and wire_type == 2:  # string tag
@@ -262,18 +267,25 @@ def _decode_summary_value(buf: bytes) -> tuple[str, float] | None:
                 tag = payload.decode("utf-8")
             except UnicodeDecodeError as exc:
                 raise ValueError(f"Invalid UTF-8 in Summary.Value.tag: {exc}") from exc
-        elif field_num == 2 and wire_type == 5:  # float simple_value
-            has_simple = True
+        elif field_num == 2 and wire_type == 5:  # oneof value: float simple_value
+            active_oneof = "simple_value"
             simple_val = float(struct.unpack("<f", payload)[0])
-        elif field_num == 8 and wire_type == 2:  # TensorProto tensor
-            tensor_bytes = payload
+            tensor_chunks.clear()
+        elif field_num == 8 and wire_type == 2:  # oneof value: TensorProto tensor
+            if active_oneof != "tensor":
+                tensor_chunks.clear()
+            active_oneof = "tensor"
+            tensor_chunks.append(payload)
+        elif field_num in (3, 4, 5, 6) and wire_type == 2:  # other oneof value fields
+            active_oneof = "other"
+            tensor_chunks.clear()
 
     if not tag:
         return None
-    if has_simple:
+    if active_oneof == "simple_value":
         return tag, simple_val
-    if tensor_bytes is not None:
-        scalar = _decode_scalar_tensor_proto(tensor_bytes)
+    if active_oneof == "tensor" and tensor_chunks:
+        scalar = _decode_scalar_tensor_proto(b"".join(tensor_chunks))
         if scalar is not None:
             return tag, scalar
     return None
@@ -304,92 +316,186 @@ def _decode_event(buf: bytes) -> tuple[float | None, int, list[tuple[str, float]
 # ---------------------------------------------------------------------------
 
 
-def read_tfevents_file(file_path: Path) -> tuple[int, list[dict[str, Any]], float | None, float | None]:
-    """Read and checksum-verify all TFRecord ``Event`` entries in a single file."""
-    if file_path.is_symlink():
+def _assert_no_symlink_components(raw_path: str | os.PathLike[str], label: str = "TensorBoard logdir") -> Path:
+    raw_str = os.fspath(raw_path)
+    if not raw_str or "\x00" in raw_str:
+        raise ValueError(f"Invalid {label}: {raw_path!r}")
+    p = Path(raw_str)
+    if p.is_absolute():
+        cur = Path(p.anchor)
+        walk_parts = p.parts[1:]
+    else:
+        cwd = Path(os.getcwd())
+        anc = Path(cwd.anchor)
+        for part in cwd.parts[1:]:
+            anc = anc / part
+            if os.path.islink(anc):
+                raise ValueError(f"{label} must not traverse a symlink: {anc}")
+        cur = cwd
+        walk_parts = p.parts
+    for part in walk_parts:
+        if part in ("", "."):
+            continue
+        cur = cur / part
+        if part != ".." and os.path.islink(cur):
+            raise ValueError(f"{label} must not traverse a symlink: {cur}")
+    abs_path = Path(os.path.abspath(raw_str))
+    anc = Path(abs_path.anchor)
+    for part in abs_path.parts[1:]:
+        anc = anc / part
+        if os.path.islink(anc):
+            raise ValueError(f"{label} must not traverse a symlink: {anc}")
+    return abs_path
+
+
+def _read_exact_hashed(
+    fh,
+    count: int,
+    hasher: "hashlib._Hash",
+    total_bytes: list[int],
+    file_name: str,
+) -> bytes:
+    if count == 0:
+        return b""
+    chunks: list[bytes] = []
+    remaining = count
+    while remaining > 0:
+        chunk = fh.read(min(remaining, _STREAM_CHUNK_BYTES))
+        if not chunk:
+            break
+        total_bytes[0] += len(chunk)
+        if total_bytes[0] > MAX_FILE_BYTES:
+            raise ValueError(f"TensorBoard event file exceeds {MAX_FILE_BYTES} bytes: {file_name}")
+        hasher.update(chunk)
+        chunks.append(chunk)
+        remaining -= len(chunk)
+    if not chunks:
+        return b""
+    return chunks[0] if len(chunks) == 1 else b"".join(chunks)
+
+
+def read_tfevents_file(
+    file_path: Path,
+) -> tuple[int, list[dict[str, Any]], float | None, float | None, int, str]:
+    """Stream, checksum-verify, and SHA-256 hash all TFRecord ``Event`` entries in a single file."""
+    if os.path.islink(file_path):
         raise ValueError(f"Refusing to read symlinked TensorBoard event file: {file_path}")
-    data = file_path.read_bytes()
-    size = len(data)
-    offset = 0
+    open_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(os.fspath(file_path), open_flags)
+    except OSError as exc:
+        raise ValueError(f"Refusing to open TensorBoard event file {file_path}: {exc}") from exc
+
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"TensorBoard event file is not a regular file: {file_path}")
+        if st.st_size > MAX_FILE_BYTES:
+            raise ValueError(f"TensorBoard event file exceeds {MAX_FILE_BYTES} bytes: {file_path.name}")
+    except Exception:
+        os.close(fd)
+        raise
+
+    hasher = hashlib.sha256()
+    total_bytes = [0]
     event_count = 0
     metrics: list[dict[str, Any]] = []
     wall_start: float | None = None
     wall_end: float | None = None
 
-    while offset < size:
-        if offset + 12 > size:
-            raise ValueError(f"Truncated TFRecord header in {file_path.name} at byte offset {offset}")
-        length_bytes = data[offset : offset + 8]
-        length = struct.unpack("<Q", length_bytes)[0]
-        expected_len_crc = struct.unpack("<I", data[offset + 8 : offset + 12])[0]
-        actual_len_crc = masked_crc32c(length_bytes)
-        if actual_len_crc != expected_len_crc:
-            raise ValueError(
-                f"Corrupt TFRecord length CRC32C in {file_path.name} at byte offset {offset}: "
-                f"expected 0x{expected_len_crc:08x}, got 0x{actual_len_crc:08x}"
-            )
-        if length > MAX_RECORD_BYTES:
-            raise ValueError(f"TFRecord entry exceeds {MAX_RECORD_BYTES} bytes in {file_path.name} at offset {offset}")
+    with os.fdopen(fd, "rb") as fh:
+        while True:
+            offset = total_bytes[0]
+            header = _read_exact_hashed(fh, 12, hasher, total_bytes, file_path.name)
+            if not header:
+                break
+            if len(header) < 12:
+                raise ValueError(f"Truncated TFRecord header in {file_path.name} at byte offset {offset}")
 
-        payload_start = offset + 12
-        payload_end = payload_start + length
-        if payload_end + 4 > size:
-            raise ValueError(f"Truncated TFRecord payload in {file_path.name} at byte offset {offset}")
-
-        payload = data[payload_start:payload_end]
-        expected_data_crc = struct.unpack("<I", data[payload_end : payload_end + 4])[0]
-        actual_data_crc = masked_crc32c(payload)
-        if actual_data_crc != expected_data_crc:
-            raise ValueError(
-                f"Corrupt TFRecord data CRC32C in {file_path.name} at byte offset {offset}: "
-                f"expected 0x{expected_data_crc:08x}, got 0x{actual_data_crc:08x}"
-            )
-
-        offset = payload_end + 4
-        event_count += 1
-
-        wall_time, step, scalars = _decode_event(payload)
-        if wall_time is not None:
-            if not math.isfinite(wall_time) or wall_time < 0:
-                raise ValueError(f"Invalid wall_time {wall_time!r} in {file_path.name} at record {event_count}")
-            if wall_start is None or wall_time < wall_start:
-                wall_start = wall_time
-            if wall_end is None or wall_time > wall_end:
-                wall_end = wall_time
-
-        if not scalars:
-            continue
-
-        if step < 0:
-            raise ValueError(f"Negative step {step} in {file_path.name} at record {event_count}")
-        ts_ms = int(round(wall_time * 1000)) if wall_time is not None else 0
-        for tag, value in scalars:
-            if not math.isfinite(value):
+            length_bytes = header[:8]
+            length = struct.unpack("<Q", length_bytes)[0]
+            expected_len_crc = struct.unpack("<I", header[8:12])[0]
+            actual_len_crc = masked_crc32c(length_bytes)
+            if actual_len_crc != expected_len_crc:
                 raise ValueError(
-                    f"Non-finite scalar metric {tag!r} at step {step} in {file_path.name}: {value!r}"
+                    f"Corrupt TFRecord length CRC32C in {file_path.name} at byte offset {offset}: "
+                    f"expected 0x{expected_len_crc:08x}, got 0x{actual_len_crc:08x}"
                 )
-            metrics.append({
-                "name": tag,
-                "step": int(step),
-                "value": float(value),
-                "timestamp": ts_ms,
-            })
+            if length > MAX_RECORD_BYTES:
+                raise ValueError(
+                    f"TFRecord entry exceeds {MAX_RECORD_BYTES} bytes in {file_path.name} at offset {offset}"
+                )
+            if total_bytes[0] + length + 4 > MAX_FILE_BYTES:
+                raise ValueError(f"TensorBoard event file exceeds {MAX_FILE_BYTES} bytes: {file_path.name}")
 
-    return event_count, metrics, wall_start, wall_end
+            payload = _read_exact_hashed(fh, length, hasher, total_bytes, file_path.name)
+            if len(payload) < length:
+                raise ValueError(f"Truncated TFRecord payload in {file_path.name} at byte offset {offset}")
+
+            data_crc_bytes = _read_exact_hashed(fh, 4, hasher, total_bytes, file_path.name)
+            if len(data_crc_bytes) < 4:
+                raise ValueError(f"Truncated TFRecord payload in {file_path.name} at byte offset {offset}")
+
+            expected_data_crc = struct.unpack("<I", data_crc_bytes)[0]
+            actual_data_crc = masked_crc32c(payload)
+            if actual_data_crc != expected_data_crc:
+                raise ValueError(
+                    f"Corrupt TFRecord data CRC32C in {file_path.name} at byte offset {offset}: "
+                    f"expected 0x{expected_data_crc:08x}, got 0x{actual_data_crc:08x}"
+                )
+
+            event_count += 1
+
+            wall_time, step, scalars = _decode_event(payload)
+            if wall_time is not None:
+                if not math.isfinite(wall_time) or wall_time < 0:
+                    raise ValueError(f"Invalid wall_time {wall_time!r} in {file_path.name} at record {event_count}")
+                if wall_start is None or wall_time < wall_start:
+                    wall_start = wall_time
+                if wall_end is None or wall_time > wall_end:
+                    wall_end = wall_time
+
+            if not scalars:
+                continue
+
+            if step < 0:
+                raise ValueError(f"Negative step {step} in {file_path.name} at record {event_count}")
+            ts_ms = int(round(wall_time * 1000)) if wall_time is not None else 0
+            for tag, value in scalars:
+                if not math.isfinite(value):
+                    raise ValueError(
+                        f"Non-finite scalar metric {tag!r} at step {step} in {file_path.name}: {value!r}"
+                    )
+                metrics.append({
+                    "name": tag,
+                    "step": int(step),
+                    "value": float(value),
+                    "timestamp": ts_ms,
+                })
+
+    return event_count, metrics, wall_start, wall_end, total_bytes[0], hasher.hexdigest()
 
 
 def discover_tfevents_files(logdir: Path) -> list[tuple[str, Path]]:
     """Deterministically discover ``events.out.tfevents.*`` files under ``logdir``."""
     discovered: list[tuple[str, Path]] = []
     for root, dirs, files in os.walk(logdir, followlinks=False):
-        dirs[:] = sorted(d for d in dirs if d != ".mlstack")
         root_path = Path(root)
+        next_dirs: list[str] = []
+        for d in sorted(dirs):
+            full_dir = root_path / d
+            if os.path.islink(full_dir):
+                raise ValueError(f"Refusing to traverse symlinked directory in TensorBoard logdir: {full_dir}")
+            if d == ".mlstack":
+                continue
+            next_dirs.append(d)
+        dirs[:] = next_dirs
         for fname in sorted(files):
+            full_path = root_path / fname
+            if os.path.islink(full_path):
+                raise ValueError(f"Refusing to read symlink inside TensorBoard logdir: {full_path}")
             if not fname.startswith("events.out.tfevents."):
                 continue
-            full_path = root_path / fname
-            if full_path.is_symlink():
-                raise ValueError(f"Refusing to read symlinked TensorBoard event file: {full_path}")
             rel = full_path.relative_to(logdir).as_posix()
             discovered.append((rel, full_path))
     discovered.sort(key=lambda item: item[0])
@@ -397,18 +503,19 @@ def discover_tfevents_files(logdir: Path) -> list[tuple[str, Path]]:
 
 
 def read_tensorboard_logdir(logdir: str | os.PathLike[str]) -> dict[str, Any]:
-    raw_path = Path(logdir)
-    if not raw_path.exists():
-        raise ValueError(f"TensorBoard logdir does not exist: {logdir}")
-    if raw_path.is_symlink():
+    abs_path = _assert_no_symlink_components(logdir, "TensorBoard logdir")
+    try:
+        st = os.lstat(abs_path)
+    except FileNotFoundError as exc:
+        raise ValueError(f"TensorBoard logdir does not exist: {logdir}") from exc
+    if stat.S_ISLNK(st.st_mode):
         raise ValueError(f"TensorBoard logdir must not be a symlink: {logdir}")
-    if not raw_path.is_dir():
+    if not stat.S_ISDIR(st.st_mode):
         raise ValueError(f"TensorBoard logdir is not a directory: {logdir}")
 
-    resolved = raw_path.resolve()
-    discovered = discover_tfevents_files(resolved)
+    discovered = discover_tfevents_files(abs_path)
     if not discovered:
-        raise ValueError(f"No TensorBoard event files (events.out.tfevents.*) found in {resolved}")
+        raise ValueError(f"No TensorBoard event files (events.out.tfevents.*) found in {abs_path}")
 
     total_events = 0
     all_metrics: list[dict[str, Any]] = []
@@ -417,9 +524,14 @@ def read_tensorboard_logdir(logdir: str | os.PathLike[str]) -> dict[str, Any]:
     tags: set[str] = set()
     min_step: int | None = None
     max_step: int | None = None
+    file_digests: dict[str, str] = {}
+    dir_hasher = hashlib.sha256()
+    dir_hasher.update(b"mlstack-tensorboard-logdir-v1\x00")
 
-    for _rel, full_path in discovered:
-        ev_count, file_metrics, f_start, f_end = read_tfevents_file(full_path)
+    for rel, full_path in discovered:
+        ev_count, file_metrics, f_start, f_end, file_size, file_sha = read_tfevents_file(full_path)
+        file_digests[rel] = file_sha
+        dir_hasher.update(f"{rel}\x00{file_size}\x00{file_sha}\n".encode("utf-8"))
         total_events += ev_count
         if f_start is not None and (wall_start is None or f_start < wall_start):
             wall_start = f_start
@@ -437,8 +549,10 @@ def read_tensorboard_logdir(logdir: str | os.PathLike[str]) -> dict[str, Any]:
     return {
         "schema_version": 1,
         "source": "tensorboard",
-        "logdir": str(resolved),
+        "logdir": str(abs_path),
         "files": [rel for rel, _ in discovered],
+        "file_sha256": file_digests,
+        "logdir_fingerprint": dir_hasher.hexdigest(),
         "metrics": all_metrics,
         "run_metadata": {
             "event_count": total_events,

@@ -1,7 +1,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parseMetricsJsonl, resolveEvidenceProvenance } from '@mlstack/contracts';
@@ -14,13 +23,16 @@ import {
   launch,
   metricPoints,
   propose,
+  resolvePythonHelperDir,
   runDirectory,
   saveCheckpoint,
   type Run,
 } from '@mlstack/engine';
 import { importMlflow } from '../integrations/mlflow/index.js';
 import {
+  computeTensorBoardLogdirFingerprint,
   importTensorBoard,
+  readTensorBoardLogdir,
   type TensorBoardImportAttribution,
 } from '../integrations/tensorboard/index.js';
 
@@ -355,6 +367,66 @@ for bad_val in (float("nan"), float("inf"), float("-inf"), FakeTensor(float("nan
   );
 });
 
+test('R6 Item 2 (H16 & Neon #8): resolvePythonHelperDir() exposes synced mlstack_callbacks in unrelated cwd and gates log_every_n_steps on global_step even when use_epoch_as_step=True', t => {
+  // Packaged @mlstack/engine python callback helper must stay byte-identical to root python/mlstack_callbacks.py
+  assert.equal(
+    readFileSync(join(REPO_ROOT, 'packages/engine/python/mlstack_callbacks.py'), 'utf8'),
+    readFileSync(join(REPO_ROOT, 'python/mlstack_callbacks.py'), 'utf8'),
+  );
+
+  const unrelatedCwd = makeTempDir(t, 'mlstack-r6-unrelated-cwd-');
+  const jsonlPath = join(unrelatedCwd, 'batch-epoch-gating.metrics.jsonl');
+  const helperDir = resolvePythonHelperDir();
+  assert.equal(existsSync(join(helperDir, 'mlstack_callbacks.py')), true);
+
+  const script = `
+from types import SimpleNamespace
+from mlstack_callbacks import MLStackLightningCallback, MLStackHFCallback
+
+assert MLStackHFCallback is not None
+cb = MLStackLightningCallback(path=sys.argv[1], log_every_n_steps=2, use_epoch_as_step=True)
+
+# Epoch 1 (odd): global_step=1 skipped (1 % 2 != 0), global_step=2 logged with step=1 (current_epoch)
+cb.on_train_batch_end(
+    SimpleNamespace(global_step=1, current_epoch=1, callback_metrics={"train_loss": 1.5}),
+    None, None, None, 0,
+)
+cb.on_train_batch_end(
+    SimpleNamespace(global_step=2, current_epoch=1, callback_metrics={"train_loss": 1.1}),
+    None, None, None, 1,
+)
+
+# Epoch 2 (even): global_step=3 MUST be skipped (3 % 2 != 0), global_step=4 logged with step=2 (current_epoch)
+cb.on_train_batch_end(
+    SimpleNamespace(global_step=3, current_epoch=2, callback_metrics={"train_loss": 0.99}),
+    None, None, None, 0,
+)
+cb.on_train_batch_end(
+    SimpleNamespace(global_step=4, current_epoch=2, callback_metrics={"train_loss": 0.65}),
+    None, None, None, 1,
+)
+`;
+
+  execFileSync('python3', ['-c', `import sys\n${script}`, jsonlPath], {
+    cwd: unrelatedCwd,
+    env: {
+      ...process.env,
+      PYTHONPATH: helperDir,
+    },
+    encoding: 'utf8',
+    timeout: 15000,
+  });
+
+  const parsed = parseMetricsJsonl(readFileSync(jsonlPath, 'utf8'));
+  assert.deepEqual(
+    parsed.metrics.map(m => ({ name: m.name, step: m.step, value: m.value })),
+    [
+      { name: 'train_loss', step: 1, value: 1.1 },
+      { name: 'train_loss', step: 2, value: 0.65 },
+    ],
+  );
+});
+
 // ---------------------------------------------------------------------------
 // 2. Hugging Face Trainer callback end-to-end
 // ---------------------------------------------------------------------------
@@ -466,6 +538,8 @@ test('R6 Item 2: python/tensorboard_helper.py decodes simple_value & TB2 tensor 
     source: string;
     logdir: string;
     files: string[];
+    file_sha256: Record<string, string>;
+    logdir_fingerprint: string;
     metrics: Array<{ name: string; step: number; value: number; timestamp: number }>;
     run_metadata: {
       event_count: number;
@@ -479,6 +553,8 @@ test('R6 Item 2: python/tensorboard_helper.py decodes simple_value & TB2 tensor 
   assert.equal(out.schema_version, 1);
   assert.equal(out.source, 'tensorboard');
   assert.deepEqual(out.files, ['events.out.tfevents.1']);
+  assert.match(out.file_sha256['events.out.tfevents.1'] ?? '', /^[a-f0-9]{64}$/);
+  assert.equal(out.logdir_fingerprint, computeTensorBoardLogdirFingerprint(validDir).fingerprint);
   assert.equal(out.run_metadata.event_count, 7);
   assert.deepEqual(out.run_metadata.step_range, [1, 2]);
   assert.equal(out.run_metadata.wall_time_start, 1700000000.0);
@@ -557,6 +633,158 @@ test('R6 Item 2: python/tensorboard_helper.py decodes simple_value & TB2 tensor 
   });
   assert.notEqual(nanRes.status, 0, 'NaN TensorBoard scalar must exit nonzero');
   assert.match(nanRes.stderr, /Non-finite/i);
+});
+
+test('R6 Item 2 (M3, H15, Neon #6): varint overflow fails closed, Summary.Value oneof follows last-field-wins, and FIFOs/symlinks are rejected', async t => {
+  // 1. Overflowing 10-byte uint64 varint (9 x 0x80 + 0x02 = 2^64, which would wrap to 0 if unchecked) fails closed
+  const overflowDir = makeTempDir(t, 'mlstack-r6-tb-varint-overflow-');
+  const overflowVarint = Buffer.from([0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x02]);
+  const summaryVal = Buffer.concat([protoString(1, 'val_acc'), protoFloat(2, 0.5)]);
+  const overflowEvent = Buffer.concat([
+    protoDouble(1, 1700000001.0),
+    protoTag(2, 0),
+    overflowVarint,
+    protoBytes(5, protoBytes(1, summaryVal)),
+  ]);
+  writeFileSync(join(overflowDir, 'events.out.tfevents.1'), encodeTfRecord(overflowEvent));
+  const overflowRes = spawnSync('python3', [TB_HELPER, '--logdir', overflowDir], {
+    encoding: 'utf8',
+    timeout: 15000,
+  });
+  assert.notEqual(overflowRes.status, 0, 'overflowing 10-byte varint must fail closed');
+  assert.match(overflowRes.stderr, /overflow/i);
+
+  // 2. Summary.Value oneof value last-field-wins: simple_value followed by tensor, tensor followed by simple_value, and simple_value followed by non-scalar tensor
+  const oneofDir = makeTempDir(t, 'mlstack-r6-tb-oneof-');
+  const scalarTensor = (val: number) => {
+    const raw = Buffer.alloc(4);
+    raw.writeFloatLE(val, 0);
+    return Buffer.concat([protoInt64(1, 1), protoBytes(2, Buffer.alloc(0)), protoBytes(4, raw)]);
+  };
+  const nonScalarTensor = () => {
+    const dim2 = protoInt64(1, 2);
+    const shape = Buffer.concat([protoBytes(2, dim2), protoBytes(2, dim2)]);
+    const raw = Buffer.alloc(16);
+    [1, 2, 3, 4].forEach((v, idx) => raw.writeFloatLE(v, idx * 4));
+    return Buffer.concat([protoInt64(1, 1), protoBytes(2, shape), protoBytes(4, raw)]);
+  };
+  const svSimpleThenTensor = Buffer.concat([protoString(1, 'simple_then_tensor'), protoFloat(2, 0.11), protoBytes(8, scalarTensor(0.93))]);
+  const svTensorThenSimple = Buffer.concat([protoString(1, 'tensor_then_simple'), protoBytes(8, scalarTensor(0.12)), protoFloat(2, 0.42)]);
+  const svSimpleThenMatrix = Buffer.concat([protoString(1, 'simple_then_matrix'), protoFloat(2, 0.55), protoBytes(8, nonScalarTensor())]);
+  const oneofEvent = Buffer.concat([
+    protoDouble(1, 1700000100.0),
+    protoInt64(2, 1),
+    protoBytes(5, Buffer.concat([protoBytes(1, svSimpleThenTensor), protoBytes(1, svTensorThenSimple), protoBytes(1, svSimpleThenMatrix)])),
+  ]);
+  writeFileSync(join(oneofDir, 'events.out.tfevents.1'), encodeTfRecord(oneofEvent));
+  const oneofRes = spawnSync('python3', [TB_HELPER, '--logdir', oneofDir], {
+    encoding: 'utf8',
+    timeout: 15000,
+  });
+  assert.equal(oneofRes.status, 0, `expected exit 0, stderr=${oneofRes.stderr}`);
+  const oneofParsed = JSON.parse(oneofRes.stdout) as { metrics: Array<{ name: string; value: number }> };
+  assert.equal(oneofParsed.metrics.length, 2);
+  assert.equal(oneofParsed.metrics[0]?.name, 'simple_then_tensor');
+  assert.ok(Math.abs(oneofParsed.metrics[0]!.value - 0.93) < 1e-6);
+  assert.equal(oneofParsed.metrics[1]?.name, 'tensor_then_simple');
+  assert.ok(Math.abs(oneofParsed.metrics[1]!.value - 0.42) < 1e-6);
+
+  // 3. FIFO named pipe rejected immediately without hanging (both Python helper and TS importer)
+  const fifoDir = makeTempDir(t, 'mlstack-r6-tb-fifo-');
+  const fifoPath = join(fifoDir, 'events.out.tfevents.fifo');
+  execFileSync('mkfifo', [fifoPath], { timeout: 5000 });
+  const fifoHelperRes = spawnSync('python3', [TB_HELPER, '--logdir', fifoDir], {
+    encoding: 'utf8',
+    timeout: 5000,
+  });
+  assert.notEqual(fifoHelperRes.status, 0, 'FIFO event file must fail closed immediately');
+  assert.match(fifoHelperRes.stderr, /not a regular file/i);
+
+  const projectRoot = makeTempDir(t, 'mlstack-r6-tb-sec-proj-');
+  const store = new Store(projectRoot);
+  t.after(() => store.close());
+  const study = createStudy(store, 'TB Security', 'Verify FIFO and symlink rejections');
+
+  await assert.rejects(
+    () =>
+      importTensorBoard(store, study.id, {
+        logdir: fifoDir,
+        name: 'fifo-import',
+        metric: 'val_acc',
+        direction: 'maximize',
+        protocol: { dataset: 'cifar100-v1', split: 'val', evaluation: 'top1-acc' },
+      }),
+    /not a regular file/i,
+  );
+
+  // 4. Symlink ancestor on logdir rejected (both Python helper and TS importer)
+  const realBase = makeTempDir(t, 'mlstack-r6-tb-real-anc-');
+  const realNested = join(realBase, 'nested');
+  writeSyntheticTensorBoardLogdir(realNested);
+  const symBaseParent = makeTempDir(t, 'mlstack-r6-tb-sym-anc-');
+  const symLink = join(symBaseParent, 'linked_parent');
+  symlinkSync(realBase, symLink);
+  const logdirViaSymAncestor = join(symLink, 'nested');
+
+  const symAncHelper = spawnSync('python3', [TB_HELPER, '--logdir', logdirViaSymAncestor], {
+    encoding: 'utf8',
+    timeout: 5000,
+  });
+  assert.notEqual(symAncHelper.status, 0, 'symlink ancestor on logdir must fail closed');
+  assert.match(symAncHelper.stderr, /symlink/i);
+
+  await assert.rejects(
+    () =>
+      importTensorBoard(store, study.id, {
+        logdir: logdirViaSymAncestor,
+        name: 'sym-anc-import',
+        metric: 'val_acc',
+        direction: 'maximize',
+        protocol: { dataset: 'cifar100-v1', split: 'val', evaluation: 'top1-acc' },
+      }),
+    /symlink/i,
+  );
+
+  // 5. Symlinked subdirectory inside logdir rejected (both Python helper and TS importer)
+  const dirWithSymSub = makeTempDir(t, 'mlstack-r6-tb-sym-sub-');
+  writeSyntheticTensorBoardLogdir(dirWithSymSub);
+  symlinkSync(realNested, join(dirWithSymSub, 'linked_sub'));
+  const symSubHelper = spawnSync('python3', [TB_HELPER, '--logdir', dirWithSymSub], {
+    encoding: 'utf8',
+    timeout: 5000,
+  });
+  assert.notEqual(symSubHelper.status, 0, 'symlinked subdirectory inside logdir must fail closed');
+  assert.match(symSubHelper.stderr, /symlink/i);
+
+  await assert.rejects(
+    () =>
+      importTensorBoard(store, study.id, {
+        logdir: dirWithSymSub,
+        name: 'sym-sub-import',
+        metric: 'val_acc',
+        direction: 'maximize',
+        protocol: { dataset: 'cifar100-v1', split: 'val', evaluation: 'top1-acc' },
+      }),
+    /symlink/i,
+  );
+
+  // 6. Symlink inside .mlstack/runs rejected cleanly
+  const runsDir = join(projectRoot, '.mlstack', 'runs');
+  mkdirSync(runsDir, { recursive: true });
+  const rogueLink = join(runsDir, 'rogue-link');
+  symlinkSync(realBase, rogueLink);
+  await assert.rejects(
+    () =>
+      importTensorBoard(store, study.id, {
+        logdir: realNested,
+        name: 'runs-symlink-import',
+        metric: 'val_acc',
+        direction: 'maximize',
+        protocol: { dataset: 'cifar100-v1', split: 'val', evaluation: 'top1-acc' },
+      }),
+    /symlink/i,
+  );
+  assert.equal(store.runsForStudy(study.id).length, 0);
 });
 
 // ---------------------------------------------------------------------------
@@ -780,6 +1008,118 @@ test('R6 Item 2: importTensorBoard preserves imported provenance, deduplicates p
   assert.equal(store.runsForStudy(studyB.id).length, beforeCount);
 });
 
+test('R6 Item 2 (H15, Neon #3/#9): mid-import ENOSPC leaves zero committed runs/eval_peeks, duplicate binding conflicts fail closed, and concurrent imports produce strictly 1 run and 1 eval_peek', async t => {
+  const projectRoot = makeTempDir(t, 'mlstack-r6-tb-atomic-');
+  const tbLogdir = makeTempDir(t, 'mlstack-r6-tb-atomic-logdir-');
+  writeSyntheticTensorBoardLogdir(tbLogdir);
+
+  const store = new Store(projectRoot);
+  t.after(() => store.close());
+
+  const study = createStudy(store, 'TensorBoard Atomicity', 'Verify ENOSPC rollback and concurrent deduplication');
+  const finalist = seedManagedFinalist(store, projectRoot, study.id, {
+    name: 'atomic-finalist-s11',
+    seed: 11,
+    accuracy: 0.87,
+    sourceCode: '# atomic finalist model\n',
+    checkpointBytes: 'atomic-finalist-ckpt-v1',
+  });
+  completeStudy(store, study.id);
+  freezeFinalists(store, study.id, [finalist.run.id]);
+  const frozenEntry = store.study(study.id).finalists!.runs[0]!;
+
+  const runsBefore = store.runsForStudy(study.id).length;
+  const runDirsBefore = readdirSync(join(projectRoot, '.mlstack', 'runs')).sort();
+
+  // 1. Mid-import ENOSPC while writing tensorboard.snapshot.json leaves zero committed runs, zero eval_peeks, and zero leftover run dirs
+  await assert.rejects(
+    () =>
+      importTensorBoard(store, study.id, {
+        logdir: tbLogdir,
+        external_id: 'tb-enospc-test',
+        name: 'enospc-bound-test',
+        metric: 'val_acc',
+        direction: 'maximize',
+        protocol: { dataset: 'cifar100-v1', split: 'blind-test-v1', evaluation: 'top1-acc' },
+        split_digest: 'sha-blind-test-enospc',
+        split_role: 'test',
+        parent_run_id: finalist.run.id,
+        seed: 11,
+        source_digest: frozenEntry.source_digest,
+        checkpoint_sha256: finalist.checkpointSha256,
+        writeSnapshotFile: (filePath, content) => {
+          if (filePath.endsWith('tensorboard.snapshot.json')) {
+            throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+          }
+          writeFileSync(filePath, content, { flag: 'wx', mode: 0o600 });
+        },
+      }),
+    /ENOSPC/,
+  );
+
+  assert.equal(store.runsForStudy(study.id).length, runsBefore, 'ENOSPC must leave zero committed runs');
+  assert.equal(store.listEvalPeeks({ split_role: 'test' }).length, 0, 'ENOSPC must leave zero eval_peeks');
+  assert.deepEqual(
+    readdirSync(join(projectRoot, '.mlstack', 'runs')).sort(),
+    runDirsBefore,
+    'ENOSPC must clean up the staged run directory',
+  );
+
+  // 2. Concurrent importTensorBoard calls produce strictly 1 run, 1 eval_peek, and 1 run directory
+  const delayedReadLogdir = async (dir: string, pythonBin: string) => {
+    const res = await readTensorBoardLogdir(dir, pythonBin);
+    await new Promise(resolveWait => setTimeout(resolveWait, 40));
+    return res;
+  };
+  const sharedOpts = {
+    logdir: tbLogdir,
+    external_id: 'tb-concurrent-test',
+    name: 'concurrent-bound-test',
+    metric: 'val_acc',
+    direction: 'maximize' as const,
+    protocol: { dataset: 'cifar100-v1', split: 'blind-test-v1', evaluation: 'top1-acc' },
+    split_digest: 'sha-blind-test-concurrent',
+    split_role: 'test' as const,
+    parent_run_id: finalist.run.id,
+    seed: 11,
+    source_digest: frozenEntry.source_digest,
+    checkpoint_sha256: finalist.checkpointSha256,
+    readLogdir: delayedReadLogdir,
+  };
+
+  const [r1, r2, r3] = await Promise.all([
+    importTensorBoard(store, study.id, sharedOpts),
+    importTensorBoard(store, study.id, sharedOpts),
+    importTensorBoard(store, study.id, sharedOpts),
+  ]);
+
+  assert.equal(r1.id, r2.id);
+  assert.equal(r2.id, r3.id);
+  assert.equal(store.runsForStudy(study.id).length, runsBefore + 1, 'concurrent imports must persist strictly 1 run');
+  const testPeeks = store.listEvalPeeks({ split_role: 'test' });
+  assert.equal(testPeeks.length, 1);
+  assert.equal(testPeeks[0]?.peek_count, 1, 'concurrent imports must record strictly 1 eval_peek');
+  assert.deepEqual(testPeeks[0]?.run_ids, [r1.id]);
+  assert.equal(
+    readdirSync(join(projectRoot, '.mlstack', 'runs')).length,
+    runDirsBefore.length + 1,
+    'unused staged run directories from concurrent duplicates must be cleaned up',
+  );
+
+  // 3. Re-importing same (logdir_fingerprint, external_id) with conflicting immutable binding (split_digest) fails closed
+  await assert.rejects(
+    () =>
+      importTensorBoard(store, study.id, {
+        ...sharedOpts,
+        split_digest: 'sha-blind-test-CONFLICTING',
+        readLogdir: undefined,
+      }),
+    /conflicts with existing immutable binding.*split_digest/i,
+  );
+  assert.equal(store.runsForStudy(study.id).length, runsBefore + 1);
+  assert.equal(store.listEvalPeeks({ split_role: 'test' })[0]?.peek_count, 1);
+});
+
 // ---------------------------------------------------------------------------
 // 5. MLflow provenance-preserving import with repeated steps & source attribution
 // ---------------------------------------------------------------------------
@@ -792,32 +1132,81 @@ test('R6 Item 2: MLflow provenance-preserving import collapses repeated steps by
   const studyA = createStudy(store, 'MLflow Provenance A', 'Verify repeated steps and attribution');
   const studyB = createStudy(store, 'MLflow Provenance B', 'Verify study isolation');
 
-  // Verify the exact repeated-step latest-timestamp collapsing semantics used by python/mlflow_helper.py
-  const collapsedFromPython = JSON.parse(
+  const uri = 'sqlite:///offline/mlflow-prov.sqlite';
+  const extRunId = 'mlflow-run-repeated-1';
+
+  // Invoke python/mlflow_helper.py main({'operation': 'import', ...}) directly with an injected stub mlflow module
+  const helperResponse = JSON.parse(
     execFileSync(
       'python3',
       [
         '-c',
         `
-import json
-raw = [
-    {"name": "val_acc", "value": 0.71, "step": 1, "timestamp": 1000},
-    {"name": "val_acc", "value": 0.79, "step": 2, "timestamp": 2000},
-    {"name": "val_acc", "value": 0.85, "step": 2, "timestamp": 2500},
-    {"name": "val_acc", "value": 0.77, "step": 2, "timestamp": 1800},
-]
-latest = {}
-for point in sorted(raw, key=lambda p: p["timestamp"]):
-    latest[(point["name"], point["step"])] = point
-print(json.dumps({"schema_version": 1, "metrics": list(latest.values())}))
+import json, sys, types
+from types import SimpleNamespace
+
+mlflow_mod = types.ModuleType("mlflow")
+tracking_mod = types.ModuleType("mlflow.tracking")
+entities_mod = types.ModuleType("mlflow.entities")
+
+class _StubMetric:
+    def __init__(self, key, value, timestamp, step):
+        self.key = key
+        self.value = value
+        self.timestamp = timestamp
+        self.step = step
+
+class _StubClient:
+    def __init__(self, tracking_uri=None):
+        self.tracking_uri = tracking_uri
+    def get_run(self, run_id):
+        assert run_id == sys.argv[3]
+        return SimpleNamespace(
+            info=SimpleNamespace(
+                run_id=run_id,
+                status="FINISHED",
+                artifact_uri="file:///offline/mlflow-artifacts/run-1",
+            ),
+            data=SimpleNamespace(
+                metrics={"val_acc": 0.85},
+                params={"lr": "0.003", "batch_size": "64"},
+                tags={"mlstack.revision_digest": "rev-repeated-001", "mlflow.user": "researcher"},
+            ),
+            inputs=None,
+        )
+    def get_metric_history(self, run_id, key):
+        assert key == "val_acc"
+        return [
+            _StubMetric("val_acc", 0.71, 1000, 1),
+            _StubMetric("val_acc", 0.79, 2000, 2),
+            _StubMetric("val_acc", 0.85, 2500, 2),
+            _StubMetric("val_acc", 0.77, 1800, 2),
+        ]
+
+tracking_mod.MlflowClient = _StubClient
+entities_mod.Metric = _StubMetric
+entities_mod.Param = object
+entities_mod.RunTag = object
+mlflow_mod.tracking = tracking_mod
+mlflow_mod.entities = entities_mod
+
+sys.modules["mlflow"] = mlflow_mod
+sys.modules["mlflow.tracking"] = tracking_mod
+sys.modules["mlflow.entities"] = entities_mod
+sys.path.insert(0, sys.argv[1])
+
+import mlflow_helper
+res = mlflow_helper.main({"operation": "import", "uri": sys.argv[2], "run_id": sys.argv[3]})
+print(json.dumps(res))
 `,
+        PYTHON_DIR,
+        uri,
+        extRunId,
       ],
       { encoding: 'utf8', timeout: 10000 },
     ),
-  ) as { schema_version: 1; metrics: Array<{ name: string; value: number; step: number; timestamp: number }> };
+  ) as Record<string, any>;
 
-  const uri = 'sqlite:///offline/mlflow-prov.sqlite';
-  const extRunId = 'mlflow-run-repeated-1';
   const details = {
     name: 'mlflow-repeated-baseline',
     metric: 'val_acc',
@@ -825,14 +1214,7 @@ print(json.dumps({"schema_version": 1, "metrics": list(latest.values())}))
     protocol: { dataset: 'cifar100-v1', split: 'val', evaluation: 'top1-acc' },
   };
 
-  const mockFetch = async () => ({
-    run_id: extRunId,
-    status: 'FINISHED',
-    artifact_uri: 'file:///offline/mlflow-artifacts/run-1',
-    params: { lr: '0.003', batch_size: '64' },
-    tags: { 'mlstack.revision_digest': 'rev-repeated-001', 'mlflow.user': 'researcher' },
-    document: collapsedFromPython,
-  });
+  const mockFetch = async () => helperResponse;
 
   // Uncollapsed duplicate steps from a broken source must fail closed in validateMetrics
   await assert.rejects(

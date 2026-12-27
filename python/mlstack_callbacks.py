@@ -114,7 +114,8 @@ class MLStackLightningCallback(_LightningCallbackBase):
         ``MLSTACK_METRICS_PATH`` / ``metrics.jsonl``).
     log_every_n_steps:
         When ``> 0``, also log ``trainer.callback_metrics`` inside
-        ``on_train_batch_end`` whenever ``step % log_every_n_steps == 0``.
+        ``on_train_batch_end`` whenever ``trainer.global_step % log_every_n_steps == 0``
+        (emitting with the resolved step, which respects ``use_epoch_as_step``).
         Defaults to ``0`` (epoch-end logging only).
     use_epoch_as_step:
         When ``True``, map ``trainer.current_epoch`` as the MLStack step instead
@@ -192,9 +193,10 @@ class MLStackLightningCallback(_LightningCallbackBase):
     ) -> None:
         if self.log_every_n_steps <= 0 or self._should_skip(trainer):
             return
-        step = self._resolve_step(trainer)
-        if step % self.log_every_n_steps != 0:
+        global_step = _resolve_nonnegative_int(getattr(trainer, "global_step", 0), "trainer.global_step")
+        if global_step % self.log_every_n_steps != 0:
             return
+        step = self._resolve_step(trainer)
         raw = getattr(trainer, "callback_metrics", None)
         cleaned = _extract_metrics(
             raw,
