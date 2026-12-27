@@ -1636,7 +1636,7 @@ test('R6 export read-only guarantee: immutable mode leaves ledger bytes unchange
 
   const { status, data: output } = exportJson(['--ledger', root]);
   assert.equal(status, 0);
-  assert.equal(output.verification.snapshot_mode, 'immutable');
+  assert.equal(output.verification.snapshot_mode, 'verified_snapshot');
   assert.equal(output.verification.completeness.ok, true);
 
   const bytesAfter = readFileSync(dbPath);
@@ -2378,4 +2378,263 @@ test('R6 export H12 regression: disguised split="test" with split_role="validati
   const protos: string[] = res3.data.verification.comparability.arms[0].protocol_identities;
   assert.equal(protos.length, 1);
   assert.match(protos[0]!, /^proto-[a-f0-9]{12}$/);
+});
+
+test('R6 export Astra final regressions: H8 no-WAL race, H9 jobless/cross-study dispatch, H10/H12 aux-only evidence, and H11 training finalist lineage', async t => {
+  const mod = await import(pathToFileURL(EXPORTER_CLI).href);
+
+  // 1. H8: initially no-WAL ledger where a writer creates/checkpoints a WAL mid-copy retries cleanly
+  const rootH8 = makeRoot(t);
+  buildLedger(rootH8, {
+    studies: [{ id: 'study-h8-nowal', title: 'H8 No WAL', config: { sandbox: { mode: 'required', allow_network: false } } }],
+    runs: [
+      {
+        id: 'run-h8-1',
+        study_id: 'study-h8-nowal',
+        status: 'completed',
+        observed_steps: 50,
+        wall_time_sec: 10,
+        created_at: '2026-01-01T00:00:00.000Z',
+      },
+    ],
+    jobs: [
+      {
+        id: 'job-h8-1',
+        run_id: 'run-h8-1',
+        status: 'exited',
+        started_at: '2026-01-01T00:00:00.000Z',
+        finished_at: '2026-01-01T00:00:10.000Z',
+        final_wall_time_sec: 10,
+        device_ids: ['0'],
+        telemetry: DEFAULT_GPU_TELEMETRY,
+        sandbox: DEFAULT_SANDBOX,
+      },
+    ],
+  });
+  const dbPathH8 = join(rootH8, '.mlstack', 'ledger.db');
+  assert.equal(existsSync(dbPathH8 + '-wal'), false, 'fixture starts without a WAL sidecar');
+  let injectedOnce = false;
+  let attemptsSeen = 0;
+  let extraWriter: DatabaseSync | null = null;
+  t.after(() => {
+    try { extraWriter?.close(); } catch { /* ignore */ }
+  });
+  const h8Res = mod.exportAttempts({
+    ledgerPath: rootH8,
+    onAfterDbCopy({ attempt }: { attempt: number }) {
+      attemptsSeen = attempt;
+      if (attempt === 1 && !injectedOnce) {
+        injectedOnce = true;
+        extraWriter = new DatabaseSync(dbPathH8);
+        extraWriter.exec('PRAGMA journal_mode=WAL;');
+        extraWriter.prepare('INSERT INTO events(id, type, aggregate_id, payload, created_at) VALUES (?, ?, ?, ?, ?)').run(
+          'evt-h8-race',
+          'study.noted',
+          'study-h8-nowal',
+          '{}',
+          '2026-01-01T00:01:00.000Z',
+        );
+      }
+    },
+  });
+  assert.equal(attemptsSeen >= 2, true, 'must detect WAL appearing mid-copy and retry');
+  assert.equal(h8Res.verification.snapshot_mode, 'wal_snapshot');
+  assert.equal(h8Res.verification.completeness.ok, true);
+
+  // 2. H9: turn_completed referencing an approved run with 0 jobs OR a run from another study fails completeness
+  const rootH9 = makeRoot(t);
+  buildLedger(rootH9, {
+    studies: [
+      { id: 'study-h9-a', title: 'H9 A', config: { sandbox: { mode: 'required', allow_network: false } } },
+      { id: 'study-h9-b', title: 'H9 B', config: { sandbox: { mode: 'required', allow_network: false } } },
+    ],
+    runs: [
+      {
+        id: 'run-h9-jobless',
+        study_id: 'study-h9-a',
+        status: 'approved',
+        observed_steps: 50,
+        wall_time_sec: 10,
+        created_at: '2026-01-01T00:00:00.000Z',
+      },
+      {
+        id: 'run-h9-other-study',
+        study_id: 'study-h9-b',
+        status: 'completed',
+        observed_steps: 50,
+        wall_time_sec: 10,
+        created_at: '2026-01-01T00:01:00.000Z',
+      },
+    ],
+    jobs: [
+      {
+        id: 'job-h9-other-study',
+        run_id: 'run-h9-other-study',
+        status: 'exited',
+        started_at: '2026-01-01T00:01:00.000Z',
+        finished_at: '2026-01-01T00:01:10.000Z',
+        final_wall_time_sec: 10,
+        device_ids: ['0'],
+        telemetry: DEFAULT_GPU_TELEMETRY,
+        sandbox: DEFAULT_SANDBOX,
+      },
+    ],
+    events: [
+      {
+        type: 'auto_mode.turn_completed',
+        aggregate_id: 'study-h9-a',
+        payload: { study_id: 'study-h9-a', dispatched_run_ids: ['run-h9-jobless', 'run-h9-other-study'] },
+      },
+    ],
+  });
+  const h9Res = exportJson(['--ledger', rootH9]);
+  assert.equal(h9Res.status, 1);
+  assert.equal(h9Res.data.verification.completeness.ok, false);
+  assert.ok(
+    h9Res.data.verification.completeness.discrepancies.some((d: any) => d.kind === 'dispatch_event_run_missing_job'),
+    JSON.stringify(h9Res.data.verification.completeness.discrepancies),
+  );
+  assert.ok(
+    h9Res.data.verification.completeness.discrepancies.some((d: any) => d.kind === 'dispatch_event_run_study_mismatch'),
+    JSON.stringify(h9Res.data.verification.completeness.discrepancies),
+  );
+
+  // 3. H10/H12: auxiliary-only metrics_evidence + diagnostics.total_steps=600 MUST NOT qualify as verified or comparable
+  const rootH10 = makeRoot(t);
+  const auxSnapDir = join(rootH10, '.mlstack', 'runs', 'run-aux-only');
+  mkdirSync(auxSnapDir, { recursive: true });
+  const auxSnapPath = join(auxSnapDir, 'metrics.snapshot.json');
+  const auxSnapBytes = Buffer.from(
+    JSON.stringify({
+      schema_version: 1,
+      metrics: [{ name: 'train_loss', step: 600, value: 0.12 }],
+    }),
+  );
+  writeFileSync(auxSnapPath, auxSnapBytes);
+  const auxEvidence = {
+    run_id: 'run-aux-only',
+    kind: 'metrics' as const,
+    artifact: '.mlstack/runs/run-aux-only/metrics.snapshot.json',
+    sha256: createHash('sha256').update(auxSnapBytes).digest('hex'),
+    captured_at: '2026-01-01T00:00:15.000Z',
+  };
+  buildLedger(rootH10, {
+    studies: [{ id: 'study-h10-aux', title: 'H10 Aux Only', config: { sandbox: { mode: 'required', allow_network: false } } }],
+    runs: [
+      {
+        id: 'run-aux-only',
+        study_id: 'study-h10-aux',
+        status: 'completed',
+        metric: 'val_loss',
+        direction: 'minimize',
+        metrics_evidence: auxEvidence,
+        diagnostics: { total_steps: 600 },
+        wall_time_sec: 15,
+        created_at: '2026-01-01T00:00:00.000Z',
+      },
+    ],
+    jobs: [
+      {
+        id: 'job-aux-only',
+        run_id: 'run-aux-only',
+        status: 'exited',
+        started_at: '2026-01-01T00:00:00.000Z',
+        finished_at: '2026-01-01T00:00:15.000Z',
+        final_wall_time_sec: 15,
+        device_ids: ['0'],
+        telemetry: DEFAULT_GPU_TELEMETRY,
+        sandbox: DEFAULT_SANDBOX,
+      },
+    ],
+  });
+  const h10Res = exportJson(['--ledger', rootH10]);
+  assert.equal(h10Res.status, 1);
+  assert.equal(h10Res.data.scorecard_input.attempts[0].outcome, 'unresolved');
+  assert.equal(h10Res.data.scorecard_input.attempts[0].verified_at, null);
+  assert.equal(h10Res.data.verification.comparability.ok, false);
+  assert.ok(
+    h10Res.data.verification.comparability.discrepancies.some((d: any) => d.kind === 'missing_step_budget_observation'),
+    JSON.stringify(h10Res.data.verification.comparability.discrepancies),
+  );
+
+  // 4. H11: training finalist lineage (epoch, source_digest, seed, checkpoint membership) verified even with NO protected import
+  const rootH11 = makeRoot(t);
+  const cpDir = join(rootH11, '.mlstack', 'runs', 'run-fin-1', 'checkpoints');
+  mkdirSync(cpDir, { recursive: true });
+  const cpRunBytes = Buffer.from('run-ckpt');
+  const cpOtherBytes = Buffer.from('unregistered-ckpt');
+  writeFileSync(join(cpDir, 'step-10.pt'), cpRunBytes);
+  writeFileSync(join(cpDir, 'step-99.pt'), cpOtherBytes);
+  const cpRunHash = createHash('sha256').update(cpRunBytes).digest('hex');
+  const cpOtherHash = createHash('sha256').update(cpOtherBytes).digest('hex');
+  buildLedger(rootH11, {
+    studies: [
+      {
+        id: 'study-h11-train',
+        title: 'H11 Train Lineage',
+        config: { sandbox: { mode: 'required', allow_network: false } },
+        frozen_finalists: [
+          {
+            run_id: 'run-fin-1',
+            protocol_epoch: 2,
+            source_digest: 'wrong-source-digest',
+            seed: 99,
+            checkpoints: [
+              {
+                run_id: 'run-fin-1',
+                step: 99,
+                path: '.mlstack/runs/run-fin-1/checkpoints/step-99.pt',
+                sha256: cpOtherHash,
+              },
+            ],
+          },
+        ],
+      },
+    ],
+    runs: [
+      {
+        id: 'run-fin-1',
+        study_id: 'study-h11-train',
+        status: 'completed',
+        protocol_epoch: 1,
+        seed: 7,
+        provenance: { source_digest: 'real-source-digest' },
+        observed_steps: 100,
+        wall_time_sec: 15,
+        split_role: 'validation',
+        split_digest: 'val-d-1',
+        checkpoints: [
+          {
+            run_id: 'run-fin-1',
+            step: 10,
+            path: '.mlstack/runs/run-fin-1/checkpoints/step-10.pt',
+            sha256: cpRunHash,
+          },
+        ],
+        created_at: '2026-01-01T00:00:00.000Z',
+      },
+    ],
+    jobs: [
+      {
+        id: 'job-fin-1',
+        run_id: 'run-fin-1',
+        status: 'exited',
+        started_at: '2026-01-01T00:00:00.000Z',
+        finished_at: '2026-01-01T00:00:15.000Z',
+        final_wall_time_sec: 15,
+        device_ids: ['0'],
+        telemetry: DEFAULT_GPU_TELEMETRY,
+        sandbox: DEFAULT_SANDBOX,
+      },
+    ],
+  });
+  const h11Res = exportJson(['--ledger', rootH11]);
+  assert.equal(h11Res.status, 1);
+  assert.equal(h11Res.data.verification.checkpoint_integrity.ok, false);
+  const h11Kinds = new Set(h11Res.data.verification.checkpoint_integrity.discrepancies.map((d: any) => d.kind));
+  assert.ok(h11Kinds.has('frozen_finalist_protocol_epoch_mismatch'), [...h11Kinds].join(', '));
+  assert.ok(h11Kinds.has('frozen_finalist_source_digest_mismatch'), [...h11Kinds].join(', '));
+  assert.ok(h11Kinds.has('frozen_finalist_seed_mismatch'), [...h11Kinds].join(', '));
+  assert.ok(h11Kinds.has('frozen_finalist_checkpoint_not_on_run'), [...h11Kinds].join(', '));
+  assert.equal(h11Res.data.scorecard_input.attempts[0].outcome, 'unresolved');
 });

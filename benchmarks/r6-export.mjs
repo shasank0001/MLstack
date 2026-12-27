@@ -494,102 +494,100 @@ function openLedgerReadOnly(dbPath, options = {}) {
   assertNotSymlinkInput(dbPath, '--ledger');
   const walPath = dbPath + '-wal';
 
-  if (existsSync(walPath)) {
-    assertNotSymlinkInput(walPath, '--ledger WAL sidecar');
+  // H8: Always use the verified private-copy snapshot loop even when -wal initially
+  // appears absent, so a concurrent writer creating/checkpointing a WAL after an
+  // existence check can never race with an immutable=1 read of the live ledger.
+  for (let attempt = 1; attempt <= maxSnapshotRetries + 1; attempt++) {
+    assertNotSymlinkInput(dbPath, '--ledger');
+    if (existsSync(walPath)) {
+      assertNotSymlinkInput(walPath, '--ledger WAL sidecar');
+    }
 
-    for (let attempt = 1; attempt <= maxSnapshotRetries + 1; attempt++) {
-      const snapDir = mkdtempSync(join(tmpdir(), 'mlstack-r6-snap-'));
-      let keepSnapDir = false;
-      try {
-        chmodSync(snapDir, 0o700);
-        const snapDbPath = join(snapDir, 'ledger.db');
-        const snapWalPath = snapDbPath + '-wal';
+    const snapDir = mkdtempSync(join(tmpdir(), 'mlstack-r6-snap-'));
+    let keepSnapDir = false;
+    try {
+      chmodSync(snapDir, 0o700);
+      const snapDbPath = join(snapDir, 'ledger.db');
+      const snapWalPath = snapDbPath + '-wal';
 
-        // 1. Pre-copy fingerprints of ledger.db and ledger.db-wal
-        const beforeDb = captureFileFingerprint(dbPath, 'ledger.db');
-        if (!beforeDb.exists) {
-          throw new Error(`Ledger not found: ${dbPath}`);
-        }
-        const beforeWal = captureFileFingerprint(walPath, 'ledger.db-wal');
+      // 1. Pre-copy fingerprints of ledger.db and ledger.db-wal
+      const beforeDb = captureFileFingerprint(dbPath, 'ledger.db');
+      if (!beforeDb.exists) {
+        throw new Error(`Ledger not found: ${dbPath}`);
+      }
+      const beforeWal = captureFileFingerprint(walPath, 'ledger.db-wal');
 
-        // 2. Copy ledger.db -> private snapshot dir
-        copyFileSync(dbPath, snapDbPath);
+      // 2. Copy ledger.db -> private snapshot dir
+      copyFileSync(dbPath, snapDbPath);
 
-        // Optional deterministic test hook between DB copy and WAL copy
-        if (typeof onAfterDbCopy === 'function') {
-          onAfterDbCopy({ attempt, dbPath, walPath, snapDbPath });
-        }
+      // Optional deterministic test hook between DB copy and WAL copy
+      if (typeof onAfterDbCopy === 'function') {
+        onAfterDbCopy({ attempt, dbPath, walPath, snapDbPath });
+      }
 
-        // 3. Copy ledger.db-wal (omitting -shm so SQLite recovers cleanly in snapDir)
-        let walCopyMissing = false;
-        if (beforeWal.exists) {
-          try {
-            copyFileSync(walPath, snapWalPath);
-          } catch (copyErr) {
-            if (copyErr && copyErr.code === 'ENOENT') {
-              walCopyMissing = true;
-            } else {
-              throw copyErr;
-            }
+      // 3. Copy ledger.db-wal if present (omitting -shm so SQLite recovers cleanly in snapDir)
+      let walCopyMissing = false;
+      if (beforeWal.exists) {
+        try {
+          copyFileSync(walPath, snapWalPath);
+        } catch (copyErr) {
+          if (copyErr && copyErr.code === 'ENOENT') {
+            walCopyMissing = true;
+          } else {
+            throw copyErr;
           }
         }
+      }
 
-        // 4. Post-copy fingerprints of source ledger.db and ledger.db-wal
-        const afterDb = captureFileFingerprint(dbPath, 'ledger.db');
-        const afterWal = captureFileFingerprint(walPath, 'ledger.db-wal');
+      // 4. Post-copy fingerprints of source ledger.db and ledger.db-wal
+      const afterDb = captureFileFingerprint(dbPath, 'ledger.db');
+      const afterWal = captureFileFingerprint(walPath, 'ledger.db-wal');
 
-        // 5. Verify source did not change/checkpoint/vanish mid-copy AND copied bytes match
-        const copiedDbHash = sha256RegularFile(snapDbPath);
-        const copiedWalHash = beforeWal.exists && !walCopyMissing ? sha256RegularFile(snapWalPath) : null;
+      // 5. Verify source did not change/checkpoint/appear/vanish mid-copy AND copied bytes match
+      const copiedDbHash = sha256RegularFile(snapDbPath);
+      const copiedWalHash = beforeWal.exists && !walCopyMissing ? sha256RegularFile(snapWalPath) : null;
 
-        const dbConsistent = fingerprintsMatch(beforeDb, afterDb) && copiedDbHash === beforeDb.sha256;
-        const walConsistent =
-          !walCopyMissing &&
-          fingerprintsMatch(beforeWal, afterWal) &&
-          (!beforeWal.exists || copiedWalHash === beforeWal.sha256);
+      const dbConsistent = fingerprintsMatch(beforeDb, afterDb) && copiedDbHash === beforeDb.sha256;
+      const walConsistent =
+        !walCopyMissing &&
+        fingerprintsMatch(beforeWal, afterWal) &&
+        (!beforeWal.exists || copiedWalHash === beforeWal.sha256);
 
-        if (!dbConsistent || !walConsistent) {
-          continue;
-        }
+      if (!dbConsistent || !walConsistent) {
+        continue;
+      }
 
-        const db = new DatabaseSync(snapDbPath);
+      let db;
+      if (beforeWal.exists) {
+        db = new DatabaseSync(snapDbPath);
         db.exec('PRAGMA busy_timeout=10000;');
         // Trigger WAL recovery on the private temp copy before locking to query_only
         db.prepare('SELECT 1 FROM sqlite_master LIMIT 1').get();
         db.exec('PRAGMA query_only=ON;');
+      } else {
+        const url = pathToFileURL(snapDbPath).href + '?immutable=1';
+        db = new DatabaseSync(url, { readOnly: true });
+        db.exec('PRAGMA busy_timeout=10000;');
+      }
 
-        keepSnapDir = true;
-        return {
-          db,
-          snapshotMode: 'wal_snapshot',
-          snapshotAttempts: attempt,
-          cleanup() {
-            try { db.close(); } catch { /* ignore */ }
-            try { rmSync(snapDir, { recursive: true, force: true }); } catch { /* ignore */ }
-          },
-        };
-      } finally {
-        if (!keepSnapDir) {
+      keepSnapDir = true;
+      return {
+        db,
+        snapshotMode: beforeWal.exists ? 'wal_snapshot' : 'verified_snapshot',
+        snapshotAttempts: attempt,
+        cleanup() {
+          try { db.close(); } catch { /* ignore */ }
           try { rmSync(snapDir, { recursive: true, force: true }); } catch { /* ignore */ }
-        }
+        },
+      };
+    } finally {
+      if (!keepSnapDir) {
+        try { rmSync(snapDir, { recursive: true, force: true }); } catch { /* ignore */ }
       }
     }
-
-    throw new Error('Inconsistent live WAL snapshot; retry after writer quiesces');
   }
 
-  // No WAL sidecar: open directly with immutable=1 + readOnly: true
-  const url = pathToFileURL(dbPath).href + '?immutable=1';
-  const db = new DatabaseSync(url, { readOnly: true });
-  db.exec('PRAGMA busy_timeout=10000;');
-  return {
-    db,
-    snapshotMode: 'immutable',
-    snapshotAttempts: 1,
-    cleanup() {
-      try { db.close(); } catch { /* ignore */ }
-    },
-  };
+  throw new Error('Inconsistent live WAL snapshot; retry after writer quiesces');
 }
 
 function readMeta(db, key) {
@@ -832,14 +830,14 @@ function finiteNonNegNumber(val) {
 function verifyMetricsEvidence(projectRoot, run) {
   const ref = run.metrics_evidence;
   if (!isObject(ref)) {
-    return { ok: false, reason: 'missing_metrics_evidence', doc: null, sha256: null };
+    return { ok: false, reason: 'missing_metrics_evidence', doc: null, sha256: null, hasPrimary: false, primaryMaxStep: null };
   }
   const expectedSha = typeof ref.sha256 === 'string' ? ref.sha256.trim().toLowerCase() : null;
   if (!expectedSha || !/^[a-f0-9]{64}$/.test(expectedSha)) {
-    return { ok: false, reason: 'invalid_metrics_evidence_sha256', doc: null, sha256: null };
+    return { ok: false, reason: 'invalid_metrics_evidence_sha256', doc: null, sha256: null, hasPrimary: false, primaryMaxStep: null };
   }
   if (typeof ref.run_id === 'string' && ref.run_id.trim() && ref.run_id.trim() !== run.id) {
-    return { ok: false, reason: 'metrics_evidence_run_id_mismatch', doc: null, sha256: null };
+    return { ok: false, reason: 'metrics_evidence_run_id_mismatch', doc: null, sha256: null, hasPrimary: false, primaryMaxStep: null };
   }
 
   const relPath =
@@ -849,65 +847,61 @@ function verifyMetricsEvidence(projectRoot, run) {
         ? `.mlstack/runs/${run.id}/metrics.snapshot.json`
         : null);
   if (!relPath) {
-    return { ok: false, reason: 'missing_metrics_evidence_artifact', doc: null, sha256: null };
+    return { ok: false, reason: 'missing_metrics_evidence_artifact', doc: null, sha256: null, hasPrimary: false, primaryMaxStep: null };
   }
 
   const containment = resolveContainedMlstackFile(projectRoot, relPath);
   if (!containment.ok) {
-    return { ok: false, reason: containment.kind, doc: null, sha256: null };
+    return { ok: false, reason: containment.kind, doc: null, sha256: null, hasPrimary: false, primaryMaxStep: null };
   }
 
   try {
     const rawBytes = readFileSync(containment.fullPath);
     const actualSha = createHash('sha256').update(rawBytes).digest('hex');
     if (actualSha !== expectedSha) {
-      return { ok: false, reason: 'metrics_evidence_hash_mismatch', doc: null, sha256: null };
+      return { ok: false, reason: 'metrics_evidence_hash_mismatch', doc: null, sha256: null, hasPrimary: false, primaryMaxStep: null };
     }
     const doc = JSON.parse(rawBytes.toString('utf8'));
     if (!isObject(doc) || !Array.isArray(doc.metrics)) {
-      return { ok: false, reason: 'invalid_metrics_evidence_document', doc: null, sha256: null };
+      return { ok: false, reason: 'invalid_metrics_evidence_document', doc: null, sha256: null, hasPrimary: false, primaryMaxStep: null };
     }
-    return { ok: true, reason: null, doc, sha256: actualSha };
+    const primaryMetric = typeof run.spec?.metric === 'string' && run.spec.metric.trim()
+      ? run.spec.metric.trim()
+      : null;
+    let primaryMaxStep = null;
+    if (primaryMetric) {
+      for (const pt of doc.metrics) {
+        if (!isObject(pt) || pt.name !== primaryMetric) continue;
+        if (typeof pt.value !== 'number' || !Number.isFinite(pt.value)) continue;
+        const s = finiteNonNegNumber(pt.step);
+        if (s !== null && (primaryMaxStep === null || s > primaryMaxStep)) {
+          primaryMaxStep = s;
+        }
+      }
+    }
+    return {
+      ok: true,
+      reason: null,
+      doc,
+      sha256: actualSha,
+      hasPrimary: primaryMaxStep !== null,
+      primaryMaxStep,
+    };
   } catch {
-    return { ok: false, reason: 'metrics_evidence_read_error', doc: null, sha256: null };
+    return { ok: false, reason: 'metrics_evidence_read_error', doc: null, sha256: null, hasPrimary: false, primaryMaxStep: null };
   }
 }
 
 /**
- * H10: Extract observed terminal step ONLY from verified evidence
- * (verified metrics_evidence filtered to point.name === run.spec.metric, or
- * diagnostics.total_steps when run.metrics_evidence is verified).
- * NEVER treat spec.parameters.steps as an observed execution step count!
+ * H10/H12: Extract observed terminal step ONLY from verified metrics_evidence
+ * filtered strictly to finite observations of the primary metric (`run.spec.metric`).
+ * NEVER fall back to diagnostics.total_steps or spec.parameters.steps!
  */
-function extractObservedSteps(run, metricsEvidence) {
-  if (!metricsEvidence || !metricsEvidence.ok || !metricsEvidence.doc) {
+function extractObservedSteps(_run, metricsEvidence) {
+  if (!metricsEvidence || !metricsEvidence.ok || !metricsEvidence.hasPrimary || metricsEvidence.primaryMaxStep === null) {
     return { steps: null, source: null };
   }
-
-  const primaryMetric = typeof run.spec?.metric === 'string' && run.spec.metric.trim()
-    ? run.spec.metric.trim()
-    : null;
-
-  if (primaryMetric && Array.isArray(metricsEvidence.doc.metrics)) {
-    let maxStep = null;
-    for (const pt of metricsEvidence.doc.metrics) {
-      if (!isObject(pt) || pt.name !== primaryMetric) continue;
-      if (typeof pt.value !== 'number' || !Number.isFinite(pt.value)) continue;
-      const s = finiteNonNegNumber(pt.step);
-      if (s !== null && (maxStep === null || s > maxStep)) maxStep = s;
-    }
-    if (maxStep !== null) {
-      return { steps: maxStep, source: 'metrics_evidence' };
-    }
-  }
-
-  // Fallback to diagnostics.total_steps ONLY when run.metrics_evidence is verified
-  const diagSteps = finiteNonNegNumber(run.diagnostics?.total_steps);
-  if (diagSteps !== null) {
-    return { steps: diagSteps, source: 'diagnostics' };
-  }
-
-  return { steps: null, source: null };
+  return { steps: metricsEvidence.primaryMaxStep, source: 'metrics_evidence' };
 }
 
 /**
@@ -1260,7 +1254,8 @@ function extractLedgerData(db, studyId, projectRoot) {
         protectedRun ||
         run.ingestion !== 'complete' ||
         (startupCheckRequired && run.startup_check_report?.status !== 'verified') ||
-        !metricsEvidence.ok
+        !metricsEvidence.ok ||
+        !metricsEvidence.hasPrimary
       ) {
         outcome = 'unresolved';
       }
@@ -1461,7 +1456,9 @@ function verifyCompleteness({
   }
 
   // 4. Reconcile raw ledger events independently against raw runs, jobs, and autonomous dispatch events (H9)
+  const rawRunById = new Map(rawRuns.map(r => [r.id, r]));
   const jobById = new Map(relevantJobs.map(j => [j.id, j]));
+  const jobByRunId = new Map(relevantJobs.map(j => [j.run_id, j]));
   const reconciledRunIdSet = new Set([...trainingRunIdSet, ...protectedRunIdSet]);
 
   const missingEventRunIds = new Set();
@@ -1474,7 +1471,9 @@ function verifyCompleteness({
     if (!dispatchIssuesByStudy.has(key)) {
       dispatchIssuesByStudy.set(key, {
         missingRuns: new Set(),
+        wrongStudyRuns: new Set(),
         unreconciledRuns: new Set(),
+        missingJobForRun: new Set(),
         missingJobs: new Set(),
         mismatchedJobRuns: 0,
         malformedEvents: 0,
@@ -1483,7 +1482,7 @@ function verifyCompleteness({
     return dispatchIssuesByStudy.get(key);
   };
 
-  const checkDispatchedRun = (bucket, runId) => {
+  const checkDispatchedRun = (bucket, runId, expectedStudyId) => {
     if (typeof runId !== 'string' || !runId.trim()) {
       bucket.malformedEvents++;
       return;
@@ -1491,8 +1490,17 @@ function verifyCompleteness({
     const cleanRunId = runId.trim();
     if (!rawRunIdSet.has(cleanRunId)) {
       bucket.missingRuns.add(cleanRunId);
-    } else if (!reconciledRunIdSet.has(cleanRunId)) {
+      return;
+    }
+    const run = rawRunById.get(cleanRunId);
+    if (expectedStudyId && expectedStudyId !== 'unknown' && run?.study_id !== expectedStudyId) {
+      bucket.wrongStudyRuns.add(cleanRunId);
+    }
+    if (!reconciledRunIdSet.has(cleanRunId)) {
       bucket.unreconciledRuns.add(cleanRunId);
+    }
+    if (!jobByRunId.has(cleanRunId)) {
+      bucket.missingJobForRun.add(cleanRunId);
     }
   };
 
@@ -1526,7 +1534,7 @@ function verifyCompleteness({
       const bucket = getStudyBucket(eventStudyId);
       const runId = typeof payload.run_id === 'string' && payload.run_id.trim() ? payload.run_id.trim() : null;
       const jobId = typeof payload.job_id === 'string' && payload.job_id.trim() ? payload.job_id.trim() : null;
-      checkDispatchedRun(bucket, runId);
+      checkDispatchedRun(bucket, runId, eventStudyId);
       checkDispatchedJob(bucket, jobId, runId);
     } else if (evt.type === 'auto_mode.turn_completed' || evt.type === 'auto_mode.turn_complete') {
       const payload = isObject(evt.payload) ? evt.payload : {};
@@ -1536,17 +1544,17 @@ function verifyCompleteness({
       const bucket = getStudyBucket(eventStudyId);
       if (Array.isArray(payload.dispatched_run_ids)) {
         for (const runId of payload.dispatched_run_ids) {
-          checkDispatchedRun(bucket, runId);
+          checkDispatchedRun(bucket, runId, eventStudyId);
         }
       }
       if (Array.isArray(payload.dispatched_runs)) {
         for (const item of payload.dispatched_runs) {
           if (typeof item === 'string') {
-            checkDispatchedRun(bucket, item);
+            checkDispatchedRun(bucket, item, eventStudyId);
           } else if (isObject(item)) {
             const runId = typeof item.run_id === 'string' && item.run_id.trim() ? item.run_id.trim() : null;
             const jobId = typeof item.job_id === 'string' && item.job_id.trim() ? item.job_id.trim() : null;
-            checkDispatchedRun(bucket, runId);
+            checkDispatchedRun(bucket, runId, eventStudyId);
             if (item.job_id !== undefined) checkDispatchedJob(bucket, jobId, runId);
           } else {
             bucket.malformedEvents++;
@@ -1580,12 +1588,28 @@ function verifyCompleteness({
         message: `Study '${studyId}' has ${bucket.missingRuns.size} autonomous dispatch event(s) referencing nonexistent run(s) not in runs table`,
       });
     }
+    if (bucket.wrongStudyRuns.size > 0) {
+      discrepancies.push({
+        kind: 'dispatch_event_run_study_mismatch',
+        study_id: studyId,
+        count: bucket.wrongStudyRuns.size,
+        message: `Study '${studyId}' has ${bucket.wrongStudyRuns.size} autonomous dispatch event(s) referencing run(s) belonging to a different study`,
+      });
+    }
     if (bucket.unreconciledRuns.size > 0) {
       discrepancies.push({
         kind: 'dispatch_event_run_missing_from_reconciled',
         study_id: studyId,
         count: bucket.unreconciledRuns.size,
         message: `Study '${studyId}' has ${bucket.unreconciledRuns.size} autonomous dispatch event(s) missing from reconciled execution set`,
+      });
+    }
+    if (bucket.missingJobForRun.size > 0) {
+      discrepancies.push({
+        kind: 'dispatch_event_run_missing_job',
+        study_id: studyId,
+        count: bucket.missingJobForRun.size,
+        message: `Study '${studyId}' has ${bucket.missingJobForRun.size} autonomous dispatch event(s) referencing run(s) with no corresponding job in jobs table`,
       });
     }
     if (bucket.missingJobs.size > 0) {
@@ -2175,10 +2199,69 @@ function verifyCheckpointIntegrity({
     return res;
   }
 
-  // 1. Verify frozen finalists recorded on studies
+  // 1. Verify frozen finalists recorded on studies (including full training finalist lineage even without protected imports)
   for (const finalist of frozenFinalists) {
     const linkedAttempt = attemptByRunId.get(finalist.run_id) ?? null;
+    const rawRun = rawRunById.get(finalist.run_id) ?? null;
     const labelId = linkedAttempt ? linkedAttempt.attempt_id : 'frozen-finalist';
+
+    if (!rawRun) {
+      discrepancies.push({
+        kind: 'frozen_finalist_run_missing',
+        attempt_id: labelId,
+        study_id: finalist.study_id,
+        message: `Frozen finalist '${labelId}' in study '${finalist.study_id}' references a run not found in the ledger`,
+      });
+      if (linkedAttempt) affectedAttemptIds.add(linkedAttempt.attempt_id);
+      continue;
+    }
+
+    if (rawRun.study_id !== finalist.study_id) {
+      discrepancies.push({
+        kind: 'frozen_finalist_study_mismatch',
+        attempt_id: labelId,
+        study_id: finalist.study_id,
+        message: `Frozen finalist '${labelId}' study_id does not match the recorded training run's study_id`,
+      });
+      if (linkedAttempt) affectedAttemptIds.add(linkedAttempt.attempt_id);
+    }
+
+    const runEpoch = rawRun.protocol_epoch ?? 1;
+    if (runEpoch !== finalist.protocol_epoch) {
+      discrepancies.push({
+        kind: 'frozen_finalist_protocol_epoch_mismatch',
+        attempt_id: labelId,
+        study_id: finalist.study_id,
+        message: `Frozen finalist '${labelId}' protocol_epoch (${finalist.protocol_epoch}) does not match training run protocol_epoch (${runEpoch})`,
+      });
+      if (linkedAttempt) affectedAttemptIds.add(linkedAttempt.attempt_id);
+    }
+
+    const runSourceDigest =
+      typeof rawRun.provenance?.source_digest === 'string' && rawRun.provenance.source_digest.trim()
+        ? rawRun.provenance.source_digest.trim()
+        : null;
+    if (!finalist.source_digest || runSourceDigest !== finalist.source_digest) {
+      discrepancies.push({
+        kind: 'frozen_finalist_source_digest_mismatch',
+        attempt_id: labelId,
+        study_id: finalist.study_id,
+        message: `Frozen finalist '${labelId}' source_digest does not match training run provenance source_digest`,
+      });
+      if (linkedAttempt) affectedAttemptIds.add(linkedAttempt.attempt_id);
+    }
+
+    const runSeed = rawRun.spec?.seed ?? null;
+    const finalistSeed = finalist.seed ?? null;
+    if (runSeed !== finalistSeed) {
+      discrepancies.push({
+        kind: 'frozen_finalist_seed_mismatch',
+        attempt_id: labelId,
+        study_id: finalist.study_id,
+        message: `Frozen finalist '${labelId}' seed does not match training run seed`,
+      });
+      if (linkedAttempt) affectedAttemptIds.add(linkedAttempt.attempt_id);
+    }
 
     if (finalist.checkpoints.length === 0) {
       discrepancies.push({
@@ -2191,6 +2274,14 @@ function verifyCheckpointIntegrity({
       continue;
     }
 
+    const runCps = [...(rawRun.checkpoints ?? [])];
+    if (isObject(rawRun.checkpoint_ref)) runCps.push(rawRun.checkpoint_ref);
+    const runCpShas = new Set(
+      runCps
+        .map(c => (typeof c?.sha256 === 'string' ? c.sha256.trim().toLowerCase() : null))
+        .filter(Boolean)
+    );
+
     for (const cp of finalist.checkpoints) {
       if (cp.run_id && cp.run_id !== finalist.run_id) {
         discrepancies.push({
@@ -2201,6 +2292,16 @@ function verifyCheckpointIntegrity({
         });
         if (linkedAttempt) affectedAttemptIds.add(linkedAttempt.attempt_id);
         continue;
+      }
+      const cpSha = typeof cp?.sha256 === 'string' ? cp.sha256.trim().toLowerCase() : null;
+      if (!cpSha || !runCpShas.has(cpSha)) {
+        discrepancies.push({
+          kind: 'frozen_finalist_checkpoint_not_on_run',
+          attempt_id: labelId,
+          study_id: finalist.study_id,
+          message: `Frozen finalist '${labelId}' checkpoint is not registered on the training run`,
+        });
+        if (linkedAttempt) affectedAttemptIds.add(linkedAttempt.attempt_id);
       }
       const res = checkCp(cp, labelId, 'frozen_finalist');
       if (!res.ok && linkedAttempt) affectedAttemptIds.add(linkedAttempt.attempt_id);
