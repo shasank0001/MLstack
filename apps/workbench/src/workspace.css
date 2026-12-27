@@ -3166,3 +3166,26 @@
 .attempt-limits small { color: var(--text-secondary); }
 .attempt-limits > small { display: block; margin: 7px 0; }
 .attempt-limits [role="alert"] { color: var(--warn-text); }
+
+.launch-details { overflow-wrap: anywhere; }
+.launch-details dl {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 4px 14px;
+}
+.launch-details dt, .launch-argv li::marker { color: var(--text-secondary); }
+.launch-details dd, .launch-details pre, .launch-argv code {
+  margin: 0;
+  white-space: pre-wrap;
+  font: 12px/1.55 var(--mono);
+  unicode-bidi: isolate;
+}
+.launch-details pre, .launch-argv {
+  background: var(--canvas);
+  border-radius: var(--r-1);
+  padding: 10px;
+  margin: 6px 0 12px;
+}
+.launch-argv { padding-left: 42px; font: 12px/1.55 var(--mono); }
+.launch-argv li:first-child { color: var(--accent); }
+.launch-details summary { cursor: pointer; }

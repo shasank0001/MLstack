@@ -137,6 +137,7 @@ export const ActivityShimmerOverlay: React.FC<{ active: boolean; children: React
   </span>
 );
 
+const LaunchAction = createContext<ChatPanelProps['renderLaunch']>(undefined);
 const ProposalAction = createContext<ChatPanelProps['onProposeRun']>(undefined);
 
 function extractProposalPreview(
@@ -183,6 +184,7 @@ function extractProposalPreview(
 
 function Message() {
   const onPropose = useContext(ProposalAction);
+  const renderLaunch = useContext(LaunchAction);
   const message = useAuiState(s => s.message);
   const custom = message.metadata.custom;
   const proposal = custom.proposal as ChatProposal | undefined;
@@ -256,11 +258,14 @@ function Message() {
         <div className="run-action-head">
           <div className="run-action-title">
             <strong>{proposal.name}</strong>
-            <small>{proposal.run_id ? `Proposed run · ${proposal.run_id}` : 'Save for review. Training requires Desktop approval.'}</small>
+            <small>{proposal.run_id ? `Run · ${proposal.run_id}` : 'Save for review. Training requires Desktop approval.'}</small>
           </div>
-          <button type="button" className="btn-primary" onClick={() => void onPropose(proposal)}>
+          <div className="row">
+          <button type="button" className={proposal.run_id ? 'btn-ghost' : 'btn-primary'} onClick={() => void onPropose(proposal)}>
             {proposal.run_id ? 'View run' : 'Propose run'}
           </button>
+          {proposal.run_id && renderLaunch?.(proposal.run_id)}
+          </div>
         </div>
         {(proposalPreview.command?.length || proposalPreview.metric || proposalPreview.timeout_seconds || proposalPreview.source_files?.length) && (
           <div className="run-action-spec">
@@ -603,7 +608,9 @@ export default function AgentChat(props: ChatPanelProps) {
           <button disabled={!!draft} onClick={() => onDraftChange('Review the baseline and propose the next hypothesis.')}>Explore the baseline</button></>}
         </div>}
         <ProposalAction.Provider value={busy ? undefined : props.onProposeRun}>
-          <ThreadPrimitive.Messages components={components} />
+          <LaunchAction.Provider value={props.renderLaunch}>
+            <ThreadPrimitive.Messages components={components} />
+          </LaunchAction.Provider>
         </ProposalAction.Provider>
       </ThreadPrimitive.Viewport>
       <div className="compose-dock">

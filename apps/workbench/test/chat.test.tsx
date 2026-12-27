@@ -111,6 +111,12 @@ test('assistant-ui renders scoped turns and routes composer, cancellation and re
     props.messages = [{ ...props.messages[0]!, proposal: { turn_id: '2', name: 'Baseline', run_id: 'r' } }];
     await render();
     assert.match(host.textContent!, /View run/);
+    props.renderLaunch = id => <button>Review {id}</button>;
+    await render();
+    assert.match(host.textContent!, /Review r/);
+    props.busy = true;
+    await render();
+    assert.doesNotMatch(host.textContent!, /Review r/);
   } finally {
     await act(async () => root.unmount());
     window.close();

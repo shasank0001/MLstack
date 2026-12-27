@@ -43,7 +43,11 @@ test('run launch review binds the selected run, checkout, epoch, digests and exp
   for (const changed of [{ projectId: 'elsewhere' }, { projectRoot: '/elsewhere' }, { runId: 'other' }, { studyId: 'other' }, { epoch: 3 }]) {
     assert.ok(reviewIssue({ ...launch, ...changed }, 4999));
   }
-  for (const changed of [{ source_digest: '' }, { approval_digest: '' }]) {
+  for (const changed of [{ source_digest: '' }, { approval_digest: '' },
+    { spec: { ...launch.prepared.binding.spec, command: [''] } },
+    { spec: { ...launch.prepared.binding.spec, timeout_seconds: -1 } },
+    { spec: { ...launch.prepared.binding.spec, command: ['python', 'a\0b'] } },
+  ]) {
     const prepared = { ...launch.prepared, binding: { ...launch.prepared.binding, ...changed } };
     assert.ok(reviewIssue({ ...launch, prepared }, 4999));
   }

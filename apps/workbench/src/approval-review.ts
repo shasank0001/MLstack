@@ -39,7 +39,10 @@ export function reviewIssue(review: ApprovalReview, now = Date.now()): string | 
     case 'launch_run': {
       const launch = review.prepared.binding;
       if (launch.project_id !== review.projectId || launch.run_id !== review.runId || !launch.approval_digest || !launch.source_digest ||
-          !launch.spec?.command?.length || !Array.isArray(launch.spec.command)) {
+          !Array.isArray(launch.spec?.command) || !launch.spec.command.length ||
+          launch.spec.command.some(arg => typeof arg !== 'string' || arg.includes('\0')) || !launch.spec.command[0]?.trim() ||
+          !Number.isSafeInteger(launch.spec.timeout_seconds) || launch.spec.timeout_seconds < 1 ||
+          !Array.isArray(launch.source_files)) {
         return 'The run or its launch details changed.';
       }
       break;

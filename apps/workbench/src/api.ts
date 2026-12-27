@@ -298,6 +298,12 @@ export function projectApi(project: string, tab: string, thread: string | null, 
       method: 'POST', body: JSON.stringify({ project_id: project, study_id: study }),
     });
 
+  const recordLaunchOutcome = ({ approval_id, binding }: PreparedLaunch, outcome: 'refused' | 'cancelled') =>
+    apiFetch<{ outcome: 'refused' | 'cancelled' | 'expired' }>(
+      `/api/runs/${encodeURIComponent(binding.run_id)}/launch/outcome`, {
+        method: 'POST', body: JSON.stringify({ approval_id, outcome }),
+      });
+
   const launchRun = ({ approval_id, binding }: PreparedLaunch) =>
     apiFetch<{ run_id: string; job_id: string; already_launched: boolean }>(`/api/runs/${encodeURIComponent(binding.run_id)}/launch`, {
       method: 'POST',
@@ -593,6 +599,7 @@ export function projectApi(project: string, tab: string, thread: string | null, 
     fetchRunLogs,
     proposeChatRun,
     prepareLaunch,
+    recordLaunchOutcome,
     launchRun,
     prepareApproveStudy,
     approveStudy,

@@ -1079,6 +1079,7 @@ export interface StudyWorkspaceProps {
 }
 
 export interface ChatPanelProps {
+  renderLaunch?: (runId: string) => import('react').ReactNode;
   onProposeRun?: (proposal: ChatProposal) => Promise<void>;
   studyPreview?: {
     title: string;

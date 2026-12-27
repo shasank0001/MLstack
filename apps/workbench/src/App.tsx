@@ -34,6 +34,7 @@ import {
   classifyAutoModeSseNotification,
   classifyLedgerSseNotification,
   dispatchBrowserNotification,
+  getDesktopBridge,
   requestBrowserNotificationPermission,
   type WorkbenchNotification,
 } from './notifications.js';
@@ -1481,9 +1482,6 @@ function WorkspaceStage({
   const baselineRunId = decision?.report?.baseline_run?.id ?? selectedStudy?.root_run_id ?? null;
   const recommendedRunId = decision?.report?.recommended_run?.id ?? null;
   const interactive = hasStudy && !remoteMonitor && selectedStudy?.mode === 'interactive' && selectedStudy.status === 'active';
-  const proposed = interactive && !runsError && runs.find(run =>
-    run.id === selectedRunId && run.study_id === selectedStudyId && run.kind === 'managed' &&
-    run.status === 'proposed' && run.protocol_epoch === (selectedStudy.protocol_epoch ?? 1));
   const resolvedProjectRoot = health?.project ?? projectRoot ?? null;
 
   const evidenceAnchor = useRef<HTMLElement>(null);
@@ -1645,6 +1643,30 @@ function WorkspaceStage({
 
   const studyDetailsLoading = Boolean(selectedStudyId) && loadedStudyId !== selectedStudyId;
 
+  const desktopChat = page === 'Chat' && Boolean(getDesktopBridge()?.getBootstrap);
+  const renderLaunch = (runId: string, inline = false) => {
+    if (!interactive || runsError || studyDetailsLoading) return null;
+    const run = runs.find(item => item.id === runId && item.study_id === selectedStudyId &&
+      item.kind === 'managed' && item.status === 'proposed' && item.protocol_epoch === (selectedStudy.protocol_epoch ?? 1));
+    if (!run) return null;
+    return <RunLaunch
+      key={JSON.stringify([projectId, selectedStudyId, run.id, run.protocol_epoch])}
+      projectId={projectId} projectRoot={resolvedProjectRoot} run={run} inline={inline}
+      busy={busy || currentChatBusy || remoteBusy}
+      prepare={() => handlePrepare(() => api.prepareLaunch(run.id))}
+      dismiss={async (prepared, outcome) => {
+        const result = await runAction(res => res.outcome === 'refused'
+          ? 'Launch declined. The same request is blocked for five minutes.'
+          : 'Review closed. The run is still proposed.', () => api.recordLaunchOutcome(prepared, outcome));
+        if (!result.ok) void api.invalidate().catch(() => {});
+      }}
+      launch={async prepared => {
+        const result = await runAction(res => res.already_launched ? `Job ${res.job_id} already exists.` : `Started job ${res.job_id}.`, () => api.launchRun(prepared));
+        if (result.ok && !inline) loadRunDetail(result.value.run_id, { isBackgroundRefresh: false, force: true });
+      }}
+    />;
+  };
+
   const automationPanels = selectedStudyId && (
     <>
       <ErrorBoundary title="Auto Mode & Slot Pool" resetKey={selectedStudyId}>
@@ -1801,16 +1823,7 @@ function WorkspaceStage({
               if (selectedRunId && runEvidenceTab !== 'metrics') void loadRunEvidence(selectedRunId, runEvidenceTab);
             },
           }}
-          launchAction={proposed && <RunLaunch
-            key={JSON.stringify([projectId, selectedStudyId, proposed.id, proposed.protocol_epoch])}
-            projectId={projectId} projectRoot={resolvedProjectRoot} run={proposed} busy={busy || currentChatBusy || remoteBusy}
-            prepare={() => handlePrepare(() => api.prepareLaunch(proposed.id))}
-            discard={() => { void api.invalidate().catch(() => {}); }}
-            launch={async prepared => {
-              const result = await runAction(res => res.already_launched ? `Job ${res.job_id} already exists.` : `Started job ${res.job_id}.`, () => api.launchRun(prepared));
-              if (result.ok) loadRunDetail(result.value.run_id, { isBackgroundRefresh: false, force: true });
-            }}
-          />}
+          launchAction={selectedRunId && renderLaunch(selectedRunId)}
           comparisonState={visibleComparison}
           comparisonMetrics={visibleComparison.result && currentCompareOwner && (
             <ComparisonMetrics key={JSON.stringify(currentCompareOwner)} load={fetchRunDetail}
@@ -2209,6 +2222,7 @@ function WorkspaceStage({
                 onDraftChange={updateDraft}
                 busy={currentChatBusy || remoteBusy}
                 onSend={handleSendChat}
+                renderLaunch={desktopChat ? id => renderLaunch(id, true) : undefined}
                 onProposeRun={interactive && !busy ? async proposal => {
                   if (proposal.run_id) return inspect(proposal.run_id);
                   const result = await runAction('Run proposed. Review it in Desktop before launch.',
@@ -2224,7 +2238,7 @@ function WorkspaceStage({
                           ? { ...message, proposal: { ...proposal, run_id: runId } } : message),
                     },
                   }));
-                  inspect(runId);
+                  if (!desktopChat) inspect(runId);
                 } : undefined}
                 onCancel={remoteBusy && !pending?.has(key) ? undefined : handleCancelChat}
               />
