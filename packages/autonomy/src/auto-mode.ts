@@ -1267,12 +1267,19 @@ async function runAutoModeStudyWithLease(
           try {
             verifiedTurnPatch = captureVerifiedTurnPatch(store, studyId, scratchWorktree);
           } catch (err) {
-            emit({
-              type: 'proposal_rejected',
-              name: proposals[0]?.name ?? `auto-iter-${packet.iteration}`,
-              error: err instanceof Error ? err.message : String(err),
-              timestamp: new Date().toISOString(),
-            });
+            const error = err instanceof Error ? err.message : String(err);
+            for (let idx = 0; idx < proposals.length; idx += 1) {
+              const proposal = proposals[idx]!;
+              const name = typeof proposal.name === 'string' && proposal.name.trim()
+                ? proposal.name.trim()
+                : `auto-iter-${packet.iteration}-${idx + 1}`;
+              emit({
+                type: 'proposal_rejected',
+                name,
+                error,
+                timestamp: new Date().toISOString(),
+              });
+            }
             proposals.length = 0;
           }
         }

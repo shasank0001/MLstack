@@ -79,9 +79,9 @@ function parseProposalBlock(text: string): ProposedRunSpecInput[] | undefined {
   if (fenceOpenings.length > 1) {
     throw new ProposalEnvelopeError('Multiple proposal blocks. Use one block with an array of runs.');
   }
-  const match = /```mlstack-proposal[ \t]*\r?\n([\s\S]*?)```/i.exec(text);
+  const match = /```mlstack-proposal[ \t]*\r?\n([\s\S]*?)^[ \t]*```[ \t]*\r?$/im.exec(text);
   if (!match?.[1]) {
-    throw new ProposalEnvelopeError('Incomplete proposal block: missing closing fence.');
+    throw new ProposalEnvelopeError('Incomplete proposal block: missing standalone closing fence.');
   }
   const invalid = new ProposalEnvelopeError('Invalid proposal block');
   let parsed: unknown;
@@ -90,11 +90,15 @@ function parseProposalBlock(text: string): ProposedRunSpecInput[] | undefined {
   } catch {
     throw invalid;
   }
-  const runs = Array.isArray(parsed)
-    ? parsed
-    : parsed && typeof parsed === 'object' && 'runs' in parsed
-      ? (parsed as { runs: unknown }).runs
-      : [parsed];
+  let runs: unknown;
+  if (Array.isArray(parsed)) {
+    runs = parsed;
+  } else if (parsed && typeof parsed === 'object' && 'runs' in parsed) {
+    if (Object.keys(parsed).length !== 1) throw invalid;
+    runs = (parsed as { runs: unknown }).runs;
+  } else {
+    runs = [parsed];
+  }
   if (!Array.isArray(runs) || !runs.every(isProposedRunSpec)) throw invalid;
   return runs;
 }

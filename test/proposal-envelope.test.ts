@@ -24,6 +24,14 @@ test('one proposal block accepts a single run, array or runs wrapper in order', 
   }
 });
 
+test('proposal closers must be standalone and runs wrappers must be unambiguous', () => {
+  const misleadingClosure = '```mlstack-proposal\n' + JSON.stringify(a) + '\n```python\nprint(1)\n```';
+  assert.throws(() => extractProposedRunsFromText(misleadingClosure), invalid);
+  assert.throws(() => resolveProposalEnvelope(undefined, undefined, misleadingClosure), invalid);
+  assert.throws(() => extractProposedRunsFromText(fence({ name: 'run-a', runs: [b] })), invalid);
+  assert.throws(() => extractProposedRunsFromText(fence({ runs: [b], seed: 102 })), invalid);
+});
+
 test('reject the entire response when a proposal is incomplete, invalid or repeated', () => {
   const incomplete = '```mlstack-proposal\n' + JSON.stringify(b);
   const malformed = '```mlstack-proposal\n{bad json}\n```';

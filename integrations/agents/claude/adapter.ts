@@ -14,7 +14,7 @@ import {
   buildAcpTurnPrompt,
   evaluateAcpPermission,
   extractAcpSubagentSessionEvent,
-  extractProposedRunsFromText,
+  resolveProposalEnvelope,
   extractValidatedImageAttachments,
   isAuthFailureSignal,
   partitionProposedRuns,
@@ -631,8 +631,10 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     };
 
     const finalizeSuccess = (resultText: string): AgentTurnResult => {
-      const combinedText = messageChunks.join('').trim() || resultText.trim();
-      const extractedRuns = extractProposedRunsFromText(combinedText);
+      const streamedText = messageChunks.join('').trim();
+      const terminalText = resultText.trim();
+      const combinedText = streamedText || terminalText;
+      const extractedRuns = resolveProposalEnvelope(undefined, undefined, streamedText, terminalText);
       const { accepted: limitedRuns, excess: excessRuns } = partitionProposedRuns(
         extractedRuns,
         request.maxProposedRuns,

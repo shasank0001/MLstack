@@ -16,7 +16,7 @@ import {
   buildAcpTurnPrompt,
   evaluateAcpPermission,
   extractAcpSubagentSessionEvent,
-  extractProposedRunsFromText,
+  resolveProposalEnvelope,
   extractValidatedImageAttachments,
   isAuthFailureSignal,
   partitionProposedRuns,
@@ -976,8 +976,10 @@ export class CodexAppServerAdapter implements AgentAdapter {
         };
       }
 
-      const combinedText = messageChunks.join('').trim() || outcome.text || '';
-      const extractedRuns = extractProposedRunsFromText(combinedText);
+      const streamedText = messageChunks.join('').trim();
+      const terminalText = (outcome.text ?? '').trim();
+      const combinedText = streamedText || terminalText;
+      const extractedRuns = resolveProposalEnvelope(undefined, undefined, streamedText, terminalText);
       const { accepted: limitedRuns, excess: excessRuns } = partitionProposedRuns(
         extractedRuns,
         request.maxProposedRuns,

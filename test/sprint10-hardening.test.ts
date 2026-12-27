@@ -302,6 +302,33 @@ writeFileSync(process.env.MLSTACK_METRICS_PATH, JSON.stringify({
       // Steering note is now consumed
       assert.ok(store.study(study.id).steering_notes?.[0]?.consumed_at);
 
+      // A shared patch-capture failure rejects every proposal before clearing the batch.
+      const patchRejections: Array<{ name: string; error: string }> = [];
+      const brokenPatchAdapter: AgentAdapter = {
+        name: 'broken-patch-agent',
+        async runTurn(req) {
+          rmSync(req.worktreeDir, { recursive: true, force: true });
+          return {
+            summary: 'Shared patch capture fails',
+            proposedRuns: [{ name: 'patch-a', seed: 8 }, { name: 'patch-b', seed: 9 }],
+            status: 'proposed',
+            transcriptRef: null,
+          };
+        },
+      };
+      const runsBeforePatchFailure = store.runsForStudy(study.id).length;
+      const patchFailureRes = await runAutoModeStudy(store, study.id, brokenPatchAdapter, {
+        maxTurns: 1,
+        waitForDrain: false,
+        onEvent: ev => {
+          if (ev.type === 'proposal_rejected') patchRejections.push({ name: ev.name, error: ev.error });
+        },
+      });
+      assert.equal(patchFailureRes.dispatched_runs.length, 0);
+      assert.equal(store.runsForStudy(study.id).length, runsBeforePatchFailure);
+      assert.deepEqual(patchRejections.map(rejection => rejection.name), ['patch-a', 'patch-b']);
+      assert.ok(patchRejections.every(rejection => rejection.error.length > 0));
+
       // 3. Idle adapter returning 0 proposals with 0 active runs stops immediately (no spin loop)
       let idleCalls = 0;
       const idleAdapter: AgentAdapter = {

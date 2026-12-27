@@ -16,6 +16,9 @@ import {
   type SubagentSessionEvent,
 } from '../integrations/agents/index.js';
 
+const proposalFence = (name: string, seed: number) =>
+  '```mlstack-proposal\n' + JSON.stringify({ name, seed }) + '\n```';
+
 function makePacket(studyId = 'study_s22'): StudyStatePacket {
   return {
     schema_version: 1,
@@ -358,6 +361,15 @@ rl.on('line', async line => {
   }
   if (msg.method === 'turn/start') {
     send({ jsonrpc: '2.0', id: msg.id, result: { turn: { id: 'trn_codex_1', status: 'inProgress' } } });
+    const streamedProposal = process.env.MOCK_CODEX_STREAMED_PROPOSAL;
+    const terminalProposal = process.env.MOCK_CODEX_TERMINAL_PROPOSAL;
+    if (streamedProposal || terminalProposal) {
+      if (streamedProposal) {
+        send({ jsonrpc: '2.0', method: 'item/agentMessage/delta', params: { threadId: msg.params.threadId, delta: streamedProposal } });
+      }
+      send({ jsonrpc: '2.0', method: 'turn/completed', params: { threadId: msg.params.threadId, turn: { id: 'trn_codex_1', status: 'completed', ...(terminalProposal ? { summary: terminalProposal } : {}) } } });
+      return;
+    }
     const tid = msg.params.threadId;
     const cmdApproval = await serverReq('item/commandExecution/requestApproval', { threadId: tid, command: ['rm', '-rf', '/'] });
     const fileDeny = await serverReq('item/fileChange/requestApproval', { threadId: tid, changes: { 'eval.py': 'diff' } });
@@ -423,6 +435,35 @@ rl.on('line', async line => {
     assert.equal(payload.cmdDecision, 'decline');
     assert.equal(payload.fileDenyDecision, 'decline');
     assert.equal(payload.fileAllowDecision, 'accept');
+
+    const runCodexProposalTurn = (streamed: string, terminal: string) =>
+      new CodexAppServerAdapter({
+        executablePath: script,
+        env: {
+          ...process.env,
+          MOCK_CODEX_STREAMED_PROPOSAL: streamed,
+          MOCK_CODEX_TERMINAL_PROPOSAL: terminal,
+        },
+        transcriptDir: null,
+      }).runTurn({
+        worktreeDir: work,
+        statePacket: makePacket(),
+        prompt: 'Reconcile proposal channels',
+        permissions: { mode: 'discuss', mutable_paths: [], immutable_paths: [], allow_execution: false },
+        timeout: 15,
+        persistTranscript: false,
+      });
+    const codexConflict = await runCodexProposalTurn(
+      proposalFence('codex-streamed', 1),
+      proposalFence('codex-terminal', 2),
+    );
+    assert.equal(codexConflict.status, 'failed');
+    assert.match(codexConflict.summary, /conflicting proposal envelopes/i);
+    assert.equal(codexConflict.proposedRunSpec, undefined);
+    assert.equal(codexConflict.proposedRuns, undefined);
+    const codexTerminal = await runCodexProposalTurn('Streamed prose', proposalFence('codex-terminal', 2));
+    assert.equal(codexTerminal.status, 'proposed');
+    assert.equal(codexTerminal.proposedRunSpec?.name, 'codex-terminal');
 
     // Unavailable model must fail closed (never silently substitute)
     const badModel = await adapter.runTurn({
@@ -568,6 +609,34 @@ test('ClaudeAgentAdapter enforces subscription-first auth, host tool permissions
       { tool: 'Edit:train.py', allowed: true },
     ]);
     assert.ok(subagentEvents.some(e => e.provider === 'claude' && e.subagentId === 'sub-claude-9'));
+
+    const runClaudeProposalTurn = (streamed: string, terminal: string) =>
+      new ClaudeAgentAdapter({
+        transcriptDir: null,
+        sdkQuery: () =>
+          (async function* () {
+            yield { type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: streamed } } };
+            yield { type: 'result', subtype: 'success', is_error: false, result: terminal };
+          })(),
+      }).runTurn({
+        worktreeDir: work,
+        statePacket: makePacket(),
+        prompt: 'Reconcile proposal channels',
+        permissions: { mode: 'discuss', mutable_paths: [], immutable_paths: [], allow_execution: false },
+        timeout: 15,
+        persistTranscript: false,
+      });
+    const claudeConflict = await runClaudeProposalTurn(
+      proposalFence('claude-streamed', 1),
+      proposalFence('claude-terminal', 2),
+    );
+    assert.equal(claudeConflict.status, 'failed');
+    assert.match(claudeConflict.summary, /conflicting proposal envelopes/i);
+    assert.equal(claudeConflict.proposedRunSpec, undefined);
+    assert.equal(claudeConflict.proposedRuns, undefined);
+    const claudeTerminal = await runClaudeProposalTurn('Streamed prose', proposalFence('claude-terminal', 2));
+    assert.equal(claudeTerminal.status, 'proposed');
+    assert.equal(claudeTerminal.proposedRunSpec?.name, 'claude-terminal');
 
     // 2. CLI stream-json stdio mode (auth probe + permission control_request)
     const mockClaude = writeExecutableScript(
