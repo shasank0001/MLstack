@@ -38,6 +38,10 @@
     "./experiment": {
       "types": "./dist/experiment.d.ts",
       "default": "./dist/experiment.js"
+    },
+    "./treatment": {
+      "types": "./dist/treatment.d.ts",
+      "default": "./dist/treatment.js"
     }
   },
   "scripts": {

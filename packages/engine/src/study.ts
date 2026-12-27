@@ -5,11 +5,16 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join, relative, resolve, sep, isAbsolute } from 'node:path';
 import {
+  checkTreatmentGroupConsistency,
   computeEffectiveCommand,
+  groupRunsByTreatment,
   inferSplitRole,
   resolveEvidenceProvenance,
   resolveJobKind,
+  resolveSeedReplicates,
   resolveStudyWorkflowMode,
+  splitConfirmationCohort,
+  treatmentKeyForRun,
   validateExperimentProposal,
   validateProtocol,
   validateStartupCheckSpec,
@@ -25,6 +30,8 @@ import {
   type SteeringNote,
   type StudyParameterSchema,
   type StudyStatus,
+  type TreatmentIdentityContext,
+  type TreatmentRetryPolicy,
 } from '@mlstack/contracts';
 import { Store, id, now } from './store.js';
 import { reconcileLocalJob } from './backend.js';
@@ -83,6 +90,17 @@ export interface PromotionComparisonInput {
 export interface PromotionGateOptions {
   allowBaselineEstablishment?: boolean;
   strictAuto?: boolean;
+  retryPolicy?: TreatmentRetryPolicy;
+  treatmentContext?: TreatmentIdentityContext;
+}
+
+function studyTreatmentContext(study: Study, override?: TreatmentIdentityContext): TreatmentIdentityContext {
+  return {
+    command_template: study.config?.command_template ?? null,
+    eval_command_template: study.config?.eval_command_template ?? null,
+    parameter_schema: study.config?.parameter_schema ?? null,
+    ...override,
+  };
 }
 
 export type PromotionComparator = (
@@ -2557,6 +2575,29 @@ export function prepareAutonomousRun(
         );
       }
     }
+    if (
+      command.length !== parentRun.spec.command.length ||
+      command.some((tok, idx) => tok !== parentRun.spec.command[idx])
+    ) {
+      throw new Error(
+        `Confirmation runs cannot mutate command arguments relative to parent ${parentRun.id} when reserved_confirmations is configured; use purpose="exploration" instead.`,
+      );
+    }
+    const parentCkpt = parentRun.spec.checkpoint_ref ?? null;
+    const nextCkpt = input.checkpoint_ref ?? null;
+    if (
+      (parentCkpt === null) !== (nextCkpt === null) ||
+      (parentCkpt &&
+        nextCkpt &&
+        (parentCkpt.run_id !== nextCkpt.run_id ||
+          parentCkpt.step !== nextCkpt.step ||
+          parentCkpt.path !== nextCkpt.path ||
+          parentCkpt.sha256.toLowerCase() !== nextCkpt.sha256.toLowerCase()))
+    ) {
+      throw new Error(
+        `Confirmation runs cannot mutate checkpoint_ref relative to parent ${parentRun.id} when reserved_confirmations is configured; use purpose="exploration" instead.`,
+      );
+    }
   }
 
   const spec = validateSpec({
@@ -3332,15 +3373,23 @@ export function evaluatePromotionGate(
     }
   }
 
-  if (candidates.length > 1) {
-    if (candidates.some(r => !r.provenance?.source_digest)) {
-      reasons.push('All candidate runs require non-null source_digest for multi-seed confirmation');
-    } else {
-      const sourceDigests = new Set(candidates.map(r => r.provenance!.source_digest));
-      if (sourceDigests.size > 1) {
-        reasons.push('Candidate runs have different source_digest values; multi-seed confirmation requires identical code/config');
-      }
+  const treatmentCtx = studyTreatmentContext(study, options?.treatmentContext);
+
+  if (candidates.length > 1 || requiredSeeds > 1) {
+    const treatmentCheck = checkTreatmentGroupConsistency(candidates, treatmentCtx);
+    if (!treatmentCheck.consistent) {
+      reasons.push(...treatmentCheck.reasons);
     }
+  }
+
+  const candSeedResolution = resolveSeedReplicates(candidates, 'reject');
+  if (!candSeedResolution.ok) {
+    reasons.push(...candSeedResolution.reasons);
+  }
+  if (requiredSeeds > 1 && candSeedResolution.unseeded_runs.length > 0) {
+    reasons.push(
+      `Multi-seed confirmation requires declared seeds on all candidate runs (missing seed on ${candSeedResolution.unseeded_runs.map(r => r.id).join(', ')})`,
+    );
   }
 
   const seeds = candidates.map(r => r.spec.seed).filter((s): s is number => typeof s === 'number');
@@ -3383,6 +3432,7 @@ export function evaluatePromotionGate(
     }
   } else {
     // R4: Validate baseline run provenance & integrity.
+    const loadedBaselineRuns: Run[] = [];
     for (const bId of baseIds) {
       let bRun: Run;
       try {
@@ -3391,6 +3441,7 @@ export function evaluatePromotionGate(
         reasons.push(`Baseline run ${bId} is missing or unreadable`);
         continue;
       }
+      loadedBaselineRuns.push(bRun);
       if (evaluationRole(bRun.spec) !== 'validation') reasons.push('Protected results cannot anchor promotion');
       const bProv = bRun.kind === 'imported' && resolveEvidenceProvenance(bRun) === 'reproduced' ? 'imported' : resolveEvidenceProvenance(bRun);
       if (bProv === 'reported' || bProv === 'imported') {
@@ -3405,6 +3456,19 @@ export function evaluatePromotionGate(
             'mixed_provenance',
             `Baseline run ${bRun.id} has external evidence_provenance=${bProv}; reproduce under Engine for strict verification`,
           );
+        }
+      }
+    }
+    if (loadedBaselineRuns.length > 1) {
+      const baseSeedResolution = resolveSeedReplicates(loadedBaselineRuns, 'reject');
+      if (!baseSeedResolution.ok) {
+        reasons.push(...baseSeedResolution.reasons.map(r => `Baseline: ${r}`));
+      }
+      const managedBaseline = loadedBaselineRuns.filter(b => !!b.provenance?.source_digest);
+      if (managedBaseline.length > 1) {
+        const baseTreatment = checkTreatmentGroupConsistency(managedBaseline, treatmentCtx);
+        if (!baseTreatment.consistent) {
+          reasons.push(...baseTreatment.reasons.map(r => `Baseline: ${r}`));
         }
       }
     }
@@ -3547,8 +3611,15 @@ export function promoteCandidate(
     const current = store.study(studyId);
     if (current.finalists) throw new Error('Frozen finalist selection closes promotion');
     const gate = evaluatePromotionGate(store, studyId, candidateRunIds, baselineRunIds, comparator, options);
+    const treatmentCtx = studyTreatmentContext(current, options?.treatmentContext);
+    let candidateTreatmentId: string | null = null;
+    try {
+      const candRuns = gate.candidate_run_ids.map(rid => store.run(rid));
+      candidateTreatmentId = checkTreatmentGroupConsistency(candRuns, treatmentCtx).treatment_id;
+    } catch { /* Preserve legacy/unreadable decision recording. */ }
     store.event('study.comparison_decided', studyId, {
       version: 1, protocol_epoch: current.protocol_epoch ?? 1, gate,
+      ...(candidateTreatmentId ? { treatment_id: candidateTreatmentId } : {}),
     });
     if (!gate.eligible || !gate.promoted_run_id) return { study: current, gate };
     const previousRoot = current.root_run_id ?? null;
@@ -3576,6 +3647,7 @@ export function promoteCandidate(
       previous_baseline_run_ids: previousBaselineRunIds,
       promoted_run_id: gate.promoted_run_id,
       candidate_run_ids: gate.candidate_run_ids,
+      ...(candidateTreatmentId ? { treatment_id: candidateTreatmentId } : {}),
       observed_distinct_seeds: gate.observed_distinct_seeds,
       required_seeds: gate.required_seeds,
       delta: gate.delta,
@@ -3671,8 +3743,9 @@ export function resolveStudyBaselineAndPromotedGroups(
       const prevId = earliest.previous_root_run_id;
       if (isValidEpochRun(prevId, true)) {
         const prevRun = store.run(prevId);
-        const digest = prevRun.provenance?.source_digest ?? null;
-        if (digest) {
+        const treatmentCtx = studyTreatmentContext(study);
+        const prevTreatmentId = treatmentKeyForRun(prevRun, treatmentCtx);
+        if (prevTreatmentId) {
           const siblings = store
             .runsForStudy(studyId)
             .filter(
@@ -3681,7 +3754,7 @@ export function resolveStudyBaselineAndPromotedGroups(
                 r.ingestion === 'complete' &&
                 resolveJobKind(r.spec) !== 'eval' &&
                 (r.protocol_epoch ?? 1) === epoch &&
-                r.provenance?.source_digest === digest,
+                treatmentKeyForRun(r, treatmentCtx) === prevTreatmentId,
             )
             .map(r => r.id);
           baselineRunIds = uniqueValid([prevId, ...siblings]);
@@ -3733,6 +3806,7 @@ export function resolveStudyBaselineAndPromotedGroups(
 
 export interface PromotableCandidate {
   source_digest: string;
+  treatment_id?: string;
   run_ids: string[];
   representative_run_id: string;
   representative_name: string;
@@ -3749,7 +3823,7 @@ export interface PromotableCandidate {
 }
 
 /**
- * Find current-epoch, unpromoted `source_digest` groups that satisfy `evaluatePromotionGate`
+ * Find current-epoch, unpromoted treatment groups that satisfy `evaluatePromotionGate`
  * (meeting `promote_after_seeds` distinct seeds and beating the current baseline), sorted best-first.
  */
 export function findPromotableCandidates(
@@ -3766,6 +3840,27 @@ export function findPromotableCandidates(
     return [];
   }
   const baselineSet = new Set(resolvedBase.baselineIds);
+  const treatmentCtx = studyTreatmentContext(study, options?.treatmentContext);
+  const baselineRuns = resolvedBase.baselineIds
+    .map(bId => {
+      try {
+        return store.run(bId);
+      } catch {
+        return null;
+      }
+    })
+    .filter((r): r is Run => r !== null);
+  const baselineTreatmentIds = new Set(
+    baselineRuns
+      .map(b => treatmentKeyForRun(b, treatmentCtx))
+      .filter((k): k is string => k !== null),
+  );
+  const baselineSeeds = new Set(
+    baselineRuns
+      .map(b => b.spec.seed)
+      .filter((s): s is number => typeof s === 'number' && Number.isInteger(s)),
+  );
+  const retryPolicy = options?.retryPolicy ?? 'reject';
   const effectiveOptions: PromotionGateOptions = {
     ...options,
     allowBaselineEstablishment: Boolean(options?.allowBaselineEstablishment),
@@ -3787,44 +3882,71 @@ export function findPromotableCandidates(
     );
   });
 
-  const byDigest = new Map<string, { run: Run; val: number }[]>();
+  const scoredByRunId = new Map<string, { run: Run; val: number }>();
+  const scoredRuns: Run[] = [];
   const compute = study.config?.objective?.kind === 'compute_at_quality';
   for (const run of runs) {
     const val = compute ? run.summary_metrics?.wall_time_sec ?? run.diagnostics?.wall_time_sec : finalPrimaryMetric(store, run);
     if (val == null) continue;
-    const digest = run.provenance!.source_digest;
-    const bucket = byDigest.get(digest) ?? [];
-    bucket.push({ run, val });
-    byDigest.set(digest, bucket);
+    scoredByRunId.set(run.id, { run, val });
+    scoredRuns.push(run);
   }
 
+  const grouped = groupRunsByTreatment(scoredRuns, treatmentCtx);
   const candidates: PromotableCandidate[] = [];
-  for (const [digest, entries] of byDigest.entries()) {
-    if (entries.some(e => baselineSet.has(e.run.id))) continue;
-    const direction = compute ? 'minimize' : entries[0]!.run.spec.direction;
-    const metric = compute ? 'wall_time_sec' : entries[0]!.run.spec.metric;
-    // Place the best individual seed first so promoted_run_id points to the strongest replicate.
-    const sorted = [...entries].sort((a, b) => (direction === 'maximize' ? b.val - a.val : a.val - b.val));
-    const runIds = sorted.map(e => e.run.id);
-    const gate = evaluatePromotionGate(store, studyId, runIds, undefined, comparator, effectiveOptions);
-    if (!gate.eligible || !gate.promoted_run_id) continue;
-    const meanValue = sorted.reduce((acc, e) => acc + e.val, 0) / sorted.length;
-    candidates.push({
-      source_digest: digest,
-      run_ids: runIds,
-      representative_run_id: sorted[0]!.run.id,
-      representative_name: sorted[0]!.run.spec.name,
-      metric,
-      direction,
-      mean_value: Math.round(meanValue * 1e6) / 1e6,
-      delta: gate.delta,
-      observed_distinct_seeds: gate.observed_distinct_seeds,
-      required_seeds: gate.required_seeds,
-      promotion_kind: gate.promotion_kind,
-      readiness: gate.readiness,
-      warnings: gate.warnings,
-      warning_codes: gate.warning_codes,
-    });
+  for (const group of grouped.groups) {
+    if (group.runs.some(r => baselineSet.has(r.id)) || baselineTreatmentIds.has(group.treatment_id)) {
+      continue;
+    }
+    const { confirmation, nonConfirmation } = splitConfirmationCohort(group.runs);
+    const cohortAttempts: Run[][] = [];
+    if (confirmation.length > 0) {
+      cohortAttempts.push(confirmation);
+      if (nonConfirmation.length > 0) {
+        const allowCombinedFallback =
+          baselineSeeds.size === 0 ||
+          (nonConfirmation.some(r => typeof r.spec.seed === 'number' && baselineSeeds.has(r.spec.seed)) &&
+            group.runs.every(r => typeof r.spec.seed === 'number' && baselineSeeds.has(r.spec.seed)));
+        if (allowCombinedFallback) cohortAttempts.push(group.runs);
+      }
+    } else {
+      cohortAttempts.push(group.runs);
+    }
+
+    for (const cohortRuns of cohortAttempts) {
+      const resolved = resolveSeedReplicates(cohortRuns, retryPolicy);
+      if (!resolved.ok || resolved.selected.length === 0) continue;
+      const entries = resolved.selected
+        .map(r => scoredByRunId.get(r.id))
+        .filter((e): e is { run: Run; val: number } => e !== undefined);
+      if (entries.length === 0) continue;
+      const direction = compute ? 'minimize' : entries[0]!.run.spec.direction;
+      const metric = compute ? 'wall_time_sec' : entries[0]!.run.spec.metric;
+      // Place the best individual seed first so promoted_run_id points to the strongest replicate.
+      const sorted = [...entries].sort((a, b) => (direction === 'maximize' ? b.val - a.val : a.val - b.val));
+      const runIds = sorted.map(e => e.run.id);
+      const gate = evaluatePromotionGate(store, studyId, runIds, undefined, comparator, effectiveOptions);
+      if (!gate.eligible || !gate.promoted_run_id) continue;
+      const meanValue = sorted.reduce((acc, e) => acc + e.val, 0) / sorted.length;
+      candidates.push({
+        source_digest: group.source_digest,
+        treatment_id: group.treatment_id,
+        run_ids: runIds,
+        representative_run_id: sorted[0]!.run.id,
+        representative_name: sorted[0]!.run.spec.name,
+        metric,
+        direction,
+        mean_value: Math.round(meanValue * 1e6) / 1e6,
+        delta: gate.delta,
+        observed_distinct_seeds: gate.observed_distinct_seeds,
+        required_seeds: gate.required_seeds,
+        promotion_kind: gate.promotion_kind,
+        readiness: gate.readiness,
+        warnings: gate.warnings,
+        warning_codes: gate.warning_codes,
+      });
+      break;
+    }
   }
 
   candidates.sort((a, b) => (a.direction === 'maximize' ? b.mean_value - a.mean_value : a.mean_value - b.mean_value));

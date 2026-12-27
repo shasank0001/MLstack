@@ -5,3 +5,4 @@ export * from './metrics.js';
 export * from './evidence.js';
 export * from './diagnostics.js';
 export * from './experiment.js';
+export * from './treatment.js';

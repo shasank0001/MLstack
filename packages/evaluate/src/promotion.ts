@@ -1,12 +1,19 @@
-import { evaluationRole } from '@mlstack/contracts';
-import { compareObjectiveGroups, objectiveResult } from './objective.js';
 import {
+  checkTreatmentGroupConsistency,
+  evaluationRole,
+  groupRunsByTreatment,
   resolveEvidenceProvenance,
   resolveJobKind,
+  resolveSeedReplicates,
+  splitConfirmationCohort,
+  treatmentKeyForRun,
   type PromotionKind,
   type PromotionReadiness,
   type PromotionWarningCode,
+  type TreatmentIdentityContext,
+  type TreatmentRetryPolicy,
 } from '@mlstack/contracts';
+import { compareObjectiveGroups, objectiveResult } from './objective.js';
 import { compareExperimentGroups, resolveFinalPrimaryMetric } from './compare.js';
 import type {
   AggregationPoint,
@@ -49,6 +56,13 @@ function addWarning(
  * judgment and human `apply` review.
  */
 export function evaluatePromotionEligibility(input: PromotionEligibilityInput): PromotionGateResult {
+  return evaluatePromotionEligibilityInternal(input);
+}
+
+function evaluatePromotionEligibilityInternal(
+  input: PromotionEligibilityInput,
+  treatmentContext?: TreatmentIdentityContext,
+): PromotionGateResult {
   const { study } = input;
   const currentEpoch = study.protocol_epoch ?? 1;
   const requiredSeeds = Math.max(1, study.promote_after_seeds ?? 1);
@@ -81,15 +95,27 @@ export function evaluatePromotionEligibility(input: PromotionEligibilityInput): 
     }
   }
 
-  if (uniqueCandidates.length > 1) {
-    if (uniqueCandidates.some(c => !c.run.provenance?.source_digest)) {
-      reasons.push('All candidate runs require non-null source_digest for multi-seed confirmation');
-    } else {
-      const sourceDigests = new Set(uniqueCandidates.map(c => c.run.provenance!.source_digest));
-      if (sourceDigests.size > 1) {
-        reasons.push('Candidate runs have different source_digest values; multi-seed confirmation requires identical code/config');
-      }
+  if (uniqueCandidates.length > 1 || requiredSeeds > 1) {
+    const treatmentCheck = checkTreatmentGroupConsistency(
+      uniqueCandidates.map(c => c.run),
+      treatmentContext,
+    );
+    if (!treatmentCheck.consistent) {
+      reasons.push(...treatmentCheck.reasons);
     }
+  }
+
+  const candSeedResolution = resolveSeedReplicates(
+    uniqueCandidates.map(c => c.run),
+    'reject',
+  );
+  if (!candSeedResolution.ok) {
+    reasons.push(...candSeedResolution.reasons);
+  }
+  if (requiredSeeds > 1 && candSeedResolution.unseeded_runs.length > 0) {
+    reasons.push(
+      `Multi-seed confirmation requires declared seeds on all candidate runs (missing seed on ${candSeedResolution.unseeded_runs.map(r => r.id).join(', ')})`,
+    );
   }
 
   const seeds = uniqueCandidates.map(c => c.run.spec.seed).filter((s): s is number => typeof s === 'number');
@@ -99,6 +125,25 @@ export function evaluatePromotionEligibility(input: PromotionEligibilityInput): 
   }
 
   const uniqueBaseline = dedupeResults(input.baseline ?? []);
+  if (uniqueBaseline.length > 1) {
+    const baseSeedResolution = resolveSeedReplicates(
+      uniqueBaseline.map(b => b.run),
+      'reject',
+    );
+    if (!baseSeedResolution.ok) {
+      reasons.push(...baseSeedResolution.reasons.map(r => `Baseline: ${r}`));
+    }
+    const managedBaseline = uniqueBaseline.filter(b => !!b.run.provenance?.source_digest);
+    if (managedBaseline.length > 1) {
+      const baseTreatment = checkTreatmentGroupConsistency(
+        managedBaseline.map(b => b.run),
+        treatmentContext,
+      );
+      if (!baseTreatment.consistent) {
+        reasons.push(...baseTreatment.reasons.map(r => `Baseline: ${r}`));
+      }
+    }
+  }
   const all = [...uniqueCandidates, ...uniqueBaseline];
   for (const item of all) {
     const r = item.run;
@@ -282,7 +327,7 @@ export function evaluatePromotionEligibility(input: PromotionEligibilityInput): 
 }
 
 /**
- * Pure discovery of current-epoch, unpromoted `source_digest` groups that satisfy
+ * Pure discovery of current-epoch, unpromoted treatment groups that satisfy
  * `evaluatePromotionEligibility` against the study's baseline, sorted best-first.
  */
 export function findPromotableCandidateGroups(
@@ -292,6 +337,8 @@ export function findPromotableCandidateGroups(
     compareOptions?: { aggregation?: AggregationPoint; rngSeed?: number };
     allow_baseline_establishment?: boolean;
     strict_auto?: boolean;
+    treatment_context?: TreatmentIdentityContext;
+    retry_policy?: TreatmentRetryPolicy;
   } = {},
 ): PromotableCandidateGroup[] {
   const currentEpoch = study.protocol_epoch ?? 1;
@@ -339,49 +386,90 @@ export function findPromotableCandidateGroups(
     );
   });
 
-  const byDigest = new Map<string, { item: ExperimentResult; val: number }[]>();
+  const scoredByRunId = new Map<string, { item: ExperimentResult; val: number }>();
+  const scoredRuns: ExperimentResult['run'][] = [];
   for (const item of eligibleRuns) {
     const val = resolveFinalPrimaryMetric(item);
     if (val === null) continue;
-    const digest = item.run.provenance!.source_digest;
-    const bucket = byDigest.get(digest) ?? [];
-    bucket.push({ item, val });
-    byDigest.set(digest, bucket);
+    scoredByRunId.set(item.run.id, { item, val });
+    scoredRuns.push(item.run);
   }
 
+  const baselineTreatmentIds = new Set(
+    baselineResults
+      .map(b => treatmentKeyForRun(b.run, options.treatment_context))
+      .filter((k): k is string => k !== null),
+  );
+  const baselineSeeds = new Set(
+    baselineResults
+      .map(b => b.run.spec.seed)
+      .filter((s): s is number => typeof s === 'number' && Number.isInteger(s)),
+  );
+  const retryPolicy = options.retry_policy ?? 'reject';
+  const grouped = groupRunsByTreatment(scoredRuns, options.treatment_context);
+
   const candidates: PromotableCandidateGroup[] = [];
-  for (const [digest, entries] of byDigest.entries()) {
-    if (entries.some(e => baselineSet.has(e.item.run.id))) continue;
-    const direction = entries[0]!.item.run.spec.direction;
-    const metric = entries[0]!.item.run.spec.metric;
-    const sorted = [...entries].sort((a, b) => (direction === 'maximize' ? b.val - a.val : a.val - b.val));
-    const groupResults = sorted.map(e => e.item);
-    const gate = evaluatePromotionEligibility({
-      study: effectivePolicy,
-      candidates: groupResults,
-      baseline: baselineResults,
-      compareOptions: options.compareOptions,
-      allow_baseline_establishment: options.allow_baseline_establishment,
-      strict_auto: options.strict_auto,
-    });
-    if (!gate.eligible || !gate.promoted_run_id) continue;
-    const meanValue = sorted.reduce((acc, e) => acc + e.val, 0) / sorted.length;
-    candidates.push({
-      source_digest: digest,
-      run_ids: groupResults.map(r => r.run.id),
-      representative_run_id: sorted[0]!.item.run.id,
-      representative_name: sorted[0]!.item.run.spec.name,
-      metric,
-      direction,
-      mean_value: Math.round(meanValue * 1e6) / 1e6,
-      delta: gate.delta,
-      observed_distinct_seeds: gate.observed_distinct_seeds,
-      required_seeds: gate.required_seeds,
-      promotion_kind: gate.promotion_kind,
-      readiness: gate.readiness,
-      warnings: gate.warnings,
-      warning_codes: gate.warning_codes,
-    });
+  for (const group of grouped.groups) {
+    if (group.runs.some(r => baselineSet.has(r.id)) || baselineTreatmentIds.has(group.treatment_id)) {
+      continue;
+    }
+    const { confirmation, nonConfirmation } = splitConfirmationCohort(group.runs);
+    const cohortAttempts: ExperimentResult['run'][][] = [];
+    if (confirmation.length > 0) {
+      cohortAttempts.push(confirmation);
+      if (nonConfirmation.length > 0) {
+        const allowCombinedFallback =
+          baselineSeeds.size === 0 ||
+          (nonConfirmation.some(r => typeof r.spec.seed === 'number' && baselineSeeds.has(r.spec.seed)) &&
+            group.runs.every(r => typeof r.spec.seed === 'number' && baselineSeeds.has(r.spec.seed)));
+        if (allowCombinedFallback) cohortAttempts.push(group.runs);
+      }
+    } else {
+      cohortAttempts.push(group.runs);
+    }
+
+    for (const cohortRuns of cohortAttempts) {
+      const resolved = resolveSeedReplicates(cohortRuns, retryPolicy);
+      if (!resolved.ok || resolved.selected.length === 0) continue;
+      const entries = resolved.selected
+        .map(r => scoredByRunId.get(r.id))
+        .filter((e): e is { item: ExperimentResult; val: number } => e !== undefined);
+      if (entries.length === 0) continue;
+      const direction = entries[0]!.item.run.spec.direction;
+      const metric = entries[0]!.item.run.spec.metric;
+      const sorted = [...entries].sort((a, b) => (direction === 'maximize' ? b.val - a.val : a.val - b.val));
+      const groupResults = sorted.map(e => e.item);
+      const gate = evaluatePromotionEligibilityInternal(
+        {
+          study: effectivePolicy,
+          candidates: groupResults,
+          baseline: baselineResults,
+          compareOptions: options.compareOptions,
+          allow_baseline_establishment: options.allow_baseline_establishment,
+          strict_auto: options.strict_auto,
+        },
+        options.treatment_context,
+      );
+      if (!gate.eligible || !gate.promoted_run_id) continue;
+      const meanValue = sorted.reduce((acc, e) => acc + e.val, 0) / sorted.length;
+      candidates.push({
+        source_digest: group.source_digest,
+        run_ids: groupResults.map(r => r.run.id),
+        representative_run_id: sorted[0]!.item.run.id,
+        representative_name: sorted[0]!.item.run.spec.name,
+        metric,
+        direction,
+        mean_value: Math.round(meanValue * 1e6) / 1e6,
+        delta: gate.delta,
+        observed_distinct_seeds: gate.observed_distinct_seeds,
+        required_seeds: gate.required_seeds,
+        promotion_kind: gate.promotion_kind,
+        readiness: gate.readiness,
+        warnings: gate.warnings,
+        warning_codes: gate.warning_codes,
+      });
+      break;
+    }
   }
 
   candidates.sort((a, b) => (a.direction === 'maximize' ? b.mean_value - a.mean_value : a.mean_value - b.mean_value));
