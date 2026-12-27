@@ -492,38 +492,58 @@ const StudyControls: React.FC<AutoModeBarProps> = ({
       )}
 
       {study && (
-        <form onSubmit={e => void handleSteerSubmit(e)} className="row steering-form" style={{ alignItems: 'center' }}>
-          <input
-            type="text"
-            aria-label="Steering note"
-            value={steeringDraft}
-            onChange={e => onSteeringDraftChange(e.target.value)}
-            placeholder="Note for the next agent turn…"
-            style={{ flex: 1, minWidth: 180 }}
-            disabled={busy || steeringPending}
-          />
-          <button type="submit" disabled={busy || steeringPending || !steeringDraft.trim()}>
-            {steeringPending ? 'Saving…' : 'Save Steering Note'}
-          </button>
-          {steeringStatus && steeringStatus.state !== 'idle' && (
-            <span
-              role="status"
-              className={`badge ${
-                steeringStatus.state === 'saved'
-                  ? 'badge-ok'
-                  : steeringStatus.state === 'failed'
-                    ? 'badge-danger'
-                    : 'badge-warn'
-              }`}
-            >
-              {steeringStatus.state === 'pending'
-                ? 'Pending'
-                : steeringStatus.state === 'saved'
-                  ? 'Saved'
-                  : `Failed: ${steeringStatus.message ?? 'not saved'}`}
-            </span>
-          )}
-        </form>
+        <div className="steering-block">
+          <form onSubmit={e => void handleSteerSubmit(e)} className="row steering-form" style={{ alignItems: 'center' }}>
+            <input
+              type="text"
+              aria-label="Steering note"
+              value={steeringDraft}
+              onChange={e => onSteeringDraftChange(e.target.value)}
+              placeholder="Note for the next agent turn…"
+              style={{ flex: 1, minWidth: 180 }}
+              disabled={busy || steeringPending}
+            />
+            <button type="submit" disabled={busy || steeringPending || !steeringDraft.trim()}>
+              {steeringPending ? 'Saving…' : 'Save Steering Note'}
+            </button>
+            {steeringStatus && steeringStatus.state !== 'idle' && (
+              <span
+                role="status"
+                className={`badge ${
+                  steeringStatus.state === 'saved'
+                    ? 'badge-ok'
+                    : steeringStatus.state === 'failed'
+                      ? 'badge-danger'
+                      : 'badge-warn'
+                }`}
+              >
+                {steeringStatus.state === 'pending'
+                  ? 'Pending'
+                  : steeringStatus.state === 'saved'
+                    ? 'Saved'
+                    : `Failed: ${steeringStatus.message ?? 'not saved'}`}
+              </span>
+            )}
+          </form>
+          <div className="steering-templates" aria-label="Quick steering templates">
+            {[
+              'Focus next runs on learning rate and warmup/decay schedule.',
+              'Simplify the model or increase regularization to reduce overfitting.',
+              'Explore a distinct architecture axis instead of repeating recent tweaks.',
+              'Audit preprocessing and data augmentation before changing capacity.',
+            ].map(template => (
+              <button
+                key={template}
+                type="button"
+                className="btn-ghost btn-compact"
+                disabled={busy || steeringPending}
+                onClick={() => onSteeringDraftChange(template)}
+              >
+                {template.split(' ').slice(0, 4).join(' ')}…
+              </button>
+            ))}
+          </div>
+        </div>
       )}
 
       <ConfirmModal

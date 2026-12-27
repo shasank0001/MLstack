@@ -2013,6 +2013,32 @@
   font-weight: 500;
 }
 
+.version-a .search-guidance-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  margin-bottom: 10px;
+  border-radius: var(--r-2);
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+}
+
+.version-a .search-guidance-badges,
+.version-a .search-guidance-pareto,
+.version-a .steering-templates {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.version-a .steering-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
 .mock-note {
   display: inline-flex;
   align-items: center;

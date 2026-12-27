@@ -24,6 +24,8 @@ export interface LiveAutoModeStatus {
   progress?: AttemptProgress;
   turn_timeout_sec?: number;
   wait_on_pause?: boolean;
+  search_strategy?: string;
+  max_stagnation?: number | null;
   study_id: string;
   state: AutoModeState;
   /** True only while actively running/scheduling turns (false when paused, stopping, or stopped). */
@@ -149,6 +151,8 @@ export class AutoModeController {
       pollIntervalMs?: number;
       turnTimeoutSec?: number;
       waitOnPause?: boolean;
+      searchStrategy?: AutoModeOptions['searchStrategy'];
+      maxStagnation?: number | null;
       model?: string | null;
       effort?: string | null;
       onCheckpointSaved?: AutoModeOptions['onCheckpointSaved'];
@@ -216,6 +220,8 @@ export class AutoModeController {
       state: 'running',
       turn_timeout_sec: options.turnTimeoutSec ?? 120,
       wait_on_pause: options.waitOnPause ?? false,
+      search_strategy: options.searchStrategy?.name ?? 'default',
+      max_stagnation: options.maxStagnation ?? null,
       running: true,
       paused: false,
       stopping: false,
@@ -244,6 +250,8 @@ export class AutoModeController {
       pollIntervalMs: options.pollIntervalMs ?? 200,
       turnTimeoutSec: options.turnTimeoutSec ?? 120,
       waitOnPause: options.waitOnPause ?? false,
+      searchStrategy: options.searchStrategy,
+      maxStagnation: options.maxStagnation,
       waitForDrain: true,
       signal: controller.signal,
       onCheckpointSaved: options.onCheckpointSaved ?? defaultCheckpointEvalHandler,

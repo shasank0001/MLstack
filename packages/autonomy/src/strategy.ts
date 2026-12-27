@@ -242,3 +242,11 @@ export const nullSearchStrategy: SearchStrategy = {
     };
   },
 };
+
+export type SearchStrategyName = 'default' | 'none';
+
+export function resolveSearchStrategy(name?: string | null): SearchStrategy {
+  if (!name || name === 'default') return defaultSearchStrategy;
+  if (name === 'none' || name === 'disabled') return nullSearchStrategy;
+  throw new Error(`Unknown search strategy "${name}". Available: default, none`);
+}

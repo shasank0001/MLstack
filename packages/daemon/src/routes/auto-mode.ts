@@ -1,9 +1,15 @@
 import { randomBytes } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { detectAvailableGpuIds } from '@mlstack/engine';
-import { readStudyAttempt, studyRecoveryStatus, type AutoModeEvent } from '@mlstack/autonomy';
+import {
+  buildStudyStatePacket,
+  readStudyAttempt,
+  resolveSearchStrategy,
+  studyRecoveryStatus,
+  type AutoModeEvent,
+} from '@mlstack/autonomy';
 import { readBinding, saveBinding, verifyBinding } from '../attempt-binding.js';
-import { limit } from '../auto-limits.js';
+import { limit, parseMaxStagnation, parseSearchStrategy } from '../auto-limits.js';
 import { recoveryReview } from '../recovery-summary.js';
 import { conflict } from '../history.js';
 import { decodeSegment, parseOptionalAgentConfigId, readJsonBody, sendJson } from '../http-utils.js';
@@ -28,15 +34,31 @@ export async function handleAutoModeRoutes(
     }
     const studyId = decodeSegment(statusMatch[1]!);
     let liveStudyStatus: string | null = null;
+    let searchGuidance: ReturnType<typeof buildStudyStatePacket>['search_guidance'] | null = null;
+    let recovery: ReturnType<typeof studyRecoveryStatus> | undefined;
     try {
-      liveStudyStatus = ctx.withReadStore(store => store.study(studyId).status ?? null);
+      ctx.withReadStore(store => {
+        const study = store.study(studyId);
+        liveStudyStatus = study.status ?? null;
+        if (liveStudyStatus) {
+          recovery = studyRecoveryStatus(store, studyId);
+          try {
+            searchGuidance = buildStudyStatePacket(store, studyId).search_guidance ?? null;
+          } catch {
+            searchGuidance = null;
+          }
+        }
+      });
     } catch {
       liveStudyStatus = null;
     }
     sendJson(res, 200, {
       study_id: studyId,
-      auto_mode: { ...ctx.autoMode.getStatusForStudy(studyId, liveStudyStatus),
-        ...(liveStudyStatus ? { recovery: ctx.withReadStore(store => studyRecoveryStatus(store, studyId)) } : {}) },
+      auto_mode: {
+        ...ctx.autoMode.getStatusForStudy(studyId, liveStudyStatus),
+        ...(recovery ? { recovery } : {}),
+        ...(searchGuidance ? { search_guidance: searchGuidance } : {}),
+      },
     });
     return true;
   }
@@ -88,6 +110,8 @@ function startStudyController(ctx: ProjectRouteContext, studyId: string, body: R
   const maxTurns = limit(body.max_turns, 'max_turns', 1, 200);
   const maxTransientRetries = limit(body.max_transient_retries, 'max_transient_retries', 0, 3);
   const timeout = limit(body.turn_timeout_sec, 'turn_timeout_sec', 1, 3600);
+  const searchStrategyName = parseSearchStrategy(body.search_strategy);
+  const maxStagnation = parseMaxStagnation(body.max_stagnation);
   if (body.wait_on_pause !== undefined && typeof body.wait_on_pause !== 'boolean') {
     throw Object.assign(new Error('wait_on_pause must be a boolean'), { statusCode: 400 });
   }
@@ -141,6 +165,8 @@ function startStudyController(ctx: ProjectRouteContext, studyId: string, body: R
     maxTransientRetries,
     turnTimeoutSec,
     waitOnPause,
+    searchStrategy: resolveSearchStrategy(searchStrategyName),
+    maxStagnation: maxStagnation ?? null,
     model,
     effort,
     providerCapabilityCheck: ctx.providerRegistry.getEnforcementCapability

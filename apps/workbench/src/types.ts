@@ -88,11 +88,28 @@ export interface SlotPoolStatus {
   free_slots: number;
 }
 
+export interface SearchGuidanceSummary {
+  stagnation_count: number;
+  pareto_frontier: Array<{
+    run_id: string;
+    name: string;
+    metric: string;
+    value: number;
+    wall_time_sec: number | null;
+    diff_lines: number | null;
+  }>;
+  dead_branches: Array<{ parent_run_id: string; failed_or_regressed_children: number }>;
+  eval_peeks_warning: string | null;
+  duplicate_digest_warning: string | null;
+}
+
 export interface AutoModeLimits {
   maxTurns: number;
   maxTransientRetries: number;
   turnTimeoutSec: number;
   waitOnPause: boolean;
+  searchStrategy?: 'default' | 'none';
+  maxStagnation?: number | null;
 }
 
 export interface RecoverySummary {
@@ -116,6 +133,9 @@ export interface RecoverySummary {
 
 export interface LiveAutoModeStatus {
   recovery_summary?: RecoverySummary;
+  search_guidance?: SearchGuidanceSummary | null;
+  search_strategy?: string;
+  max_stagnation?: number | null;
   turn_timeout_sec?: number;
   wait_on_pause?: boolean;
   progress?: {

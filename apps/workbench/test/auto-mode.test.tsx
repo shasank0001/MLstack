@@ -80,3 +80,50 @@ test('shared Auto Mode controls require an agent for Start only', async () => {
     window.close();
   }
 });
+
+test('Auto Mode configures search guidance, stagnation early-stop, and quick steering templates', async () => {
+  const { window } = new JSDOM('<main></main>', { url: 'http://localhost' });
+  Object.assign(globalThis, { window, document: window.document, IS_REACT_ACT_ENVIRONMENT: true });
+  const { createRoot } = await import('react-dom/client');
+  const host = document.querySelector('main')!;
+  const root = createRoot(host);
+  let submitted: unknown;
+  let draft = '';
+  const props: AutoModeBarProps = {
+    agentAvailable: true, busy: false, steeringDraft: '', autoMode: null, slotPool: null,
+    study: { id: 'a', title: 'A', hypothesis: 'test', mode: 'autonomous', status: 'active' },
+    readiness: {
+      study_id: 'a', title: 'A', mode: 'autonomous', study_status: 'active', readiness: 'ready',
+      ready_for_auto_mode: true, approved: true, can_start_auto_mode: true, checks: [], next_steps: [],
+      summary: { pass: 1, fail: 0, warn: 0 }, configured_max_concurrent_runs: 1, effective_max_concurrent_runs: 1,
+    },
+    onStartAutoMode: async limits => { submitted = limits; }, onStopAutoMode: async () => {},
+    onSteeringDraftChange: next => { draft = next; }, onSteer: async () => true, onResume: async () => {}, onPause: async () => {},
+  };
+  const button = (label: string) => [...host.querySelectorAll('button')].find(b => b.textContent === label)!;
+  const edit = (label: string, value: string) => act(async () => {
+    const field = host.querySelector<HTMLInputElement>(`[aria-label="${label}"]`)!;
+    const proto = field.tagName === 'SELECT' ? window.HTMLSelectElement.prototype : window.HTMLInputElement.prototype;
+    Object.getOwnPropertyDescriptor(proto, 'value')!.set!.call(field, value);
+    field.dispatchEvent(new window.Event(field.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true }));
+  });
+  try {
+    await act(async () => root.render(<AutoModeBar {...props} />));
+    await edit('Stop after stagnation', '51');
+    assert.equal(button('Start Auto Mode').disabled, true);
+    await edit('Stop after stagnation', '4');
+    await edit('Search guidance', 'none');
+    await act(async () => button('Start Auto Mode').click());
+    assert.deepEqual(submitted, {
+      maxTurns: 10, maxTransientRetries: 2, turnTimeoutSec: 120, waitOnPause: true,
+      searchStrategy: 'none', maxStagnation: 4,
+    });
+    const templateBtn = [...host.querySelectorAll('.steering-templates button')][0] as HTMLButtonElement | undefined;
+    assert.ok(templateBtn);
+    await act(async () => templateBtn.click());
+    assert.match(draft, /learning rate/i);
+  } finally {
+    await act(async () => root.unmount());
+    window.close();
+  }
+});

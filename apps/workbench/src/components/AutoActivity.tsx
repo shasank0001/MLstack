@@ -77,6 +77,16 @@ export function AutoActivity({ studyId, load, runs, autoMode, onInspect }: Activ
     return entry && (!attention || entry.attention) ? [{ ...entry, seq: event.seq, at: event.created_at }] : [];
   }) ?? [];
   const known = new Map(runs.filter(r => r.study_id === studyId).map(r => [r.id, r.name]));
+  const guidance = autoMode?.search_guidance ?? null;
+  const hasGuidance = Boolean(
+    guidance && (
+      guidance.stagnation_count > 0 ||
+      guidance.pareto_frontier.length > 0 ||
+      guidance.dead_branches.length > 0 ||
+      guidance.eval_peeks_warning ||
+      guidance.duplicate_digest_warning
+    ),
+  );
   return <section className="card auto-activity" aria-label="Coordinator activity">
     <div className="card-header">
       <h2 className="card-title">Coordinator activity</h2>
@@ -88,6 +98,45 @@ export function AutoActivity({ studyId, load, runs, autoMode, onInspect }: Activ
         <button type="button" className="btn-ghost btn-compact" onClick={() => setRefresh(v => v + 1)}>Refresh</button>
       </div>
     </div>
+    {hasGuidance && guidance && (
+      <div className="search-guidance-strip" aria-label="Search intelligence">
+        <div className="search-guidance-badges">
+          <span className={`badge ${guidance.stagnation_count >= 3 ? 'badge-warn' : 'badge-muted'}`}>
+            Stagnation: {guidance.stagnation_count}
+            {typeof autoMode?.max_stagnation === 'number' ? ` / ${autoMode.max_stagnation}` : ''}
+          </span>
+          {guidance.dead_branches.length > 0 && (
+            <span className="badge badge-warn">
+              Dead branches: {guidance.dead_branches.length}
+            </span>
+          )}
+          {autoMode?.search_strategy && (
+            <span className="badge badge-muted">Strategy: {autoMode.search_strategy}</span>
+          )}
+        </div>
+        {guidance.pareto_frontier.length > 0 && (
+          <div className="search-guidance-pareto">
+            <small className="muted">Pareto frontier:</small>
+            {guidance.pareto_frontier.map(entry => (
+              <button
+                key={entry.run_id}
+                type="button"
+                className="btn-ghost btn-compact"
+                onClick={() => onInspect(entry.run_id)}
+              >
+                {entry.name} · {entry.metric}={Number.isFinite(entry.value) ? Number(entry.value.toPrecision(4)) : entry.value}
+              </button>
+            ))}
+          </div>
+        )}
+        {guidance.eval_peeks_warning && (
+          <small className="activity-warning">{guidance.eval_peeks_warning}</small>
+        )}
+        {guidance.duplicate_digest_warning && (
+          <small className="activity-warning">{guidance.duplicate_digest_warning}</small>
+        )}
+      </div>
+    )}
     {error && <p role="alert">Could not refresh activity. Any entries shown may be out of date.</p>}
     {!error && !rows.length && <p className="muted">{!events ? 'Loading activity…'
       : attention ? 'No warnings in recent activity.' : 'No coordinator activity in recent study events.'}</p>}

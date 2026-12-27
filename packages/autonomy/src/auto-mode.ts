@@ -144,6 +144,8 @@ export interface AutoModeOptions {
   permissions?: Partial<AgentAdapterPermissions>;
   /** Optional search strategy override. */
   searchStrategy?: SearchStrategy;
+  /** Optional early-stop threshold: stop cleanly if stagnation_count reaches this count (fail-safe). */
+  maxStagnation?: number | null;
   /**
    * Automatically prepare and launch `proposedRuns` / `proposedRunSpec` returned by the adapter
    * into Engine's free GPU/CPU slot pool (default: true).
@@ -207,6 +209,7 @@ export interface AutoModeRunResult {
   stopped_reason:
     | StudyNextAction
     | 'max_turns_reached'
+    | 'stagnation_limit_reached'
     | 'adapter_stopped'
     | 'idle'
     | 'aborted'
@@ -1074,6 +1077,35 @@ async function runAutoModeStudyWithLease(
         accepted_proposals: acceptedProposals,
         excess_proposals: excessProposals,
         stopped_reason: finalPacket.next_action,
+        packets,
+        turns,
+        final_packet: finalPacket,
+      };
+    }
+
+    if (
+      typeof options.maxStagnation === 'number' &&
+      Number.isInteger(options.maxStagnation) &&
+      options.maxStagnation > 0 &&
+      (packet.search_guidance?.stagnation_count ?? 0) >= options.maxStagnation
+    ) {
+      if (waitForDrain && packet.active_run_ids.length > 0) {
+        await drainActiveRuns();
+        if (options.signal?.aborted) {
+          return makeAbortedResult();
+        }
+      }
+      const finalPacket = buildPacket();
+      emit({ type: 'stopped', reason: 'stagnation_limit_reached', timestamp: new Date().toISOString() });
+      return {
+        study_id: studyId,
+        adapter_name: adapter.name,
+        turns_executed: turnsExecuted,
+        dispatched_runs: dispatchedRuns,
+        checkpoint_evals_dispatched: checkpointEvals,
+        accepted_proposals: acceptedProposals,
+        excess_proposals: excessProposals,
+        stopped_reason: 'stagnation_limit_reached',
         packets,
         turns,
         final_packet: finalPacket,

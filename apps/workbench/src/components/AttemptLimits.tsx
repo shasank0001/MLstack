@@ -11,23 +11,37 @@ function draft(limits: AutoModeLimits) {
   return {
     turns: String(limits.maxTurns), retries: String(limits.maxTransientRetries),
     timeout: String(limits.turnTimeoutSec), wait: limits.waitOnPause,
+    strategy: limits.searchStrategy === 'none' ? 'none' : 'default',
+    stagnation: typeof limits.maxStagnation === 'number' ? String(limits.maxStagnation) : '',
   };
 }
 
 // The parent is keyed by project and study. Never inherit an unsaved draft on navigation.
 export function useAttemptLimits(saved?: AutoModeLimits | null) {
   const [fields, setFields] = useState(() => draft(saved ?? defaults));
+  const rawStag = fields.stagnation.trim();
+  const parsedStag = rawStag === '' ? null : Number(rawStag);
+  const stagnationInvalid = rawStag !== '' && !valid(parsedStag!, 1, 50);
   const limits: AutoModeLimits = {
     maxTurns: Number(fields.turns), maxTransientRetries: Number(fields.retries),
     turnTimeoutSec: Number(fields.timeout), waitOnPause: fields.wait,
+    ...(fields.strategy === 'none' ? { searchStrategy: 'none' as const } : {}),
+    ...(typeof parsedStag === 'number' && !stagnationInvalid ? { maxStagnation: parsedStag } : {}),
   };
   const invalid = !valid(limits.maxTurns, 1, 200) || !fields.retries ||
-    !valid(limits.maxTransientRetries, 0, 3) || !valid(limits.turnTimeoutSec, 1, 3600);
+    !valid(limits.maxTransientRetries, 0, 3) || !valid(limits.turnTimeoutSec, 1, 3600) || stagnationInvalid;
 
   function change(patch: Partial<typeof fields>) {
     setFields(prev => ({ ...prev, ...patch }));
   }
-  const dirty = Object.entries(limits).some(([key, value]) => (saved ?? defaults)[key as keyof AutoModeLimits] !== value);
+  const base = saved ?? defaults;
+  const dirty =
+    base.maxTurns !== limits.maxTurns ||
+    base.maxTransientRetries !== limits.maxTransientRetries ||
+    base.turnTimeoutSec !== limits.turnTimeoutSec ||
+    base.waitOnPause !== limits.waitOnPause ||
+    (base.searchStrategy ?? 'default') !== (limits.searchStrategy ?? 'default') ||
+    (base.maxStagnation ?? null) !== (limits.maxStagnation ?? null);
   return { limits, invalid, fields, change, dirty, saved };
 }
 
@@ -60,8 +74,19 @@ export function AttemptLimits({ settings, busy, onSave }: {
           <option value="stop">Stop coordinator</option>
         </select>
       </label>
+      <label>Search guidance
+        <select aria-label="Search guidance" value={fields.strategy}
+          onChange={e => change({ strategy: e.target.value === 'none' ? 'none' : 'default' })}>
+          <option value="default">Branch-aware (default)</option>
+          <option value="none">Disabled</option>
+        </select>
+      </label>
+      <label>Stop after stagnation
+        <input aria-label="Stop after stagnation" type="number" min={1} max={50} placeholder="Off"
+          value={fields.stagnation} onChange={e => change({ stagnation: e.target.value })} />
+      </label>
     </div>
-    {invalid ? <small role="alert">Use whole numbers from 1 to 200 turns and 1 to 3,600 seconds.</small>
+    {invalid ? <small role="alert">Use whole numbers: 1–200 turns, 1–3,600 seconds, and optional 1–50 stagnation runs.</small>
       : <small>Retries count toward the turn limit. The approved run and wall time budgets still apply.</small>}
     {onSave && <div className="row">
       <button type="button" className="btn-compact" disabled={invalid || !dirty}

@@ -42,3 +42,43 @@ test('Auto Mode activity is scoped, newest first, and links only to known runs',
     env.restore();
   }
 });
+
+test('AutoActivity renders live search guidance, Pareto links, dead branches, and stagnation threshold', async () => {
+  const env = installDom();
+  const { createRoot } = await import('react-dom/client');
+  const { AutoActivity } = await import('../src/components/AutoActivity.js');
+  const root = createRoot(env.host);
+  const inspected: string[] = [];
+  try {
+    await act(async () => root.render(<AutoActivity
+      studyId="s1"
+      load={async () => ({ events: [] })}
+      runs={[{ id: 'r-pareto', study_id: 's1', name: 'cosine-lr' }]}
+      onInspect={id => inspected.push(id)}
+      autoMode={{
+        study_id: 's1', state: 'running', running: true, paused: false, stopping: false, loop_active: true,
+        adapter_name: 'mock', started_at: null, finished_at: null, last_stopped_reason: null, last_error: null,
+        turns_executed: 2, search_strategy: 'default', max_stagnation: 4,
+        search_guidance: {
+          stagnation_count: 2,
+          pareto_frontier: [{ run_id: 'r-pareto', name: 'cosine-lr', metric: 'val_acc', value: 0.9125, wall_time_sec: 120, diff_lines: 8 }],
+          dead_branches: [{ parent_run_id: 'r-dead', failed_or_regressed_children: 3 }],
+          eval_peeks_warning: 'Holdout evaluated 2 times.',
+          duplicate_digest_warning: null,
+        },
+      }}
+    />));
+    const text = env.host.textContent!;
+    assert.match(text, /Stagnation: 2 \/ 4/);
+    assert.match(text, /Dead branches: 1/);
+    assert.match(text, /Strategy: default/);
+    assert.match(text, /Holdout evaluated 2 times\./);
+    const paretoBtn = [...env.host.querySelectorAll('button')].find(b => b.textContent?.includes('cosine-lr'));
+    assert.ok(paretoBtn);
+    await act(async () => paretoBtn.click());
+    assert.deepEqual(inspected, ['r-pareto']);
+  } finally {
+    await act(async () => root.unmount());
+    env.restore();
+  }
+});

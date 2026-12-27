@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { getStudyControllerLease, needsPostExitFinalizationRecovery, stalledLocalWorker,
   type Job, type Store, type Study } from '@mlstack/engine';
-import { pendingTrainingDispatches, readStudyAttempt, type StudyAttempt } from '@mlstack/autonomy';
+import { buildStudyStatePacket, pendingTrainingDispatches, readStudyAttempt, type StudyAttempt } from '@mlstack/autonomy';
 import { attemptCheckpoint, readBinding, verifyBinding } from './attempt-binding.js';
 import type { ProjectRouteContext } from './routes/context.js';
 
@@ -35,8 +35,15 @@ export function recoveryReview(ctx: ProjectRouteContext, store: Store, attempt: 
 
 /** Keep project-wide polling cheap. Only project the requested study, never raw lease or grant fields. */
 export function studyCoordinatorStatus(ctx: ProjectRouteContext, store: Store, study: Study, jobs: Job[], desktop: boolean) {
-  const live = ctx.autoMode.getStatusForStudy(study.id, study.status);
-  if (study.mode !== 'autonomous') return live;
+  const liveBase = ctx.autoMode.getStatusForStudy(study.id, study.status);
+  if (study.mode !== 'autonomous') return liveBase;
+  let search_guidance: ReturnType<typeof buildStudyStatePacket>['search_guidance'] | undefined;
+  try {
+    search_guidance = buildStudyStatePacket(store, study.id).search_guidance;
+  } catch {
+    search_guidance = undefined;
+  }
+  const live = search_guidance ? { ...liveBase, search_guidance } : liveBase;
   const issues = workerIssues(jobs);
   const external = !live.loop_active && !!getStudyControllerLease(store, study.id);
   let saved: StudyAttempt | null;
