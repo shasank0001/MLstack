@@ -30,6 +30,7 @@ import {
   ingest,
   isJobQuarantiningDevices,
   launch,
+  localPosixBackend,
   now,
   propose,
   prepareAutonomousRun,
@@ -277,6 +278,59 @@ test('R6-FI-1b: dead worker after job.exited before ingest -> reconcile recovers
 // ============================================================================
 // 2. DAEMON LOSS & DELAYED/DUPLICATE ACKNOWLEDGEMENTS
 // ============================================================================
+
+for (const expired of [false, true]) {
+  test(`R6-FI-2: delayed worker claim ${expired ? 'after reconciliation' : 'within the queue grace period'}`, t => {
+    const { root, store } = makeProject(t);
+    const study = createStudy(store, 'Late acknowledgement', 'Retries must reuse the original job');
+    const run = propose(store, study.id, {
+      name: 'delayed-worker',
+      command: [process.execPath, 'train.mjs'],
+      metric: 'val_acc',
+      direction: 'maximize',
+      protocol: { dataset: 'fixture', split: 'val', evaluation: 'accuracy' },
+      timeout_seconds: 30,
+    });
+    approve(store, run.id);
+
+    // Hold the supervisor at the spawn boundary until a second client retries.
+    const held = t.mock.method(localPosixBackend, 'spawnWorker', () => {});
+    const queued = launch(store, run.id);
+    assert.equal(queued.status, 'queued');
+    const retry = new Store(root);
+    try {
+      if (expired) retry.putJob({ ...queued, created_at: new Date(Date.now() - 60_000).toISOString() });
+      reconcile(retry);
+      assert.equal(retry.job(queued.id).status, expired ? 'unreconciled' : 'queued');
+      assert.equal(launch(retry, run.id).id, queued.id);
+      assert.equal(held.mock.callCount(), 1);
+    } finally {
+      retry.close();
+      held.mock.restore();
+    }
+
+    // Release the actual worker twice. The second delivery must never execute the command.
+    const worker = `
+      import { runWorker } from '@mlstack/engine';
+      await runWorker(process.argv[1], process.argv[2]);
+    `;
+    for (let delivery = 0; delivery < 2; delivery++) {
+      execFileSync(process.execPath, ['--input-type=module', '-e', worker, root, queued.id], {
+        env: { ...process.env, MLSTACK_GPU_IDS: 'none', MLSTACK_PYTHON: '/nonexistent/mlstack-test-python' },
+        timeout: 15_000, stdio: 'pipe',
+      });
+    }
+    reconcile(store);
+    const count = (type: string) => store.events({ aggregate_id: queued.id, type }).length;
+    assert.equal(count('job.queued'), 1);
+    assert.equal(count('job.claimed'), expired ? 0 : 1);
+    assert.equal(count('job.exited'), expired ? 0 : 1);
+    assert.equal(count('job.unreconciled'), expired ? 1 : 0);
+    assert.equal(store.list<Job>('jobs').length, 1);
+    assert.equal(store.run(run.id).status, expired ? 'unknown' : 'completed');
+    assert.equal(store.run(run.id).summary_metrics?.primary_final, expired ? undefined : 0.9);
+  });
+}
 
 test('R6-FI-2: concurrent multi-process launch requests produce strictly ONE job and ONE execution per run', async t => {
   const { root, store } = makeProject(t);
