@@ -21,13 +21,14 @@ import type {
 } from '@mlstack/contracts';
 import { verifyCapture } from './artifacts.js';
 import { metricPoints, propose, runDirectory } from './core.js';
-import { evidenceState, sha256RegularFileStream, verifyCheckpointRef } from './evidence.js';
+import { assertNoSymlinkStatePath, evidenceState, sha256RegularFileStream, verifyCheckpointRef } from './evidence.js';
 import {
   AMBIGUOUS_PATH_RE,
   assertSafeProjectPath,
   isForbiddenSecretSegment,
   PROTECTED_PATH_SEGMENTS,
 } from './path-safety.js';
+import { digestSourceFiles, executionDigest, runWorkspaceRoot } from './provenance.js';
 import { detectAvailableGpuIds, getSlotPoolStatus, resolveStudyConcurrency } from './scheduler.js';
 import type { Store } from './store.js';
 import { computeImmutableDigest, computeImmutableDigestFromRef, studyBudgetUsage } from './study.js';
@@ -1218,14 +1219,47 @@ export function evaluateCalibrationResult(
   }
 
   // 1. Separate approval & clean completion
+  const nonEmptyString = (value: unknown): value is string =>
+    typeof value === 'string' && value.trim().length > 0;
   const approvalEvents = store.events({ aggregate_id: run.id, type: 'run.approved', limit: 20 });
-  const hasExplicitApprovalEvent = approvalEvents.some(ev => {
+  const hasExplicitApprovalEvent = Boolean(run.approval_digest) && approvalEvents.some(ev => {
     const payload =
-      ev.payload && typeof ev.payload === 'object' ? (ev.payload as Record<string, unknown>) : null;
-    const digestMatches = !payload?.digest || payload.digest === run.approval_digest;
-    return digestMatches && payload?.author !== 'autonomous_study';
+      ev.payload && typeof ev.payload === 'object' && !Array.isArray(ev.payload)
+        ? (ev.payload as Record<string, unknown>)
+        : null;
+    if (!payload) return false;
+    if (payload.author === 'autonomous_study') return false;
+    const payloadDigest =
+      payload.digest !== undefined
+        ? payload.digest
+        : payload.approval_digest !== undefined
+          ? payload.approval_digest
+          : undefined;
+    if (payloadDigest !== undefined && payloadDigest !== run.approval_digest) return false;
+    if (
+      payload.digest !== undefined &&
+      payload.approval_digest !== undefined &&
+      payload.digest !== payload.approval_digest
+    ) {
+      return false;
+    }
+    const digestBound = nonEmptyString(payloadDigest) && payloadDigest === run.approval_digest;
+    const actorBound =
+      nonEmptyString(payload.by) || nonEmptyString(payload.approver) || nonEmptyString(payload.channel);
+    return digestBound || actorBound;
   });
-  const separatelyApproved = Boolean(run.approved_at && run.approval_digest && hasExplicitApprovalEvent);
+  const expectedApprovalDigest =
+    run.provenance &&
+    typeof run.provenance.source_digest === 'string' &&
+    /^[a-f0-9]{64}$/.test(run.provenance.source_digest)
+      ? executionDigest(run.spec, run.provenance)
+      : null;
+  const approvalDigestMatches = Boolean(
+    run.approval_digest && expectedApprovalDigest && run.approval_digest === expectedApprovalDigest,
+  );
+  const separatelyApproved = Boolean(
+    run.approved_at && run.approval_digest && approvalDigestMatches && hasExplicitApprovalEvent,
+  );
   const completedCleanly =
     run.kind === 'managed' &&
     run.status === 'completed' &&
@@ -1241,6 +1275,7 @@ export function evaluateCalibrationResult(
       details: {
         approved_at: run.approved_at,
         approval_event_count: approvalEvents.length,
+        approval_digest_matches: approvalDigestMatches,
         job_id: job?.id ?? null,
         exit_code: job?.exit_code ?? null,
       },
@@ -1250,13 +1285,14 @@ export function evaluateCalibrationResult(
       id: 'calibration_execution',
       label: 'Calibration execution & approval',
       status: 'fail',
-      message: `Calibration run ${run.id} has not completed cleanly under separate approval (status=${run.status}, approved=${separatelyApproved}, approval_event=${hasExplicitApprovalEvent}, job_status=${job?.status ?? 'none'}, exit_code=${job?.exit_code ?? 'null'}).`,
+      message: `Calibration run ${run.id} has not completed cleanly under separate approval (status=${run.status}, approved=${separatelyApproved}, approval_digest_matches=${approvalDigestMatches}, approval_event=${hasExplicitApprovalEvent}, job_status=${job?.status ?? 'none'}, exit_code=${job?.exit_code ?? 'null'}).`,
       remediation: !separatelyApproved
         ? `Approve and launch the calibration run explicitly via: mlctl run approve ${run.id} --dialog --launch`
         : `Inspect calibration run logs via: mlctl logs ${run.id}`,
       details: {
         status: run.status,
         separately_approved: separatelyApproved,
+        approval_digest_matches: approvalDigestMatches,
         has_approval_event: hasExplicitApprovalEvent,
         job_status: job?.status ?? null,
         exit_code: job?.exit_code ?? null,
@@ -1301,8 +1337,37 @@ export function evaluateCalibrationResult(
     typeof run.provenance.source_digest === 'string' &&
     /^[a-f0-9]{64}$/.test(run.provenance.source_digest) &&
     Array.isArray(run.provenance.files) &&
-    run.provenance.files.length > 0,
+    run.provenance.files.length > 0 &&
+    run.provenance.files.every(f => typeof f === 'string' && f.length > 0),
   );
+  let sourceFilesVerified = false;
+  let sourceVerificationScope: 'archived_snapshot' | 'live_workspace' | null = null;
+  let sourceVerificationError: string | null = null;
+  if (provenancePresent && run.provenance) {
+    try {
+      const archivedSourceDir = join(runDirectory(store, run.id), 'source');
+      assertNoSymlinkStatePath(store, archivedSourceDir);
+      let checkRoot: string;
+      if (existsSync(archivedSourceDir)) {
+        if (!lstatSync(archivedSourceDir).isDirectory()) {
+          throw new Error('Archived source snapshot path is not a directory');
+        }
+        checkRoot = archivedSourceDir;
+        sourceVerificationScope = 'archived_snapshot';
+      } else {
+        checkRoot = runWorkspaceRoot(store, run);
+        sourceVerificationScope = 'live_workspace';
+      }
+      const computedDigest = digestSourceFiles(checkRoot, run.provenance.files);
+      if (computedDigest === run.provenance.source_digest) {
+        sourceFilesVerified = true;
+      } else {
+        sourceVerificationError = `Source digest mismatch (${sourceVerificationScope}): expected ${run.provenance.source_digest.slice(0, 12)}, got ${computedDigest.slice(0, 12)}`;
+      }
+    } catch (err) {
+      sourceVerificationError = err instanceof Error ? err.message : String(err);
+    }
+  }
   let captureVerified: boolean | null = null;
   let captureManifestFiles: Array<{ role: string; sha256: string; captured_path: string }> = [];
   let captureError: string | null = null;
@@ -1321,17 +1386,22 @@ export function evaluateCalibrationResult(
     }
   }
 
-  if (!provenancePresent || captureVerified === false) {
+  if (!provenancePresent || !sourceFilesVerified || captureVerified === false) {
     checks.push({
       id: 'calibration_inputs_provenance',
       label: 'Inputs & source provenance',
       status: 'fail',
       message: !provenancePresent
         ? 'Source provenance snapshot is missing or incomplete.'
-        : `Captured artifact manifest failed integrity verification: ${captureError}.`,
+        : !sourceFilesVerified
+          ? `Source provenance verification failed: ${sourceVerificationError}.`
+          : `Captured artifact manifest failed integrity verification: ${captureError}.`,
       remediation: 'Ensure calibration runs as a managed run with valid source files and unmodified capture artifacts.',
       details: {
         provenance_present: provenancePresent,
+        source_files_verified: sourceFilesVerified,
+        source_verification_scope: sourceVerificationScope,
+        source_verification_error: sourceVerificationError,
         source_digest: run.provenance?.source_digest ?? null,
         capture_verified: captureVerified,
         capture_error: captureError,
@@ -1460,12 +1530,19 @@ export function evaluateCalibrationResult(
       : null;
   const metricNames = [...new Set(points.map(p => p.name))].sort();
 
+  const hasVerifiedMetricsEvidence = Boolean(
+    run.metrics_evidence &&
+    run.metrics_evidence.run_id === run.id &&
+    run.metrics_evidence.kind === 'metrics' &&
+    evState === 'verified',
+  );
+
   if (
     run.ingestion === 'complete' &&
     !run.ingestion_error &&
     !metricsReadError &&
     primaryFinal !== null &&
-    (evState === 'verified' || evState === 'absent')
+    hasVerifiedMetricsEvidence
   ) {
     checks.push({
       id: 'calibration_metrics',
@@ -1486,7 +1563,7 @@ export function evaluateCalibrationResult(
       id: 'calibration_metrics',
       label: 'Ingested structured metrics',
       status: 'fail',
-      message: `Metric ingestion incomplete or primary metric "${run.spec.metric}" missing (ingestion=${run.ingestion}, evidence=${evState}${run.ingestion_error ? `, error=${run.ingestion_error}` : ''}${metricsReadError ? `, read_error=${metricsReadError}` : ''}).`,
+      message: `Metric ingestion incomplete, immutable metric evidence unverified, or primary metric "${run.spec.metric}" missing (ingestion=${run.ingestion}, evidence=${evState}${run.ingestion_error ? `, error=${run.ingestion_error}` : ''}${metricsReadError ? `, read_error=${metricsReadError}` : ''}).`,
       remediation: `Write finite JSON/JSONL metrics including "${run.spec.metric}" to os.environ["MLSTACK_METRICS_JSONL_PATH"] (or MLSTACK_METRICS_PATH).`,
       details: {
         ingestion: run.ingestion,

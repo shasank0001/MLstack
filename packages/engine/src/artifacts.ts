@@ -4,7 +4,7 @@ import { dirname, join, relative, resolve, sep } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { artifactLimits, type ArtifactCapture, type CaptureManifest, type CapturedFile } from '@mlstack/contracts';
 import { now, type Store } from './store.js';
-import { readEvidence, sha256RegularFileStream, verifyCheckpointRef } from './evidence.js';
+import { assertNoSymlinkStatePath, readEvidence, sha256RegularFileStream, verifyCheckpointRef } from './evidence.js';
 import { isGpuCapableLauncher, isPythonExecutable, runWorkspaceRoot } from './provenance.js';
 import { assertSafeProjectPath } from './path-safety.js';
 import type { Run } from './types.js';
@@ -163,6 +163,7 @@ export function readCaptureManifest(store: Store, run: Run): CaptureManifest | n
   const path = resolve(store.root, run.capture.manifest);
   const expected = join(directory(store, run.id), 'captures');
   if (!path.startsWith(expected + sep)) throw new Error('Capture manifest path is outside this run');
+  assertNoSymlinkStatePath(store, path);
   const bytes = readFileSync(path);
   if (sha(bytes) !== run.capture.sha256) throw new Error('Capture manifest integrity check failed');
   return JSON.parse(bytes.toString()) as CaptureManifest;
@@ -177,6 +178,7 @@ export function verifyCapture(store: Store, run: Run): CaptureManifest {
     const path = resolve(store.root, file.captured_path);
     const allowedDir = file.role === 'checkpoint' ? ckptsDir : blobsDir;
     if (!path.startsWith(allowedDir)) throw new Error('Captured artifact path is outside this run');
+    assertNoSymlinkStatePath(store, path);
     if (file.role === 'checkpoint') {
       const { sha256: actualSha, sizeBytes } = sha256RegularFileStream(path);
       if (sizeBytes !== file.size_bytes || actualSha !== file.sha256) {
@@ -193,13 +195,21 @@ export function verifyCapture(store: Store, run: Run): CaptureManifest {
 export function captureRunArtifacts(store: Store, runId: string, options: { refresh?: boolean } = {}): ArtifactCapture {
   const run = store.run(runId);
   if (run.kind !== 'managed' || !['completed', 'failed', 'cancelled'].includes(run.status)) throw new Error('Artifact capture requires a finished managed run');
+  const dir = directory(store, runId);
+  const captures = join(dir, 'captures');
+  const blobs = join(captures, 'blobs');
+  assertNoSymlinkStatePath(store, dir);
+  assertNoSymlinkStatePath(store, captures);
+  assertNoSymlinkStatePath(store, blobs);
   if (run.capture && !options.refresh) { verifyCapture(store, run); return run.capture; }
-  const dir = directory(store, runId); const captures = join(dir, 'captures'); const blobs = join(captures, 'blobs'); mkdirSync(blobs, { recursive: true });
+  mkdirSync(blobs, { recursive: true });
+  assertNoSymlinkStatePath(store, blobs, { requireExisting: true });
   const errors: string[] = []; const files: CapturedFile[] = []; let total = 0;
   const add = (path: string, role: CapturedFile['role'], bytes: Buffer) => {
     if (bytes.length > artifactLimits.fileBytes) throw new Error(`Artifact exceeds 64 MiB: ${path}`);
     if (total + bytes.length > artifactLimits.totalBytes) throw new Error('Capture exceeds 256 MiB');
     total += bytes.length; const digest = sha(bytes); const target = join(blobs, digest);
+    assertNoSymlinkStatePath(store, target);
     if (existsSync(target)) { if (sha(readFileSync(target)) !== digest) throw new Error(`Existing captured blob is corrupted: ${path}`); }
     else {
       try { writeFileSync(target, bytes, { flag: 'wx', mode: 0o600 }); }
@@ -254,7 +264,11 @@ export function captureRunArtifacts(store: Store, runId: string, options: { refr
   const prior = run.capture ? readCaptureManifest(store, run) : null;
   if (prior?.content_digest === contentDigest) manifest = prior;
   else manifest = { ...content, content_digest: contentDigest, captured_at: now() };
-  const bytes = JSON.stringify(manifest, null, 2); const digest = sha(bytes); const path = join(captures, digest, 'manifest.json'); mkdirSync(dirname(path), { recursive: true });
+  const bytes = JSON.stringify(manifest, null, 2); const digest = sha(bytes); const path = join(captures, digest, 'manifest.json');
+  assertNoSymlinkStatePath(store, dirname(path));
+  assertNoSymlinkStatePath(store, path);
+  mkdirSync(dirname(path), { recursive: true });
+  assertNoSymlinkStatePath(store, path);
   if (!existsSync(path)) {
     try { writeFileSync(path, bytes, { flag: 'wx', mode: 0o600 }); }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST' || sha(readFileSync(path)) !== digest) throw error; }

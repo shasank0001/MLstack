@@ -6,6 +6,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -19,6 +20,7 @@ import {
   createAutonomousStudy,
   createStudy,
   evaluateCalibrationResult,
+  executionDigest,
   ingest,
   launch,
   propose,
@@ -694,6 +696,218 @@ test('H14 / Neon #7: evaluateCalibrationResult rejects wrong-study/epoch runs, u
       assert.equal(auxEval.metrics.primary_final, null, 'must never fall back to cached summary_metrics');
       assert.equal(auxEval.ready_for_baseline, false);
       assert.equal(auxEval.checks.find(c => c.id === 'calibration_metrics')?.status, 'fail');
+    } finally {
+      store.close();
+    }
+  } finally {
+    if (prevGpu === undefined) delete process.env.MLSTACK_GPU_IDS;
+    else process.env.MLSTACK_GPU_IDS = prevGpu;
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test('H14 re-review: evaluateCalibrationResult rejects empty run.approved payload, mismatched approval_digest, nonexistent/modified source files, and local-only metrics.snapshot.json without metrics_evidence', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'mlstack-r6-h14-rereview-'));
+  const prevGpu = process.env.MLSTACK_GPU_IDS;
+  process.env.MLSTACK_GPU_IDS = 'none';
+  try {
+    writeFileSync(join(root, '.gitignore'), '.mlstack/\n');
+    mkdirSync(join(root, 'data'), { recursive: true });
+    writeFileSync(join(root, 'data', 'val.jsonl'), '{"id":1}\n');
+    writeFileSync(join(root, 'eval.mjs'), 'export const EVAL = 1;\n');
+    writeFileSync(
+      join(root, 'train.mjs'),
+      [
+        "import { mkdirSync, writeFileSync } from 'node:fs';",
+        "import { dirname } from 'node:path';",
+        'if (process.env.MLSTACK_STARTUP_CHECK === "1" && process.env.MLSTACK_STARTUP_REPORT_PATH) {',
+        '  mkdirSync(dirname(process.env.MLSTACK_STARTUP_REPORT_PATH), { recursive: true });',
+        '  writeFileSync(process.env.MLSTACK_STARTUP_REPORT_PATH, JSON.stringify({',
+        '    schema_version: 1,',
+        '    model: { arch: "mlp" },',
+        '    optimizer: { name: "adamw" },',
+        '    scheduler: { name: "cosine" },',
+        '    parameters: { lr: 0.001 },',
+        '  }));',
+        '  process.exit(0);',
+        '}',
+        'const metricsPath = process.env.MLSTACK_METRICS_JSONL_PATH;',
+        'mkdirSync(dirname(metricsPath), { recursive: true });',
+        'writeFileSync(metricsPath, JSON.stringify({ name: "val_loss", step: 1, value: 0.48 }) + "\\n");',
+      ].join('\n') + '\n',
+    );
+    initRepo(root);
+
+    const store = new Store(root);
+    try {
+      const study = createStudy(store, 'H14 Re-review Study', 'Verify cryptographic approval, source provenance, and immutable metric evidence');
+
+      // Positive control: real approve() + launch() + ingest() passes evaluateCalibrationResult
+      const validProp = proposeCalibrationRun(store, study.id, { availableGpuIds: [], calibrationTimeoutSec: 30 });
+      approve(store, validProp.run.id);
+      launch(store, validProp.run.id);
+      await waitForTerminal(store, validProp.run.id);
+
+      const validEval = evaluateCalibrationResult(store, validProp.run.id, { studyId: study.id });
+      assert.equal(validEval.ready_for_baseline, true);
+      assert.equal(validEval.separately_approved, true);
+      assert.equal(validEval.metrics.evidence_state, 'verified');
+
+      const validStartupReport = store.run(validProp.run.id).startup_check_report;
+      assert.ok(validStartupReport);
+
+      // 1. Empty run.approved payload `{}` MUST fail even when approval_digest, provenance, and metrics_evidence are valid
+      const emptyPayloadProp = proposeCalibrationRun(store, study.id, { availableGpuIds: [], calibrationTimeoutSec: 30 });
+      const emptyPayloadRun = store.run(emptyPayloadProp.run.id);
+      assert.ok(emptyPayloadRun.provenance);
+      const realDigest = executionDigest(emptyPayloadRun.spec, emptyPayloadRun.provenance);
+      emptyPayloadRun.status = 'completed';
+      emptyPayloadRun.approved_at = new Date().toISOString();
+      emptyPayloadRun.approval_digest = realDigest;
+      emptyPayloadRun.startup_check_report = validStartupReport;
+      store.put('runs', emptyPayloadRun);
+      store.event('run.approved', emptyPayloadRun.id, {});
+      const ts1 = new Date().toISOString();
+      store.putJob({
+        id: 'job-empty-approval-payload',
+        run_id: emptyPayloadRun.id,
+        status: 'exited',
+        worker: null,
+        child: null,
+        created_at: ts1,
+        started_at: ts1,
+        finished_at: ts1,
+        heartbeat_at: ts1,
+        exit_code: 0,
+        signal: null,
+        reason: null,
+        cancel_requested: false,
+        device_ids: [],
+      });
+      const emptyPayloadDir = runDirectory(store, emptyPayloadRun.id);
+      mkdirSync(emptyPayloadDir, { recursive: true });
+      writeFileSync(join(emptyPayloadDir, 'metrics.jsonl'), JSON.stringify({ name: 'val_loss', step: 1, value: 0.45 }) + '\n');
+      assert.equal(ingest(store, emptyPayloadRun.id).status, 'complete');
+
+      const emptyPayloadEval = evaluateCalibrationResult(store, emptyPayloadRun.id, { studyId: study.id });
+      assert.equal(emptyPayloadEval.separately_approved, false);
+      assert.equal(emptyPayloadEval.ready_for_baseline, false);
+      assert.equal(emptyPayloadEval.checks.find(c => c.id === 'calibration_execution')?.status, 'fail');
+      assert.equal(emptyPayloadEval.checks.find(c => c.id === 'calibration_inputs_provenance')?.status, 'pass');
+      assert.equal(emptyPayloadEval.checks.find(c => c.id === 'calibration_metrics')?.status, 'pass');
+
+      // 2. Mismatched approval_digest (unrelated digest even with a matching run.approved event) MUST fail
+      const mismatchProp = proposeCalibrationRun(store, study.id, { availableGpuIds: [], calibrationTimeoutSec: 30 });
+      const mismatchRun = store.run(mismatchProp.run.id);
+      const bogusDigest = 'a'.repeat(64);
+      mismatchRun.status = 'completed';
+      mismatchRun.approved_at = new Date().toISOString();
+      mismatchRun.approval_digest = bogusDigest;
+      mismatchRun.startup_check_report = validStartupReport;
+      store.put('runs', mismatchRun);
+      store.event('run.approved', mismatchRun.id, { digest: bogusDigest, author: 'user' });
+      const ts2 = new Date().toISOString();
+      store.putJob({
+        id: 'job-mismatch-approval-digest',
+        run_id: mismatchRun.id,
+        status: 'exited',
+        worker: null,
+        child: null,
+        created_at: ts2,
+        started_at: ts2,
+        finished_at: ts2,
+        heartbeat_at: ts2,
+        exit_code: 0,
+        signal: null,
+        reason: null,
+        cancel_requested: false,
+        device_ids: [],
+      });
+      const mismatchDir = runDirectory(store, mismatchRun.id);
+      mkdirSync(mismatchDir, { recursive: true });
+      writeFileSync(join(mismatchDir, 'metrics.jsonl'), JSON.stringify({ name: 'val_loss', step: 1, value: 0.46 }) + '\n');
+      assert.equal(ingest(store, mismatchRun.id).status, 'complete');
+
+      const mismatchEval = evaluateCalibrationResult(store, mismatchRun.id, { studyId: study.id });
+      assert.equal(mismatchEval.separately_approved, false);
+      assert.equal(mismatchEval.ready_for_baseline, false);
+      assert.equal(mismatchEval.checks.find(c => c.id === 'calibration_execution')?.status, 'fail');
+
+      // 3a. Nonexistent source provenance file MUST fail even with matching approval_digest and run.approved event
+      const missingSrcProp = proposeCalibrationRun(store, study.id, { availableGpuIds: [], calibrationTimeoutSec: 30 });
+      const missingSrcRun = store.run(missingSrcProp.run.id);
+      missingSrcRun.provenance = {
+        files: ['nonexistent_train.mjs'],
+        source_digest: 'b'.repeat(64),
+        git_commit: null,
+        git_dirty: null,
+        platform: process.platform,
+        captured_at: new Date().toISOString(),
+      };
+      const missingSrcApprovalDigest = executionDigest(missingSrcRun.spec, missingSrcRun.provenance);
+      missingSrcRun.status = 'completed';
+      missingSrcRun.approved_at = new Date().toISOString();
+      missingSrcRun.approval_digest = missingSrcApprovalDigest;
+      missingSrcRun.startup_check_report = validStartupReport;
+      store.put('runs', missingSrcRun);
+      store.event('run.approved', missingSrcRun.id, { digest: missingSrcApprovalDigest, author: 'user' });
+      const ts3 = new Date().toISOString();
+      store.putJob({
+        id: 'job-nonexistent-source',
+        run_id: missingSrcRun.id,
+        status: 'exited',
+        worker: null,
+        child: null,
+        created_at: ts3,
+        started_at: ts3,
+        finished_at: ts3,
+        heartbeat_at: ts3,
+        exit_code: 0,
+        signal: null,
+        reason: null,
+        cancel_requested: false,
+        device_ids: [],
+      });
+      const missingSrcDir = runDirectory(store, missingSrcRun.id);
+      mkdirSync(missingSrcDir, { recursive: true });
+      writeFileSync(join(missingSrcDir, 'metrics.jsonl'), JSON.stringify({ name: 'val_loss', step: 1, value: 0.47 }) + '\n');
+      assert.equal(ingest(store, missingSrcRun.id).status, 'complete');
+
+      const missingSrcEval = evaluateCalibrationResult(store, missingSrcRun.id, { studyId: study.id });
+      assert.equal(missingSrcEval.ready_for_baseline, false);
+      assert.equal(missingSrcEval.checks.find(c => c.id === 'calibration_inputs_provenance')?.status, 'fail');
+
+      // 3b. Modified archived source file on a completed calibration run MUST fail source provenance verification
+      const archivedTrain = join(runDirectory(store, validProp.run.id), 'source', 'train.mjs');
+      assert.equal(existsSync(archivedTrain), true);
+      const origArchivedTrain = readFileSync(archivedTrain, 'utf8');
+      writeFileSync(archivedTrain, origArchivedTrain + '\n// tampered after run\n');
+      const tamperedSrcEval = evaluateCalibrationResult(store, validProp.run.id, { studyId: study.id });
+      assert.equal(tamperedSrcEval.ready_for_baseline, false);
+      assert.equal(tamperedSrcEval.checks.find(c => c.id === 'calibration_inputs_provenance')?.status, 'fail');
+      writeFileSync(archivedTrain, origArchivedTrain);
+      assert.equal(evaluateCalibrationResult(store, validProp.run.id, { studyId: study.id }).ready_for_baseline, true);
+
+      // 4. Missing metrics_evidence with readable local metrics.snapshot.json MUST fail
+      const noEvidenceRun = store.run(validProp.run.id);
+      const savedMetricsEvidence = noEvidenceRun.metrics_evidence;
+      assert.ok(savedMetricsEvidence);
+      const localSnapshotPath = join(runDirectory(store, validProp.run.id), 'metrics.snapshot.json');
+      assert.equal(existsSync(localSnapshotPath), true, 'local metrics.snapshot.json must exist and be readable');
+      delete noEvidenceRun.metrics_evidence;
+      store.put('runs', noEvidenceRun);
+
+      const noEvidenceEval = evaluateCalibrationResult(store, validProp.run.id, { studyId: study.id });
+      assert.equal(noEvidenceEval.metrics.evidence_state, 'absent');
+      assert.equal(noEvidenceEval.ready_for_baseline, false);
+      assert.equal(noEvidenceEval.checks.find(c => c.id === 'calibration_metrics')?.status, 'fail');
+
+      // Restore metrics_evidence and confirm positive control passes again
+      noEvidenceRun.metrics_evidence = savedMetricsEvidence;
+      store.put('runs', noEvidenceRun);
+      const restoredEval = evaluateCalibrationResult(store, validProp.run.id, { studyId: study.id });
+      assert.equal(restoredEval.ready_for_baseline, true);
+      assert.equal(restoredEval.metrics.evidence_state, 'verified');
     } finally {
       store.close();
     }

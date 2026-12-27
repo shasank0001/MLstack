@@ -56,13 +56,15 @@ export async function syncMlflow(store: Store, runId: string): Promise<Run> {
   const uri = `sqlite:///${join(store.state, 'mlflow.sqlite')}`;
   try {
     if (run.ingestion === 'pending') throw new Error('Wait for metrics ingestion before syncing MLflow');
+    const runDir = runDirectory(store, runId);
+    assertNoSymlinkStatePath(store, runDir);
+    const artifactRoot = join(store.state, 'mlflow-artifacts');
+    assertNoSymlinkStatePath(store, artifactRoot);
     captureRunArtifacts(store, runId);
     const captured = store.run(runId); const manifest = verifyCapture(store, captured);
     if (captured.capture?.status === 'error') throw new Error(`Artifact capture incomplete: ${captured.capture.errors.join('; ')}`);
     const document = { schema_version: 1, metrics: metricPoints(store, run) };
-    const runDir = runDirectory(store, runId);
     assertNoSymlinkStatePath(store, runDir);
-    const artifactRoot = join(store.state, 'mlflow-artifacts');
     assertNoSymlinkStatePath(store, artifactRoot);
     const value = await helper(store, { operation: 'sync', uri, local_id: run.id, study_id: run.study_id,
       spec: run.spec, source_digest: run.provenance?.source_digest ?? 'unknown',

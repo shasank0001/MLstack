@@ -7,6 +7,7 @@ import { join, relative, resolve } from 'node:path';
 import {
   Store,
   applyRetentionPolicy,
+  captureRunArtifacts,
   createStudy,
   evaluateTier2Watchdogs,
   freezeFinalists,
@@ -25,7 +26,7 @@ import {
   type Run,
 } from '@mlstack/engine';
 import { buildStudyStatePacket } from '../src/study-driver.js';
-import { importMlflow } from '../integrations/mlflow/index.js';
+import { importMlflow, syncMlflow } from '../integrations/mlflow/index.js';
 import { TrackioTelemetrySink } from '../integrations/trackio/index.js';
 import { runMlctl } from '../mlctl.js';
 import { commitGitFixture } from './fixtures.js';
@@ -636,6 +637,63 @@ test('H6: importMlflow refuses symlinked .mlstack/runs before writing snapshots 
   assert.equal(fetched, false, 'symlinked .mlstack/runs must be rejected before invoking MLflow helper');
   assert.deepEqual(readdirSync(outsideRuns), [], 'outside symlink target must remain untouched');
   assert.equal(store.runsForStudy(study.id).length, 0);
+});
+
+test('H6: syncMlflow and captureRunArtifacts refuse symlinked .mlstack/runs and captures without writing manifests or blobs outside project state', async t => {
+  const root = makeTempDir(t, 'mlstack-h6-sync-symlink-');
+  const outside = makeTempDir(t, 'mlstack-h6-sync-outside-');
+  const store = new Store(root);
+  t.after(() => store.close());
+
+  const study = createStudy(store, 'MLflow Sync Symlink Safety', 'Reject symlinked .mlstack/runs before capture');
+  const seeded = seedManagedValidationRun(store, root, study.id, {
+    name: 'sync-symlink-run',
+    seed: 7,
+    accuracy: 0.88,
+    sourceCode: '# sync symlink test\n',
+  });
+
+  // Clear capture so syncMlflow must enter captureRunArtifacts, then replace .mlstack/runs with a symlink outside project.
+  const prepared = store.run(seeded.run.id);
+  delete prepared.capture;
+  prepared.capture_error = null;
+  prepared.mlflow = null;
+  prepared.mlflow_error = null;
+  store.put('runs', prepared);
+
+  const runsDir = join(store.state, 'runs');
+  const origRunsBackup = join(outside, 'orig-runs');
+  const outsideRuns = join(outside, 'runs-target');
+  mkdirSync(outsideRuns, { recursive: true });
+  renameSync(runsDir, origRunsBackup);
+  symlinkSync(outsideRuns, runsDir);
+
+  const synced = await syncMlflow(store, seeded.run.id);
+  assert.equal(synced.mlflow, null);
+  assert.match(synced.mlflow_error ?? '', /must not traverse symlinks/i);
+  assert.equal(synced.capture, undefined, 'capture must not succeed through symlinked .mlstack/runs');
+  assert.deepEqual(readdirSync(outsideRuns), [], 'syncMlflow must write zero files, manifests, or blobs to external target');
+
+  assert.throws(
+    () => captureRunArtifacts(store, seeded.run.id),
+    /must not traverse symlinks/i,
+  );
+  assert.deepEqual(readdirSync(outsideRuns), [], 'captureRunArtifacts must write zero files, manifests, or blobs to external target');
+
+  // Restore real runs dir and verify symlinked captures subdir is also rejected before writing anything.
+  rmSync(runsDir);
+  renameSync(origRunsBackup, runsDir);
+  const runCapturesDir = join(runDirectory(store, seeded.run.id), 'captures');
+  rmSync(runCapturesDir, { recursive: true, force: true });
+  const outsideCaptures = join(outside, 'captures-target');
+  mkdirSync(outsideCaptures, { recursive: true });
+  symlinkSync(outsideCaptures, runCapturesDir);
+
+  assert.throws(
+    () => captureRunArtifacts(store, seeded.run.id, { refresh: true }),
+    /must not traverse symlinks/i,
+  );
+  assert.deepEqual(readdirSync(outsideCaptures), [], 'symlinked captures directory must remain completely empty');
 });
 
 test('P1 #11: Trackio sink fails closed on corrupt complete evidence without invoking helper, while preserving metadata-only and valid publications', async t => {
