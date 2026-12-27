@@ -38,7 +38,7 @@ The [full audit and implementation plan](docs/architecture/r6-r7-audit.md) gives
 ### 3. Run matched trials and measure the workflow
 
 - [x] Establish an offline [workflow scorecard](benchmarks/README.md). Distinguish missing observations from measured zeros. Count failed and interrupted attempts in the denominator.
-- [ ] Connect sanitized attempt records to study evidence and verify [completeness and comparability](docs/validation-v2.md#acceptance-checks-before-comparing-arms) before scoring a live comparison.
+- [x] Connect sanitized attempt records to study evidence and verify [completeness and comparability](docs/validation-v2.md#acceptance-checks-before-comparing-arms) before scoring a live comparison. Replayed read-only across all five historical ledgers at `fda1928` (`r6-export.mjs` + `r6-scorecard.mjs`) with zero ledger mutations and zero sanitization leaks.
 - [ ] Before live trials, pin both loop revisions, model, initial snapshot, data splits, hardware, isolation, elapsed budget, confirmation reserve, repetitions, paired seeds, quality threshold and stopping rules. Obtain separate live authorization.
 - [ ] Compare the earlier loop, repaired single-agent loop and conventional parameter search on CIFAR-100 and California Housing. Use fresh protected data for new blind claims if prior holdouts were inspected.
 - [ ] Report time to first verified result, changes implemented per attempt, interruptions, unintended compute, duplicate or unauthorized launches, unresolved jobs, recovery and confirmed quality at fixed time. Include GPU-hours by hypothesis where measured. Publish uncertainty and insufficient sample sizes.
@@ -52,8 +52,8 @@ The [full audit and implementation plan](docs/architecture/r6-r7-audit.md) gives
 - [x] Rehearse [offline failure recovery](docs/validation-v2.md#fault-injection-and-delayed-acknowledgements) for worker and daemon loss, delayed acknowledgements, malformed proposals, source drift, unavailable GPUs, full disks, corrupt checkpoints and sink failures. Verify the publication checks with targeted mutations.
 - [x] Test schema 2 and 3 upgrades on disposable fixture copies, interrupted migration, backup and restore, newer-schema refusal and offline replay. Preserve IDs, decisions and digests. Never infer grants from legacy state.
 - [x] Rehearse [clean Linux CLI upgrades](docs/validation-v2.md#clean-linux-cli-rehearsal) from the tagged rc.1 source to a distinct local build on Node 22.19.0 and 22.23.5. All 34 checks passed on each runtime. [Historical recovery](docs/validation-v2.md#ledger-refusal-and-migration-rehearsal) also passed on three copied ledgers.
-- [x] Build and [smoke-test Desktop](docs/validation-v2.md#linux-desktop-rehearsal) using the AppImage and extracted Debian payload. Verify sandbox refusal, mock startup, authenticated-read enforcement, daemon shutdown and restart.
-- [ ] Repeat with the final release artifacts. Check Debian installation and removal in a clean desktop environment and exercise packaged IPC and startup cancellation.
+- [x] Build and [smoke-test Desktop](docs/validation-v2.md#linux-desktop-rehearsal) using the AppImage and Debian package (`fda1928`). Verify sandbox refusal, startup cancellation, mock startup, authenticated bootstrap and editor IPC, HTTP 403 read refusal, daemon shutdown, restart, and clean Debian 13 installation, `ldd` resolution and purge (including `libgbm1` and `libasound2`).
+- [ ] Repeat with the final release artifacts and exercise the GUI launch inside a clean desktop environment.
 
 **[Release gate](docs/validation-v2.md#r6-release-assessment) remains open.** Require zero unauthorized or duplicate launches, no silent loss of inputs and no regression in protected evaluation. Separate software checks from evidence about model quality.
 

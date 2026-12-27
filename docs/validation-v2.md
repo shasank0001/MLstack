@@ -182,7 +182,7 @@ At `8daa6dd`, `npm run check` passed, `npm test` passed all 621 tests with no sk
 | No silent loss of inputs | Compare intended inputs with observed startup settings and captured artifacts. Deliberately omit a setting and corrupt a checkpoint to verify detection. |
 | Protected evaluation | Repeat the isolated refusal and aggregate-only import checks with the authorized trial evaluator and its pinned inputs. |
 | Upgrade and recovery | Historical copies passed the [recovery rehearsal](#ledger-refusal-and-migration-rehearsal). Repeat if the schema or migration changes. Workbench registry tests cover a different database. |
-| Linux distribution | Repeat the [CLI](#clean-linux-cli-rehearsal) and [Desktop](#linux-desktop-rehearsal) rehearsals on final artifacts. Check Debian installation and removal, packaged IPC and startup cancellation on a clean desktop. |
+| Linux distribution | Repeat the [CLI](#clean-linux-cli-rehearsal) and [Desktop](#linux-desktop-rehearsal) rehearsals on final release artifacts and exercise the GUI launch inside a clean desktop environment. |
 
 A missing observation leaves the corresponding check open. Record the revision, fixture, command and outcome for each check before recommending a release.
 
@@ -263,7 +263,16 @@ The Debian build needed a homepage and an explicit artifact filename to avoid in
 
 The [smoke test](../scripts/verify-linux-desktop.sh) uses temporary homes and projects, Xvfb, xdotool, curl, Git, FUSE and dpkg-deb. The mounted AppImage and the extracted Debian executable each displayed the Workbench twice with mock ACP. Both rejected an unauthenticated health read with HTTP 403, saved private window state and stopped their daemon on each shutdown. Both packaged CLIs previewed the integration without writing files.
 
-`npm run check` and all 629 offline tests passed with zero skips. The Desktop suite covers IPC and startup cancellation in isolation. The packaged checks used the host's desktop libraries and did not exercise Debian maintainer scripts or the full IPC flow. Keep clean installation, removal, final artifact checks and live trial gates open.
+A clean Debian 13 (`python:3.12-slim`) install of that `.deb` succeeded in `dpkg`, but Electron lacked `libgbm1` and `libasound2`. At `fda1928` (including `092bd60`), both libraries were added alongside electron-builder's Linux baseline in `apps/desktop/electron-builder.yml` with regression coverage in `apps/desktop/test/packaging.test.ts`, and `scripts/verify-linux-desktop.sh` was extended to interrupt a delayed `mlstackd` startup and observe authenticated renderer bootstrap (`GET /api/projects` HTTP 200 vs unauthenticated HTTP 403) and editor-probe IPC across restarts.
+
+| Rebuilt local artifact (`fda1928`) | SHA-256 |
+| --- | --- |
+| AppImage | `dac0f0a10c1f5f6f4b82a6ed8267c913bd40c4b3db4e8c5abbf4fea7784db1f9` |
+| Debian package | `31988cdb22599c5764e5feecf719f9adc5fc0f6ed6732e538dbdf4d823efd892` |
+
+Both rebuilt packages passed `xvfb-run -a scripts/verify-linux-desktop.sh` on Ubuntu 24.04.5, verifying startup cancellation cleanup (daemon exit plus removal of lock and recovery files), visible window startup, authenticated bootstrap and editor IPC, HTTP 403 refusal for unauthenticated `/api/health` and `/api/projects`, mode-`0600` window state, shutdown and restart. In a disposable Debian 13 container (runtime dependencies cached in local image `mlstack-r6-debian13-desktop-deps:local`, container removed after purge), installing the rebuilt `.deb` resolved every shared library across all six packaged native binaries/libraries (`ldd` reported zero missing libraries), set `chrome-sandbox` to `4755`, installed `/usr/bin/mlstack-desktop`, the `.desktop` entry, icon and notices, refused `--no-sandbox` with exit 1, and purged cleanly via `apt-get purge -y mlstack-desktop` leaving no `/opt/MLStack`, symlink, desktop file, icon or `dpkg` entry.
+
+`npm run check`, all 630 offline tests (`npm test`) and all 22 MCP tests (`npm run test:mcp`) passed with zero skips. The Xvfb GUI and IPC checks still used the host desktop libraries, and these builds still carry the local `2.0.0-rc.1` version label. Keep clean-desktop GUI execution, final release artifact checks and live trial gates open.
 
 ## R6 Study 4 checkpoint inventory
 
@@ -297,6 +306,12 @@ This is a preparation checklist. No live trial is authorized by this document.
 - Reconcile each sanitized attempt ID to a local record of the proposal, any job and its outcome. Include setup failures with no job. Check against both the ledger and the setup log. Test by removing one failed attempt and by counting a retry twice. Either discrepancy must block a completeness claim.
 - Compare observed isolation, training steps and costs with the declared protocol. Replay Study 1’s 180 versus 600 steps as a negative control. A historical promotion or matched seeds alone cannot qualify this as equal-budget evidence. Report unknown GPU time separately from a measured zero.
 - For a checkpoint-based final claim, verify the frozen reference against the captured model bytes and require an independent split-use record. Test a missing reference and a changed file. Keep the outcome unresolved in both cases.
+
+**Historical read-only replay (`fda1928`).** `benchmarks/r6-export.mjs` ran read-only across all five historical ledgers (`char-lm-gpu`, `vision-watchdog-lan`, `tabular-tamper-ckpt`, `study4-cifar10`, `study5-cifar100`) with zero ledger/WAL/SHM byte changes and zero sanitization leaks (`sanitization.ok = true`, `completeness.ok = true`). Every historical ledger exited `1` before scoring for its real discrepancies, and piping `scorecard_input` into `benchmarks/r6-scorecard.mjs` exited `0` with all unmeasured release gates marked `unknown`:
+- Study 1 (`10` attempts, `65.51 s` GPU compute) failed comparability with `step_budget_mismatch` (`180` vs `600`).
+- Study 3 (`5` attempts) failed comparability with `step_budget_mismatch` (`60` vs `25`) and `protocol_epoch_mismatch` (`1` vs `2`), and failed `checkpoint_integrity` with `missing_split_use_record` on two SHA-256-verified step-25 checkpoint attempts, downgrading both to `unresolved`.
+- Study 4 (`32` attempts, excluding the `1` unlaunched final-eval proposal) failed comparability on missing isolation evidence, mixed isolation (`none` vs `bwrap`, `false` vs `true`) and protocol mismatch while preserving the unmeasured GPU time as `compute_seconds: null` (never `0`). With `--require-checkpoints`, all `29` verified runs failed `missing_checkpoint_reference` and downgraded to `unresolved` (`time_to_first_verified_seconds: null`).
+- Study 5 (`26` attempts, `4577.76 s` GPU compute) failed comparability on `14` `declared_network_isolation_violated` records (`allow_network = false` with `network_isolated = false`) and mixed isolation modes (`bwrap+systemd` vs `none`).
 
 ## R7 exhaustive offline replay
 
