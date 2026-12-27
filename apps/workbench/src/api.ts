@@ -1,6 +1,7 @@
 import { getDesktopBridge } from './notifications.js';
 import type {
   AgentMode,
+  AutoModeLimits,
   AgentSessionConfig,
   AggregationPoint,
   CancelRunResponse,
@@ -418,14 +419,16 @@ export function projectApi(project: string, tab: string, thread: string | null, 
     studyId: string,
     maxTurnsOrOptions:
       | number
-      | { maxTurns?: number; provider?: string | null; model?: string | null; effort?: string | null } = 10,
+      | (Partial<AutoModeLimits> & { provider?: string | null; model?: string | null; effort?: string | null }) = 10,
   ) => {
     const opts = typeof maxTurnsOrOptions === 'number' ? { maxTurns: maxTurnsOrOptions } : maxTurnsOrOptions;
     return apiFetch<{ auto_mode: unknown }>(`/api/studies/${encodeURIComponent(studyId)}/auto-mode/start`, {
       method: 'POST',
       body: JSON.stringify({
         max_turns: opts.maxTurns ?? 10,
-        wait_on_pause: true,
+        wait_on_pause: opts.waitOnPause ?? true,
+        max_transient_retries: opts.maxTransientRetries,
+        turn_timeout_sec: opts.turnTimeoutSec,
         ...(opts.provider ? { provider: opts.provider } : {}),
         ...(opts.model ? { model: opts.model } : {}),
         ...(opts.effort ? { effort: opts.effort } : {}),

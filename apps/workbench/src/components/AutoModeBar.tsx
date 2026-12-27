@@ -3,6 +3,7 @@ import { resolveAutoModeDisplay, type SteeringSubmitStatus } from '../state.js';
 import { providerModelKey, unavailableChoice } from '../provider-models.js';
 import type {
   AgentSessionConfig,
+  AutoModeLimits,
   JobSummary,
   LiveAutoModeStatus,
   ProviderSummary,
@@ -11,6 +12,7 @@ import type {
   StudyReadinessReport,
   StudySummary,
 } from '../types.js';
+import { AttemptLimits, useAttemptLimits } from './AttemptLimits.js';
 import { ConfirmModal } from './ConfirmModal.js';
 import { EffortGlyph, resolveEffortGlyph } from './ui/EffortGlyph.js';
 import { useStopPhase } from './ui/useStopPhase.js';
@@ -39,7 +41,7 @@ export interface AutoModeBarProps {
   studyProviderConfigLoading?: boolean;
   onRefreshStudyModels?: () => void;
   onStudyAgentConfigChange?: (patch: Partial<StudyAgentConfig>) => void;
-  onStartAutoMode?: () => Promise<void>;
+  onStartAutoMode?: (limits: AutoModeLimits) => Promise<void>;
   onStopAutoMode: () => Promise<void>;
   onPause: () => Promise<void>;
   onSteer: (note: string) => Promise<boolean>;
@@ -47,7 +49,10 @@ export interface AutoModeBarProps {
   onCancelRun?: (runId: string) => Promise<void>;
 }
 
-export const AutoModeBar: React.FC<AutoModeBarProps> = ({
+export const AutoModeBar: React.FC<AutoModeBarProps> = props =>
+  <StudyControls key={JSON.stringify([props.projectId, props.study?.id])} {...props} />;
+
+const StudyControls: React.FC<AutoModeBarProps> = ({
   projectId = null,
   projectRoot = null,
   temporary = false,
@@ -77,6 +82,8 @@ export const AutoModeBar: React.FC<AutoModeBarProps> = ({
   onResume,
   onCancelRun,
 }) => {
+  const settings = useAttemptLimits(projectId, study?.id);
+  const progress = autoMode?.progress;
   const [cancelTargetRunId, setCancelTargetRunId] = useState<string | null>(null);
 
   useEffect(() => {
@@ -145,7 +152,7 @@ export const AutoModeBar: React.FC<AutoModeBarProps> = ({
               ▲ Queued: {autoMode.queue_reason}
             </span>
           )}
-          {autoMode?.turns_executed ? (
+          {!progress && autoMode?.turns_executed ? (
             <span className="muted mono" style={{ fontSize: 12 }}>turns: {autoMode.turns_executed}</span>
           ) : null}
           {autoMode?.last_stopped_reason && !display.isLoopActive ? (
@@ -158,7 +165,7 @@ export const AutoModeBar: React.FC<AutoModeBarProps> = ({
             <button
               type="button"
               className="btn-primary"
-              disabled={busy || temporary || !studyProviderReady || !display.canStart || isAutoStartGuarded}
+              disabled={busy || temporary || settings.invalid || !studyProviderReady || !display.canStart || isAutoStartGuarded}
               title={
                 isAutoStartGuarded
                   ? 'Auto Mode just stopped — wait a moment before restarting'
@@ -170,7 +177,7 @@ export const AutoModeBar: React.FC<AutoModeBarProps> = ({
                       ? 'Start single-agent multi-GPU Auto Mode'
                       : 'Study must be approved, active, and ready'
               }
-              onClick={() => void onStartAutoMode()}
+              onClick={() => void onStartAutoMode(settings.limits)}
             >
               Start Auto Mode
             </button>
@@ -312,8 +319,16 @@ export const AutoModeBar: React.FC<AutoModeBarProps> = ({
         </div>
       )}
 
-      {(budget || slotPool) && (
+      {study && onStartAutoMode && !display.isLoopActive && <AttemptLimits settings={settings} busy={busy} />}
+
+      {(budget || slotPool || progress) && (
         <div className="auto-kpi-bar budget-usage">
+          {progress && <div className="auto-kpi-segment">
+            <span className="kpi-label">{display.isLoopActive ? 'Agent turns started' : 'Last attempt'}</span>
+            <div className="kpi-value-row mono">{progress.turns_started}<span className="muted">/ {progress.turn_limit}</span></div>
+            <progress aria-label="Agent turns started" value={progress.turns_started} max={progress.turn_limit} />
+            <small className="muted">{progress.retry_count} / {progress.retry_limit} retries used</small>
+          </div>}
           {budget && (
             <>
               <div className="auto-kpi-segment">
@@ -383,6 +398,15 @@ export const AutoModeBar: React.FC<AutoModeBarProps> = ({
           })()}
         </div>
       )}
+
+      {display.isLoopActive && progress && autoMode && <p className="dispatch-note" role="status">
+        {display.isPaused ? 'Paused' : ({
+          waiting: 'Waiting for work', model: 'Agent thinking', dispatch: 'Processing proposals',
+          backoff: 'Waiting to retry', stopped: 'Finishing',
+        })[progress.phase]}
+        {autoMode.turn_timeout_sec != null && ` · ${autoMode.turn_timeout_sec}s per turn`}
+        {autoMode.wait_on_pause != null && (autoMode.wait_on_pause ? ' · Wait on pause' : ' · Stop on pause')}
+      </p>}
 
       {slotPool && activeRunIds.length > 0 && (
         <div style={{ marginBottom: 10 }}>

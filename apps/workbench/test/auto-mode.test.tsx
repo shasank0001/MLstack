@@ -5,13 +5,14 @@ import { act } from 'react';
 import { AutoModeBar, type AutoModeBarProps } from '../src/components/AutoModeBar.js';
 
 test('shared Auto Mode controls require an agent for Start only', async () => {
-  const { window } = new JSDOM('<main></main>');
+  const { window } = new JSDOM('<main></main>', { url: 'http://localhost' });
   Object.assign(globalThis, { window, document: window.document, IS_REACT_ACT_ENVIRONMENT: true });
   const { createRoot } = await import('react-dom/client');
   const host = document.querySelector('main')!;
   const root = createRoot(host);
   let starts = 0;
   let stops = 0;
+  let submitted: unknown;
   const props: AutoModeBarProps = {
     agentAvailable: false, busy: false, steeringDraft: '', autoMode: null, slotPool: null,
     study: { id: 'a', title: 'A', hypothesis: 'test', mode: 'autonomous', status: 'active' },
@@ -20,7 +21,7 @@ test('shared Auto Mode controls require an agent for Start only', async () => {
       ready_for_auto_mode: true, approved: true, can_start_auto_mode: true, checks: [], next_steps: [],
       summary: { pass: 1, fail: 0, warn: 0 }, configured_max_concurrent_runs: 1, effective_max_concurrent_runs: 1,
     },
-    onStartAutoMode: async () => { starts++; }, onStopAutoMode: async () => { stops++; },
+    onStartAutoMode: async limits => { starts++; submitted = limits; }, onStopAutoMode: async () => { stops++; },
     onSteeringDraftChange() {}, onSteer: async () => true, onResume: async () => {}, onPause: async () => {},
   };
   const render = () => act(async () => root.render(<AutoModeBar {...props} />));
@@ -35,14 +36,39 @@ test('shared Auto Mode controls require an agent for Start only', async () => {
     await render();
     button('Start Auto Mode').click();
     assert.equal(starts, 1);
+    assert.deepEqual(submitted, { maxTurns: 10, maxTransientRetries: 2, turnTimeoutSec: 120, waitOnPause: true });
+    const edit = (label: string, value: string) => act(async () => {
+      const field = host.querySelector<HTMLInputElement>(`[aria-label="${label}"]`)!;
+      const proto = field.tagName === 'SELECT' ? window.HTMLSelectElement.prototype : window.HTMLInputElement.prototype;
+      Object.getOwnPropertyDescriptor(proto, 'value')!.set!.call(field, value);
+      field.dispatchEvent(new window.Event(field.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true }));
+    });
+    await edit('Turn limit', '201');
+    assert.equal(button('Start Auto Mode').disabled, true);
+    await edit('Turn limit', '5');
+    await edit('Transient retries', '0');
+    await edit('Turn timeout in seconds', '240');
+    await edit('When paused', 'stop');
+    await act(async () => button('Save study defaults').click());
+    button('Start Auto Mode').click();
+    assert.deepEqual(submitted, { maxTurns: 5, maxTransientRetries: 0, turnTimeoutSec: 240, waitOnPause: false });
+    props.projectId = 'other';
+    await render();
+    assert.equal(host.querySelector<HTMLInputElement>('[aria-label="Turn limit"]')!.value, '10');
+    props.projectId = undefined;
+    await render();
+    assert.equal(host.querySelector<HTMLInputElement>('[aria-label="Turn limit"]')!.value, '5');
     props.agentAvailable = false;
     props.autoMode = {
       study_id: 'a', state: 'running', running: true, paused: false, stopping: false, loop_active: true,
       adapter_name: 'test', started_at: null, finished_at: null, last_stopped_reason: null,
       last_error: null, turns_executed: 1,
+      progress: { phase: 'model', turns_started: 3, turn_limit: 5, retry_count: 0, retry_limit: 0 },
     };
     await render();
     assert.match(host.textContent ?? '', /Study · active.*Coordinator · running/);
+    assert.equal(host.querySelector<HTMLProgressElement>('progress[aria-label="Agent turns started"]')!.value, 3);
+    assert.equal(host.querySelector('[aria-label="Turn limit"]'), null);
     await act(async () => button('Stop Auto Mode').click());
     assert.equal(stops, 1);
   } finally {

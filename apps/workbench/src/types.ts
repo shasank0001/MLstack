@@ -87,7 +87,23 @@ export interface SlotPoolStatus {
   free_slots: number;
 }
 
+export interface AutoModeLimits {
+  maxTurns: number;
+  maxTransientRetries: number;
+  turnTimeoutSec: number;
+  waitOnPause: boolean;
+}
+
 export interface LiveAutoModeStatus {
+  turn_timeout_sec?: number;
+  wait_on_pause?: boolean;
+  progress?: {
+    phase: 'waiting' | 'model' | 'dispatch' | 'backoff' | 'stopped';
+    turns_started: number;
+    turn_limit: number;
+    retry_count: number;
+    retry_limit: number;
+  };
   queue_reason?: string;
   study_id: string;
   state: AutoModeState;

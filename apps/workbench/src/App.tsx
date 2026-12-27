@@ -1675,11 +1675,12 @@ function WorkspaceStage({
           studyProviderConfigLoading={studyProviderConfigLoading}
           onRefreshStudyModels={handleRefreshStudyAgentOptions}
           onStudyAgentConfigChange={handleStudyAgentConfigChange}
-          onStartAutoMode={remoteMonitor ? undefined : async () => {
+          onStartAutoMode={remoteMonitor ? undefined : async limits => {
             const targetId = selectedStudyIdRef.current;
-            if (!targetId || configStatus !== 'ready') return;
+            if (!targetId || targetId !== selectedStudyId || configStatus !== 'ready') return;
             await runAction('Auto Mode request accepted.', async () => {
               await startAutoMode(targetId, {
+                ...limits,
                 provider: studyAgentConfig.provider || undefined,
                 model: studyAgentConfig.model || undefined,
                 effort: studyAgentConfig.effort || undefined,
@@ -1752,7 +1753,7 @@ function WorkspaceStage({
         !activeAutoMode.loop_active && activeAutoMode.study_id === selectedStudyId && (
         <section className="card auto-outcome" aria-label="Auto Mode outcome">
           <div>
-            <strong>Auto Mode stopped · {activeAutoMode.turns_executed} turns</strong>
+            <strong>Auto Mode stopped · {activeAutoMode.progress?.turns_started ?? activeAutoMode.turns_executed} turns started</strong>
             <div className="muted">{activeAutoMode.last_error ||
               activeAutoMode.last_stopped_reason?.replaceAll('_', ' ') || 'No reason reported'}</div>
           </div>

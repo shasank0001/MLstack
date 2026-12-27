@@ -3147,3 +3147,22 @@
     animation: none !important;
   }
 }
+
+.attempt-limits {
+  margin: 12px 0;
+  padding: 8px 0;
+  border: 0;
+  border-top: 1px solid var(--border);
+  min-width: 0;
+}
+.attempt-limits legend { padding: 0 10px 0 0; font-weight: 600; }
+.attempt-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr));
+  gap: 8px 14px;
+}
+.attempt-fields label { display: grid; gap: 4px; color: var(--text-secondary); }
+.attempt-fields :is(input, select) { width: 100%; min-width: 0; }
+.attempt-limits small { color: var(--text-secondary); }
+.attempt-limits > small { display: block; margin: 7px 0; }
+.attempt-limits [role="alert"] { color: var(--warn-text); }
