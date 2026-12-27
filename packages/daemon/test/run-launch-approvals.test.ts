@@ -1386,7 +1386,8 @@ test('R4 supervised restart after client disconnect reattaches without repeating
       } } });
     const res = await fetch(daemon.url + '/api/studies/' + process.argv[2] + '/auto-mode/start', {
       method: 'POST', headers: { 'X-MLStack-Token': daemon.coordinatorToken, 'Content-Type': 'application/json' },
-      body: JSON.stringify({max_turns: 1, model: 'fixture-model', effort: 'high'}),
+      body: JSON.stringify({max_turns: 1, model: 'fixture-model', effort: 'high',
+        max_transient_retries: 0, turn_timeout_sec: 87, wait_on_pause: false}),
     });
     if (!res.ok) throw new Error(await res.text());
     await res.text();
@@ -1418,13 +1419,19 @@ test('R4 supervised restart after client disconnect reattaches without repeating
     const response = await fetch(`${restarted.url}/api/studies/${id}/auto-mode`, {
       headers: { 'X-MLStack-Token': restarted.coordinatorToken },
     });
-    return (await response.json() as {auto_mode: {loop_active: boolean; recovery: {
+    return (await response.json() as {auto_mode: {loop_active: boolean; turn_timeout_sec: number; wait_on_pause: boolean;
+      progress: {turn_limit: number; turns_started: number; retry_limit: number}; recovery: {
       attempt: {attempt_id: string; stop_reason: string; turns_started: number};
       jobs: {job_id: string; worker_verified: boolean; publication: object}[];
     }}}).auto_mode;
   };
   const attached = await status();
   assert.equal(attached.loop_active, true);
+  assert.equal(attached.wait_on_pause, false);
+  assert.equal(attached.turn_timeout_sec, 87);
+  assert.equal(attached.progress.turn_limit, 1);
+  assert.equal(attached.progress.turns_started, 1);
+  assert.equal(attached.progress.retry_limit, 0);
   assert.equal(attached.recovery.jobs[0]?.worker_verified, true);
   assert.equal(attached.recovery.jobs[0]?.job_id, original.id);
   assert.equal(launch(store, candidate.id).id, original.id);

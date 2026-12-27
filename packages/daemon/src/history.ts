@@ -196,6 +196,10 @@ function open(file: string) {
       study_id TEXT NOT NULL, attempt_id TEXT NOT NULL, provider TEXT NOT NULL,
       model TEXT, effort TEXT, PRIMARY KEY(project_id, study_id)
     )`);
+    const recoveryColumns = db.prepare('PRAGMA table_info(study_recovery_config)').all();
+    if (!recoveryColumns.some(column => column.name === 'limits_v1')) {
+      db.exec('ALTER TABLE study_recovery_config ADD COLUMN limits_v1 TEXT');
+    }
     db.exec("UPDATE turns SET status='interrupted',answer='Interrupted by restart.' WHERE status='running'; COMMIT");
     return db;
   } catch (error) {

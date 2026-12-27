@@ -9,6 +9,7 @@ import {
   defaultCheckpointEvalHandler,
   runAutoModeStudy,
   type AgentAdapter,
+  type AttemptProgress,
   type AutoModeEvent,
   type AutoModeOptions,
   type AutoModeRunResult,
@@ -19,6 +20,9 @@ export type AutoModeState = 'idle' | 'running' | 'paused' | 'stopping' | 'stoppe
 
 export interface LiveAutoModeStatus {
   queue_reason?: string;
+  progress?: AttemptProgress;
+  turn_timeout_sec?: number;
+  wait_on_pause?: boolean;
   study_id: string;
   state: AutoModeState;
   /** True only while actively running/scheduling turns (false when paused, stopping, or stopped). */
@@ -137,7 +141,8 @@ export class AutoModeController {
       maxTurns?: number;
       providerId?: string;
       recoverAttemptId?: string;
-      onAttemptStarted?: (attemptId: string) => void;
+      onAttemptStarted?: AutoModeOptions['onAttemptStarted'];
+      maxTransientRetries?: number;
       pollIntervalMs?: number;
       turnTimeoutSec?: number;
       waitOnPause?: boolean;
@@ -198,6 +203,8 @@ export class AutoModeController {
     const status: LiveAutoModeStatus = {
       study_id: studyId,
       state: 'running',
+      turn_timeout_sec: options.turnTimeoutSec ?? 120,
+      wait_on_pause: options.waitOnPause ?? false,
       running: true,
       paused: false,
       stopping: false,
@@ -217,6 +224,8 @@ export class AutoModeController {
         if (options.canSchedule && !options.canSchedule()) throw new Error('Shared GPU unavailable');
       },
       maxTurns: options.maxTurns,
+      maxTransientRetries: options.maxTransientRetries,
+      onAttemptProgress: progress => { status.progress = progress; },
       pollIntervalMs: options.pollIntervalMs ?? 200,
       turnTimeoutSec: options.turnTimeoutSec ?? 120,
       waitOnPause: options.waitOnPause ?? false,

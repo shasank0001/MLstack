@@ -282,6 +282,19 @@ test('daemon routes per-thread and per-study provider/model/effort selections wi
     assert.match(unavailBody.error, /not silently substitute/i);
     assert.equal(seenTurns.length, 2);
 
+    // A malformed limit must never silently select a larger default.
+    for (const limits of [
+      { max_turns: 0 }, { max_turns: 201 }, { max_turns: 1.5 }, { max_turns: '3' },
+      { max_transient_retries: -1 }, { max_transient_retries: 4 },
+      { turn_timeout_sec: 0 }, { turn_timeout_sec: 3601 }, { wait_on_pause: 'false' },
+    ]) {
+      const invalid = await fetch(`${daemon.url}/api/studies/${studyId}/auto-mode/start`, {
+        method: 'POST', headers: { 'X-MLStack-Token': adminToken, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...limits, provider: 'claude' }),
+      });
+      assert.equal(invalid.status, 400, JSON.stringify(limits));
+    }
+
     // 5. Auto Mode start with unavailable study provider fails closed (503)
     const unavailAuto = await fetch(`${daemon.url}/api/studies/${studyId}/auto-mode/start`, {
       method: 'POST',

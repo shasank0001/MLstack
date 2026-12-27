@@ -110,6 +110,9 @@ export type AutoModeEvent =
   | { type: 'resumed'; timestamp: string }
   | { type: 'stopped'; reason: string; timestamp: string };
 
+export type AttemptProgress = Pick<StudyAttempt,
+  'phase' | 'turn_limit' | 'turns_started' | 'retry_limit' | 'retry_count'>;
+
 export interface AutoModeOptions {
   verifyProject?: () => void;
   /** Maximum number of agent turns to execute in this Auto Mode invocation. */
@@ -118,7 +121,8 @@ export interface AutoModeOptions {
   pollIntervalMs?: number;
   /** Only recover a specific interrupted attempt, never a stopped or superseded one. */
   recoverAttemptId?: string;
-  onAttemptStarted?: (attemptId: string) => void;
+  onAttemptStarted?: (attemptId: string, limits: Pick<AttemptProgress, 'turn_limit' | 'retry_limit'>) => void;
+  onAttemptProgress?: (progress: AttemptProgress) => void;
   identity?: AttemptIdentity;
   maxTransientRetries?: number;
   /** Scheduler inactivity window. A verified healthy worker can outlive it. */
@@ -423,9 +427,13 @@ export async function runAutoModeStudy(
     if (!Number.isFinite(limit) || !Number.isFinite(retries)) throw new Error('Invalid attempt limits');
     const attempt = beginAttempt(store, studyId, options.identity ?? { provider: adapter.name, model: null, effort: null },
       limit, retries, options.recoverAttemptId);
-    const persist = () => saveAttempt(store, attempt, acquiredLease.lease_token, currentNowMs());
+    const persist = () => {
+      saveAttempt(store, attempt, acquiredLease.lease_token, currentNowMs());
+      const { phase, turn_limit, turns_started, retry_limit, retry_count } = attempt;
+      options.onAttemptProgress?.({ phase, turn_limit, turns_started, retry_limit, retry_count });
+    };
     attempt.stop_reason = null;
-    options.onAttemptStarted?.(attempt.attempt_id);
+    options.onAttemptStarted?.(attempt.attempt_id, { turn_limit: attempt.turn_limit, retry_limit: attempt.retry_limit });
     persist();
     try {
       const result = await runAutoModeStudyWithLease(store, studyId, adapter, options, currentNowMs, renewLease,
