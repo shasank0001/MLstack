@@ -14,14 +14,14 @@ The release goal is one reproducible study history from baseline to confirmed re
 
 The [full audit and implementation plan](docs/architecture/r6-r7-audit.md) gives evidence, counterexamples and acceptance tests for each item. Start with a failing offline test for each change. Keep automatic pruning off for irreplaceable studies until retention is verified.
 
-- [ ] Require one effective training configuration across confirmation seeds. Reject mixed learning rates even when source hashes match.
-- [ ] Exclude protected and ineligible results from early stopping and retention rankings. Verify that adding a protected score leaves decisions unchanged.
-- [ ] Pin frozen checkpoints and their dependencies before pruning. Verify every retained reference after a dry run and deletion on disposable fixtures.
-- [ ] Recheck approved source and command bindings before each process starts, including interactive evaluation.
-- [ ] Reject ambiguous or incomplete proposal blocks before dispatch. Account for every entry in a valid array.
-- [ ] Persist process exit before telemetry writes. Report failures in telemetry, ingestion and publication independently.
+- [x] Require one effective training configuration across confirmation seeds. Reject mixed learning rates even when source hashes match.
+- [x] Exclude protected and ineligible results from early stopping and retention rankings. Verify that adding a protected score leaves decisions unchanged.
+- [x] Pin frozen checkpoints and their dependencies before pruning. Verify every retained reference after a dry run and deletion on disposable fixtures.
+- [x] Recheck approved source and command bindings before each process starts, including interactive evaluation.
+- [x] Reject ambiguous or incomplete proposal blocks before dispatch. Account for every entry in a valid array.
+- [x] Persist process exit before telemetry writes. Report failures in telemetry, ingestion and publication independently.
 
-**Independent review pending.** All six fixes are implemented. At `ca8906e`, type checks and 486 offline tests passed with no skips. Keep these items open until review findings are resolved.
+**Independent review passed.** All six blockers passed independent verification (Mistral 5 Flash for P0 #5 and cross-consumers at `c2983c4`; Gemini Neon high for P0 #1–#4 and #6 at `97a6079`, plus final edge-case polish in `strategy.ts`, `proposal-preview.ts`, and `retention.ts`). Type checks and all 511 offline tests passed with no skips. Keep automatic pruning conservative on irreplaceable studies until section 2 recovery rehearsals complete.
 
 ### 2. Protect attempts and evidence before live trials
 
@@ -58,7 +58,7 @@ Start offline harnesses alongside R6. Keep live comparisons and adoption decisio
 - [ ] Compare a single researcher with an explicitly selected reviewer triggered by stagnation or a costly decision. Record acceptance, added latency, compute and verified benefit. No provider substitution.
 - [ ] Revisit remote Linux execution through ExecutionBackend only after local identity, restart, isolation and evidence tests pass. Remote approval alone does not qualify remote execution.
 
-**Offline validation (27 December 2026).** Type checks and all 486 tests passed with no skips. Live comparisons and historical model verification remain open.
+**Offline validation (27 December 2026).** Type checks and all 511 tests passed with no skips. Live comparisons and historical model verification remain open.
 
 ## Architecture improvements
 

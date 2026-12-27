@@ -233,7 +233,9 @@ export function resolveParentReference(
         /* Fall through to first baseline run in epoch. */
       }
     }
-    const firstCompleted = epochRuns.find(r => verifiedSearchRun(r) && resolveJobKind(r.spec) !== 'eval');
+    const firstCompleted = epochRuns.find(
+      r => verifiedSearchRun(r) && resolveJobKind(r.spec) !== 'eval' && !!r.metrics_evidence && evidenceState(store, r.metrics_evidence) === 'verified',
+    );
     if (firstCompleted) {
       return { resolved: makeInfo(firstCompleted, 'alias', clean), run: firstCompleted };
     }

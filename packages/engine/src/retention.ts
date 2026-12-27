@@ -332,8 +332,8 @@ function computeRetentionPlan(store: Store, studyId: string, keepTopK: number): 
     latestId = run.id;
     const value = objectiveValue(run, quality, objective);
     if (value === null || !Number.isFinite(value)) continue;
-    const { metric, direction, protocol, split_digest } = run.spec;
-    const key = JSON.stringify([metric, direction, protocol.dataset, protocol.split, protocol.evaluation, split_digest]);
+    const { metric, direction, protocol, split_digest, eval_command } = run.spec;
+    const key = JSON.stringify([metric, direction, protocol.dataset, protocol.split, protocol.evaluation, split_digest, eval_command ?? null]);
     const group = groups.get(key) ?? [];
     const minimize = objective?.kind === 'compute_at_quality' || direction === 'minimize';
     group.push({ id: run.id, score: minimize ? value : -value });

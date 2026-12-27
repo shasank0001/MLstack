@@ -103,8 +103,12 @@ export const defaultSearchStrategy: SearchStrategy = {
   name: 'default',
   computeGuidance(context: SearchStrategyContext): SearchGuidance {
     const { study, currentEpoch, studyRuns, runById, epochCompletedAll, bestRun, latest, evalPeeks, getPrimaryMetric } = context;
-    const targetMetric = study.config?.metric ?? bestRun?.metric ?? latest?.spec.metric ?? null;
-    const targetDir: 'maximize' | 'minimize' = study.config?.objective?.kind === 'compute_at_quality' ? 'minimize' : study.config?.direction ?? latest?.spec.direction ?? 'minimize';
+    const refRun = (bestRun ? runById.get(bestRun.id) : undefined) ?? epochCompletedAll[0]?.run ?? latest;
+    const targetMetric = study.config?.metric ?? refRun?.spec.metric ?? null;
+    const targetDir: 'maximize' | 'minimize' =
+      study.config?.objective?.kind === 'compute_at_quality'
+        ? 'minimize'
+        : study.config?.direction ?? refRun?.spec.direction ?? 'minimize';
     const epochChrono = studyRuns.filter(
       r => (r.protocol_epoch ?? 1) === currentEpoch && r.status !== 'proposed' && r.status !== 'approved' && r.status !== 'active',
     );
