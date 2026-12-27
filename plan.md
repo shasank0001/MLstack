@@ -31,6 +31,8 @@ The [full audit and implementation plan](docs/architecture/r6-r7-audit.md) gives
 - [ ] Check finalist evidence and checkpoint integrity before making checkpoint-based claims. Require the same startup verification for baselines and candidates in both promotion paths.
 - [ ] Rehearse the [protected evaluation procedure](docs/mlctl.md#freezing-finalists-for-an-external-test) with isolated fixtures. Keep labels and credentials outside the project.
 
+**Offline review through `8daa6dd`** covered capture directory swaps, scoped dispatch records, malformed checkpoint histories and Electron imports in CLI packages. All 621 offline tests passed with no skips. See the [regression evidence](docs/validation-v2.md#r6-release-assessment). Live trials and clean Linux qualification remain open.
+
 ### 3. Run matched trials and measure the workflow
 
 - [x] Establish an offline [workflow scorecard](benchmarks/README.md). Distinguish missing observations from measured zeros. Count failed and interrupted attempts in the denominator.

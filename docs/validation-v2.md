@@ -169,6 +169,13 @@ Validated `mlctl approve-remote --ssh ... --passphrase-dialog --dialog` across t
 
 **27 December 2026 · Qualification incomplete.** Keep rc.2 and stable pending. The 452 passing offline tests cover revision `a3a0fa4`. The earlier Sprint 23 results above describe separate runs. Neither establishes the live release criteria below.
 
+At `8daa6dd`, `npm run check` passed, `npm test` passed all 621 tests with no skips and `npm run test:mcp` passed its 22 overlapping tests. Astra verified the four remaining review cases on offline fixtures. Run `node --test dist/test/r6-{protected-eval-rehearsal,export,linux-packaging}.test.js` after building the tests to repeat the checks.
+
+- Capture refused a directory replacement immediately before manifest creation. Moving the directory to a sibling or outside the project left no external manifest or recorded capture. The writer uses Linux `/proc/self/fd` and removes a failed creation through the pinned directory.
+- A study export rejected dispatches with blank or unknown aggregate IDs when their payloads referenced the study’s runs or jobs.
+- A malformed step 20 checkpoint without a run ID invalidated the frozen step 10 claim and left the attempt unresolved.
+- The CLI scanner detected Electron references in concatenated strings, literal template expressions and TypeScript import types. Runtime-computed module names remain outside this static check.
+
 | Release check | Evidence still needed |
 | --- | --- |
 | Zero unauthorized or duplicate launches | Reconcile all proposals, approvals and jobs, including retries after worker or daemon loss. Report both counts and coverage. |
