@@ -16,6 +16,33 @@ Open the printed loopback URL. The workspace uses assistant-ui and the local HTT
 - **Compare Runs** runs explicit baseline/candidate selections through `GET /api/projects/:projectId/compare?study=…&baseline=…&candidate=…&aggregation=…` (validating every run ID against the requested study on the server), surfacing compatibility, direction, aggregation, uncertainty or omitted-CI reasons, and cross-epoch refusals while keeping inspected, baseline, candidate and recommended run identities distinct.
 - **Desktop supervision and review** — Inside a study workspace (**Plan** / **Monitor** / **Review**), the **Contract readiness checklist** provides one-click access to the read-only **Full Contract** modal (goal, baseline and provenance, evaluation protocol, exact command arrays, mutable/immutable paths, limits, concurrency, sandbox and blockers), **Approve Study** (separate from Start; approval alone launches nothing), and **Review Unlock** (showing exact proposal, reason, affected paths, epoch transition, pinned refs and complete lossless patch, with both **Confirm & Approve Unlock** and **Confirm & Reject Unlock** bound to the exact reviewed proposal so delayed rejections cannot reject a replacement). **Auto Mode & Slot Pool** surfaces coordinator state, budget usage, CPU/GPU occupancy, queue reasons, detached-job independence copy, and project+study scoped steering notes with `Pending` / `Saved` / `Failed` status (retaining unsent drafts across navigation and errors without clearing newer edits on delayed acks). Active runs expose distinct per-run **Cancel** controls showing Project, Study and Run identity, distinguishing cancellation requested from confirmed termination, and preserving the CLI `--orphan` boundary. **Morning Summary** renders completed/failed/cancelled counts, budget, baseline and recommended provenance, uncertainty, caveats, inspected-vs-recommended distinction, evidence links, and branch-only **Apply Change** (`mlstack/apply-<run_id>`, reporting the actual returned branch and commit while leaving `main` untouched).
 
+## Review interactive permissions
+
+In an active interactive study, select **Act** to see the project, study and editable and protected paths. **Switch to Act** changes the mode for subsequent messages. The draft stays unsent. Select **Act** again to inspect the current scope. Existing saved modes still load when reopening a thread.
+
+**Propose run** saves a single proposal from an eligible Act reply. In Desktop, select **Review & launch** on that reply or in **Runs**. Read the executable and each numbered argument, timeout, source files, digest and other run settings. The server checks the exact command and source again at launch.
+
+- **Close** keeps the run proposed for later review.
+- **Decline** records the refusal and blocks the same specification and source for five minutes.
+- **Approve & launch** starts that one job. Navigation or expiry requires a fresh review.
+
+For explicit one-message context, see [Saved preferences](memory.md#use-memory-in-desktop).
+
+## Set Auto Mode limits and review activity
+
+Under **Automation**, set the next attempt's limits before selecting **Start Auto Mode**. **Save study defaults** stores these choices in the private project and study registry. **Reset defaults** removes the custom settings. A change to the form alone applies to the next start from that view. Saving settings grants no authority and starts no jobs.
+
+| Setting | Workbench default | Effect |
+| --- | --- | --- |
+| Turn limit | 10 | Allow 1–200 agent turns. A turn can propose several runs or none. |
+| Transient retries | 2 | Allow 0–3 retries across the attempt for eligible transient failures. Each retry consumes another turn. |
+| Timeout per turn | 120 seconds | Allow 1–3,600 seconds for each agent turn. Training deadlines remain separate. |
+| When paused | Wait for resume | **Stop coordinator** ends the loop when it observes a study pause. Resume the study and start a new attempt to continue. |
+
+The approved run and wall time budgets still apply. Pausing or stopping the coordinator leaves detached jobs running. A recovered attempt retains its original limits and spent turns. Changing saved defaults affects future starts only.
+
+**Coordinator activity** shows the newest five relevant entries from the latest 200 study events. Expand the list or select **Warnings only** to inspect proposal rejections, retries and interruptions. Select a linked run to check its outcome in **Runs**. A dispatch event records a launch, so check the job exit, ingestion and evidence separately. Use **Refresh** to read the ledger again.
+
 ## Working with several repositories
 
 Use **Add project** to register a second absolute directory. The project menu shows full paths. Choose **Onboarding** or a study for **New thread**, then enter a title. To revisit an existing conversation, choose its project and conversation. The conversation owns its study, even if another project has a study with the same ID. Changing the study selector configures the next thread. The open thread retains its original study.
@@ -51,6 +78,9 @@ Use the current page's `X-MLStack-Token` for registry and scoped requests. The E
 | `/api/projects/:projectId/threads` | GET lists threads. POST takes a title and optional `study_id`. |
 | `/api/projects/:projectId/threads/:threadId` | GET returns the ordered conversation. Append `/save`, `/rename`, `/archive` or `/clear` for POST actions. Clear requires confirmation. |
 | `/api/projects/:projectId/chat/turn` or `/chat/cancel` | POST binds thread, study, client and turn. Cancellation needs explicit null study for onboarding. Identical in-flight retries return 202. Completed retries return the saved outcome. Conflicting reuse returns 409. |
+| `/api/projects/:projectId/memory` | Desktop-only POST supports `list`, `save` and `forget` in a single `project` or `user` scope. Supply a null revision for creation and the displayed revision for changes or deletion. |
+| `/api/projects/:projectId/studies/:id/agent-config` | GET or POST study agent settings. Optional `limits` stores `maxTurns`, `maxTransientRetries`, `turnTimeoutSec` and `waitOnPause` together. Send null to reset. |
+| `/api/projects/:projectId/studies/:id/auto-mode/start` | POST the desired `max_turns`, `max_transient_retries`, `turn_timeout_sec` and `wait_on_pause` for a new attempt. The Workbench supplies its form values explicitly. |
 | `/api/projects/:projectId/events/stream` | Subscribe with `thread_id`, `study` (or `__none__`) and `client_id`. Reconnect with the same project cursor. Chat sequence gaps reconcile from the canonical thread. |
 | `/api/projects/:projectId/runs` | GET lists study-scoped run summaries (`?study=…`, optional `status`, `limit`). |
 | `/api/projects/:projectId/runs/:runId` | GET returns `opShowRun` detail (`run`, `job`, `metrics`, optional `metric_error`, `live`) plus read-only `captured_files` hashes and bounded `watchdog_events`. Validates `?study=…` ownership (409 on mismatch). |

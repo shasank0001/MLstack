@@ -2,6 +2,16 @@
 
 MLStack keeps three kinds of knowledge separate: small lasting preferences/context in SQLite (`context.sqlite`), research in ordinary Markdown (`research/**/*.md`), and experiment measurements/artifacts in `ledger.db` + async telemetry sinks (MLflow / Trackio). The preference store uses Node's built-in SQLite with zero memory-framework, embedding, or vector DB dependencies.
 
+## Use memory in Desktop
+
+In a conversation for an initialized project, open **Saved preferences** beside the file attachment button. Desktop reads the same SQLite database as the CLI. Choose **This project** for repository-specific instructions or **All projects** for shared preferences. Search matches terms in the key and text. Each page shows up to 25 entries with their source and update time.
+
+- Choose **New preference** to add a key. Use **Edit** to correct an existing entry. If another window or the CLI changed it, go **Back** and reopen the current entry before editing.
+- Choose **Attach** to put a copy in the composer. Inspect the copy and remove it if necessary. Sending the message shares the selected key, scope, source and text with that provider through the usual text attachment path. Each copy uses one of the four attachment slots. The next message starts without that copy.
+- Choose **Forget** and then **Forget preference** to delete an entry. A copy attached in another window or an earlier response quoting the text can still contain the old value.
+
+Saving a preference is an explicit local action. It does not send a message or enable automatic prompt injection in chat or Auto Mode. Only Desktop can use this preference API. Browser, phone and coordinator sessions cannot read or modify it.
+
 ## Save or correct a preference
 
 After `npm run build`, use `mlstack memory` through the root CLI. The commands below run the same entry point from a checkout. They work offline without model credentials. Check the exit status of `record` and `forget` before assuming the change was saved.
