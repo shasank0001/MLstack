@@ -1,5 +1,5 @@
-import { existsSync, readdirSync, rmSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, readdirSync, rmdirSync, rmSync, statSync } from 'node:fs';
+import { join, relative } from 'node:path';
 import {
   objectiveValue,
   type Comparison,
@@ -48,7 +48,9 @@ export interface ProtectedRunInfo {
 export interface EvictedRunInfo {
   run_id: string;
   checkpoints_evicted: boolean;
+  partial_checkpoint_eviction?: boolean;
   evicted_checkpoint_paths: string[];
+  remaining_checkpoint_paths?: string[];
   checkpoint_bytes: number;
   worktree_evicted: boolean;
   worktree_bytes: number;
@@ -102,13 +104,60 @@ function dirBytes(dir: string): number {
   return total;
 }
 
-function hasCheckpointFiles(ckptDir: string): boolean {
-  if (!existsSync(ckptDir)) return false;
+interface CheckpointFileEntry {
+  absPath: string;
+  relPath: string;
+  sizeBytes: number;
+}
+
+function isPendingCheckpointFile(name: string): boolean {
+  return name.startsWith('.') && name.endsWith('.tmp');
+}
+
+function scanCheckpointDir(
+  root: string,
+  dir: string,
+  files: CheckpointFileEntry[],
+): { hasPendingTmp: boolean } {
+  let hasPendingTmp = false;
+  if (!existsSync(dir)) return { hasPendingTmp };
   try {
-    return readdirSync(ckptDir).length > 0;
-  } catch {
-    return false;
-  }
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const p = join(dir, entry.name);
+      if (entry.isSymbolicLink()) continue;
+      if (entry.isDirectory()) {
+        if (scanCheckpointDir(root, p, files).hasPendingTmp) hasPendingTmp = true;
+      } else if (entry.isFile()) {
+        if (isPendingCheckpointFile(entry.name)) {
+          hasPendingTmp = true;
+          continue;
+        }
+        try {
+          files.push({ absPath: p, relPath: relative(root, p), sizeBytes: statSync(p).size });
+        } catch { /* Ignore transient file removal during scan. */ }
+      }
+    }
+  } catch { /* Ignore unreadable directory during scan. */ }
+  return { hasPendingTmp };
+}
+
+function listCheckpointFiles(store: Store, ckptDir: string): { files: CheckpointFileEntry[]; hasPendingTmp: boolean } {
+  const files: CheckpointFileEntry[] = [];
+  const { hasPendingTmp } = scanCheckpointDir(store.root, ckptDir, files);
+  files.sort((a, b) => a.relPath.localeCompare(b.relPath));
+  return { files, hasPendingTmp };
+}
+
+function removeEmptySubdirs(dir: string): void {
+  if (!existsSync(dir)) return;
+  try {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.isDirectory()) removeEmptySubdirs(join(dir, entry.name));
+    }
+    if (readdirSync(dir).length === 0) {
+      rmdirSync(dir);
+    }
+  } catch { /* Ignore non-empty or concurrently modified directory. */ }
 }
 
 function matchesReferenceProtocol(
@@ -199,7 +248,7 @@ function computeRetentionPlan(store: Store, studyId: string, keepTopK: number): 
   for (const type of ['study.candidate_promoted', 'study.comparison_decided']) {
     let cursor = 0;
     for (;;) {
-      const events = store.events({ aggregate_id: studyId, type, since_seq: cursor, limit: 500 });
+      const events = store.events({ type, since_seq: cursor, limit: 500 });
       for (const event of events) {
         const payload = event.payload as Record<string, unknown> | null;
         const record = type === 'study.comparison_decided' ? payload?.gate : payload;
@@ -303,6 +352,8 @@ function computeRetentionPlan(store: Store, studyId: string, keepTopK: number): 
 function measureRunArtifacts(store: Store, run: Run): {
   dir: string;
   ckptDir: string;
+  ckptFiles: CheckpointFileEntry[];
+  hasPendingTmp: boolean;
   hasCkpt: boolean;
   ckptBytes: number;
   wtPath: string | null;
@@ -312,8 +363,9 @@ function measureRunArtifacts(store: Store, run: Run): {
 } {
   const dir = runDirectory(store, run.id);
   const ckptDir = join(dir, 'checkpoints');
-  const hasCkpt = hasCheckpointFiles(ckptDir);
-  const ckptBytes = hasCkpt ? dirBytes(ckptDir) : 0;
+  const { files: ckptFiles, hasPendingTmp } = listCheckpointFiles(store, ckptDir);
+  const hasCkpt = ckptFiles.length > 0;
+  const ckptBytes = ckptFiles.reduce((sum, f) => sum + f.sizeBytes, 0);
   const wtPath = run.worktree_path ? runWorkspaceRoot(store, run) : null;
   const hasWt = !!(wtPath && existsSync(wtPath));
   const wtBytes = hasWt && wtPath ? dirBytes(wtPath) : 0;
@@ -321,7 +373,7 @@ function measureRunArtifacts(store: Store, run: Run): {
   const hasDiag = existsSync(join(dir, 'diagnostics.json'));
   const hasMetrics = run.ingestion !== 'complete' || existsSync(join(dir, 'metrics.snapshot.json'));
   const wtArchived = hasDiff && hasDiag && hasMetrics;
-  return { dir, ckptDir, hasCkpt, ckptBytes, wtPath, hasWt, wtBytes, wtArchived };
+  return { dir, ckptDir, ckptFiles, hasPendingTmp, hasCkpt, ckptBytes, wtPath, hasWt, wtBytes, wtArchived };
 }
 
 function buildProtectedSummary(
@@ -403,48 +455,122 @@ export function applyRetentionPolicy(
       checkpoint_bytes: 0, worktree_evicted: false, worktree_bytes: 0,
       total_bytes: 0, evicted_at: dryRun ? null : now(),
     };
-    const remove = (path: string, kind: 'checkpoint' | 'worktree') => {
-      if (dryRun) return;
-      if (options.hooks?.removePath) options.hooks.removePath(path, kind, run.id);
-      else if (kind === 'checkpoint') rmSync(path, { recursive: true, force: true });
-      else removeRunWorktree(store.root, path, null);
-      if (existsSync(path)) throw new Error(`Retention could not remove ${kind} for ${run.id}`);
-    };
-    // A filesystem deletion cannot be rolled back with the SQLite transaction.
-    // Commit any completed step before propagating a later filesystem error.
-    let failure: Error | undefined;
-    try {
+
+    if (dryRun) {
       if (m.hasCkpt) {
-        remove(m.ckptDir, 'checkpoint');
         record.checkpoints_evicted = true;
-        record.evicted_checkpoint_paths = (run.checkpoints ?? []).map(c => c.path);
+        record.evicted_checkpoint_paths = m.ckptFiles.map(f => f.relPath);
         record.checkpoint_bytes = m.ckptBytes;
         pruned_checkpoints.push(run.id);
       }
       if (pruneWorktree && m.wtPath) {
-        remove(m.wtPath, 'worktree');
         record.worktree_evicted = true;
         record.worktree_bytes = m.wtBytes;
         pruned_worktrees.push(run.id);
       }
+      record.total_bytes = record.checkpoint_bytes + record.worktree_bytes;
+      bytes_freed += record.total_bytes;
+      evicted_runs.push(record);
+      return;
+    }
+
+    store.event('study.retention_run_intent', studyId, {
+      run_id: run.id,
+      keep_top_k: keepTopK,
+      planned_checkpoint_paths: m.ckptFiles.map(f => f.relPath),
+      planned_checkpoint_bytes: m.ckptBytes,
+      planned_worktree_path: pruneWorktree && m.wtPath ? relative(store.root, m.wtPath) : null,
+      planned_worktree_bytes: pruneWorktree ? m.wtBytes : 0,
+    });
+
+    // A filesystem deletion cannot be rolled back with the SQLite transaction.
+    // Reconcile per-file outcomes and commit any completed removal before propagating an error.
+    let failure: Error | undefined;
+    try {
+      if (m.hasCkpt) {
+        if (options.hooks?.removePath) {
+          if (m.hasPendingTmp) {
+            for (const file of m.ckptFiles) {
+              options.hooks.removePath(file.absPath, 'checkpoint', run.id);
+            }
+          } else {
+            options.hooks.removePath(m.ckptDir, 'checkpoint', run.id);
+          }
+        } else {
+          for (const file of m.ckptFiles) {
+            rmSync(file.absPath, { force: true });
+          }
+        }
+        removeEmptySubdirs(m.ckptDir);
+        const remaining = m.ckptFiles.filter(f => existsSync(f.absPath));
+        if (remaining.length > 0) {
+          throw new Error(`Retention could not remove checkpoint for ${run.id}`);
+        }
+      }
+      if (pruneWorktree && m.wtPath) {
+        if (options.hooks?.removePath) options.hooks.removePath(m.wtPath, 'worktree', run.id);
+        else removeRunWorktree(store.root, m.wtPath, null);
+        if (existsSync(m.wtPath)) {
+          throw new Error(`Retention could not remove worktree for ${run.id}`);
+        }
+      }
     } catch (error) {
       failure = error instanceof Error ? error : new Error(String(error));
     }
+
+    if (m.hasCkpt) {
+      const removedFiles = m.ckptFiles.filter(f => !existsSync(f.absPath));
+      const remainingFiles = m.ckptFiles.filter(f => existsSync(f.absPath));
+      if (removedFiles.length > 0) {
+        record.checkpoints_evicted = true;
+        record.evicted_checkpoint_paths = removedFiles.map(f => f.relPath);
+        record.checkpoint_bytes = removedFiles.reduce((sum, f) => sum + f.sizeBytes, 0);
+        if (remainingFiles.length > 0) {
+          record.partial_checkpoint_eviction = true;
+          record.remaining_checkpoint_paths = remainingFiles.map(f => f.relPath);
+        }
+        pruned_checkpoints.push(run.id);
+      }
+    }
+    if (pruneWorktree && m.wtPath && !existsSync(m.wtPath)) {
+      record.worktree_evicted = true;
+      record.worktree_bytes = m.wtBytes;
+      pruned_worktrees.push(run.id);
+    }
+
     if (record.checkpoints_evicted || record.worktree_evicted) {
       record.total_bytes = record.checkpoint_bytes + record.worktree_bytes;
       bytes_freed += record.total_bytes;
       evicted_runs.push(record);
-      if (!dryRun) {
-        const prior = run.annotations?.retention_eviction as Partial<EvictedRunInfo> | undefined;
-        run.annotations = { ...run.annotations, retention_eviction: {
-          ...record, reason: 'unpinned_retention_policy',
-          checkpoints_evicted: record.checkpoints_evicted || !!prior?.checkpoints_evicted,
+      const prior = run.annotations?.retention_eviction as Partial<EvictedRunInfo> | undefined;
+      const mergedEvictedPaths = [...new Set([
+        ...(prior?.evicted_checkpoint_paths ?? []),
+        ...record.evicted_checkpoint_paths,
+      ])];
+      const mergedCheckpointBytes = (prior?.checkpoint_bytes ?? 0) + record.checkpoint_bytes;
+      const mergedWorktreeBytes = (prior?.worktree_bytes ?? 0) + record.worktree_bytes;
+      const remainingPaths = record.checkpoints_evicted
+        ? (record.remaining_checkpoint_paths ?? [])
+        : (prior?.remaining_checkpoint_paths ?? []);
+      const checkpointsEvicted = record.checkpoints_evicted || !!prior?.checkpoints_evicted;
+      run.annotations = {
+        ...run.annotations,
+        retention_eviction: {
+          ...record,
+          reason: 'unpinned_retention_policy',
+          checkpoints_evicted: checkpointsEvicted,
+          ...(remainingPaths.length > 0 && checkpointsEvicted
+            ? { partial_checkpoint_eviction: true, remaining_checkpoint_paths: remainingPaths }
+            : { partial_checkpoint_eviction: false }),
+          evicted_checkpoint_paths: mergedEvictedPaths,
+          checkpoint_bytes: mergedCheckpointBytes,
           worktree_evicted: record.worktree_evicted || !!prior?.worktree_evicted,
-          evicted_checkpoint_paths: record.checkpoints_evicted ? record.evicted_checkpoint_paths : prior?.evicted_checkpoint_paths ?? [],
-        } };
-        store.put('runs', run);
-        store.event('study.retention_run_pruned', studyId, { ...record, keep_top_k: keepTopK });
-      }
+          worktree_bytes: mergedWorktreeBytes,
+          total_bytes: mergedCheckpointBytes + mergedWorktreeBytes,
+        },
+      };
+      store.put('runs', run);
+      store.event('study.retention_run_pruned', studyId, { ...record, keep_top_k: keepTopK });
     }
     return failure;
   }
@@ -455,7 +581,7 @@ export function applyRetentionPolicy(
       processRun(candidate);
       continue;
     }
-    if (!hasCheckpointFiles(join(runDirectory(store, candidate.id), 'checkpoints')) &&
+    if (listCheckpointFiles(store, join(runDirectory(store, candidate.id), 'checkpoints')).files.length === 0 &&
         !(candidate.worktree_path && existsSync(runWorkspaceRoot(store, candidate)))) continue;
     options.hooks?.onBeforePrune?.(candidate.id);
     try {
@@ -472,7 +598,7 @@ export function applyRetentionPolicy(
       try {
         store.event('study.retention_interrupted', studyId, {
           keep_top_k: keepTopK, pruned_checkpoints, pruned_worktrees, skipped_unarchived_worktrees,
-          skipped_concurrent_pins, bytes_freed, failed_run_id: candidate.id,
+          skipped_concurrent_pins, bytes_freed, evicted_runs, failed_run_id: candidate.id,
           error: error instanceof Error ? error.message : String(error),
         });
       } catch { /* Preserve the original error if the ledger also failed. */ }

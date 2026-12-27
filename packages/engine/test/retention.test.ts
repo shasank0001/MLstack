@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import {
@@ -646,4 +646,257 @@ test('a failed worktree removal preserves the checkpoint eviction record for the
   const eviction = store.run(loser.id).annotations?.retention_eviction as Record<string, unknown>;
   assert.equal(eviction.checkpoints_evicted, true);
   assert.equal(eviction.worktree_evicted, false);
+});
+
+test('P0 #3: saveCheckpoint and retention serialize placement+registration in both concurrency orderings and protect pending files', t => {
+  // Ordering A: retention runs after saveCheckpoint stages its pending .tmp file, before transaction commit.
+  {
+    const { root, store } = makeFixture(t);
+    const store2 = new Store(root);
+    t.after(() => { try { store2.close(); } catch { /* Ignore. */ } });
+    const study = createStudy(store, 'Save vs Retention A', 'Protect pending checkpoint file');
+    const b0 = createCompletedRun(store, root, { studyId: study.id, name: 'base', valLoss: 2.0 });
+    const s = store.study(study.id);
+    s.root_run_id = b0.id;
+    s.baseline_run_ids = [b0.id];
+    store.put('studies', s);
+
+    const target = createCompletedRun(store, root, { studyId: study.id, name: 'target', valLoss: 1.5 });
+    createCompletedRun(store, root, { studyId: study.id, name: 'best', valLoss: 0.7 });
+    createCompletedRun(store, root, { studyId: study.id, name: 'latest', valLoss: 1.9 });
+
+    const newSrc = join(root, 'new-step-5.bin');
+    writeFileSync(newSrc, `step-5-bytes-${'z'.repeat(1500)}`);
+
+    let retentionRan = false;
+    const savedRef = saveCheckpoint(store, target.id, 5, newSrc, {
+      onAfterStage: (tmpPath) => {
+        assert.ok(existsSync(tmpPath), 'pending staged file must exist before retention');
+        applyRetentionPolicy(store2, study.id, { keepTopK: 1, dryRun: false });
+        retentionRan = true;
+        assert.ok(existsSync(tmpPath), 'retention must protect pending .tmp file');
+      },
+    });
+    assert.equal(retentionRan, true);
+    assert.equal(verifyCheckpointRef(store, savedRef), 'verified', 'checkpoint placed+registered in transaction must survive');
+    assert.ok(store.run(target.id).checkpoints?.some(c => c.step === 5 && c.sha256 === savedRef.sha256));
+  }
+
+  // Ordering B: saveCheckpoint commits placement+registration before retention acquires its transaction.
+  {
+    const { root, store } = makeFixture(t);
+    const store2 = new Store(root);
+    t.after(() => { try { store2.close(); } catch { /* Ignore. */ } });
+    const study = createStudy(store, 'Save vs Retention B', 'Retention observes committed checkpoint');
+    const b0 = createCompletedRun(store, root, { studyId: study.id, name: 'base', valLoss: 2.0 });
+    const s = store.study(study.id);
+    s.root_run_id = b0.id;
+    s.baseline_run_ids = [b0.id];
+    store.put('studies', s);
+
+    const target = createCompletedRun(store, root, { studyId: study.id, name: 'target', valLoss: 1.5 });
+    createCompletedRun(store, root, { studyId: study.id, name: 'best', valLoss: 0.7 });
+    createCompletedRun(store, root, { studyId: study.id, name: 'latest', valLoss: 1.9 });
+
+    const newSrc = join(root, 'new-step-6.bin');
+    writeFileSync(newSrc, `step-6-bytes-${'q'.repeat(1600)}`);
+    let committedRefPath = '';
+    const result = applyRetentionPolicy(store, study.id, {
+      keepTopK: 1,
+      dryRun: false,
+      hooks: {
+        onBeforePrune: (runId) => {
+          if (runId === target.id) {
+            committedRefPath = saveCheckpoint(store2, target.id, 6, newSrc).path;
+          }
+        },
+      },
+    });
+    assert.ok(committedRefPath.length > 0);
+    const ev = result.evicted_runs.find(e => e.run_id === target.id);
+    assert.ok(ev, 'retention must record eviction for target');
+    assert.ok(ev.evicted_checkpoint_paths.includes(committedRefPath), 'eviction record must include newly registered checkpoint');
+    assert.equal(verifyCheckpointRef(store, store.run(target.id).checkpoints!.find(c => c.step === 6)!), 'missing');
+  }
+});
+
+test('P0 #3: freezeFinalists rejects evicted checkpoints and corrupt metric evidence, while preserving non-checkpoint studies', t => {
+  // Part A: eviction before freeze -> freezeFinalists rejects missing checkpoint bytes.
+  {
+    const { root, store } = makeFixture(t);
+    const study = createStudy(store, 'Evict Before Freeze', 'Reject missing checkpoint bytes');
+    const b0 = createCompletedRun(store, root, { studyId: study.id, name: 'base', valLoss: 2.0 });
+    const s = store.study(study.id);
+    s.root_run_id = b0.id;
+    s.baseline_run_ids = [b0.id];
+    store.put('studies', s);
+
+    const evictedCandidate = createCompletedRun(store, root, { studyId: study.id, name: 'evicted', valLoss: 1.5 });
+    createCompletedRun(store, root, { studyId: study.id, name: 'best', valLoss: 0.7 });
+    createCompletedRun(store, root, { studyId: study.id, name: 'latest', valLoss: 1.9 });
+
+    const ret = applyRetentionPolicy(store, study.id, { keepTopK: 1, dryRun: false });
+    assert.deepEqual(ret.pruned_checkpoints, [evictedCandidate.id]);
+
+    const done = store.study(study.id);
+    done.status = 'completed';
+    store.put('studies', done);
+
+    assert.throws(
+      () => freezeFinalists(store, study.id, [evictedCandidate.id]),
+      /checkpoint is missing/,
+    );
+    assert.equal(store.study(study.id).finalists, undefined, 'failed freeze must not persist finalists');
+  }
+
+  // Part B: tampered or missing metric evidence is rejected in transaction.
+  {
+    const { root, store } = makeFixture(t);
+    const study = createStudy(store, 'Corrupt Metric Freeze', 'Verify metric evidence');
+    const c1 = createCompletedRun(store, root, { studyId: study.id, name: 'c1', valLoss: 0.8 });
+    writeFileSync(resolve(root, c1.metrics_evidence!.artifact), '{"tampered":true}');
+    const done = store.study(study.id);
+    done.status = 'completed';
+    store.put('studies', done);
+
+    assert.throws(
+      () => freezeFinalists(store, study.id, [c1.id]),
+      /verified metric evidence/,
+    );
+    assert.equal(store.study(study.id).finalists, undefined);
+  }
+
+  // Part C: non-checkpoint study freezes cleanly when metric evidence is verified.
+  {
+    const { root, store } = makeFixture(t);
+    const study = createStudy(store, 'Non-Checkpoint Study', 'Allow studies without checkpoints');
+    const c1 = createCompletedRun(store, root, {
+      studyId: study.id, name: 'tabular-run', valLoss: 0.5, withCheckpoint: false,
+    });
+    const done = store.study(study.id);
+    done.status = 'completed';
+    store.put('studies', done);
+
+    const frozen = freezeFinalists(store, study.id, [c1.id]);
+    assert.equal(frozen.runs.length, 1);
+    assert.equal(frozen.runs[0]?.run_id, c1.id);
+    assert.deepEqual(frozen.runs[0]?.checkpoints, []);
+  }
+});
+
+test('P0 #3: retention scans comparison_decided and candidate_promoted events project-wide across studies', t => {
+  const { root, store } = makeFixture(t);
+  const studyA = createStudy(store, 'Study A', 'Source runs');
+  const studyB = createStudy(store, 'Study B', 'Cross-study events');
+
+  const baseA = createCompletedRun(store, root, { studyId: studyA.id, name: 'base-a', valLoss: 1.0 });
+  const sA = store.study(studyA.id);
+  sA.root_run_id = baseA.id;
+  sA.baseline_run_ids = [baseA.id];
+  store.put('studies', sA);
+
+  const crossDecided = createCompletedRun(store, root, { studyId: studyA.id, name: 'cross-decided', valLoss: 2.5 });
+  const crossPromoted = createCompletedRun(store, root, { studyId: studyA.id, name: 'cross-promoted', valLoss: 2.6 });
+  const unpinnedA = createCompletedRun(store, root, { studyId: studyA.id, name: 'unpinned-a', valLoss: 2.7 });
+  const latestA = createCompletedRun(store, root, { studyId: studyA.id, name: 'latest-a', valLoss: 2.8 });
+
+  // Events belong to studyB's aggregate_id, referencing runs owned by studyA.
+  store.event('study.comparison_decided', studyB.id, {
+    gate: { eligible: false, baseline_run_ids: [crossDecided.id], candidate_run_ids: [] },
+  });
+  store.event('study.candidate_promoted', studyB.id, {
+    previous_root_run_id: crossPromoted.id,
+    promoted_run_id: baseA.id,
+  });
+
+  const applied = applyRetentionPolicy(store, studyA.id, { keepTopK: 1, dryRun: false });
+  assert.deepEqual(applied.pruned_checkpoints, [unpinnedA.id]);
+  assert.ok(applied.protected_runs.find(r => r.run_id === crossDecided.id)?.reasons.includes('promoted_comparison_reference'));
+  assert.ok(applied.protected_runs.find(r => r.run_id === crossPromoted.id)?.reasons.includes('promoted_comparison_reference'));
+  assert.equal(verifyCheckpointRef(store, store.run(crossDecided.id).checkpoints![0]!), 'verified');
+  assert.equal(verifyCheckpointRef(store, store.run(crossPromoted.id).checkpoints![0]!), 'verified');
+  assert.equal(verifyCheckpointRef(store, store.run(latestA.id).checkpoints![0]!), 'verified');
+  assert.equal(verifyCheckpointRef(store, store.run(unpinnedA.id).checkpoints![0]!), 'missing');
+});
+
+test('P0 #3: partial recursive checkpoint deletion journals intent and reconciles per-file outcomes, annotation, bytes, and retry', t => {
+  const { root, store } = makeFixture(t);
+  const study = createStudy(store, 'Partial Recursive Removal', 'Reconcile per-file outcomes');
+
+  const b0 = createCompletedRun(store, root, { studyId: study.id, name: 'base', valLoss: 2.0 });
+  const s = store.study(study.id);
+  s.root_run_id = b0.id;
+  s.baseline_run_ids = [b0.id];
+  store.put('studies', s);
+
+  const loser = createCompletedRun(store, root, { studyId: study.id, name: 'two-ckpt-loser', valLoss: 1.8 });
+  const secondSrc = join(root, 'second-ckpt.bin');
+  writeFileSync(secondSrc, `second-checkpoint-${'y'.repeat(2048)}`);
+  const ckpt2 = saveCheckpoint(store, loser.id, 4, secondSrc);
+  rmSync(secondSrc, { force: true });
+  const ckpt1 = store.run(loser.id).checkpoints!.find(c => c.step === 2)!;
+  const ckpt1Bytes = statSync(resolve(root, ckpt1.path)).size;
+  const ckpt2Bytes = statSync(resolve(root, ckpt2.path)).size;
+
+  createCompletedRun(store, root, { studyId: study.id, name: 'best', valLoss: 0.7 });
+  createCompletedRun(store, root, { studyId: study.id, name: 'latest', valLoss: 1.9 });
+
+  // Simulate partial recursive deletion: remove ckpt1, leave ckpt2, then throw EIO.
+  assert.throws(
+    () =>
+      applyRetentionPolicy(store, study.id, {
+        keepTopK: 1,
+        dryRun: false,
+        hooks: {
+          removePath: (_targetPath, kind, runId) => {
+            if (kind === 'checkpoint' && runId === loser.id) {
+              rmSync(resolve(root, ckpt1.path), { force: true });
+              throw new Error('EIO: interrupted mid-recursive checkpoint delete');
+            }
+          },
+        },
+      }),
+    /interrupted mid-recursive checkpoint delete/,
+  );
+
+  // 1. Intent event recorded both planned checkpoint files and combined bytes.
+  const intentEvents = store.events({ aggregate_id: study.id, type: 'study.retention_run_intent' });
+  assert.equal(intentEvents.length, 1);
+  const intentPayload = intentEvents[0]!.payload as Record<string, unknown>;
+  assert.equal(intentPayload.run_id, loser.id);
+  assert.deepEqual((intentPayload.planned_checkpoint_paths as string[]).sort(), [ckpt1.path, ckpt2.path].sort());
+  assert.equal(intentPayload.planned_checkpoint_bytes, ckpt1Bytes + ckpt2Bytes);
+
+  // 2. Per-file filesystem state and reconciled annotation reflect exact partial outcome.
+  assert.equal(verifyCheckpointRef(store, ckpt1), 'missing');
+  assert.equal(verifyCheckpointRef(store, ckpt2), 'verified');
+  const partialEviction = store.run(loser.id).annotations?.retention_eviction as Record<string, unknown>;
+  assert.ok(partialEviction, 'partial eviction annotation must be persisted');
+  assert.equal(partialEviction.checkpoints_evicted, true);
+  assert.equal(partialEviction.partial_checkpoint_eviction, true);
+  assert.deepEqual(partialEviction.evicted_checkpoint_paths, [ckpt1.path]);
+  assert.deepEqual(partialEviction.remaining_checkpoint_paths, [ckpt2.path]);
+  assert.equal(partialEviction.checkpoint_bytes, ckpt1Bytes);
+  assert.equal(partialEviction.total_bytes, ckpt1Bytes);
+
+  // 3. Interruption event includes reconciled pruned run and freed bytes.
+  const interrupted = store.events({ aggregate_id: study.id, type: 'study.retention_interrupted' });
+  assert.equal(interrupted.length, 1);
+  const interruptedPayload = interrupted[0]!.payload as Record<string, unknown>;
+  assert.deepEqual(interruptedPayload.pruned_checkpoints, [loser.id]);
+  assert.equal(interruptedPayload.bytes_freed, ckpt1Bytes);
+  assert.equal(interruptedPayload.failed_run_id, loser.id);
+
+  // 4. Subsequent retention run finishes removing ckpt2 and converges the merged annotation.
+  const retry = applyRetentionPolicy(store, study.id, { keepTopK: 1, dryRun: false });
+  assert.deepEqual(retry.pruned_checkpoints, [loser.id]);
+  assert.equal(retry.bytes_freed, ckpt2Bytes);
+  assert.equal(verifyCheckpointRef(store, ckpt2), 'missing');
+  const finalEviction = store.run(loser.id).annotations?.retention_eviction as Record<string, unknown>;
+  assert.equal(finalEviction.checkpoints_evicted, true);
+  assert.equal(finalEviction.partial_checkpoint_eviction, false);
+  assert.deepEqual((finalEviction.evicted_checkpoint_paths as string[]).sort(), [ckpt1.path, ckpt2.path].sort());
+  assert.equal(finalEviction.remaining_checkpoint_paths, undefined);
+  assert.equal(finalEviction.checkpoint_bytes, ckpt1Bytes + ckpt2Bytes);
+  assert.equal(finalEviction.total_bytes, ckpt1Bytes + ckpt2Bytes);
 });

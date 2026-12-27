@@ -197,12 +197,22 @@ function resolveContainedCheckpointSource(store: Store, sourcePath: string): str
   return realSource;
 }
 
+export interface SaveCheckpointHooks {
+  onAfterStage?: (tmpPath: string, targetPath: string) => void;
+}
+
 /**
  * Save a first-class immutable checkpoint artifact using streaming copy + atomic rename,
  * restricted to project-contained non-symlink files, with owner-only read permissions (0o400).
- * Records the checkpoint on `run.checkpoints` and emits a `checkpoint_saved` event in SQLite.
+ * Serializes target placement and ledger registration inside a single SQLite write transaction.
  */
-export function saveCheckpoint(store: Store, runId: string, step: number, sourcePath: string): CheckpointRef {
+export function saveCheckpoint(
+  store: Store,
+  runId: string,
+  step: number,
+  sourcePath: string,
+  hooks?: SaveCheckpointHooks,
+): CheckpointRef {
   assertSafeRunId(runId);
   if (!Number.isSafeInteger(step) || step < 0) {
     throw new Error('Checkpoint step must be a nonnegative safe integer');
@@ -219,16 +229,6 @@ export function saveCheckpoint(store: Store, runId: string, step: number, source
   const { sha256 } = streamCopyAndHashRegularFile(absSource, tmpPath, 0o400);
   const targetPath = join(dir, `step-${step}-${sha256.slice(0, 12)}${safeExt}`);
 
-  if (existsSync(targetPath)) {
-    rmSync(tmpPath, { force: true });
-    const existing = sha256RegularFileStream(targetPath);
-    if (existing.sha256 !== sha256) {
-      throw new Error(`Existing immutable checkpoint was modified: ${relative(store.root, targetPath)}`);
-    }
-  } else {
-    renameSync(tmpPath, targetPath);
-  }
-
   const ref: CheckpointRef = {
     run_id: runId,
     step,
@@ -236,15 +236,36 @@ export function saveCheckpoint(store: Store, runId: string, step: number, source
     sha256,
   };
 
-  store.transaction(() => {
-    const current = store.run(runId) as Run;
-    const list = current.checkpoints ?? [];
-    if (!list.some(c => c.step === ref.step && c.sha256 === ref.sha256)) {
-      current.checkpoints = [...list, ref];
-      store.put('runs', current);
+  let createdTarget = false;
+  try {
+    hooks?.onAfterStage?.(tmpPath, targetPath);
+    store.transaction(() => {
+      const current = store.run(runId) as Run;
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      if (existsSync(targetPath)) {
+        const existing = sha256RegularFileStream(targetPath);
+        if (existing.sha256 !== sha256) {
+          throw new Error(`Existing immutable checkpoint was modified: ${relative(store.root, targetPath)}`);
+        }
+        rmSync(tmpPath, { force: true });
+      } else {
+        renameSync(tmpPath, targetPath);
+        createdTarget = true;
+      }
+      const list = current.checkpoints ?? [];
+      if (!list.some(c => c.step === ref.step && c.sha256 === ref.sha256)) {
+        current.checkpoints = [...list, ref];
+        store.put('runs', current);
+      }
+      store.event('checkpoint_saved', runId, ref);
+    });
+  } catch (error) {
+    if (createdTarget) {
+      try { rmSync(targetPath, { force: true }); } catch { /* Ignore. */ }
     }
-    store.event('checkpoint_saved', runId, ref);
-  });
+    try { rmSync(tmpPath, { force: true }); } catch { /* Ignore. */ }
+    throw error;
+  }
 
   return ref;
 }

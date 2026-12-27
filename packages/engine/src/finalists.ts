@@ -1,5 +1,6 @@
 import { evaluationRole, resolveEvidenceProvenance, resolveJobKind } from '@mlstack/contracts';
 import { assertDispatchLease } from './controller-lease.js';
+import { evidenceState, verifyCheckpointRef } from './evidence.js';
 import { now, type Store } from './store.js';
 import type { Run } from './types.js';
 
@@ -25,9 +26,19 @@ export function freezeFinalists(store: Store, studyId: string, ids: string[]) {
       if (run.study_id !== study.id || !verifiedSearchRun(run) || resolveJobKind(run.spec) === 'eval' ||
           !run.provenance?.source_digest || (run.protocol_epoch ?? 1) !== epoch || run.summary_metrics?.primary_final == null)
         throw new Error('Finalists require verified current-epoch validation training results');
+      if (!run.metrics_evidence || evidenceState(store, run.metrics_evidence) !== 'verified') {
+        throw new Error(`Finalist ${id} requires verified metric evidence`);
+      }
+      const checkpoints = [...(run.checkpoints ?? [])].sort((a, b) => b.step - a.step).slice(0, 1);
+      for (const ckpt of checkpoints) {
+        const state = verifyCheckpointRef(store, ckpt);
+        if (state !== 'verified') {
+          throw new Error(`Finalist ${id} checkpoint is ${state}: ${ckpt.path}`);
+        }
+      }
       return { run_id: id, source_digest: run.provenance.source_digest, seed: run.spec.seed ?? null,
         parameters: run.spec.parameters ?? {},
-        checkpoints: [...(run.checkpoints ?? [])].sort((a, b) => b.step - a.step).slice(0, 1) };
+        checkpoints };
     });
     study.finalists = { version: 1, frozen_at: now(), protocol_epoch: epoch, runs };
     store.put('studies', study);
