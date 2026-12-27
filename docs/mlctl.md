@@ -8,14 +8,49 @@
 | --- | --- |
 | **Workbench** | `mlctl ui [--project <dir>] [--host <loopback>] [--port <n>] [--mock-acp]` |
 | **Project** | `mlctl init`, `mlctl status [--study <id>]`, `mlctl reconcile`, `mlctl events [--since <seq>] [--limit <n>] [--aggregate <id>] [--type <type>]` |
+| **Preflight** | [Inspect inputs and calibrate](#inspect-inputs-and-calibrate) with `mlctl preflight [--study <id>] [--dataset <path>] [--evaluation <path>] [--json]` |
 | **Studies** | `mlctl study create --title <t> --hypothesis <h> [--mode interactive\|autonomous] [--config <json>] [--root-run <id>]`, `study list`, `study show <id>`, `study approve <id> --dialog`, `study adopt-baseline <id> --run <run_id>`, `study stop\|complete\|resume <id> [--reason <text>]` |
 | **Autonomous Loop** | `mlctl study auto <id> [--recover-attempt <id>] [--max-turns <n>] [--detach\|--show-status\|--stop] [--daemon-url <url>] [--host <addr>] [--port <n>] [--model <m>] [--effort <e>] [--wait-on-pause] [--mock-acp]`, `mlctl study step <id> [--prompt]`, `study candidates <id>`, `study promote <id> --runs <ids> [--baseline <ids>] [--dry-run]`, `study prune <id> [--keep-top-k <k>] [--dry-run]`, `study report <id> [--out <file.html>]` |
 | **Unlock Escape Hatch** | `mlctl study propose-unlock <id> --patch <file> --reason <text> [--by <author>]`, `study approve-unlock <id> --dialog`, `study reject-unlock <id> --dialog [--reason <text>]` |
 | **Runs & Evidence** | `mlctl run propose --study <id> (--spec <file> \| --spec-json <json> \| --name <n> [--parent <id>] [--seed <int>] [--timeout <sec>] [--artifacts <a,b>])`, `run approve <id> --dialog`, `run launch <id>`, `run wait <id> [--timeout <sec>]`, `run show <id>`, `runs [--study <id>] [--status <s>]`, `runs tree [--study <id>]`, `diff <id>`, `logs <id> [--tail <bytes>]`, `cancel <id> [--orphan --dialog]` |
-| **Checkpoints** | `mlctl checkpoint save <run_id> --step <int> --file <path>` (records immutable `0o400` SHA-256 `CheckpointRef` and emits `checkpoint_saved` for standalone `job_kind: "eval"` runs) |
+| **Checkpoints** | `mlctl checkpoint save <run_id> --step <int> --file <path>` (records immutable `0o400` SHA-256 `CheckpointRef` and emits `checkpoint_saved` for standalone `job_kind: "eval"` runs), `mlctl checkpoint capture <run_id>` |
 | **Comparison** | `mlctl compare <base> <cand> [--aggregation final\|best\|mean] [--seed <int>]`, `mlctl compare --baseline <ids> --candidate <ids>` |
 | **Data & Profiles** | `mlctl dataset inspect <path> [--label <col>] [--no-cache]` (alias: `mlctl inspect`), `mlctl profile list`, `mlctl profile show [name]` |
 | **Telemetry Sinks** | `mlctl sink list`, `mlctl sink status [<run_id>]`, `mlctl sink retry <run_id> [--sink <name>]` |
+
+### Inspect inputs and calibrate
+
+Run these commands from the project directory or pass `--project <dir>` to each one. Start with read-only inspection. You can omit the study before initializing a project.
+
+```bash
+mlctl preflight --study "$study" --dataset data/val.jsonl --evaluation eval.py --json
+```
+
+Check `status`, `checks` and `next_steps` in the report. The detector reads source text without running it. Review the suggested command, device allocation, available budget and validation inputs. Explicit paths are project-relative. They describe the protocol and do not change the training program’s arguments. File access does not prove which data the program consumed.
+
+On an interactive study, save a proposal only when the draft matches your intended short run. The timeout bounds the process. It does not reduce epochs or change the training loop. The program needs to finish in time, emit a startup report to `MLSTACK_STARTUP_REPORT_PATH` when `MLSTACK_STARTUP_CHECK=1`, record the primary metric and save a checkpoint.
+
+```bash
+mlctl preflight --study "$study" --dataset data/val.jsonl --evaluation eval.py --timeout 60 --propose-calibration --json
+```
+
+Set `run` to the returned `proposed_calibration.run.id`. The proposal changes the ledger without approving or starting work. Review the exact run and use the separate human dialog to authorize execution.
+
+```bash
+mlctl run show "$run" --json
+mlctl run approve "$run" --dialog --launch
+mlctl run wait "$run" --timeout 120 --json
+```
+
+After successful finalization, register the actual checkpoint with its training step if needed. The example assumes step 10 and a file named `outputs/model.pt`. Only use files produced by that run. Registration records the bytes available at registration time.
+
+```bash
+mlctl checkpoint save "$run" --step 10 --file outputs/model.pt
+mlctl checkpoint capture "$run"
+mlctl preflight --study "$study" --calibration-run "$run" --json
+```
+
+Capture verifies the previous manifest and appends missing checkpoint references without refreshing logs or outputs. Repeating it with identical evidence leaves the manifest unchanged. Preflight requires a verified checkpoint in the manifest before it uses measured calibration data. Failed verification leaves `calibration_evaluation.calibrated_estimate` null and `resource_estimate` heuristic. Check the estimate’s assumptions and uncertainty. A startup VRAM estimate is separate from measured peak GPU use. A successful fixture does not validate a model or authorize another launch.
 
 ### Hand off an existing study
 

@@ -10,7 +10,6 @@ import {
   readdirSync,
   readSync,
   realpathSync,
-  statSync,
 } from 'node:fs';
 import { basename, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type {
@@ -22,7 +21,6 @@ import { verifyCapture } from './artifacts.js';
 import { metricPoints, propose, runDirectory } from './core.js';
 import { assertNoSymlinkStatePath, evidenceState, sha256RegularFileStream, verifyCheckpointRef } from './evidence.js';
 import {
-  AMBIGUOUS_PATH_RE,
   assertSafeProjectPath,
   isForbiddenSecretSegment,
   PROTECTED_PATH_SEGMENTS,
@@ -749,131 +747,25 @@ function checkDataAccessPath(
   rawPath: string,
   source: DataAccessItem['source'],
 ): DataAccessItem {
-  if (!rawPath || typeof rawPath !== 'string' || rawPath.includes('\0') || AMBIGUOUS_PATH_RE.test(rawPath)) {
-    return {
-      path: String(rawPath),
-      source,
-      kind: 'rejected',
-      accessible: false,
-      error: 'Dataset path contains invalid or ambiguous characters',
-    };
-  }
-  const trimmed = rawPath.trim().replace(/\\/g, '/');
-  const segments = trimmed.split('/').filter(Boolean);
-  if (segments.some(seg => isForbiddenSecretSegment(seg))) {
-    return {
-      path: trimmed,
-      source,
-      kind: 'rejected',
-      accessible: false,
-      error: 'Dataset path references a protected or secret file/directory',
-    };
-  }
-  if (isAbsolute(trimmed) || segments.includes('..')) {
-    return {
-      path: trimmed,
-      source,
-      kind: 'rejected',
-      accessible: false,
-      error: 'Dataset path must remain inside the project root',
-    };
-  }
-
-  // Walk segments with lstatSync to reject symlinks escaping project root.
-  let cur = realRoot;
-  for (const seg of segments) {
-    cur = join(cur, seg);
-    let st;
-    try {
-      st = lstatSync(cur);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-        return {
-          path: trimmed,
-          source,
-          kind: 'missing',
-          accessible: false,
-          error: `Dataset path not found: ${trimmed}`,
-        };
-      }
-      return {
-        path: trimmed,
-        source,
-        kind: 'rejected',
-        accessible: false,
-        error: error instanceof Error ? error.message : String(error),
-      };
-    }
-    if (st.isSymbolicLink()) {
-      let target: string;
-      try {
-        target = realpathSync(cur);
-      } catch {
-        return {
-          path: trimmed,
-          source,
-          kind: 'rejected',
-          accessible: false,
-          error: `Dataset symlink is unresolvable: ${trimmed}`,
-        };
-      }
-      if (!isInsideRoot(realRoot, target)) {
-        return {
-          path: trimmed,
-          source,
-          kind: 'rejected',
-          accessible: false,
-          error: `Dataset symlink escapes project root: ${trimmed}`,
-        };
-      }
-      return {
-        path: trimmed,
-        source,
-        kind: 'rejected',
-        accessible: false,
-        error: `Dataset path traverses a symlink: ${trimmed}`,
-      };
-    }
-  }
-
   try {
-    accessSync(cur, constants.R_OK);
-  } catch {
+    const { abs, rel } = assertSafeProjectPath(realRoot, rawPath, { label: 'Dataset', requireExisting: true });
+    const st = lstatSync(abs);
+    if (!st.isDirectory() && !st.isFile()) throw new Error('Dataset must be a directory or a regular file');
+    accessSync(abs, constants.R_OK);
+    if (st.isFile()) return { path: rel, source, kind: 'file', accessible: true, size_bytes: st.size };
+    const entries = readdirSync(abs, { withFileTypes: true });
+    const count = entries.filter(entry => !isForbiddenSecretSegment(entry.name) && !entry.isSymbolicLink()).length;
+    return { path: rel, source, kind: 'directory', accessible: true, entry_count: count };
+  } catch (error) {
+    const missing = (error as NodeJS.ErrnoException).code === 'ENOENT';
     return {
-      path: trimmed,
+      path: rawPath,
       source,
-      kind: 'rejected',
+      kind: missing ? 'missing' : 'rejected',
       accessible: false,
-      error: `Dataset path is not readable: ${trimmed}`,
+      error: missing ? `Dataset path not found: ${rawPath}` : error instanceof Error ? error.message : String(error),
     };
   }
-
-  const st = statSync(cur);
-  if (st.isDirectory()) {
-    let entryCount = 0;
-    try {
-      for (const entry of readdirSync(cur, { withFileTypes: true })) {
-        if (isForbiddenSecretSegment(entry.name) || entry.isSymbolicLink()) continue;
-        entryCount += 1;
-      }
-    } catch {
-      /* unreadable dir entries handled above */
-    }
-    return {
-      path: trimmed,
-      source,
-      kind: 'directory',
-      accessible: true,
-      entry_count: entryCount,
-    };
-  }
-  return {
-    path: trimmed,
-    source,
-    kind: 'file',
-    accessible: true,
-    size_bytes: st.size,
-  };
 }
 
 function buildHeuristicResourceEstimate(
@@ -1003,7 +895,12 @@ function buildCalibrationDraft(
   options: PreflightOptions,
 ): CalibrationRunDraft {
   const studyTarget = studyId ?? study?.id ?? '<study_id>';
-  const proposeCommand = `mlctl preflight --project ${shellArgument(realRoot)} --study ${shellArgument(studyTarget)} --propose-calibration`;
+  const proposeCommand = [
+    `mlctl preflight --project ${shellArgument(realRoot)} --study ${shellArgument(studyTarget)} --propose-calibration`,
+    ...(options.datasetPaths?.length ? [`--dataset ${shellArgument(options.datasetPaths[0]!)}`] : []),
+    ...(options.evaluatorPaths?.length ? [`--evaluation ${shellArgument(options.evaluatorPaths[0]!)}`] : []),
+    ...(options.calibrationTimeoutSec !== undefined ? [`--timeout ${options.calibrationTimeoutSec}`] : []),
+  ].join(' ');
   const approvalCommand = 'mlctl run approve <id> --dialog --launch';
   const verificationGoals = [
     'device',
@@ -1021,10 +918,15 @@ function buildCalibrationDraft(
         ? [...recommended.suggested_command]
         : null;
 
-  if (!command || command.length === 0) {
+  const invalidInputs = dataAccess.items.some(i =>
+    !i.accessible && (i.source === 'explicit' || i.source === 'study_protocol'),
+  ) || evaluators.some(e => e.source === 'explicit' && !e.hashable);
+  if (!command || command.length === 0 || invalidInputs) {
     return {
       available: false,
-      reason: 'No candidate training entry point or study command_template was detected.',
+      reason: invalidInputs
+        ? 'Resolve the missing or unsafe dataset or evaluator before proposing calibration.'
+        : 'No candidate training entry point or study command_template was detected.',
       spec: null,
       annotations: {
         preflight_calibration: true,
@@ -2058,7 +1960,7 @@ export function runExperimentPreflight(
   let hasExplicitDataFailure = false;
   for (const item of dataItems) {
     if (!item.accessible) {
-      if (item.source === 'explicit' || item.kind === 'rejected') {
+      if (item.source === 'explicit' || item.source === 'study_protocol' || item.kind === 'rejected') {
         hasExplicitDataFailure = true;
       }
       dataIssues.push(item.error ?? `Dataset path inaccessible: ${item.path}`);
@@ -2087,7 +1989,7 @@ export function runExperimentPreflight(
     ? resolveStudyConcurrency(study.config, { availableGpuIds: detectedGpuIds, env: options.env })
     : null;
   const slotPool = options.store
-    ? getSlotPoolStatus(options.store, options.studyId, { availableGpuIds: detectedGpuIds, env: options.env })
+    ? getSlotPoolStatus(options.store, studyId, { availableGpuIds: detectedGpuIds, env: options.env })
     : null;
 
   const effectiveMode: 'gpu' | 'cpu' =
@@ -2223,7 +2125,7 @@ export function runExperimentPreflight(
     evaluators,
     dataAccess,
     study,
-    options.studyId,
+    studyId,
     options,
   );
 

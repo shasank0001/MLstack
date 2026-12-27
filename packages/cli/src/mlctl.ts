@@ -100,7 +100,7 @@ Global flags:
 Commands (read-only commands read .mlstack/ledger.db directly in WAL mode):
   mlctl init
   mlctl doctor [--project <dir>]
-  mlctl preflight [--project <dir>] [--study <id>] [--calibration-run <id>] [--propose-calibration] [--timeout <sec>] [--json]
+  mlctl preflight [--project <dir>] [--study <id>] [--dataset <path>] [--evaluation <path>] [--calibration-run <id>] [--propose-calibration] [--timeout <sec>] [--json]
   mlctl status [--study <id>]
   mlctl reconcile
   mlctl study create --title <t> --hypothesis <h> [--mode interactive|autonomous] [--config <json>] [--root-run <id>]
@@ -533,6 +533,8 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
       studyId: values.study,
       proposeCalibration: values['propose-calibration'],
       calibrationRunId: values['calibration-run'],
+      datasetPaths: values.dataset === undefined ? undefined : [values.dataset],
+      evaluatorPaths: values.evaluation === undefined ? undefined : [values.evaluation],
       ...(calibrationTimeoutSec !== undefined ? { calibrationTimeoutSec } : {}),
     });
     return { code: 0, output: result };

@@ -332,6 +332,11 @@ test('R6 preflight is strictly read-only, labels heuristic estimates & uncertain
       assert.deepEqual(studyReport.calibration_draft.spec?.command, [process.execPath, 'train.mjs']);
       assert.equal(studyReport.calibration_draft.spec?.timeout_seconds, 60);
 
+      rmSync(join(root, 'data', 'val.jsonl'));
+      const missingInput = runExperimentPreflight(root, { store, studyId: study.id, availableGpuIds: [] });
+      assert.equal(missingInput.data_access.status, 'fail', 'the parent directory cannot satisfy a missing study input');
+      writeFileSync(join(root, 'data', 'val.jsonl'), '{"x":1}\n');
+
       // 3. H14 / Neon #7: proposeCalibrationRun REFUSES autonomous studies so no unlaunchable
       // worktree-less run is created or study budget consumed.
       const runsBeforeAutoCal = store.runsForStudy(study.id).length;

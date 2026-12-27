@@ -454,3 +454,26 @@ test('CLI preflight keeps proposals separate from approval and requires captured
   assert.equal(verified.resource_estimate.calibration_run_id, id);
   assert.equal(verified.resource_estimate.calibrated, true);
 });
+
+test('preflight checks the requested inputs even when other data and evaluators exist', async t => {
+  const { root, store } = makeProject(t);
+  mkdirSync(join(root, 'data'));
+  writeFileSync(join(root, 'data', 'available.csv'), 'x\n1\n');
+  writeFileSync(join(root, 'score.mjs'), 'export const metric = "val_loss";');
+  const study = createStudy(store, 'Explicit inputs', 'Do not silently substitute files');
+  const args = ['preflight', '--project', root, '--study', study.id, '--json'];
+  const missing = [...args, '--dataset', 'data/missing.csv', '--evaluation', 'missing.mjs'];
+  const report = (await runMlctl(missing)).output as ReturnType<typeof opPreflight>;
+  assert.equal(report.data_access.status, 'fail');
+  assert.equal(report.evaluator_integrity.status, 'fail');
+  assert.equal(report.calibration_draft.available, false);
+  await assert.rejects(runMlctl([...missing, '--propose-calibration']), /dataset|evaluator/i);
+  assert.equal(store.runsForStudy(study.id).length, 0);
+
+  const valid = await runMlctl([...args, '--dataset', 'data/available.csv', '--evaluation', 'score.mjs', '--propose-calibration']);
+  const proposal = valid.output as ReturnType<typeof opPreflight>;
+  assert.ok('proposed_calibration' in proposal);
+  assert.deepEqual(proposal.proposed_calibration.run.spec.protocol, {
+    dataset: 'data/available.csv', split: 'val', evaluation: 'score.mjs',
+  });
+});
