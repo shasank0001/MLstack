@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { readSecretFromFd } from './auth.js';
+import type { DaemonServerOptions } from './types.js';
 import { startDaemonServer } from './server.js';
 
 function canonicalOrAbsolute(path: string): string {
@@ -51,7 +52,7 @@ function parseFdFlag(raw: string | undefined, flagName: string): number {
   return n;
 }
 
-export async function runDaemonCli(argv = process.argv.slice(2)): Promise<void> {
+export async function runDaemonCli(argv = process.argv.slice(2), memory?: DaemonServerOptions['memory']): Promise<void> {
   const { values } = parseArgs({
     args: argv,
     allowPositionals: false,
@@ -126,6 +127,7 @@ export async function runDaemonCli(argv = process.argv.slice(2)): Promise<void> 
     throw new Error('--recover-study requires an explicit --project and study ID');
   }
   await startDaemonServer({
+    memory,
     recoverStudyId: values['recover-study'],
     projectRoot,
     host: values.host,

@@ -1,3 +1,4 @@
+import type { Store } from '@mlstack/engine';
 import type { Server } from 'node:http';
 import type { AgentAdapter } from '@mlstack/autonomy';
 import type { StorageStatus } from './history.js';
@@ -177,7 +178,19 @@ export type FolderPickerRunner = (options: {
   initialPath?: string;
 }) => Promise<FolderPickerResult>;
 
+type MemoryScope = 'project' | 'user';
+type MemoryResult = Promise<{ ok: boolean; error?: string }>;
+export interface DesktopMemory {
+  browse(scope: MemoryScope, query: string, offset: number, limit: number): {
+    total: number;
+    records: Array<{ id: string; scope: MemoryScope; key: string; text: string; updated_at: string; source?: string; revision: string }>;
+  };
+  record(input: { scope: MemoryScope; key: string; text: string; source: string; expectedRevision: string | null }): MemoryResult;
+  forget(id: string, scope: MemoryScope, expectedRevision: string): MemoryResult;
+}
+
 export interface DaemonServerOptions {
+  memory?: (store: Store) => DesktopMemory;
   recoverStudyId?: string;
   /** Optional launch project root; omit or pass `null` for projectless mode. */
   projectRoot?: string | null;

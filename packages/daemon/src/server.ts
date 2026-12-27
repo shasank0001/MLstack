@@ -13,6 +13,7 @@ import { MOCK_ACP_SESSION_CONFIG, MockAntigravityAcpAdapter } from './mock-acp.j
 import { acceptsPrivateNetworkConnection, isAllowedHostHeader, isLoopbackAddress, isPrivateIpAddress } from './net.js';
 import { handleApprovalRoutes } from './routes/approvals.js';
 import { handleAutoModeRoutes, recoverSupervisedStudy } from './routes/auto-mode.js';
+import { handleMemoryRequest } from './routes/memory.js';
 import { handleChatRoutes } from './routes/chat.js';
 import type { ActiveChatTurn, DaemonRouteContext, ProjectRouteContext, SseClient } from './routes/context.js';
 import { handleEventRoutes } from './routes/events.js';
@@ -799,6 +800,10 @@ export async function createDaemonServer(
 
     ctx.verify();
 
+    if (isScoped && method === 'POST' && url.pathname === '/api/memory') {
+      await handleMemoryRequest(ctx, req, res, session, options.memory);
+      return;
+    }
     if (await handleProjectRoutes(ctx, req, res, url, isScoped, tabKey, session)) return;
     if (await handleProviderRoutes(ctx, req, res, url, session)) return;
     if (await handleMcpRoutes(ctx, req, res, url, session)) return;

@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
-import { existsSync, mkdirSync, realpathSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { createHash, randomUUID } from 'node:crypto';
@@ -31,6 +31,7 @@ interface Row {
   updated_at: string;
 }
 const hash = (text: string) => createHash('sha256').update(text).digest('hex');
+const revision = (r: ContextRecord) => hash(JSON.stringify([r.id, r.scope, r.key, r.text, r.source, r.updated_at]));
 const timestamp = () => new Date().toISOString();
 const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
 
@@ -66,7 +67,9 @@ export class ContextMemory {
     return { id: row.id, scope, key: row.key, text: row.text, source: row.source, updated_at: row.updated_at };
   }
   private open(write: boolean): DatabaseSync | undefined {
-    if (!write && !existsSync(this.paths.database)) return undefined;
+    const file = lstatSync(this.paths.database, { throwIfNoEntry: false });
+    if (file && (!file.isFile() || file.nlink !== 1)) throw new Error('Memory database must be a regular file without links');
+    if (!write && !file) return undefined;
     if (write) {
       mkdirSync(this.paths.directory, { recursive: true, mode: 0o700 });
       if (realpathSync(this.paths.directory) !== this.paths.directory) throw new Error('Memory directory must not be a symlink');
@@ -113,7 +116,7 @@ export class ContextMemory {
   }
   async list(scope: ContextScope | 'all' = 'all'): Promise<ContextRecord[]> { return this.read(scope); }
 
-  async search(query: string, scope: ContextScope | 'all' = 'all'): Promise<ContextRecord[]> {
+  private matches(query: string, scope: ContextScope | 'all'): ContextRecord[] {
     // Transparent ordinary text matching: all query terms must occur in key or text.
     const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean).slice(0, 30);
     return this.read(scope).filter(record => {
@@ -121,7 +124,22 @@ export class ContextMemory {
       return terms.every(term => text.includes(term));
     });
   }
-  async record(input: { scope: ContextScope; key: string; text: string; source?: string }, operationId: string = randomUUID()): Promise<MemoryAck> {
+  async search(query: string, scope: ContextScope | 'all' = 'all'): Promise<ContextRecord[]> {
+    return this.matches(query, scope);
+  }
+  browse(scope: ContextScope, query: string, offset: number, limit: number) {
+    const matches = this.matches(query, scope);
+    if (this.readError) throw new Error('Could not read saved preferences. Check memory status in the CLI.');
+    return {
+      total: matches.length,
+      records: matches.slice(offset, offset + limit).map(record => ({ ...record, revision: revision(record) })),
+    };
+  }
+  private checkRevision(row: Row | undefined, scope: ContextScope, expected: string | null) {
+    const current = row ? revision(this.convert(row, scope)) : null;
+    if (current !== expected) throw new Error('This preference changed or already exists. Reload before editing.');
+  }
+  async record(input: { scope: ContextScope; key: string; text: string; source?: string; expectedRevision?: string | null }, operationId: string = randomUUID()): Promise<MemoryAck> {
     let db: DatabaseSync | undefined;
     try {
       checkedScope(input.scope);
@@ -141,6 +159,11 @@ export class ContextMemory {
         db.exec('COMMIT'); this.writeError = undefined;
         return { ok: true, pending: false, operation_id: operationId, record: this.convert(row, input.scope) };
       }
+      // Compare inside the write transaction so an open editor cannot overwrite a CLI correction.
+      if (input.expectedRevision !== undefined) {
+        const current = db.prepare('SELECT * FROM records WHERE namespace=? AND key=?').get(namespace, key) as unknown as Row | undefined;
+        this.checkRevision(current, input.scope, input.expectedRevision);
+      }
       db.prepare(`INSERT INTO records(id,namespace,key,text,source,updated_at) VALUES (?,?,?,?,?,?)
         ON CONFLICT(namespace,key) DO UPDATE SET text=excluded.text,source=excluded.source,updated_at=excluded.updated_at`)
         .run(randomUUID(), namespace, key, text, source, timestamp());
@@ -155,7 +178,7 @@ export class ContextMemory {
       return { ok: false, pending: false, operation_id: operationId, error: this.writeError };
     } finally { db?.close(); }
   }
-  async forget(id: string, scope: ContextScope): Promise<MemoryAck> {
+  async forget(id: string, scope: ContextScope, expectedRevision?: string): Promise<MemoryAck> {
     const operationId = randomUUID();
     let db: DatabaseSync | undefined;
     try {
@@ -165,6 +188,10 @@ export class ContextMemory {
       if (!existsSync(this.paths.database)) throw new Error('Memory ID was not found in the selected scope');
       db = this.open(true)!;
       db.exec('BEGIN IMMEDIATE');
+      if (expectedRevision !== undefined) {
+        const current = db.prepare('SELECT * FROM records WHERE namespace=? AND id=?').get(this.namespace(scope), id) as unknown as Row | undefined;
+        this.checkRevision(current, scope, expectedRevision);
+      }
       const deleted = db.prepare('DELETE FROM records WHERE namespace=? AND id=?').run(this.namespace(scope), id);
       if (!deleted.changes) throw new Error('Memory ID was not found in the selected scope');
       db.exec('COMMIT'); this.writeError = undefined;

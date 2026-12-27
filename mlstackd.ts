@@ -11,6 +11,7 @@ import {
   registerDaemonProviderRegistryResolver,
   runDaemonCli,
 } from '@mlstack/daemon';
+import { getContextMemory } from './integrations/memory/memory.js';
 import './src/supervisor.js';
 import './src/telemetry-sink.js';
 import { resolveAntigravityAdapter } from './integrations/agents/antigravity/index.js';
@@ -31,7 +32,7 @@ const isEntrypoint = (() => {
 })();
 
 if (isEntrypoint) {
-  runDaemonCli().catch(error => {
+  runDaemonCli(process.argv.slice(2), getContextMemory).catch(error => {
     console.error(`mlstackd: ${error instanceof Error ? error.message : String(error)}`);
     process.exitCode = 1;
   });
