@@ -62,19 +62,21 @@ The JSON output has two top-level keys:
 
 | Check | What it verifies |
 | --- | --- |
-| `completeness.ok` | Independent reconciliation across raw ledger `runs` (excluding unlaunched non-training final-eval proposals), `jobs`, `events`, and `--register` entries. Separates controller `attempt_id` from execution identity (`run.dispatch_id ?? run.id`), catching duplicate dispatches, orphan jobs, missing event runs, or register/ledger `run_id` collisions. |
-| `comparability.ok` | Compares per-run observed step budgets (`metrics.snapshot.json`, `diagnostics`, `summary_metrics`, `events`, `spec.parameters`), mandatory isolation evidence (`sandbox.effective_mode`, `network_isolated`), protocol identity, timeouts, and protocol epochs both within-study and cross-arm. Missing isolation evidence or missing step observations block `equal_budget_comparable`. |
+| `completeness.ok` | Independent reconciliation across raw ledger `runs` (excluding unlaunched non-training final-eval proposals), `jobs`, `events` (including `auto_mode.job_dispatched`, `auto_mode.checkpoint_eval_dispatched`, and turn-completion dispatch lists), and `--register` entries. Separates controller `attempt_id` from execution identity (`run.dispatch_id ?? run.id`), catching duplicate dispatches, orphan jobs, missing event runs/jobs, or register/ledger `run_id` collisions. |
+| `comparability.ok` | Compares per-run observed step budgets from verified metric evidence only (never declared `spec.parameters.steps`), mandatory isolation evidence (`sandbox.effective_mode`, `network_isolated`), opaque hashed protocol identity (including `split_digest`), timeouts, and protocol epochs both within-study and cross-arm. Missing isolation evidence or missing verified step observations block `equal_budget_comparable`. |
 | `gpu_time.ok` | Separates GPU compute time from CPU-only elapsed wall time: `compute_seconds` is populated only when GPU devices or GPU telemetry are observed; CPU-only and unmeasured GPU times remain `null` (never coerced to `0`), distinct from a measured `0`. Computed honestly from telemetry and coverage checks. |
-| `checkpoint_integrity.ok` | Resolves frozen finalist records (`study.frozen_finalists` / `study.finalists`), follows `parent_run_id` for imported final evaluations, enforces canonical `.mlstack/` containment (rejecting escapes and symlinks), verifies SHA-256 bytes on disk, and requires recorded `eval_peeks` for protected split claims. Failures downgrade affected outcomes to `unresolved`. |
-| `sanitization.ok` | Scans the full output (`scorecard_input` and `verification`) for leaked paths, secret field names, commands, prompts, or tokens. |
+| `checkpoint_integrity.ok` | Requires an actual `study.frozen_finalists` / `study.finalists` record for checkpoint-based / protected-final-eval claims, matches protected imports ONLY against the exact frozen finalist entry (`study_id`, `protocol_epoch`, `source_digest`, `seed`, exact frozen `checkpoint.sha256`), enforces canonical `.mlstack/` containment (rejecting escapes and symlinks), verifies SHA-256 bytes on disk, and requires matching `eval_peeks` (`dataset_version` + `split_digest` + protected `split_role`). Failures downgrade affected outcomes to `unresolved`. |
+| `sanitization.ok` | Scans the full output (`scorecard_input` and `verification`) for leaked paths, secret field names, commands, prompts, or tokens. Raw protocol strings are replaced with opaque `proto-<sha256[:12]>` hashes. |
 
 The CLI exits `0` when all checks pass and `1` when any verification fails (refusing to write `--out` unless `--allow-failed-output` is set). Exit `2` indicates a usage error.
 
 ### Pipeline
 
+Write to a temporary file gated by `&&` so a failed verification (exit `1`) halts before scoring and never feeds unverified output into `r6-scorecard.mjs`:
+
 ```sh
-node benchmarks/r6-export.mjs --ledger /path/to/project --register setup.json \
-  | python3 -c "import json,sys; print(json.dumps(json.load(sys.stdin)['scorecard_input']))" \
+node benchmarks/r6-export.mjs --ledger /path/to/project --register setup.json --out /tmp/r6-export.json \
+  && node -e "const fs=require('node:fs'); process.stdout.write(JSON.stringify(JSON.parse(fs.readFileSync('/tmp/r6-export.json','utf8')).scorecard_input));" \
   | node benchmarks/r6-scorecard.mjs -
 ```
 

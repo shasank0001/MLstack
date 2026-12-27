@@ -26,6 +26,7 @@ import {
   constants as fsConstants,
   copyFileSync,
   existsSync,
+  fstatSync,
   fsyncSync,
   lstatSync,
   mkdtempSync,
@@ -34,7 +35,6 @@ import {
   realpathSync,
   renameSync,
   rmSync,
-  statSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -113,12 +113,33 @@ function isValidIsoTimestamp(value) {
   return true;
 }
 
-function inferSplitRole(split, explicit) {
-  if (typeof explicit === 'string' && explicit.trim().length > 0) return explicit.trim().toLowerCase();
-  if (typeof split === 'string' && /(?:^|[^a-zA-Z0-9])(test|holdout|heldout|final)(?:$|[^a-zA-Z0-9])/i.test(split)) {
+function inferSplitRoleFromName(split) {
+  if (typeof split !== 'string') return 'validation';
+  const trimmed = split.trim();
+  if (!trimmed) return 'validation';
+  if (
+    /^(?:test|holdout|heldout|final|eval_final|blind|private)/i.test(trimmed) ||
+    /(?:^|[^a-zA-Z0-9])(test|holdout|heldout|final|eval_final|blind|private)(?:$|[^a-zA-Z0-9])/i.test(trimmed) ||
+    /(?:holdout|test)/i.test(trimmed)
+  ) {
     return 'holdout';
   }
   return 'validation';
+}
+
+/**
+ * Engine-equivalent split role resolution (H12): explicit metadata can protect
+ * an additional split, but NEVER downgrade a named protected/final split to 'validation'.
+ */
+function inferSplitRole(split, explicit) {
+  const normalizedExplicit =
+    typeof explicit === 'string' && explicit.trim().length > 0
+      ? explicit.trim().toLowerCase()
+      : null;
+  if (normalizedExplicit === 'test') return 'test';
+  if (inferSplitRoleFromName(split) === 'holdout') return 'holdout';
+  if (normalizedExplicit === 'holdout') return 'holdout';
+  return normalizedExplicit ?? 'validation';
 }
 
 function isProtectedSplit(splitRole, protocolSplit) {
@@ -144,18 +165,38 @@ function isImportedProtectedRun(run) {
   );
 }
 
+function assertNotSymlinkInput(filePath, label) {
+  let st;
+  try {
+    st = lstatSync(filePath);
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return null;
+    throw err;
+  }
+  if (st.isSymbolicLink()) {
+    throw new Error(`Refusing symlinked ${label} input`);
+  }
+  return st;
+}
+
 function resolveLedgerPath(ledgerArg) {
   const resolved = resolve(ledgerArg);
-  if (existsSync(resolved) && statSync(resolved).isDirectory()) {
-    const candidate = join(resolved, '.mlstack', 'ledger.db');
-    if (existsSync(candidate)) return candidate;
+  const st = assertNotSymlinkInput(resolved, '--ledger');
+  if (st && st.isDirectory()) {
+    const mlstackDir = join(resolved, '.mlstack');
+    assertNotSymlinkInput(mlstackDir, '--ledger .mlstack');
+    const candidate = join(mlstackDir, 'ledger.db');
+    const candidateSt = assertNotSymlinkInput(candidate, '--ledger');
+    if (candidateSt && candidateSt.isFile()) return candidate;
     const directCandidate = join(resolved, 'ledger.db');
-    if (existsSync(directCandidate)) return directCandidate;
+    const directSt = assertNotSymlinkInput(directCandidate, '--ledger');
+    if (directSt && directSt.isFile()) return directCandidate;
     throw new Error(`No ledger.db found at ${candidate}`);
   }
-  if (existsSync(resolved)) return resolved;
+  if (st && st.isFile()) return resolved;
   const candidate = join(resolved, 'ledger.db');
-  if (existsSync(candidate)) return candidate;
+  const candidateSt = assertNotSymlinkInput(candidate, '--ledger');
+  if (candidateSt && candidateSt.isFile()) return candidate;
   throw new Error(`Ledger not found: ${ledgerArg}`);
 }
 
@@ -299,7 +340,8 @@ export function validateOutPath(outPath, context = {}) {
     }
   }
 
-  // 3. Reject aliasing ledger.db and its sidecars (-wal, -shm, -journal)
+  // 3. Reject aliasing ledger.db and its sidecars (-wal, -shm, -journal),
+  // resolving realpathSync of EVERY existing input file itself (not only parent dir)
   const forbidden = new Set();
   const addForbidden = p => {
     if (!p) return;
@@ -310,13 +352,36 @@ export function validateOutPath(outPath, context = {}) {
     } catch {
       // ignore if parent doesn't exist
     }
+    try {
+      const realFile = realpathSync(r);
+      forbidden.add(realFile);
+    } catch {
+      // ignore if file itself does not exist
+    }
   };
 
   if (dbPath) {
-    addForbidden(dbPath);
-    addForbidden(dbPath + '-wal');
-    addForbidden(dbPath + '-shm');
-    addForbidden(dbPath + '-journal');
+    const addDbAndSidecars = basePath => {
+      addForbidden(basePath);
+      addForbidden(basePath + '-wal');
+      addForbidden(basePath + '-shm');
+      addForbidden(basePath + '-journal');
+    };
+    addDbAndSidecars(dbPath);
+    try {
+      const realDb = realpathSync(resolve(dbPath));
+      if (realDb !== resolve(dbPath)) {
+        addDbAndSidecars(realDb);
+      }
+      if (basename(dirname(realDb)) === '.mlstack') {
+        const realMlstack = dirname(realDb);
+        if (canonicalOut === realMlstack || canonicalOut.startsWith(realMlstack + sep)) {
+          throw new Error('Refusing --out: cannot write inside project .mlstack/ directory');
+        }
+      }
+    } catch (err) {
+      if (err instanceof Error && err.message.startsWith('Refusing --out:')) throw err;
+    }
   }
 
   // 4. Reject aliasing --register
@@ -371,35 +436,146 @@ function writeOutputAtomically(outPath, content, context) {
 // H8 & F6: WAL-aware consistent read snapshot & whitelisted SQL queries
 // ---------------------------------------------------------------------------
 
-function openLedgerReadOnly(dbPath) {
-  const walPath = dbPath + '-wal';
-  if (existsSync(walPath)) {
-    const snapDir = mkdtempSync(join(tmpdir(), 'mlstack-r6-snap-'));
-    try {
-      chmodSync(snapDir, 0o700);
-      const snapDbPath = join(snapDir, 'ledger.db');
-      copyFileSync(dbPath, snapDbPath);
-      // Copy WAL alongside DB, intentionally omitting -shm so SQLite recovers cleanly in snapDir
-      copyFileSync(walPath, snapDbPath + '-wal');
+const MAX_WAL_SNAPSHOT_RETRIES = 5;
 
-      const db = new DatabaseSync(snapDbPath);
-      db.exec('PRAGMA busy_timeout=10000;');
-      // Trigger WAL recovery on the private temp copy before locking to query_only
-      db.prepare('SELECT 1 FROM sqlite_master LIMIT 1').get();
-      db.exec('PRAGMA query_only=ON;');
-
-      return {
-        db,
-        snapshotMode: 'wal_snapshot',
-        cleanup() {
-          try { db.close(); } catch { /* ignore */ }
-          try { rmSync(snapDir, { recursive: true, force: true }); } catch { /* ignore */ }
-        },
-      };
-    } catch (err) {
-      try { rmSync(snapDir, { recursive: true, force: true }); } catch { /* ignore */ }
-      throw err;
+function captureFileFingerprint(filePath, label) {
+  let fd = null;
+  try {
+    fd = openSync(filePath, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
+    const st = fstatSync(fd);
+    if (!st.isFile()) {
+      throw new Error(`Refusing non-regular ${label} file`);
     }
+    const bytes = readFileSync(fd);
+    const sha256 = createHash('sha256').update(bytes).digest('hex');
+    return {
+      exists: true,
+      size: st.size,
+      mtimeMs: st.mtimeMs,
+      ctimeMs: st.ctimeMs,
+      ino: st.ino,
+      sha256,
+    };
+  } catch (err) {
+    if (err && err.code === 'ENOENT') {
+      return { exists: false };
+    }
+    if (err && err.code === 'ELOOP') {
+      throw new Error(`Refusing symlinked ${label} file`);
+    }
+    throw err;
+  } finally {
+    if (fd !== null) {
+      try { closeSync(fd); } catch { /* ignore */ }
+    }
+  }
+}
+
+function fingerprintsMatch(a, b) {
+  if (a.exists !== b.exists) return false;
+  if (!a.exists) return true;
+  return (
+    a.size === b.size &&
+    a.mtimeMs === b.mtimeMs &&
+    a.ctimeMs === b.ctimeMs &&
+    a.ino === b.ino &&
+    a.sha256 === b.sha256
+  );
+}
+
+function sha256RegularFile(filePath) {
+  const bytes = readFileSync(filePath);
+  return createHash('sha256').update(bytes).digest('hex');
+}
+
+function openLedgerReadOnly(dbPath, options = {}) {
+  const { onAfterDbCopy = null, maxSnapshotRetries = MAX_WAL_SNAPSHOT_RETRIES } = options;
+
+  assertNotSymlinkInput(dbPath, '--ledger');
+  const walPath = dbPath + '-wal';
+
+  if (existsSync(walPath)) {
+    assertNotSymlinkInput(walPath, '--ledger WAL sidecar');
+
+    for (let attempt = 1; attempt <= maxSnapshotRetries + 1; attempt++) {
+      const snapDir = mkdtempSync(join(tmpdir(), 'mlstack-r6-snap-'));
+      let keepSnapDir = false;
+      try {
+        chmodSync(snapDir, 0o700);
+        const snapDbPath = join(snapDir, 'ledger.db');
+        const snapWalPath = snapDbPath + '-wal';
+
+        // 1. Pre-copy fingerprints of ledger.db and ledger.db-wal
+        const beforeDb = captureFileFingerprint(dbPath, 'ledger.db');
+        if (!beforeDb.exists) {
+          throw new Error(`Ledger not found: ${dbPath}`);
+        }
+        const beforeWal = captureFileFingerprint(walPath, 'ledger.db-wal');
+
+        // 2. Copy ledger.db -> private snapshot dir
+        copyFileSync(dbPath, snapDbPath);
+
+        // Optional deterministic test hook between DB copy and WAL copy
+        if (typeof onAfterDbCopy === 'function') {
+          onAfterDbCopy({ attempt, dbPath, walPath, snapDbPath });
+        }
+
+        // 3. Copy ledger.db-wal (omitting -shm so SQLite recovers cleanly in snapDir)
+        let walCopyMissing = false;
+        if (beforeWal.exists) {
+          try {
+            copyFileSync(walPath, snapWalPath);
+          } catch (copyErr) {
+            if (copyErr && copyErr.code === 'ENOENT') {
+              walCopyMissing = true;
+            } else {
+              throw copyErr;
+            }
+          }
+        }
+
+        // 4. Post-copy fingerprints of source ledger.db and ledger.db-wal
+        const afterDb = captureFileFingerprint(dbPath, 'ledger.db');
+        const afterWal = captureFileFingerprint(walPath, 'ledger.db-wal');
+
+        // 5. Verify source did not change/checkpoint/vanish mid-copy AND copied bytes match
+        const copiedDbHash = sha256RegularFile(snapDbPath);
+        const copiedWalHash = beforeWal.exists && !walCopyMissing ? sha256RegularFile(snapWalPath) : null;
+
+        const dbConsistent = fingerprintsMatch(beforeDb, afterDb) && copiedDbHash === beforeDb.sha256;
+        const walConsistent =
+          !walCopyMissing &&
+          fingerprintsMatch(beforeWal, afterWal) &&
+          (!beforeWal.exists || copiedWalHash === beforeWal.sha256);
+
+        if (!dbConsistent || !walConsistent) {
+          continue;
+        }
+
+        const db = new DatabaseSync(snapDbPath);
+        db.exec('PRAGMA busy_timeout=10000;');
+        // Trigger WAL recovery on the private temp copy before locking to query_only
+        db.prepare('SELECT 1 FROM sqlite_master LIMIT 1').get();
+        db.exec('PRAGMA query_only=ON;');
+
+        keepSnapDir = true;
+        return {
+          db,
+          snapshotMode: 'wal_snapshot',
+          snapshotAttempts: attempt,
+          cleanup() {
+            try { db.close(); } catch { /* ignore */ }
+            try { rmSync(snapDir, { recursive: true, force: true }); } catch { /* ignore */ }
+          },
+        };
+      } finally {
+        if (!keepSnapDir) {
+          try { rmSync(snapDir, { recursive: true, force: true }); } catch { /* ignore */ }
+        }
+      }
+    }
+
+    throw new Error('Inconsistent live WAL snapshot; retry after writer quiesces');
   }
 
   // No WAL sidecar: open directly with immutable=1 + readOnly: true
@@ -409,6 +585,7 @@ function openLedgerReadOnly(dbPath) {
   return {
     db,
     snapshotMode: 'immutable',
+    snapshotAttempts: 1,
     cleanup() {
       try { db.close(); } catch { /* ignore */ }
     },
@@ -524,7 +701,8 @@ function pageAllEvents(db, highWaterSeq) {
 function loadRegister(registerPath) {
   if (!registerPath) return [];
   const resolved = resolve(registerPath);
-  if (!existsSync(resolved)) {
+  const st = assertNotSymlinkInput(resolved, '--register');
+  if (!st || !st.isFile()) {
     throw new Error(`Register file not found: ${registerPath}`);
   }
   const raw = JSON.parse(readFileSync(resolved, 'utf8'));
@@ -644,73 +822,99 @@ function resolveContainedMlstackFile(projectRoot, relPath) {
 }
 
 // ---------------------------------------------------------------------------
-// Per-run observed step extraction (H10: NEVER rely solely on shared study.config)
+// Per-run verified metric evidence & observed step extraction (H10 & H12)
 // ---------------------------------------------------------------------------
 
 function finiteNonNegNumber(val) {
   return typeof val === 'number' && Number.isFinite(val) && val >= 0 ? val : null;
 }
 
-function readObservedStepsFromMetricsSnapshot(projectRoot, runId) {
-  if (!projectRoot || typeof runId !== 'string' || !/^[a-zA-Z0-9._-]+$/.test(runId)) return null;
-  const relPath = `.mlstack/runs/${runId}/metrics.snapshot.json`;
-  const check = resolveContainedMlstackFile(projectRoot, relPath);
-  if (!check.ok) return null;
+function verifyMetricsEvidence(projectRoot, run) {
+  const ref = run.metrics_evidence;
+  if (!isObject(ref)) {
+    return { ok: false, reason: 'missing_metrics_evidence', doc: null, sha256: null };
+  }
+  const expectedSha = typeof ref.sha256 === 'string' ? ref.sha256.trim().toLowerCase() : null;
+  if (!expectedSha || !/^[a-f0-9]{64}$/.test(expectedSha)) {
+    return { ok: false, reason: 'invalid_metrics_evidence_sha256', doc: null, sha256: null };
+  }
+  if (typeof ref.run_id === 'string' && ref.run_id.trim() && ref.run_id.trim() !== run.id) {
+    return { ok: false, reason: 'metrics_evidence_run_id_mismatch', doc: null, sha256: null };
+  }
+
+  const relPath =
+    typeof ref.artifact === 'string' && ref.artifact.trim()
+      ? ref.artifact.trim()
+      : (typeof run.id === 'string' && /^[a-zA-Z0-9._-]+$/.test(run.id)
+        ? `.mlstack/runs/${run.id}/metrics.snapshot.json`
+        : null);
+  if (!relPath) {
+    return { ok: false, reason: 'missing_metrics_evidence_artifact', doc: null, sha256: null };
+  }
+
+  const containment = resolveContainedMlstackFile(projectRoot, relPath);
+  if (!containment.ok) {
+    return { ok: false, reason: containment.kind, doc: null, sha256: null };
+  }
+
   try {
-    const doc = JSON.parse(readFileSync(check.fullPath, 'utf8'));
-    if (!isObject(doc) || !Array.isArray(doc.metrics) || doc.metrics.length === 0) return null;
-    let maxStep = null;
-    for (const pt of doc.metrics) {
-      const s = finiteNonNegNumber(pt?.step);
-      if (s !== null && (maxStep === null || s > maxStep)) maxStep = s;
+    const rawBytes = readFileSync(containment.fullPath);
+    const actualSha = createHash('sha256').update(rawBytes).digest('hex');
+    if (actualSha !== expectedSha) {
+      return { ok: false, reason: 'metrics_evidence_hash_mismatch', doc: null, sha256: null };
     }
-    return maxStep;
+    const doc = JSON.parse(rawBytes.toString('utf8'));
+    if (!isObject(doc) || !Array.isArray(doc.metrics)) {
+      return { ok: false, reason: 'invalid_metrics_evidence_document', doc: null, sha256: null };
+    }
+    return { ok: true, reason: null, doc, sha256: actualSha };
   } catch {
-    return null;
+    return { ok: false, reason: 'metrics_evidence_read_error', doc: null, sha256: null };
   }
 }
 
-function extractObservedSteps(run, runEvents, projectRoot) {
-  // 1. metrics.snapshot.json max step on disk
-  const snapStep = readObservedStepsFromMetricsSnapshot(projectRoot, run.id);
-  if (snapStep !== null) return { steps: snapStep, source: 'metrics_snapshot' };
+/**
+ * H10: Extract observed terminal step ONLY from verified evidence
+ * (verified metrics_evidence filtered to point.name === run.spec.metric, or
+ * diagnostics.total_steps when run.metrics_evidence is verified).
+ * NEVER treat spec.parameters.steps as an observed execution step count!
+ */
+function extractObservedSteps(run, metricsEvidence) {
+  if (!metricsEvidence || !metricsEvidence.ok || !metricsEvidence.doc) {
+    return { steps: null, source: null };
+  }
 
-  // 2. run.diagnostics.total_steps
+  const primaryMetric = typeof run.spec?.metric === 'string' && run.spec.metric.trim()
+    ? run.spec.metric.trim()
+    : null;
+
+  if (primaryMetric && Array.isArray(metricsEvidence.doc.metrics)) {
+    let maxStep = null;
+    for (const pt of metricsEvidence.doc.metrics) {
+      if (!isObject(pt) || pt.name !== primaryMetric) continue;
+      if (typeof pt.value !== 'number' || !Number.isFinite(pt.value)) continue;
+      const s = finiteNonNegNumber(pt.step);
+      if (s !== null && (maxStep === null || s > maxStep)) maxStep = s;
+    }
+    if (maxStep !== null) {
+      return { steps: maxStep, source: 'metrics_evidence' };
+    }
+  }
+
+  // Fallback to diagnostics.total_steps ONLY when run.metrics_evidence is verified
   const diagSteps = finiteNonNegNumber(run.diagnostics?.total_steps);
-  if (diagSteps !== null) return { steps: diagSteps, source: 'diagnostics' };
-
-  // 3. run.summary_metrics step fields
-  if (isObject(run.summary_metrics)) {
-    for (const key of ['terminal_step', 'max_step', 'total_steps', 'final_step', 'steps']) {
-      const val = finiteNonNegNumber(run.summary_metrics[key]);
-      if (val !== null) return { steps: val, source: 'summary_metrics' };
-    }
-  }
-
-  // 4. events for this run/job
-  let eventMaxStep = null;
-  for (const evt of runEvents) {
-    if (!isObject(evt.payload)) continue;
-    for (const key of ['terminal_step', 'max_step', 'total_steps', 'final_step', 'steps', 'step']) {
-      const val = finiteNonNegNumber(evt.payload[key]);
-      if (val !== null && (eventMaxStep === null || val > eventMaxStep)) {
-        eventMaxStep = val;
-      }
-    }
-  }
-  if (eventMaxStep !== null) return { steps: eventMaxStep, source: 'events' };
-
-  // 5. run.spec.parameters step fields (per-run spec, NEVER shared study.config)
-  if (isObject(run.spec?.parameters)) {
-    for (const key of ['steps', 'max_steps', 'total_steps', 'num_steps', 'train_steps', 'epochs']) {
-      const val = finiteNonNegNumber(run.spec.parameters[key]);
-      if (val !== null) return { steps: val, source: 'spec_parameters' };
-    }
+  if (diagSteps !== null) {
+    return { steps: diagSteps, source: 'diagnostics' };
   }
 
   return { steps: null, source: null };
 }
 
+/**
+ * H10 & H12: Compute an opaque hashed protocol identity (`proto-<sha256[:12]>`)
+ * covering dataset, split, evaluation, metric, direction, AND split_digest so
+ * raw protocol strings/URLs/tokens NEVER appear verbatim in output.
+ */
 function extractProtocolIdentity(run) {
   const protocol = run.spec?.protocol;
   if (!isObject(protocol)) return null;
@@ -720,7 +924,12 @@ function extractProtocolIdentity(run) {
   const metric = typeof run.spec?.metric === 'string' && run.spec.metric.trim() ? run.spec.metric.trim() : null;
   const direction = typeof run.spec?.direction === 'string' && run.spec.direction.trim() ? run.spec.direction.trim() : null;
   if (!dataset || !split || !evaluation || !metric || !direction) return null;
-  return `${dataset}|${split}|${evaluation}|${metric}|${direction}`;
+  const splitDigest = typeof run.spec?.split_digest === 'string' && run.spec.split_digest.trim()
+    ? run.spec.split_digest.trim()
+    : '';
+  const canonical = JSON.stringify([dataset, split, evaluation, metric, direction, splitDigest]);
+  const digest = createHash('sha256').update(canonical).digest('hex').slice(0, 12);
+  return `proto-${digest}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -890,6 +1099,7 @@ function extractProtectedEvalRegression(events) {
 function extractFrozenFinalists(studies) {
   const list = [];
   const byRunId = new Map();
+  const byStudyId = new Map();
   const studiesWithFinalists = new Set();
 
   for (const study of studies) {
@@ -897,7 +1107,15 @@ function extractFrozenFinalists(studies) {
     if (!raw) continue;
     const entries = Array.isArray(raw) ? raw : (Array.isArray(raw.runs) ? raw.runs : []);
     if (entries.length === 0) continue;
+
+    const freezeProtocolEpoch =
+      !Array.isArray(raw) && typeof raw.protocol_epoch === 'number'
+        ? raw.protocol_epoch
+        : (typeof study.protocol_epoch === 'number' ? study.protocol_epoch : 1);
+    const frozenAt = !Array.isArray(raw) && typeof raw.frozen_at === 'string' ? raw.frozen_at : null;
+
     studiesWithFinalists.add(study.id);
+    const studyByRunId = new Map();
 
     for (const entry of entries) {
       if (!isObject(entry)) continue;
@@ -923,16 +1141,31 @@ function extractFrozenFinalists(studies) {
       const record = {
         study_id: study.id,
         run_id: runId,
-        source_digest: entry.source_digest ?? null,
-        checkpoint_sha256: entry.checkpoint_sha256 ?? null,
+        protocol_epoch: typeof entry.protocol_epoch === 'number' ? entry.protocol_epoch : freezeProtocolEpoch,
+        frozen_at: typeof entry.frozen_at === 'string' ? entry.frozen_at : frozenAt,
+        source_digest: typeof entry.source_digest === 'string' && entry.source_digest.trim()
+          ? entry.source_digest.trim()
+          : null,
+        seed: entry.seed !== undefined ? entry.seed : null,
+        checkpoint_sha256: typeof entry.checkpoint_sha256 === 'string' && entry.checkpoint_sha256.trim()
+          ? entry.checkpoint_sha256.trim().toLowerCase()
+          : null,
         checkpoints,
       };
       list.push(record);
       byRunId.set(runId, record);
+      studyByRunId.set(runId, record);
     }
+
+    byStudyId.set(study.id, {
+      study_id: study.id,
+      protocol_epoch: freezeProtocolEpoch,
+      frozen_at: frozenAt,
+      byRunId: studyByRunId,
+    });
   }
 
-  return { list, byRunId, studiesWithFinalists };
+  return { list, byRunId, byStudyId, studiesWithFinalists };
 }
 
 // ---------------------------------------------------------------------------
@@ -1005,14 +1238,29 @@ function extractLedgerData(db, studyId, projectRoot) {
     const jobEvents = job ? (eventsByAggregate.get(job.id) ?? []) : [];
     const allRunEvents = [...runEvents, ...jobEvents].sort((a, b) => a.seq - b.seq);
 
+    const metricsEvidence = verifyMetricsEvidence(projectRoot, run);
+    const effectiveSplitRole = inferSplitRole(run.spec?.protocol?.split, run.spec?.split_role);
+    const protectedRun = effectiveSplitRole === 'holdout' || effectiveSplitRole === 'test';
+    const startupCheckRequired = Boolean(
+      run.spec?.startup_check?.enabled ||
+      run.startup_check_report != null ||
+      study?.config?.startup_check?.enabled
+    );
+    const evidenceProvenance = run.evidence_provenance ?? (run.kind === 'imported' ? 'imported' : 'managed');
+
     const rawStatus = run.status ?? 'unknown';
     let outcome = RUN_STATUS_TO_OUTCOME[rawStatus] ?? 'unresolved';
     if (outcome === 'verified') {
       if (run.startup_check_report?.status === 'mismatch') {
         outcome = 'failed';
       } else if (
+        run.kind !== 'managed' ||
+        evidenceProvenance === 'reported' ||
+        evidenceProvenance === 'imported' ||
+        protectedRun ||
         run.ingestion !== 'complete' ||
-        (run.spec?.startup_check?.enabled && run.startup_check_report?.status !== 'verified')
+        (startupCheckRequired && run.startup_check_report?.status !== 'verified') ||
+        !metricsEvidence.ok
       ) {
         outcome = 'unresolved';
       }
@@ -1042,7 +1290,7 @@ function extractLedgerData(db, studyId, projectRoot) {
     const rawExplicitGpu = extractExplicitGpuComputeSeconds(job, run);
     const wallTimeSec = extractWallTimeSeconds(job, run);
     const wastedComputeSeconds = extractWastedComputeSeconds(job, run, gpuComputeSeconds);
-    const { steps: observedSteps, source: observedStepsSource } = extractObservedSteps(run, allRunEvents, projectRoot);
+    const { steps: observedSteps, source: observedStepsSource } = extractObservedSteps(run, metricsEvidence);
     const executionId = typeof run.dispatch_id === 'string' && run.dispatch_id.trim()
       ? run.dispatch_id.trim()
       : run.id;
@@ -1080,15 +1328,22 @@ function extractLedgerData(db, studyId, projectRoot) {
         run_status: rawStatus,
         protocol_epoch: run.protocol_epoch ?? 1,
         protocol_identity: extractProtocolIdentity(run),
+        dataset_version: typeof run.spec?.protocol?.dataset === 'string' && run.spec.protocol.dataset.trim()
+          ? run.spec.protocol.dataset.trim()
+          : null,
         seed: run.spec?.seed ?? null,
         timeout_seconds: run.spec?.timeout_seconds ?? null,
         observed_steps: observedSteps,
         observed_steps_source: observedStepsSource,
+        metrics_evidence_verified: metricsEvidence.ok,
+        metrics_evidence_error: metricsEvidence.reason,
         sandbox: job?.sandbox ?? null,
         checkpoints: Array.isArray(run.checkpoints) ? run.checkpoints : [],
         checkpoint_ref: run.spec?.checkpoint_ref ?? job?.checkpoint_ref ?? null,
         final_evaluation: run.final_evaluation ?? null,
         split_role: run.spec?.split_role ?? null,
+        effective_split_role: effectiveSplitRole,
+        protected_run: protectedRun,
         protocol_split: run.spec?.protocol?.split ?? null,
         split_digest: run.spec?.split_digest ?? null,
         wall_time_sec: wallTimeSec,
@@ -1096,7 +1351,7 @@ function extractLedgerData(db, studyId, projectRoot) {
         raw_explicit_gpu_compute: rawExplicitGpu,
         telemetry_error: job?.telemetry_error ?? null,
         ingestion: run.ingestion ?? null,
-        evidence_provenance: run.evidence_provenance ?? run.kind ?? null,
+        evidence_provenance: evidenceProvenance,
         parent_run_id: run.parent_run_id ?? null,
         job_kind: job?.job_kind ?? run.spec?.job_kind ?? null,
         study_config: study?.config ?? null,
@@ -1205,9 +1460,55 @@ function verifyCompleteness({
     });
   }
 
-  // 4. Reconcile raw ledger events independently against raw runs & jobs
+  // 4. Reconcile raw ledger events independently against raw runs, jobs, and autonomous dispatch events (H9)
+  const jobById = new Map(relevantJobs.map(j => [j.id, j]));
+  const reconciledRunIdSet = new Set([...trainingRunIdSet, ...protectedRunIdSet]);
+
   const missingEventRunIds = new Set();
   const missingEventJobIds = new Set();
+
+  // Per-study autonomous dispatch reconciliation buckets
+  const dispatchIssuesByStudy = new Map();
+  const getStudyBucket = sid => {
+    const key = typeof sid === 'string' && sid.trim() ? sid.trim() : 'unknown';
+    if (!dispatchIssuesByStudy.has(key)) {
+      dispatchIssuesByStudy.set(key, {
+        missingRuns: new Set(),
+        unreconciledRuns: new Set(),
+        missingJobs: new Set(),
+        mismatchedJobRuns: 0,
+        malformedEvents: 0,
+      });
+    }
+    return dispatchIssuesByStudy.get(key);
+  };
+
+  const checkDispatchedRun = (bucket, runId) => {
+    if (typeof runId !== 'string' || !runId.trim()) {
+      bucket.malformedEvents++;
+      return;
+    }
+    const cleanRunId = runId.trim();
+    if (!rawRunIdSet.has(cleanRunId)) {
+      bucket.missingRuns.add(cleanRunId);
+    } else if (!reconciledRunIdSet.has(cleanRunId)) {
+      bucket.unreconciledRuns.add(cleanRunId);
+    }
+  };
+
+  const checkDispatchedJob = (bucket, jobId, expectedRunId) => {
+    if (typeof jobId !== 'string' || !jobId.trim()) {
+      bucket.malformedEvents++;
+      return;
+    }
+    const cleanJobId = jobId.trim();
+    if (!relevantJobIdSet.has(cleanJobId)) {
+      bucket.missingJobs.add(cleanJobId);
+    } else if (expectedRunId && jobById.get(cleanJobId)?.run_id !== expectedRunId) {
+      bucket.mismatchedJobRuns++;
+    }
+  };
+
   for (const evt of relevantEvents) {
     if (typeof evt.type !== 'string' || typeof evt.aggregate_id !== 'string') continue;
     if (evt.type.startsWith('run.') && !rawRunIdSet.has(evt.aggregate_id)) {
@@ -1216,7 +1517,45 @@ function verifyCompleteness({
     if (evt.type.startsWith('job.') && !relevantJobIdSet.has(evt.aggregate_id)) {
       missingEventJobIds.add(evt.aggregate_id);
     }
+
+    if (evt.type === 'auto_mode.job_dispatched' || evt.type === 'auto_mode.checkpoint_eval_dispatched') {
+      const payload = isObject(evt.payload) ? evt.payload : {};
+      const eventStudyId = typeof payload.study_id === 'string' && payload.study_id.trim()
+        ? payload.study_id.trim()
+        : evt.aggregate_id;
+      const bucket = getStudyBucket(eventStudyId);
+      const runId = typeof payload.run_id === 'string' && payload.run_id.trim() ? payload.run_id.trim() : null;
+      const jobId = typeof payload.job_id === 'string' && payload.job_id.trim() ? payload.job_id.trim() : null;
+      checkDispatchedRun(bucket, runId);
+      checkDispatchedJob(bucket, jobId, runId);
+    } else if (evt.type === 'auto_mode.turn_completed' || evt.type === 'auto_mode.turn_complete') {
+      const payload = isObject(evt.payload) ? evt.payload : {};
+      const eventStudyId = typeof payload.study_id === 'string' && payload.study_id.trim()
+        ? payload.study_id.trim()
+        : evt.aggregate_id;
+      const bucket = getStudyBucket(eventStudyId);
+      if (Array.isArray(payload.dispatched_run_ids)) {
+        for (const runId of payload.dispatched_run_ids) {
+          checkDispatchedRun(bucket, runId);
+        }
+      }
+      if (Array.isArray(payload.dispatched_runs)) {
+        for (const item of payload.dispatched_runs) {
+          if (typeof item === 'string') {
+            checkDispatchedRun(bucket, item);
+          } else if (isObject(item)) {
+            const runId = typeof item.run_id === 'string' && item.run_id.trim() ? item.run_id.trim() : null;
+            const jobId = typeof item.job_id === 'string' && item.job_id.trim() ? item.job_id.trim() : null;
+            checkDispatchedRun(bucket, runId);
+            if (item.job_id !== undefined) checkDispatchedJob(bucket, jobId, runId);
+          } else {
+            bucket.malformedEvents++;
+          }
+        }
+      }
+    }
   }
+
   if (missingEventRunIds.size > 0) {
     discrepancies.push({
       kind: 'event_run_missing_from_runs',
@@ -1230,6 +1569,49 @@ function verifyCompleteness({
       count: missingEventJobIds.size,
       message: `${missingEventJobIds.size} job event aggregate(s) have no corresponding record in jobs table`,
     });
+  }
+
+  for (const [studyId, bucket] of dispatchIssuesByStudy) {
+    if (bucket.missingRuns.size > 0) {
+      discrepancies.push({
+        kind: 'dispatch_event_run_missing_from_runs',
+        study_id: studyId,
+        count: bucket.missingRuns.size,
+        message: `Study '${studyId}' has ${bucket.missingRuns.size} autonomous dispatch event(s) referencing nonexistent run(s) not in runs table`,
+      });
+    }
+    if (bucket.unreconciledRuns.size > 0) {
+      discrepancies.push({
+        kind: 'dispatch_event_run_missing_from_reconciled',
+        study_id: studyId,
+        count: bucket.unreconciledRuns.size,
+        message: `Study '${studyId}' has ${bucket.unreconciledRuns.size} autonomous dispatch event(s) missing from reconciled execution set`,
+      });
+    }
+    if (bucket.missingJobs.size > 0) {
+      discrepancies.push({
+        kind: 'dispatch_event_job_missing_from_jobs',
+        study_id: studyId,
+        count: bucket.missingJobs.size,
+        message: `Study '${studyId}' has ${bucket.missingJobs.size} autonomous dispatch event(s) referencing nonexistent job(s) not in jobs table`,
+      });
+    }
+    if (bucket.mismatchedJobRuns > 0) {
+      discrepancies.push({
+        kind: 'dispatch_event_job_run_mismatch',
+        study_id: studyId,
+        count: bucket.mismatchedJobRuns,
+        message: `Study '${studyId}' has ${bucket.mismatchedJobRuns} autonomous dispatch event(s) where job.run_id does not match payload.run_id`,
+      });
+    }
+    if (bucket.malformedEvents > 0) {
+      discrepancies.push({
+        kind: 'dispatch_event_malformed_payload',
+        study_id: studyId,
+        count: bucket.malformedEvents,
+        message: `Study '${studyId}' has ${bucket.malformedEvents} autonomous dispatch event(s) with missing or invalid run_id/job_id`,
+      });
+    }
   }
 
   // 5. Reconcile --register entries independently against raw runs and each other
@@ -1396,7 +1778,7 @@ function verifyComparability(ledgerAttempts, studies) {
         }
       }
 
-      // Per-run observed step budgets (H10)
+      // Per-run observed step budgets from verified evidence ONLY (H10: never spec.parameters.steps)
       const isCompletedRun = internal?.run_status === 'completed' || a.outcome === 'verified';
       const steps = internal?.observed_steps ?? null;
       if (isCompletedRun) {
@@ -1406,16 +1788,12 @@ function verifyComparability(ledgerAttempts, studies) {
             kind: 'missing_step_budget_observation',
             study_id: studyId,
             attempt_id: a.attempt_id,
-            message: `Completed attempt '${a.attempt_id}' in study '${studyId}' lacks per-run observed step budget`,
+            message: `Completed attempt '${a.attempt_id}' in study '${studyId}' lacks verified per-run observed step budget`,
           });
         } else {
           stepBudgets.add(steps);
           allStepBudgets.add(steps);
         }
-      } else if (steps !== null && internal?.observed_steps_source === 'spec_parameters') {
-        // Configured step budget on non-completed runs participates in budget check
-        stepBudgets.add(steps);
-        allStepBudgets.add(steps);
       }
 
       // Timeouts
@@ -1754,11 +2132,12 @@ function verifyCheckpointBytes(projectRoot, cp, attemptId, sourceLabel) {
   }
 }
 
-function hasRecordedEvalPeek(evalPeeks, runId, splitRole, splitDigest) {
-  if (!splitRole || !splitDigest) return false;
+function hasRecordedEvalPeek(evalPeeks, runId, datasetVersion, splitRole, splitDigest) {
+  if (!datasetVersion || !splitRole || !splitDigest) return false;
   const targetRole = splitRole.toLowerCase();
   return evalPeeks.some(
     p =>
+      p.dataset_version === datasetVersion &&
       p.split_digest === splitDigest &&
       p.split_role === targetRole &&
       p.peek_count >= 1 &&
@@ -1781,7 +2160,8 @@ function verifyCheckpointIntegrity({
 
   const attemptByRunId = new Map(ledgerAttempts.map(a => [a._internal.run_id, a]));
   const rawRunById = new Map(rawRuns.map(r => [r.id, r]));
-  const { list: frozenFinalists, byRunId: frozenByRunId, studiesWithFinalists } = extractFrozenFinalists(studies);
+  const { list: frozenFinalists, byRunId: frozenByRunId, byStudyId: frozenByStudyId, studiesWithFinalists } =
+    extractFrozenFinalists(studies);
 
   // Track already-verified checkpoint (run_id + sha256 + path) to avoid redundant disk reads
   const verifiedCheckpointCache = new Map();
@@ -1812,6 +2192,16 @@ function verifyCheckpointIntegrity({
     }
 
     for (const cp of finalist.checkpoints) {
+      if (cp.run_id && cp.run_id !== finalist.run_id) {
+        discrepancies.push({
+          kind: 'frozen_finalist_checkpoint_run_mismatch',
+          attempt_id: labelId,
+          study_id: finalist.study_id,
+          message: `Frozen finalist '${labelId}' checkpoint belongs to a different run`,
+        });
+        if (linkedAttempt) affectedAttemptIds.add(linkedAttempt.attempt_id);
+        continue;
+      }
       const res = checkCp(cp, labelId, 'frozen_finalist');
       if (!res.ok && linkedAttempt) affectedAttemptIds.add(linkedAttempt.attempt_id);
     }
@@ -1822,186 +2212,355 @@ function verifyCheckpointIntegrity({
     const internal = a._internal;
     const runCheckpoints = [...(internal.checkpoints ?? [])];
     if (isObject(internal.checkpoint_ref)) runCheckpoints.push(internal.checkpoint_ref);
-    const finalist = frozenByRunId.get(internal.run_id) ?? null;
+    const studyFreeze = internal.study_id ? (frozenByStudyId.get(internal.study_id) ?? null) : null;
+    const finalist = studyFreeze ? (studyFreeze.byRunId.get(internal.run_id) ?? null) : null;
     const finalistCheckpoints = finalist ? finalist.checkpoints : [];
     const finalEval = internal.final_evaluation ?? null;
 
+    const effectiveSplitRole = internal.effective_split_role ?? inferSplitRole(internal.protocol_split, internal.split_role);
+    const protectedClaim = effectiveSplitRole === 'holdout' || effectiveSplitRole === 'test' || finalEval != null;
     const hasCheckpointClaim = runCheckpoints.length > 0 || finalistCheckpoints.length > 0 || finalEval != null;
 
-    if (requireCheckpoints && a.outcome === 'verified' && !hasCheckpointClaim) {
-      discrepancies.push({
-        kind: 'missing_checkpoint_reference',
-        attempt_id: a.attempt_id,
-        message: `Verified attempt '${a.attempt_id}' has no checkpoint reference but --require-checkpoints is set`,
-      });
-      affectedAttemptIds.add(a.attempt_id);
-      continue;
+    if (requireCheckpoints && a.outcome === 'verified') {
+      if (!hasCheckpointClaim) {
+        discrepancies.push({
+          kind: 'missing_checkpoint_reference',
+          attempt_id: a.attempt_id,
+          message: `Verified attempt '${a.attempt_id}' has no checkpoint reference but --require-checkpoints is set`,
+        });
+        affectedAttemptIds.add(a.attempt_id);
+        continue;
+      }
+      if (!studyFreeze) {
+        discrepancies.push({
+          kind: 'frozen_finalists_missing',
+          attempt_id: a.attempt_id,
+          study_id: internal.study_id,
+          message: `Checkpoint-based claim for '${a.attempt_id}' requires an actual study.frozen_finalists record`,
+        });
+        affectedAttemptIds.add(a.attempt_id);
+      } else if (!finalist) {
+        discrepancies.push({
+          kind: 'finalist_not_frozen',
+          attempt_id: a.attempt_id,
+          study_id: internal.study_id,
+          message: `Verified attempt '${a.attempt_id}' is not present in study.frozen_finalists`,
+        });
+        affectedAttemptIds.add(a.attempt_id);
+      }
     }
 
-    if (!hasCheckpointClaim) continue;
+    if (!hasCheckpointClaim && !protectedClaim) continue;
 
-    const verifiedShas = new Set();
     for (const cp of runCheckpoints) {
       const res = checkCp(cp, a.attempt_id, 'run_checkpoint');
-      if (res.ok) verifiedShas.add(res.checkedEntry.expected_sha256);
-      else affectedAttemptIds.add(a.attempt_id);
+      if (!res.ok) affectedAttemptIds.add(a.attempt_id);
     }
+    const frozenVerifiedShas = new Set();
     for (const cp of finalistCheckpoints) {
       const res = checkCp(cp, a.attempt_id, 'frozen_finalist');
-      if (res.ok) verifiedShas.add(res.checkedEntry.expected_sha256);
+      if (res.ok) frozenVerifiedShas.add(res.checkedEntry.expected_sha256);
       else affectedAttemptIds.add(a.attempt_id);
     }
 
-    if (finalEval?.checkpoint_sha256) {
-      const targetSha = String(finalEval.checkpoint_sha256).toLowerCase();
-      if (!verifiedShas.has(targetSha)) {
-        // Also check parent_run_id if present
-        let parentVerified = false;
-        if (internal.parent_run_id) {
-          const parentRun = rawRunById.get(internal.parent_run_id);
-          const parentFinalist = frozenByRunId.get(internal.parent_run_id);
-          const parentCps = [
-            ...(parentFinalist?.checkpoints ?? []),
-            ...(Array.isArray(parentRun?.checkpoints) ? parentRun.checkpoints : []),
-          ];
-          const match = parentCps.find(c => typeof c?.sha256 === 'string' && c.sha256.toLowerCase() === targetSha);
-          if (match) {
-            const res = checkCp(match, a.attempt_id, 'parent_checkpoint');
-            parentVerified = res.ok;
-          }
-        }
-        if (!parentVerified) {
+    if (finalEval != null) {
+      if (!studyFreeze) {
+        discrepancies.push({
+          kind: 'frozen_finalists_missing',
+          attempt_id: a.attempt_id,
+          study_id: internal.study_id,
+          message: `Final evaluation claim for '${a.attempt_id}' requires an actual study.frozen_finalists record`,
+        });
+        affectedAttemptIds.add(a.attempt_id);
+      } else if (finalEval.checkpoint_sha256) {
+        const targetSha = String(finalEval.checkpoint_sha256).trim().toLowerCase();
+        const boundFinalist = finalist ?? (internal.parent_run_id ? (studyFreeze.byRunId.get(internal.parent_run_id) ?? null) : null);
+        if (!boundFinalist) {
           discrepancies.push({
-            kind: 'final_evaluation_checkpoint_unbound',
+            kind: 'final_eval_parent_not_frozen',
             attempt_id: a.attempt_id,
-            expected_sha256: targetSha,
-            source: 'final_evaluation',
-            message: `Final evaluation for '${a.attempt_id}' references checkpoint ${targetSha} not verified against run or parent checkpoints`,
+            study_id: internal.study_id,
+            message: `Final evaluation for '${a.attempt_id}' is not bound to an entry in study.frozen_finalists`,
           });
           affectedAttemptIds.add(a.attempt_id);
+        } else {
+          const frozenCps = boundFinalist.checkpoints;
+          const selectedSha = frozenCps.length === 1 && typeof frozenCps[0]?.sha256 === 'string'
+            ? frozenCps[0].sha256.trim().toLowerCase()
+            : null;
+          if (!selectedSha || targetSha !== selectedSha || !frozenVerifiedShas.has(targetSha)) {
+            let parentVerified = false;
+            if (selectedSha && targetSha === selectedSha && frozenCps[0]) {
+              const res = checkCp(frozenCps[0], a.attempt_id, 'frozen_finalist');
+              parentVerified = res.ok;
+            }
+            if (!parentVerified) {
+              discrepancies.push({
+                kind: 'final_evaluation_checkpoint_unbound',
+                attempt_id: a.attempt_id,
+                expected_sha256: targetSha,
+                source: 'final_evaluation',
+                message: `Final evaluation for '${a.attempt_id}' checkpoint_sha256 does not match the exact frozen finalist checkpoint`,
+              });
+              affectedAttemptIds.add(a.attempt_id);
+            }
+          }
         }
       }
     }
 
-    const splitRole = internal.split_role ? String(internal.split_role).toLowerCase() : null;
     const splitDigest = internal.split_digest ?? null;
-    const protectedClaim = isProtectedSplit(splitRole, internal.protocol_split) || finalEval != null;
-
+    const datasetVersion = internal.dataset_version ?? null;
     if (hasCheckpointClaim && a.outcome === 'verified') {
-      if (!splitRole || !splitDigest) {
+      if (!internal.split_role || !splitDigest) {
         discrepancies.push({
           kind: 'missing_split_use_record',
           attempt_id: a.attempt_id,
           message: `Checkpoint-based claim for '${a.attempt_id}' lacks explicit split-use record (split_role/split_digest)`,
         });
         affectedAttemptIds.add(a.attempt_id);
-      } else if (protectedClaim && !hasRecordedEvalPeek(evalPeeks, internal.run_id, splitRole, splitDigest)) {
+      }
+    }
+    if (protectedClaim) {
+      if (!datasetVersion || !splitDigest || !hasRecordedEvalPeek(evalPeeks, internal.run_id, datasetVersion, effectiveSplitRole, splitDigest)) {
         discrepancies.push({
           kind: 'missing_eval_peek_record',
           attempt_id: a.attempt_id,
-          message: `Protected split claim for '${a.attempt_id}' lacks a matching recorded eval_peeks entry`,
+          message: `Protected split claim for '${a.attempt_id}' lacks a matching recorded eval_peeks entry for split '${effectiveSplitRole}'`,
         });
         affectedAttemptIds.add(a.attempt_id);
       }
     }
   }
 
-  // 3. Verify imported/protected final evaluation runs by following parent_run_id -> frozen finalist checkpoints + eval_peeks
+  // 3. Verify imported/protected final evaluation runs ONLY against exact frozen finalist entry + eval_peeks (H11)
   for (let i = 0; i < protectedEvalRuns.length; i++) {
     const evalRun = protectedEvalRuns[i];
     const evalLabel = `protected-eval-${String(i + 1).padStart(3, '0')}`;
     const parentRunId = evalRun.parent_run_id ?? null;
     const parentAttempt = parentRunId ? (attemptByRunId.get(parentRunId) ?? null) : null;
     const parentRun = parentRunId ? (rawRunById.get(parentRunId) ?? null) : null;
-    const parentFinalist = parentRunId ? (frozenByRunId.get(parentRunId) ?? null) : null;
+    const labelForCheck = parentAttempt ? parentAttempt.attempt_id : evalLabel;
+    const studyFreeze = evalRun.study_id ? (frozenByStudyId.get(evalRun.study_id) ?? null) : null;
 
     const markEvalFailure = () => {
-      if (parentAttempt) affectedAttemptIds.add(parentAttempt.attempt_id);
+      if (parentAttempt) {
+        affectedAttemptIds.add(parentAttempt.attempt_id);
+      } else if (evalRun.study_id) {
+        // When parent_run_id is missing/unresolvable, downgrade frozen finalists in the same study
+        for (const a of ledgerAttempts) {
+          if (a._internal.study_id === evalRun.study_id && frozenByRunId.has(a._internal.run_id)) {
+            affectedAttemptIds.add(a.attempt_id);
+          }
+        }
+      }
     };
 
-    // Follow parent_run_id
+    // 3a. Require actual study.frozen_finalists / study.finalists record (NEVER pass when missing!)
+    if (!evalRun.study_id || !studyFreeze || !studiesWithFinalists.has(evalRun.study_id)) {
+      discrepancies.push({
+        kind: 'frozen_finalists_missing',
+        attempt_id: labelForCheck,
+        study_id: evalRun.study_id ?? null,
+        message: `Protected evaluation '${evalLabel}' requires an actual study.frozen_finalists record`,
+      });
+      markEvalFailure();
+    }
+
+    // 3b. Follow parent_run_id and verify exact frozen finalist entry
     if (!parentRunId || !parentRun) {
       discrepancies.push({
         kind: 'final_eval_parent_missing',
-        attempt_id: parentAttempt ? parentAttempt.attempt_id : evalLabel,
+        attempt_id: labelForCheck,
         message: `Protected evaluation '${evalLabel}' lacks a valid parent_run_id in the ledger`,
       });
       markEvalFailure();
     } else {
-      if (evalRun.study_id && studiesWithFinalists.has(evalRun.study_id) && !parentFinalist) {
+      if (parentRun.study_id !== evalRun.study_id) {
+        discrepancies.push({
+          kind: 'final_eval_study_mismatch',
+          attempt_id: labelForCheck,
+          study_id: evalRun.study_id ?? null,
+          message: `Protected evaluation '${evalLabel}' study_id does not match parent run study_id`,
+        });
+        markEvalFailure();
+      }
+
+      const parentFinalist = studyFreeze ? (studyFreeze.byRunId.get(parentRunId) ?? null) : null;
+      if (studyFreeze && !parentFinalist) {
         discrepancies.push({
           kind: 'final_eval_parent_not_frozen',
-          attempt_id: parentAttempt ? parentAttempt.attempt_id : evalLabel,
+          attempt_id: labelForCheck,
           study_id: evalRun.study_id,
           message: `Protected evaluation '${evalLabel}' parent run is not in study frozen finalists`,
         });
         markEvalFailure();
-      }
-
-      const candidateCheckpoints = [
-        ...(parentFinalist?.checkpoints ?? []),
-        ...(Array.isArray(parentRun.checkpoints) ? parentRun.checkpoints : []),
-        ...(isObject(evalRun.spec?.checkpoint_ref) ? [evalRun.spec.checkpoint_ref] : []),
-        ...(Array.isArray(evalRun.checkpoints) ? evalRun.checkpoints : []),
-      ];
-
-      const targetSha =
-        (typeof evalRun.final_evaluation?.checkpoint_sha256 === 'string' && evalRun.final_evaluation.checkpoint_sha256.trim())
-          ? evalRun.final_evaluation.checkpoint_sha256.trim().toLowerCase()
-          : (typeof evalRun.spec?.checkpoint_ref?.sha256 === 'string'
-            ? evalRun.spec.checkpoint_ref.sha256.trim().toLowerCase()
-            : null);
-
-      const labelForCheck = parentAttempt ? parentAttempt.attempt_id : evalLabel;
-
-      if (candidateCheckpoints.length === 0) {
-        discrepancies.push({
-          kind: 'final_eval_parent_checkpoint_missing',
-          attempt_id: labelForCheck,
-          message: `Protected evaluation '${evalLabel}' parent run has no checkpoint reference on disk`,
-        });
-        markEvalFailure();
-      } else if (targetSha) {
-        const matching = candidateCheckpoints.filter(
-          c => typeof c?.sha256 === 'string' && c.sha256.toLowerCase() === targetSha
-        );
-        if (matching.length === 0) {
+      } else if (parentFinalist) {
+        // Verify study_id, protocol_epoch, source_digest, seed, dataset against exact frozen finalist entry
+        const frozenEpoch = parentFinalist.protocol_epoch ?? studyFreeze.protocol_epoch ?? 1;
+        const evalEpoch = evalRun.protocol_epoch ?? 1;
+        const parentEpoch = parentRun.protocol_epoch ?? 1;
+        if (evalEpoch !== frozenEpoch || parentEpoch !== frozenEpoch) {
           discrepancies.push({
-            kind: 'final_evaluation_checkpoint_unbound',
+            kind: 'final_eval_protocol_epoch_mismatch',
             attempt_id: labelForCheck,
-            expected_sha256: targetSha,
-            source: 'final_evaluation',
-            message: `Protected evaluation '${evalLabel}' checkpoint_sha256 is not bound to frozen parent checkpoints`,
+            study_id: evalRun.study_id,
+            message: `Protected evaluation '${evalLabel}' protocol_epoch does not match frozen finalist epoch`,
+          });
+          markEvalFailure();
+        }
+
+        const frozenSourceDigest = parentFinalist.source_digest;
+        const evalSourceDigest =
+          (typeof evalRun.final_evaluation?.source_digest === 'string' && evalRun.final_evaluation.source_digest.trim())
+            ? evalRun.final_evaluation.source_digest.trim()
+            : (typeof evalRun.provenance?.source_digest === 'string' && evalRun.provenance.source_digest.trim()
+              ? evalRun.provenance.source_digest.trim()
+              : null);
+        const parentSourceDigest =
+          typeof parentRun.provenance?.source_digest === 'string' && parentRun.provenance.source_digest.trim()
+            ? parentRun.provenance.source_digest.trim()
+            : null;
+        if (
+          !frozenSourceDigest ||
+          evalSourceDigest !== frozenSourceDigest ||
+          parentSourceDigest !== frozenSourceDigest ||
+          (typeof evalRun.provenance?.source_digest === 'string' &&
+            evalRun.provenance.source_digest.trim() &&
+            evalRun.provenance.source_digest.trim() !== frozenSourceDigest)
+        ) {
+          discrepancies.push({
+            kind: 'final_eval_source_digest_mismatch',
+            attempt_id: labelForCheck,
+            study_id: evalRun.study_id,
+            message: `Protected evaluation '${evalLabel}' source_digest does not match frozen finalist source_digest`,
+          });
+          markEvalFailure();
+        }
+
+        const frozenSeed = parentFinalist.seed ?? null;
+        const evalSeed = evalRun.spec?.seed ?? null;
+        const parentSeed = parentRun.spec?.seed ?? null;
+        if (evalSeed !== frozenSeed || parentSeed !== frozenSeed) {
+          discrepancies.push({
+            kind: 'final_eval_seed_mismatch',
+            attempt_id: labelForCheck,
+            study_id: evalRun.study_id,
+            message: `Protected evaluation '${evalLabel}' seed does not match frozen finalist seed`,
+          });
+          markEvalFailure();
+        }
+
+        const parentDataset = typeof parentRun.spec?.protocol?.dataset === 'string' && parentRun.spec.protocol.dataset.trim()
+          ? parentRun.spec.protocol.dataset.trim()
+          : null;
+        const evalDataset = typeof evalRun.spec?.protocol?.dataset === 'string' && evalRun.spec.protocol.dataset.trim()
+          ? evalRun.spec.protocol.dataset.trim()
+          : null;
+        if (!parentDataset || !evalDataset || evalDataset !== parentDataset) {
+          discrepancies.push({
+            kind: 'final_eval_dataset_mismatch',
+            attempt_id: labelForCheck,
+            study_id: evalRun.study_id,
+            message: `Protected evaluation '${evalLabel}' dataset does not match frozen parent dataset`,
+          });
+          markEvalFailure();
+        }
+
+        // Verify ONLY against the exact frozen finalist selected checkpoint(s) --
+        // NEVER accept lower-step parent checkpoints or the import's own checkpoint list!
+        const frozenCheckpoints = parentFinalist.checkpoints;
+        const distinctFrozenShas = new Set(
+          frozenCheckpoints
+            .map(c => (typeof c?.sha256 === 'string' ? c.sha256.trim().toLowerCase() : ''))
+            .filter(Boolean)
+        );
+
+        const finalEvalSha =
+          typeof evalRun.final_evaluation?.checkpoint_sha256 === 'string' && evalRun.final_evaluation.checkpoint_sha256.trim()
+            ? evalRun.final_evaluation.checkpoint_sha256.trim().toLowerCase()
+            : null;
+        const specRefSha =
+          typeof evalRun.spec?.checkpoint_ref?.sha256 === 'string' && evalRun.spec.checkpoint_ref.sha256.trim()
+            ? evalRun.spec.checkpoint_ref.sha256.trim().toLowerCase()
+            : null;
+        const claimedSha = finalEvalSha ?? specRefSha;
+
+        if (frozenCheckpoints.length === 0 || distinctFrozenShas.size === 0) {
+          discrepancies.push({
+            kind: 'final_eval_frozen_checkpoint_missing',
+            attempt_id: labelForCheck,
+            study_id: evalRun.study_id,
+            message: `Protected evaluation '${evalLabel}' frozen finalist entry has no selected checkpoint`,
+          });
+          markEvalFailure();
+        } else if (distinctFrozenShas.size > 1) {
+          discrepancies.push({
+            kind: 'frozen_finalist_ambiguous_checkpoints',
+            attempt_id: labelForCheck,
+            study_id: evalRun.study_id,
+            message: `Frozen finalist for '${evalLabel}' has ambiguous distinct checkpoint hashes`,
           });
           markEvalFailure();
         } else {
-          for (const cp of matching) {
-            const res = checkCp(cp, labelForCheck, 'frozen_parent_checkpoint');
-            if (!res.ok) markEvalFailure();
+          const [selectedFrozenSha] = [...distinctFrozenShas];
+          if (finalEvalSha && specRefSha && finalEvalSha !== specRefSha) {
+            discrepancies.push({
+              kind: 'final_evaluation_checkpoint_unbound',
+              attempt_id: labelForCheck,
+              expected_sha256: claimedSha,
+              source: 'final_evaluation',
+              message: `Protected evaluation '${evalLabel}' has conflicting checkpoint_sha256 references`,
+            });
+            markEvalFailure();
+          } else if (!claimedSha || claimedSha !== selectedFrozenSha) {
+            discrepancies.push({
+              kind: 'final_evaluation_checkpoint_unbound',
+              attempt_id: labelForCheck,
+              expected_sha256: claimedSha,
+              source: 'final_evaluation',
+              message: `Protected evaluation '${evalLabel}' checkpoint_sha256 does not match the exact frozen finalist selected checkpoint`,
+            });
+            markEvalFailure();
+          } else {
+            for (const cp of frozenCheckpoints) {
+              if (cp.run_id && cp.run_id !== parentRunId) {
+                discrepancies.push({
+                  kind: 'frozen_finalist_checkpoint_run_mismatch',
+                  attempt_id: labelForCheck,
+                  study_id: evalRun.study_id,
+                  message: `Frozen finalist checkpoint for '${evalLabel}' belongs to a different run`,
+                });
+                markEvalFailure();
+                continue;
+              }
+              const res = checkCp(cp, labelForCheck, 'frozen_finalist');
+              if (!res.ok) markEvalFailure();
+            }
           }
-        }
-      } else {
-        for (const cp of candidateCheckpoints) {
-          const res = checkCp(cp, labelForCheck, 'frozen_parent_checkpoint');
-          if (!res.ok) markEvalFailure();
         }
       }
     }
 
-    // Require explicit split-use record AND recorded eval_peeks entry for protected split claims
+    // 3c. Require explicit split-use record AND matching eval_peeks for exact dataset_version + split_digest + protected split_role
     const splitRole = inferSplitRole(evalRun.spec?.protocol?.split, evalRun.spec?.split_role);
-    const splitDigest = evalRun.spec?.split_digest ?? null;
-    if (!evalRun.spec?.split_role || !splitDigest) {
+    const splitDigest = typeof evalRun.spec?.split_digest === 'string' && evalRun.spec.split_digest.trim()
+      ? evalRun.spec.split_digest.trim()
+      : null;
+    const datasetVersion = typeof evalRun.spec?.protocol?.dataset === 'string' && evalRun.spec.protocol.dataset.trim()
+      ? evalRun.spec.protocol.dataset.trim()
+      : null;
+    if (!splitDigest || !datasetVersion || (splitRole !== 'holdout' && splitRole !== 'test')) {
       discrepancies.push({
         kind: 'missing_split_use_record',
-        attempt_id: parentAttempt ? parentAttempt.attempt_id : evalLabel,
-        message: `Protected evaluation '${evalLabel}' lacks explicit split_role/split_digest`,
+        attempt_id: labelForCheck,
+        message: `Protected evaluation '${evalLabel}' lacks explicit protected split_role/split_digest/dataset_version`,
       });
       markEvalFailure();
-    } else if (!hasRecordedEvalPeek(evalPeeks, evalRun.id, splitRole, splitDigest)) {
+    } else if (!hasRecordedEvalPeek(evalPeeks, evalRun.id, datasetVersion, splitRole, splitDigest)) {
       discrepancies.push({
         kind: 'missing_eval_peek_record',
-        attempt_id: parentAttempt ? parentAttempt.attempt_id : evalLabel,
+        attempt_id: labelForCheck,
         message: `Protected evaluation '${evalLabel}' lacks a recorded eval_peeks entry for split '${splitRole}'`,
       });
       markEvalFailure();
@@ -2080,6 +2639,7 @@ export function scanForLeaks(payload) {
     /\bgh[pousr]_[A-Za-z0-9]{20,}\b/g,
     /\bBearer\s+[A-Za-z0-9._-]{12,}\b/g,
     /-----BEGIN [A-Z ]*PRIVATE KEY-----/g,
+    /(?:s3|gs|https?|ftp):\/\/[^\s"'`<>]*[?&](?:token|secret|key|password|auth|sig|signature)=[^\s"'`<>]+/gi,
   ];
   for (const pattern of secretValuePatterns) {
     const matches = json.match(pattern);
@@ -2125,13 +2685,14 @@ export function exportAttempts(options) {
     studyId = null,
     requireCheckpoints = false,
     projectRoot = null,
+    onAfterDbCopy = null,
   } = options;
 
   const dbPath = resolveLedgerPath(ledgerPath);
   const root = resolveProjectRootFromDb(dbPath, projectRoot);
   const registerEntries = loadRegister(registerPath);
 
-  const handle = openLedgerReadOnly(dbPath);
+  const handle = openLedgerReadOnly(dbPath, { onAfterDbCopy });
   const { db, snapshotMode } = handle;
 
   let schemaVersion;
@@ -2395,6 +2956,14 @@ function main() {
   }
 
   try {
+    // C2: Guard --out against raw resolved inputs BEFORE opening or writing anything
+    if (opts.outPath) {
+      validateOutPath(opts.outPath, {
+        dbPath: resolve(opts.ledgerPath),
+        registerPath: opts.registerPath ? resolve(opts.registerPath) : null,
+      });
+    }
+
     const dbPath = resolveLedgerPath(opts.ledgerPath);
     const projectRoot = resolveProjectRootFromDb(dbPath, null);
     const outGuardContext = {
@@ -2403,7 +2972,7 @@ function main() {
       projectRoot,
     };
 
-    // C2: Validate --out BEFORE running or writing anything
+    // C2: Validate --out against canonical resolved dbPath/projectRoot BEFORE running or writing anything
     if (opts.outPath) {
       validateOutPath(opts.outPath, outGuardContext);
     }
