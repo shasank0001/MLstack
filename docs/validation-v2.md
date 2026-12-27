@@ -215,7 +215,17 @@ The [CLI rehearsal](../packages/cli/test/r6-cli-operations.test.ts) uses a tempo
 
 The [adapter tests](../test/r6-callbacks-imports.test.ts) exercise callback-shaped inputs, synthetic TensorBoard event records and MLflow import fixtures. They cover repeated steps, invalid values, source attribution and study boundaries. The optional [Trainer benchmark](../benchmarks/r6-hf-callback.mjs) also ran against Transformers 4.57.0, Accelerate 1.13.0 and PyTorch 2.8.0 on CPU. At step 7 the Trainer logged loss 0.5 and evaluated two synthetic examples with mean squared error 2.5. The parser reduced 11 raw records to six distinct metric points, including one evaluation loss despite two callbacks.
 
-No target model was trained. The test dialog does not exercise the desktop UI. The startup VRAM fixture is an estimate. Lightning and TensorBoard were unavailable in the inspected Python environments, so the corresponding fixture results do not establish compatibility with installed framework versions.
+No target model was trained. The test dialog does not exercise the desktop UI. The startup VRAM fixture is an estimate. The original callback fixtures did not exercise installed Lightning or TensorBoard.
+
+At `deed2b1`, the [installed framework benchmark](../benchmarks/r6-lightning-tensorboard.mjs) ran in a temporary Python environment with PyTorch Lightning 2.6.6, PyTorch 2.8.0 and TensorBoard 2.20.0. Reproduce after `npm run build` with `node benchmarks/r6-lightning-tensorboard.mjs /absolute/path/to/python`. Lightning validated three synthetic CPU samples in batches of two and one. The callback recorded their weighted mean squared value of 14/3. PyTorch’s SummaryWriter wrote two values at the same validation step and a separate zero-valued tensor scalar. MLStack kept the last validation value, matched the callback result, preserved zero and recorded the event source fingerprint. Reimport returned the same imported run without creating a managed job.
+
+### Fault injection and delayed acknowledgements
+
+The [fault suite](../test/r6-fault-injection.test.ts) exercises worker loss, launch retries, malformed proposals, changed source, device exhaustion, corrupt evidence and publication failures. At `0e68f00`, two deliveries of a delayed supervisor produced one claim and exit inside the queue grace period. After reconciliation marked the job unresolved, both deliveries produced zero claims. The run remained unknown. The [daemon restart test](../packages/daemon/test/run-launch-approvals.test.ts) kills a real mock-provider daemon and verifies reattachment to a surviving job with one budget charge. The [import tests](../test/r6-callbacks-imports.test.ts) inject ENOSPC during snapshot creation and check for leftover runs, directories or split accesses. GPU exhaustion uses simulated allocation records.
+
+At `5d54b36`, `npm run check` passed and `npm test` passed all 629 tests with zero skips. The sink tests first reproduced a stale failure overwriting a later successful retry, then confirmed the fix. They also cover changed metric evidence, runner exit code 17 after dispatcher closure, deadline expiry on a fresh connection and late success after expiry. In separate processes, disabling attempt checks, evidence revision checks or deadline reconciliation caused the corresponding test to fail. The timeout assertion runs before the delayed publisher resumes.
+
+Run `node --test dist/test/r6-fault-injection.test.js dist/test/r6-callbacks-imports.test.js packages/daemon/dist/test/run-launch-approvals.test.js` after compiling the root and daemon tests. These checks cover local accounting. A lost external acknowledgement leaves remote publication uncertain.
 
 ### Clean Linux CLI rehearsal
 

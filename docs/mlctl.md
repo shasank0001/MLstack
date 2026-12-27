@@ -18,6 +18,12 @@
 | **Data & Profiles** | `mlctl dataset inspect <path> [--label <col>] [--no-cache]` (alias: `mlctl inspect`), `mlctl profile list`, `mlctl profile show [name]` |
 | **Telemetry Sinks** | `mlctl sink list`, `mlctl sink status [<run_id>]`, `mlctl sink retry <run_id> [--sink <name>]` |
 
+### Recover a missing sink acknowledgement
+
+Use `mlctl sink status "$run" --json` to inspect publication separately from process exit and metric ingestion. Each new dispatch records an attempt ID, available evidence digests and a five-minute deadline shared by its sinks. A retry supersedes the earlier attempt for the selected sink. Late replies cannot settle a newer attempt.
+
+If the publisher disappears, run `mlctl reconcile` after the deadline. It marks expired pending attempts as errors and leaves older records without a deadline untouched. It never retries an expired publication automatically. Check the external destination before using `mlctl sink retry "$run" --sink <name>`. A missing reply can mean that the external write succeeded.
+
 ### Inspect inputs and calibrate
 
 Run these commands from the project directory or pass `--project <dir>` to each one. Start with read-only inspection. You can omit the study before initializing a project.
