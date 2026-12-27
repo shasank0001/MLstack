@@ -292,17 +292,30 @@ def _decode_summary_value(buf: bytes) -> tuple[str, float] | None:
 
 
 def _decode_event(buf: bytes) -> tuple[float | None, int, list[tuple[str, float]]]:
+    """Decode a TensorBoard ``Event`` using protobuf3 ``oneof what`` last-field-wins semantics."""
     wall_time: float | None = None
     step: int = 0
-    scalars: list[tuple[str, float]] = []
+    active_what: str | None = None
+    summary_chunks: list[bytes] = []
 
     for field_num, wire_type, payload in _iter_proto_fields(buf):
         if field_num == 1 and wire_type == 1:  # double wall_time
             wall_time = float(struct.unpack("<d", payload)[0])
         elif field_num == 2 and wire_type == 0:  # int64 step
             step = _to_int64(payload)
-        elif field_num == 5 and wire_type == 2:  # Summary summary
-            for sf, sw, sp in _iter_proto_fields(payload):
+        elif field_num == 5 and wire_type == 2:  # oneof what: Summary summary
+            if active_what != "summary":
+                summary_chunks.clear()
+            active_what = "summary"
+            summary_chunks.append(payload)
+        elif field_num in (3, 4, 6, 7, 8, 9) and wire_type == 2:  # other oneof what fields
+            active_what = "other"
+            summary_chunks.clear()
+
+    scalars: list[tuple[str, float]] = []
+    if active_what == "summary" and summary_chunks:
+        for chunk in summary_chunks:
+            for sf, sw, sp in _iter_proto_fields(chunk):
                 if sf == 1 and sw == 2:  # repeated Summary.Value value
                     decoded = _decode_summary_value(sp)
                     if decoded is not None:

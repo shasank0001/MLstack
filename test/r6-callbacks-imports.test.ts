@@ -1120,6 +1120,162 @@ test('R6 Item 2 (H15, Neon #3/#9): mid-import ENOSPC leaves zero committed runs/
   assert.equal(store.listEvalPeeks({ split_role: 'test' })[0]?.peek_count, 1);
 });
 
+test('R6 Item 2 (Astra M3 & H15): Event oneof what follows last-field-wins, tag_map/metrics_digest conflicts fail closed, and ASCII case filenames fingerprint identically across TS and Python', async t => {
+  // 1. M3: Event oneof what last-field-wins semantics across fields 3..9
+  const eventOneofDir = makeTempDir(t, 'mlstack-r6-tb-event-oneof-');
+  const makeSummary = (tag: string, value: number) =>
+    protoBytes(1, Buffer.concat([protoString(1, tag), protoFloat(2, value)]));
+
+  // Event A: summary scalar followed by file_version (field 3) -> summary MUST be discarded
+  const summaryThenFileVersion = Buffer.concat([
+    protoDouble(1, 1700000201.0),
+    protoInt64(2, 1),
+    protoBytes(5, makeSummary('discarded_by_file_version', 0.11)),
+    protoString(3, 'brain.Event:2'),
+  ]);
+  // Event B: summary scalar followed by log_message (field 6) -> summary MUST be discarded
+  const summaryThenLogMessage = Buffer.concat([
+    protoDouble(1, 1700000202.0),
+    protoInt64(2, 2),
+    protoBytes(5, makeSummary('discarded_by_log_message', 0.22)),
+    protoBytes(6, protoString(2, 'log text')),
+  ]);
+  // Event C: file_version (field 3) followed by summary -> summary MUST win
+  const fileVersionThenSummary = Buffer.concat([
+    protoDouble(1, 1700000203.0),
+    protoInt64(2, 3),
+    protoString(3, 'brain.Event:2'),
+    protoBytes(5, makeSummary('kept_after_file_version', 0.77)),
+  ]);
+  // Event D: summary -> file_version -> summary -> only the second summary MUST win
+  const summaryResetThenSummary = Buffer.concat([
+    protoDouble(1, 1700000204.0),
+    protoInt64(2, 4),
+    protoBytes(5, makeSummary('cleared_first_summary', 0.33)),
+    protoString(3, 'brain.Event:2'),
+    protoBytes(5, makeSummary('kept_second_summary', 0.88)),
+  ]);
+
+  writeFileSync(
+    join(eventOneofDir, 'events.out.tfevents.1'),
+    Buffer.concat([
+      encodeTfRecord(summaryThenFileVersion),
+      encodeTfRecord(summaryThenLogMessage),
+      encodeTfRecord(fileVersionThenSummary),
+      encodeTfRecord(summaryResetThenSummary),
+    ]),
+  );
+
+  const eventOneofRes = spawnSync('python3', [TB_HELPER, '--logdir', eventOneofDir], {
+    encoding: 'utf8',
+    timeout: 15000,
+  });
+  assert.equal(eventOneofRes.status, 0, `expected exit 0, stderr=${eventOneofRes.stderr}`);
+  const eventOneofParsed = JSON.parse(eventOneofRes.stdout) as {
+    metrics: Array<{ name: string; step: number; value: number }>;
+  };
+  assert.equal(eventOneofParsed.metrics.length, 2);
+  assert.equal(eventOneofParsed.metrics[0]?.name, 'kept_after_file_version');
+  assert.equal(eventOneofParsed.metrics[0]?.step, 3);
+  assert.ok(Math.abs(eventOneofParsed.metrics[0]!.value - 0.77) < 1e-6);
+  assert.equal(eventOneofParsed.metrics[1]?.name, 'kept_second_summary');
+  assert.equal(eventOneofParsed.metrics[1]?.step, 4);
+  assert.ok(Math.abs(eventOneofParsed.metrics[1]!.value - 0.88) < 1e-6);
+
+  // 2. H15a: importing tag_map {a: 'acc'} then {b: 'acc'} on the same logdir (a=0.25, b=0.75) raises a conflict error
+  const projectRoot = makeTempDir(t, 'mlstack-r6-tb-h15-proj-');
+  const mapLogdir = makeTempDir(t, 'mlstack-r6-tb-h15-map-');
+  writeFileSync(
+    join(mapLogdir, 'events.out.tfevents.1'),
+    Buffer.concat([
+      encodeFileVersionEvent(1700000300.0),
+      encodeSimpleValueEvent(1700000301.0, 1, 'a', 0.25),
+      encodeSimpleValueEvent(1700000302.0, 1, 'b', 0.75),
+    ]),
+  );
+
+  const store = new Store(projectRoot);
+  t.after(() => store.close());
+  const study = createStudy(store, 'TB H15 Study', 'Verify metric_map/metrics_digest binding and case sorting');
+
+  const firstMapped = await importTensorBoard(store, study.id, {
+    logdir: mapLogdir,
+    name: 'mapped-a-to-acc',
+    metric: 'acc',
+    direction: 'maximize',
+    protocol: { dataset: 'cifar100-v1', split: 'val', evaluation: 'top1-acc' },
+    tag_map: { a: 'acc' },
+  });
+  assert.equal(firstMapped.summary_metrics?.primary_final, 0.25);
+  const firstAttr = firstMapped.annotations?.tensorboard_import as TensorBoardImportAttribution;
+  assert.deepEqual(firstAttr.metric_map, { a: 'acc' });
+  assert.match(firstAttr.metrics_digest, /^[a-f0-9]{64}$/);
+
+  // Idempotent re-import with identical tag_map succeeds and returns existing run
+  const sameMapped = await importTensorBoard(store, study.id, {
+    logdir: mapLogdir,
+    name: 'mapped-a-to-acc-repeat',
+    metric: 'acc',
+    direction: 'maximize',
+    protocol: { dataset: 'cifar100-v1', split: 'val', evaluation: 'top1-acc' },
+    tag_map: { a: 'acc' },
+  });
+  assert.equal(sameMapped.id, firstMapped.id);
+
+  // Re-importing with conflicting tag_map {b: 'acc'} MUST reject instead of returning acc=0.25
+  await assert.rejects(
+    () =>
+      importTensorBoard(store, study.id, {
+        logdir: mapLogdir,
+        name: 'mapped-b-to-acc',
+        metric: 'acc',
+        direction: 'maximize',
+        protocol: { dataset: 'cifar100-v1', split: 'val', evaluation: 'top1-acc' },
+        tag_map: { b: 'acc' },
+      }),
+    /conflicts with existing immutable binding.*metric_map.*metrics_digest/i,
+  );
+  assert.equal(store.runsForStudy(study.id).length, 1);
+
+  // 3. H15b: logdir with both events.out.tfevents.1.A and events.out.tfevents.1.a sorts identically in TS & Python and imports cleanly
+  const caseDir = makeTempDir(t, 'mlstack-r6-tb-h15-case-');
+  writeFileSync(
+    join(caseDir, 'events.out.tfevents.1.A'),
+    Buffer.concat([
+      encodeFileVersionEvent(1700000400.0),
+      encodeSimpleValueEvent(1700000401.0, 1, 'val_acc', 0.61),
+    ]),
+  );
+  writeFileSync(
+    join(caseDir, 'events.out.tfevents.1.a'),
+    Buffer.concat([
+      encodeFileVersionEvent(1700000402.0),
+      encodeSimpleValueEvent(1700000403.0, 2, 'val_acc', 0.89),
+    ]),
+  );
+
+  const tsFp = computeTensorBoardLogdirFingerprint(caseDir);
+  const pyOut = await readTensorBoardLogdir(caseDir);
+  assert.deepEqual(tsFp.files, ['events.out.tfevents.1.A', 'events.out.tfevents.1.a']);
+  assert.deepEqual(pyOut.files, ['events.out.tfevents.1.A', 'events.out.tfevents.1.a']);
+  assert.equal(tsFp.fingerprint, pyOut.logdir_fingerprint);
+
+  const caseRun = await importTensorBoard(store, study.id, {
+    logdir: caseDir,
+    name: 'case-sorted-tb-import',
+    metric: 'val_acc',
+    direction: 'maximize',
+    protocol: { dataset: 'cifar100-v1', split: 'val', evaluation: 'top1-acc' },
+  });
+  assert.equal(caseRun.kind, 'imported');
+  assert.ok(Math.abs((caseRun.summary_metrics?.primary_final ?? 0) - 0.89) < 1e-6);
+  const caseAttr = caseRun.annotations?.tensorboard_import as TensorBoardImportAttribution;
+  assert.equal(caseAttr.logdir_fingerprint, tsFp.fingerprint);
+  assert.equal(caseAttr.metric_map, null);
+  assert.match(caseAttr.metrics_digest, /^[a-f0-9]{64}$/);
+  assert.deepEqual(caseAttr.files, ['events.out.tfevents.1.A', 'events.out.tfevents.1.a']);
+});
+
 // ---------------------------------------------------------------------------
 // 5. MLflow provenance-preserving import with repeated steps & source attribution
 // ---------------------------------------------------------------------------

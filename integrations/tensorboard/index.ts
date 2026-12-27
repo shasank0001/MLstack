@@ -84,6 +84,8 @@ export interface TensorBoardImportAttribution {
   raw_metric_count: number;
   deduplicated_metric_count: number;
   repeated_step_count: number;
+  metric_map: Record<string, string> | null;
+  metrics_digest: string;
   captured_at: string;
   previous_snapshot_id?: string;
   source_digest?: string;
@@ -227,8 +229,39 @@ function assertSafeMlstackRunsState(store: Store): string {
   return runsDir;
 }
 
+function compareCodePoints(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function normalizeMetricMap(tagMap?: Record<string, string>): Record<string, string> | null {
+  if (!tagMap) return null;
+  const keys = Object.keys(tagMap).sort(compareCodePoints);
+  if (keys.length === 0) return null;
+  const normalized: Record<string, string> = {};
+  for (const key of keys) {
+    const raw = tagMap[key];
+    if (typeof raw !== 'string') {
+      throw new Error(`TensorBoard tag_map value for ${key} must be a string`);
+    }
+    normalized[key] = raw.trim();
+  }
+  return normalized;
+}
+
+function computeMetricsDigest(metrics: MetricPoint[]): string {
+  const canonical = [...metrics]
+    .sort((a, b) => compareCodePoints(a.name, b.name) || a.step - b.step)
+    .map(point => ({
+      name: point.name,
+      step: point.step,
+      value: Object.is(point.value, -0) ? 0 : point.value,
+      ...(point.timestamp !== undefined ? { timestamp: point.timestamp } : {}),
+    }));
+  return createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
+}
+
 function collectEventFilesStrict(rootDir: string, currentDir = rootDir): { rel: string; full: string }[] {
-  const entries = readdirSync(currentDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+  const entries = readdirSync(currentDir, { withFileTypes: true }).sort((a, b) => compareCodePoints(a.name, b.name));
   const found: { rel: string; full: string }[] = [];
   for (const entry of entries) {
     const full = join(currentDir, entry.name);
@@ -244,7 +277,7 @@ function collectEventFilesStrict(rootDir: string, currentDir = rootDir): { rel: 
       found.push({ rel, full });
     }
   }
-  found.sort((a, b) => a.rel.localeCompare(b.rel));
+  found.sort((a, b) => compareCodePoints(a.rel, b.rel));
   return found;
 }
 
@@ -484,6 +517,8 @@ interface ExpectedDuplicateBinding {
   protocol_epoch: number;
   source_digest?: string;
   checkpoint_sha256?: string;
+  metric_map: Record<string, string> | null;
+  metrics_digest: string;
 }
 
 function assertDuplicateBindingMatches(existing: Run, expected: ExpectedDuplicateBinding): void {
@@ -491,6 +526,12 @@ function assertDuplicateBindingMatches(existing: Run, expected: ExpectedDuplicat
   const existingRole = evaluationRole(existing.spec);
   const existingSourceDigest = existing.final_evaluation?.source_digest ?? existingAttr?.source_digest ?? null;
   const existingCheckpoint = existing.final_evaluation?.checkpoint_sha256 ?? existingAttr?.checkpoint_sha256 ?? null;
+  const existingMetricMap =
+    existingAttr?.metric_map && typeof existingAttr.metric_map === 'object' && !Array.isArray(existingAttr.metric_map)
+      ? normalizeMetricMap(existingAttr.metric_map)
+      : null;
+  const existingMetricsDigest =
+    typeof existingAttr?.metrics_digest === 'string' ? existingAttr.metrics_digest : null;
   const mismatches: string[] = [];
 
   if (existing.spec.metric !== expected.metric) mismatches.push('metric');
@@ -507,6 +548,8 @@ function assertDuplicateBindingMatches(existing: Run, expected: ExpectedDuplicat
   if ((existing.protocol_epoch ?? 1) !== expected.protocol_epoch) mismatches.push('protocol_epoch');
   if (existingSourceDigest !== (expected.source_digest ?? null)) mismatches.push('source_digest');
   if (existingCheckpoint !== (expected.checkpoint_sha256 ?? null)) mismatches.push('checkpoint_sha256');
+  if (JSON.stringify(existingMetricMap) !== JSON.stringify(expected.metric_map)) mismatches.push('metric_map');
+  if (existingMetricsDigest !== expected.metrics_digest) mismatches.push('metrics_digest');
 
   if (mismatches.length > 0) {
     throw new Error(
@@ -692,7 +735,8 @@ export async function importTensorBoard(
   const resolvedExternalId = resolvedExternalIdFor(logdirFingerprint);
   const sourceUri = `tensorboard://${realLogdir}`;
 
-  const dedupedMetrics = collapseRepeatedSteps(helperResult.metrics, options.tag_map);
+  const normalizedMetricMap = normalizeMetricMap(options.tag_map);
+  const dedupedMetrics = collapseRepeatedSteps(helperResult.metrics, normalizedMetricMap ?? undefined);
   if (dedupedMetrics.length === 0) {
     throw new Error(`TensorBoard logdir contains no scalar metrics: ${realLogdir}`);
   }
@@ -742,6 +786,7 @@ export async function importTensorBoard(
     defaultProtocolEpoch: study.protocol_epoch ?? 1,
   });
   const doc = validateMetrics({ schema_version: 1, metrics: validatedMetrics });
+  const metricsDigest = computeMetricsDigest(doc.metrics);
 
   const expectedBinding: ExpectedDuplicateBinding = {
     metric: baseRecord.spec.metric,
@@ -754,6 +799,8 @@ export async function importTensorBoard(
     protocol_epoch: baseRecord.protocol_epoch ?? 1,
     ...(validated.source_digest !== undefined ? { source_digest: validated.source_digest } : {}),
     ...(validated.checkpoint_sha256 !== undefined ? { checkpoint_sha256: validated.checkpoint_sha256 } : {}),
+    metric_map: normalizedMetricMap,
+    metrics_digest: metricsDigest,
   };
 
   const prePreviousSnapshot =
@@ -776,6 +823,8 @@ export async function importTensorBoard(
     raw_metric_count: helperResult.metrics.length,
     deduplicated_metric_count: dedupedMetrics.length,
     repeated_step_count: helperResult.metrics.length - dedupedMetrics.length,
+    metric_map: normalizedMetricMap,
+    metrics_digest: metricsDigest,
     captured_at: capturedAt,
     ...(previousSnapshotId ? { previous_snapshot_id: previousSnapshotId } : {}),
     ...(validated.source_digest ? { source_digest: validated.source_digest } : {}),
