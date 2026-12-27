@@ -1,6 +1,7 @@
 import { pathToFileURL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
-import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, basename } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import type { CheckpointRef, EvalPeek, Project, SplitRole } from '@mlstack/contracts';
@@ -335,10 +336,68 @@ export class Store {
     }
 
     assertNotSymlink(this.dbPath, '.mlstack/ledger.db');
+    if (existsSync(this.dbPath)) {
+      // Pre-check schema version and metadata without mutating ledger.db, -wal, or -shm.
+      // When a live -wal exists, inspect a temporary copy (omitting -shm) so SQLite
+      // never checkpoints the live WAL or rewrites .mlstack/ledger.db-shm on a refused open.
+      let probeErr: unknown = null;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        let probeDir: string | null = null;
+        let probe: DatabaseSync | null = null;
+        try {
+          let probeSource = pathToFileURL(this.dbPath).href + '?immutable=1';
+          let openReadOnly = true;
+          if (existsSync(this.dbPath + '-wal')) {
+            probeDir = mkdtempSync(join(tmpdir(), 'mlstack-ledger-probe-'));
+            const probeDb = join(probeDir, 'ledger.db');
+            cpSync(this.dbPath, probeDb);
+            try {
+              cpSync(this.dbPath + '-wal', probeDb + '-wal');
+            } catch (err) {
+              if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+            }
+            probeSource = probeDb;
+            openReadOnly = false;
+          }
+          probe = openReadOnly
+            ? new DatabaseSync(probeSource, { readOnly: true })
+            : new DatabaseSync(probeSource);
+          probe.exec('PRAGMA busy_timeout=10000;');
+          const hasMeta = Boolean(probe.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='meta'").get());
+          if (hasMeta) {
+            ledgerVersion(probe);
+          } else {
+            const hasUserObjects = Boolean(
+              probe.prepare("SELECT 1 FROM sqlite_schema WHERE type IN ('table','index','view','trigger') AND name NOT LIKE 'sqlite_%' LIMIT 1").get(),
+            );
+            if (hasUserObjects) {
+              throw new Error('Existing database is populated but missing MLStack metadata table; refusing to adopt unknown or corrupted ledger.');
+            }
+          }
+          probeErr = null;
+          break;
+        } catch (err) {
+          const code = (err as { code?: string; errcode?: number }).code;
+          const msg = err instanceof Error ? err.message : String(err);
+          // Version or missing-meta refusals are authoritative — throw immediately.
+          if (/Unsupported ledger schema version|missing MLStack metadata table/i.test(msg)) {
+            throw err;
+          }
+          // Transient copy race against a concurrent WAL writer: retry briefly.
+          probeErr = err;
+          if (attempt === 2 || (code !== 'ERR_SQLITE_ERROR' && code !== 'ENOENT')) {
+            throw err;
+          }
+        } finally {
+          try { probe?.close(); } catch { /* ignore */ }
+          if (probeDir) rmSync(probeDir, { recursive: true, force: true });
+        }
+      }
+      if (probeErr) throw probeErr;
+    }
     this.db = new DatabaseSync(this.dbPath);
     try {
       this.db.exec('PRAGMA busy_timeout=10000;');
-      // Reject an existing incompatible ledger before changing its journal mode or tables.
       if (this.db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='meta'").get()) {
         ledgerVersion(this.db);
       }
