@@ -3,6 +3,7 @@
 | Purpose | Existing source | Requirements |
 | --- | --- | --- |
 | CPU workflow smoke test | [demo.ts](../demo.ts) and [PyTorch example](../examples/pytorch-project/) | Run `npm run demo` with a PyTorch training interpreter. |
+| Lightning validation and TensorBoard import | [r6-lightning-tensorboard.mjs](r6-lightning-tensorboard.mjs) | After `npm run build`, run `node benchmarks/r6-lightning-tensorboard.mjs` with PyTorch, Lightning and TensorBoard available to `python3`, or pass an absolute Python executable path. Uses CPU validation and a temporary ledger. |
 | Hugging Face Trainer callback | [r6-hf-callback.mjs](r6-hf-callback.mjs) | After building contracts, run `node benchmarks/r6-hf-callback.mjs` with PyTorch, Transformers and Accelerate available to `python3`. Optionally pass an absolute Python executable path. Uses CPU evaluation on two synthetic samples. |
 | Offline regression suite | [test/](../test/) | Run `npm test`. The [contributor guide](../CONTRIBUTING.md) explains MLflow setup. |
 | Historical GPU evidence | [Demo summary](../docs/demo-v10.json) and [replay instructions](../docs/architecture/current-state.md#historical-replay-fixtures) | Full replay uses local fixtures. Work on copies. |
