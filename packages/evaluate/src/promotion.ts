@@ -405,7 +405,7 @@ export function findPromotableCandidateGroups(
 
   const candidates: PromotableCandidateGroup[] = [];
   for (const group of grouped.groups) {
-    if (group.runs.some(r => baselineSet.has(r.id)) || baselineTreatmentIds.has(group.treatment_id)) {
+    if (group.runs.some(r => baselineSet.has(r.id)) || baselineTreatmentIds.has(group.treatment_key)) {
       continue;
     }
     const { confirmation, nonConfirmation } = splitConfirmationCohort(group.runs);

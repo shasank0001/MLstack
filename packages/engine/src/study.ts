@@ -5,6 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join, relative, resolve, sep, isAbsolute } from 'node:path';
 import {
+  TREATMENT_IDENTITY_VERSION,
   checkTreatmentGroupConsistency,
   computeEffectiveCommand,
   groupRunsByTreatment,
@@ -92,6 +93,10 @@ export interface PromotionGateOptions {
   strictAuto?: boolean;
   retryPolicy?: TreatmentRetryPolicy;
   treatmentContext?: TreatmentIdentityContext;
+}
+
+function treatmentId(key: string): string {
+  return `trt_v${TREATMENT_IDENTITY_VERSION}:${createHash('sha256').update(key).digest('hex')}`;
 }
 
 function studyTreatmentContext(study: Study, override?: TreatmentIdentityContext): TreatmentIdentityContext {
@@ -3615,7 +3620,8 @@ export function promoteCandidate(
     let candidateTreatmentId: string | null = null;
     try {
       const candRuns = gate.candidate_run_ids.map(rid => store.run(rid));
-      candidateTreatmentId = checkTreatmentGroupConsistency(candRuns, treatmentCtx).treatment_id;
+      const key = checkTreatmentGroupConsistency(candRuns, treatmentCtx).treatment_key;
+      if (key) candidateTreatmentId = treatmentId(key);
     } catch { /* Preserve legacy/unreadable decision recording. */ }
     store.event('study.comparison_decided', studyId, {
       version: 1, protocol_epoch: current.protocol_epoch ?? 1, gate,
@@ -3890,7 +3896,7 @@ export function findPromotableCandidates(
   const grouped = groupRunsByTreatment(scoredRuns, treatmentCtx);
   const candidates: PromotableCandidate[] = [];
   for (const group of grouped.groups) {
-    if (group.runs.some(r => baselineSet.has(r.id)) || baselineTreatmentIds.has(group.treatment_id)) {
+    if (group.runs.some(r => baselineSet.has(r.id)) || baselineTreatmentIds.has(group.treatment_key)) {
       continue;
     }
     const { confirmation, nonConfirmation } = splitConfirmationCohort(group.runs);
@@ -3911,7 +3917,7 @@ export function findPromotableCandidates(
     const meanValue = sorted.reduce((acc, e) => acc + e.val, 0) / sorted.length;
     candidates.push({
       source_digest: group.source_digest,
-      treatment_id: group.treatment_id,
+      treatment_id: treatmentId(group.treatment_key),
       run_ids: runIds,
       representative_run_id: sorted[0]!.run.id,
       representative_name: sorted[0]!.run.spec.name,

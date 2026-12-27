@@ -1,6 +1,5 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import {
   TREATMENT_IDENTITY_VERSION,
   checkTreatmentGroupConsistency,
@@ -65,29 +64,19 @@ test('computeTreatmentIdentity is deterministic, ignores seed/name, and separate
   const id1 = computeTreatmentIdentity(r1);
   const id2 = computeTreatmentIdentity(r2);
   assert.equal(id1.resolvable, true);
-  assert.match(id1.treatment_id!, /^trt_v1:[a-f0-9]{64}$/);
-  assert.equal(id1.treatment_id, id2.treatment_id, 'Same treatment with different seed, name, and param key order must match');
-  assert.equal(treatmentKeyForRun(r1), id1.treatment_id);
+  assert.deepEqual(JSON.parse(id1.treatment_key!), id1.payload);
+  assert.equal(id1.treatment_key, id2.treatment_key, 'Same treatment with different seed, name, and param key order must match');
+  assert.equal(treatmentKeyForRun(r1), id1.treatment_key);
 
-  // Verify pure-TS SHA-256 matches node:crypto SHA-256 on canonical JSON.
-  const canonical = (v: unknown): string => {
-    if (v === null || typeof v !== 'object') return JSON.stringify(v);
-    if (Array.isArray(v)) return `[${v.map(canonical).join(',')}]`;
-    const rec = v as Record<string, unknown>;
-    return `{${Object.keys(rec).sort().filter(k => rec[k] !== undefined).map(k => `${JSON.stringify(k)}:${canonical(rec[k])}`).join(',')}}`;
-  };
-  const expectedDigest = createHash('sha256').update(canonical(id1.payload)).digest('hex');
-  assert.equal(id1.treatment_id, `trt_v1:${expectedDigest}`);
-
-  // Different argv -> different treatment_id
+  // Different argv -> different treatment_key
   const diffArgv = makeRun({ id: 'r3', spec: { command: ['python3', 'train.py', '--lr', '0.06'], parameters: { lr: 0.05, wd: 0.01 } } });
-  assert.notEqual(treatmentKeyForRun(diffArgv), id1.treatment_id);
+  assert.notEqual(treatmentKeyForRun(diffArgv), id1.treatment_key);
 
-  // Different parameters -> different treatment_id
+  // Different parameters -> different treatment_key
   const diffParam = makeRun({ id: 'r4', spec: { command: ['python3', 'train.py', '--lr', '0.05'], parameters: { lr: 0.06, wd: 0.01 } } });
-  assert.notEqual(treatmentKeyForRun(diffParam), id1.treatment_id);
+  assert.notEqual(treatmentKeyForRun(diffParam), id1.treatment_key);
 
-  // Different checkpoint_ref -> different treatment_id
+  // Different checkpoint_ref -> different treatment_key
   const withCkptA = makeRun({
     id: 'r5',
     spec: {
@@ -104,10 +93,10 @@ test('computeTreatmentIdentity is deterministic, ignores seed/name, and separate
       checkpoint_ref: { run_id: 'pre-1', step: 100, path: 'ckpt.pt', sha256: '2'.repeat(64) },
     },
   });
-  assert.notEqual(treatmentKeyForRun(withCkptA), id1.treatment_id);
+  assert.notEqual(treatmentKeyForRun(withCkptA), id1.treatment_key);
   assert.notEqual(treatmentKeyForRun(withCkptA), treatmentKeyForRun(withCkptB));
 
-  // Different protocol / evaluator -> different treatment_id
+  // Different protocol / evaluator -> different treatment_key
   const diffEval = makeRun({
     id: 'r7',
     spec: {
@@ -116,7 +105,7 @@ test('computeTreatmentIdentity is deterministic, ignores seed/name, and separate
       protocol: { dataset: 'bench-v1', split: 'val', evaluation: 'f1_macro' },
     },
   });
-  assert.notEqual(treatmentKeyForRun(diffEval), id1.treatment_id);
+  assert.notEqual(treatmentKeyForRun(diffEval), id1.treatment_key);
 });
 
 test('seed in argv/parameters is only separated when a replicate binding is explicitly declared and matches spec.seed', () => {
