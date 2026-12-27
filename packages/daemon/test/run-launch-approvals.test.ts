@@ -1470,3 +1470,64 @@ test('R4 supervised restart after client disconnect reattaches without repeating
   assert.equal(store.run(candidate.id).status, 'unknown');
   assert.equal(store.runsForStudy(id).length, 1);
 });
+
+test('Auto Mode rejects replayed progress and override attempts before restarting a stopped coordinator', async t => {
+  const { dir, onCleanup } = withIsolatedState(t);
+  const repo = initFixtureRepo(dir);
+  const store = new Store(repo);
+  onCleanup(() => store.close());
+  const baseline = createStudy(store, 'Baseline', 'Offline fixture');
+  const run = propose(store, baseline.id, makeFixtureSpec('baseline'));
+  approve(store, run.id);
+  launch(store, run.id);
+  assert.equal((await waitForSettledRun(repo, run.id)).run.status, 'completed');
+  const { id } = createAutonomousStudy(store, {
+    title: 'Protect progress', hypothesis: 'Preserve the original budget', root_run_id: run.id,
+    command_template: [process.execPath, 'train.js'], metric: 'val_acc', direction: 'maximize',
+    protocol: run.spec.protocol, immutable_paths: ['eval.py'], mutable_paths: ['train.js'],
+    max_runs: 3, max_wall_time_sec: 30, max_total_wall_time_sec: 90, sinks: [], sandbox: { mode: 'off' },
+  });
+  approveAutonomousStudy(store, id);
+  const key = 'auto_mode_attempt:' + id;
+  let calls = 0;
+  let duringTurn = '';
+  const daemon = await createDaemonServer({ projectRoot: repo, port: 0, mockAcp: true,
+    adapter: { name: 'offline-progress', async runTurn() {
+      calls++;
+      duringTurn = store.getMeta(key)!;
+      return { status: 'completed', summary: 'No proposals', transcriptRef: null };
+    } },
+  });
+  onCleanup(() => daemon.close());
+  const start = (body: object) => fetch(daemon.url + '/api/studies/' + id + '/auto-mode/start', {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-MLStack-Token': daemon.coordinatorToken },
+    body: JSON.stringify(body),
+  });
+  const first = await start({ max_turns: 3, max_transient_retries: 1, turn_timeout_sec: 45, model: 'one' });
+  assert.equal(first.status, 200, await first.text());
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline && JSON.parse(store.getMeta(key) || '{}').phase !== 'stopped') {
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+  const stopped = JSON.parse(store.getMeta(key)!);
+  assert.equal(stopped.phase, 'stopped');
+  assert.equal(calls, 1);
+  const recover_attempt_id = stopped.attempt_id;
+  const snapshot = JSON.parse(duringTurn);
+  assert.equal(snapshot.phase, 'model');
+  const eventSeq = store.latestEventSeq();
+  for (const [ledger, body] of [
+    [snapshot, {}],
+    [{ ...snapshot, phase: 'waiting', turns_started: 0 }, {}],
+    [{ ...snapshot, turn_limit: 200 }, {}],
+    [{ ...snapshot, model: 'two' }, { model: 'two' }],
+    [stopped, { turn_timeout_sec: 3600 }],
+  ] as const) {
+    store.setMeta(key, JSON.stringify(ledger));
+    const response = await start({ recover_attempt_id, ...body });
+    assert.equal(response.status, 409, await response.text());
+    assert.equal(store.latestEventSeq(), eventSeq);
+    assert.equal(calls, 1);
+    assert.equal(store.runsForStudy(id).length, 0);
+  }
+});

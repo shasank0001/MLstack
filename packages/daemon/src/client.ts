@@ -249,7 +249,7 @@ function startRequest(options: StudyAutoLaunchOptions): RequestInit {
     body: JSON.stringify({
       max_turns: options.maxTurns,
       recover_attempt_id: options.recoverAttemptId,
-      wait_on_pause: options.waitOnPause ?? true,
+      wait_on_pause: options.waitOnPause ?? (options.recoverAttemptId ? undefined : true),
       model: options.model || undefined,
       effort: options.effort || undefined,
     }),

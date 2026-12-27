@@ -142,6 +142,8 @@ export class AutoModeController {
       providerId?: string;
       recoverAttemptId?: string;
       onAttemptStarted?: AutoModeOptions['onAttemptStarted'];
+      verifyRecovery?: AutoModeOptions['verifyRecovery'];
+      onAttemptProgress?: AutoModeOptions['onAttemptProgress'];
       maxTransientRetries?: number;
       pollIntervalMs?: number;
       turnTimeoutSec?: number;
@@ -157,6 +159,9 @@ export class AutoModeController {
   ): LiveAutoModeStatus {
     const existing = this.sessions.get(studyId);
     if (existing) {
+      if (options.recoverAttemptId) {
+        throw Object.assign(new Error('A coordinator is already attached to this study'), { statusCode: 409 });
+      }
       if (existing.status.stopping) {
         throw Object.assign(
           new Error(`Auto Mode for study ${studyId} is currently stopping; wait for it to finish before restarting`),
@@ -174,8 +179,11 @@ export class AutoModeController {
       if (getStudyControllerLease(checkStore, studyId)) {
         throw Object.assign(new Error('Study already has a live controller'), { statusCode: 409 });
       }
-      if (options.recoverAttemptId) {
-        beginAttempt(checkStore, studyId, identity, 1, 0, options.recoverAttemptId);
+      try {
+        const attempt = beginAttempt(checkStore, studyId, identity, 1, 0, options.recoverAttemptId);
+        if (options.recoverAttemptId) options.verifyRecovery?.(attempt);
+      } catch (error) {
+        throw Object.assign(error instanceof Error ? error : new Error('Invalid Auto Mode attempt'), { statusCode: 409 });
       }
       const readiness = evaluateStudyReadiness(checkStore, studyId);
       if (!readiness.can_start_auto_mode) {
@@ -225,7 +233,11 @@ export class AutoModeController {
       },
       maxTurns: options.maxTurns,
       maxTransientRetries: options.maxTransientRetries,
-      onAttemptProgress: progress => { status.progress = progress; },
+      verifyRecovery: options.verifyRecovery,
+      onAttemptProgress: (progress, attempt) => {
+        options.onAttemptProgress?.(progress, attempt);
+        status.progress = progress;
+      },
       pollIntervalMs: options.pollIntervalMs ?? 200,
       turnTimeoutSec: options.turnTimeoutSec ?? 120,
       waitOnPause: options.waitOnPause ?? false,

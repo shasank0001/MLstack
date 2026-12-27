@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { detectAvailableGpuIds } from '@mlstack/engine';
 import { readStudyAttempt, studyRecoveryStatus, type AutoModeEvent } from '@mlstack/autonomy';
+import { readBinding, saveBinding, verifyBinding } from '../attempt-binding.js';
 import { limit } from '../auto-limits.js';
 import { conflict } from '../history.js';
 import { decodeSegment, parseOptionalAgentConfigId, readJsonBody, sendJson } from '../http-utils.js';
@@ -83,20 +84,21 @@ function startStudyController(ctx: ProjectRouteContext, studyId: string, body: R
     throw Object.assign(new Error('wait_on_pause must be a boolean'), { statusCode: 400 });
   }
   // A project ledger cannot select a subscription. Pin request overrides in private daemon state.
-  const pinned = recoverAttemptId ? ctx.history.db.prepare(
-    'SELECT provider, model, effort, limits_v1 FROM study_recovery_config WHERE project_id=? AND study_id=? AND attempt_id=?',
-  ).get(ctx.project.id, studyId, recoverAttemptId) as { provider: string; model: string | null; effort: string | null; limits_v1: string | null } | undefined : undefined;
-  if (recoverAttemptId && !pinned) conflict('Missing private recovery binding for this attempt');
-  // Existing pre-limits bindings used a 120s timeout and waited on pause on restart.
-  const limits = pinned?.limits_v1 != null ? JSON.parse(pinned.limits_v1) as Record<string, unknown> : undefined;
-  if (limits !== undefined && (!limits || typeof limits.wait_on_pause !== 'boolean' ||
-      !limit(limits.turn_timeout_sec, 'turn_timeout_sec', 1, 3600))) conflict('Invalid recovery limits');
-  const waitOnPause = pinned ? limits?.wait_on_pause !== false : body.wait_on_pause ?? true;
-  const turnTimeoutSec = pinned ? Number(limits?.turn_timeout_sec ?? 120) : timeout ?? 120;
+  const pinned = recoverAttemptId
+    ? readBinding(ctx.history.db, ctx.project.id, studyId, recoverAttemptId) : undefined;
+  const waitOnPause = pinned?.wait_on_pause ?? body.wait_on_pause ?? true;
+  const turnTimeoutSec = pinned?.turn_timeout_sec ?? timeout ?? 120;
   const savedConfig = pinned ?? ctx.history.getStudyAgentConfig(ctx.project, studyId);
   const requestedProvider = parseOptionalAgentConfigId(body.provider, 'provider') ?? savedConfig.provider;
   const model = parseOptionalAgentConfigId(body.model, 'model') ?? savedConfig.model;
   const effort = parseOptionalAgentConfigId(body.effort, 'effort') ?? savedConfig.effort;
+  if (pinned && (requestedProvider !== pinned.provider || model !== pinned.model || effort !== pinned.effort ||
+      (timeout !== undefined && timeout !== pinned.turn_timeout_sec) ||
+      (body.wait_on_pause !== undefined && body.wait_on_pause !== pinned.wait_on_pause) ||
+      (maxTurns !== undefined && maxTurns !== pinned.turn_limit) ||
+      (maxTransientRetries !== undefined && maxTransientRetries !== pinned.retry_limit))) {
+    conflict('Recovery must use the original provider, model, effort and attempt limits');
+  }
   const resolvedAdapter = ctx.resolveAdapterForProvider(requestedProvider);
   if (!resolvedAdapter.adapter) {
     throw Object.assign(new Error(resolvedAdapter.error ?? ctx.acpDetail), { statusCode: resolvedAdapter.statusCode ?? 503 });
@@ -109,15 +111,17 @@ function startStudyController(ctx: ProjectRouteContext, studyId: string, body: R
     verify: ctx.verify,
     providerId: resolvedAdapter.providerId,
     recoverAttemptId,
-    onAttemptStarted: (attemptId, budget) => {
-      if (limits && (limits.turn_limit !== budget.turn_limit || limits.retry_limit !== budget.retry_limit)) {
-        conflict('Attempt limits changed since launch');
+    verifyRecovery: pinned && (attempt => {
+      const current = readBinding(ctx.history.db, ctx.project.id, studyId, attempt.attempt_id);
+      if (current.provider !== resolvedAdapter.providerId || current.turn_timeout_sec !== turnTimeoutSec ||
+          current.wait_on_pause !== waitOnPause || current.checkpoint !== pinned.checkpoint) {
+        conflict('Private recovery settings changed while starting the attempt');
       }
-      const snapshot = { ...budget, wait_on_pause: waitOnPause, turn_timeout_sec: turnTimeoutSec };
-      ctx.history.db.prepare(`INSERT OR REPLACE INTO study_recovery_config
-        (project_id, study_id, attempt_id, provider, model, effort, limits_v1) VALUES (?, ?, ?, ?, ?, ?, ?)`)
-        .run(ctx.project.id, studyId, attemptId, resolvedAdapter.providerId, model, effort, JSON.stringify(snapshot));
-    },
+      verifyBinding(attempt, current);
+    }),
+    onAttemptProgress: (_progress, attempt) => saveBinding(ctx.history.db, ctx.project.id, attempt, {
+      provider: resolvedAdapter.providerId, model, effort, wait_on_pause: waitOnPause, turn_timeout_sec: turnTimeoutSec,
+    }),
     canSchedule: detectAvailableGpuIds().length ? ctx.canSchedule : undefined,
     maxTurns,
     maxTransientRetries,

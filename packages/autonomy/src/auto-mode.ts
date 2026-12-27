@@ -122,7 +122,9 @@ export interface AutoModeOptions {
   /** Only recover a specific interrupted attempt, never a stopped or superseded one. */
   recoverAttemptId?: string;
   onAttemptStarted?: (attemptId: string, limits: Pick<AttemptProgress, 'turn_limit' | 'retry_limit'>) => void;
-  onAttemptProgress?: (progress: AttemptProgress) => void;
+  /** Recheck the original attempt under the controller lease, including time spent queued. */
+  verifyRecovery?: (attempt: Readonly<StudyAttempt>) => void;
+  onAttemptProgress?: (progress: AttemptProgress, attempt: Readonly<StudyAttempt>) => void;
   identity?: AttemptIdentity;
   maxTransientRetries?: number;
   /** Scheduler inactivity window. A verified healthy worker can outlive it. */
@@ -427,10 +429,11 @@ export async function runAutoModeStudy(
     if (!Number.isFinite(limit) || !Number.isFinite(retries)) throw new Error('Invalid attempt limits');
     const attempt = beginAttempt(store, studyId, options.identity ?? { provider: adapter.name, model: null, effort: null },
       limit, retries, options.recoverAttemptId);
+    if (options.recoverAttemptId) options.verifyRecovery?.({ ...attempt });
     const persist = () => {
       saveAttempt(store, attempt, acquiredLease.lease_token, currentNowMs());
       const { phase, turn_limit, turns_started, retry_limit, retry_count } = attempt;
-      options.onAttemptProgress?.({ phase, turn_limit, turns_started, retry_limit, retry_count });
+      options.onAttemptProgress?.({ phase, turn_limit, turns_started, retry_limit, retry_count }, { ...attempt });
     };
     attempt.stop_reason = null;
     options.onAttemptStarted?.(attempt.attempt_id, { turn_limit: attempt.turn_limit, retry_limit: attempt.retry_limit });
