@@ -69,7 +69,15 @@ export class UnsupportedAttachmentError extends Error {
   }
 }
 
+export interface AgentEditRequest {
+  operation: 'edit' | 'write' | 'move' | 'rename' | 'delete';
+  /** Canonical project-relative targets only. No provider prose, input or file contents. */
+  paths: string[];
+}
+
 export interface AgentTurnRequest {
+  /** An additional one-time decision for a write already permitted by the host. */
+  reviewEdit?: (edit: AgentEditRequest) => Promise<boolean>;
   priorMessages?: ReadonlyArray<{ role: "user" | "assistant"; text: string }>;
   worktreeDir: string;
   statePacket: StudyStatePacket;

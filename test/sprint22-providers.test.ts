@@ -239,7 +239,9 @@ rl.on('line', async line => {
     assert.equal(probe.sessionConfig?.effortConfigId, 'effort');
 
     const events: AgentTurnEvent[] = [];
+    const reviews: unknown[] = [];
     const res = await adapter.runTurn({
+      reviewEdit: async edit => { reviews.push(edit); return true; },
       worktreeDir: work,
       statePacket: makePacket(),
       prompt: 'Tune learning rate',
@@ -251,6 +253,7 @@ rl.on('line', async line => {
       onEvent: ev => events.push(ev),
     });
 
+    assert.deepEqual(reviews, [{ operation: 'edit', paths: ['train.py'] }]);
     assert.equal(res.status, 'completed');
     const parsed = JSON.parse(res.summary) as {
       model: string;
@@ -410,7 +413,9 @@ rl.on('line', async line => {
     assert.deepEqual(check.sessionConfig?.models.map(m => m.value), ['gpt-5.4', 'gpt-5.3-codex']);
     assert.deepEqual(check.sessionConfig?.effortsByModel['gpt-5.3-codex'], ['low', 'high']);
 
+    const reviews: unknown[] = [];
     const turn = await adapter.runTurn({
+      reviewEdit: async edit => { reviews.push(edit); return true; },
       worktreeDir: work,
       statePacket: makePacket(),
       prompt: 'Optimize train.py',
@@ -420,6 +425,7 @@ rl.on('line', async line => {
       timeout: 15,
       persistTranscript: false,
     });
+    assert.deepEqual(reviews, [{ operation: 'edit', paths: ['train.py'] }]);
     assert.equal(turn.status, 'completed');
     const payload = JSON.parse(turn.summary) as {
       sawApiKey: boolean;
@@ -578,6 +584,7 @@ test('ClaudeAgentAdapter enforces subscription-first auth, host tool permissions
         (async function* () {
           assert.equal(options.env?.ANTHROPIC_API_KEY, undefined, 'ANTHROPIC_API_KEY must be stripped in subscription mode');
           yield { type: 'system', subtype: 'init', session_id: 'claude-sdk-1' };
+          assert.equal(options.allowedTools?.includes('Edit'), false);
           const denyImmutable = await options.canUseTool!('Edit', { file_path: 'eval.py' });
           permDecisions.push({ tool: 'Edit:eval.py', allowed: denyImmutable.behavior === 'allow' });
           const denyBash = await options.canUseTool!('Bash', { command: 'echo hi' });
@@ -590,7 +597,9 @@ test('ClaudeAgentAdapter enforces subscription-first auth, host tool permissions
         })(),
     });
 
+    const reviews: unknown[] = [];
     const sdkTurn = await sdkAdapter.runTurn({
+      reviewEdit: async edit => { reviews.push(edit); return true; },
       worktreeDir: work,
       statePacket: makePacket(),
       prompt: 'Propose next run',
@@ -600,6 +609,7 @@ test('ClaudeAgentAdapter enforces subscription-first auth, host tool permissions
       timeout: 15,
       persistTranscript: false,
     });
+    assert.deepEqual(reviews, [{ operation: 'edit', paths: ['train.py'] }]);
     assert.equal(sdkTurn.status, 'proposed');
     assert.equal(sdkTurn.proposedRunSpec?.name, 'lr-1e-3');
     assert.equal(sdkTurn.proposedRunSpec?.seed, 42);
@@ -664,7 +674,7 @@ rl.on('line', line => {
     send({
       type: 'control_request',
       request_id: 'req-1',
-      request: { subtype: 'can_use_tool', tool_name: 'Write', input: { file_path: '.mlstack/ledger.db' } },
+      request: { subtype: 'can_use_tool', tool_name: 'Write', input: { file_path: process.env.MOCK_REVIEW_FILE || '.mlstack/ledger.db' } },
     });
   } else if (msg.type === 'control_response') {
     const behavior = msg.response?.response?.behavior;
@@ -690,6 +700,18 @@ rl.on('line', line => {
     });
     assert.equal(cliTurn.status, 'completed');
     assert.equal(cliTurn.summary, 'ledger_write=deny');
+
+    const reviewedCli = new ClaudeAgentAdapter({
+      executablePath: mockClaude, env: { ...process.env, MOCK_REVIEW_FILE: 'train.py' }, transcriptDir: null,
+    });
+    const refused = await reviewedCli.runTurn({
+      worktreeDir: work, statePacket: makePacket(), prompt: 'Request a permitted file',
+      permissions: { mode: 'act', mutable_paths: ['train.py'], immutable_paths: [], allow_execution: false },
+      reviewEdit: async edit => { reviews.push(edit); return false; },
+      timeout: 15, persistTranscript: false,
+    });
+    assert.equal(refused.summary, 'ledger_write=deny');
+    assert.deepEqual(reviews.at(-1), { operation: 'write', paths: ['train.py'] });
 
     const unauthCli = new ClaudeAgentAdapter({
       executablePath: mockClaude,

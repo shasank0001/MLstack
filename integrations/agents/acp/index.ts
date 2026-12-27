@@ -21,6 +21,7 @@ export {
 } from '../antigravity/protocol.js';
 export {
   evaluateAcpPermission,
+  reviewToolPermission,
   pickPermissionOptionId,
   type AcpPermissionDecision,
   type AcpPermissionOption,

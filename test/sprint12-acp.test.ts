@@ -827,6 +827,19 @@ test('Sprint 12 ACP adapter delivers graceful session/cancel, enforces timeout/a
     assert.ok(permEv);
     assert.equal(permEv.allowed, false);
 
+    const guarded = new AntigravityAcpAdapter({
+      executablePath: process.execPath, args: [fakeServer],
+      env: { ...process.env, FAKE_ACP_SCENARIO: 'abort_during_perm_hook' },
+    });
+    const targets: unknown[] = [];
+    const reviewed = await guarded.runTurn({
+      worktreeDir: dir, statePacket: makeStudyPacket(), prompt: 'Review an edit',
+      permissions: { mode: 'act', mutable_paths: ['train.py'], immutable_paths: [], allow_execution: false },
+      reviewEdit: async edit => { targets.push(edit); return false; }, timeout: 10, persistTranscript: false,
+    });
+    assert.deepEqual(targets, [{ operation: 'edit', paths: ['train.py'] }]);
+    assert.ok(reviewed.events?.some(e => e.type === 'permission' && !e.allowed));
+
     // 4. Auth failure during runTurn returns sanitized `failed` without leaking raw secrets and emits `auth_required`.
     const authAdapter = new AntigravityAcpAdapter({
       executablePath: process.execPath,

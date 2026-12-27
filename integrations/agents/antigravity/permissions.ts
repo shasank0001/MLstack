@@ -1,7 +1,7 @@
 import { existsSync, lstatSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { AgentAdapterPermissions } from '@mlstack/autonomy';
+import type { AgentAdapterPermissions, AgentEditRequest, AgentTurnRequest } from '@mlstack/autonomy';
 
 export interface AcpPermissionOption {
   optionId: string;
@@ -26,6 +26,7 @@ export interface AcpPermissionDecision {
   action: string;
   reason: string;
   optionId: string | null;
+  edit?: AgentEditRequest;
 }
 
 function pathMatchesTier(relPath: string, patterns: string[]): boolean {
@@ -304,6 +305,7 @@ export function evaluateAcpPermission(
     return decide(false, 'Write action omitted target file path; refusing fail-closed');
   }
 
+  const paths = new Set<string>();
   for (const p of targetPaths) {
     const checked = resolveSafeCanonicalRelativePath(realRoot, p);
     if (!checked.ok) return decide(false, checked.reason);
@@ -311,7 +313,8 @@ export function evaluateAcpPermission(
     if (!rel || rel === '.') {
       return decide(false, `Write target cannot be worktree root: ${p}`);
     }
-    if (rel === '.mlstack' || rel.startsWith('.mlstack/') || rel === '.git' || rel.startsWith('.git/')) {
+    paths.add(rel);
+    if (rel.split('/').some(segment => segment === '.mlstack' || segment === '.git')) {
       return decide(false, `Direct writes to protected state directory are forbidden: ${rel}`);
     }
     // Enforce immutable_paths BEFORE plan-mode allowlists so locked files can never be modified in any mode.
@@ -330,5 +333,52 @@ export function evaluateAcpPermission(
     }
   }
 
-  return decide(true, `Write permitted in ${permissions.mode} mode for [${targetPaths.join(', ')}]`);
+  const decision = decide(true, `Write permitted in ${permissions.mode} mode for [${targetPaths.join(', ')}]`);
+  const kind = params.toolCall?.kind?.toLowerCase().trim();
+  const operation = kind === 'write' || kind === 'delete' || kind === 'move' || kind === 'rename' ? kind : 'edit';
+  if (decision.allowed) decision.edit = { operation, paths: [...paths] };
+  return decision;
+}
+
+/** Host policy runs before any prompt and again after every asynchronous decision. */
+export async function reviewToolPermission(
+  params: AcpPermissionRequestParams,
+  request: Pick<AgentTurnRequest, 'permissions' | 'worktreeDir' | 'signal' | 'reviewEdit'>,
+  options: {
+    cancelled?: () => boolean;
+    requireOption?: boolean;
+    restrict?: (params: AcpPermissionRequestParams, decision: AcpPermissionDecision) => Promise<boolean> | boolean;
+  } = {},
+): Promise<AcpPermissionDecision> {
+  const evaluate = () => evaluateAcpPermission(params, request.permissions, request.worktreeDir);
+  const initial = evaluate();
+  if (!initial.allowed) return initial;
+  const deny = (reason: string): AcpPermissionDecision => ({
+    action: initial.action, allowed: false, reason, optionId: pickPermissionOptionId(params.options, false),
+  });
+  if (options.requireOption && !initial.optionId) return deny('No single-use allow option available');
+  const cancelled = () => request.signal?.aborted || options.cancelled?.();
+  const binding = (decision: AcpPermissionDecision) => JSON.stringify([
+    request.worktreeDir, request.permissions, decision.action, decision.optionId, decision.edit,
+  ]);
+  const original = binding(initial);
+  const unchanged = () => {
+    const current = evaluate();
+    return !cancelled() && current.allowed && binding(current) === original;
+  };
+  if (cancelled()) return deny('Turn cancelled before permission review');
+  if (request.permissions.mode !== 'act' && request.permissions.allow_execution) return deny('Invalid host permissions');
+  try {
+    if (options.restrict) {
+      if (await options.restrict(params, structuredClone(initial)) !== true) return deny('Denied by custom onPermissionRequest hook');
+      if (!unchanged()) return deny('Permission context changed during review');
+    }
+    if (initial.edit && request.reviewEdit) {
+      if (await request.reviewEdit(structuredClone(initial.edit)) !== true) return deny('File access declined or review expired');
+      if (!unchanged()) return deny('Permission context changed during review');
+    }
+    return initial;
+  } catch {
+    return deny('Could not verify the permission decision');
+  }
 }

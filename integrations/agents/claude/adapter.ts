@@ -13,6 +13,7 @@ import {
   AcpProtocolError,
   buildAcpTurnPrompt,
   evaluateAcpPermission,
+  reviewToolPermission,
   extractAcpSubagentSessionEvent,
   resolveProposalEnvelope,
   extractValidatedImageAttachments,
@@ -160,12 +161,15 @@ function isNonSubscriptionAuthMethod(authMethod: unknown): boolean {
   );
 }
 
-function classifyClaudeToolKind(toolName: string): 'read' | 'edit' | 'execute' {
+function classifyClaudeToolKind(toolName: string): 'read' | 'edit' | 'write' | 'execute' {
   const norm = toolName.trim().toLowerCase();
   if (norm === 'read' || norm === 'glob' || norm === 'grep' || norm === 'ls' || norm === 'list' || norm.startsWith('mcp__mlstack__mlstack_status') || norm.startsWith('mcp__mlstack__mlstack_study_readiness') || norm.startsWith('mcp__mlstack__mlstack_compare') || norm.startsWith('mcp__mlstack__mlstack_dataset_inspect') || norm.startsWith('mcp__mlstack__mlstack_logs') || norm.startsWith('mcp__mlstack__orchestrator_capabilities') || norm.startsWith('mcp__mlstack__task_status')) {
     return 'read';
   }
-  if (norm === 'edit' || norm === 'write' || norm === 'multiedit' || norm === 'notebookedit') {
+  if (norm === 'write') {
+    return 'write';
+  }
+  if (norm === 'edit' || norm === 'multiedit' || norm === 'notebookedit') {
     return 'edit';
   }
   return 'execute';
@@ -226,7 +230,6 @@ function buildClaudeMcpConfigObject(servers: readonly AcpMcpServerConfig[] | und
 }
 
 const CLAUDE_READ_ONLY_TOOLS = ['Read', 'Glob', 'Grep', 'LS'] as const;
-const CLAUDE_EDIT_TOOLS = ['Edit', 'Write', 'MultiEdit'] as const;
 const CLAUDE_ALL_RESTRICTED_TOOLS = [
   'Bash',
   'Edit',
@@ -239,11 +242,9 @@ const CLAUDE_ALL_RESTRICTED_TOOLS = [
   'Task',
 ] as const;
 
-function allowedToolsForMode(permissions: AgentAdapterPermissions): string[] {
-  if (permissions.mode === 'discuss') {
-    return [...CLAUDE_READ_ONLY_TOOLS];
-  }
-  return [...CLAUDE_READ_ONLY_TOOLS, ...CLAUDE_EDIT_TOOLS];
+function allowedToolsForMode(_permissions: AgentAdapterPermissions): string[] {
+  // Never pre-approve write/edit tools; every write must pass through host canUseTool policy and optional edit review.
+  return [...CLAUDE_READ_ONLY_TOOLS];
 }
 
 function disallowedToolsForMode(permissions: AgentAdapterPermissions): string[] {
@@ -710,7 +711,11 @@ export class ClaudeAgentAdapter implements AgentAdapter {
             abortController: controller,
             env,
             canUseTool: async (toolName, input) => {
-              const dec = evaluateClaudeToolPermission(toolName, input, request.permissions, request.worktreeDir);
+              const dec = await reviewToolPermission(
+                { toolCall: { kind: classifyClaudeToolKind(toolName), title: toolName, rawInput: input } },
+                request,
+                { cancelled: () => cancelled || timedOut || controller.signal.aborted },
+              );
               emit({
                 type: 'permission',
                 action: dec.action,
@@ -915,35 +920,47 @@ export class ClaudeAgentAdapter implements AgentAdapter {
               ctrlReq.input && typeof ctrlReq.input === 'object' && !Array.isArray(ctrlReq.input)
                 ? (ctrlReq.input as Record<string, unknown>)
                 : {};
-            const dec = evaluateClaudeToolPermission(toolName, toolInput, request.permissions, request.worktreeDir);
             const toolUseId =
               typeof ctrlReq.tool_use_id === 'string'
                 ? ctrlReq.tool_use_id
                 : typeof ctrlReq.call_id === 'string'
                   ? ctrlReq.call_id
                   : undefined;
-            emit({
-              type: 'permission',
-              requestId: reqId || undefined,
-              ...(toolUseId ? { callId: toolUseId } : {}),
-              action: dec.action,
-              allowed: dec.allowed,
-              reason: dec.reason,
-              timestamp: new Date().toISOString(),
-            });
-            const response = {
-              type: 'control_response',
-              response: {
-                subtype: 'success',
-                request_id: reqId,
-                response: dec.allowed
-                  ? { behavior: 'allow', updatedInput: toolInput }
-                  : { behavior: 'deny', message: dec.reason },
-              },
-            };
-            if (child.stdin.writable && !child.stdin.destroyed) {
-              child.stdin.write(`${JSON.stringify(response)}\n`);
-            }
+            void (async () => {
+              const dec = await reviewToolPermission(
+                { toolCall: { kind: classifyClaudeToolKind(toolName), title: toolName, rawInput: toolInput } },
+                request,
+                { cancelled: () => cancelled || timedOut || controller.signal.aborted },
+              );
+              emit({
+                type: 'permission',
+                requestId: reqId || undefined,
+                ...(toolUseId ? { callId: toolUseId } : {}),
+                action: dec.action,
+                allowed: dec.allowed,
+                reason: dec.reason,
+                timestamp: new Date().toISOString(),
+              });
+              const response = {
+                type: 'control_response',
+                response: {
+                  subtype: 'success',
+                  request_id: reqId,
+                  response: dec.allowed
+                    ? { behavior: 'allow', updatedInput: toolInput }
+                    : { behavior: 'deny', message: dec.reason },
+                },
+              };
+              if (
+                !cancelled &&
+                !timedOut &&
+                !controller.signal.aborted &&
+                child.stdin.writable &&
+                !child.stdin.destroyed
+              ) {
+                child.stdin.write(`${JSON.stringify(response)}\n`);
+              }
+            })();
           }
           return;
         }

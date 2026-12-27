@@ -28,8 +28,7 @@ import {
   type AntigravityBinaryDiscoveryOptions,
 } from './discovery.js';
 import {
-  evaluateAcpPermission,
-  pickPermissionOptionId,
+  reviewToolPermission,
   type AcpPermissionDecision,
   type AcpPermissionRequestParams,
 } from './permissions.js';
@@ -301,46 +300,16 @@ export class AntigravityAcpAdapter implements AgentAdapter {
           return { outcome: { outcome: 'cancelled' } };
         }
 
-        const hostDecision = evaluateAcpPermission(permParams, request.permissions, request.worktreeDir);
-        let allowed = hostDecision.allowed;
-        let reason = hostDecision.reason;
-        if (allowed && this.options.onPermissionRequest) {
-          const hookAllowed = await this.options.onPermissionRequest(permParams, hostDecision);
-          if (!hookAllowed) {
-            allowed = false;
-            reason = 'Denied by custom onPermissionRequest hook';
-          }
-        }
-        // Re-check cancellation and host invariant after any async permission hook wait.
-        if (allowed && (cancelled || timedOut || request.signal?.aborted)) {
-          allowed = false;
-          reason = 'Turn was cancelled or timed out while awaiting permission decision';
-        }
-        if (allowed && this.options.onPermissionRequest) {
-          const current = evaluateAcpPermission(permParams, request.permissions, request.worktreeDir);
-          if (!current.allowed || current.optionId !== hostDecision.optionId) {
-            allowed = false;
-            reason = 'Permission context changed during review';
-          }
-        }
-        if (allowed && request.permissions.mode !== 'act' && request.permissions.allow_execution) {
-          allowed = false;
-          reason = 'Host permission invariant violated';
-        }
-
+        const { allowed, action, reason, optionId: selectedId } = await reviewToolPermission(permParams, request, {
+          cancelled: () => cancelled || timedOut, requireOption: true, restrict: this.options.onPermissionRequest,
+        });
         emit({
           type: 'permission',
           requestId: reqId,
           ...(permParams.toolCall?.toolCallId ? { callId: permParams.toolCall.toolCallId } : {}),
-          action: hostDecision.action,
-          allowed,
-          reason,
+          action, allowed, reason,
           timestamp: new Date().toISOString(),
         });
-
-        const selectedId = allowed
-          ? hostDecision.optionId
-          : (hostDecision.allowed ? pickPermissionOptionId(permParams.options, false) : hostDecision.optionId);
 
         if (selectedId) {
           return { outcome: { outcome: 'selected', optionId: selectedId } };

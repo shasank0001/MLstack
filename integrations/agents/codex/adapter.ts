@@ -15,6 +15,7 @@ import {
   AcpTimeoutError,
   buildAcpTurnPrompt,
   evaluateAcpPermission,
+  reviewToolPermission,
   extractAcpSubagentSessionEvent,
   resolveProposalEnvelope,
   extractValidatedImageAttachments,
@@ -274,21 +275,26 @@ function parseAccountAuthStatus(
 function extractFileApprovalPaths(params: Record<string, unknown>): string[] {
   const paths = new Set<string>();
   const addPath = (val: unknown) => {
-    if (typeof val === 'string' && val.trim()) paths.add(val.trim());
+    if (typeof val === 'string' && val.trim()) paths.add(val);
   };
 
-  if (params.changes && typeof params.changes === 'object' && !Array.isArray(params.changes)) {
-    for (const key of Object.keys(params.changes as Record<string, unknown>)) addPath(key);
-  }
-  if (params.fileChanges && typeof params.fileChanges === 'object' && !Array.isArray(params.fileChanges)) {
-    for (const key of Object.keys(params.fileChanges as Record<string, unknown>)) addPath(key);
-  }
-  if (Array.isArray(params.files)) {
-    for (const item of params.files) {
-      if (typeof item === 'string') addPath(item);
-      else if (item && typeof item === 'object') {
-        const rec = item as Record<string, unknown>;
-        addPath(rec.path ?? rec.filePath ?? rec.file_path);
+  const addChange = (item: unknown) => {
+    if (typeof item === 'string') addPath(item);
+    if (!item || typeof item !== 'object') return;
+    const rec = item as Record<string, unknown>;
+    addPath(rec.path ?? rec.filePath ?? rec.file_path);
+    addPath(rec.movePath ?? rec.move_path);
+    if (rec.kind && typeof rec.kind === 'object') {
+      const kind = rec.kind as Record<string, unknown>;
+      addPath(kind.movePath ?? kind.move_path);
+    }
+  };
+  for (const changes of [params.changes, params.fileChanges, params.files]) {
+    if (Array.isArray(changes)) changes.forEach(addChange);
+    else if (changes && typeof changes === 'object') {
+      for (const [path, value] of Object.entries(changes)) {
+        addPath(path);
+        if (typeof value === 'object') addChange(value);
       }
     }
   }
@@ -540,7 +546,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
     let timedOut = false;
     let policyViolation: string | null = null;
     let forceCloseTimer: ReturnType<typeof setTimeout> | null = null;
-    const approvedItemIds = new Set<string>();
+    const approvedItemPaths = new Map<string, string>();
+    const pathKey = (paths?: string[]) => JSON.stringify([...(paths ?? [])].sort());
     const protectedBefore = snapshotProtectedFileDigests(request.worktreeDir, request.permissions.immutable_paths);
     const policyFailure = (): AgentTurnResult | null => {
       const changed = findMutatedProtectedPath(request.worktreeDir, protectedBefore);
@@ -640,7 +647,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
               request.permissions,
               request.worktreeDir,
             );
-            const wasApproved = Boolean(callId && approvedItemIds.has(callId));
+            const wasApproved = Boolean(callId && approvedItemPaths.get(callId) === pathKey(decision.edit?.paths));
+            if (callId && method === 'item/completed') approvedItemPaths.delete(callId);
             if (!decision.allowed || !wasApproved) {
               policyViolation = !decision.allowed
                 ? `Codex file change blocked by MLStack host policy: ${decision.reason}`
@@ -754,7 +762,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
 
         if (method === 'item/fileChange/requestApproval' || method === 'applyPatchApproval') {
           const paths = extractFileApprovalPaths(rec);
-          const decision = evaluateAcpPermission(
+          const decision = await reviewToolPermission(
             {
               toolCall: {
                 kind: 'edit',
@@ -763,8 +771,10 @@ export class CodexAppServerAdapter implements AgentAdapter {
                 rawInput: paths.length > 0 ? { paths } : {},
               },
             },
-            request.permissions,
-            request.worktreeDir,
+            request,
+            { cancelled: () => cancelled || timedOut ||
+              (typeof rec.threadId === 'string' && rec.threadId !== activeThreadId) ||
+              Boolean(activeTurnId && typeof rec.turnId === 'string' && rec.turnId !== activeTurnId) },
           );
           if (decision.allowed) {
             const approvedId =
@@ -773,7 +783,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
                 : typeof rec.callId === 'string'
                   ? rec.callId
                   : null;
-            if (approvedId) approvedItemIds.add(approvedId);
+            if (approvedId) approvedItemPaths.set(approvedId, pathKey(decision.edit?.paths));
           }
           const reqCallId =
             typeof rec.itemId === 'string'
