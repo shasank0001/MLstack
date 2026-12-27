@@ -180,8 +180,8 @@ At `8daa6dd`, `npm run check` passed, `npm test` passed all 621 tests with no sk
 | --- | --- |
 | Zero unauthorized or duplicate launches | Reconcile all proposals, approvals and jobs, including retries after worker or daemon loss. Report both counts and coverage. |
 | No silent loss of inputs | Compare intended inputs with observed startup settings and captured artifacts. Deliberately omit a setting and corrupt a checkpoint to verify detection. |
-| Protected evaluation | Demonstrate refusal of a changed finalist and mismatched split, then verify aggregate-only import on an isolated fixture. |
-| Upgrade and recovery | On copies of schema 2 and 3 ledgers, interrupt migration, restore a backup and compare IDs, decisions and digests. Extend the [refusal rehearsal](#ledger-refusal-and-migration-rehearsal) to existing WAL files. Workbench registry tests cover a different database. |
+| Protected evaluation | Repeat the isolated refusal and aggregate-only import checks with the authorized trial evaluator and its pinned inputs. |
+| Upgrade and recovery | Repeat the [fixture rehearsal](#ledger-refusal-and-migration-rehearsal) on disposable copies of historical ledgers before release. Workbench registry tests cover a different database. |
 | Linux distribution | Record clean installation, upgrade, offline replay and removal of the packaged CLI outside the source checkout. |
 
 A missing observation leaves the corresponding check open. Record the revision, fixture, command and outcome for each check before recommending a release.
@@ -190,7 +190,20 @@ A missing observation leaves the corresponding check open. Record the revision, 
 
 On 27 December 2026 the [schema refusal test](../packages/engine/test/ledger-version.test.ts) reproduced a writable open changing a schema 4 database before rejecting it. After `a3a0fa4`, writable, read-only and snapshot opens all rejected the fixture without changing its bytes or directory contents. This fixture uses DELETE journal mode. It does not exercise a live WAL.
 
-A separate offline rehearsal used a closed disposable schema 3 ledger with one synthetic decision event. Set the version to 2, remove the status index and migration records, and add a trigger that aborts insertion of the migration record. Back up the closed database. After the failed open, version 2, the missing index and the event were unchanged. Restoring the backup, removing the trigger, upgrading and reopening preserved the project ID and event payload with a single version 3 migration record. This simulates a transaction error. Repeat with historical copies and process interruption before qualifying recovery.
+A separate offline rehearsal used a closed disposable schema 3 ledger with one synthetic decision event. Set the version to 2, remove the status index and migration records, and add a trigger that aborts insertion of the migration record. Back up the closed database. After the failed open, version 2, the missing index and the event were unchanged. Restoring the backup, removing the trigger, upgrading and reopening preserved the project ID and event payload with a single version 3 migration record. This simulates a transaction error. The later process interruption tests use a frozen schema 2 fixture.
+
+At `8468155`, the [migration suite](../packages/engine/test/r6-ledger-migration.test.ts) forced dirty pages into a WAL and killed a child process with SIGKILL immediately before or after the migration commit. Both cases left WAL frames. Before commit, reopening showed schema 2 without the new indexes or migration row. After commit, reopening showed schema 3 with the complete index set and one migration row. Retrying either case produced exactly one migration and preserved project identity, decisions, digests and event order. Separate tests covered backup restoration, schema 4 refusal with live WAL files, offline promotion replay and refusal to infer external grants from legacy approvals.
+
+Type checks and 67 focused tests passed with zero skips. The same run covered cancellation and grant loss, device quarantine, interrupted approval, stale unlocks, post-exit recovery, evidence checks and an isolated protected evaluation. Reproduce from the repository root with existing dependencies.
+
+```sh
+npm run check
+node_modules/.bin/tsc -p packages/engine/tsconfig.test.json
+node_modules/.bin/tsc
+node --test packages/engine/dist/test/{r6-attempt-protection,r6-evidence-parity,r6-ledger-migration,post-exit-recovery}.test.js dist/test/{r6-protected-eval-rehearsal,r6-fault-injection}.test.js
+```
+
+The crash tests cover process termination on Linux. Power loss and historical production ledgers remain untested in this rehearsal.
 
 ## R6 Study 4 checkpoint inventory
 

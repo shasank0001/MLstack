@@ -25,11 +25,13 @@ The [full audit and implementation plan](docs/architecture/r6-r7-audit.md) gives
 
 ### 2. Protect attempts and evidence before live trials
 
-- [ ] Test cancellation and grant loss between preparation and launch. Account for approved runs without jobs. Never revive cancelled work automatically. Keep devices reserved while child ownership is unresolved.
-- [ ] Interrupt approval between writing a grant and committing the ledger. Require consistent authority or explicit reconciliation. Test unlocks against stale transitions and unresolved workers.
-- [ ] Interrupt finalization after process exit. Surface pending ingestion and recover once without relaunching training or publishing duplicate results.
-- [ ] Check finalist evidence and checkpoint integrity before making checkpoint-based claims. Require the same startup verification for baselines and candidates in both promotion paths.
-- [ ] Rehearse the [protected evaluation procedure](docs/mlctl.md#freezing-finalists-for-an-external-test) with isolated fixtures. Keep labels and credentials outside the project.
+- [x] Test cancellation and grant loss between preparation and launch. Account for approved runs without jobs. Never revive cancelled work automatically. Keep devices reserved while child ownership is unresolved.
+- [x] Interrupt approval between writing a grant and committing the ledger. Require consistent authority or explicit reconciliation. Test unlocks against stale transitions and unresolved workers.
+- [x] Interrupt finalization after process exit. Surface pending ingestion and recover once without relaunching training or publishing duplicate results.
+- [x] Check finalist evidence and checkpoint integrity before making checkpoint-based claims. Require the same startup verification for baselines and candidates in both promotion paths.
+- [x] Rehearse the [protected evaluation procedure](docs/mlctl.md#freezing-finalists-for-an-external-test) with isolated fixtures. Keep labels and credentials outside the project.
+
+**Offline recovery at `8468155`** passed 67 focused tests with no skips, including process death on both sides of the migration commit. See the [rehearsal record](docs/validation-v2.md#ledger-refusal-and-migration-rehearsal). These checks used disposable fixtures.
 
 **Offline review through `8daa6dd`** covered capture directory swaps, scoped dispatch records, malformed checkpoint histories and Electron imports in CLI packages. All 621 offline tests passed with no skips. See the [regression evidence](docs/validation-v2.md#r6-release-assessment). Live trials and clean Linux qualification remain open.
 
@@ -46,7 +48,7 @@ The [full audit and implementation plan](docs/architecture/r6-r7-audit.md) gives
 - [ ] Detect the training entry point. Offer a separately approved calibration run to check device, inputs, observed parameters, metrics and checkpoint capture. Label runtime and VRAM estimates with their assumptions.
 - [ ] Verify Lightning and Hugging Face Trainer callbacks and provenance-preserving TensorBoard and MLflow imports.
 - [ ] Exercise worker and daemon loss, delayed acknowledgements, malformed proposals, source drift, unavailable GPUs, full disks, corrupt checkpoints and sink failures. Use targeted mutations to prove critical checks fail.
-- [ ] Test schema 2 and 3 upgrades on copies, interrupted migration, backup and restore, newer-schema refusal and offline replay. Preserve IDs, decisions and digests. Never infer grants from legacy state.
+- [x] Test schema 2 and 3 upgrades on disposable fixture copies, interrupted migration, backup and restore, newer-schema refusal and offline replay. Preserve IDs, decisions and digests. Never infer grants from legacy state.
 - [ ] Verify global CLI install, upgrade, offline replay and removal on clean Linux. Record skipped checks, limitations and the decision on rc.2 and stable release.
 
 **[Release gate](docs/validation-v2.md#r6-release-assessment) remains open.** Require zero unauthorized or duplicate launches, no silent loss of inputs and no regression in protected evaluation. Separate software checks from evidence about model quality.
@@ -60,7 +62,7 @@ Start offline harnesses alongside R6. Keep live comparisons and adoption decisio
 - [ ] Compare a single researcher with an explicitly selected reviewer triggered by stagnation or a costly decision. Record acceptance, added latency, compute and verified benefit. No provider substitution.
 - [ ] Revisit remote Linux execution through ExecutionBackend only after local identity, restart, isolation and evidence tests pass. Remote approval alone does not qualify remote execution.
 
-**Offline validation (27 December 2026).** Type checks and all 511 tests passed with no skips. Live comparisons and historical model verification remain open.
+**Earlier offline validation (27 December 2026).** Type checks and all 511 tests passed with no skips. Live comparisons and historical model verification remain open.
 
 ## Architecture improvements
 
