@@ -378,6 +378,10 @@ test('P0 #2 (retention): protected imports, disguised tests, unverified startups
         studyId: study.id, name: 'diff-evaluator', valLoss: 0.04,
         evaluation: 'other_eval', withCheckpoint: false,
       });
+      createCompletedRun(store, root, { studyId: study.id, name: 'failed', valLoss: 0.01, status: 'failed', withCheckpoint: false });
+      const missing = createCompletedRun(store, root, { studyId: study.id, name: 'missing', valLoss: 0.01, withCheckpoint: false });
+      delete missing.metrics_evidence;
+      store.put('runs', missing);
       // 5. Corrupted metrics evidence.
       const corrupt = createCompletedRun(store, root, {
         studyId: study.id, name: 'corrupt-metrics', valLoss: 0.05, withCheckpoint: false,
@@ -605,4 +609,41 @@ test('P0 #3: interrupted deletion journals partial outcomes and preserves all pi
     assert.equal(verifyCheckpointRef(store, pinned.checkpoints![0]!), 'verified');
     assert.doesNotThrow(() => verifyCapture(store, pinned));
   }
+});
+
+test('retention protects earlier promotions and rejected comparison groups beyond one page', t => {
+  const { root, store } = makeFixture(t);
+  const { id: studyId } = createStudy(store, 'History', 'Recover every comparison');
+  const old = createCompletedRun(store, root, { studyId, name: 'old', valLoss: 3 });
+  const rejected = createCompletedRun(store, root, { studyId, name: 'rejected', valLoss: 4 });
+  const best = createCompletedRun(store, root, { studyId, name: 'best', valLoss: 1 });
+  store.transaction(() => {
+    store.event('study.comparison_decided', studyId, { gate: { eligible: false, candidate_run_ids: [rejected.id] } });
+    store.event('study.candidate_promoted', studyId, { promoted_run_id: old.id });
+    for (let i = 0; i < 500; i++) store.event('study.candidate_promoted', studyId, { promoted_run_id: best.id });
+  });
+  assert.deepEqual(applyRetentionPolicy(store, studyId, { keepTopK: 1, dryRun: true }).pruned_checkpoints, []);
+});
+
+test('a failed worktree removal preserves the checkpoint eviction record for the same run', t => {
+  const { root, store } = makeFixture(t);
+  const { id: studyId } = createStudy(store, 'Partial removal', 'Journal each successful operation');
+  const loser = createCompletedRun(store, root, { studyId, name: 'loser', valLoss: 3 });
+  createCompletedRun(store, root, { studyId, name: 'best', valLoss: 1 });
+  loser.worktree_path = '.mlstack/worktrees/loser';
+  mkdirSync(join(root, loser.worktree_path), { recursive: true });
+  writeFileSync(join(runDirectory(store, loser.id), 'diff.patch'), 'fixture');
+  store.put('runs', loser);
+  assert.throws(() => applyRetentionPolicy(store, studyId, {
+    keepTopK: 1,
+    hooks: { removePath(path, kind) {
+      if (kind === 'checkpoint') rmSync(path, { recursive: true });
+      // Simulate best-effort Git cleanup returning without removing the worktree.
+    } },
+  }), /could not remove worktree/);
+  assert.equal(verifyCheckpointRef(store, loser.checkpoints![0]!), 'missing');
+  assert.ok(existsSync(join(root, loser.worktree_path)));
+  const eviction = store.run(loser.id).annotations?.retention_eviction as Record<string, unknown>;
+  assert.equal(eviction.checkpoints_evicted, true);
+  assert.equal(eviction.worktree_evicted, false);
 });

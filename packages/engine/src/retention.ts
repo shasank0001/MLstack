@@ -1,12 +1,9 @@
 import { existsSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  evaluationRole,
   objectiveValue,
-  resolveEvidenceProvenance,
   type Comparison,
   type Protocol,
-  type StudyObjective,
 } from '@mlstack/contracts';
 import { now, type Store } from './store.js';
 import { finalPrimaryMetric, runDirectory, runWorkspaceRoot } from './core.js';
@@ -28,6 +25,7 @@ export type RetentionProtectionReason =
   | 'promoted_comparison_reference'
   | 'confirmation_cohort'
   | 'confirmation_reference'
+  | 'pending_ingestion'
   | 'non_terminal_run'
   | 'non_terminal_job'
   | 'checkpoint_consumer'
@@ -113,11 +111,6 @@ function hasCheckpointFiles(ckptDir: string): boolean {
   }
 }
 
-function isVerifiedMetricsEvidence(store: Store, run: Run): boolean {
-  if (!run.metrics_evidence) return true;
-  return evidenceState(store, run.metrics_evidence) === 'verified';
-}
-
 function matchesReferenceProtocol(
   run: Run,
   refMetric: string | undefined,
@@ -154,7 +147,7 @@ function computeRetentionPlan(store: Store, studyId: string, keepTopK: number): 
 
   const pinMap = new Map<string, RetentionProtectionReason[]>();
   const addPin = (runId: string | null | undefined, reason: RetentionProtectionReason): void => {
-    if (!runId || !studyRunMap.has(runId)) return;
+    if (!runId || !allRunMap.has(runId)) return;
     const reasons = pinMap.get(runId);
     if (!reasons) {
       pinMap.set(runId, [reason]);
@@ -171,12 +164,10 @@ function computeRetentionPlan(store: Store, studyId: string, keepTopK: number): 
   for (const origId of study.original_baseline_run_ids ?? []) addPin(origId, 'original_baseline');
 
   // 2. Frozen finalists, cross-study baselines, and pending auto-mode checkpoint evaluations across all studies.
-  const otherStudyPinnedRuns = new Set<string>();
   for (const s of allStudies) {
     if (s.finalists?.runs) {
       for (const f of s.finalists.runs) {
         addPin(f.run_id, s.id === studyId ? 'frozen_finalist' : 'cross_study_frozen_finalist');
-        if (s.id !== studyId) otherStudyPinnedRuns.add(f.run_id);
         for (const ckpt of f.checkpoints ?? []) {
           addPin(ckpt.run_id, s.id === studyId ? 'frozen_finalist_checkpoint' : 'cross_study_frozen_finalist');
         }
@@ -191,7 +182,6 @@ function computeRetentionPlan(store: Store, studyId: string, keepTopK: number): 
         ...(s.original_baseline_run_ids ?? []),
       ]) {
         if (!refId) continue;
-        otherStudyPinnedRuns.add(refId);
         addPin(refId, 'cross_study_baseline');
       }
     }
@@ -203,39 +193,31 @@ function computeRetentionPlan(store: Store, studyId: string, keepTopK: number): 
 
   // 3. Explicit comparison records and promoted comparison history.
   for (const cmp of allComparisons) {
-    for (const id of cmp.run_ids ?? []) {
-      addPin(id, 'comparison_reference');
-      const r = allRunMap.get(id);
-      if (r && r.study_id !== studyId) otherStudyPinnedRuns.add(id);
-    }
-    for (const val of cmp.values ?? []) {
-      addPin(val.run_id, 'comparison_reference');
-    }
+    for (const id of cmp.run_ids) addPin(id, 'comparison_reference');
+    for (const value of cmp.values) addPin(value.run_id, 'comparison_reference');
   }
-  const promotedEvents = store.events({ aggregate_id: studyId, type: 'study.candidate_promoted', limit: 500 });
-  for (const ev of promotedEvents) {
-    const payload = ev.payload as Record<string, unknown> | null;
-    if (!payload || typeof payload !== 'object') continue;
-    if (typeof payload.previous_root_run_id === 'string') {
-      addPin(payload.previous_root_run_id, 'promoted_comparison_reference');
-    }
-    if (typeof payload.promoted_run_id === 'string') {
-      addPin(payload.promoted_run_id, 'promoted_comparison_reference');
-    }
-    if (Array.isArray(payload.previous_baseline_run_ids)) {
-      for (const id of payload.previous_baseline_run_ids) {
-        if (typeof id === 'string') addPin(id, 'promoted_comparison_reference');
+  for (const type of ['study.candidate_promoted', 'study.comparison_decided']) {
+    let cursor = 0;
+    for (;;) {
+      const events = store.events({ aggregate_id: studyId, type, since_seq: cursor, limit: 500 });
+      for (const event of events) {
+        const payload = event.payload as Record<string, unknown> | null;
+        const record = type === 'study.comparison_decided' ? payload?.gate : payload;
+        if (!record || typeof record !== 'object') continue;
+        for (const [key, value] of Object.entries(record)) {
+          if (!['previous_root_run_id', 'promoted_run_id', 'previous_baseline_run_ids', 'candidate_run_ids', 'baseline_run_ids'].includes(key)) continue;
+          for (const id of Array.isArray(value) ? value : [value]) {
+            if (typeof id === 'string') addPin(id, 'promoted_comparison_reference');
+          }
+        }
       }
-    }
-    if (Array.isArray(payload.candidate_run_ids)) {
-      for (const id of payload.candidate_run_ids) {
-        if (typeof id === 'string') addPin(id, 'promoted_comparison_reference');
-      }
+      if (events.length < 500) break;
+      cursor = events.at(-1)!.seq;
     }
   }
 
   // 4. Declared confirmation cohorts and their parent/baseline/checkpoint references.
-  for (const run of studyRuns) {
+  for (const run of allRuns) {
     if (run.spec.purpose === 'confirmation') {
       addPin(run.id, 'confirmation_cohort');
       addPin(run.parent_run_id, 'confirmation_reference');
@@ -247,18 +229,10 @@ function computeRetentionPlan(store: Store, studyId: string, keepTopK: number): 
 
   // 5. Non-terminal runs, non-terminal jobs, and outstanding checkpoint consumers across the entire project.
   for (const run of allRuns) {
-    const isNonTerminal = NON_TERMINAL_RUN_STATUSES.has(run.status);
-    if (run.study_id === studyId && isNonTerminal) {
-      addPin(run.id, 'non_terminal_run');
-    }
-    const ckptRunId = run.spec.checkpoint_ref?.run_id;
-    if (ckptRunId) {
-      if (isNonTerminal) {
-        addPin(ckptRunId, run.study_id === studyId ? 'checkpoint_consumer' : 'cross_study_checkpoint_consumer');
-      } else if (run.study_id !== studyId && otherStudyPinnedRuns.has(run.id)) {
-        addPin(ckptRunId, 'cross_study_checkpoint_consumer');
-      }
-    }
+    if (run.status === 'completed' && run.ingestion === 'pending') addPin(run.id, 'pending_ingestion');
+    if (!NON_TERMINAL_RUN_STATUSES.has(run.status)) continue;
+    addPin(run.id, 'non_terminal_run');
+    addPin(run.spec.checkpoint_ref?.run_id, run.study_id === studyId ? 'checkpoint_consumer' : 'cross_study_checkpoint_consumer');
   }
   for (const job of allJobs) {
     if (!NON_TERMINAL_JOB_STATUSES.has(job.status)) continue;
@@ -285,85 +259,42 @@ function computeRetentionPlan(store: Store, studyId: string, keepTopK: number): 
   const refDirection = study.config?.direction ?? refBaseline?.spec.direction;
   const refProtocol = study.config?.protocol ?? refBaseline?.spec.protocol;
 
-  const isEligibleLatest = (r: Run): boolean =>
-    r.kind === 'managed' &&
-    !['reported', 'imported'].includes(resolveEvidenceProvenance(r)) &&
-    evaluationRole(r.spec) === 'validation' &&
-    (r.protocol_epoch ?? 1) === currentEpoch &&
-    (!(r.spec.startup_check?.enabled || r.startup_check_report) || r.startup_check_report?.status === 'verified') &&
-    matchesReferenceProtocol(r, refMetric, refDirection, refProtocol) &&
-    isVerifiedMetricsEvidence(store, r);
-
-  const latestEligible = studyRuns.filter(isEligibleLatest).at(-1);
-  if (latestEligible) addPin(latestEligible.id, 'latest_run');
-
-  const objective = study.config?.objective as StudyObjective | { kind: string } | undefined;
-  const isKnownObjective =
-    !objective || objective.kind === 'compute_at_quality' || objective.kind === 'quality_at_fixed_time';
-
-  const groups = new Map<string, { run: Run; rawValue: number; objValue: number | null }[]>();
-  for (const r of studyRuns) {
-    if (!verifiedSearchRun(r)) continue;
-    if ((r.protocol_epoch ?? 1) !== currentEpoch) continue;
-    if (!matchesReferenceProtocol(r, refMetric, refDirection, refProtocol)) continue;
-    if (!isVerifiedMetricsEvidence(store, r)) continue;
-    const rawValue = finalPrimaryMetric(store, r);
-    if (rawValue === null || !Number.isFinite(rawValue)) continue;
-    if (!isKnownObjective) {
-      // Conservatively pin eligible completed runs if an unrecognized objective kind is declared.
-      addPin(r.id, 'conservative_unknown_objective');
+  const objective = study.config?.objective;
+  const groups = new Map<string, { id: string; score: number }[]>();
+  let latestId: string | undefined;
+  for (const run of studyRuns) {
+    if (!verifiedSearchRun(run) || (run.protocol_epoch ?? 1) !== currentEpoch ||
+        !matchesReferenceProtocol(run, refMetric, refDirection, refProtocol) ||
+        (refBaseline && refBaseline.spec.split_digest !== run.spec.split_digest) ||
+        !run.metrics_evidence || evidenceState(store, run.metrics_evidence) !== 'verified') continue;
+    const quality = finalPrimaryMetric(store, run);
+    if (quality === null || !Number.isFinite(quality)) continue;
+    if (objective && objective.kind !== 'compute_at_quality' && objective.kind !== 'quality_at_fixed_time') {
+      addPin(run.id, 'conservative_unknown_objective');
       continue;
     }
-    const objVal = objective ? objectiveValue(r, rawValue, objective as StudyObjective) : rawValue;
-    const key = `${r.spec.metric}::${r.spec.direction}`;
-    const arr = groups.get(key) ?? [];
-    arr.push({ run: r, rawValue, objValue: objVal !== null && Number.isFinite(objVal) ? objVal : null });
-    groups.set(key, arr);
+    latestId = run.id;
+    const value = objectiveValue(run, quality, objective);
+    if (value === null || !Number.isFinite(value)) continue;
+    const { metric, direction, protocol, split_digest } = run.spec;
+    const key = JSON.stringify([metric, direction, protocol.dataset, protocol.split, protocol.evaluation, split_digest]);
+    const group = groups.get(key) ?? [];
+    const minimize = objective?.kind === 'compute_at_quality' || direction === 'minimize';
+    group.push({ id: run.id, score: minimize ? value : -value });
+    groups.set(key, group);
   }
-
-  if (isKnownObjective) {
-    for (const arr of groups.values()) {
-      const dir = arr[0]!.run.spec.direction;
-      const sortByRaw = (a: { rawValue: number }, b: { rawValue: number }) =>
-        dir === 'maximize' ? b.rawValue - a.rawValue : a.rawValue - b.rawValue;
-
-      if (!objective) {
-        arr.sort(sortByRaw);
-        for (const item of arr.slice(0, keepTopK)) addPin(item.run.id, 'top_k');
-      } else if (objective.kind === 'compute_at_quality') {
-        const qualified = arr
-          .filter((item): item is { run: Run; rawValue: number; objValue: number } => item.objValue !== null)
-          .sort((a, b) => a.objValue - b.objValue);
-        for (const item of qualified.slice(0, keepTopK)) addPin(item.run.id, 'top_k');
-        if (qualified.length < keepTopK) {
-          // Conservatively retain closest-to-threshold progress when fewer than K runs have reached the threshold.
-          const qualifiedIds = new Set(qualified.map(q => q.run.id));
-          const remaining = arr.filter(item => !qualifiedIds.has(item.run.id)).sort(sortByRaw);
-          for (const item of remaining.slice(0, keepTopK - qualified.length)) addPin(item.run.id, 'top_k');
-        }
-      } else if (objective.kind === 'quality_at_fixed_time') {
-        const qualified = arr
-          .filter((item): item is { run: Run; rawValue: number; objValue: number } => item.objValue !== null)
-          .sort((a, b) => (dir === 'maximize' ? b.objValue - a.objValue : a.objValue - b.objValue));
-        for (const item of qualified.slice(0, keepTopK)) addPin(item.run.id, 'top_k');
-      }
-    }
+  addPin(latestId, 'latest_run');
+  for (const group of groups.values()) {
+    group.sort((a, b) => a.score - b.score);
+    for (const item of group.slice(0, keepTopK)) addPin(item.id, 'top_k');
   }
 
   // 7. Transitive checkpoint dependencies of any pinned run in this study.
-  const queue = [...pinMap.keys()];
-  const visited = new Set<string>(queue);
-  while (queue.length > 0) {
-    const id = queue.shift()!;
-    const run = studyRunMap.get(id);
-    const depId = run?.spec.checkpoint_ref?.run_id;
-    if (depId && studyRunMap.has(depId)) {
-      addPin(depId, 'pinned_run_checkpoint_dependency');
-      if (!visited.has(depId)) {
-        visited.add(depId);
-        queue.push(depId);
-      }
-    }
+  // Map iteration includes newly inserted keys, and existing keys are never reinserted.
+  for (const id of pinMap.keys()) {
+    const run = allRunMap.get(id);
+    addPin(run?.spec.checkpoint_ref?.run_id,
+      run?.study_id === studyId ? 'pinned_run_checkpoint_dependency' : 'cross_study_checkpoint_consumer');
   }
 
   return { study, studyRuns, pinMap };
@@ -454,73 +385,6 @@ export function applyRetentionPolicy(
 
   const initialPlan = computeRetentionPlan(store, studyId, keepTopK);
 
-  if (dryRun) {
-    const summary = buildProtectedSummary(store, initialPlan.studyRuns, initialPlan.pinMap);
-    const kept_worktrees = [...summary.kept_worktrees];
-    const pruned_checkpoints: string[] = [];
-    const pruned_worktrees: string[] = [];
-    const skipped_unarchived_worktrees: string[] = [];
-    const evicted_runs: EvictedRunInfo[] = [];
-    let bytes_freed = 0;
-
-    for (const run of initialPlan.studyRuns) {
-      if (initialPlan.pinMap.has(run.id)) continue;
-      const m = measureRunArtifacts(store, run);
-      let runCkptBytes = 0;
-      let runWtBytes = 0;
-      let ckptEvicted = false;
-      let wtEvicted = false;
-
-      if (m.hasCkpt) {
-        runCkptBytes = m.ckptBytes;
-        bytes_freed += m.ckptBytes;
-        pruned_checkpoints.push(run.id);
-        ckptEvicted = true;
-      }
-
-      if (m.hasWt && m.wtPath) {
-        if (!m.wtArchived) {
-          skipped_unarchived_worktrees.push(run.id);
-          kept_worktrees.push(run.id);
-        } else {
-          runWtBytes = m.wtBytes;
-          bytes_freed += m.wtBytes;
-          pruned_worktrees.push(run.id);
-          wtEvicted = true;
-        }
-      }
-
-      if (ckptEvicted || wtEvicted) {
-        evicted_runs.push({
-          run_id: run.id,
-          checkpoints_evicted: ckptEvicted,
-          evicted_checkpoint_paths: ckptEvicted ? (run.checkpoints ?? []).map(c => c.path) : [],
-          checkpoint_bytes: runCkptBytes,
-          worktree_evicted: wtEvicted,
-          worktree_bytes: runWtBytes,
-          total_bytes: runCkptBytes + runWtBytes,
-          evicted_at: null,
-        });
-      }
-    }
-
-    return {
-      study_id: studyId,
-      keep_top_k: keepTopK,
-      dry_run: true,
-      kept_checkpoints: summary.kept_checkpoints,
-      pruned_checkpoints,
-      kept_worktrees,
-      pruned_worktrees,
-      skipped_unarchived_worktrees,
-      bytes_freed,
-      protected_bytes: summary.protected_bytes,
-      protected_runs: summary.protected_runs,
-      evicted_runs,
-      skipped_concurrent_pins: [],
-    };
-  }
-
   const pruned_checkpoints: string[] = [];
   const pruned_worktrees: string[] = [];
   const skipped_unarchived_worktrees: string[] = [];
@@ -528,182 +392,104 @@ export function applyRetentionPolicy(
   const evicted_runs: EvictedRunInfo[] = [];
   let bytes_freed = 0;
 
-  const candidates = initialPlan.studyRuns.filter(r => !initialPlan.pinMap.has(r.id));
+  function processRun(run: Run) {
+    const m = measureRunArtifacts(store, run);
+    const pruneWorktree = m.hasWt && m.wtArchived;
+    if (m.hasWt && !m.wtArchived) skipped_unarchived_worktrees.push(run.id);
+    if (!m.hasCkpt && !pruneWorktree) return;
 
-  for (const candidate of candidates) {
-    const pre = measureRunArtifacts(store, candidate);
-    if (!pre.hasCkpt && !pre.hasWt) continue;
-
-    options.hooks?.onBeforePrune?.(candidate.id);
-
+    const record: EvictedRunInfo = {
+      run_id: run.id, checkpoints_evicted: false, evicted_checkpoint_paths: [],
+      checkpoint_bytes: 0, worktree_evicted: false, worktree_bytes: 0,
+      total_bytes: 0, evicted_at: dryRun ? null : now(),
+    };
+    const remove = (path: string, kind: 'checkpoint' | 'worktree') => {
+      if (dryRun) return;
+      if (options.hooks?.removePath) options.hooks.removePath(path, kind, run.id);
+      else if (kind === 'checkpoint') rmSync(path, { recursive: true, force: true });
+      else removeRunWorktree(store.root, path, null);
+      if (existsSync(path)) throw new Error(`Retention could not remove ${kind} for ${run.id}`);
+    };
+    // A filesystem deletion cannot be rolled back with the SQLite transaction.
+    // Commit any completed step before propagating a later filesystem error.
+    let failure: Error | undefined;
     try {
-      const outcome = store.transaction(() => {
-        const freshPlan = computeRetentionPlan(store, studyId, keepTopK);
-        if (freshPlan.pinMap.has(candidate.id)) {
-          return { skippedConcurrent: true as const };
-        }
-        const freshRun = store.run(candidate.id);
-        const m = measureRunArtifacts(store, freshRun);
-        let ckptEvicted = false;
-        let wtEvicted = false;
-        let runCkptBytes = 0;
-        let runWtBytes = 0;
-        let skippedUnarchived = false;
-        const evictedCheckpointEntries = (freshRun.checkpoints ?? []).map(c => ({
-          step: c.step,
-          path: c.path,
-          sha256: c.sha256,
-          state: 'evicted' as const,
-        }));
-
-        if (m.hasCkpt) {
-          if (options.hooks?.removePath) {
-            options.hooks.removePath(m.ckptDir, 'checkpoint', freshRun.id);
-          } else {
-            rmSync(m.ckptDir, { recursive: true, force: true });
-          }
-          runCkptBytes = m.ckptBytes;
-          ckptEvicted = true;
-        }
-
-        if (m.hasWt && m.wtPath) {
-          if (!m.wtArchived) {
-            skippedUnarchived = true;
-          } else {
-            if (options.hooks?.removePath) {
-              options.hooks.removePath(m.wtPath, 'worktree', freshRun.id);
-            } else {
-              // Keep git branch ref for diff/tree history; remove working tree on disk.
-              removeRunWorktree(store.root, m.wtPath, null);
-            }
-            runWtBytes = m.wtBytes;
-            wtEvicted = true;
-          }
-        }
-
-        const evictedAt = ckptEvicted || wtEvicted ? now() : null;
-        if (evictedAt) {
-          const priorEviction =
-            freshRun.annotations &&
-            typeof freshRun.annotations.retention_eviction === 'object' &&
-            freshRun.annotations.retention_eviction !== null
-              ? (freshRun.annotations.retention_eviction as Record<string, unknown>)
-              : {};
-          freshRun.annotations = {
-            ...(freshRun.annotations ?? {}),
-            retention_eviction: {
-              ...priorEviction,
-              evicted_at: evictedAt,
-              study_id: studyId,
-              reason: 'unpinned_retention_policy',
-              checkpoints_evicted: ckptEvicted || Boolean(priorEviction.checkpoints_evicted),
-              evicted_checkpoints: ckptEvicted
-                ? evictedCheckpointEntries
-                : (priorEviction.evicted_checkpoints ?? []),
-              worktree_evicted: wtEvicted || Boolean(priorEviction.worktree_evicted),
-              bytes_freed:
-                (typeof priorEviction.bytes_freed === 'number' ? priorEviction.bytes_freed : 0) +
-                runCkptBytes +
-                runWtBytes,
-            },
-          };
-          store.put('runs', freshRun);
-          store.event('study.retention_run_pruned', studyId, {
-            run_id: freshRun.id,
-            keep_top_k: keepTopK,
-            checkpoints_evicted: ckptEvicted,
-            evicted_checkpoints: ckptEvicted ? evictedCheckpointEntries : [],
-            worktree_evicted: wtEvicted,
-            bytes_freed: runCkptBytes + runWtBytes,
-            evicted_at: evictedAt,
-          });
-        }
-
-        return {
-          skippedConcurrent: false as const,
-          ckptEvicted,
-          wtEvicted,
-          skippedUnarchived,
-          runCkptBytes,
-          runWtBytes,
-          evictedPaths: ckptEvicted ? evictedCheckpointEntries.map(c => c.path) : [],
-          evictedAt,
-        };
-      });
-
-      if (outcome.skippedConcurrent) {
-        skipped_concurrent_pins.push(candidate.id);
-        continue;
+      if (m.hasCkpt) {
+        remove(m.ckptDir, 'checkpoint');
+        record.checkpoints_evicted = true;
+        record.evicted_checkpoint_paths = (run.checkpoints ?? []).map(c => c.path);
+        record.checkpoint_bytes = m.ckptBytes;
+        pruned_checkpoints.push(run.id);
       }
-      if (outcome.ckptEvicted) {
-        pruned_checkpoints.push(candidate.id);
-        bytes_freed += outcome.runCkptBytes;
-      }
-      if (outcome.wtEvicted) {
-        pruned_worktrees.push(candidate.id);
-        bytes_freed += outcome.runWtBytes;
-      }
-      if (outcome.skippedUnarchived) {
-        skipped_unarchived_worktrees.push(candidate.id);
-      }
-      if (outcome.ckptEvicted || outcome.wtEvicted) {
-        evicted_runs.push({
-          run_id: candidate.id,
-          checkpoints_evicted: outcome.ckptEvicted,
-          evicted_checkpoint_paths: outcome.evictedPaths,
-          checkpoint_bytes: outcome.runCkptBytes,
-          worktree_evicted: outcome.wtEvicted,
-          worktree_bytes: outcome.runWtBytes,
-          total_bytes: outcome.runCkptBytes + outcome.runWtBytes,
-          evicted_at: outcome.evictedAt,
-        });
+      if (pruneWorktree && m.wtPath) {
+        remove(m.wtPath, 'worktree');
+        record.worktree_evicted = true;
+        record.worktree_bytes = m.wtBytes;
+        pruned_worktrees.push(run.id);
       }
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
+      failure = error instanceof Error ? error : new Error(String(error));
+    }
+    if (record.checkpoints_evicted || record.worktree_evicted) {
+      record.total_bytes = record.checkpoint_bytes + record.worktree_bytes;
+      bytes_freed += record.total_bytes;
+      evicted_runs.push(record);
+      if (!dryRun) {
+        const prior = run.annotations?.retention_eviction as Partial<EvictedRunInfo> | undefined;
+        run.annotations = { ...run.annotations, retention_eviction: {
+          ...record, reason: 'unpinned_retention_policy',
+          checkpoints_evicted: record.checkpoints_evicted || !!prior?.checkpoints_evicted,
+          worktree_evicted: record.worktree_evicted || !!prior?.worktree_evicted,
+          evicted_checkpoint_paths: record.checkpoints_evicted ? record.evicted_checkpoint_paths : prior?.evicted_checkpoint_paths ?? [],
+        } };
+        store.put('runs', run);
+        store.event('study.retention_run_pruned', studyId, { ...record, keep_top_k: keepTopK });
+      }
+    }
+    return failure;
+  }
+
+  for (const candidate of initialPlan.studyRuns) {
+    if (initialPlan.pinMap.has(candidate.id)) continue;
+    if (dryRun) {
+      processRun(candidate);
+      continue;
+    }
+    if (!hasCheckpointFiles(join(runDirectory(store, candidate.id), 'checkpoints')) &&
+        !(candidate.worktree_path && existsSync(runWorkspaceRoot(store, candidate)))) continue;
+    options.hooks?.onBeforePrune?.(candidate.id);
+    try {
+      const failure = store.transaction(() => {
+        const fresh = computeRetentionPlan(store, studyId, keepTopK);
+        if (fresh.pinMap.has(candidate.id)) {
+          skipped_concurrent_pins.push(candidate.id);
+          return;
+        }
+        return processRun(store.run(candidate.id));
+      });
+      if (failure) throw failure;
+    } catch (error) {
       try {
         store.event('study.retention_interrupted', studyId, {
-          keep_top_k: keepTopK,
-          pruned_checkpoints,
-          pruned_worktrees,
-          skipped_unarchived_worktrees,
-          skipped_concurrent_pins,
-          bytes_freed,
-          failed_run_id: candidate.id,
-          error: message,
+          keep_top_k: keepTopK, pruned_checkpoints, pruned_worktrees, skipped_unarchived_worktrees,
+          skipped_concurrent_pins, bytes_freed, failed_run_id: candidate.id,
+          error: error instanceof Error ? error.message : String(error),
         });
-      } catch { /* Preserve original deletion error if journaling also fails. */ }
+      } catch { /* Preserve the original error if the ledger also failed. */ }
       throw error;
     }
   }
 
-  const finalPlan = computeRetentionPlan(store, studyId, keepTopK);
-  const finalSummary = buildProtectedSummary(store, finalPlan.studyRuns, finalPlan.pinMap);
-  const kept_worktrees = [...new Set([...finalSummary.kept_worktrees, ...skipped_unarchived_worktrees])];
-
-  store.event('study.retention_applied', studyId, {
-    keep_top_k: keepTopK,
-    pruned_checkpoints,
-    pruned_worktrees,
-    skipped_unarchived_worktrees,
-    skipped_concurrent_pins,
-    bytes_freed,
-    protected_bytes: finalSummary.protected_bytes,
-    evicted_runs,
-  });
-
-  return {
-    study_id: studyId,
-    keep_top_k: keepTopK,
-    dry_run: false,
-    kept_checkpoints: finalSummary.kept_checkpoints,
-    pruned_checkpoints,
-    kept_worktrees,
-    pruned_worktrees,
-    skipped_unarchived_worktrees,
-    bytes_freed,
-    protected_bytes: finalSummary.protected_bytes,
-    protected_runs: finalSummary.protected_runs,
-    evicted_runs,
-    skipped_concurrent_pins,
+  const finalPlan = dryRun ? initialPlan : computeRetentionPlan(store, studyId, keepTopK);
+  const summary = buildProtectedSummary(store, finalPlan.studyRuns, finalPlan.pinMap);
+  const result = {
+    ...summary, study_id: studyId, keep_top_k: keepTopK, dry_run: dryRun,
+    kept_worktrees: [...new Set([...summary.kept_worktrees, ...skipped_unarchived_worktrees])],
+    pruned_checkpoints, pruned_worktrees, skipped_unarchived_worktrees, skipped_concurrent_pins, bytes_freed, evicted_runs,
   };
+  if (!dryRun) store.event('study.retention_applied', studyId, {
+    keep_top_k: keepTopK, pruned_checkpoints, pruned_worktrees, skipped_unarchived_worktrees,
+    skipped_concurrent_pins, bytes_freed, protected_bytes: summary.protected_bytes, evicted_runs,
+  });
+  return result;
 }
