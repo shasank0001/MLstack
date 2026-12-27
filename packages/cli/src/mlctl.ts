@@ -952,6 +952,7 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
             const study = store.study(studyId);
             const proposal = study.pending_unlock;
             if (!proposal) throw new Error('Study has no pending unlock proposal to reject');
+            const expectedTransitionId = study.last_transition?.id ?? null;
             const review = `Reject unlock ${proposal.id} for study ${studyId}?\nReason for proposal: ${proposal.reason}\nPatch SHA-256: ${proposal.patch_sha256}\nRejection reason: ${values.reason ?? '(none)'}`;
             const decision = await humanConfirm(review);
             if (decision.outcome !== 'approved') {
@@ -961,6 +962,7 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
               expectedUnlockId: proposal.id,
               expectedPatchSha256: proposal.patch_sha256,
               expectedProtocolEpoch: study.protocol_epoch ?? 1,
+              expectedTransitionId,
             });
             return { code: 0, output: rejected };
           }

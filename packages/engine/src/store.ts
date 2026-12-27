@@ -80,17 +80,23 @@ function ledgerVersion(db: DatabaseSync): 2 | 3 {
   throw new Error(`Unsupported ledger schema version ${row?.value ?? 'unknown'}`);
 }
 
-function applyLedgerMigrations(db: DatabaseSync): void {
+function applyLedgerMigrations(db: DatabaseSync, options: { inTransaction?: boolean } = {}): void {
   const current = ledgerVersion(db);
   if (current < 3) {
-    db.exec('BEGIN IMMEDIATE');
+    if (!options.inTransaction) {
+      db.exec('BEGIN IMMEDIATE');
+    }
     try {
       db.exec(SCHEMA_V3_INDEXES);
       db.prepare("INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', '3')").run();
       db.prepare('INSERT OR IGNORE INTO migrations(version, name, applied_at) VALUES (3, ?, ?)').run('v3_json_indexes_and_migrations_table', now());
-      db.exec('COMMIT');
+      if (!options.inTransaction) {
+        db.exec('COMMIT');
+      }
     } catch (error) {
-      db.exec('ROLLBACK');
+      if (!options.inTransaction) {
+        db.exec('ROLLBACK');
+      }
       throw error;
     }
   } else {
@@ -149,6 +155,59 @@ function assertLedgerSchemaCompatible(db: DatabaseSync, options: { requireMeta: 
   }
 }
 
+function isAuthoritativeLedgerError(msg: string): boolean {
+  return /Unsupported ledger schema version|missing MLStack metadata table|Ledger metadata table is missing|Ledger project metadata is missing|must be a regular file, not a symlink/i.test(
+    msg,
+  );
+}
+
+function openSnapshotCopy(dbPath: string): { db: DatabaseSync; snapshotDir: string; project: Project } {
+  let lastErr: unknown = null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    let snapshotDir: string | null = null;
+    let db: DatabaseSync | null = null;
+    try {
+      assertLedgerNotSymlink(dbPath);
+      snapshotDir = mkdtempSync(join(tmpdir(), 'mlstack-ledger-snapshot-'));
+      const snapshotDb = join(snapshotDir, 'ledger.db');
+      cpSync(dbPath, snapshotDb);
+      try {
+        cpSync(`${dbPath}-wal`, `${snapshotDb}-wal`);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+      }
+      db = new DatabaseSync(snapshotDb);
+      db.exec('PRAGMA busy_timeout=10000;');
+      assertLedgerSchemaCompatible(db, { requireMeta: true });
+      const proj = db.prepare("SELECT value FROM meta WHERE key='project'").get() as
+        | { value: string }
+        | undefined;
+      if (!proj) {
+        throw new Error('Ledger project metadata is missing');
+      }
+      db.exec('PRAGMA query_only=ON;');
+      return { db, snapshotDir, project: JSON.parse(proj.value) as Project };
+    } catch (err) {
+      try {
+        db?.close();
+      } catch {
+        /* ignore */
+      }
+      if (snapshotDir) rmSync(snapshotDir, { recursive: true, force: true });
+      const code = (err as { code?: string; errcode?: number }).code;
+      const msg = err instanceof Error ? err.message : String(err);
+      if (isAuthoritativeLedgerError(msg)) {
+        throw err;
+      }
+      lastErr = err;
+      if (attempt === 2 || (code !== 'ERR_SQLITE_ERROR' && code !== 'ENOENT')) {
+        throw err;
+      }
+    }
+  }
+  throw lastErr;
+}
+
 function probeExistingLedger(dbPath: string, options: { requireMeta: boolean }): void {
   // Pre-check schema version and metadata without mutating ledger.db, -wal, or -shm.
   // When a live -wal exists, inspect a temporary copy (omitting -shm) so SQLite
@@ -192,11 +251,7 @@ function probeExistingLedger(dbPath: string, options: { requireMeta: boolean }):
       const code = (err as { code?: string; errcode?: number }).code;
       const msg = err instanceof Error ? err.message : String(err);
       // Version, missing-meta, missing-project, or symlink refusals are authoritative — throw immediately.
-      if (
-        /Unsupported ledger schema version|missing MLStack metadata table|Ledger metadata table is missing|Ledger project metadata is missing|must be a regular file, not a symlink/i.test(
-          msg,
-        )
-      ) {
+      if (isAuthoritativeLedgerError(msg)) {
         throw err;
       }
       // Transient copy race against a concurrent WAL writer: retry briefly.
@@ -390,6 +445,8 @@ export class Store {
   readonly readOnly: boolean;
   readonly db: DatabaseSync;
   readonly project: Project;
+  private snapshotDir: string | null = null;
+  private closed = false;
 
   constructor(root: string, options: StoreOptions = {}) {
     this.root = realpathSync(root);
@@ -405,10 +462,26 @@ export class Store {
         throw new Error('MLStack ledger not found (.mlstack/ledger.db). Initialize the project first.');
       }
       assertLedgerNotSymlink(this.dbPath);
+      if (options.snapshot && existsSync(`${this.dbPath}-wal`)) {
+        // Retain a private temporary copy (ledger.db + -wal) for the lifetime of this snapshot
+        // so opening a live-WAL ledger with absent -shm NEVER creates .mlstack/ledger.db-shm.
+        const opened = openSnapshotCopy(this.dbPath);
+        this.db = opened.db;
+        this.snapshotDir = opened.snapshotDir;
+        this.project = opened.project;
+        return;
+      }
       probeExistingLedger(this.dbPath, { requireMeta: true });
       assertLedgerNotSymlink(this.dbPath);
+      if (options.snapshot && existsSync(`${this.dbPath}-wal`)) {
+        const opened = openSnapshotCopy(this.dbPath);
+        this.db = opened.db;
+        this.snapshotDir = opened.snapshotDir;
+        this.project = opened.project;
+        return;
+      }
       let source = this.dbPath;
-      if (options.snapshot && !existsSync(source + '-wal')) {
+      if (options.snapshot) {
         source = pathToFileURL(source).href + '?immutable=1';
       }
       this.db = new DatabaseSync(source, { readOnly: true });
@@ -444,16 +517,36 @@ export class Store {
     }
     this.db = new DatabaseSync(this.dbPath);
     try {
-      this.db.exec('PRAGMA busy_timeout=10000;');
-      assertLedgerSchemaCompatible(this.db, { requireMeta: false });
-      this.db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;');
-      this.db.exec(SCHEMA_V2);
-      applyLedgerMigrations(this.db);
+      this.db.exec('PRAGMA busy_timeout=10000; PRAGMA foreign_keys=ON;');
+      // Serialize schema compatibility verification, initial DDL, migration, and project metadata
+      // inside a single BEGIN IMMEDIATE write transaction so no concurrent writer can interleave
+      // between assertLedgerSchemaCompatible and SCHEMA_V2/migrations.
+      this.db.exec('BEGIN IMMEDIATE');
+      try {
+        assertLedgerSchemaCompatible(this.db, { requireMeta: false });
+        this.db.exec(SCHEMA_V2);
+        applyLedgerMigrations(this.db, { inTransaction: true });
+        this.db.prepare("INSERT OR IGNORE INTO meta(key,value) VALUES ('project',?)").run(
+          JSON.stringify({ id: id('project'), name: basename(this.root), root_at_creation: this.root, created_at: now() }),
+        );
+        this.db.exec('COMMIT');
+      } catch (error) {
+        try {
+          this.db.exec('ROLLBACK');
+        } catch {
+          /* ignore if SQLite already rolled back */
+        }
+        throw error;
+      }
+      // PRAGMA journal_mode=WAL cannot run inside a transaction; enable only after verified schema commits.
+      const jm = this.db.prepare('PRAGMA journal_mode;').get() as { journal_mode?: string } | undefined;
+      if (jm?.journal_mode?.toLowerCase() !== 'wal') {
+        this.db.exec('PRAGMA journal_mode=WAL;');
+      }
     } catch (error) {
       this.db.close();
       throw error;
     }
-    this.db.prepare("INSERT OR IGNORE INTO meta(key,value) VALUES ('project',?)").run(JSON.stringify({ id: id('project'), name: basename(this.root), root_at_creation: this.root, created_at: now() }));
     this.project = JSON.parse((this.db.prepare("SELECT value FROM meta WHERE key='project'").get() as { value: string }).value) as Project;
     if (!existsSync(join(this.state, '.gitignore'))) writeFileSync(join(this.state, '.gitignore'), '*\n!.gitignore\n');
     if (!existsSync(join(this.state, 'project.md'))) writeFileSync(join(this.state, 'project.md'), '# Project context\n\nAdd goals, constraints, and project instructions here.\n');
@@ -695,5 +788,24 @@ export class Store {
   study(key: string) { return this.get<Study>('studies', key); }
   run(key: string) { return this.get<Run>('runs', key); }
   job(key: string) { return this.get<Job>('jobs', key); }
-  close() { this.db.close(); }
+  close() {
+    if (this.closed) {
+      if (this.snapshotDir) {
+        const dir = this.snapshotDir;
+        this.snapshotDir = null;
+        rmSync(dir, { recursive: true, force: true });
+      }
+      return;
+    }
+    this.closed = true;
+    try {
+      this.db.close();
+    } finally {
+      if (this.snapshotDir) {
+        const dir = this.snapshotDir;
+        this.snapshotDir = null;
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  }
 }

@@ -1,11 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { pathToFileURL } from 'node:url';
 import {
   Store,
+  createStudy,
   evaluatePromotionGate,
   resolveStudyBaselineAndPromotedGroups,
   verifyStudyGrantAuthority,
@@ -925,4 +928,133 @@ test('M2: read-only and snapshot refusal of a schema 4 WAL ledger with absent -s
     assert.equal(existsSync(`${dbPath}-shm`), false, `${label} refusal must NOT create ledger.db-shm`);
     assertDirBytesEqual(filesBefore, dirBytes(state), `${label} refusal with absent -shm must preserve all bytes`);
   }
+});
+
+// ---------------------------------------------------------------------------
+// 11. H13 re-review: serialized BEGIN IMMEDIATE init closes TOCTOU race with concurrent writers
+// ---------------------------------------------------------------------------
+test('H13 re-review: writable Store open serializes schema compatibility check and init inside BEGIN IMMEDIATE against concurrent foreign writer', async t => {
+  const root = makeRoot(t, 'mlstack-h13-concurrent-race-');
+  const state = join(root, '.mlstack');
+  mkdirSync(state, { recursive: true });
+  const dbPath = join(state, 'ledger.db');
+
+  // Create an empty DELETE-mode database, then hold an uncommitted BEGIN IMMEDIATE
+  // transaction that creates a foreign table without MLStack's meta table.
+  // While uncommitted, probeExistingLedger sees an empty DB, forcing the real check to happen
+  // inside Store's serialized BEGIN IMMEDIATE transaction after our foreign writer commits.
+  const foreignWriter = new DatabaseSync(dbPath);
+  t.after(() => closeQuietly(() => foreignWriter.close()));
+  foreignWriter.exec('PRAGMA journal_mode=DELETE;');
+  foreignWriter.exec('BEGIN IMMEDIATE;');
+  foreignWriter.exec('CREATE TABLE foreign_app_data(id INTEGER PRIMARY KEY, val TEXT NOT NULL);');
+  foreignWriter.exec("INSERT INTO foreign_app_data VALUES (1, 'must-not-be-adopted');");
+
+  const storeModuleUrl = pathToFileURL(join(import.meta.dirname, '..', 'store.js')).href;
+  const childScript = [
+    `import { Store } from ${JSON.stringify(storeModuleUrl)};`,
+    `const s = new Store(${JSON.stringify(root)});`,
+    's.close();',
+  ].join('\n');
+
+  const child = spawn(process.execPath, ['--input-type=module', '-e', childScript], {
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let stderr = '';
+  child.stderr.on('data', chunk => {
+    stderr += String(chunk);
+  });
+
+  // Give the child process time to pass probeExistingLedger and block on BEGIN IMMEDIATE.
+  await new Promise(resolve => setTimeout(resolve, 250));
+  foreignWriter.exec('COMMIT;');
+  foreignWriter.close();
+
+  const exitCode = await new Promise<number | null>(resolve => {
+    child.once('close', code => resolve(code));
+  });
+  assert.notEqual(exitCode, 0, 'Store open must fail after concurrent foreign table commits');
+  assert.match(stderr, /missing MLStack metadata table/i);
+
+  // Verify foreign DB was NEVER adopted, has no MLStack meta table, and stayed in DELETE journal mode.
+  const after = snapshotLogical(dbPath);
+  assert.equal(after.schema_version, null);
+  assert.equal(after.journal_mode, 'delete');
+  assert.deepEqual(after.tables, ['foreign_app_data']);
+
+  // Also verify two concurrent legitimate Store opens on a fresh DB serialize cleanly with identical project ID.
+  const freshRoot = makeRoot(t, 'mlstack-h13-concurrent-valid-');
+  const openScript = [
+    `import { Store } from ${JSON.stringify(storeModuleUrl)};`,
+    `const s = new Store(${JSON.stringify(freshRoot)});`,
+    'console.log(JSON.stringify({ projectId: s.project.id, version: s.getMeta("schema_version") }));',
+    's.close();',
+  ].join('\n');
+
+  const runOpen = () =>
+    new Promise<{ code: number | null; stdout: string; stderr: string }>(resolve => {
+      const proc = spawn(process.execPath, ['--input-type=module', '-e', openScript], {
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      let out = '';
+      let err = '';
+      proc.stdout.on('data', c => { out += String(c); });
+      proc.stderr.on('data', c => { err += String(c); });
+      proc.once('close', code => resolve({ code, stdout: out.trim(), stderr: err }));
+    });
+
+  const [res1, res2] = await Promise.all([runOpen(), runOpen()]);
+  assert.equal(res1.code, 0, `concurrent open 1 failed: ${res1.stderr}`);
+  assert.equal(res2.code, 0, `concurrent open 2 failed: ${res2.stderr}`);
+  const parsed1 = JSON.parse(res1.stdout) as { projectId: string; version: string };
+  const parsed2 = JSON.parse(res2.stdout) as { projectId: string; version: string };
+  assert.equal(parsed1.version, '3');
+  assert.equal(parsed2.version, '3');
+  assert.equal(parsed1.projectId, parsed2.projectId, 'concurrent initializers must agree on project ID');
+});
+
+// ---------------------------------------------------------------------------
+// 12. M2 re-review: valid live-WAL ledger with absent -shm opened with { snapshot: true }
+//     reads WAL-resident rows, NEVER creates .mlstack/ledger.db-shm, and cleans up snapshotDir idempotently
+// ---------------------------------------------------------------------------
+test('M2 re-review: snapshot open on valid live-WAL ledger with absent -shm reads WAL rows and never creates -shm in .mlstack', t => {
+  const srcRoot = makeRoot(t, 'mlstack-m2-valid-wal-src-');
+  const dstRoot = makeRoot(t, 'mlstack-m2-valid-wal-dst-');
+  const dstState = join(dstRoot, '.mlstack');
+  mkdirSync(dstState, { recursive: true });
+
+  // Build a live-WAL v3 ledger with uncheckpointed WAL frames (keep writer open while copying db + -wal).
+  const writer = new Store(srcRoot);
+  t.after(() => closeQuietly(() => writer.close()));
+  const createdStudy = createStudy(writer, 'WAL Snapshot Study', 'Ensure WAL frames are visible without -shm');
+  const srcDbPath = writer.dbPath;
+  assert.equal(existsSync(`${srcDbPath}-wal`), true, 'live writer must produce -wal sidecar');
+
+  // Copy ONLY ledger.db and ledger.db-wal (deliberately omitting -shm) into dstRoot/.mlstack.
+  cpSync(srcDbPath, join(dstState, 'ledger.db'));
+  cpSync(`${srcDbPath}-wal`, join(dstState, 'ledger.db-wal'));
+  writer.close();
+
+  const dstDbPath = join(dstState, 'ledger.db');
+  assert.equal(existsSync(dstDbPath), true);
+  assert.equal(existsSync(`${dstDbPath}-wal`), true);
+  assert.equal(existsSync(`${dstDbPath}-shm`), false);
+
+  const filesBefore = dirBytes(dstState);
+
+  // Open snapshot Store: must read WAL-resident study without creating .mlstack/ledger.db-shm!
+  const snap = new Store(dstRoot, { snapshot: true });
+  t.after(() => closeQuietly(() => snap.close()));
+
+  assert.equal(existsSync(`${dstDbPath}-shm`), false, 'open snapshot Store must NOT create .mlstack/ledger.db-shm');
+  assertDirBytesEqual(filesBefore, dirBytes(dstState), 'open snapshot Store must leave .mlstack byte-identical');
+  assert.equal(snap.getMeta('schema_version'), '3');
+  assert.equal(snap.study(createdStudy.id).title, 'WAL Snapshot Study');
+  assert.throws(() => snap.setMeta('mutated', 'no'), /read-only/i);
+
+  // Close snapshot Store twice to verify idempotent cleanup and zero sidecar creation.
+  snap.close();
+  snap.close();
+  assert.equal(existsSync(`${dstDbPath}-shm`), false, 'closing snapshot Store must NOT create .mlstack/ledger.db-shm');
+  assertDirBytesEqual(filesBefore, dirBytes(dstState), 'closing snapshot Store must leave .mlstack byte-identical');
 });

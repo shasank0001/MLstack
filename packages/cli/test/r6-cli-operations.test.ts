@@ -26,6 +26,7 @@ import {
   opCancelRun,
   opPreflight,
   opWaitRun,
+  runMlctl,
 } from '@mlstack/cli';
 
 const DEAD_WORKER = { pid: 999_999_999, start: '0', boot: 'dead-boot' };
@@ -305,4 +306,66 @@ test('M2: opPreflight leaves closed ledger without -wal/-shm and rejects --propo
   );
   assert.equal(existsSync(`${dbPath}-wal`), false);
   assert.equal(existsSync(`${dbPath}-shm`), false);
+});
+
+test('H3 re-review: CLI study reject-unlock rejects workflow transition occurring during confirmation dialog', async t => {
+  const { root, grantsDir, store } = makeProject(t);
+  const prevGrantsEnv = process.env.MLSTACK_GRANTS_DIR;
+  process.env.MLSTACK_GRANTS_DIR = grantsDir;
+  t.after(() => {
+    if (prevGrantsEnv === undefined) delete process.env.MLSTACK_GRANTS_DIR;
+    else process.env.MLSTACK_GRANTS_DIR = prevGrantsEnv;
+  });
+
+  // Case 1: Study workflow transitions (stopStudy) while CLI reject-unlock dialog is open -> must fail!
+  const studyA = createDefaultAutonomousStudy(store, 'CLI Reject-Unlock Transition TOCTOU');
+  approveAutonomousStudy(store, studyA.id, undefined, { grantStoreDir: grantsDir });
+  const patchA = writeUnlockPatch(root, 'cli-reject-unlock-a.patch');
+  proposeStudyUnlock(store, studyA.id, patchA, 'Fix eval reject A', 'agent');
+  rmSync(patchA, { force: true });
+
+  await assert.rejects(
+    runMlctl(
+      ['study', 'reject-unlock', studyA.id, '--project', root, '--dialog', '--reason', 'Stale rejection'],
+      {
+        dialogRunner: async () => {
+          stopStudy(store, studyA.id, 'Stopped while reject-unlock dialog open');
+          return { outcome: 'approved' };
+        },
+      },
+    ),
+    /workflow transition changed/i,
+  );
+  assert.ok(store.study(studyA.id).pending_unlock, 'failed reject-unlock must leave pending unlock intact');
+
+  // Case 2: Grant revoked while CLI reject-unlock dialog is open -> must also fail on transition conflict!
+  const studyB = createDefaultAutonomousStudy(store, 'CLI Reject-Unlock Revoke TOCTOU');
+  approveAutonomousStudy(store, studyB.id, undefined, { grantStoreDir: grantsDir });
+  const patchB = writeUnlockPatch(root, 'cli-reject-unlock-b.patch');
+  proposeStudyUnlock(store, studyB.id, patchB, 'Fix eval reject B', 'agent');
+  rmSync(patchB, { force: true });
+
+  await assert.rejects(
+    runMlctl(
+      ['study', 'reject-unlock', studyB.id, '--project', root, '--dialog', '--reason', 'Stale rejection B'],
+      {
+        dialogRunner: async () => {
+          revokeStudyGrant(store, studyB.id, { reason: 'Revoked while reject-unlock dialog open', grantStoreDir: grantsDir });
+          return { outcome: 'approved' };
+        },
+      },
+    ),
+    /workflow transition changed/i,
+  );
+  assert.ok(store.study(studyB.id).pending_unlock);
+
+  // Case 3: Fresh CLI reject-unlock with no concurrent transition succeeds cleanly.
+  const res = await runMlctl(
+    ['study', 'reject-unlock', studyB.id, '--project', root, '--dialog', '--reason', 'Fresh rejection B'],
+    {
+      dialogRunner: async () => ({ outcome: 'approved' }),
+    },
+  );
+  assert.equal(res.code, 0);
+  assert.equal(store.study(studyB.id).pending_unlock, null);
 });

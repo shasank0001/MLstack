@@ -326,9 +326,10 @@ export function earlierIsoTimestamp(a: string | null | undefined, b: string | nu
 }
 
 function resolveLiveBaseRefSha(projectRoot: string, ref: string | null | undefined): string | null {
-  if (!ref) return null;
+  const trimmed = ref?.trim();
+  if (!trimmed || trimmed.startsWith('-')) return null;
   try {
-    return execFileSync('git', ['rev-parse', '--verify', `${ref}^{commit}`], {
+    return execFileSync('git', ['rev-parse', '--verify', `${trimmed}^{commit}`], {
       cwd: projectRoot,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -452,10 +453,19 @@ export function verifyStudyGrantAuthority(
   if (ext.protocol_epoch !== (study.protocol_epoch ?? 1)) mismatches.push('protocol_epoch');
   if (ext.approval_digest !== options.expectedApprovalDigest) mismatches.push('approval_digest');
   if (ext.immutable_digest !== cfg.immutable_digest) mismatches.push('immutable_digest');
-  if (ext.base_ref && study.base_ref && ext.base_ref !== study.base_ref) mismatches.push('base_ref');
-  if (ext.base_ref_sha && study.base_ref) {
-    const liveSha = resolveLiveBaseRefSha(realProject, study.base_ref);
-    if (!liveSha || liveSha !== ext.base_ref_sha) mismatches.push('base_ref_sha');
+  const extBaseRef = typeof ext.base_ref === 'string' ? ext.base_ref.trim() : '';
+  const studyBaseRef = typeof study.base_ref === 'string' ? study.base_ref.trim() : '';
+  if (!extBaseRef || !studyBaseRef || extBaseRef !== studyBaseRef) {
+    mismatches.push('base_ref');
+  }
+  const extBaseRefSha = typeof ext.base_ref_sha === 'string' ? ext.base_ref_sha.trim() : '';
+  if (!/^[0-9a-f]{40}$/i.test(extBaseRefSha)) {
+    mismatches.push('base_ref_sha');
+  } else {
+    const liveSha = extBaseRef ? resolveLiveBaseRefSha(realProject, extBaseRef) : null;
+    if (!liveSha || liveSha.toLowerCase() !== extBaseRefSha.toLowerCase()) {
+      mismatches.push('base_ref_sha');
+    }
   }
   if (ext.max_runs !== cfg.max_runs) mismatches.push('max_runs');
   if (ext.reserved_confirmations !== (cfg.reserved_confirmations ?? 0)) mismatches.push('reserved_confirmations');

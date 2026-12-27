@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { MetricPoint, WatchdogTrigger } from '@mlstack/contracts';
 import { Store, now } from './store.js';
@@ -6,13 +7,74 @@ import { studyBudgetUsage } from './study.js';
 import { runDirectory } from './core.js';
 import { groupMembers, sameProcess, type GroupMember } from './supervisor.js';
 import { runOutputDirectories } from './worktree.js';
-import { alive, identity } from './process.js';
+import { alive, identity, readProcessStat } from './process.js';
 import { isGpuCapableLauncher } from './provenance.js';
 import { wrapCommandWithSandbox } from './sandbox.js';
 import { readOutputBytes, type TelemetryCollector } from './telemetry.js';
 import { appendWakeup, createIdleTracker } from './watchdogs.js';
 import { runWatchdogPoll } from './worker-monitor.js';
-import type { Run, Study } from './types.js';
+import type { ProcessIdentity, Run, Study } from './types.js';
+
+function sessionMembers(leader: ProcessIdentity | null): GroupMember[] {
+  if (!leader) return [];
+  let boot: string;
+  try {
+    boot = readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
+  } catch {
+    return [];
+  }
+  if (!boot || boot !== leader.boot) return [];
+  let leaderStartTicks: bigint;
+  try {
+    leaderStartTicks = BigInt(leader.start);
+  } catch {
+    return [];
+  }
+  // If another process now occupies leader.pid with a different start time, the PID was reused
+  // and Linux has already released the session.
+  try {
+    const stat = readProcessStat(leader.pid);
+    if (stat.state !== 'Z' && stat.start && stat.start !== leader.start) {
+      return [];
+    }
+  } catch {
+    /* Leader exited; continue scanning for surviving session descendants. */
+  }
+  let entries: string[];
+  try {
+    entries = readdirSync('/proc');
+  } catch {
+    return [];
+  }
+  const members: GroupMember[] = [];
+  for (const entry of entries) {
+    if (!/^\d+$/.test(entry)) continue;
+    const pid = Number(entry);
+    try {
+      const stat = readProcessStat(pid);
+      if (stat.state === 'Z' || !stat.start) continue;
+      if (stat.session === leader.pid && BigInt(stat.start) >= leaderStartTicks) {
+        members.push({ pid, start: stat.start, boot, group: stat.group, session: stat.session });
+      }
+    } catch {
+      /* Process exited during scan. */
+    }
+  }
+  return members;
+}
+
+function signalDetachedSessionMembers(members: GroupMember[], leaderPid: number, signal: NodeJS.Signals): void {
+  for (const member of members) {
+    if (member.group === leaderPid) continue;
+    try {
+      const stat = readProcessStat(member.pid);
+      if (stat.state === 'Z' || stat.start !== member.start || stat.session !== leaderPid) continue;
+      process.kill(member.pid, signal);
+    } catch {
+      /* Already exited. */
+    }
+  }
+}
 
 export interface PhaseResult {
   code: number | null;
@@ -135,16 +197,32 @@ export async function runPhase(input: RunPhaseInput): Promise<PhaseResult> {
         appendWakeup(store.state, { event: 'watchdog.triggered', run_id: run.id, job_id: jobId, ...trigger });
       } catch { /* Best-effort watchdog event logging. */ }
     }
-    if (child.pid && alive(childRef)) {
+    if (child.pid) {
       const pid = child.pid;
-      groupAnchors = groupMembers(pid);
-      if (groupAnchors.length > 0 && groupAnchors.every(m => m.session === pid)) {
+      const allSession = sessionMembers(childRef);
+      groupAnchors = allSession.length > 0
+        ? allSession.filter(m => m.group === pid)
+        : alive(childRef)
+          ? groupMembers(pid)
+          : [];
+      const hasValidGroup = groupAnchors.length > 0 && groupAnchors.every(m => m.session === pid);
+      const hasDetachedSession = allSession.some(m => m.group !== pid);
+      if (hasValidGroup) {
         try { process.kill(-pid, 'SIGTERM'); } catch { /* Already exited. */ }
+      }
+      if (hasDetachedSession) {
+        signalDetachedSessionMembers(allSession, pid, 'SIGTERM');
+      }
+      if (hasValidGroup || hasDetachedSession) {
         escalation = setTimeout(() => {
-          // PID-reuse-safe SIGKILL: re-verify living anchored group members in the exact same session.
+          // PID-reuse-safe SIGKILL: re-verify living anchored group members and session descendants.
           const remaining = verifiedLivingGroup(pid);
           if (remaining.length > 0 && remaining.some(m => alive(m))) {
             try { process.kill(-pid, 'SIGKILL'); } catch { /* Group exited. */ }
+          }
+          const remainingSession = sessionMembers(childRef);
+          if (remainingSession.length > 0) {
+            signalDetachedSessionMembers(remainingSession, pid, 'SIGKILL');
           }
         }, 1500);
       }
@@ -247,32 +325,58 @@ export async function runPhase(input: RunPhaseInput): Promise<PhaseResult> {
       }, 500);
     });
     if (pollTimer) clearInterval(pollTimer);
-    // Wait up to 1.6s only while verified descendants still exist in the managed process group; clear SIGKILL timer once empty.
+    // Wait up to 1.6s only while verified descendants still exist in the managed process group or session; clear SIGKILL timer once empty.
     if (escalation && child.pid) {
       const waitDeadline = Date.now() + 1600;
-      while (Date.now() < waitDeadline && verifiedLivingGroup(child.pid).length > 0) {
+      while (
+        Date.now() < waitDeadline &&
+        (verifiedLivingGroup(child.pid).length > 0 || sessionMembers(childRef).length > 0)
+      ) {
         await new Promise(resolve => setTimeout(resolve, 50));
       }
       clearTimeout(escalation);
       escalation = undefined;
     }
-    // Even on normal exit, ensure no lingering background descendants survive in the detached process group
-    // (critical for two-phase train -> eval so surviving train children cannot mutate eval.py or metrics).
-    if (!stopReason && child.pid) {
+    // Ensure no lingering background descendants survive in either the detached process group OR
+    // elsewhere in the child's session (e.g. descendants that moved via setpgid).
+    // Critical both after normal exit (train -> eval isolation) and after stop/cancellation.
+    if (child.pid) {
       const pid = child.pid;
-      const leftovers = groupMembers(pid).filter(m => m.session === pid);
-      if (leftovers.length > 0) {
-        groupAnchors = leftovers;
-        try { process.kill(-pid, 'SIGTERM'); } catch { /* Already exited. */ }
+      const collectLeftovers = () => {
+        const groupLeft = groupMembers(pid).filter(m => m.session === pid);
+        const sessionLeft = sessionMembers(childRef);
+        return { groupLeft, sessionLeft };
+      };
+      const initial = collectLeftovers();
+      if (initial.groupLeft.length > 0 || initial.sessionLeft.length > 0) {
+        if (initial.groupLeft.length > 0) {
+          groupAnchors = initial.groupLeft;
+          try { process.kill(-pid, 'SIGTERM'); } catch { /* Already exited. */ }
+        }
+        if (initial.sessionLeft.length > 0) {
+          signalDetachedSessionMembers(initial.sessionLeft, pid, 'SIGTERM');
+        }
         const termDeadline = Date.now() + 1500;
-        while (Date.now() < termDeadline && verifiedLivingGroup(pid).length > 0) {
+        while (
+          Date.now() < termDeadline &&
+          (verifiedLivingGroup(pid).length > 0 || sessionMembers(childRef).length > 0)
+        ) {
           await new Promise(resolve => setTimeout(resolve, 50));
         }
-        const stillAlive = verifiedLivingGroup(pid);
-        if (stillAlive.length > 0 && stillAlive.some(m => alive(m))) {
+        const stillGroup = verifiedLivingGroup(pid);
+        const stillSession = sessionMembers(childRef);
+        if (stillGroup.length > 0 && stillGroup.some(m => alive(m))) {
           try { process.kill(-pid, 'SIGKILL'); } catch { /* Already exited. */ }
+        }
+        if (stillSession.length > 0) {
+          signalDetachedSessionMembers(stillSession, pid, 'SIGKILL');
+        }
+        if (stillGroup.length > 0 || stillSession.length > 0) {
           const killDeadline = Date.now() + 1500;
-          while (Date.now() < killDeadline && verifiedLivingGroup(pid).length > 0) {
+          while (
+            Date.now() < killDeadline &&
+            (verifiedLivingGroup(pid).length > 0 || sessionMembers(childRef).length > 0)
+          ) {
             await new Promise(resolve => setTimeout(resolve, 50));
           }
         }

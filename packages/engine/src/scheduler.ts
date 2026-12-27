@@ -214,7 +214,10 @@ function inspectSurvivingChildSession(
   // (Linux reserves struct pid while any task remains in the session).
   try {
     const stat = readStat(child.pid);
-    if (stat.state !== 'Z' && stat.start && stat.start !== child.start) {
+    if (stat.state !== 'Z' && stat.start) {
+      if (stat.start === child.start) {
+        return 'live';
+      }
       return 'exited';
     }
   } catch (error) {
@@ -230,6 +233,7 @@ function inspectSurvivingChildSession(
   } catch {
     return 'unresolved';
   }
+  let sawUnresolved = false;
   for (const entry of entries) {
     if (!/^\d+$/.test(entry)) continue;
     const pid = Number(entry);
@@ -242,14 +246,15 @@ function inspectSurvivingChildSession(
       }
     } catch (error) {
       const code = (error as NodeJS.ErrnoException | undefined)?.code;
-      if (code === 'ENOENT' || code === 'ESRCH' || code === 'EACCES' || code === 'EPERM') {
-        /* Process exited during /proc scan or belongs to a restricted user under hidepid. */
+      if (code === 'ENOENT' || code === 'ESRCH') {
+        /* Process exited during /proc scan. */
         continue;
       }
-      return 'unresolved';
+      // EACCES, EPERM, or any other /proc inspection error is inconclusive: fail closed.
+      sawUnresolved = true;
     }
   }
-  return 'exited';
+  return sawUnresolved ? 'unresolved' : 'exited';
 }
 
 /**
@@ -262,6 +267,18 @@ export function resolveJobDeviceOwnership(
   proc?: ProcInspectionDeps,
 ): DeviceOwnershipResolution {
   if (job.status === 'exited' || job.status === 'failed' || job.status === 'terminated') {
+    if (job.child && (job.device_ids?.length ?? 0) > 0) {
+      if (alive(job.child)) {
+        return 'quarantined_live_child';
+      }
+      const sessionState = inspectSurvivingChildSession(job.child, proc);
+      if (sessionState === 'live') {
+        return 'quarantined_live_child';
+      }
+      if (sessionState === 'unresolved') {
+        return 'quarantined_unresolved_child';
+      }
+    }
     return 'released_terminal';
   }
   if (isJobHoldingLease(job, nowMs)) {

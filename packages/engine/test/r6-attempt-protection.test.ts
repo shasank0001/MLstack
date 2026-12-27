@@ -2,9 +2,11 @@ import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import {
+  closeSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -64,6 +66,8 @@ import {
   type SandboxCapabilities,
 } from '@mlstack/engine';
 import { finalizeWorkerRun, isRunSettled } from '@mlstack/engine/worker-finalize';
+import { runPhase } from '@mlstack/engine/worker-phase';
+import { TelemetryCollector } from '@mlstack/engine/telemetry';
 
 const DEAD_WORKER = { pid: 999_999_999, start: '0', boot: 'dead-boot' };
 const DEAD_CHILD = { pid: 999_999_998, start: '0', boot: 'dead-boot' };
@@ -1023,6 +1027,225 @@ test('H1 / Neon #5: setpgid(0,0) grandchild keeps GPU quarantined after leader e
   );
 });
 
+test('H1 re-review: terminal jobs with live setpgid grandchild stay quarantined, EACCES/EPERM stat errors fail closed, and worker-phase cleans up setpgid descendants', async t => {
+  const { root, grantsDir, store } = makeProject(t);
+  const studyA = createDefaultAutonomousStudy(store, 'H1 Terminal Setpgid A');
+  const studyB = createDefaultAutonomousStudy(store, 'H1 Terminal Setpgid B');
+  approveAutonomousStudy(store, studyA.id, undefined, { grantStoreDir: grantsDir });
+  approveAutonomousStudy(store, studyB.id, undefined, { grantStoreDir: grantsDir });
+
+  // Part A: Spawn leader that forks a setpgid(0,0) grandchild, then exits.
+  const leaderScript = [
+    'import os, sys, time',
+    'pid = os.fork()',
+    'if pid == 0:',
+    '  os.setpgid(0, 0)',
+    '  time.sleep(30)',
+    '  os._exit(0)',
+    'for _ in range(100):',
+    '  try:',
+    '    if os.getpgid(pid) == pid:',
+    '      break',
+    '  except OSError:',
+    '    pass',
+    '  time.sleep(0.01)',
+    'print(pid, flush=True)',
+    'sys.stdin.read()',
+  ].join('\n');
+  const leader = spawn('python3', ['-c', leaderScript], {
+    detached: true,
+    stdio: ['pipe', 'pipe', 'ignore'],
+  });
+  let grandchildPid: number | null = null;
+  t.after(() => {
+    try {
+      if (grandchildPid) process.kill(grandchildPid, 'SIGKILL');
+    } catch {
+      /* Already exited. */
+    }
+    try {
+      if (leader.pid) process.kill(-leader.pid, 'SIGKILL');
+    } catch {
+      /* Already exited. */
+    }
+  });
+  assert.ok(leader.pid);
+
+  grandchildPid = await new Promise<number>((resolvePid, rejectPid) => {
+    let buf = '';
+    const timer = setTimeout(() => rejectPid(new Error('Timed out waiting for grandchild PID')), 5000);
+    leader.stdout!.on('data', chunk => {
+      buf += String(chunk);
+      const line = buf.split('\n')[0]?.trim();
+      if (buf.includes('\n') && line && /^\d+$/.test(line)) {
+        clearTimeout(timer);
+        resolvePid(Number(line));
+      }
+    });
+    leader.once('error', err => {
+      clearTimeout(timer);
+      rejectPid(err);
+    });
+  });
+
+  const leaderId = identity(leader.pid);
+  assert.ok(leaderId && alive(leaderId));
+  const leaderExited = new Promise<void>(resolve => leader.once('exit', () => resolve()));
+  leader.stdin!.end();
+  await leaderExited;
+  assert.equal(alive(leaderId), false);
+
+  // Even when job status is terminal ('exited', 'terminated', 'failed'), GPU 0 MUST stay quarantined
+  // while the setpgid grandchild still lives in leader's session.
+  const runA = prepareAutonomousRun(store, studyA.id, { name: 'terminal-setpgid', seed: 1 }, { grantStoreDir: grantsDir });
+  const jobA = seedJob(store, runA.id, {
+    id: 'job-terminal-setpgid',
+    status: 'exited',
+    finished_at: now(),
+    exit_code: 0,
+    worker: DEAD_WORKER,
+    child: leaderId,
+    device_ids: ['0'],
+  });
+
+  for (const terminalStatus of ['exited', 'terminated', 'failed'] as const) {
+    jobA.status = terminalStatus;
+    store.putJob(jobA);
+    assert.equal(
+      resolveJobDeviceOwnership(store.job(jobA.id)),
+      'quarantined_live_child',
+      `terminal ${terminalStatus} job with live setpgid grandchild must stay quarantined`,
+    );
+    assert.equal(isJobQuarantiningDevices(store.job(jobA.id)), true);
+    const pool = getSlotPoolStatus(store, studyB.id, { availableGpuIds: ['0', '1'] });
+    assert.deepEqual(pool.quarantined_device_ids, ['0']);
+    assert.deepEqual(pool.free_device_ids, ['1']);
+  }
+
+  // Kill the grandchild and wait for /proc exit; terminal job must now release GPU 0.
+  process.kill(grandchildPid, 'SIGKILL');
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline) {
+    try {
+      const st = readProcessStat(grandchildPid);
+      if (st.state === 'Z') break;
+    } catch {
+      break;
+    }
+    await new Promise(res => setTimeout(res, 25));
+  }
+  assert.equal(resolveJobDeviceOwnership(store.job(jobA.id)), 'released_terminal');
+
+  // Part B: EACCES / EPERM while reading /proc/<pid>/stat must fail closed ('quarantined_unresolved_child'),
+  // NOT silently fall through to 'released_child_exited' or 'released_terminal'.
+  for (const errCode of ['EACCES', 'EPERM'] as const) {
+    const restrictedProc = {
+      readBootId: () => leaderId.boot,
+      listProcEntries: () => [String(leaderId.pid + 1000)],
+      readStat: (pid: number) => {
+        if (pid === leaderId.pid) {
+          throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+        }
+        throw Object.assign(new Error(`${errCode}: permission denied`), { code: errCode });
+      },
+    };
+    // Terminal job with device_ids
+    jobA.status = 'exited';
+    store.putJob(jobA);
+    assert.equal(
+      resolveJobDeviceOwnership(store.job(jobA.id), Date.now(), restrictedProc),
+      'quarantined_unresolved_child',
+      `terminal job with ${errCode} on /proc/<pid>/stat must fail closed`,
+    );
+    // Unreconciled job
+    jobA.status = 'unreconciled';
+    store.putJob(jobA);
+    assert.equal(
+      resolveJobDeviceOwnership(store.job(jobA.id), Date.now(), restrictedProc),
+      'quarantined_unresolved_child',
+      `unreconciled job with ${errCode} on /proc/<pid>/stat must fail closed`,
+    );
+  }
+  jobA.status = 'exited';
+  store.putJob(jobA);
+
+  // Part C: worker-phase runPhase cleans up surviving setpgid(0,0) descendants on normal exit.
+  const pidFile = join(root, 'phase-grandchild.pid');
+  const spawnGrandchildScript = [
+    'import os, time',
+    'pid = os.fork()',
+    'if pid == 0:',
+    '  os.setpgid(0, 0)',
+    '  time.sleep(30)',
+    '  os._exit(0)',
+    'for _ in range(100):',
+    '  try:',
+    '    if os.getpgid(pid) == pid:',
+    '      break',
+    '  except OSError:',
+    '    pass',
+    '  time.sleep(0.01)',
+    `open(${JSON.stringify(pidFile)}, 'w').write(str(pid))`,
+  ].join('\n');
+
+  const phaseRun = prepareAutonomousRun(store, studyA.id, { name: 'phase-setpgid-cleanup', seed: 2 }, { grantStoreDir: grantsDir });
+  const phaseJob = seedJob(store, phaseRun.id, {
+    id: 'job-phase-setpgid',
+    status: 'starting',
+    worker: identity(process.pid),
+    child: null,
+    device_ids: [],
+  });
+  const dir = runDirectory(store, phaseRun.id);
+  mkdirSync(dir, { recursive: true });
+  const stdoutFd = openSync(join(dir, 'stdout.log'), 'a', 0o600);
+  const stderrFd = openSync(join(dir, 'stderr.log'), 'a', 0o600);
+  try {
+    const res = await runPhase({
+      verifyBeforeSpawn: () => {},
+      store,
+      jobId: phaseJob.id,
+      run: phaseRun,
+      study: store.study(studyA.id),
+      command: ['python3', '-c', spawnGrandchildScript],
+      cwd: root,
+      env: process.env,
+      handles: [stdoutFd, stderrFd],
+      executionStart: Date.now(),
+      timeoutSeconds: 30,
+      isEvalPhase: false,
+      phaseMetricsJsonlPath: join(dir, 'metrics.jsonl'),
+      telemetry: new TelemetryCollector(),
+      baselinePoints: [],
+      peerCurves: [],
+    });
+    assert.equal(res.code, 0);
+  } finally {
+    closeSync(stdoutFd);
+    closeSync(stderrFd);
+  }
+
+  assert.equal(existsSync(pidFile), true);
+  const spawnedGrandPid = Number(readFileSync(pidFile, 'utf8').trim());
+  assert.ok(Number.isInteger(spawnedGrandPid) && spawnedGrandPid > 0);
+  t.after(() => {
+    try {
+      process.kill(spawnedGrandPid, 'SIGKILL');
+    } catch {
+      /* Already cleaned up by worker-phase. */
+    }
+  });
+  // Grandchild must already have been terminated by runPhase cleanup.
+  let stillAlive = false;
+  try {
+    const st = readProcessStat(spawnedGrandPid);
+    stillAlive = st.state !== 'Z';
+  } catch {
+    stillAlive = false;
+  }
+  assert.equal(stillAlive, false, 'runPhase must terminate surviving setpgid descendants in the child session');
+});
+
 test('H2: allocateSlotForRun refuses explicit requestedDeviceIds when quarantined, leased, or availableGpuIds is empty', t => {
   const { grantsDir, store } = makeProject(t);
   const studyA = createDefaultAutonomousStudy(store, 'H2 Study A');
@@ -1241,4 +1464,63 @@ test('H4: approveStudyUnlock refuses refreshing an invalid or scope-mismatched e
     () => prepareAutonomousRun(store, studyB.id, { name: 'blocked-after-h4-b', seed: 1 }, { grantStoreDir: grantsDir }),
     /re-approve|uncommitted|approval/i,
   );
+
+  // Case 3 (H4 re-review): external grant with empty base_ref_sha, non-hex base_ref_sha, empty base_ref,
+  // or nonexistent branch MUST unconditionally fail verification with status='scope_changed' (NEVER skip!).
+  const studyC = createDefaultAutonomousStudy(store, 'H4 Empty Base Binding');
+  approveAutonomousStudy(store, studyC.id, undefined, { grantStoreDir: grantsDir });
+  const loadedC = readExternalStudyGrant(root, studyC.id, grantsDir);
+  assert.ok(loadedC.record);
+  const origRecordC = loadedC.record;
+  const origDigestC = store.study(studyC.id).config!.approval_digest!;
+
+  // 3a. Empty base_ref_sha
+  writeExternalStudyGrant(root, { ...origRecordC, base_ref_sha: '' }, grantsDir);
+  const emptyShaCheck = verifyStudyGrantAuthority(root, store.study(studyC.id), {
+    expectedApprovalDigest: origDigestC,
+    overrideDir: grantsDir,
+  });
+  assert.equal(emptyShaCheck.ok, false);
+  assert.equal(emptyShaCheck.status, 'scope_changed');
+  assert.match(emptyShaCheck.reason ?? '', /base_ref_sha/);
+
+  // 3b. Malformed (non-40-hex) base_ref_sha
+  writeExternalStudyGrant(root, { ...origRecordC, base_ref_sha: 'not-a-valid-sha' }, grantsDir);
+  const badShaCheck = verifyStudyGrantAuthority(root, store.study(studyC.id), {
+    expectedApprovalDigest: origDigestC,
+    overrideDir: grantsDir,
+  });
+  assert.equal(badShaCheck.ok, false);
+  assert.equal(badShaCheck.status, 'scope_changed');
+  assert.match(badShaCheck.reason ?? '', /base_ref_sha/);
+
+  // 3c. Empty base_ref
+  writeExternalStudyGrant(root, { ...origRecordC, base_ref: '' }, grantsDir);
+  const emptyRefCheck = verifyStudyGrantAuthority(root, store.study(studyC.id), {
+    expectedApprovalDigest: origDigestC,
+    overrideDir: grantsDir,
+  });
+  assert.equal(emptyRefCheck.ok, false);
+  assert.equal(emptyRefCheck.status, 'scope_changed');
+  assert.match(emptyRefCheck.reason ?? '', /base_ref/);
+
+  // 3d. Nonexistent branch on both study & external grant (must still fail because git rev-parse fails!)
+  writeExternalStudyGrant(root, { ...origRecordC, base_ref: 'nonexistent-branch-h4' }, grantsDir);
+  const missingBranchStudy = { ...store.study(studyC.id), base_ref: 'nonexistent-branch-h4' };
+  const missingBranchCheck = verifyStudyGrantAuthority(root, missingBranchStudy, {
+    expectedApprovalDigest: origDigestC,
+    overrideDir: grantsDir,
+  });
+  assert.equal(missingBranchCheck.ok, false);
+  assert.equal(missingBranchCheck.status, 'scope_changed');
+  assert.match(missingBranchCheck.reason ?? '', /base_ref_sha/);
+
+  // Restoring the valid external record restores ok=true.
+  writeExternalStudyGrant(root, origRecordC, grantsDir);
+  const validCheck = verifyStudyGrantAuthority(root, store.study(studyC.id), {
+    expectedApprovalDigest: origDigestC,
+    overrideDir: grantsDir,
+  });
+  assert.equal(validCheck.ok, true);
+  assert.equal(validCheck.status, 'active');
 });
