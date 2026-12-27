@@ -166,12 +166,28 @@ export function sanitizeLedgerEventPayload(payload: unknown): Record<string, unk
 export function projectLedgerEvent<
   T extends { seq: number; id: string; type: string; aggregate_id: string; payload: unknown; created_at: string },
 >(ev: T) {
+  const payload = sanitizeLedgerEventPayload(ev.payload);
+  // Never expose the full attempt identity, grant, worktree or provider input.
+  if (ev.type.startsWith('auto_mode.') && ev.payload && typeof ev.payload === 'object') {
+    const raw = ev.payload as Record<string, unknown>;
+    if (ev.type === 'auto_mode.attempt' && raw.phase === 'backoff' &&
+        Number.isSafeInteger(raw.retry_count) && Number.isSafeInteger(raw.retry_limit)) {
+      Object.assign(payload, { phase: 'backoff', retry_count: raw.retry_count, retry_limit: raw.retry_limit });
+    }
+    if (ev.type === 'auto_mode.turn_started' && Number.isSafeInteger(raw.max_proposed_runs)) {
+      payload.max_proposed_runs = raw.max_proposed_runs;
+    }
+    if ((ev.type === 'auto_mode.job_dispatched' || ev.type === 'auto_mode.checkpoint_eval_dispatched') &&
+        typeof raw.run_id === 'string' && /^run-[a-f0-9-]{12}$/.test(raw.run_id)) {
+      payload.run_id = raw.run_id;
+    }
+  }
   return {
     seq: ev.seq,
     id: ev.id,
     type: ev.type,
     aggregate_id: ev.aggregate_id,
-    payload: sanitizeLedgerEventPayload(ev.payload),
+    payload,
     created_at: ev.created_at,
   };
 }

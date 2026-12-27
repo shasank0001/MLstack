@@ -5,6 +5,7 @@ import { Bell, BellOff, GitBranch, Plus, RefreshCw, X } from 'lucide-react';
 import { VersionA } from './VersionA.js';
 import { getResolvedApiBaseUrl, projectApi, request } from './api.js';
 import { OpenInIdeButton } from './components/OpenInIdeButton.js';
+import { AutoActivity } from './components/AutoActivity.js';
 import { AutoModeBar } from './components/AutoModeBar.js';
 import { EvidenceAndDecision } from './components/EvidenceAndDecision.js';
 import type { RunEvidenceTab } from './components/RunEvidence.js';
@@ -1734,6 +1735,10 @@ function WorkspaceStage({
           onCancelRun={handleCancelIndividualRun}
         />
       </ErrorBoundary>
+      {selectedStudy?.mode === 'autonomous' && <ErrorBoundary title="Coordinator activity" resetKey={selectedStudyId}>
+        <AutoActivity key={selectedStudyId} studyId={selectedStudyId} autoMode={activeAutoMode}
+          load={api.fetchStudyActivity} runs={runsError ? [] : runs} onInspect={inspect} />
+      </ErrorBoundary>}
       <ErrorBoundary title="Study Readiness" resetKey={selectedStudyId}>
         <ReadinessCard
           remoteMonitor={remoteMonitor}

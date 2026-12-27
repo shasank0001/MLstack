@@ -14,6 +14,12 @@ export interface WorkbenchNotification {
 
 const STALE_EVENT_WINDOW_MS = 30_000;
 
+export function stopTone(reason: string): NotificationKind {
+  if (['budget_exhausted', 'max_turns_reached', 'idle'].includes(reason)) return 'ok';
+  if (['aborted', 'returned_to_interactive', 'study_inactive'].includes(reason)) return 'info';
+  return /error|fail|violation|unreconciled|isolation_unavailable/.test(reason) ? 'danger' : 'warn';
+}
+
 export function classifyAutoModeSseNotification(
   payload: {
     study_id?: string | null;
@@ -39,13 +45,13 @@ export function classifyAutoModeSseNotification(
   }
   if (ev.type === 'stopped') {
     const reason = typeof ev.reason === 'string' && ev.reason.trim() ? ev.reason.trim() : 'stopped';
-    const isError = /error|fail/i.test(reason);
+    const kind = stopTone(reason);
     return {
       id: `auto-stopped-${payload.study_id ?? 'x'}-${timestamp}`,
       dedupeKey: `auto:stopped:${payload.study_id ?? 'x'}:${reason}:${timestamp}`,
-      kind: isError ? 'danger' : 'ok',
-      title: 'Auto Mode Finished',
-      body: `${label}: ${reason}`,
+      kind,
+      title: kind === 'ok' ? 'Auto Mode Finished' : 'Auto Mode Stopped',
+      body: `${label}: ${reason.replaceAll('_', ' ')}`,
       studyId: payload.study_id ?? null,
       timestamp,
     };

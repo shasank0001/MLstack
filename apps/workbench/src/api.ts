@@ -12,6 +12,7 @@ import type {
   DesktopBootstrap,
   FolderPickerResponse,
   HealthResponse,
+  LedgerEvent,
   MlstackDesktopBridge,
   PreferenceAccess,
   PreparedApplyApprovalResponse,
@@ -232,6 +233,9 @@ export function projectApi(project: string, tab: string, thread: string | null, 
 
   const fetchStatus = (studyId?: string) =>
     apiFetch<StatusResponse>(studyId ? `/api/status?study=${encodeURIComponent(studyId)}` : '/api/status');
+
+  const fetchStudyActivity = (studyId: string, signal: AbortSignal) =>
+    apiFetch<{ events: LedgerEvent[] }>(`/api/events?aggregate=${encodeURIComponent(studyId)}&limit=200`, { signal });
 
   const fetchReadiness = (studyId: string) =>
     apiFetch<StudyReadinessReport>(`/api/studies/${encodeURIComponent(studyId)}/readiness`);
@@ -600,6 +604,7 @@ export function projectApi(project: string, tab: string, thread: string | null, 
     fetchHealth,
     fetchStatus,
     fetchReadiness,
+    fetchStudyActivity,
     fetchRunTree,
     fetchReportData,
     fetchStudyReportHtml,

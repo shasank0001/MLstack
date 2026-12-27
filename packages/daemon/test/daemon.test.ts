@@ -995,3 +995,26 @@ test('Phase 3: daemon report-evidence, report-html (JSON-only), and report-save 
   assert.ok(previewJson.preview.errors.some(e => e.code === 'unsupported_execution_field' && e.field === 'args'));
   assert.ok(previewJson.preview.corrections.length > 0);
 });
+
+test('activity projection exposes dispatch IDs and retry counters without private attempt or worktree data', async t => {
+  const { dir, onCleanup } = withIsolatedState(t);
+  const root = join(dir, 'activity');
+  mkdirSync(root);
+  const store = new Store(root);
+  const study = createStudy(store, 'Activity', 'Activity projection');
+  const privateFields = { worktree_dir: '/private/path', provider: 'private-agent', grant_id: 'private-grant' };
+  store.event('auto_mode.attempt', study.id, { ...privateFields, phase: 'backoff', retry_count: 1, retry_limit: 2 });
+  store.event('auto_mode.job_dispatched', study.id, { ...privateFields, run_id: 'run-01234567-89a' });
+  store.event('auto_mode.turn_started', study.id, { ...privateFields, max_proposed_runs: 2 });
+  store.close();
+  const daemon = await createDaemonServer({ projectRoot: root, port: 0, mockAcp: true });
+  onCleanup(() => daemon.close());
+  const response = await fetch(daemon.url + '/api/events?aggregate=' + study.id, {
+    headers: { 'X-MLStack-Token': daemon.coordinatorToken },
+  });
+  assert.equal(response.status, 200);
+  const { events } = await response.json() as { events: { type: string; payload: unknown }[] };
+  assert.deepEqual(events.filter(e => e.type.startsWith('auto_mode.')).map(e => e.payload), [
+    { phase: 'backoff', retry_count: 1, retry_limit: 2 }, { run_id: 'run-01234567-89a' }, { max_proposed_runs: 2 },
+  ]);
+});
