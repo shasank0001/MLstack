@@ -23,6 +23,7 @@ export interface PhaseResult {
 }
 
 export interface RunPhaseInput {
+  verifyBeforeSpawn: () => void;
   store: Store;
   jobId: string;
   run: Run;
@@ -106,6 +107,7 @@ export async function runPhase(input: RunPhaseInput): Promise<PhaseResult> {
     }
   });
 
+  input.verifyBeforeSpawn();
   const child = spawn(wrapped.command[0]!, wrapped.command.slice(1), {
     cwd,
     detached: true,

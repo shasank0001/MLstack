@@ -219,7 +219,9 @@ function queueApprovedJob(store: Store, study: Study, run: Run, options: LaunchO
     leaseOwner: options.leaseOwner ?? `job:${jobId}`,
     leaseTtlMs: options.leaseTtlMs,
   });
+  if (!run.approval_digest) throw new Error('Missing approved execution digest');
   const record: Job = {
+    queued_digest: run.approval_digest,
     id: jobId, run_id: runId, job_kind: jobKind,
     ...(run.spec.checkpoint_ref ? { checkpoint_ref: run.spec.checkpoint_ref } : {}),
     status: 'queued', worker: null, child: null, created_at: now(),

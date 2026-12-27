@@ -135,6 +135,7 @@ export interface ProcessIdentity {
 }
 
 export interface Job {
+  queued_digest?: string;
   id: string;
   run_id: string;
   job_kind?: JobKind;

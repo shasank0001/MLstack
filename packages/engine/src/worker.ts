@@ -11,7 +11,6 @@ import { Store, now } from './store.js';
 import { verifyCheckpointRef } from './evidence.js';
 import { createRenewedLease } from './scheduler.js';
 import {
-  assertApproval,
   metricPoints,
   metricsJsonlPath,
   metricsPath,
@@ -21,7 +20,7 @@ import {
   snapshotSource,
   trainMetricsJsonlPath,
 } from './core.js';
-import { provenance } from './provenance.js';
+import { executionDigest, sourceSnapshot } from './provenance.js';
 import { captureTrainingEnvironment } from './artifacts.js';
 import {
   assertAutonomousRunMatchesStudy,
@@ -103,9 +102,17 @@ export async function runWorker(root: string, jobId: string): Promise<void> {
       });
       assertAutonomousRunMatchesStudy(freshStudy, run);
       verifyWorktreeLocks(freshStudy, execCwd, store.root);
-    } else {
-      assertApproval(store, run);
+    } else if (!run.approved_at) {
+      throw new Error('Explicit approval is required before launch');
     }
+    const current = store.run(run.id);
+    const expected = job.queued_digest;
+    if (!expected || !run.provenance || current.approval_digest !== expected ||
+        current.worktree_path !== run.worktree_path || executionDigest(current.spec, run.provenance) !== expected ||
+        executionDigest(run.spec, sourceSnapshot(execCwd, run.spec)) !== expected) {
+      throw new Error('Source or run specification changed since approval. Refusing execution.');
+    }
+    if (store.job(jobId).cancel_requested) throw new Error('Cancelled before process launch');
   };
 
   let executionStart = Date.now();
@@ -192,7 +199,7 @@ export async function runWorker(root: string, jobId: string): Promise<void> {
     let startupAbortedResult: Awaited<ReturnType<typeof runPhase>> | null = null;
     if (!isStandaloneEval && run.spec.startup_check?.enabled) {
       const startupSpec = run.spec.startup_check;
-      const preStartupDigest = provenance(execCwd, run.spec).source_digest;
+      const preStartupDigest = sourceSnapshot(execCwd, run.spec).source_digest;
       const startupReportPath = join(dir, 'startup_check.json');
       const startupMetricsJson = join(dir, 'startup_check.metrics.json');
       const startupMetricsJsonl = join(dir, 'startup_check.metrics.jsonl');
@@ -221,6 +228,7 @@ export async function runWorker(root: string, jobId: string): Promise<void> {
       let startupRes: Awaited<ReturnType<typeof runPhase>>;
       try {
         startupRes = await runPhase({
+          verifyBeforeSpawn: verifyPreLaunch,
           store,
           jobId,
           run,
@@ -252,7 +260,7 @@ export async function runWorker(root: string, jobId: string): Promise<void> {
         trainJsonl,
         join(dir, 'eval_slices.json'),
       ].filter(p => existsSync(p));
-      const postStartupDigest = provenance(execCwd, run.spec).source_digest;
+      const postStartupDigest = sourceSnapshot(execCwd, run.spec).source_digest;
 
       let report: StartupCheckReport;
       let abortReason: string | null = null;
@@ -351,6 +359,7 @@ export async function runWorker(root: string, jobId: string): Promise<void> {
     const firstPhaseResult = startupAbortedResult
       ? startupAbortedResult
       : await runPhase({
+          verifyBeforeSpawn: verifyPreLaunch,
           store,
           jobId,
           run,
@@ -370,17 +379,11 @@ export async function runWorker(root: string, jobId: string): Promise<void> {
 
     let finalResult = firstPhaseResult;
     if (!firstPhaseResult.stopReason && !firstPhaseResult.error && firstPhaseResult.code === 0 && isTwoPhase && run.spec.eval_command?.length) {
-      // Two-phase train -> eval: re-verify study readiness/approval, run match, and immutable locks before separate eval process.
-      if (study.mode === 'autonomous') {
-        const freshStudy = store.study(run.study_id);
-        assertAutonomousStudyReady(store, freshStudy, { allowReturnedInteractiveQueuedWork: true });
-        assertAutonomousRunMatchesStudy(freshStudy, run);
-        verifyWorktreeLocks(freshStudy, execCwd, store.root);
-      }
       if (store.job(jobId).cancel_requested) {
         finalResult = { code: null, signal: null, stopReason: 'User requested cancellation', watchdogTrigger: null };
       } else {
         finalResult = await runPhase({
+          verifyBeforeSpawn: verifyPreLaunch,
           store,
           jobId,
           run,

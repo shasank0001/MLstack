@@ -77,7 +77,7 @@ export function projectPath(root: string, file: string): string {
   return resolve(actual, relative(ancestor, path));
 }
 
-export function provenance(root: string, spec: RunSpec): Provenance {
+export function sourceSnapshot(root: string, spec: RunSpec) {
   const fileSet = new Set<string>();
   function walk(dir: string) {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -97,6 +97,10 @@ export function provenance(root: string, spec: RunSpec): Provenance {
   collectCommandProjectFiles(root, spec.eval_command, fileSet, !!spec.source_files);
   collectCommandProjectFiles(root, spec.startup_check?.command, fileSet, !!spec.source_files);
   const files = [...fileSet].sort();
+  return { files, source_digest: digestSourceFiles(root, files) };
+}
+
+export function digestSourceFiles(root: string, files: string[]): string {
   const hash = createHash('sha256');
   let size = 0;
   for (const file of files) {
@@ -110,14 +114,19 @@ export function provenance(root: string, spec: RunSpec): Provenance {
     if (size > 32 * 1024 * 1024) throw new Error('Source snapshot exceeds 32 MiB: narrow source_files');
     hash.update(file).update('\0').update(readFileSync(path)).update('\0');
   }
+  return hash.digest('hex');
+}
+
+export function provenance(root: string, spec: RunSpec): Provenance {
+  const snapshot = sourceSnapshot(root, spec);
   let git_commit: string | null = null; let git_dirty: boolean | null = null;
   try {
     git_commit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 3000 }).trim();
     git_dirty = !!execFileSync('git', ['status', '--porcelain'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 3000 }).trim();
   } catch { /* Non-Git repositories remain supported. */ }
-  return { source_digest: hash.digest('hex'), files, git_commit, git_dirty, platform: process.platform, captured_at: new Date().toISOString() };
+  return { ...snapshot, git_commit, git_dirty, platform: process.platform, captured_at: new Date().toISOString() };
 }
 
-export function executionDigest(spec: RunSpec, source: Provenance): string {
+export function executionDigest(spec: RunSpec, source: Pick<Provenance, 'source_digest'>): string {
   return createHash('sha256').update(JSON.stringify(spec)).update(source.source_digest).digest('hex');
 }

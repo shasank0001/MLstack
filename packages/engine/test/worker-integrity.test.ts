@@ -39,3 +39,15 @@ for (const code of [0, 7]) {
     assert.equal(store.events({ aggregate_id: id, type: 'telemetry.error' }).length, 1);
   });
 }
+
+for (const drift of [false, true]) {
+  test('interactive evaluation rechecks source after training, drift=' + drift, async t => {
+    const { store, run, root } = fixture(t, drift ? "fs.appendFileSync('eval.mjs', '\\n// changed')" :
+      "fs.mkdirSync('outputs', { recursive: true }); fs.writeFileSync('outputs/metrics.json', '{}')", true);
+    const { id } = launch(store, run.id);
+    await inspectRuns(store, { run_ids: [run.id], wait_seconds: 15 });
+    assert.equal(existsSync(join(root, 'evaluated')), !drift);
+    assert.equal(store.job(id).status, drift ? 'failed' : 'exited');
+    if (drift) assert.match(store.job(id).reason ?? '', /changed/i);
+  });
+}

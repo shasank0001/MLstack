@@ -20,7 +20,7 @@ import {
 import { captureRunArtifacts, selectedArtifactPath } from './artifacts.js';
 import { Store, id, now } from './store.js';
 import { saveEvidence, readEvidence, readTail } from './evidence.js';
-import { provenance, executionDigest, projectPath, runWorkspaceRoot, validateSpec } from './provenance.js';
+import { digestSourceFiles, provenance, executionDigest, projectPath, runWorkspaceRoot, validateSpec } from './provenance.js';
 import { assertSafeProjectPath } from './path-safety.js';
 import type { Run, Study } from './types.js';
 
@@ -277,6 +277,9 @@ export function snapshotSource(store: Store, run: Run): void {
     const target = join(dest, relative(workspace, source));
     mkdirSync(dirname(target), { recursive: true });
     copyFileSync(source, target);
+  }
+  if (!run.provenance || digestSourceFiles(dest, run.provenance.files) !== run.provenance.source_digest) {
+    throw new Error('Archived source changed during capture');
   }
   writeFileSync(join(runDirectory(store, run.id), 'spec.json'), JSON.stringify({ spec: run.spec, provenance: run.provenance, approved_at: run.approved_at }, null, 2));
 }
