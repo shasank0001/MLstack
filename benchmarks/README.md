@@ -31,42 +31,44 @@ Use sanitized identifiers and measurements only. Attempt IDs appear in the outpu
 
 ## R6 attempt export and pre-scoring verification
 
-`node benchmarks/r6-export.mjs` is a read-only exporter that connects sanitized attempt records to study evidence and verifies completeness and comparability **before** scoring. It opens `.mlstack/ledger.db` with `node:sqlite` in immutable read-only mode -- the ledger bytes are never modified.
+`node benchmarks/r6-export.mjs` is a read-only exporter that connects sanitized attempt records to study evidence and verifies completeness and comparability **before** scoring. When `.mlstack/ledger.db-wal` exists, it copies `ledger.db` and `ledger.db-wal` (omitting `-shm`) into a private temporary directory and reads inside a single `BEGIN` transaction so live uncheckpointed WAL commits are visible while `.mlstack/` bytes remain completely untouched. When no WAL sidecar exists, it opens `ledger.db` directly in `immutable=1` read-only mode.
 
 ```sh
 node benchmarks/r6-export.mjs --ledger /path/to/project \
   [--register setup-failures.json] \
   [--study study-id] \
   [--require-checkpoints] \
-  [--out report.json]
+  [--out report.json] \
+  [--allow-failed-output]
 ```
 
 | Flag | Purpose |
 | --- | --- |
 | `--ledger <path>` | Project root (containing `.mlstack/ledger.db`) or direct path to the database. Required. |
-| `--register <file>` | Optional JSON register of setup attempts recorded before ledger creation. Each entry needs `attempt_id`, optional `run_id` (nullable), `started_at`, `ended_at`, `outcome`, `reason`. |
+| `--register <file>` | Optional JSON register of setup attempts recorded before ledger creation. Each entry requires non-empty `attempt_id`, valid ISO 8601 `started_at` (with timezone), optional `run_id` (nullable), optional `ended_at` (ISO 8601 >= `started_at`), `outcome` (`failed`, `interrupted`, or `unresolved`), and optional `reason`. |
 | `--study <id>` | Restrict export to a single study. |
-| `--require-checkpoints` | Verify every verified attempt has a frozen checkpoint reference whose SHA-256 matches bytes on disk, plus an explicit split-use record. |
-| `--out <file>` | Write JSON to a file instead of stdout. |
+| `--require-checkpoints` | Verify every verified attempt has a frozen checkpoint reference contained inside canonical `.mlstack/` whose SHA-256 matches bytes on disk, plus an explicit split-use record (and recorded `eval_peeks` for protected splits). |
+| `--out <file>` | Atomically write JSON via an exclusive mode-`0o600` temp file (`O_CREAT \| O_EXCL \| O_WRONLY \| O_NOFOLLOW`). Refuses symlinks (target or ancestors), `.mlstack/`, ledger/sidecar/register/evidence paths, and refuses writing failed verification output unless `--allow-failed-output` is set. |
+| `--allow-failed-output` | Allow `--out` to be written even when verification fails (unsafe target paths and symlinks are still refused). |
 
-The exporter pages events by `seq` through a stable high-water mark (never truncates at 500 events) and counts distinct execution identities (runs/attempts), not repeated events.
+The exporter captures `highWaterSeq` inside its read transaction, bounds every event page with `seq > ? AND seq <= highWaterSeq` (never truncating at 500 events), separates controller `attempt_id` from execution identity (`run.dispatch_id ?? run.id`), excludes unlaunched non-training final-eval proposals and imported protected runs from the training denominator, and emits strictly opaque trial-local `attempt_id`s (`attempt-001`, ...).
 
 ### Output
 
 The JSON output has two top-level keys:
 
-- **`scorecard_input`** -- a sanitized `{ schema_version: 1, attempts: [...] }` object that pipes directly into `r6-scorecard.mjs`. It contains ONLY opaque trial-local identifiers and measurements. No raw paths, prompts, commands, environment variables, tokens, or checkpoint data are emitted.
-- **`verification`** -- a report object checking all acceptance criteria from [Acceptance checks before comparing arms](../docs/validation-v2.md#acceptance-checks-before-comparing-arms):
+- **`scorecard_input`** -- a sanitized `{ schema_version: 1, attempts: [...] }` object validated directly via `parseInput` from `benchmarks/r6-scorecard.mjs`. It contains ONLY opaque trial-local identifiers (`attempt-001`, ...) and measurements. Any attempt failing checkpoint integrity is downgraded to `outcome: "unresolved"` (`verified_at: null`) before `scorecard_input` is constructed.
+- **`verification`** -- a path-redacted report object checking all acceptance criteria from [Acceptance checks before comparing arms](../docs/validation-v2.md#acceptance-checks-before-comparing-arms):
 
 | Check | What it verifies |
 | --- | --- |
-| `completeness.ok` | Two-way reconciliation: every sanitized attempt ID traces to both the ledger (proposals, runs, jobs, outcomes) AND the setup-failure register. Dropping a failed attempt, double-counting a retry, or a register/ledger run_id collision sets `ok: false` with explicit discrepancy details. |
-| `comparability.ok` | Observed isolation (`sandbox.effective_mode`, `network_isolated`), evaluation steps/budgets, timeouts, and protocol epochs are consistent across arms. Mismatched step budgets (e.g. Study 1's 180 vs 600) or isolation block an `equal_budget_comparable` claim even if seeds match or a historical promotion exists. |
-| `gpu_time` | Unmeasured GPU/compute time is reported as `null`, never coerced to `0`. A measured `0` is distinct from an unmeasured `null`. |
-| `checkpoint_integrity.ok` | When `--require-checkpoints` is set or frozen finalists have checkpoints: verifies checkpoint references against captured bytes on disk (SHA-256 match) and requires an explicit split-use/protected-eval record. Missing references or changed bytes set `ok: false` and keep the outcome unresolved. |
-| `sanitization.ok` | Scans the emitted `scorecard_input` for leaked paths, secrets, commands, or prompts. |
+| `completeness.ok` | Independent reconciliation across raw ledger `runs` (excluding unlaunched non-training final-eval proposals), `jobs`, `events`, and `--register` entries. Separates controller `attempt_id` from execution identity (`run.dispatch_id ?? run.id`), catching duplicate dispatches, orphan jobs, missing event runs, or register/ledger `run_id` collisions. |
+| `comparability.ok` | Compares per-run observed step budgets (`metrics.snapshot.json`, `diagnostics`, `summary_metrics`, `events`, `spec.parameters`), mandatory isolation evidence (`sandbox.effective_mode`, `network_isolated`), protocol identity, timeouts, and protocol epochs both within-study and cross-arm. Missing isolation evidence or missing step observations block `equal_budget_comparable`. |
+| `gpu_time.ok` | Separates GPU compute time from CPU-only elapsed wall time: `compute_seconds` is populated only when GPU devices or GPU telemetry are observed; CPU-only and unmeasured GPU times remain `null` (never coerced to `0`), distinct from a measured `0`. Computed honestly from telemetry and coverage checks. |
+| `checkpoint_integrity.ok` | Resolves frozen finalist records (`study.frozen_finalists` / `study.finalists`), follows `parent_run_id` for imported final evaluations, enforces canonical `.mlstack/` containment (rejecting escapes and symlinks), verifies SHA-256 bytes on disk, and requires recorded `eval_peeks` for protected split claims. Failures downgrade affected outcomes to `unresolved`. |
+| `sanitization.ok` | Scans the full output (`scorecard_input` and `verification`) for leaked paths, secret field names, commands, prompts, or tokens. |
 
-The CLI exits `0` when all checks pass and `1` when any verification fails (the JSON report is still emitted). Exit `2` indicates a usage error.
+The CLI exits `0` when all checks pass and `1` when any verification fails (refusing to write `--out` unless `--allow-failed-output` is set). Exit `2` indicates a usage error.
 
 ### Pipeline
 

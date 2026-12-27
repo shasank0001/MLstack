@@ -1,9 +1,18 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, rmSync, writeFileSync, readFileSync, mkdirSync, existsSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { test, type TestContext } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 
@@ -40,18 +49,46 @@ const LEDGER_SCHEMA = `
   );
 `;
 
+const DEFAULT_SANDBOX = {
+  requested_mode: 'required',
+  effective_mode: 'bwrap',
+  network_isolated: true,
+  cgroups_applied: true,
+};
+
+const DEFAULT_GPU_TELEMETRY = {
+  samples: 5,
+  peak_vram_mib: 2048,
+  total_vram_mib: 24576,
+  mean_gpu_util_pct: 82,
+  last_gpu_util_pct: 80,
+  steps_per_sec: 12.5,
+  wall_time_sec: 30,
+  captured_at: '2026-01-01T00:00:30.000Z',
+};
+
 interface FixtureRun {
   id: string;
   study_id: string;
+  kind?: 'managed' | 'imported';
   status: 'proposed' | 'approved' | 'active' | 'completed' | 'failed' | 'cancelled' | 'unknown';
   attempt_id?: string;
+  dispatch_id?: string;
   parent_run_id?: string | null;
   protocol_epoch?: number;
+  protocol?: { dataset: string | null; split: string | null; evaluation: string | null };
+  metric?: string;
+  direction?: 'maximize' | 'minimize';
   seed?: number;
   timeout_seconds?: number;
+  parameters?: Record<string, unknown>;
+  job_kind?: 'train' | 'eval' | 'train_eval';
   split_role?: string;
   split_digest?: string;
   wall_time_sec?: number | null;
+  gpu_compute_seconds?: number | null;
+  summary_steps?: number | null;
+  diagnostics?: Record<string, unknown> | null;
   ingestion?: string;
   checkpoints?: Array<{ run_id: string; step: number; path: string; sha256: string }>;
   final_evaluation?: { source_digest: string; checkpoint_sha256: string | null; frozen_at: string } | null;
@@ -66,6 +103,10 @@ interface FixtureJob {
   started_at?: string | null;
   finished_at?: string | null;
   final_wall_time_sec?: number | null;
+  gpu_compute_seconds?: number | null;
+  device_ids?: string[] | null;
+  telemetry?: Record<string, unknown> | null;
+  telemetry_error?: string | null;
   sandbox?: { requested_mode: string; effective_mode: string; network_isolated: boolean; cgroups_applied: boolean } | null;
   watchdog_trigger?: unknown;
   finalization?: { recovered_at?: string | null } | null;
@@ -78,6 +119,19 @@ interface FixtureStudy {
     sandbox?: { mode: string; allow_network: boolean };
     max_wall_time_sec?: number;
   } | null;
+  frozen_finalists?: Array<Record<string, unknown>> | Record<string, unknown> | null;
+  finalists?: Record<string, unknown> | null;
+}
+
+interface FixtureEvalPeek {
+  split_key: string;
+  dataset_version?: string;
+  split_digest: string;
+  split_role: string;
+  peek_count: number;
+  run_ids: string[];
+  first_peeked_at?: string;
+  last_peeked_at?: string;
 }
 
 function buildLedger(
@@ -87,6 +141,7 @@ function buildLedger(
     runs?: FixtureRun[];
     jobs?: FixtureJob[];
     events?: Array<{ type: string; aggregate_id: string; payload: unknown; created_at?: string }>;
+    evalPeeks?: FixtureEvalPeek[];
   } = {},
 ): void {
   const stateDir = join(root, '.mlstack');
@@ -113,24 +168,39 @@ function buildLedger(
       status: 'active',
       protocol_epoch: 1,
       config: study.config ?? null,
+      ...(study.frozen_finalists !== undefined ? { frozen_finalists: study.frozen_finalists } : {}),
+      ...(study.finalists !== undefined ? { finalists: study.finalists } : {}),
     }));
   }
 
   for (const run of options.runs ?? []) {
+    const summaryMetrics =
+      run.wall_time_sec != null || run.gpu_compute_seconds != null || run.summary_steps != null
+        ? {
+            primary_final: 0.5,
+            primary_best: 0.5,
+            wall_time_sec: run.wall_time_sec ?? null,
+            ...(run.gpu_compute_seconds !== undefined ? { gpu_compute_seconds: run.gpu_compute_seconds } : {}),
+            ...(run.summary_steps != null ? { total_steps: run.summary_steps } : {}),
+          }
+        : null;
+
     const runData = {
       id: run.id,
       study_id: run.study_id,
-      kind: 'managed',
+      kind: run.kind ?? 'managed',
       spec: {
         name: run.id,
         command: ['train.py'],
-        metric: 'val_loss',
-        direction: 'minimize',
-        protocol: { dataset: 'test-v1', split: 'val', evaluation: 'acc' },
+        metric: run.metric ?? 'val_loss',
+        direction: run.direction ?? 'minimize',
+        protocol: run.protocol ?? { dataset: 'test-v1', split: 'val', evaluation: 'acc' },
         timeout_seconds: run.timeout_seconds ?? 60,
         seed: run.seed,
         split_role: run.split_role,
         split_digest: run.split_digest,
+        ...(run.parameters ? { parameters: run.parameters } : {}),
+        ...(run.job_kind ? { job_kind: run.job_kind } : {}),
       },
       provenance: null,
       status: run.status,
@@ -140,11 +210,9 @@ function buildLedger(
       parent_run_id: run.parent_run_id ?? null,
       protocol_epoch: run.protocol_epoch ?? 1,
       attempt_id: run.attempt_id,
-      summary_metrics: run.wall_time_sec != null ? {
-        primary_final: 0.5,
-        primary_best: 0.5,
-        wall_time_sec: run.wall_time_sec,
-      } : null,
+      dispatch_id: run.dispatch_id,
+      summary_metrics: summaryMetrics,
+      diagnostics: run.diagnostics ?? null,
       checkpoints: run.checkpoints ?? [],
       final_evaluation: run.final_evaluation ?? null,
       diff_stats: run.diff_stats ?? null,
@@ -172,6 +240,10 @@ function buildLedger(
       reason: null,
       cancel_requested: false,
       final_wall_time_sec: job.final_wall_time_sec ?? null,
+      ...(job.gpu_compute_seconds !== undefined ? { gpu_compute_seconds: job.gpu_compute_seconds } : {}),
+      device_ids: job.device_ids ?? null,
+      telemetry: job.telemetry ?? null,
+      ...(job.telemetry_error ? { telemetry_error: job.telemetry_error } : {}),
       sandbox: job.sandbox ?? null,
       watchdog_trigger: job.watchdog_trigger ?? null,
       finalization: job.finalization ?? null,
@@ -189,7 +261,37 @@ function buildLedger(
     );
   }
 
+  for (const peek of options.evalPeeks ?? []) {
+    db.prepare(
+      'INSERT INTO eval_peeks(split_key, dataset_version, split_digest, split_role, peek_count, first_peeked_at, last_peeked_at, run_ids) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+    ).run(
+      peek.split_key,
+      peek.dataset_version ?? 'test-v1',
+      peek.split_digest,
+      peek.split_role,
+      peek.peek_count,
+      peek.first_peeked_at ?? '2026-01-01T00:05:00.000Z',
+      peek.last_peeked_at ?? '2026-01-01T00:05:00.000Z',
+      JSON.stringify(peek.run_ids),
+    );
+  }
+
   db.close();
+}
+
+function writeMetricsSnapshot(root: string, runId: string, maxStep: number): void {
+  const dir = join(root, '.mlstack', 'runs', runId);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(
+    join(dir, 'metrics.snapshot.json'),
+    JSON.stringify({
+      schema_version: 1,
+      metrics: [
+        { name: 'val_loss', value: 1.2, step: 0 },
+        { name: 'val_loss', value: 0.45, step: maxStep },
+      ],
+    }),
+  );
 }
 
 function buildRegister(root: string, entries: Array<Record<string, unknown>>, filename = 'setup-register.json'): string {
@@ -198,15 +300,19 @@ function buildRegister(root: string, entries: Array<Record<string, unknown>>, fi
   return registerPath;
 }
 
-function exportJson(args: string[]) {
+function runExporter(args: string[]) {
   const result = spawnSync(process.execPath, [EXPORTER_CLI, ...args], {
     encoding: 'utf8',
     timeout: 15000,
   });
   assert.ifError(result.error);
-  // Exit code 0 = all checks pass, 1 = some verification failed (still valid JSON output)
+  return result;
+}
+
+function exportJson(args: string[]) {
+  const result = runExporter(args);
   assert.ok(result.status === 0 || result.status === 1, `unexpected exit ${result.status}: ${result.stderr}`);
-  return JSON.parse(result.stdout) as any;
+  return { status: result.status, stderr: result.stderr, data: JSON.parse(result.stdout) as any };
 }
 
 function makeRoot(t: TestContext): string {
@@ -216,10 +322,10 @@ function makeRoot(t: TestContext): string {
 }
 
 // ---------------------------------------------------------------------------
-// Positive control: clean study + setup register -> all checks pass
+// Positive control: clean GPU study + setup register -> all checks pass (exit 0)
 // ---------------------------------------------------------------------------
 
-test('R6 export positive control: clean study + register passes all checks and feeds scorecard', t => {
+test('R6 export positive control: clean study + register passes all checks with opaque IDs and feeds scorecard', t => {
   const root = makeRoot(t);
 
   buildLedger(root, {
@@ -235,12 +341,14 @@ test('R6 export positive control: clean study + register passes all checks and f
     ],
     runs: [
       {
-        id: 'run-001',
+        id: 'run-secret-internal-name-001',
         study_id: 'study-arm-a',
         status: 'completed',
-        attempt_id: 'attempt-001',
+        attempt_id: 'controller-attempt-alpha',
+        dispatch_id: 'dispatch-001',
         seed: 1,
         timeout_seconds: 300,
+        parameters: { steps: 600 },
         split_role: 'validation',
         split_digest: 'abc123',
         wall_time_sec: 45.5,
@@ -249,12 +357,14 @@ test('R6 export positive control: clean study + register passes all checks and f
         created_at: '2026-01-01T00:00:00.000Z',
       },
       {
-        id: 'run-002',
+        id: 'run-secret-internal-name-002',
         study_id: 'study-arm-a',
         status: 'failed',
-        attempt_id: 'attempt-002',
+        attempt_id: 'controller-attempt-beta',
+        dispatch_id: 'dispatch-002',
         seed: 2,
         timeout_seconds: 300,
+        parameters: { steps: 600 },
         split_role: 'validation',
         split_digest: 'abc123',
         wall_time_sec: 10.0,
@@ -264,32 +374,37 @@ test('R6 export positive control: clean study + register passes all checks and f
     jobs: [
       {
         id: 'job-001',
-        run_id: 'run-001',
+        run_id: 'run-secret-internal-name-001',
         status: 'exited',
         started_at: '2026-01-01T00:00:00.000Z',
         finished_at: '2026-01-01T00:00:45.500Z',
         final_wall_time_sec: 45.5,
-        sandbox: { requested_mode: 'required', effective_mode: 'bwrap', network_isolated: true, cgroups_applied: true },
+        device_ids: ['0'],
+        telemetry: DEFAULT_GPU_TELEMETRY,
+        sandbox: DEFAULT_SANDBOX,
       },
       {
         id: 'job-002',
-        run_id: 'run-002',
+        run_id: 'run-secret-internal-name-002',
         status: 'failed',
         started_at: '2026-01-01T00:01:00.000Z',
         finished_at: '2026-01-01T00:01:10.000Z',
         final_wall_time_sec: 10.0,
-        sandbox: { requested_mode: 'required', effective_mode: 'bwrap', network_isolated: true, cgroups_applied: true },
+        device_ids: ['0'],
+        telemetry: DEFAULT_GPU_TELEMETRY,
+        sandbox: DEFAULT_SANDBOX,
       },
     ],
     events: [
-      { type: 'run.proposed', aggregate_id: 'run-001', payload: { intended_changes: 1 } },
-      { type: 'run.proposed', aggregate_id: 'run-002', payload: { intended_changes: 1 } },
+      { type: 'run.proposed', aggregate_id: 'run-secret-internal-name-001', payload: { intended_changes: 1 } },
+      { type: 'run.proposed', aggregate_id: 'run-secret-internal-name-002', payload: { intended_changes: 1 } },
     ],
   });
+  writeMetricsSnapshot(root, 'run-secret-internal-name-001', 600);
 
   const registerPath = buildRegister(root, [
     {
-      attempt_id: 'setup-fail-001',
+      attempt_id: 'setup-fail-raw-name',
       run_id: null,
       started_at: '2025-12-31T23:00:00.000Z',
       ended_at: '2025-12-31T23:00:30.000Z',
@@ -298,40 +413,43 @@ test('R6 export positive control: clean study + register passes all checks and f
     },
   ]);
 
-  const output = exportJson(['--ledger', root, '--register', registerPath]);
+  const { status, data: output } = exportJson(['--ledger', root, '--register', registerPath]);
+  assert.equal(status, 0, JSON.stringify(output.verification, null, 2));
 
   // Completeness: all 3 attempts (2 ledger + 1 register) accounted for
-  assert.equal(output.verification.completeness.ok, true, JSON.stringify(output.verification.completeness.discrepancies));
+  assert.equal(output.verification.completeness.ok, true);
   assert.equal(output.verification.completeness.ledger_attempt_count, 2);
   assert.equal(output.verification.completeness.register_attempt_count, 1);
   assert.equal(output.verification.completeness.exported_attempt_count, 3);
 
-  // Comparability: same isolation, same timeout across attempts
-  assert.equal(output.verification.comparability.ok, true, JSON.stringify(output.verification.comparability.discrepancies));
+  // Comparability: same isolation, observed steps, protocol, timeout
+  assert.equal(output.verification.comparability.ok, true);
+  assert.equal(output.verification.comparability.equal_budget_comparable, true);
 
-  // GPU time: both ledger attempts have measured compute, register attempt is null
+  // GPU time: both ledger GPU attempts measured, register setup failure is null
+  assert.equal(output.verification.gpu_time.ok, true);
   assert.equal(output.verification.gpu_time.measured_count, 2);
   assert.equal(output.verification.gpu_time.unmeasured_count, 1);
 
-  // Sanitization: no leaks
+  // Sanitization: no leaks across full output
   assert.equal(output.verification.sanitization.ok, true, JSON.stringify(output.verification.sanitization.leaks));
 
-  // Scorecard input is valid and has 3 attempts
-  assert.equal(output.scorecard_input.schema_version, 1);
-  assert.equal(output.scorecard_input.attempts.length, 3);
+  // Strictly opaque trial-local attempt_ids (attempt-001, attempt-002, attempt-003)
+  assert.deepEqual(
+    output.scorecard_input.attempts.map((a: any) => a.attempt_id),
+    ['attempt-001', 'attempt-002', 'attempt-003'],
+  );
 
-  // Verify no _internal fields leaked into scorecard_input
-  for (const attempt of output.scorecard_input.attempts) {
-    assert.equal(attempt._internal, undefined);
-    assert.equal(attempt.worktree_path, undefined);
-    assert.equal(attempt.command, undefined);
-    assert.equal(attempt.prompt, undefined);
-  }
+  // Raw internal names never appear in scorecard_input
+  const scorecardJson = JSON.stringify(output.scorecard_input);
+  assert.equal(scorecardJson.includes('run-secret-internal-name'), false);
+  assert.equal(scorecardJson.includes('controller-attempt'), false);
+  assert.equal(scorecardJson.includes('setup-fail-raw-name'), false);
 
   // Pipe scorecard_input into r6-scorecard.mjs -- must validate cleanly
   const scoreResult = spawnSync(process.execPath, [SCORECARD_CLI, '-'], {
     encoding: 'utf8',
-    input: JSON.stringify(output.scorecard_input),
+    input: scorecardJson,
     timeout: 10000,
   });
   assert.ifError(scoreResult.error);
@@ -339,25 +457,26 @@ test('R6 export positive control: clean study + register passes all checks and f
   const scorecard = JSON.parse(scoreResult.stdout);
   assert.equal(scorecard.attempt_count, 3);
   assert.equal(scorecard.metrics.verified_attempts, 1);
-  assert.equal(scorecard.metrics.failed_attempts, 2); // 1 ledger failed + 1 register failed
+  assert.equal(scorecard.metrics.failed_attempts, 2);
 });
 
 // ---------------------------------------------------------------------------
-// Negative control 1: register run_id colliding with ledger run blocks completeness
+// C2: Refuse symlink --out pointing at ledger.db, .mlstack/, or --register
 // ---------------------------------------------------------------------------
 
-test('R6 export negative control 1: register entry colliding with ledger run blocks completeness', t => {
+test('R6 export C2: symlink --out pointing at ledger.db is refused without modifying ledger', t => {
   const root = makeRoot(t);
 
   buildLedger(root, {
-    studies: [{ id: 'study-a', title: 'A', config: null }],
+    studies: [{ id: 'study-c2', title: 'C2', config: { sandbox: { mode: 'required', allow_network: false } } }],
     runs: [
       {
         id: 'run-001',
-        study_id: 'study-a',
+        study_id: 'study-c2',
         status: 'completed',
-        attempt_id: 'attempt-001',
-        wall_time_sec: 30,
+        parameters: { steps: 100 },
+        timeout_seconds: 60,
+        wall_time_sec: 12,
         created_at: '2026-01-01T00:00:00.000Z',
       },
     ],
@@ -367,30 +486,242 @@ test('R6 export negative control 1: register entry colliding with ledger run blo
         run_id: 'run-001',
         status: 'exited',
         started_at: '2026-01-01T00:00:00.000Z',
-        finished_at: '2026-01-01T00:00:30.000Z',
-        final_wall_time_sec: 30,
+        finished_at: '2026-01-01T00:00:12.000Z',
+        final_wall_time_sec: 12,
+        device_ids: ['0'],
+        telemetry: DEFAULT_GPU_TELEMETRY,
+        sandbox: DEFAULT_SANDBOX,
+      },
+    ],
+  });
+  writeMetricsSnapshot(root, 'run-001', 100);
+
+  const dbPath = join(root, '.mlstack', 'ledger.db');
+  const bytesBefore = readFileSync(dbPath);
+  const hashBefore = createHash('sha256').update(bytesBefore).digest('hex');
+
+  // 1. Symlink pointing directly at ledger.db
+  const evilSymlink = join(root, 'report-link.json');
+  symlinkSync(dbPath, evilSymlink);
+  const symlinkRes = runExporter(['--ledger', root, '--out', evilSymlink]);
+  assert.notEqual(symlinkRes.status, 0, 'symlink --out must be refused');
+  assert.match(symlinkRes.stderr, /symlink/i);
+
+  // 2. Direct path inside .mlstack/
+  const insideMlstack = join(root, '.mlstack', 'report.json');
+  const mlstackRes = runExporter(['--ledger', root, '--out', insideMlstack]);
+  assert.notEqual(mlstackRes.status, 0, '--out inside .mlstack/ must be refused');
+  assert.equal(existsSync(insideMlstack), false);
+
+  // 3. Symlinked ancestor directory
+  const realDir = join(root, 'real-dir');
+  mkdirSync(realDir);
+  const symDir = join(root, 'sym-dir');
+  symlinkSync(realDir, symDir);
+  const symAncestorRes = runExporter(['--ledger', root, '--out', join(symDir, 'report.json')]);
+  assert.notEqual(symAncestorRes.status, 0, 'symlinked ancestor directory must be refused');
+
+  // 4. Aliasing --register
+  const regPath = buildRegister(root, [
+    { attempt_id: 'reg-1', started_at: '2025-12-31T23:00:00.000Z', outcome: 'failed' },
+  ]);
+  const regAliasRes = runExporter(['--ledger', root, '--register', regPath, '--out', regPath]);
+  assert.notEqual(regAliasRes.status, 0, '--out aliasing --register must be refused');
+
+  // Verify ledger bytes remain 100% untouched
+  const bytesAfter = readFileSync(dbPath);
+  const hashAfter = createHash('sha256').update(bytesAfter).digest('hex');
+  assert.equal(hashAfter, hashBefore, 'ledger.db was modified!');
+
+  // 5. Legitimate --out succeeds atomically when all checks pass
+  const safeOut = join(root, 'safe-report.json');
+  const okRes = runExporter(['--ledger', root, '--out', safeOut]);
+  assert.equal(okRes.status, 0, okRes.stderr);
+  assert.equal(existsSync(safeOut), true);
+  const parsed = JSON.parse(readFileSync(safeOut, 'utf8'));
+  assert.equal(parsed.verification.completeness.ok, true);
+});
+
+// ---------------------------------------------------------------------------
+// H8: Uncheckpointed live WAL commits visible + bounded highWaterSeq
+// ---------------------------------------------------------------------------
+
+test('R6 export H8: uncheckpointed live WAL commits are visible without touching .mlstack/ and events are bounded by highWaterSeq', t => {
+  const root = makeRoot(t);
+  const stateDir = join(root, '.mlstack');
+  mkdirSync(stateDir, { recursive: true });
+  const dbPath = join(stateDir, 'ledger.db');
+
+  // Open a live writer in WAL mode with autocheckpoint disabled
+  const writer = new DatabaseSync(dbPath);
+  t.after(() => {
+    try { writer.close(); } catch { /* ignore */ }
+  });
+  writer.exec('PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;');
+  writer.exec(LEDGER_SCHEMA);
+  writer.prepare("INSERT INTO meta VALUES ('schema_version', '3')").run();
+  writer.prepare('INSERT INTO studies(id, data) VALUES (?, ?)').run(
+    'study-wal',
+    JSON.stringify({
+      id: 'study-wal',
+      title: 'WAL Study',
+      hypothesis: 'test',
+      created_at: '2026-01-01T00:00:00.000Z',
+      mode: 'autonomous',
+      status: 'active',
+      protocol_epoch: 1,
+      config: { sandbox: { mode: 'required', allow_network: false } },
+    }),
+  );
+  // Checkpoint baseline schema/study to main DB file
+  writer.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+
+  // Now insert a run, job, and 600 events ONLY into the uncheckpointed WAL!
+  writer.prepare('INSERT INTO runs(id, data) VALUES (?, ?)').run(
+    'run-wal-live',
+    JSON.stringify({
+      id: 'run-wal-live',
+      study_id: 'study-wal',
+      kind: 'managed',
+      spec: {
+        name: 'run-wal-live',
+        command: ['train.py'],
+        metric: 'val_loss',
+        direction: 'minimize',
+        protocol: { dataset: 'test-v1', split: 'val', evaluation: 'acc' },
+        timeout_seconds: 120,
+        parameters: { steps: 250 },
+      },
+      provenance: null,
+      status: 'completed',
+      ingestion: 'complete',
+      ingestion_error: null,
+      created_at: '2026-01-01T00:00:00.000Z',
+      protocol_epoch: 1,
+      summary_metrics: { primary_final: 0.4, primary_best: 0.4, wall_time_sec: 20 },
+      checkpoints: [],
+    }),
+  );
+  writer.prepare('INSERT INTO jobs(id, run_id, data) VALUES (?, ?, ?)').run(
+    'job-wal-live',
+    'run-wal-live',
+    JSON.stringify({
+      id: 'job-wal-live',
+      run_id: 'run-wal-live',
+      status: 'exited',
+      created_at: '2026-01-01T00:00:00.000Z',
+      started_at: '2026-01-01T00:00:00.000Z',
+      finished_at: '2026-01-01T00:00:20.000Z',
+      final_wall_time_sec: 20,
+      device_ids: ['0'],
+      telemetry: DEFAULT_GPU_TELEMETRY,
+      sandbox: DEFAULT_SANDBOX,
+    }),
+  );
+  const insertEvt = writer.prepare(
+    'INSERT INTO events(id, type, aggregate_id, payload, created_at) VALUES (?, ?, ?, ?, ?)'
+  );
+  for (let i = 0; i < 605; i++) {
+    insertEvt.run(`evt-wal-${i}`, 'run.heartbeat', 'run-wal-live', JSON.stringify({ step: Math.min(i, 250) }), '2026-01-01T00:00:05.000Z');
+  }
+
+  assert.equal(existsSync(dbPath + '-wal'), true, 'WAL sidecar must exist');
+  const dbBytesBefore = readFileSync(dbPath);
+  const walBytesBefore = readFileSync(dbPath + '-wal');
+
+  // Run exporter while WAL writer is still open with uncheckpointed commits
+  const { status, data: output } = exportJson(['--ledger', root]);
+  assert.equal(status, 0, JSON.stringify(output.verification, null, 2));
+  assert.equal(output.verification.snapshot_mode, 'wal_snapshot');
+  assert.equal(output.scorecard_input.attempts.length, 1);
+  assert.equal(output.scorecard_input.attempts[0].outcome, 'verified');
+  assert.equal(output.verification.high_water_seq, 605);
+  assert.equal(output.verification.completeness.raw_event_count, 605);
+
+  // Verify original ledger.db and ledger.db-wal are 100% byte-untouched
+  assert.deepEqual(readFileSync(dbPath), dbBytesBefore, 'ledger.db was mutated');
+  assert.deepEqual(readFileSync(dbPath + '-wal'), walBytesBefore, 'ledger.db-wal was mutated');
+});
+
+// ---------------------------------------------------------------------------
+// H9: Shared controller attempt_id with distinct dispatch_ids passes;
+//     duplicate dispatch_id & independent reconciliation discrepancies fail
+// ---------------------------------------------------------------------------
+
+test('R6 export H9: shared controller attempt_id with distinct dispatch_ids passes completeness', t => {
+  const root = makeRoot(t);
+
+  buildLedger(root, {
+    studies: [
+      {
+        id: 'study-h9',
+        title: 'H9',
+        config: { sandbox: { mode: 'required', allow_network: false } },
+      },
+    ],
+    runs: [
+      {
+        id: 'run-seed-1',
+        study_id: 'study-h9',
+        status: 'completed',
+        attempt_id: 'ctrl-attempt-shared',
+        dispatch_id: 'dispatch-seed-1',
+        seed: 1,
+        timeout_seconds: 120,
+        parameters: { steps: 300 },
+        wall_time_sec: 25,
+        created_at: '2026-01-01T00:00:00.000Z',
+      },
+      {
+        id: 'run-seed-2',
+        study_id: 'study-h9',
+        status: 'completed',
+        attempt_id: 'ctrl-attempt-shared', // Same controller attempt_id, distinct dispatch_id!
+        dispatch_id: 'dispatch-seed-2',
+        seed: 2,
+        timeout_seconds: 120,
+        parameters: { steps: 300 },
+        wall_time_sec: 26,
+        created_at: '2026-01-01T00:01:00.000Z',
+      },
+    ],
+    jobs: [
+      {
+        id: 'job-seed-1',
+        run_id: 'run-seed-1',
+        status: 'exited',
+        started_at: '2026-01-01T00:00:00.000Z',
+        finished_at: '2026-01-01T00:00:25.000Z',
+        final_wall_time_sec: 25,
+        device_ids: ['0'],
+        telemetry: DEFAULT_GPU_TELEMETRY,
+        sandbox: DEFAULT_SANDBOX,
+      },
+      {
+        id: 'job-seed-2',
+        run_id: 'run-seed-2',
+        status: 'exited',
+        started_at: '2026-01-01T00:01:00.000Z',
+        finished_at: '2026-01-01T00:01:26.000Z',
+        final_wall_time_sec: 26,
+        device_ids: ['0'],
+        telemetry: DEFAULT_GPU_TELEMETRY,
+        sandbox: DEFAULT_SANDBOX,
       },
     ],
   });
 
-  // Register entry references run-001 which already exists in the ledger -- double-count
-  const registerPath = buildRegister(root, [
-    { attempt_id: 'setup-fail-001', run_id: 'run-001', started_at: '2025-12-31T23:00:00Z', ended_at: '2025-12-31T23:00:30Z', outcome: 'failed', reason: 'OOM' },
-  ]);
-
-  const output = exportJson(['--ledger', root, '--register', registerPath]);
-  assert.equal(output.verification.completeness.ok, false);
-  assert.ok(
-    output.verification.completeness.discrepancies.some((d: any) => d.kind === 'register_run_id_collides_with_ledger'),
-    JSON.stringify(output.verification.completeness.discrepancies),
+  const { status, data: output } = exportJson(['--ledger', root]);
+  assert.equal(status, 0, JSON.stringify(output.verification, null, 2));
+  assert.equal(output.verification.completeness.ok, true);
+  assert.equal(output.scorecard_input.attempts.length, 2);
+  assert.deepEqual(
+    output.scorecard_input.attempts.map((a: any) => a.attempt_id),
+    ['attempt-001', 'attempt-002'],
   );
 });
 
-// ---------------------------------------------------------------------------
-// Negative control 2: double-counting a retried run blocks completeness
-// ---------------------------------------------------------------------------
-
-test('R6 export negative control 2: same attempt_id on multiple runs blocks completeness', t => {
+test('R6 export H9 negative control: duplicate dispatch_id, missing event run, and register run_id collision fail completeness', t => {
   const root = makeRoot(t);
 
   buildLedger(root, {
@@ -400,14 +731,16 @@ test('R6 export negative control 2: same attempt_id on multiple runs blocks comp
         id: 'run-001',
         study_id: 'study-a',
         status: 'failed',
-        attempt_id: 'attempt-retry',
+        attempt_id: 'ctrl-1',
+        dispatch_id: 'dispatch-dup',
         created_at: '2026-01-01T00:00:00.000Z',
       },
       {
         id: 'run-002',
         study_id: 'study-a',
         status: 'completed',
-        attempt_id: 'attempt-retry', // Same attempt_id -- double count!
+        attempt_id: 'ctrl-1',
+        dispatch_id: 'dispatch-dup', // Duplicate execution dispatch identity!
         parent_run_id: 'run-001',
         wall_time_sec: 30,
         created_at: '2026-01-01T00:01:00.000Z',
@@ -430,22 +763,37 @@ test('R6 export negative control 2: same attempt_id on multiple runs blocks comp
         final_wall_time_sec: 30,
       },
     ],
+    events: [
+      // Event referencing a dropped/missing run not in runs table!
+      { type: 'run.proposed', aggregate_id: 'run-deleted-from-table', payload: { study_id: 'study-a' } },
+    ],
   });
 
-  const output = exportJson(['--ledger', root]);
+  const registerPath = buildRegister(root, [
+    {
+      attempt_id: 'setup-fail-001',
+      run_id: 'run-001', // Collides with ledger run!
+      started_at: '2025-12-31T23:00:00Z',
+      ended_at: '2025-12-31T23:00:30Z',
+      outcome: 'failed',
+      reason: 'OOM',
+    },
+  ]);
 
+  const { status, data: output } = exportJson(['--ledger', root, '--register', registerPath]);
+  assert.equal(status, 1);
   assert.equal(output.verification.completeness.ok, false);
-  assert.ok(
-    output.verification.completeness.discrepancies.some((d: any) => d.kind === 'attempt_id_spans_multiple_runs'),
-    JSON.stringify(output.verification.completeness.discrepancies),
-  );
+  const kinds = output.verification.completeness.discrepancies.map((d: any) => d.kind);
+  assert.ok(kinds.includes('duplicate_execution_identity'), JSON.stringify(kinds));
+  assert.ok(kinds.includes('event_run_missing_from_runs'), JSON.stringify(kinds));
+  assert.ok(kinds.includes('register_run_id_collides_with_ledger'), JSON.stringify(kinds));
 });
 
 // ---------------------------------------------------------------------------
-// Negative control 3: Study 1's 180 vs 600 steps blocks comparability
+// H10 & F1: Per-run 180 vs 600 steps (within-study & cross-arm) + missing isolation
 // ---------------------------------------------------------------------------
 
-test('R6 export negative control 3: mismatched timeout budgets (180 vs 600) block comparability even with matched seeds', t => {
+test('R6 export H10: per-run 180 vs 600 observed steps within-study blocks comparability even with matched seeds & same timeout', t => {
   const root = makeRoot(t);
 
   buildLedger(root, {
@@ -453,10 +801,7 @@ test('R6 export negative control 3: mismatched timeout budgets (180 vs 600) bloc
       {
         id: 'study-1',
         title: 'Study 1',
-        config: {
-          sandbox: { mode: 'auto', allow_network: false },
-          max_wall_time_sec: 600,
-        },
+        config: { sandbox: { mode: 'required', allow_network: false }, max_wall_time_sec: 600 },
       },
     ],
     runs: [
@@ -464,9 +809,8 @@ test('R6 export negative control 3: mismatched timeout budgets (180 vs 600) bloc
         id: 'run-baseline',
         study_id: 'study-1',
         status: 'completed',
-        attempt_id: 'baseline-seed-1',
         seed: 1,
-        timeout_seconds: 180,
+        timeout_seconds: 600, // Same timeout!
         wall_time_sec: 30,
         created_at: '2026-01-01T00:00:00.000Z',
       },
@@ -474,9 +818,8 @@ test('R6 export negative control 3: mismatched timeout budgets (180 vs 600) bloc
         id: 'run-candidate',
         study_id: 'study-1',
         status: 'completed',
-        attempt_id: 'candidate-seed-1',
         seed: 1, // Same seed!
-        timeout_seconds: 600, // Different budget!
+        timeout_seconds: 600, // Same timeout!
         wall_time_sec: 65,
         created_at: '2026-01-01T00:01:00.000Z',
       },
@@ -489,7 +832,9 @@ test('R6 export negative control 3: mismatched timeout budgets (180 vs 600) bloc
         started_at: '2026-01-01T00:00:00.000Z',
         finished_at: '2026-01-01T00:00:30.000Z',
         final_wall_time_sec: 30,
-        sandbox: { requested_mode: 'auto', effective_mode: 'bwrap', network_isolated: true, cgroups_applied: true },
+        device_ids: ['0'],
+        telemetry: DEFAULT_GPU_TELEMETRY,
+        sandbox: DEFAULT_SANDBOX,
       },
       {
         id: 'job-candidate',
@@ -498,54 +843,551 @@ test('R6 export negative control 3: mismatched timeout budgets (180 vs 600) bloc
         started_at: '2026-01-01T00:01:00.000Z',
         finished_at: '2026-01-01T00:02:05.000Z',
         final_wall_time_sec: 65,
-        sandbox: { requested_mode: 'auto', effective_mode: 'bwrap', network_isolated: true, cgroups_applied: true },
+        device_ids: ['0'],
+        telemetry: DEFAULT_GPU_TELEMETRY,
+        sandbox: DEFAULT_SANDBOX,
       },
     ],
   });
+  // Per-run observed step counts from metrics.snapshot.json: 180 vs 600!
+  writeMetricsSnapshot(root, 'run-baseline', 180);
+  writeMetricsSnapshot(root, 'run-candidate', 600);
 
-  const output = exportJson(['--ledger', root]);
-
+  const { status, data: output } = exportJson(['--ledger', root]);
+  assert.equal(status, 1);
   assert.equal(output.verification.comparability.ok, false);
   assert.equal(output.verification.comparability.equal_budget_comparable, false);
   assert.ok(
-    output.verification.comparability.discrepancies.some((d: any) => d.kind === 'timeout_mismatch'),
+    output.verification.comparability.discrepancies.some((d: any) => d.kind === 'step_budget_mismatch'),
     JSON.stringify(output.verification.comparability.discrepancies),
   );
 });
 
-// ---------------------------------------------------------------------------
-// Negative control 4: unmeasured GPU time stays null (distinct from measured 0)
-// ---------------------------------------------------------------------------
-
-test('R6 export negative control 4: unmeasured GPU time stays null, distinct from measured zero', t => {
+test('R6 export H10 cross-arm: 180 vs 600 steps across two arms blocks equal_budget_comparable', t => {
   const root = makeRoot(t);
 
   buildLedger(root, {
-    studies: [{ id: 'study-a', title: 'A', config: null }],
+    studies: [
+      { id: 'arm-a', title: 'Arm A', config: { sandbox: { mode: 'required', allow_network: false } } },
+      { id: 'arm-b', title: 'Arm B', config: { sandbox: { mode: 'required', allow_network: false } } },
+    ],
+    runs: [
+      {
+        id: 'run-arm-a',
+        study_id: 'arm-a',
+        status: 'completed',
+        seed: 1,
+        timeout_seconds: 600,
+        parameters: { steps: 180 },
+        wall_time_sec: 30,
+        created_at: '2026-01-01T00:00:00.000Z',
+      },
+      {
+        id: 'run-arm-b',
+        study_id: 'arm-b',
+        status: 'completed',
+        seed: 1,
+        timeout_seconds: 600,
+        parameters: { steps: 600 },
+        wall_time_sec: 60,
+        created_at: '2026-01-01T00:01:00.000Z',
+      },
+    ],
+    jobs: [
+      {
+        id: 'job-a',
+        run_id: 'run-arm-a',
+        status: 'exited',
+        started_at: '2026-01-01T00:00:00.000Z',
+        finished_at: '2026-01-01T00:00:30.000Z',
+        final_wall_time_sec: 30,
+        device_ids: ['0'],
+        telemetry: DEFAULT_GPU_TELEMETRY,
+        sandbox: DEFAULT_SANDBOX,
+      },
+      {
+        id: 'job-b',
+        run_id: 'run-arm-b',
+        status: 'exited',
+        started_at: '2026-01-01T00:01:00.000Z',
+        finished_at: '2026-01-01T00:02:00.000Z',
+        final_wall_time_sec: 60,
+        device_ids: ['0'],
+        telemetry: DEFAULT_GPU_TELEMETRY,
+        sandbox: DEFAULT_SANDBOX,
+      },
+    ],
+  });
+
+  const { status, data: output } = exportJson(['--ledger', root]);
+  assert.equal(status, 1);
+  assert.equal(output.verification.comparability.ok, false);
+  assert.equal(output.verification.comparability.equal_budget_comparable, false);
+  assert.ok(
+    output.verification.comparability.discrepancies.some((d: any) => d.kind === 'cross_arm_step_budget_mismatch'),
+    JSON.stringify(output.verification.comparability.discrepancies),
+  );
+});
+
+test('R6 export F1: missing mandatory isolation evidence and missing step observations block comparability', t => {
+  const root = makeRoot(t);
+
+  buildLedger(root, {
+    studies: [{ id: 'study-no-iso', title: 'No Isolation', config: null }],
+    runs: [
+      {
+        id: 'run-1',
+        study_id: 'study-no-iso',
+        status: 'completed',
+        timeout_seconds: 60,
+        wall_time_sec: 20,
+        created_at: '2026-01-01T00:00:00.000Z',
+      },
+      {
+        id: 'run-2',
+        study_id: 'study-no-iso',
+        status: 'completed',
+        timeout_seconds: 60,
+        wall_time_sec: 22,
+        created_at: '2026-01-01T00:01:00.000Z',
+      },
+    ],
+    jobs: [
+      {
+        id: 'job-1',
+        run_id: 'run-1',
+        status: 'exited',
+        started_at: '2026-01-01T00:00:00.000Z',
+        finished_at: '2026-01-01T00:00:20.000Z',
+        final_wall_time_sec: 20,
+        device_ids: ['0'],
+        telemetry: DEFAULT_GPU_TELEMETRY,
+        sandbox: null, // Uniformly absent!
+      },
+      {
+        id: 'job-2',
+        run_id: 'run-2',
+        status: 'exited',
+        started_at: '2026-01-01T00:01:00.000Z',
+        finished_at: '2026-01-01T00:01:22.000Z',
+        final_wall_time_sec: 22,
+        device_ids: ['0'],
+        telemetry: DEFAULT_GPU_TELEMETRY,
+        sandbox: null, // Uniformly absent!
+      },
+    ],
+  });
+
+  const { status, data: output } = exportJson(['--ledger', root]);
+  assert.equal(status, 1);
+  assert.equal(output.verification.comparability.ok, false);
+  assert.equal(output.verification.comparability.equal_budget_comparable, false);
+  const kinds = output.verification.comparability.discrepancies.map((d: any) => d.kind);
+  assert.ok(kinds.includes('missing_isolation_evidence'), JSON.stringify(kinds));
+  assert.ok(kinds.includes('missing_step_budget_observation'), JSON.stringify(kinds));
+});
+
+// ---------------------------------------------------------------------------
+// H11: Outside-project checkpoint rejected; tampered checkpoint downgrades to
+//      unresolved BEFORE scorecard_input and exits nonzero; frozen finalists + eval_peeks
+// ---------------------------------------------------------------------------
+
+test('R6 export H11: outside-project and symlink checkpoints are rejected and downgrade outcome to unresolved', t => {
+  const root = makeRoot(t);
+
+  // Create a file OUTSIDE projectRoot/.mlstack/
+  const outsideFile = join(root, 'outside-model.pt');
+  const outsideBytes = Buffer.from('outside checkpoint bytes');
+  writeFileSync(outsideFile, outsideBytes);
+  const outsideHash = createHash('sha256').update(outsideBytes).digest('hex');
+
+  // Create a symlink INSIDE .mlstack/ pointing outside .mlstack/
+  const cpDir = join(root, '.mlstack', 'runs', 'run-sym', 'checkpoints');
+  mkdirSync(cpDir, { recursive: true });
+  const symCpPath = join(cpDir, 'step-10.pt');
+  symlinkSync(outsideFile, symCpPath);
+
+  buildLedger(root, {
+    studies: [{ id: 'study-cp', title: 'CP', config: { sandbox: { mode: 'required', allow_network: false } } }],
+    runs: [
+      {
+        id: 'run-escape',
+        study_id: 'study-cp',
+        status: 'completed',
+        timeout_seconds: 60,
+        parameters: { steps: 100 },
+        wall_time_sec: 15,
+        split_role: 'validation',
+        split_digest: 'val-digest',
+        checkpoints: [{ run_id: 'run-escape', step: 10, path: 'outside-model.pt', sha256: outsideHash }],
+        created_at: '2026-01-01T00:00:00.000Z',
+      },
+      {
+        id: 'run-sym',
+        study_id: 'study-cp',
+        status: 'completed',
+        timeout_seconds: 60,
+        parameters: { steps: 100 },
+        wall_time_sec: 15,
+        split_role: 'validation',
+        split_digest: 'val-digest',
+        checkpoints: [
+          { run_id: 'run-sym', step: 10, path: '.mlstack/runs/run-sym/checkpoints/step-10.pt', sha256: outsideHash },
+        ],
+        created_at: '2026-01-01T00:01:00.000Z',
+      },
+    ],
+    jobs: [
+      {
+        id: 'job-escape',
+        run_id: 'run-escape',
+        status: 'exited',
+        started_at: '2026-01-01T00:00:00.000Z',
+        finished_at: '2026-01-01T00:00:15.000Z',
+        final_wall_time_sec: 15,
+        device_ids: ['0'],
+        telemetry: DEFAULT_GPU_TELEMETRY,
+        sandbox: DEFAULT_SANDBOX,
+      },
+      {
+        id: 'job-sym',
+        run_id: 'run-sym',
+        status: 'exited',
+        started_at: '2026-01-01T00:01:00.000Z',
+        finished_at: '2026-01-01T00:01:15.000Z',
+        final_wall_time_sec: 15,
+        device_ids: ['0'],
+        telemetry: DEFAULT_GPU_TELEMETRY,
+        sandbox: DEFAULT_SANDBOX,
+      },
+    ],
+  });
+
+  const { status, data: output } = exportJson(['--ledger', root, '--require-checkpoints']);
+  assert.equal(status, 1);
+  assert.equal(output.verification.checkpoint_integrity.ok, false);
+  const kinds = output.verification.checkpoint_integrity.discrepancies.map((d: any) => d.kind);
+  assert.equal(kinds.filter((k: string) => k === 'checkpoint_path_escape').length, 2, JSON.stringify(kinds));
+
+  // BOTH affected runs MUST be downgraded to 'unresolved' with verified_at: null in scorecard_input!
+  for (const a of output.scorecard_input.attempts) {
+    assert.equal(a.outcome, 'unresolved');
+    assert.equal(a.verified_at, null);
+  }
+});
+
+test('R6 export H11: frozen finalist lineage + eval_peeks passes when intact, and tampered checkpoint downgrades to unresolved & exits nonzero', t => {
+  const root = makeRoot(t);
+
+  const cpDir = join(root, '.mlstack', 'runs', 'run-train-001', 'checkpoints');
+  mkdirSync(cpDir, { recursive: true });
+  const cpPath = join(cpDir, 'step-100.pt');
+  const originalBytes = Buffer.from('frozen finalist model weights');
+  writeFileSync(cpPath, originalBytes);
+  const originalHash = createHash('sha256').update(originalBytes).digest('hex');
+
+  buildLedger(root, {
+    studies: [
+      {
+        id: 'study-final',
+        title: 'Finalist Study',
+        config: { sandbox: { mode: 'required', allow_network: false } },
+        frozen_finalists: [
+          {
+            run_id: 'run-train-001',
+            source_digest: 'src-digest-1',
+            checkpoints: [
+              {
+                run_id: 'run-train-001',
+                step: 100,
+                path: '.mlstack/runs/run-train-001/checkpoints/step-100.pt',
+                sha256: originalHash,
+              },
+            ],
+          },
+        ],
+      },
+    ],
+    runs: [
+      {
+        id: 'run-train-001',
+        study_id: 'study-final',
+        status: 'completed',
+        timeout_seconds: 120,
+        parameters: { steps: 100 },
+        wall_time_sec: 30,
+        split_role: 'validation',
+        split_digest: 'val-digest-1',
+        checkpoints: [
+          {
+            run_id: 'run-train-001',
+            step: 100,
+            path: '.mlstack/runs/run-train-001/checkpoints/step-100.pt',
+            sha256: originalHash,
+          },
+        ],
+        created_at: '2026-01-01T00:00:00.000Z',
+      },
+      // Imported final evaluation referencing frozen parent via parent_run_id
+      {
+        id: 'run-final-eval-001',
+        study_id: 'study-final',
+        kind: 'imported',
+        status: 'completed',
+        parent_run_id: 'run-train-001',
+        protocol: { dataset: 'test-v1', split: 'test', evaluation: 'acc' },
+        split_role: 'test',
+        split_digest: 'test-digest-1',
+        final_evaluation: {
+          source_digest: 'src-digest-1',
+          checkpoint_sha256: originalHash,
+          frozen_at: '2026-01-01T00:02:00.000Z',
+        },
+        created_at: '2026-01-01T00:03:00.000Z',
+      },
+    ],
+    jobs: [
+      {
+        id: 'job-train-001',
+        run_id: 'run-train-001',
+        status: 'exited',
+        started_at: '2026-01-01T00:00:00.000Z',
+        finished_at: '2026-01-01T00:00:30.000Z',
+        final_wall_time_sec: 30,
+        device_ids: ['0'],
+        telemetry: DEFAULT_GPU_TELEMETRY,
+        sandbox: DEFAULT_SANDBOX,
+      },
+    ],
+    evalPeeks: [
+      {
+        split_key: 'test-v1:test-digest-1:test',
+        split_digest: 'test-digest-1',
+        split_role: 'test',
+        peek_count: 1,
+        run_ids: ['run-final-eval-001'],
+      },
+    ],
+  });
+
+  // Intact checkpoint + recorded eval_peeks -> passes with exit 0!
+  const intact = exportJson(['--ledger', root, '--require-checkpoints']);
+  assert.equal(intact.status, 0, JSON.stringify(intact.data.verification, null, 2));
+  assert.equal(intact.data.verification.checkpoint_integrity.ok, true);
+  assert.equal(intact.data.scorecard_input.attempts.length, 1); // imported test eval excluded from training denominator
+  assert.equal(intact.data.scorecard_input.attempts[0].outcome, 'verified');
+
+  // Verify no raw checkpoint path leaked into verification output (F3 & F5)
+  assert.equal(intact.data.verification.sanitization.ok, true, JSON.stringify(intact.data.verification.sanitization.leaks));
+  assert.equal(JSON.stringify(intact.data.verification).includes('.mlstack/runs/'), false);
+
+  // Now tamper with the frozen checkpoint bytes!
+  writeFileSync(cpPath, Buffer.from('TAMPERED weights'));
+
+  const tampered = exportJson(['--ledger', root, '--require-checkpoints']);
+  assert.equal(tampered.status, 1, 'tampered checkpoint must exit nonzero');
+  assert.equal(tampered.data.verification.checkpoint_integrity.ok, false);
+  assert.equal(tampered.data.verification.checkpoint_integrity.outcome_resolved, false);
+  assert.ok(
+    tampered.data.verification.checkpoint_integrity.discrepancies.some((d: any) => d.kind === 'checkpoint_hash_mismatch'),
+  );
+  // Affected training run MUST be downgraded to 'unresolved' BEFORE building scorecard_input!
+  assert.equal(tampered.data.scorecard_input.attempts[0].outcome, 'unresolved');
+  assert.equal(tampered.data.scorecard_input.attempts[0].verified_at, null);
+
+  // Refuses to write --out when verification failed (C2 + H11)
+  const blockedOut = join(root, 'should-not-exist.json');
+  const blockedRes = runExporter(['--ledger', root, '--require-checkpoints', '--out', blockedOut]);
+  assert.equal(blockedRes.status, 1);
+  assert.equal(existsSync(blockedOut), false, '--out must not be written when verification fails');
+
+  // --allow-failed-output permits writing the failed report atomically (still exits 1)
+  const allowedRes = runExporter(['--ledger', root, '--require-checkpoints', '--out', blockedOut, '--allow-failed-output']);
+  assert.equal(allowedRes.status, 1);
+  assert.equal(existsSync(blockedOut), true);
+});
+
+test('R6 export H11: missing eval_peeks for protected split claim blocks checkpoint integrity', t => {
+  const root = makeRoot(t);
+  const cpDir = join(root, '.mlstack', 'runs', 'run-train-1', 'checkpoints');
+  mkdirSync(cpDir, { recursive: true });
+  const cpPath = join(cpDir, 'step-10.pt');
+  const bytes = Buffer.from('intact weights');
+  writeFileSync(cpPath, bytes);
+  const hash = createHash('sha256').update(bytes).digest('hex');
+
+  buildLedger(root, {
+    studies: [{ id: 'study-p', title: 'P', config: { sandbox: { mode: 'required', allow_network: false } } }],
+    runs: [
+      {
+        id: 'run-train-1',
+        study_id: 'study-p',
+        status: 'completed',
+        timeout_seconds: 60,
+        parameters: { steps: 10 },
+        wall_time_sec: 10,
+        split_role: 'validation',
+        split_digest: 'val-d',
+        checkpoints: [{ run_id: 'run-train-1', step: 10, path: '.mlstack/runs/run-train-1/checkpoints/step-10.pt', sha256: hash }],
+        created_at: '2026-01-01T00:00:00.000Z',
+      },
+      {
+        id: 'run-test-eval',
+        study_id: 'study-p',
+        kind: 'imported',
+        status: 'completed',
+        parent_run_id: 'run-train-1',
+        protocol: { dataset: 'test-v1', split: 'test', evaluation: 'acc' },
+        split_role: 'test',
+        split_digest: 'test-d',
+        final_evaluation: { source_digest: 's1', checkpoint_sha256: hash, frozen_at: '2026-01-01T00:01:00.000Z' },
+        created_at: '2026-01-01T00:02:00.000Z',
+      },
+    ],
+    jobs: [
+      {
+        id: 'job-1',
+        run_id: 'run-train-1',
+        status: 'exited',
+        started_at: '2026-01-01T00:00:00.000Z',
+        finished_at: '2026-01-01T00:00:10.000Z',
+        final_wall_time_sec: 10,
+        device_ids: ['0'],
+        telemetry: DEFAULT_GPU_TELEMETRY,
+        sandbox: DEFAULT_SANDBOX,
+      },
+    ],
+    // Deliberately NO evalPeeks recorded!
+  });
+
+  const { status, data: output } = exportJson(['--ledger', root]);
+  assert.equal(status, 1);
+  assert.equal(output.verification.checkpoint_integrity.ok, false);
+  assert.ok(
+    output.verification.checkpoint_integrity.discrepancies.some((d: any) => d.kind === 'missing_eval_peek_record'),
+    JSON.stringify(output.verification.checkpoint_integrity.discrepancies),
+  );
+  assert.equal(output.scorecard_input.attempts[0].outcome, 'unresolved');
+});
+
+// ---------------------------------------------------------------------------
+// H12 & F4: Imported protected run & unlaunched test proposal excluded from
+//           verified training count; CPU-only GPU time stays null; measured 0 != null
+// ---------------------------------------------------------------------------
+
+test('R6 export H12: imported protected run & unlaunched test proposal excluded from verified training count; CPU-only GPU time stays null', t => {
+  const root = makeRoot(t);
+
+  const cpDir = join(root, '.mlstack', 'runs', 'run-cpu-train', 'checkpoints');
+  mkdirSync(cpDir, { recursive: true });
+  const cpPath = join(cpDir, 'step-50.pt');
+  const cpBytes = Buffer.from('weights');
+  writeFileSync(cpPath, cpBytes);
+  const cpHash = createHash('sha256').update(cpBytes).digest('hex');
+
+  buildLedger(root, {
+    studies: [{ id: 'study-h12', title: 'H12', config: { sandbox: { mode: 'required', allow_network: false } } }],
+    runs: [
+      // 1. CPU-only managed training run: wall_time_sec = 30, NO GPU device_ids or telemetry!
+      {
+        id: 'run-cpu-train',
+        study_id: 'study-h12',
+        status: 'completed',
+        timeout_seconds: 120,
+        parameters: { steps: 50 },
+        wall_time_sec: 30,
+        split_role: 'validation',
+        split_digest: 'val-1',
+        checkpoints: [{ run_id: 'run-cpu-train', step: 50, path: '.mlstack/runs/run-cpu-train/checkpoints/step-50.pt', sha256: cpHash }],
+        created_at: '2026-01-01T00:00:00.000Z',
+      },
+      // 2. Unlaunched proposed holdout/test evaluation -> MUST be excluded from training denominator
+      {
+        id: 'run-proposed-test',
+        study_id: 'study-h12',
+        status: 'proposed',
+        protocol: { dataset: 'test-v1', split: 'test', evaluation: 'acc' },
+        split_role: 'test',
+        split_digest: 'test-1',
+        job_kind: 'eval',
+        created_at: '2026-01-01T00:01:00.000Z',
+      },
+      // 3. Imported protected test evaluation -> NEVER counted as training 'verified' outcome
+      {
+        id: 'run-imported-test',
+        study_id: 'study-h12',
+        kind: 'imported',
+        status: 'completed',
+        parent_run_id: 'run-cpu-train',
+        protocol: { dataset: 'test-v1', split: 'test', evaluation: 'acc' },
+        split_role: 'test',
+        split_digest: 'test-1',
+        final_evaluation: { source_digest: 's', checkpoint_sha256: cpHash, frozen_at: '2026-01-01T00:02:00.000Z' },
+        created_at: '2026-01-01T00:02:00.000Z',
+      },
+    ],
+    jobs: [
+      {
+        id: 'job-cpu-train',
+        run_id: 'run-cpu-train',
+        status: 'exited',
+        started_at: '2026-01-01T00:00:00.000Z',
+        finished_at: '2026-01-01T00:00:30.000Z',
+        final_wall_time_sec: 30, // CPU wall time only!
+        device_ids: [], // No GPU!
+        telemetry: null, // No GPU telemetry!
+        sandbox: DEFAULT_SANDBOX,
+      },
+    ],
+    evalPeeks: [
+      {
+        split_key: 'test-v1:test-1:test',
+        split_digest: 'test-1',
+        split_role: 'test',
+        peek_count: 1,
+        run_ids: ['run-imported-test'],
+      },
+    ],
+  });
+
+  const { status, data: output } = exportJson(['--ledger', root]);
+  // Completeness passes and excludes both non-training runs
+  assert.equal(output.verification.completeness.ok, true);
+  assert.equal(output.verification.completeness.excluded_unlaunched_eval_count, 1);
+  assert.equal(output.verification.completeness.protected_eval_run_count, 1);
+  assert.equal(output.scorecard_input.attempts.length, 1);
+  assert.equal(output.scorecard_input.attempts.filter((a: any) => a.outcome === 'verified').length, 1);
+
+  // CPU-only run MUST keep compute_seconds === null (NOT 30, NOT 0!)
+  assert.equal(output.scorecard_input.attempts[0].compute_seconds, null);
+  assert.equal(output.verification.gpu_time.cpu_only_count, 1);
+  assert.equal(output.verification.gpu_time.measured_count, 0);
+  // Honest gpu_time.ok (F4): CPU-only executed job has unmeasured GPU compute -> false (and exit 1)
+  assert.equal(output.verification.gpu_time.ok, false);
+  assert.equal(status, 1);
+});
+
+test('R6 export negative control 4: GPU measured zero stays 0, distinct from unmeasured GPU null', t => {
+  const root = makeRoot(t);
+
+  buildLedger(root, {
+    studies: [{ id: 'study-gpu', title: 'GPU', config: { sandbox: { mode: 'required', allow_network: false } } }],
     runs: [
       {
         id: 'run-measured-zero',
-        study_id: 'study-a',
+        study_id: 'study-gpu',
         status: 'completed',
-        attempt_id: 'measured-zero',
+        parameters: { steps: 10 },
         wall_time_sec: 0,
         created_at: '2026-01-01T00:00:00.000Z',
       },
       {
         id: 'run-unmeasured',
-        study_id: 'study-a',
+        study_id: 'study-gpu',
         status: 'completed',
-        attempt_id: 'unmeasured',
+        parameters: { steps: 10 },
         wall_time_sec: null,
         created_at: '2026-01-01T00:01:00.000Z',
-      },
-      {
-        id: 'run-no-job',
-        study_id: 'study-a',
-        status: 'failed',
-        attempt_id: 'no-job',
-        wall_time_sec: null,
-        created_at: '2026-01-01T00:02:00.000Z',
       },
     ],
     jobs: [
@@ -556,6 +1398,9 @@ test('R6 export negative control 4: unmeasured GPU time stays null, distinct fro
         started_at: '2026-01-01T00:00:00.000Z',
         finished_at: '2026-01-01T00:00:00.000Z',
         final_wall_time_sec: 0,
+        device_ids: ['0'],
+        telemetry: { ...DEFAULT_GPU_TELEMETRY, wall_time_sec: 0 },
+        sandbox: DEFAULT_SANDBOX,
       },
       {
         id: 'job-unmeasured',
@@ -564,202 +1409,128 @@ test('R6 export negative control 4: unmeasured GPU time stays null, distinct fro
         started_at: '2026-01-01T00:01:00.000Z',
         finished_at: '2026-01-01T00:01:30.000Z',
         final_wall_time_sec: null,
+        device_ids: ['0'],
+        telemetry: { ...DEFAULT_GPU_TELEMETRY, wall_time_sec: null },
+        sandbox: DEFAULT_SANDBOX,
       },
     ],
   });
 
-  const output = exportJson(['--ledger', root]);
-
-  const attempts = output.scorecard_input.attempts;
-  const measuredZero = attempts.find((a: any) => a.attempt_id === 'measured-zero');
-  const unmeasured = attempts.find((a: any) => a.attempt_id === 'unmeasured');
-  const noJob = attempts.find((a: any) => a.attempt_id === 'no-job');
-
-  // Measured zero must be 0 (not null)
-  assert.equal(measuredZero.compute_seconds, 0);
-
-  // Unmeasured must be null (not 0)
-  assert.equal(unmeasured.compute_seconds, null);
-  assert.equal(noJob.compute_seconds, null);
-
-  // GPU time verification report must distinguish them
+  const { data: output } = exportJson(['--ledger', root]);
+  assert.equal(output.scorecard_input.attempts[0].compute_seconds, 0);
+  assert.equal(output.scorecard_input.attempts[1].compute_seconds, null);
   assert.equal(output.verification.gpu_time.measured_count, 1);
-  assert.equal(output.verification.gpu_time.unmeasured_count, 2);
-  assert.ok(output.verification.gpu_time.note.includes('null'));
-  assert.ok(output.verification.gpu_time.note.includes('never coerced to 0'));
-});
-
-// ---------------------------------------------------------------------------
-// Negative control 5: missing checkpoint reference or modified bytes
-// ---------------------------------------------------------------------------
-
-test('R6 export negative control 5a: missing checkpoint reference blocks checkpoint integrity', t => {
-  const root = makeRoot(t);
-
-  buildLedger(root, {
-    studies: [{ id: 'study-a', title: 'A', config: null }],
-    runs: [
-      {
-        id: 'run-001',
-        study_id: 'study-a',
-        status: 'completed',
-        attempt_id: 'attempt-001',
-        wall_time_sec: 30,
-        split_role: 'validation',
-        split_digest: 'abc123',
-        created_at: '2026-01-01T00:00:00.000Z',
-      },
-    ],
-    jobs: [
-      {
-        id: 'job-001',
-        run_id: 'run-001',
-        status: 'exited',
-        started_at: '2026-01-01T00:00:00.000Z',
-        finished_at: '2026-01-01T00:00:30.000Z',
-        final_wall_time_sec: 30,
-      },
-    ],
-  });
-
-  const output = exportJson(['--ledger', root, '--require-checkpoints']);
-
-  assert.equal(output.verification.checkpoint_integrity.ok, false);
-  assert.equal(output.verification.checkpoint_integrity.outcome_resolved, false);
+  assert.equal(output.verification.gpu_time.unmeasured_count, 1);
+  assert.equal(output.verification.gpu_time.ok, false);
   assert.ok(
-    output.verification.checkpoint_integrity.discrepancies.some((d: any) => d.kind === 'missing_checkpoint_reference'),
-    JSON.stringify(output.verification.checkpoint_integrity.discrepancies),
-  );
-});
-
-test('R6 export negative control 5b: modified checkpoint bytes block checkpoint integrity', t => {
-  const root = makeRoot(t);
-
-  // Create a checkpoint file with known content
-  const checkpointDir = join(root, '.mlstack', 'runs', 'run-001', 'checkpoints');
-  mkdirSync(checkpointDir, { recursive: true });
-  const checkpointPath = join(checkpointDir, 'step-10.pt');
-  const originalContent = Buffer.from('original checkpoint bytes');
-  writeFileSync(checkpointPath, originalContent);
-  const originalHash = createHash('sha256').update(originalContent).digest('hex');
-
-  buildLedger(root, {
-    studies: [{ id: 'study-a', title: 'A', config: null }],
-    runs: [
-      {
-        id: 'run-001',
-        study_id: 'study-a',
-        status: 'completed',
-        attempt_id: 'attempt-001',
-        wall_time_sec: 30,
-        split_role: 'validation',
-        split_digest: 'abc123',
-        checkpoints: [
-          {
-            run_id: 'run-001',
-            step: 10,
-            path: '.mlstack/runs/run-001/checkpoints/step-10.pt',
-            sha256: originalHash,
-          },
-        ],
-        created_at: '2026-01-01T00:00:00.000Z',
-      },
-    ],
-    jobs: [
-      {
-        id: 'job-001',
-        run_id: 'run-001',
-        status: 'exited',
-        started_at: '2026-01-01T00:00:00.000Z',
-        finished_at: '2026-01-01T00:00:30.000Z',
-        final_wall_time_sec: 30,
-      },
-    ],
-  });
-
-  // First, verify with intact bytes -- should pass
-  const intactOutput = exportJson(['--ledger', root, '--require-checkpoints']);
-  assert.equal(intactOutput.verification.checkpoint_integrity.ok, true);
-
-  // Now modify the checkpoint bytes
-  writeFileSync(checkpointPath, Buffer.from('MODIFIED checkpoint bytes -- tampered!'));
-
-  const tamperedOutput = exportJson(['--ledger', root, '--require-checkpoints']);
-  assert.equal(tamperedOutput.verification.checkpoint_integrity.ok, false);
-  assert.equal(tamperedOutput.verification.checkpoint_integrity.outcome_resolved, false);
-  assert.ok(
-    tamperedOutput.verification.checkpoint_integrity.discrepancies.some((d: any) => d.kind === 'checkpoint_hash_mismatch'),
-    JSON.stringify(tamperedOutput.verification.checkpoint_integrity.discrepancies),
-  );
-});
-
-test('R6 export negative control 5c: missing split-use record blocks checkpoint-based claim', t => {
-  const root = makeRoot(t);
-
-  const checkpointDir = join(root, '.mlstack', 'runs', 'run-001', 'checkpoints');
-  mkdirSync(checkpointDir, { recursive: true });
-  const checkpointPath = join(checkpointDir, 'step-10.pt');
-  const content = Buffer.from('checkpoint bytes');
-  writeFileSync(checkpointPath, content);
-  const hash = createHash('sha256').update(content).digest('hex');
-
-  buildLedger(root, {
-    studies: [{ id: 'study-a', title: 'A', config: null }],
-    runs: [
-      {
-        id: 'run-001',
-        study_id: 'study-a',
-        status: 'completed',
-        attempt_id: 'attempt-001',
-        wall_time_sec: 30,
-        // No split_role or split_digest -- missing split-use record
-        checkpoints: [
-          {
-            run_id: 'run-001',
-            step: 10,
-            path: '.mlstack/runs/run-001/checkpoints/step-10.pt',
-            sha256: hash,
-          },
-        ],
-        created_at: '2026-01-01T00:00:00.000Z',
-      },
-    ],
-    jobs: [
-      {
-        id: 'job-001',
-        run_id: 'run-001',
-        status: 'exited',
-        started_at: '2026-01-01T00:00:00.000Z',
-        finished_at: '2026-01-01T00:00:30.000Z',
-        final_wall_time_sec: 30,
-      },
-    ],
-  });
-
-  const output = exportJson(['--ledger', root, '--require-checkpoints']);
-
-  assert.equal(output.verification.checkpoint_integrity.ok, false);
-  assert.ok(
-    output.verification.checkpoint_integrity.discrepancies.some((d: any) => d.kind === 'missing_split_use_record'),
-    JSON.stringify(output.verification.checkpoint_integrity.discrepancies),
+    output.verification.gpu_time.discrepancies.some((d: any) => d.kind === 'unmeasured_gpu_compute'),
+    JSON.stringify(output.verification.gpu_time.discrepancies),
   );
 });
 
 // ---------------------------------------------------------------------------
-// Read-only guarantee: exporting leaves ledger.db bytes unchanged
+// F2: Register entry missing started_at or invalid ISO timestamp rejected
 // ---------------------------------------------------------------------------
 
-test('R6 export read-only guarantee: ledger bytes unchanged after export', t => {
+test('R6 export F2: register entry missing started_at or with invalid timestamp is rejected', t => {
   const root = makeRoot(t);
 
   buildLedger(root, {
-    studies: [{ id: 'study-a', title: 'A', config: null }],
+    studies: [{ id: 'study-f2', title: 'F2', config: null }],
+    runs: [],
+    jobs: [],
+  });
+
+  // Missing started_at
+  const missingReg = buildRegister(root, [
+    { attempt_id: 'setup-1', outcome: 'failed', reason: 'missing timestamp' },
+  ], 'missing-ts.json');
+  const res1 = runExporter(['--ledger', root, '--register', missingReg]);
+  assert.notEqual(res1.status, 0);
+  assert.match(res1.stderr, /started_at/i);
+
+  // Non-ISO started_at (no timezone)
+  const badReg = buildRegister(root, [
+    { attempt_id: 'setup-2', started_at: '2026-01-01 00:00:00', outcome: 'failed' },
+  ], 'bad-ts.json');
+  const res2 = runExporter(['--ledger', root, '--register', badReg]);
+  assert.notEqual(res2.status, 0);
+  assert.match(res2.stderr, /started_at/i);
+});
+
+// ---------------------------------------------------------------------------
+// F3 & F5: Broadened leak scanner & verification path redaction
+// ---------------------------------------------------------------------------
+
+test('R6 export F3/F5: broadened scanForLeaks catches non-lowercase usernames and verification redacts raw paths', async t => {
+  const exporterMod = (await import(pathToFileURL(EXPORTER_CLI).href)) as {
+    scanForLeaks: (payload: unknown) => string[];
+  };
+  const { scanForLeaks } = exporterMod;
+
+  // Broadened regexes catch uppercase/digits/underscores/hyphens in /home/ and /Users/
+  assert.ok(scanForLeaks({ note: '/home/Alice_123/project/file.py' }).length > 0);
+  assert.ok(scanForLeaks({ note: '/Users/Dev-01/repo/model.pt' }).length > 0);
+  assert.ok(scanForLeaks({ note: '.mlstack/runs/r1/checkpoints/c.pt' }).length > 0);
+  assert.ok(scanForLeaks({ note: 'ledger.db-wal' }).length > 0);
+  assert.equal(scanForLeaks({ attempt_id: 'attempt-001', outcome: 'verified' }).length, 0);
+
+  // Even if a study_id embeds a host path, verification redacts it so sanitization stays clean
+  const root = makeRoot(t);
+  buildLedger(root, {
+    studies: [
+      {
+        id: '/home/Alice_123/secret-study',
+        title: 'Redaction Test',
+        config: { sandbox: { mode: 'required', allow_network: false } },
+      },
+    ],
+    runs: [
+      {
+        id: 'run-1',
+        study_id: '/home/Alice_123/secret-study',
+        status: 'completed',
+        parameters: { steps: 10 },
+        wall_time_sec: 5,
+        created_at: '2026-01-01T00:00:00.000Z',
+      },
+    ],
+    jobs: [
+      {
+        id: 'job-1',
+        run_id: 'run-1',
+        status: 'exited',
+        started_at: '2026-01-01T00:00:00.000Z',
+        finished_at: '2026-01-01T00:00:05.000Z',
+        final_wall_time_sec: 5,
+        device_ids: ['0'],
+        telemetry: DEFAULT_GPU_TELEMETRY,
+        sandbox: DEFAULT_SANDBOX,
+      },
+    ],
+  });
+
+  const { status, data: output } = exportJson(['--ledger', root]);
+  assert.equal(status, 0, JSON.stringify(output.verification, null, 2));
+  assert.equal(output.verification.sanitization.ok, true);
+  assert.equal(JSON.stringify(output).includes('/home/Alice_123'), false);
+});
+
+// ---------------------------------------------------------------------------
+// Read-only guarantee (no WAL sidecar -> immutable=1 mode, bytes untouched)
+// ---------------------------------------------------------------------------
+
+test('R6 export read-only guarantee: immutable mode leaves ledger bytes unchanged and creates no sidecars', t => {
+  const root = makeRoot(t);
+
+  buildLedger(root, {
+    studies: [{ id: 'study-ro', title: 'RO', config: { sandbox: { mode: 'required', allow_network: false } } }],
     runs: [
       {
         id: 'run-001',
-        study_id: 'study-a',
+        study_id: 'study-ro',
         status: 'completed',
-        attempt_id: 'attempt-001',
+        parameters: { steps: 100 },
         wall_time_sec: 30,
         created_at: '2026-01-01T00:00:00.000Z',
       },
@@ -772,6 +1543,9 @@ test('R6 export read-only guarantee: ledger bytes unchanged after export', t => 
         started_at: '2026-01-01T00:00:00.000Z',
         finished_at: '2026-01-01T00:00:30.000Z',
         final_wall_time_sec: 30,
+        device_ids: ['0'],
+        telemetry: DEFAULT_GPU_TELEMETRY,
+        sandbox: DEFAULT_SANDBOX,
       },
     ],
     events: [
@@ -781,170 +1555,41 @@ test('R6 export read-only guarantee: ledger bytes unchanged after export', t => 
   });
 
   const dbPath = join(root, '.mlstack', 'ledger.db');
-
-  // Read ledger bytes before export
   const bytesBefore = readFileSync(dbPath);
   const hashBefore = createHash('sha256').update(bytesBefore).digest('hex');
-
-  // Also check for WAL/SHM sidecar files
   const walBefore = existsSync(dbPath + '-wal');
   const shmBefore = existsSync(dbPath + '-shm');
 
-  // Run export
-  const output = exportJson(['--ledger', root]);
+  const { status, data: output } = exportJson(['--ledger', root]);
+  assert.equal(status, 0);
+  assert.equal(output.verification.snapshot_mode, 'immutable');
   assert.equal(output.verification.completeness.ok, true);
 
-  // Read ledger bytes after export
   const bytesAfter = readFileSync(dbPath);
   const hashAfter = createHash('sha256').update(bytesAfter).digest('hex');
-
   assert.equal(hashBefore, hashAfter, 'Ledger bytes changed after export!');
-  assert.deepEqual(bytesBefore, bytesAfter, 'Ledger content changed after export!');
-
-  // No new sidecar files should have been created
+  assert.deepEqual(bytesBefore, bytesAfter);
   assert.equal(existsSync(dbPath + '-wal'), walBefore, 'WAL file appeared after export');
   assert.equal(existsSync(dbPath + '-shm'), shmBefore, 'SHM file appeared after export');
 });
 
 // ---------------------------------------------------------------------------
-// High-water mark pagination: more than 500 events
+// CLI help and usage error handling
 // ---------------------------------------------------------------------------
 
-test('R6 export pages through high-water mark beyond 500 events', t => {
-  const root = makeRoot(t);
-
-  // Create 600+ events to ensure pagination works
-  const events: Array<{ type: string; aggregate_id: string; payload: unknown }> = [];
-  for (let i = 0; i < 600; i++) {
-    events.push({
-      type: 'run.heartbeat',
-      aggregate_id: 'run-001',
-      payload: { seq: i },
-    });
-  }
-
-  buildLedger(root, {
-    studies: [{ id: 'study-a', title: 'A', config: null }],
-    runs: [
-      {
-        id: 'run-001',
-        study_id: 'study-a',
-        status: 'completed',
-        attempt_id: 'attempt-001',
-        wall_time_sec: 30,
-        created_at: '2026-01-01T00:00:00.000Z',
-      },
-    ],
-    jobs: [
-      {
-        id: 'job-001',
-        run_id: 'run-001',
-        status: 'exited',
-        started_at: '2026-01-01T00:00:00.000Z',
-        finished_at: '2026-01-01T00:00:30.000Z',
-        final_wall_time_sec: 30,
-      },
-    ],
-    events,
-  });
-
-  const output = exportJson(['--ledger', root]);
-
-  // Should have processed all events (high water mark > 500)
-  assert.ok(output.verification.high_water_seq >= 600, `high_water_seq=${output.verification.high_water_seq}`);
-  assert.equal(output.verification.completeness.ok, true);
-  assert.equal(output.scorecard_input.attempts.length, 1);
-});
-
-// ---------------------------------------------------------------------------
-// Isolation mismatch blocks comparability
-// ---------------------------------------------------------------------------
-
-test('R6 export: mixed isolation modes across attempts block comparability', t => {
-  const root = makeRoot(t);
-
-  buildLedger(root, {
-    studies: [
-      {
-        id: 'study-a',
-        title: 'A',
-        config: { sandbox: { mode: 'required', allow_network: false } },
-      },
-    ],
-    runs: [
-      {
-        id: 'run-sandboxed',
-        study_id: 'study-a',
-        status: 'completed',
-        attempt_id: 'sandboxed',
-        timeout_seconds: 60,
-        wall_time_sec: 30,
-        created_at: '2026-01-01T00:00:00.000Z',
-      },
-      {
-        id: 'run-unsandboxed',
-        study_id: 'study-a',
-        status: 'completed',
-        attempt_id: 'unsandboxed',
-        timeout_seconds: 60,
-        wall_time_sec: 30,
-        created_at: '2026-01-01T00:01:00.000Z',
-      },
-    ],
-    jobs: [
-      {
-        id: 'job-sandboxed',
-        run_id: 'run-sandboxed',
-        status: 'exited',
-        started_at: '2026-01-01T00:00:00.000Z',
-        finished_at: '2026-01-01T00:00:30.000Z',
-        final_wall_time_sec: 30,
-        sandbox: { requested_mode: 'required', effective_mode: 'bwrap', network_isolated: true, cgroups_applied: true },
-      },
-      {
-        id: 'job-unsandboxed',
-        run_id: 'run-unsandboxed',
-        status: 'exited',
-        started_at: '2026-01-01T00:01:00.000Z',
-        finished_at: '2026-01-01T00:01:30.000Z',
-        final_wall_time_sec: 30,
-        sandbox: { requested_mode: 'required', effective_mode: 'none', network_isolated: false, cgroups_applied: false },
-      },
-    ],
-  });
-
-  const output = exportJson(['--ledger', root]);
-
-  assert.equal(output.verification.comparability.ok, false);
-  const kinds = output.verification.comparability.discrepancies.map((d: any) => d.kind);
-  assert.ok(
-    kinds.includes('isolation_mode_mismatch') || kinds.includes('declared_isolation_not_enforced') || kinds.includes('declared_network_isolation_violated'),
-    JSON.stringify(output.verification.comparability.discrepancies),
-  );
-});
-
-// ---------------------------------------------------------------------------
-// CLI help and error handling
-// ---------------------------------------------------------------------------
-
-test('R6 export CLI: help and error handling', () => {
-  // Help
-  const help = spawnSync(process.execPath, [EXPORTER_CLI, '--help'], { encoding: 'utf8', timeout: 10000 });
-  assert.ifError(help.error);
+test('R6 export CLI: help and usage error handling', () => {
+  const help = runExporter(['--help']);
   assert.equal(help.status, 0);
   assert.match(help.stdout, /--ledger/);
   assert.match(help.stdout, /--register/);
   assert.match(help.stdout, /--require-checkpoints/);
+  assert.match(help.stdout, /--allow-failed-output/);
   assert.match(help.stdout, /read-only/i);
 
-  // Missing --ledger
-  const noLedger = spawnSync(process.execPath, [EXPORTER_CLI], { encoding: 'utf8', timeout: 10000 });
-  assert.ifError(noLedger.error);
-  assert.notEqual(noLedger.status, 0);
+  const noLedger = runExporter([]);
+  assert.equal(noLedger.status, 2);
   assert.match(noLedger.stderr, /--ledger is required/);
 
-  // Nonexistent ledger
-  const badLedger = spawnSync(process.execPath, [EXPORTER_CLI, '--ledger', '/nonexistent/path'], { encoding: 'utf8', timeout: 10000 });
-  assert.ifError(badLedger.error);
+  const badLedger = runExporter(['--ledger', '/nonexistent/path']);
   assert.notEqual(badLedger.status, 0);
 });
