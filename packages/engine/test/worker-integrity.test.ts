@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Store, approve, createStudy, evaluateTier2Watchdogs, ingest, loadPruningCurves, inspectRuns, launch, propose, requestCancellation, runDirectory, snapshotSource } from '@mlstack/engine';
+import { previewExperimentProposal, resolveParentReference, Store, approve, createStudy, evaluateTier2Watchdogs, ingest, loadPruningCurves, inspectRuns, launch, propose, requestCancellation, runDirectory, snapshotSource } from '@mlstack/engine';
 
-function fixture(t: TestContext, train: string, evaluate = false) {
+function fixture(t: TestContext, train: string, evaluate = false, args: string[] = []) {
   const root = mkdtempSync(join(tmpdir(), 'mlstack-integrity-'));
   const store = new Store(root);
   t.after(() => { store.close(); rmSync(root, { recursive: true, force: true }); });
@@ -13,7 +13,7 @@ function fixture(t: TestContext, train: string, evaluate = false) {
   if (evaluate) writeFileSync(join(root, 'eval.mjs'), "import {writeFileSync} from 'node:fs';writeFileSync('evaluated', 'yes')");
   const study = createStudy(store, 'Worker integrity', 'offline checks');
   const run = propose(store, study.id, {
-    name: 'fixture', command: [process.execPath, 'train.mjs'],
+    name: 'fixture', command: [process.execPath, 'train.mjs', ...args],
     ...(evaluate ? { eval_command: [process.execPath, 'eval.mjs'] } : {}),
     metric: 'loss', direction: 'minimize', timeout_seconds: 15,
     protocol: { dataset: 'fixture', split: 'val', evaluation: 'mse' },
@@ -91,6 +91,12 @@ test('protected and incompatible curves cannot change pruning, while comparable 
   store.put('runs', peer);
   assert.equal(decision()?.code, 'baseline_pruned');
   assert.equal(loadPruningCurves(store, run, peer.id, config).baselinePoints.length, 1);
+  const twoPhase = { ...run, spec: { ...run.spec, eval_command: ['node', 'eval.mjs'] } };
+  for (const evaluator of ['eval.mjs', 'other.mjs']) {
+    const twoPhasePeer = { ...peer, spec: { ...peer.spec, eval_command: ['node', evaluator] } };
+    store.put('runs', twoPhasePeer);
+    assert.deepEqual(loadPruningCurves(store, twoPhase, peer.id, config), { baselinePoints: [], peerCurves: [] });
+  }
 });
 
 test('telemetry write failure does not erase cancellation or the termination signal', async t => {
@@ -118,4 +124,58 @@ test('archive digest must match the approved source independently of the live wo
   writeFileSync(join(root, 'train.mjs'), '// drift during capture');
   assert.throws(() => snapshotSource(store, approved), /Archived source changed/);
   assert.equal(existsSync(join(runDirectory(store, run.id), 'spec.json')), false);
+});
+
+test('declared generated JSON on the training command does not invalidate evaluation', async t => {
+  const { store, run, root } = fixture(t,
+    "fs.mkdirSync('outputs', {recursive:true}); fs.writeFileSync(process.argv[2], '{}')", true, ['outputs/summary.json']);
+  const { id } = launch(store, run.id);
+  await inspectRuns(store, { run_ids: [run.id], wait_seconds: 15 });
+  assert.equal(store.job(id).status, 'exited', store.job(id).reason ?? '');
+  assert.ok(existsSync(join(root, 'evaluated')));
+});
+
+test('final elapsed time survives a failed telemetry write after a heartbeat', async t => {
+  const { store, run } = fixture(t, `await new Promise(resolve => setTimeout(resolve, 3400));
+    fs.writeFileSync(process.env.MLSTACK_METRICS_PATH, JSON.stringify({
+      schema_version: 1, metrics: [{name:'loss', value:1, step:1}]
+    }));`);
+  mkdirSync(join(runDirectory(store, run.id), 'telemetry.json'), { recursive: true });
+  const { id } = launch(store, run.id);
+  await inspectRuns(store, { run_ids: [run.id], wait_seconds: 15 });
+  const job = store.job(id);
+  assert.ok(job.telemetry_error);
+  assert.ok(job.finalization?.completed_at);
+  assert.equal(job.finalization?.ingest, 'completed');
+  assert.equal(job.finalization?.skip_ingest, false);
+  const duration = store.run(run.id).summary_metrics?.wall_time_sec;
+  assert.ok(duration && duration >= 3.4, 'partial heartbeat used as duration: ' + duration);
+  assert.equal(duration, job.final_wall_time_sec);
+});
+
+test('preview distinguishes checkpoint inputs and rejects a mismatched automatic parent', t => {
+  const { store, run } = fixture(t, '');
+  const study = store.study(run.study_id);
+  const ref = { run_id: 'previous', step: 1, path: 'checkpoint.pt', sha256: 'a'.repeat(64) };
+  const proposal = { ...run.spec, parent_run_id: run.id };
+  assert.equal(previewExperimentProposal(store, study.id, proposal).duplicate_matches.length, 1);
+  const preview = previewExperimentProposal(store, study.id, { ...proposal, checkpoint_ref: ref });
+  assert.deepEqual(preview.duplicate_matches, []);
+  assert.ok(!preview.errors.some(e => e.code === 'unchanged_from_parent'));
+  run.status = 'completed';
+  store.put('runs', run);
+  const dir = runDirectory(store, run.id);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'metrics.json'), JSON.stringify({ schema_version: 1, metrics: [{ name: 'loss', value: 1, step: 1 }] }));
+  ingest(store, run.id);
+  assert.equal(resolveParentReference(store, study, 'best_verified').run?.id, run.id);
+  study.root_run_id = run.id;
+  const other = propose(store, study.id, { ...run.spec, name: 'wrong evaluator',
+    protocol: { ...run.spec.protocol, evaluation: 'mae' } });
+  const lowerLoss = { ...store.run(run.id), id: other.id, spec: other.spec, summary_metrics: { primary_final: 0.1 } };
+  store.put('runs', lowerLoss);
+  assert.equal(resolveParentReference(store, study, 'best_verified').run?.id, run.id);
+  const mismatched = { ...store.run(run.id), startup_check_report: {status: 'mismatch'} };
+  store.put('runs', mismatched);
+  assert.equal(resolveParentReference(store, study, 'best_verified').run, null);
 });

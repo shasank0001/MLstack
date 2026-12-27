@@ -79,7 +79,7 @@ export function computeAndSaveDiagnostics(store: Store, runId: string): RunDiagn
     try { telemetry = JSON.parse(readFileSync(telPath, 'utf8')) as TelemetrySummary; } catch { telemetry = null; }
   }
 
-  let wallTimeSec: number | null = telemetry?.wall_time_sec ?? null;
+  let wallTimeSec: number | null = job?.final_wall_time_sec ?? telemetry?.wall_time_sec ?? null;
   if (wallTimeSec === null && job?.started_at && job.finished_at) {
     const startMs = Date.parse(job.started_at);
     const endMs = Date.parse(job.finished_at);

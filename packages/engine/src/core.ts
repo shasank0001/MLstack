@@ -486,7 +486,7 @@ export function ingest(store: Store, runId: string): { status: string; points: n
         : Math.min(...primaryPts.map(p => p.value)))
       : null;
     const jobForSummary = store.jobFor(run.id);
-    let wallSecSummary: number | null = jobForSummary?.telemetry?.wall_time_sec ?? null;
+    let wallSecSummary: number | null = jobForSummary?.final_wall_time_sec ?? jobForSummary?.telemetry?.wall_time_sec ?? null;
     if (wallSecSummary === null && jobForSummary?.started_at && jobForSummary.finished_at) {
       const sMs = Date.parse(jobForSummary.started_at);
       const eMs = Date.parse(jobForSummary.finished_at);

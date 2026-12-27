@@ -58,14 +58,15 @@ export function loadPruningCurves(store: Store, run: Run, rootId: string | null 
   const spec = run.spec;
   const { dataset, evaluation, split } = spec.protocol;
   if ((!usePeers && !baselineId) || evaluationRole(spec) !== 'validation' || !dataset || !evaluation || !split ||
-      resolveJobKind(spec) === 'eval') return { baselinePoints, peerCurves };
+      // Training metrics and post-training evaluator scores have different time bases.
+      spec.eval_command?.length || resolveJobKind(spec) !== 'train') return { baselinePoints, peerCurves };
 
   for (const peer of store.runsForStudy(run.study_id)) {
     const other = peer.spec;
     if (peer.id === run.id || (!usePeers && peer.id !== baselineId) ||
         !verifiedSearchRun(peer) || !peer.metrics_evidence ||
         (peer.protocol_epoch ?? 1) !== (run.protocol_epoch ?? 1) ||
-        resolveJobKind(other) !== resolveJobKind(spec) || other.timeout_seconds !== spec.timeout_seconds ||
+        other.eval_command?.length || resolveJobKind(other) !== 'train' || other.timeout_seconds !== spec.timeout_seconds ||
         other.metric !== spec.metric || other.direction !== spec.direction || other.split_digest !== spec.split_digest ||
         other.protocol.dataset !== dataset || other.protocol.split !== split || other.protocol.evaluation !== evaluation) continue;
     try {
@@ -102,7 +103,7 @@ export async function runWorker(root: string, jobId: string): Promise<void> {
 
   const { baselinePoints, peerCurves } = loadPruningCurves(store, run, study.root_run_id, study.config?.watchdogs);
 
-  const verifyPreLaunch = () => {
+  const verifyPreLaunch = (afterTraining = false) => {
     const freshStudy = store.study(run.study_id);
     if (run.worktree_path) {
       assertAutonomousStudyReady(store, freshStudy, {
@@ -117,7 +118,7 @@ export async function runWorker(root: string, jobId: string): Promise<void> {
     const expected = job.queued_digest;
     if (!expected || !run.provenance || current.approval_digest !== expected ||
         current.worktree_path !== run.worktree_path || executionDigest(current.spec, run.provenance) !== expected ||
-        executionDigest(run.spec, sourceSnapshot(execCwd, run.spec)) !== expected) {
+        executionDigest(run.spec, sourceSnapshot(execCwd, run.spec, afterTraining ? run.provenance.files : undefined)) !== expected) {
       throw new Error('Source or run specification changed since approval. Refusing execution.');
     }
     if (store.job(jobId).cancel_requested) throw new Error('Cancelled before process launch');
@@ -391,7 +392,7 @@ export async function runWorker(root: string, jobId: string): Promise<void> {
         finalResult = { code: null, signal: null, stopReason: 'User requested cancellation', watchdogTrigger: null };
       } else {
         finalResult = await runPhase({
-          verifyBeforeSpawn: verifyPreLaunch,
+          verifyBeforeSpawn: () => verifyPreLaunch(true),
           store,
           jobId,
           run,
@@ -412,16 +413,20 @@ export async function runWorker(root: string, jobId: string): Promise<void> {
     }
 
     // Once the process has returned, a persistence error is not a launch failure.
+    const wallSec = (Date.now() - executionStart) / 1000;
     observedExit = true;
     store.transaction(() => {
       const finished = store.job(jobId);
       finished.finished_at = now();
+      finished.final_wall_time_sec = wallSec;
+      finished.telemetry = null; // A heartbeat is never a final measurement.
       finished.exit_code = finalResult.code;
       finished.signal = finalResult.signal;
       finished.reason = finalResult.stopReason || finalResult.error || null;
       finished.status = finalResult.stopReason ? 'terminated' : finalResult.code === 0 ? 'exited' : 'failed';
       finished.watchdog_trigger = finalResult.watchdogTrigger;
       finished.lease = null;
+      finished.finalization = { skip_ingest: skipIngest };
       const current = store.run(run.id);
       current.status = finalResult.stopReason ? 'cancelled' : finalResult.code === 0 ? 'completed' : 'failed';
       store.putJob(finished);
@@ -429,7 +434,6 @@ export async function runWorker(root: string, jobId: string): Promise<void> {
       store.event('job.exited', jobId, { code: finalResult.code, signal: finalResult.signal, reason: finished.reason, watchdog_trigger: finalResult.watchdogTrigger });
     });
     try {
-      const wallSec = (Date.now() - executionStart) / 1000;
       const finalLive = isTwoPhase
         ? [...readLiveMetrics(store, run, trainJsonl), ...readLiveMetrics(store, run, jsonlPath)]
         : readLiveMetrics(store, run, jsonlPath);
@@ -456,7 +460,9 @@ export async function runWorker(root: string, jobId: string): Promise<void> {
     store.transaction(() => {
       const failed = store.job(jobId); failed.status = failed.cancel_requested ? 'terminated' : 'failed'; failed.finished_at = now();
       failed.reason = error instanceof Error ? error.message : String(error);
+      failed.telemetry = null;
       failed.lease = null;
+      failed.finalization = { skip_ingest: skipIngest };
       const current = store.run(run.id); current.status = failed.cancel_requested ? 'cancelled' : 'failed';
       store.putJob(failed); store.put('runs', current); store.event('job.failed', jobId, { reason: failed.reason });
     });

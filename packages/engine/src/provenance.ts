@@ -77,7 +77,7 @@ export function projectPath(root: string, file: string): string {
   return resolve(actual, relative(ancestor, path));
 }
 
-export function sourceSnapshot(root: string, spec: RunSpec) {
+export function sourceSnapshot(root: string, spec: RunSpec, approvedBeforeTraining?: readonly string[]) {
   const fileSet = new Set<string>();
   function walk(dir: string) {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -94,6 +94,18 @@ export function sourceSnapshot(root: string, spec: RunSpec) {
     walk(root);
   }
   collectCommandProjectFiles(root, spec.command, fileSet, !!spec.source_files);
+  // Training can create a declared data output named in argv. Keep every existing
+  // input bound, and always add evaluator and startup dependencies back below.
+  if (approvedBeforeTraining) {
+    const approved = new Set(approvedBeforeTraining);
+    const declaredOutputs = new Set<string>();
+    if (spec.metrics_file) declaredOutputs.add(relative(root, resolve(root, spec.metrics_file)));
+    for (const artifact of spec.artifacts ?? []) declaredOutputs.add(relative(root, resolve(root, artifact)));
+    for (const path of fileSet) {
+      if (approved.has(path) || !/\.(json|jsonl|csv|txt|bin|pt|npy)$/i.test(path)) continue;
+      if (path.startsWith('outputs/') || path.startsWith('results/') || declaredOutputs.has(path)) fileSet.delete(path);
+    }
+  }
   collectCommandProjectFiles(root, spec.eval_command, fileSet, !!spec.source_files);
   collectCommandProjectFiles(root, spec.startup_check?.command, fileSet, !!spec.source_files);
   const files = [...fileSet].sort();

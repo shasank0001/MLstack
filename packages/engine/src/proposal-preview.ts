@@ -5,7 +5,7 @@ import { extname, resolve } from 'node:path';
 import {
   computeEffectiveCommand,
   REPEAT_PERMITTED_PURPOSES,
-  resolveEvidenceProvenance,
+  treatmentKeyForRun,
   resolveJobKind,
   validateExperimentProposal,
   validateSpec,
@@ -22,7 +22,9 @@ import { assertSafeProjectPath } from './path-safety.js';
 import { provenance } from './provenance.js';
 import { getSlotPoolStatus } from './scheduler.js';
 import { Store } from './store.js';
-import { studyBudgetUsage } from './study.js';
+import { verifiedSearchRun } from './finalists.js';
+import { evidenceState } from './evidence.js';
+import { studyBudgetUsage, studyTreatmentContext } from './study.js';
 import type { Run, Study } from './types.js';
 import { gitRefExists, gitStatusEntries } from './worktree.js';
 
@@ -141,16 +143,6 @@ function arraysEqual(a: readonly string[] | null | undefined, b: readonly string
   return a.every((v, i) => v === b[i]);
 }
 
-function paramsEqual(
-  a: Record<string, ProposalPrimitive> | undefined,
-  b: Record<string, ProposalPrimitive> | undefined,
-): boolean {
-  const entriesA = Object.entries(a ?? {}).sort(([x], [y]) => x.localeCompare(y));
-  const entriesB = Object.entries(b ?? {}).sort(([x], [y]) => x.localeCompare(y));
-  if (entriesA.length !== entriesB.length) return false;
-  return entriesA.every(([k, v], i) => entriesB[i]?.[0] === k && Object.is(entriesB[i]?.[1], v));
-}
-
 export { computeEffectiveCommand };
 
 /**
@@ -259,15 +251,35 @@ export function resolveParentReference(
   }
 
   if (lower === 'best' || lower === 'best_verified') {
-    const metric = study.config?.metric ?? epochRuns.find(r => r.spec.metric)?.spec.metric;
-    const direction = study.config?.objective?.kind === 'compute_at_quality' ? 'minimize' : study.config?.direction ?? epochRuns.find(r => r.spec.direction)?.spec.direction ?? 'maximize';
+    const eligible = epochRuns.filter(r => verifiedSearchRun(r) && resolveJobKind(r.spec) !== 'eval' &&
+      r.metrics_evidence && evidenceState(store, r.metrics_evidence) === 'verified');
+    const rootSpec = epochRuns.find(r => r.id === study.root_run_id)?.spec;
+    const configMatching = study.config
+      ? eligible.find(r =>
+          (!study.config?.metric || r.spec.metric === study.config.metric) &&
+          (!study.config?.direction || r.spec.direction === study.config.direction) &&
+          (!study.config?.protocol || (
+            r.spec.protocol.dataset === study.config.protocol.dataset &&
+            r.spec.protocol.split === study.config.protocol.split &&
+            r.spec.protocol.evaluation === study.config.protocol.evaluation
+          )) &&
+          (!study.config?.eval_command_template || arraysEqual(r.spec.eval_command ?? null, study.config.eval_command_template)),
+        )?.spec
+      : undefined;
+    const reference = rootSpec ?? configMatching ?? eligible[0]?.spec;
+    const metric = study.config?.metric ?? reference?.metric;
+    const metricDirection = study.config?.direction ?? reference?.direction;
+    const direction = study.config?.objective?.kind === 'compute_at_quality' ? 'minimize' : metricDirection;
+    const protocol = study.config?.protocol ?? reference?.protocol;
+    const evaluator = study.config?.eval_command_template ?? reference?.eval_command;
     let bestRun: Run | null = null;
     let bestVal: number | null = null;
-    for (const r of epochRuns) {
-      if (r.kind !== 'managed' || r.status !== 'completed' || resolveJobKind(r.spec) === 'eval') continue;
-      if (metric && r.spec.metric !== metric) continue;
-      const prov = resolveEvidenceProvenance(r);
-      if (lower === 'best_verified' && (prov === 'reported' || prov === 'imported')) continue;
+    for (const r of eligible) {
+      const spec = r.spec;
+      if (spec.metric !== metric || spec.direction !== metricDirection ||
+          spec.protocol.dataset !== protocol?.dataset || spec.protocol.evaluation !== protocol?.evaluation ||
+          spec.protocol.split !== protocol?.split || spec.split_digest !== reference?.split_digest ||
+          !arraysEqual(spec.eval_command ?? null, evaluator ?? null)) continue;
       const val = objectiveValue(r, finalPrimaryMetric(store, r), study.config?.objective);
       if (val === null || !Number.isFinite(val)) continue;
       if (bestVal === null || (direction === 'maximize' ? val > bestVal : val < bestVal)) {
@@ -626,7 +638,8 @@ export function previewExperimentProposal(
     });
   }
 
-  let sourceDigest: string | null = null;
+  let previewSpec: RunSpec | undefined;
+  let snapshot: ReturnType<typeof provenance> | undefined;
   if (effectiveCommand.length > 0 && metric && direction && timeoutSeconds) {
     try {
       const tempSpec: RunSpec = validateSpec({
@@ -657,9 +670,9 @@ export function previewExperimentProposal(
       if (tempSpec.metrics_file) {
         assertSafeProjectPath(workspaceDir, tempSpec.metrics_file, { label: 'Metrics file', requireExisting: false });
       }
-      sourceDigest = provenance(workspaceDir, tempSpec).source_digest;
+      snapshot = provenance(workspaceDir, tempSpec);
+      previewSpec = tempSpec;
     } catch (err) {
-      sourceDigest = null;
       errors.push({
         code: 'invalid_field_type',
         severity: 'error',
@@ -716,7 +729,7 @@ export function previewExperimentProposal(
       ? diffInfo.changed_files.length === 0 && declaredConfigChangedFiles.length === 0
         ? parentSourceDigest
         : null
-      : sourceDigest;
+      : snapshot?.source_digest ?? null;
   const sameSourceAsParent = usingAlternateBaseCheckout
     ? mergedChangedFiles.length === 0
     : parentSourceDigest !== null && effectiveSourceDigest !== null
@@ -742,6 +755,11 @@ export function previewExperimentProposal(
     .runsForStudy(study.id)
     .filter(r => (r.protocol_epoch ?? 1) === currentEpoch && resolveJobKind(r.spec) !== 'eval');
   const duplicateMatches: DuplicateRunMatch[] = [];
+  const treatmentContext = studyTreatmentContext(study);
+  const previewKey = previewSpec && snapshot && effectiveSourceDigest
+    ? treatmentKeyForRun({ spec: previewSpec, protocol_epoch: currentEpoch,
+        provenance: { ...snapshot, source_digest: effectiveSourceDigest } }, treatmentContext)
+    : null;
   if (!isStandaloneEval) {
     for (const run of epochRuns) {
       const bucket: DuplicateRunMatch['bucket'] | null =
@@ -751,24 +769,15 @@ export function previewExperimentProposal(
             ? 'completed'
             : null;
       if (!bucket) continue;
-      const sameSource = Boolean(effectiveSourceDigest && run.provenance?.source_digest === effectiveSourceDigest);
-      const sameCmd =
-        arraysEqual(effectiveCommand, run.spec.command) &&
-        arraysEqual(effectiveEvalCommand, run.spec.eval_command ?? null) &&
-        paramsEqual(effectiveParameters, run.spec.parameters);
-      if (sameSource && sameCmd) {
-        const sameSeed =
-          proposal?.seed !== undefined && run.spec.seed !== undefined
-            ? proposal.seed === run.spec.seed
-            : proposal?.seed === undefined && run.spec.seed === undefined;
+      if (previewKey && treatmentKeyForRun(run, treatmentContext) === previewKey) {
         duplicateMatches.push({
           run_id: run.id,
           run_name: run.spec.name,
           status: run.status,
           bucket,
-          same_seed: sameSeed,
-          same_source: sameSource,
-          same_command: sameCmd,
+          same_seed: proposal?.seed === run.spec.seed,
+          same_source: true,
+          same_command: true,
         });
       }
     }
@@ -779,7 +788,8 @@ export function previewExperimentProposal(
     ? arraysEqual(effectiveCommand, parentRun.spec.command) &&
       arraysEqual(effectiveEvalCommand, parentRun.spec.eval_command ?? null)
     : true;
-  const hasEffectiveChange = !sameSourceAsParent || !sameCommandAsParent;
+  const checkpointChanged = parentRun && JSON.stringify(parentRun.spec.checkpoint_ref) !== JSON.stringify(previewSpec?.checkpoint_ref);
+  const hasEffectiveChange = !sameSourceAsParent || !sameCommandAsParent || !!checkpointChanged;
   const isInitialStudyRun = epochRuns.length === 0 && !parentRun;
   const purpose = proposal?.purpose;
   const hasRepeatPermission = Boolean(

@@ -532,7 +532,7 @@ export function buildStructuredReportEvidence(
       status: r.status,
       value: row?.value ?? null,
       delta_vs_parent: row?.delta_vs_parent ?? null,
-      wall_time_sec: job?.telemetry?.wall_time_sec ?? row?.wall_time_sec ?? null,
+      wall_time_sec: job?.final_wall_time_sec ?? job?.telemetry?.wall_time_sec ?? row?.wall_time_sec ?? null,
       peak_vram_mib: job?.telemetry?.peak_vram_mib ?? row?.peak_vram_mib ?? null,
       mean_gpu_util_pct: job?.telemetry?.mean_gpu_util_pct ?? null,
       source_digest: r.provenance?.source_digest ?? null,
