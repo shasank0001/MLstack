@@ -722,6 +722,8 @@ export function mintRemoteApprovalChallenge(
         expected_pre_unlock_approval_digest: prepared.preUnlockApprovalDigest,
         expected_prior_approved_at: prepared.priorApprovedAt,
         expected_prior_approval_digest: prepared.priorApprovalDigest,
+        expected_prior_grant_revoked_at: prepared.priorGrantRevokedAt,
+        expected_transition_id: prepared.transitionId,
         expected_root_run_id: prepared.rootRunId,
         expected_root_run_source_digest: prepared.rootRunSourceDigest,
       };
@@ -1021,6 +1023,8 @@ export function verifyAndExecuteRemoteApproval(
           expectedPreUnlockApprovalDigest: String(b.expected_pre_unlock_approval_digest),
           expectedPriorApprovedAt: typeof b.expected_prior_approved_at === 'string' ? b.expected_prior_approved_at : null,
           expectedPriorApprovalDigest: typeof b.expected_prior_approval_digest === 'string' ? b.expected_prior_approval_digest : null,
+          expectedPriorGrantRevokedAt: typeof b.expected_prior_grant_revoked_at === 'string' ? b.expected_prior_grant_revoked_at : null,
+          expectedTransitionId: typeof b.expected_transition_id === 'string' ? b.expected_transition_id : null,
           expectedRootRunId: typeof b.expected_root_run_id === 'string' ? b.expected_root_run_id : null,
           expectedRootRunSourceDigest: typeof b.expected_root_run_source_digest === 'string' ? b.expected_root_run_source_digest : null,
         },

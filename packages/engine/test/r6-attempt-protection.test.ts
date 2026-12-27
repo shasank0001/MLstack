@@ -25,28 +25,37 @@ import {
   evaluatePromotionGate,
   externalGrantFilePath,
   findPromotableCandidates,
+  generateApproverKeypair,
   getCheckpointEvalRecovery,
+  getRegisteredPromotionEvaluator,
   getSlotPoolStatus,
   getStudyAuthorityStatus,
   identity,
   ingest,
   isJobQuarantiningDevices,
   launch,
+  mintRemoteApprovalChallenge,
   now,
   prepareAutonomousRun,
   prepareStudyApproval,
   prepareStudyUnlockApproval,
   propose,
   proposeStudyUnlock,
+  readExternalStudyGrant,
+  readProcessStat,
   reconcile,
+  registerPromotionEvaluator,
   rejectStudyUnlock,
   resolveHostMachineId,
   resolveJobDeviceOwnership,
   revokeStudyGrant,
   runDirectory,
   saveCheckpoint,
+  signRemoteApprovalChallenge,
   stopStudy,
   studyBudgetUsage,
+  trustApproverPublicKey,
+  verifyAndExecuteRemoteApproval,
   verifyStudyGrantAuthority,
   writeExternalStudyGrant,
   type ExternalStudyGrantRecord,
@@ -890,4 +899,346 @@ test('Engine promotion parity: baseline startup-check verification and readable 
   assert.equal(intactGate.eligible, true);
   assert.equal(intactGate.promotion_kind, 'baseline_establishment');
   assert.equal(intactGate.promoted_run_id, intactCand.id);
+});
+
+test('H1 / Neon #5: setpgid(0,0) grandchild keeps GPU quarantined after leader exits, and /proc failure fails closed', async t => {
+  const { grantsDir, store } = makeProject(t);
+  const studyA = createDefaultAutonomousStudy(store, 'Setpgid Study A');
+  const studyB = createDefaultAutonomousStudy(store, 'Setpgid Study B');
+  approveAutonomousStudy(store, studyA.id, undefined, { grantStoreDir: grantsDir });
+  approveAutonomousStudy(store, studyB.id, undefined, { grantStoreDir: grantsDir });
+
+  // Spawn a detached session leader that forks a grandchild which calls os.setpgid(0, 0)
+  // (new process group, SAME session), prints grandchild PID, waits for stdin EOF, then exits.
+  const leaderScript = [
+    'import os, sys, time',
+    'pid = os.fork()',
+    'if pid == 0:',
+    '  os.setpgid(0, 0)',
+    '  time.sleep(30)',
+    '  os._exit(0)',
+    'for _ in range(100):',
+    '  try:',
+    '    if os.getpgid(pid) == pid:',
+    '      break',
+    '  except OSError:',
+    '    pass',
+    '  time.sleep(0.01)',
+    'print(pid, flush=True)',
+    'sys.stdin.read()',
+  ].join('\n');
+  const leader = spawn('python3', ['-c', leaderScript], {
+    detached: true,
+    stdio: ['pipe', 'pipe', 'ignore'],
+  });
+  let grandchildPid: number | null = null;
+  t.after(() => {
+    try {
+      if (grandchildPid) process.kill(grandchildPid, 'SIGKILL');
+    } catch {
+      /* Already exited. */
+    }
+    try {
+      if (leader.pid) process.kill(-leader.pid, 'SIGKILL');
+    } catch {
+      /* Already exited. */
+    }
+  });
+  assert.ok(leader.pid);
+
+  grandchildPid = await new Promise<number>((resolvePid, rejectPid) => {
+    let buf = '';
+    const timer = setTimeout(() => rejectPid(new Error('Timed out waiting for grandchild PID')), 5000);
+    leader.stdout!.on('data', chunk => {
+      buf += String(chunk);
+      const line = buf.split('\n')[0]?.trim();
+      if (buf.includes('\n') && line && /^\d+$/.test(line)) {
+        clearTimeout(timer);
+        resolvePid(Number(line));
+      }
+    });
+    leader.once('error', err => {
+      clearTimeout(timer);
+      rejectPid(err);
+    });
+  });
+
+  const leaderId = identity(leader.pid);
+  assert.ok(leaderId && alive(leaderId));
+  const grandStat = readProcessStat(grandchildPid);
+  assert.equal(grandStat.session, leader.pid, 'grandchild must remain in leader session');
+  assert.equal(grandStat.group, grandchildPid, 'grandchild must have switched to its own process group');
+  assert.notEqual(grandStat.group, leader.pid);
+
+  // Let the session leader exit while the setpgid grandchild stays alive.
+  const leaderExited = new Promise<void>(resolve => leader.once('exit', () => resolve()));
+  leader.stdin!.end();
+  await leaderExited;
+  assert.equal(alive(leaderId), false, 'session leader must have exited');
+
+  const runA = prepareAutonomousRun(store, studyA.id, { name: 'setpgid-orphan', seed: 1 }, { grantStoreDir: grantsDir });
+  const jobA = seedJob(store, runA.id, {
+    id: 'job-setpgid-orphan',
+    status: 'unreconciled',
+    worker: DEAD_WORKER,
+    child: leaderId,
+    device_ids: ['0'],
+  });
+
+  // H1: GPU 0 MUST stay quarantined while the setpgid grandchild lives in leader's session.
+  assert.equal(resolveJobDeviceOwnership(jobA), 'quarantined_live_child');
+  assert.equal(isJobQuarantiningDevices(jobA), true);
+  const poolB = getSlotPoolStatus(store, studyB.id, { availableGpuIds: ['0', '1'] });
+  assert.deepEqual(poolB.quarantined_device_ids, ['0']);
+  assert.deepEqual(poolB.free_device_ids, ['1']);
+
+  // Kill the grandchild and wait for /proc exit; GPU 0 must then release cleanly.
+  process.kill(grandchildPid, 'SIGKILL');
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline) {
+    try {
+      const st = readProcessStat(grandchildPid);
+      if (st.state === 'Z') break;
+    } catch {
+      break;
+    }
+    await new Promise(res => setTimeout(res, 25));
+  }
+  assert.equal(resolveJobDeviceOwnership(jobA), 'released_child_exited');
+
+  // Neon #5: /proc inspection failure must fail closed to 'quarantined_unresolved_child', NEVER 'released_child_exited'.
+  assert.equal(
+    resolveJobDeviceOwnership(jobA, Date.now(), {
+      listProcEntries: () => {
+        throw Object.assign(new Error('EACCES: /proc unreadable'), { code: 'EACCES' });
+      },
+    }),
+    'quarantined_unresolved_child',
+  );
+  assert.equal(
+    resolveJobDeviceOwnership(jobA, Date.now(), {
+      readBootId: () => null,
+    }),
+    'quarantined_unresolved_child',
+  );
+});
+
+test('H2: allocateSlotForRun refuses explicit requestedDeviceIds when quarantined, leased, or availableGpuIds is empty', t => {
+  const { grantsDir, store } = makeProject(t);
+  const studyA = createDefaultAutonomousStudy(store, 'H2 Study A');
+  const studyB = createDefaultAutonomousStudy(store, 'H2 Study B');
+  approveAutonomousStudy(store, studyA.id, undefined, { grantStoreDir: grantsDir });
+  approveAutonomousStudy(store, studyB.id, undefined, { grantStoreDir: grantsDir });
+
+  // 1. No GPUs discovered (availableGpuIds: [], mode='cpu'): explicit GPU request MUST be refused.
+  assert.throws(
+    () => allocateSlotForRun(store, store.study(studyB.id), { requestedDeviceIds: ['0'], availableGpuIds: [] }),
+    /no verified GPU devices are available/i,
+  );
+  // Explicit empty CPU request still succeeds in CPU mode.
+  const cpuAlloc = allocateSlotForRun(store, store.study(studyB.id), { requestedDeviceIds: [], availableGpuIds: [] });
+  assert.deepEqual(cpuAlloc.device_ids, []);
+
+  // 2. Quarantined GPU 0 with availableGpuIds: [] MUST still be rejected as quarantined before mode check.
+  const runA = prepareAutonomousRun(store, studyA.id, { name: 'h2-quarantined', seed: 1 }, { grantStoreDir: grantsDir });
+  const jobA = seedJob(store, runA.id, {
+    id: 'job-h2-quarantined',
+    status: 'unreconciled',
+    worker: DEAD_WORKER,
+    child: null,
+    device_ids: ['0'],
+  });
+  assert.throws(
+    () => allocateSlotForRun(store, store.study(studyB.id), { requestedDeviceIds: ['0'], availableGpuIds: [] }),
+    /quarantined/i,
+  );
+
+  // 3. Actively leased GPU 0 with availableGpuIds: [] MUST still be rejected as already leased before mode check.
+  const liveWorker = identity(process.pid);
+  assert.ok(liveWorker);
+  jobA.status = 'running';
+  jobA.worker = liveWorker;
+  jobA.lease = { owner: 'live', expires_at: new Date(Date.now() + 60_000).toISOString() };
+  store.putJob(jobA);
+  assert.throws(
+    () => allocateSlotForRun(store, store.study(studyB.id), { requestedDeviceIds: ['0'], availableGpuIds: [] }),
+    /already leased/i,
+  );
+});
+
+test('H3 / Neon #1: Daemon ApprovalBindingStore and Remote study_unlock carry prior_grant_revoked_at and transition_id TOCTOU guards', async t => {
+  const prevEvaluator = getRegisteredPromotionEvaluator();
+  t.after(() => registerPromotionEvaluator(prevEvaluator));
+  const { ApprovalBindingStore } = await import('@mlstack/daemon/approvals');
+
+  const { root, grantsDir, store } = makeProject(t);
+  const prevGrantsEnv = process.env.MLSTACK_GRANTS_DIR;
+  process.env.MLSTACK_GRANTS_DIR = grantsDir;
+  t.after(() => {
+    if (prevGrantsEnv === undefined) delete process.env.MLSTACK_GRANTS_DIR;
+    else process.env.MLSTACK_GRANTS_DIR = prevGrantsEnv;
+  });
+
+  // --- Part A: Daemon ApprovalBindingStore ---
+  const daemonStudy = createDefaultAutonomousStudy(store, 'Daemon Unlock TOCTOU');
+  approveAutonomousStudy(store, daemonStudy.id, undefined, { grantStoreDir: grantsDir });
+  const patch1 = writeUnlockPatch(root, 'daemon-unlock.patch');
+  proposeStudyUnlock(store, daemonStudy.id, patch1, 'Fix eval via daemon', 'agent');
+  rmSync(patch1, { force: true });
+
+  const approvals = new ApprovalBindingStore();
+  const prepDaemonApprove = approvals.prepareUnlock(store, store.root, daemonStudy.id);
+  assert.equal(prepDaemonApprove.binding.prior_grant_revoked_at, null);
+  assert.ok(prepDaemonApprove.binding.transition_id);
+
+  // Revoking the study mid-review MUST invalidate Daemon commitUnlockApproval.
+  revokeStudyGrant(store, daemonStudy.id, { reason: 'Revoked mid-daemon-review', grantStoreDir: grantsDir });
+  assert.throws(
+    () =>
+      approvals.commitUnlockApproval(store, store.root, daemonStudy.id, {
+        approval_id: prepDaemonApprove.approval_id,
+      }),
+    /revocation state changed|transition changed/i,
+  );
+  assert.equal(store.study(daemonStudy.id).protocol_epoch ?? 1, 1);
+
+  // Prepare fresh review for rejection, then stopStudy mid-review -> commitUnlockRejection MUST fail on transition_id!
+  const prepDaemonReject = approvals.prepareUnlock(store, store.root, daemonStudy.id);
+  assert.ok(prepDaemonReject.binding.prior_grant_revoked_at);
+  stopStudy(store, daemonStudy.id, 'Stopped mid-rejection-review');
+  assert.throws(
+    () =>
+      approvals.commitUnlockRejection(store, store.root, daemonStudy.id, {
+        approval_id: prepDaemonReject.approval_id,
+        reason: 'Stale rejection',
+      }),
+    /workflow transition changed/i,
+  );
+  assert.ok(store.study(daemonStudy.id).pending_unlock, 'stale rejection must leave pending unlock intact');
+
+  // --- Part B: Remote study_unlock challenge & receipt ---
+  const keyDir = mkdtempSync(join(tmpdir(), 'mlstack-r6-remote-keys-'));
+  t.after(() => rmSync(keyDir, { recursive: true, force: true }));
+  const keyPath = join(keyDir, 'approver.key');
+  const trustStorePath = join(keyDir, 'trusted-approvers.pub');
+  const kp = generateApproverKeypair({ keyPath, label: 'r6-test' });
+  trustApproverPublicKey(kp.public_key_line, { trustStorePath });
+
+  const remoteStudy = createDefaultAutonomousStudy(store, 'Remote Unlock TOCTOU');
+  approveAutonomousStudy(store, remoteStudy.id, undefined, { grantStoreDir: grantsDir });
+  const patch2 = writeUnlockPatch(root, 'remote-unlock.patch');
+  proposeStudyUnlock(store, remoteStudy.id, patch2, 'Fix eval via remote', 'agent');
+  rmSync(patch2, { force: true });
+
+  const minted = mintRemoteApprovalChallenge(store, {
+    action: 'study_unlock',
+    targetId: remoteStudy.id,
+  });
+  assert.equal(minted.challenge.binding.expected_prior_grant_revoked_at, null);
+  assert.equal(
+    minted.challenge.binding.expected_transition_id,
+    store.study(remoteStudy.id).last_transition?.id ?? null,
+  );
+  const signed = signRemoteApprovalChallenge(minted.challenge, { keyPath });
+
+  // Revoke grant mid-review -> remote execution MUST reject on prior_grant_revoked_at / transition_id!
+  revokeStudyGrant(store, remoteStudy.id, { reason: 'Revoked mid-remote-review', grantStoreDir: grantsDir });
+  assert.throws(
+    () => verifyAndExecuteRemoteApproval(store, signed.receipt_token, { trustStorePath }),
+    /revocation state changed|transition changed/i,
+  );
+  assert.equal(store.study(remoteStudy.id).protocol_epoch ?? 1, 1);
+
+  // Non-revocation transition mid-review (stopStudy) on an active study also invalidates remote unlock receipt.
+  const remoteStudy2 = createDefaultAutonomousStudy(store, 'Remote Unlock Transition TOCTOU');
+  approveAutonomousStudy(store, remoteStudy2.id, undefined, { grantStoreDir: grantsDir });
+  const patch3 = writeUnlockPatch(root, 'remote-unlock-2.patch');
+  proposeStudyUnlock(store, remoteStudy2.id, patch3, 'Fix eval via remote 2', 'agent');
+  rmSync(patch3, { force: true });
+
+  const minted2 = mintRemoteApprovalChallenge(store, {
+    action: 'study_unlock',
+    targetId: remoteStudy2.id,
+  });
+  const signed2 = signRemoteApprovalChallenge(minted2.challenge, { keyPath });
+  stopStudy(store, remoteStudy2.id, 'Stopped mid-remote-review');
+  assert.throws(
+    () => verifyAndExecuteRemoteApproval(store, signed2.receipt_token, { trustStorePath }),
+    /transition changed/i,
+  );
+  assert.equal(store.study(remoteStudy2.id).protocol_epoch ?? 1, 1);
+});
+
+test('H4: approveStudyUnlock refuses refreshing an invalid or scope-mismatched external grant into a newly valid grant', t => {
+  const { root, grantsDir, store } = makeProject(t);
+
+  // Case 1: External grant has mismatched grant_id / host_id.
+  const studyA = createDefaultAutonomousStudy(store, 'H4 Tampered Grant ID');
+  approveAutonomousStudy(store, studyA.id, undefined, { grantStoreDir: grantsDir });
+  const loadedA = readExternalStudyGrant(root, studyA.id, grantsDir);
+  assert.ok(loadedA.record);
+  const tamperedA: ExternalStudyGrantRecord = {
+    ...loadedA.record,
+    grant_id: 'grant-tampered-id',
+    host_id: 'other-host-id',
+  };
+  writeExternalStudyGrant(root, tamperedA, grantsDir);
+
+  const preCheckA = verifyStudyGrantAuthority(root, store.study(studyA.id), {
+    expectedApprovalDigest: store.study(studyA.id).config!.approval_digest!,
+    overrideDir: grantsDir,
+  });
+  assert.equal(preCheckA.ok, false);
+  assert.equal(preCheckA.status, 'scope_changed');
+
+  const patchA = writeUnlockPatch(root, 'h4-a.patch');
+  proposeStudyUnlock(store, studyA.id, patchA, 'Fix eval with mismatched grant', 'agent');
+  rmSync(patchA, { force: true });
+
+  const unlockedA = approveStudyUnlock(store, studyA.id, undefined, { grantStoreDir: grantsDir });
+  assert.equal(unlockedA.new_epoch, 2);
+  assert.equal(unlockedA.study.config?.approved_at, null, 'mismatched grant must not be refreshed on unlock');
+  assert.equal(unlockedA.study.config?.approval_digest, null);
+  assert.equal(unlockedA.study.config?.grant_id, null);
+
+  // External grant file must NOT have been refreshed to epoch 2!
+  const afterExtA = readExternalStudyGrant(root, studyA.id, grantsDir);
+  assert.equal(afterExtA.record?.grant_id, 'grant-tampered-id');
+  assert.equal(afterExtA.record?.protocol_epoch, 1);
+
+  const authA = getStudyAuthorityStatus(store, studyA.id, { grantStoreDir: grantsDir });
+  assert.equal(authA?.can_dispatch_exploration, false);
+  assert.equal(authA?.external_grant_verified, false);
+  assert.throws(
+    () => prepareAutonomousRun(store, studyA.id, { name: 'blocked-after-h4-a', seed: 1 }, { grantStoreDir: grantsDir }),
+    /re-approve|uncommitted|approval/i,
+  );
+
+  // Separate explicit study reapproval cleanly restores authority for epoch 2.
+  approveAutonomousStudy(store, studyA.id, undefined, { grantStoreDir: grantsDir });
+  const restoredA = getStudyAuthorityStatus(store, studyA.id, { grantStoreDir: grantsDir });
+  assert.equal(restoredA?.grant_status, 'active');
+  assert.equal(restoredA?.can_dispatch_exploration, true);
+
+  // Case 2: External grant has mismatched scope (max_runs differs from ledger config).
+  const studyB = createDefaultAutonomousStudy(store, 'H4 Mismatched Scope', { max_runs: 6 });
+  approveAutonomousStudy(store, studyB.id, undefined, { grantStoreDir: grantsDir });
+  const loadedB = readExternalStudyGrant(root, studyB.id, grantsDir);
+  assert.ok(loadedB.record);
+  writeExternalStudyGrant(root, { ...loadedB.record, max_runs: 2, base_ref_sha: '0'.repeat(40) }, grantsDir);
+
+  const patchB = writeUnlockPatch(root, 'h4-b.patch');
+  proposeStudyUnlock(store, studyB.id, patchB, 'Fix eval with mismatched scope', 'agent');
+  rmSync(patchB, { force: true });
+
+  const unlockedB = approveStudyUnlock(store, studyB.id, undefined, { grantStoreDir: grantsDir });
+  assert.equal(unlockedB.new_epoch, 2);
+  assert.equal(unlockedB.study.config?.approved_at, null);
+  assert.equal(unlockedB.study.config?.approval_digest, null);
+  assert.equal(unlockedB.study.config?.grant_id, null);
+  assert.equal(readExternalStudyGrant(root, studyB.id, grantsDir).record?.protocol_epoch, 1);
+  assert.throws(
+    () => prepareAutonomousRun(store, studyB.id, { name: 'blocked-after-h4-b', seed: 1 }, { grantStoreDir: grantsDir }),
+    /re-approve|uncommitted|approval/i,
+  );
 });

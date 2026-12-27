@@ -116,6 +116,8 @@ export interface UnlockApprovalReviewBinding {
   pre_unlock_approval_digest: string;
   prior_approved_at: string | null;
   prior_approval_digest: string | null;
+  prior_grant_revoked_at: string | null;
+  transition_id: string | null;
   unlock_id: string;
   patch_path: string;
   patch_sha256: string;
@@ -552,6 +554,8 @@ export class ApprovalBindingStore {
       pre_unlock_approval_digest: prepared.preUnlockApprovalDigest,
       prior_approved_at: prepared.priorApprovedAt,
       prior_approval_digest: prepared.priorApprovalDigest,
+      prior_grant_revoked_at: prepared.priorGrantRevokedAt,
+      transition_id: prepared.transitionId,
       unlock_id: proposal.id,
       patch_path: proposal.patch_path,
       patch_sha256: proposal.patch_sha256,
@@ -765,6 +769,8 @@ export class ApprovalBindingStore {
     checkOptionalStringField(body, 'pre_unlock_approval_digest', binding.pre_unlock_approval_digest, 'pre_unlock_approval_digest');
     checkOptionalStringField(body, 'prior_approved_at', binding.prior_approved_at, 'prior_approved_at');
     checkOptionalStringField(body, 'prior_approval_digest', binding.prior_approval_digest, 'prior_approval_digest');
+    checkOptionalStringField(body, 'prior_grant_revoked_at', binding.prior_grant_revoked_at, 'prior_grant_revoked_at');
+    checkOptionalStringField(body, 'transition_id', binding.transition_id, 'transition_id');
     checkOptionalStringField(body, 'root_run_id', binding.root_run_id, 'root_run_id');
 
     try {
@@ -781,6 +787,8 @@ export class ApprovalBindingStore {
           expectedPreUnlockApprovalDigest: binding.pre_unlock_approval_digest,
           expectedPriorApprovedAt: binding.prior_approved_at,
           expectedPriorApprovalDigest: binding.prior_approval_digest,
+          expectedPriorGrantRevokedAt: binding.prior_grant_revoked_at,
+          expectedTransitionId: binding.transition_id,
           expectedRootRunId: binding.root_run_id,
           expectedRootRunSourceDigest: binding.root_run_source_digest,
         },
@@ -818,6 +826,7 @@ export class ApprovalBindingStore {
     checkOptionalStringField(body, 'base_ref', binding.base_ref, 'base_ref');
     checkOptionalStringField(body, 'base_ref_sha', binding.base_ref_sha, 'base_ref_sha');
     checkOptionalNumberField(body, 'protocol_epoch', binding.protocol_epoch, 'protocol_epoch');
+    checkOptionalStringField(body, 'transition_id', binding.transition_id, 'transition_id');
 
     const reasonRaw = typeof body.reason === 'string' ? body.reason.trim() : '';
     const reason = reasonRaw ? reasonRaw.slice(0, 500) : 'Rejected from Workbench UI';
@@ -827,6 +836,7 @@ export class ApprovalBindingStore {
         expectedUnlockId: binding.unlock_id,
         expectedPatchSha256: binding.patch_sha256,
         expectedProtocolEpoch: binding.protocol_epoch,
+        expectedTransitionId: binding.transition_id,
       });
       return { rejected: true, study };
     } catch (error) {

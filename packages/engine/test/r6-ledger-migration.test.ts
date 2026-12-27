@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -837,4 +837,92 @@ test('R6-4: an active reader during WAL migration keeps its snapshot; post-migra
   assert.equal(final.schema_version, '3');
   assert.deepEqual(preservedRows(final), preservedRows(pristine), 'all rows must match the pristine fixture bit-for-bit');
   assert.deepEqual(final.migrations.map(m => [m[0], m[1]]), [[3, 'v3_json_indexes_and_migrations_table']]);
+});
+
+// ---------------------------------------------------------------------------
+// 9. H13 / Neon #4: sqliteX foreign table refused (GLOB vs LIKE wildcard bypass)
+//    and -wal / -shm symlinks refused across all open modes
+// ---------------------------------------------------------------------------
+test('H13: foreign table named sqliteX without meta table is refused without mutating files', t => {
+  const root = makeRoot(t, 'mlstack-h13-sqlitex-');
+  const state = join(root, '.mlstack');
+  mkdirSync(state, { recursive: true });
+  const dbPath = join(state, 'ledger.db');
+  const db = new DatabaseSync(dbPath);
+  try {
+    db.exec('PRAGMA journal_mode=DELETE;');
+    db.exec('CREATE TABLE sqliteX(id INTEGER PRIMARY KEY, note TEXT NOT NULL);');
+    db.exec("INSERT INTO sqliteX VALUES(1, 'foreign-user-data');");
+  } finally {
+    db.close();
+  }
+  const filesBefore = dirBytes(state);
+
+  assert.throws(() => new Store(root), /missing MLStack metadata table/i);
+  assertDirBytesEqual(filesBefore, dirBytes(state), 'writable refusal on sqliteX table must not mutate files');
+
+  for (const [label, options] of [['readOnly', { readOnly: true }], ['snapshot', { snapshot: true }]] as const) {
+    assert.throws(() => new Store(root, options), /metadata table is missing/i, `${label} must refuse foreign sqliteX DB`);
+    assertDirBytesEqual(filesBefore, dirBytes(state), `${label} refusal on sqliteX table must not mutate files`);
+  }
+});
+
+test('H13: symlinks at ledger.db-wal or ledger.db-shm are refused in writable, readOnly, and snapshot opens', t => {
+  const root = makeRoot(t, 'mlstack-h13-sidecar-symlink-');
+  const decoyDir = makeRoot(t, 'mlstack-h13-decoy-');
+  const decoyFile = join(decoyDir, 'decoy.bin');
+  writeFileSync(decoyFile, 'do-not-follow');
+
+  const initStore = new Store(root);
+  initStore.close();
+  const dbPath = join(root, '.mlstack', 'ledger.db');
+  assert.equal(existsSync(`${dbPath}-wal`), false);
+  assert.equal(existsSync(`${dbPath}-shm`), false);
+
+  // Symlink at ledger.db-wal
+  symlinkSync(decoyFile, `${dbPath}-wal`);
+  for (const [label, options] of [['writable', {}], ['readOnly', { readOnly: true }], ['snapshot', { snapshot: true }]] as const) {
+    assert.throws(
+      () => new Store(root, options),
+      /ledger\.db-wal must be a regular file, not a symlink/i,
+      `${label} must refuse -wal symlink`,
+    );
+  }
+  rmSync(`${dbPath}-wal`, { force: true });
+
+  // Dangling symlink at ledger.db-shm
+  symlinkSync(join(decoyDir, 'missing-target.shm'), `${dbPath}-shm`);
+  for (const [label, options] of [['writable', {}], ['readOnly', { readOnly: true }], ['snapshot', { snapshot: true }]] as const) {
+    assert.throws(
+      () => new Store(root, options),
+      /ledger\.db-shm must be a regular file, not a symlink/i,
+      `${label} must refuse -shm symlink`,
+    );
+  }
+  rmSync(`${dbPath}-shm`, { force: true });
+});
+
+// ---------------------------------------------------------------------------
+// 10. M2: read-only / snapshot v4 WAL refusal with absent -shm NEVER creates -shm
+// ---------------------------------------------------------------------------
+test('M2: read-only and snapshot refusal of a schema 4 WAL ledger with absent -shm never creates -shm', t => {
+  const root = makeRoot(t, 'mlstack-m2-v4-wal-no-shm-');
+  const scratch = makeRoot(t, 'mlstack-m2-v4-wal-no-shm-scratch-');
+  buildSchema4WalFixture(root, scratch);
+  const state = join(root, '.mlstack');
+  const dbPath = join(state, 'ledger.db');
+
+  // Remove -shm so only ledger.db and live ledger.db-wal remain.
+  rmSync(`${dbPath}-shm`, { force: true });
+  assert.equal(existsSync(dbPath), true);
+  assert.equal(existsSync(`${dbPath}-wal`), true);
+  assert.equal(existsSync(`${dbPath}-shm`), false);
+
+  const filesBefore = dirBytes(state);
+
+  for (const [label, options] of [['readOnly', { readOnly: true }], ['snapshot', { snapshot: true }], ['writable', {}]] as const) {
+    assert.throws(() => new Store(root, options), /Unsupported ledger schema version 4/, `${label} must refuse v4 WAL`);
+    assert.equal(existsSync(`${dbPath}-shm`), false, `${label} refusal must NOT create ledger.db-shm`);
+    assertDirBytesEqual(filesBefore, dirBytes(state), `${label} refusal with absent -shm must preserve all bytes`);
+  }
 });

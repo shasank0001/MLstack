@@ -46,7 +46,6 @@ import { verifyWorkerIsolation, type SandboxCapabilities, type WorkerIsolationCh
 import { resolveStudyConcurrency, getSlotPoolStatus, resolveJobDeviceOwnership } from './scheduler.js';
 export { resolveStudyConcurrency, type StudyConcurrencyInfo } from './scheduler.js';
 import {
-  earlierIsoTimestamp,
   externalGrantFilePath,
   generateGrantId,
   readExternalStudyGrant,
@@ -3235,6 +3234,21 @@ export function approveStudyUnlock(
         throw new Error('Study grant revocation state changed while unlock approval was pending. Review and approve again.');
       }
 
+      const unlockNowMs = Date.now();
+      const unlockApprovedAt = new Date(unlockNowMs).toISOString();
+      // Verify FULL prior authority (grant_id, host_id, project_root, study_id, epoch, base_ref/base_ref_sha,
+      // approved scope, digest, expiry, and revocation) BEFORE mutating the Git ref.
+      const priorAuthority = verifyStudyGrantAuthority(store.root, current, {
+        expectedApprovalDigest: prepared.preUnlockApprovalDigest,
+        nowMs: unlockNowMs,
+        overrideDir: options?.grantStoreDir,
+      });
+      const priorActiveApproved = priorAuthority.ok && priorAuthority.status === 'active';
+      const effectivePriorExpiry = priorAuthority.expires_at;
+      const priorState = snapshotStudyTransitionState(store, current, {
+        grantStoreDir: options?.grantStoreDir,
+      });
+
       // Atomically compare-and-swap canonical study branch from pinned oldBaseSha to newBaseSha.
       try {
         execFileSync('git', ['update-ref', '--no-deref', liveCanonical.fullRef, newBaseSha, oldBaseSha], {
@@ -3246,9 +3260,6 @@ export function approveStudyUnlock(
       }
       refUpdated = true;
 
-      const priorState = snapshotStudyTransitionState(store, current, {
-        grantStoreDir: options?.grantStoreDir,
-      });
       const previousRootRunId = current.root_run_id ?? null;
       const previousBaselineRunIds = current.baseline_run_ids ?? null;
       current.protocol_epoch = newEpoch;
@@ -3257,26 +3268,6 @@ export function approveStudyUnlock(
       current.baseline_run_ids = null;
       current.original_baseline_run_ids = null;
       current.config!.immutable_digest = newDigest;
-      const unlockNowMs = Date.now();
-      const unlockApprovedAt = new Date(unlockNowMs).toISOString();
-      const priorRevoked = Boolean(priorExternal.record?.revoked_at || current.config!.grant_revoked_at);
-      const effectivePriorExpiry = earlierIsoTimestamp(
-        priorExternal.record?.expires_at,
-        current.config!.grant_expires_at ?? current.config!.expires_at ?? null,
-      );
-      const priorExpired = Boolean(
-        effectivePriorExpiry &&
-          Number.isFinite(Date.parse(effectivePriorExpiry)) &&
-          unlockNowMs >= Date.parse(effectivePriorExpiry),
-      );
-      const priorActiveApproved = Boolean(
-        current.config!.approved_at &&
-          current.config!.approval_digest &&
-          priorExternal.record &&
-          !priorExternal.error &&
-          !priorRevoked &&
-          !priorExpired,
-      );
 
       if (priorActiveApproved) {
         current.config!.approved_at = unlockApprovedAt;
@@ -3316,9 +3307,10 @@ export function approveStudyUnlock(
         current.config!.grant_revoked_at = null;
         current.config!.grant_revoked_reason = null;
       } else {
-        // Never silently resurrect a revoked, expired, or unapproved study grant on protocol unlock.
+        // Never silently resurrect or launder an invalid, mismatched, revoked, expired, or unapproved study grant on protocol unlock.
         current.config!.approved_at = null;
         current.config!.approval_digest = null;
+        current.config!.grant_id = null;
         if (priorExternal.record?.revoked_at && !current.config!.grant_revoked_at) {
           current.config!.grant_revoked_at = priorExternal.record.revoked_at;
           current.config!.grant_revoked_reason = priorExternal.record.revoked_reason;

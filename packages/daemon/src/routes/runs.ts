@@ -260,8 +260,8 @@ export async function handleRunRoutes(
           project_id: ctx.project.id,
         };
       }
-      const job = projectBrowserJob(cancelled.job, resolveJobKind(run.spec));
-      const terminal = job.status === 'exited' || job.status === 'terminated' || job.status === 'failed';
+      const job = cancelled.job ? projectBrowserJob(cancelled.job, resolveJobKind(run.spec)) : null;
+      const terminal = !job || job.status === 'exited' || job.status === 'terminated' || job.status === 'failed';
       return {
         cancelled: true as const,
         cancellation_state: terminal ? ('terminated' as const) : ('requested' as const),

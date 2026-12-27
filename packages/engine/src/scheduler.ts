@@ -185,54 +185,82 @@ function currentBootId(): string | null {
   }
 }
 
+export interface ProcInspectionDeps {
+  readBootId?: () => string | null;
+  listProcEntries?: () => string[];
+  readStat?: (pid: number) => ReturnType<typeof readProcessStat>;
+}
+
 /**
- * Check whether any live non-zombie process still belongs to the detached process
- * group/session created for `child` after the leader exited, guarding against PID reuse and reboots.
+ * Inspect whether any live non-zombie process still belongs to the detached session
+ * created for `child` after the leader exited, guarding against PID reuse and reboots.
+ * Fails closed (`'unresolved'`) if `/proc` inspection fails instead of claiming confirmed exit.
  */
-function hasSurvivingChildSession(child: ProcessIdentity): boolean {
-  const boot = currentBootId();
-  if (!boot || boot !== child.boot) return false;
+function inspectSurvivingChildSession(
+  child: ProcessIdentity,
+  proc?: ProcInspectionDeps,
+): 'live' | 'exited' | 'unresolved' {
+  const boot = proc?.readBootId ? proc.readBootId() : currentBootId();
+  if (!boot) return 'unresolved';
+  if (boot !== child.boot) return 'exited';
   let childStartTicks: bigint;
   try {
     childStartTicks = BigInt(child.start);
   } catch {
-    return false;
+    return 'unresolved';
   }
-  // If another process now occupies child.pid with a different start time, the PID was reused.
+  const readStat = proc?.readStat ?? readProcessStat;
+  // If another process now occupies child.pid with a different start time, the PID was reused
+  // (Linux reserves struct pid while any task remains in the session).
   try {
-    const stat = readProcessStat(child.pid);
+    const stat = readStat(child.pid);
     if (stat.state !== 'Z' && stat.start && stat.start !== child.start) {
-      return false;
+      return 'exited';
     }
-  } catch {
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | undefined)?.code;
+    if (code !== 'ENOENT' && code !== 'ESRCH') {
+      return 'unresolved';
+    }
     // Leader PID no longer exists in /proc — safe to scan for surviving session members.
   }
+  let entries: string[];
   try {
-    for (const entry of readdirSync('/proc')) {
-      if (!/^\d+$/.test(entry)) continue;
-      const pid = Number(entry);
-      if (pid === child.pid) continue;
-      try {
-        const stat = readProcessStat(pid);
-        if (stat.state === 'Z' || !stat.start) continue;
-        if (stat.session === child.pid && stat.group === child.pid && BigInt(stat.start) >= childStartTicks) {
-          return true;
-        }
-      } catch {
-        /* Process exited during /proc scan. */
-      }
-    }
+    entries = proc?.listProcEntries ? proc.listProcEntries() : readdirSync('/proc');
   } catch {
-    /* /proc unavailable */
+    return 'unresolved';
   }
-  return false;
+  for (const entry of entries) {
+    if (!/^\d+$/.test(entry)) continue;
+    const pid = Number(entry);
+    if (pid === child.pid) continue;
+    try {
+      const stat = readStat(pid);
+      if (stat.state === 'Z' || !stat.start) continue;
+      if (stat.session === child.pid && BigInt(stat.start) >= childStartTicks) {
+        return 'live';
+      }
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | undefined)?.code;
+      if (code === 'ENOENT' || code === 'ESRCH' || code === 'EACCES' || code === 'EPERM') {
+        /* Process exited during /proc scan or belongs to a restricted user under hidepid. */
+        continue;
+      }
+      return 'unresolved';
+    }
+  }
+  return 'exited';
 }
 
 /**
  * Determine whether a job's assigned devices are released, actively leased,
  * or quarantined due to a verified live orphan or unresolved child ownership.
  */
-export function resolveJobDeviceOwnership(job: Job, nowMs = Date.now()): DeviceOwnershipResolution {
+export function resolveJobDeviceOwnership(
+  job: Job,
+  nowMs = Date.now(),
+  proc?: ProcInspectionDeps,
+): DeviceOwnershipResolution {
   if (job.status === 'exited' || job.status === 'failed' || job.status === 'terminated') {
     return 'released_terminal';
   }
@@ -243,8 +271,15 @@ export function resolveJobDeviceOwnership(job: Job, nowMs = Date.now()): DeviceO
   // or expired lease. Only release its devices if a recorded child identity is confirmed dead with
   // no surviving processes in its managed session.
   if (job.child) {
-    if (alive(job.child) || hasSurvivingChildSession(job.child)) {
+    if (alive(job.child)) {
       return 'quarantined_live_child';
+    }
+    const sessionState = inspectSurvivingChildSession(job.child, proc);
+    if (sessionState === 'live') {
+      return 'quarantined_live_child';
+    }
+    if (sessionState === 'unresolved') {
+      return 'quarantined_unresolved_child';
     }
     return 'released_child_exited';
   }
@@ -374,18 +409,7 @@ export function allocateSlotForRun(
         );
       }
     }
-    if (study.mode === 'autonomous' && pool.free_slots <= 0) {
-      throw new Error(
-        `No free execution slot available for study ${study.id} ` +
-        `(active=${pool.active_job_ids.length}/${pool.effective_max_concurrent_runs}, mode=${pool.mode})`,
-      );
-    }
-    if (pool.mode === 'gpu' && requested.length > 0) {
-      const availableSet = new Set(pool.available_device_ids);
-      const unknown = requested.find(id => !availableSet.has(id));
-      if (unknown !== undefined) {
-        throw new Error(`Requested GPU device ${unknown} is not in available_device_ids ([${pool.available_device_ids.join(',')}])`);
-      }
+    if (requested.length > 0) {
       const quarantined = new Set(pool.quarantined_device_ids ?? []);
       const quarantinedConflict = requested.find(id => quarantined.has(id));
       if (quarantinedConflict !== undefined) {
@@ -398,6 +422,24 @@ export function allocateSlotForRun(
       if (conflict !== undefined) {
         throw new Error(`Requested GPU device ${conflict} is already leased by an active job`);
       }
+      if (pool.available_device_ids.length === 0) {
+        throw new Error(
+          `Requested GPU device ${requested[0]} cannot be allocated because no verified GPU devices are available (mode=${pool.mode})`,
+        );
+      }
+      const availableSet = new Set(pool.available_device_ids);
+      const unknown = requested.find(id => !availableSet.has(id));
+      if (unknown !== undefined) {
+        throw new Error(
+          `Requested GPU device ${unknown} is not in available_device_ids ([${pool.available_device_ids.join(',')}])`,
+        );
+      }
+    }
+    if (study.mode === 'autonomous' && pool.free_slots <= 0) {
+      throw new Error(
+        `No free execution slot available for study ${study.id} ` +
+        `(active=${pool.active_job_ids.length}/${pool.effective_max_concurrent_runs}, mode=${pool.mode})`,
+      );
     }
     return { device_ids: requested, lease: { owner, expires_at: expiresAt } };
   }

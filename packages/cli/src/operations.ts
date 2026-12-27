@@ -19,6 +19,7 @@ import {
   approveStudyUnlock,
   approveWithOutcome,
   attachStudyContract,
+  cancelPreparedRun,
   completeStudy,
   createAutonomousStudy,
   createStudy,
@@ -85,6 +86,7 @@ import {
   type StudyHandoffOptions,
   type TransitionStudyWorkflowOptions,
 } from '@mlstack/engine';
+import { isRunSettled } from '@mlstack/engine/worker-finalize';
 import type { AggregationPoint } from '@mlstack/evaluate';
 import {
   buildRunTree,
@@ -193,7 +195,7 @@ export function opPreflight(
   }
 
   if (hasLedger && (options.studyId || options.calibrationRunId)) {
-    const store = new Store(root, { readOnly: true });
+    const store = new Store(root, { snapshot: true });
     try {
       return runExperimentPreflight(root, {
         store,
@@ -551,6 +553,8 @@ export async function opApproveStudyUnlock(
       expectedPreUnlockApprovalDigest: prepared.preUnlockApprovalDigest,
       expectedPriorApprovedAt: prepared.priorApprovedAt,
       expectedPriorApprovalDigest: prepared.priorApprovalDigest,
+      expectedPriorGrantRevokedAt: prepared.priorGrantRevokedAt,
+      expectedTransitionId: prepared.transitionId,
       expectedRootRunId: prepared.rootRunId,
       expectedRootRunSourceDigest: prepared.rootRunSourceDigest,
     },
@@ -787,18 +791,16 @@ export async function opWaitRun(store: Store, runId: string, timeoutSec = 120) {
   const startMs = Date.now();
   const deadline = startMs + clampedSec * 1000;
   let run = store.run(runId);
+  let job = store.jobFor(runId) ?? null;
   while (Date.now() < deadline) {
     run = store.run(runId);
-    const settled =
-      run.status !== 'active' &&
-      (run.status === 'proposed' || run.status === 'approved' || run.status === 'unknown' || run.ingestion !== 'pending');
-    if (settled) break;
+    job = store.jobFor(runId) ?? null;
+    if (isRunSettled(run, job)) break;
     await new Promise(res => setTimeout(res, 200));
   }
-  const job = store.jobFor(runId) ?? null;
-  const settled =
-    run.status !== 'active' &&
-    (run.status === 'proposed' || run.status === 'approved' || run.status === 'unknown' || run.ingestion !== 'pending');
+  run = store.run(runId);
+  job = store.jobFor(runId) ?? null;
+  const settled = isRunSettled(run, job);
   return {
     code: settled ? 0 : 2,
     output: {
@@ -935,9 +937,9 @@ export function opRunLogs(store: Store, runId: string, tailBytes = 6000) {
 export async function opCancelRun(
   store: Store,
   runId: string,
-  options: { orphan?: boolean; confirm?: OperationalConfirm; message?: string } = {},
+  options: { orphan?: boolean; confirm?: OperationalConfirm; message?: string; reason?: string } = {},
 ): Promise<
-  | { cancelled: true; job: Job }
+  | { cancelled: true; job: Job | null; run?: Run }
   | { cancelled: false; outcome?: Exclude<HumanApprovalOutcome, 'approved'>; reason?: string }
 > {
   if (options.orphan) {
@@ -957,6 +959,25 @@ export async function opCancelRun(
     }
     const job = await stopManagedRun(store, runId);
     return { cancelled: true, job };
+  }
+  const existingJob = store.jobFor(runId);
+  if (!existingJob) {
+    let run: Run | null = null;
+    try {
+      run = store.run(runId);
+    } catch {
+      run = null;
+    }
+    if (run && run.kind === 'managed' && run.status === 'approved') {
+      try {
+        const cancelledRun = cancelPreparedRun(store, runId, options.reason ?? 'Cancelled before launch');
+        return { cancelled: true, job: null, run: cancelledRun };
+      } catch (error) {
+        // If a job was concurrently queued before cancelPreparedRun acquired BEGIN IMMEDIATE,
+        // fall through to requestCancellation so the newly queued job is cancelled cleanly.
+        if (!store.jobFor(runId)) throw error;
+      }
+    }
   }
   const job = requestCancellation(store, runId);
   return { cancelled: true, job };

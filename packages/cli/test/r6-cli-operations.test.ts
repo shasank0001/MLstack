@@ -1,0 +1,308 @@
+import { test, type TestContext } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  Store,
+  approve,
+  approveAutonomousStudy,
+  createAutonomousStudy,
+  createStudy,
+  launch,
+  now,
+  prepareAutonomousRun,
+  propose,
+  proposeStudyUnlock,
+  revokeStudyGrant,
+  runDirectory,
+  stopStudy,
+  type Job,
+} from '@mlstack/engine';
+import { finalizeWorkerRun, isRunSettled } from '@mlstack/engine/worker-finalize';
+import {
+  opApproveStudyUnlock,
+  opCancelRun,
+  opPreflight,
+  opWaitRun,
+} from '@mlstack/cli';
+
+const DEAD_WORKER = { pid: 999_999_999, start: '0', boot: 'dead-boot' };
+const DEAD_CHILD = { pid: 999_999_998, start: '0', boot: 'dead-boot' };
+
+function initGit(root: string): void {
+  execFileSync('git', ['init', '-b', 'main'], { cwd: root, stdio: 'ignore' });
+  execFileSync('git', ['config', 'user.email', 'r6-cli@mlstack.local'], { cwd: root, stdio: 'ignore' });
+  execFileSync('git', ['config', 'user.name', 'MLStack R6 CLI'], { cwd: root, stdio: 'ignore' });
+  execFileSync('git', ['add', '.'], { cwd: root, stdio: 'ignore' });
+  execFileSync('git', ['commit', '-m', 'init'], { cwd: root, stdio: 'ignore' });
+}
+
+function makeProject(t: TestContext): { root: string; grantsDir: string; store: Store } {
+  const root = mkdtempSync(join(tmpdir(), 'mlstack-r6-cli-ops-'));
+  const grantsDir = mkdtempSync(join(tmpdir(), 'mlstack-r6-cli-grants-'));
+  writeFileSync(join(root, '.gitignore'), '.mlstack/\n');
+  writeFileSync(
+    join(root, 'train.mjs'),
+    [
+      "import { writeFileSync } from 'node:fs';",
+      'const out = process.env.MLSTACK_METRICS_PATH;',
+      "if (out) writeFileSync(out, JSON.stringify({ schema_version: 1, metrics: [{ name: 'val_acc', value: 0.9, step: 1 }] }));",
+      '',
+    ].join('\n'),
+  );
+  writeFileSync(join(root, 'eval.mjs'), '// immutable evaluator v1\n');
+  initGit(root);
+  const store = new Store(root);
+  writeFileSync(join(store.state, 'sinks.json'), JSON.stringify({ sinks: [] }));
+  t.after(() => {
+    try {
+      store.close();
+    } catch {
+      /* already closed */
+    }
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    rmSync(grantsDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  });
+  return { root, grantsDir, store };
+}
+
+function createDefaultAutonomousStudy(store: Store, title: string) {
+  return createAutonomousStudy(store, {
+    title,
+    hypothesis: `CLI ops test for ${title}`,
+    command_template: [process.execPath, 'train.mjs'],
+    metric: 'val_acc',
+    direction: 'maximize',
+    protocol: { dataset: 'ds-v1', split: 'val', evaluation: 'eval-v1' },
+    immutable_paths: ['eval.mjs'],
+    mutable_paths: ['train.mjs'],
+    max_runs: 6,
+    max_wall_time_sec: 30,
+    max_total_wall_time_sec: 300,
+    max_concurrent_runs: 2,
+    sandbox: { mode: 'off' },
+  });
+}
+
+function writeUnlockPatch(root: string, name = 'unlock.patch'): string {
+  const patchPath = join(root, name);
+  writeFileSync(
+    patchPath,
+    [
+      'diff --git a/eval.mjs b/eval.mjs',
+      '--- a/eval.mjs',
+      '+++ b/eval.mjs',
+      '@@ -1 +1 @@',
+      '-// immutable evaluator v1',
+      '+// immutable evaluator v2',
+      '',
+    ].join('\n'),
+  );
+  return patchPath;
+}
+
+function seedJob(
+  store: Store,
+  runId: string,
+  patch: Partial<Job> & Pick<Job, 'id' | 'status'>,
+): Job {
+  const job: Job = {
+    run_id: runId,
+    worker: DEAD_WORKER,
+    child: DEAD_CHILD,
+    created_at: new Date(Date.now() - 60_000).toISOString(),
+    started_at: new Date(Date.now() - 55_000).toISOString(),
+    finished_at: now(),
+    heartbeat_at: new Date(Date.now() - 50_000).toISOString(),
+    exit_code: 0,
+    signal: null,
+    reason: null,
+    cancel_requested: false,
+    backend: 'local',
+    device_ids: [],
+    lease: null,
+    ...patch,
+  };
+  store.insertJob(job);
+  return store.job(job.id);
+}
+
+test('M1: opCancelRun routes approved jobless run through cancelPreparedRun transactionally', async t => {
+  const { grantsDir, store } = makeProject(t);
+  const study = createDefaultAutonomousStudy(store, 'CLI Cancel Prepared Study');
+  approveAutonomousStudy(store, study.id, undefined, { grantStoreDir: grantsDir });
+
+  // Approved run with no job yet (prepared autonomous run).
+  const preparedRun = prepareAutonomousRun(store, study.id, { name: 'cli-prep-cancel', seed: 1 }, { grantStoreDir: grantsDir });
+  assert.equal(preparedRun.status, 'approved');
+  assert.equal(store.jobFor(preparedRun.id), undefined);
+
+  const res = await opCancelRun(store, preparedRun.id, { reason: 'Cancelled before spawn via CLI' });
+  assert.equal(res.cancelled, true);
+  assert.equal(res.job, null);
+  assert.equal(res.run?.status, 'cancelled');
+  assert.equal(res.run?.ingestion, 'not_available');
+
+  const reloaded = store.run(preparedRun.id);
+  assert.equal(reloaded.status, 'cancelled');
+  assert.equal(reloaded.ingestion, 'not_available');
+  assert.equal(store.jobFor(preparedRun.id), undefined);
+  assert.equal(store.events({ aggregate_id: preparedRun.id, type: 'run.cancelled' }).length, 1);
+  assert.throws(() => launch(store, preparedRun.id, { grantStoreDir: grantsDir }), /Approve this managed run/i);
+
+  // Unapproved proposed run with no job still refuses cooperative cancellation.
+  const interStudy = createStudy(store, 'Interactive', 'Proposed run cancel refusal');
+  const proposedRun = propose(store, interStudy.id, {
+    name: 'still-proposed',
+    command: [process.execPath, 'train.mjs'],
+    metric: 'val_acc',
+    direction: 'maximize',
+    protocol: { dataset: 'ds-v1', split: 'val', evaluation: 'eval-v1' },
+    timeout_seconds: 30,
+  });
+  await assert.rejects(opCancelRun(store, proposedRun.id), /No active managed job to cancel/i);
+});
+
+test('M1: opWaitRun converges with isRunSettled across ingestion-to-capture window and skip_ingest', async t => {
+  const { store } = makeProject(t);
+  const study = createStudy(store, 'CLI Settlement Study', 'Verify opWaitRun matches isRunSettled');
+
+  // Case 1: Post-ingest-to-capture window (ingestion='complete', capture missing, finalization incomplete) MUST wait.
+  const captureRaceRun = propose(store, study.id, {
+    name: 'capture-race',
+    command: [process.execPath, 'train.mjs'],
+    metric: 'val_acc',
+    direction: 'maximize',
+    protocol: { dataset: 'ds-v1', split: 'val', evaluation: 'eval-v1' },
+    timeout_seconds: 30,
+  });
+  approve(store, captureRaceRun.id);
+  const raceRec = store.run(captureRaceRun.id);
+  raceRec.status = 'completed';
+  raceRec.ingestion = 'complete';
+  raceRec.capture = undefined;
+  raceRec.capture_error = null;
+  store.put('runs', raceRec);
+  const raceJob = seedJob(store, captureRaceRun.id, {
+    id: `job-${captureRaceRun.id.slice(-8)}`,
+    status: 'exited',
+    exit_code: 0,
+    finalization: { skip_ingest: false, ingest: 'completed' },
+  });
+
+  assert.equal(isRunSettled(store.run(captureRaceRun.id), raceJob), false);
+  const unsettledWait = await opWaitRun(store, captureRaceRun.id, 0.25);
+  assert.equal(unsettledWait.code, 2);
+  assert.equal(unsettledWait.output.settled, false);
+
+  // Once finalization completes, opWaitRun converges to settled=true.
+  raceJob.finalization = { ...raceJob.finalization!, completed_at: now() };
+  store.putJob(raceJob);
+  assert.equal(isRunSettled(store.run(captureRaceRun.id), raceJob), true);
+  const settledWait = await opWaitRun(store, captureRaceRun.id, 1);
+  assert.equal(settledWait.code, 0);
+  assert.equal(settledWait.output.settled, true);
+
+  // Case 2: skip_ingest (startup mismatch) stays unsettled while ingestion='pending', then settles cleanly without capture.
+  const mismatchRun = propose(store, study.id, {
+    name: 'skip-ingest-mismatch',
+    command: [process.execPath, 'train.mjs'],
+    metric: 'val_acc',
+    direction: 'maximize',
+    protocol: { dataset: 'ds-v1', split: 'val', evaluation: 'eval-v1' },
+    timeout_seconds: 30,
+  });
+  approve(store, mismatchRun.id);
+  const mismatchRec = store.run(mismatchRun.id);
+  mismatchRec.status = 'failed';
+  mismatchRec.ingestion = 'pending';
+  store.put('runs', mismatchRec);
+  const mismatchJob = seedJob(store, mismatchRun.id, {
+    id: `job-${mismatchRun.id.slice(-8)}`,
+    status: 'failed',
+    exit_code: 1,
+    reason: 'Startup check mismatch',
+    finalization: { skip_ingest: true },
+  });
+  mkdirSync(runDirectory(store, mismatchRun.id), { recursive: true });
+
+  const preFinalizeWait = await opWaitRun(store, mismatchRun.id, 0.25);
+  assert.equal(preFinalizeWait.code, 2);
+  assert.equal(preFinalizeWait.output.settled, false);
+
+  finalizeWorkerRun(store, store.run(mismatchRun.id), study, { skipIngest: true });
+  const postFinalizeWait = await opWaitRun(store, mismatchRun.id, 1);
+  assert.equal(postFinalizeWait.code, 0);
+  assert.equal(postFinalizeWait.output.settled, true);
+  assert.equal(postFinalizeWait.output.run.ingestion, 'not_available');
+  assert.equal(isRunSettled(postFinalizeWait.output.run, store.job(mismatchJob.id)), true);
+});
+
+test('H3: opApproveStudyUnlock rejects mid-review grant revocation and workflow transitions', async t => {
+  const { root, grantsDir, store } = makeProject(t);
+  const prevGrantsEnv = process.env.MLSTACK_GRANTS_DIR;
+  process.env.MLSTACK_GRANTS_DIR = grantsDir;
+  t.after(() => {
+    if (prevGrantsEnv === undefined) delete process.env.MLSTACK_GRANTS_DIR;
+    else process.env.MLSTACK_GRANTS_DIR = prevGrantsEnv;
+  });
+
+  // Case 1: Grant revoked while CLI unlock confirmation dialog is open.
+  const studyA = createDefaultAutonomousStudy(store, 'CLI Unlock Revoke TOCTOU');
+  approveAutonomousStudy(store, studyA.id, undefined, { grantStoreDir: grantsDir });
+  const patchA = writeUnlockPatch(root, 'cli-unlock-a.patch');
+  proposeStudyUnlock(store, studyA.id, patchA, 'Fix eval A', 'agent');
+  rmSync(patchA, { force: true });
+
+  await assert.rejects(
+    opApproveStudyUnlock(store, studyA.id, async () => {
+      revokeStudyGrant(store, studyA.id, { reason: 'Revoked while dialog open', grantStoreDir: grantsDir });
+      return { outcome: 'approved' };
+    }),
+    /revocation state changed|transition changed/i,
+  );
+  assert.equal(store.study(studyA.id).protocol_epoch ?? 1, 1);
+  assert.ok(store.study(studyA.id).pending_unlock);
+
+  // Case 2: Non-revocation workflow transition (stopStudy) while CLI unlock confirmation dialog is open.
+  const studyB = createDefaultAutonomousStudy(store, 'CLI Unlock Transition TOCTOU');
+  approveAutonomousStudy(store, studyB.id, undefined, { grantStoreDir: grantsDir });
+  const patchB = writeUnlockPatch(root, 'cli-unlock-b.patch');
+  proposeStudyUnlock(store, studyB.id, patchB, 'Fix eval B', 'agent');
+  rmSync(patchB, { force: true });
+
+  await assert.rejects(
+    opApproveStudyUnlock(store, studyB.id, async () => {
+      stopStudy(store, studyB.id, 'Stopped while dialog open');
+      return { outcome: 'approved' };
+    }),
+    /transition changed/i,
+  );
+  assert.equal(store.study(studyB.id).protocol_epoch ?? 1, 1);
+  assert.ok(store.study(studyB.id).pending_unlock);
+});
+
+test('M2: opPreflight leaves closed ledger without -wal/-shm and rejects --propose-calibration without --study', t => {
+  const { root, store } = makeProject(t);
+  const study = createStudy(store, 'Preflight Snapshot Study', 'Ensure preflight stays sidecar-free');
+  const dbPath = store.dbPath;
+  store.close();
+
+  // Confirm closed ledger has no WAL/SHM sidecars before preflight.
+  assert.equal(existsSync(`${dbPath}-wal`), false);
+  assert.equal(existsSync(`${dbPath}-shm`), false);
+
+  const report = opPreflight(root, { studyId: study.id, availableGpuIds: [] });
+  assert.ok(report);
+  assert.equal(existsSync(`${dbPath}-wal`), false, 'opPreflight must not create ledger.db-wal on closed ledger');
+  assert.equal(existsSync(`${dbPath}-shm`), false, 'opPreflight must not create ledger.db-shm on closed ledger');
+
+  assert.throws(
+    () => opPreflight(root, { proposeCalibration: true }),
+    /--propose-calibration requires --study/i,
+  );
+  assert.equal(existsSync(`${dbPath}-wal`), false);
+  assert.equal(existsSync(`${dbPath}-shm`), false);
+});
