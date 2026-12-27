@@ -58,16 +58,25 @@ Start offline harnesses alongside R6. Keep live comparisons and adoption decisio
 
 **Offline validation (27 December 2026).** Type checks and all 452 tests passed with no skips. Live comparisons and historical model verification remain open.
 
-## Engineering and product backlog
+## Architecture improvements
 
 | Order | Change | Acceptance evidence |
 | --- | --- | --- |
-| During onboarding | Give onboarding its own typed context or construct a complete study packet. Remove the unsafe cast. | Both onboarding and active-study prompts work without missing fields. |
-| First | Expand Engine and Evaluate parity tests for diagnostics, provenance, objectives, paired seeds and promotion. | Shared inputs agree where rules match. Standalone Engine still refuses decisions requiring unavailable statistics. |
-| After parity | Extract shared pure calculations only where duplication warrants it. Keep execution and statistical policy separate. | Package boundaries stay acyclic and replayed decisions are stable. |
-| After recovery and parity tests | Split study lifecycle, authority, budgets, preparation, unlocks, promotion and apply out of study.ts. Inject evaluator and sink dependencies explicitly. | Existing imports work and tests can construct isolated engines without import-order effects. |
-| After R6 | Retrieve evidence-backed findings across long studies using SQLite. Explain each recommendation with prior evidence, the changed variable, alternatives, cost and a falsification criterion. | Old findings retain run and protocol references. Setup failures stay distinct from negative results. |
-| After R6 | Add portable reproduction bundles with source changes, environment, dataset references, configuration, metrics and checkpoint hashes. | Offline verification detects missing or changed artifacts. Reproduction previews require normal execution approvals. |
+| First | Compare Engine and Evaluate on diagnostics, provenance, objectives, seed pairing, candidate selection and promotion. Then consider a pure shared scientific core for common calculations. | Matching rules produce identical decisions. Engine remains conservative without Evaluate statistics. |
+| After recovery and parity tests | Split `study.ts` by lifecycle, approval, authority, budget, preparation, validation, unlock, baseline, promotion and apply. | Existing imports work through the compatibility entry point. Recorded decisions replay unchanged. |
+| Incremental | Replace global registration with explicit injection of the evaluator, comparator, execution backend and telemetry sinks. | Two isolated engines in one process behave independently of import order. |
+| During onboarding | Replace the unsafe packet cast with distinct typed onboarding and active-study contexts. | Both prompt paths work without missing fields. |
+
+## Features I would build next
+
+| Timing | Feature | Acceptance evidence |
+| --- | --- | --- |
+| R6 · first | Experiment preflight and dry run | Check data access, entry point, GPU and evaluator integrity. Separately approve calibration to verify parameters, metrics and checkpoints. Show runtime and VRAM estimates, uncertainty and remaining budget. |
+| R6 | Compute budgeting | Track GPU-hours by hypothesis, wasted compute, estimated completion and confirmation reserves. Report verified quality change per measured GPU-hour for comparable runs. Use only comparable validation curves for early stopping. |
+| After R6 | Persistent research memory | Search SQLite by hypothesis, result, confidence and conditions. Retain run, protocol and environment references. Distinguish setup failures from negative results and flag evidence invalidated by dataset changes. |
+| After R6 | Explainable recommendations | Show prior evidence, proposed change, expected outcome, alternatives, cost, risks, stopping rule and what would disprove the hypothesis. |
+| After R6 | Reproduction bundles | Export source changes, environment, dataset references, configuration, metrics, checkpoint hashes and evidence. Detect changed artifacts offline. Preview without execution and require normal approval and isolation to reproduce. |
+| R7 | Automated ablation studies | Optionally propose matched-seed comparisons that isolate each change within budget. Show costs and contributions. Require execution approval before running the proposed study. |
 
 Defer new dashboards, vector infrastructure, distributed orchestration, persistent remote workers, additional sinks and parallel research agents until measurements justify them.
 
