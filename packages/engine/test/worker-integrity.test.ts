@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Store, approve, createStudy, evaluateTier2Watchdogs, ingest, loadPruningCurves, inspectRuns, launch, propose, runDirectory } from '@mlstack/engine';
+import { Store, approve, createStudy, evaluateTier2Watchdogs, ingest, loadPruningCurves, inspectRuns, launch, propose, requestCancellation, runDirectory, snapshotSource } from '@mlstack/engine';
 
 function fixture(t: TestContext, train: string, evaluate = false) {
   const root = mkdtempSync(join(tmpdir(), 'mlstack-integrity-'));
@@ -91,4 +91,31 @@ test('protected and incompatible curves cannot change pruning, while comparable 
   store.put('runs', peer);
   assert.equal(decision()?.code, 'baseline_pruned');
   assert.equal(loadPruningCurves(store, run, peer.id, config).baselinePoints.length, 1);
+});
+
+test('telemetry write failure does not erase cancellation or the termination signal', async t => {
+  const { store, run } = fixture(t, 'setInterval(() => {}, 1000)');
+  mkdirSync(join(runDirectory(store, run.id), 'telemetry.json'), { recursive: true });
+  const { id } = launch(store, run.id);
+  const deadline = Date.now() + 10000;
+  while (!store.job(id).started_at && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  assert.ok(store.job(id).started_at);
+  requestCancellation(store, run.id);
+  await inspectRuns(store, { run_ids: [run.id], wait_seconds: 15 });
+  const job = store.job(id);
+  assert.equal(job.status, 'terminated');
+  assert.equal(job.signal, 'SIGTERM');
+  assert.match(job.reason ?? '', /cancellation/);
+  assert.ok(job.telemetry_error);
+  assert.equal(store.run(run.id).status, 'cancelled');
+});
+
+test('archive digest must match the approved source independently of the live workspace', t => {
+  const { store, run, root } = fixture(t, '');
+  const approved = store.run(run.id);
+  writeFileSync(join(root, 'train.mjs'), '// drift during capture');
+  assert.throws(() => snapshotSource(store, approved), /Archived source changed/);
+  assert.equal(existsSync(join(runDirectory(store, run.id), 'spec.json')), false);
 });
