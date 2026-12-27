@@ -705,7 +705,7 @@ export default function AgentChat(props: ChatPanelProps) {
               {attachError}
             </div>
           )}
-          {(selectedWorkflow || selectedProfile) && props.presets && (
+          {(selectedWorkflow || selectedProfile) && props.presets && Array.isArray(props.presets.workflows) && Array.isArray(props.presets.profiles) && (
             <div className="preset-strip" aria-label="Active guidance presets">
               {selectedWorkflow && (() => {
                 const wf = props.presets.workflows.find(w => w.id === selectedWorkflow);
@@ -828,7 +828,7 @@ export default function AgentChat(props: ChatPanelProps) {
               ))}
             </div>
 
-            {props.presets && props.presets.workflows.length > 0 && (
+            {Array.isArray(props.presets?.workflows) && props.presets.workflows.length > 0 && (
               <select
                 aria-label="Workflow"
                 className="mode-select"
@@ -844,7 +844,7 @@ export default function AgentChat(props: ChatPanelProps) {
               </select>
             )}
 
-            {props.presets && props.presets.profiles.length > 0 && (
+            {Array.isArray(props.presets?.profiles) && props.presets.profiles.length > 0 && (
               <select
                 aria-label="Profile"
                 className="mode-select"

@@ -78,11 +78,13 @@ export function AutoActivity({ studyId, load, runs, autoMode, onInspect }: Activ
   }) ?? [];
   const known = new Map(runs.filter(r => r.study_id === studyId).map(r => [r.id, r.name]));
   const guidance = autoMode?.search_guidance ?? null;
+  const pareto = Array.isArray(guidance?.pareto_frontier) ? guidance.pareto_frontier : [];
+  const deadBranches = Array.isArray(guidance?.dead_branches) ? guidance.dead_branches : [];
   const hasGuidance = Boolean(
     guidance && (
       guidance.stagnation_count > 0 ||
-      guidance.pareto_frontier.length > 0 ||
-      guidance.dead_branches.length > 0 ||
+      pareto.length > 0 ||
+      deadBranches.length > 0 ||
       guidance.eval_peeks_warning ||
       guidance.duplicate_digest_warning
     ),
@@ -105,19 +107,19 @@ export function AutoActivity({ studyId, load, runs, autoMode, onInspect }: Activ
             Stagnation: {guidance.stagnation_count}
             {typeof autoMode?.max_stagnation === 'number' ? ` / ${autoMode.max_stagnation}` : ''}
           </span>
-          {guidance.dead_branches.length > 0 && (
+          {deadBranches.length > 0 && (
             <span className="badge badge-warn">
-              Dead branches: {guidance.dead_branches.length}
+              Dead branches: {deadBranches.length}
             </span>
           )}
           {autoMode?.search_strategy && (
             <span className="badge badge-muted">Strategy: {autoMode.search_strategy}</span>
           )}
         </div>
-        {guidance.pareto_frontier.length > 0 && (
+        {pareto.length > 0 && (
           <div className="search-guidance-pareto">
             <small className="muted">Pareto frontier:</small>
-            {guidance.pareto_frontier.map(entry => (
+            {pareto.map(entry => (
               <button
                 key={entry.run_id}
                 type="button"

@@ -297,7 +297,11 @@ function WorkspaceStage({
   useEffect(() => {
     let active = true;
     void fetchChatPresets()
-      .then(res => { if (active) setChatPresets(res); })
+      .then(res => {
+        if (active && res && Array.isArray(res.workflows) && Array.isArray(res.profiles)) {
+          setChatPresets(res);
+        }
+      })
       .catch(() => {});
     return () => { active = false; };
   }, [fetchChatPresets]);
