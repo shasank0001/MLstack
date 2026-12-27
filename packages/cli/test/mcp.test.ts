@@ -1,4 +1,4 @@
-import { compare, promoteCandidate, propose, ingest, runDirectory, setStudyStatus, freezeFinalists, previewExperimentProposal, proposeStudyUnlock } from '@mlstack/engine';
+import { compare, promoteCandidate, propose, ingest, runDirectory, saveCheckpoint, setStudyStatus, freezeFinalists, previewExperimentProposal, proposeStudyUnlock } from '@mlstack/engine';
 import { buildStructuredReportEvidence, buildDecisionReportPreview, buildStudyStatePacket } from '@mlstack/autonomy';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -2572,14 +2572,12 @@ test('R5 replays explicit decisions across CLI, MCP and reports and isolates fin
   assert.equal(disguisedPreview.dataset_version.split_role, 'holdout');
   assert.ok(disguisedPreview.errors.some(e => /Protected split/i.test(e.message)));
   assert.throws(() => freezeFinalists(store, study.id, winner), /Complete/);
-  const ckptStep1 = '1'.repeat(64);
-  const ckptStep5 = '5'.repeat(64);
-  const winnerWithCkpts = store.run(winner[1]!);
-  winnerWithCkpts.checkpoints = [
-    { run_id: winner[1]!, step: 1, path: 'ckpt-1.pt', sha256: ckptStep1 },
-    { run_id: winner[1]!, step: 5, path: 'ckpt-5.pt', sha256: ckptStep5 },
-  ];
-  store.put('runs', winnerWithCkpts);
+  const ckpt1Src = join(project, 'ckpt-1.pt');
+  const ckpt5Src = join(project, 'ckpt-5.pt');
+  writeFileSync(ckpt1Src, 'winner-checkpoint-step-1');
+  writeFileSync(ckpt5Src, 'winner-checkpoint-step-5');
+  const ckptStep1 = saveCheckpoint(store, winner[1]!, 1, ckpt1Src).sha256;
+  const ckptStep5 = saveCheckpoint(store, winner[1]!, 5, ckpt5Src).sha256;
   setStudyStatus(store, study.id, 'completed');
   assert.throws(() => freezeFinalists(store, study.id, [imported.id]), /verified/);
   const frozen = freezeFinalists(store, study.id, winner);
