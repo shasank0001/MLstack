@@ -19,8 +19,11 @@ import {
   createAutonomousStudy,
   createStudy,
   evaluateCalibrationResult,
+  ingest,
   launch,
+  propose,
   proposeCalibrationRun,
+  runDirectory,
   runExperimentPreflight,
   saveCheckpoint,
   Store,
@@ -326,9 +329,22 @@ test('R6 preflight is strictly read-only, labels heuristic estimates & uncertain
       assert.deepEqual(studyReport.calibration_draft.spec?.command, [process.execPath, 'train.mjs']);
       assert.equal(studyReport.calibration_draft.spec?.timeout_seconds, 60);
 
-      // 3. proposeCalibrationRun ALWAYS leaves run 'proposed' with NO approval and NO job,
-      // even when the study is an approved autonomous study!
-      const proposed = proposeCalibrationRun(store, study.id, { availableGpuIds: ['0'] });
+      // 3. H14 / Neon #7: proposeCalibrationRun REFUSES autonomous studies so no unlaunchable
+      // worktree-less run is created or study budget consumed.
+      const runsBeforeAutoCal = store.runsForStudy(study.id).length;
+      const eventsBeforeAutoCal = store.latestEventSeq();
+      assert.throws(
+        () => proposeCalibrationRun(store, study.id, { availableGpuIds: ['0'] }),
+        /autonomous study.*interactive study/i,
+      );
+      assert.equal(store.runsForStudy(study.id).length, runsBeforeAutoCal, 'refused autonomous calibration must create zero runs');
+      assert.equal(store.latestEventSeq(), eventsBeforeAutoCal, 'refused autonomous calibration must emit zero events');
+      assert.equal(existsSync(join(root, 'EXECUTED.marker')), false, 'refused calibration must never execute code');
+
+      // 4. On an interactive study, proposeCalibrationRun stamps calibration provenance and leaves
+      // the run 'proposed' with NO approval and NO job.
+      const interactiveStudy = createStudy(store, 'Interactive Preflight Study', 'Verify interactive calibration proposal');
+      const proposed = proposeCalibrationRun(store, interactiveStudy.id, { availableGpuIds: ['0'] });
       assert.equal(proposed.status, 'proposed');
       assert.equal(proposed.approved, false);
       assert.equal(proposed.launched, false);
@@ -338,6 +354,8 @@ test('R6 preflight is strictly read-only, labels heuristic estimates & uncertain
       assert.equal(proposed.run.approved_at, null);
       assert.equal(proposed.run.approval_digest, null);
       assert.equal(proposed.run.annotations?.preflight_calibration, true);
+      assert.equal(proposed.run.annotations?.calibration, true);
+      assert.equal(proposed.run.annotations?.calibration_study_id, interactiveStudy.id);
       assert.equal(store.jobFor(proposed.run.id), undefined, 'proposing calibration must create zero jobs');
       assert.equal(existsSync(join(root, 'EXECUTED.marker')), false, 'proposing calibration must never execute code');
     } finally {
@@ -484,6 +502,198 @@ test('R6 evaluateCalibrationResult verifies device, provenance, observed paramet
       assert.equal(tamperedEval.ready_for_baseline, false);
       assert.equal(tamperedEval.checkpoint_capture.failed, 1);
       assert.equal(tamperedEval.checkpoint_capture.items[0]?.state, 'changed');
+    } finally {
+      store.close();
+    }
+  } finally {
+    if (prevGpu === undefined) delete process.env.MLSTACK_GPU_IDS;
+    else process.env.MLSTACK_GPU_IDS = prevGpu;
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test('H14 / Neon #7: evaluateCalibrationResult rejects wrong-study/epoch runs, unannotated runs, missing approval events, missing startup_check_report, auxiliary-only cached metrics, and missing required checkpoints', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'mlstack-r6-h14-cal-'));
+  const prevGpu = process.env.MLSTACK_GPU_IDS;
+  process.env.MLSTACK_GPU_IDS = 'none';
+  try {
+    writeFileSync(join(root, '.gitignore'), '.mlstack/\n');
+    mkdirSync(join(root, 'data'), { recursive: true });
+    writeFileSync(join(root, 'data', 'val.jsonl'), '{"id":1}\n');
+    writeFileSync(join(root, 'eval.mjs'), 'export const EVAL = 1;\n');
+    writeFileSync(
+      join(root, 'train.mjs'),
+      [
+        "import { mkdirSync, writeFileSync } from 'node:fs';",
+        "import { dirname } from 'node:path';",
+        'if (process.env.MLSTACK_STARTUP_CHECK === "1" && process.env.MLSTACK_STARTUP_REPORT_PATH) {',
+        '  mkdirSync(dirname(process.env.MLSTACK_STARTUP_REPORT_PATH), { recursive: true });',
+        '  writeFileSync(process.env.MLSTACK_STARTUP_REPORT_PATH, JSON.stringify({',
+        '    schema_version: 1,',
+        '    model: { arch: "mlp" },',
+        '    optimizer: { name: "adamw" },',
+        '    scheduler: { name: "cosine" },',
+        '    parameters: { lr: 0.001 },',
+        '  }));',
+        '  process.exit(0);',
+        '}',
+        'const metricsPath = process.env.MLSTACK_METRICS_JSONL_PATH;',
+        'mkdirSync(dirname(metricsPath), { recursive: true });',
+        'writeFileSync(metricsPath, JSON.stringify({ name: "val_loss", step: 1, value: 0.5 }) + "\\n");',
+      ].join('\n') + '\n',
+    );
+    initRepo(root);
+
+    const store = new Store(root);
+    try {
+      const studyA = createStudy(store, 'Study A', 'Calibration source study');
+      const studyB = createStudy(store, 'Study B', 'Different target study');
+
+      // 1. Complete a valid calibration run on studyA (no checkpoints saved)
+      const calProp = proposeCalibrationRun(store, studyA.id, { availableGpuIds: [], calibrationTimeoutSec: 30 });
+      assert.equal(calProp.run.annotations?.calibration, true);
+      assert.equal(calProp.run.annotations?.calibration_study_id, studyA.id);
+      approve(store, calProp.run.id);
+      launch(store, calProp.run.id);
+      await waitForTerminal(store, calProp.run.id);
+
+      // Baseline positive control on studyA (without requireCheckpoint) passes with warning on checkpoints
+      const okEval = evaluateCalibrationResult(store, calProp.run.id, { studyId: studyA.id });
+      assert.equal(okEval.ready_for_baseline, true);
+      assert.equal(okEval.status, 'verified_with_warnings');
+
+      // 1a. requireCheckpoint=true fails when no verified checkpoint exists
+      const needCkptEval = evaluateCalibrationResult(store, calProp.run.id, {
+        studyId: studyA.id,
+        requireCheckpoint: true,
+      });
+      assert.equal(needCkptEval.ready_for_baseline, false);
+      assert.equal(needCkptEval.checks.find(c => c.id === 'calibration_checkpoints')?.status, 'fail');
+
+      // 1b. Wrong-study run fails when studyId=studyB.id is passed
+      const wrongStudyEval = evaluateCalibrationResult(store, calProp.run.id, { studyId: studyB.id });
+      assert.equal(wrongStudyEval.ready_for_baseline, false);
+      assert.equal(wrongStudyEval.checks.find(c => c.id === 'calibration_provenance')?.status, 'fail');
+
+      // 1c. Protocol epoch mismatch fails
+      const sA = store.study(studyA.id);
+      sA.protocol_epoch = 2;
+      store.put('studies', sA);
+      const wrongEpochEval = evaluateCalibrationResult(store, calProp.run.id, { studyId: studyA.id });
+      assert.equal(wrongEpochEval.ready_for_baseline, false);
+      assert.equal(wrongEpochEval.checks.find(c => c.id === 'calibration_provenance')?.status, 'fail');
+      // Restore epoch for subsequent checks
+      sA.protocol_epoch = 1;
+      store.put('studies', sA);
+
+      // 2. Unannotated ordinary run fails calibration provenance even when completed & approved
+      const ordinary = propose(store, studyA.id, {
+        name: 'ordinary-train',
+        command: [process.execPath, 'train.mjs'],
+        metric: 'val_loss',
+        direction: 'minimize',
+        protocol: { dataset: 'data/val.jsonl', split: 'val', evaluation: 'eval.mjs' },
+        startup_check: { enabled: true, timeout_seconds: 15 },
+        timeout_seconds: 30,
+      });
+      approve(store, ordinary.id);
+      launch(store, ordinary.id);
+      await waitForTerminal(store, ordinary.id);
+      const unannotatedEval = evaluateCalibrationResult(store, ordinary.id, { studyId: studyA.id });
+      assert.equal(unannotatedEval.ready_for_baseline, false);
+      assert.equal(unannotatedEval.checks.find(c => c.id === 'calibration_provenance')?.status, 'fail');
+
+      // 3. Missing approval event: run has approved_at & approval_digest stamped on DB record,
+      //    but NO run.approved event in ledger -> must fail explicit approval check!
+      const forged = proposeCalibrationRun(store, studyA.id, { availableGpuIds: [], calibrationTimeoutSec: 30 });
+      const forgedRun = store.run(forged.run.id);
+      forgedRun.status = 'completed';
+      forgedRun.approved_at = new Date().toISOString();
+      forgedRun.approval_digest = 'f'.repeat(64);
+      forgedRun.startup_check_report = {
+        schema_version: 1,
+        status: 'verified',
+        checked_at: new Date().toISOString(),
+        mismatches: [],
+        unverified_fields: [],
+        error: null,
+      };
+      store.put('runs', forgedRun);
+      const ts = new Date().toISOString();
+      store.putJob({
+        id: 'job-forged-1',
+        run_id: forgedRun.id,
+        status: 'exited',
+        worker: null,
+        child: null,
+        created_at: ts,
+        started_at: ts,
+        finished_at: ts,
+        heartbeat_at: ts,
+        exit_code: 0,
+        signal: null,
+        reason: null,
+        cancel_requested: false,
+        device_ids: [],
+      });
+      const forgedDir = runDirectory(store, forgedRun.id);
+      mkdirSync(forgedDir, { recursive: true });
+      writeFileSync(join(forgedDir, 'metrics.jsonl'), JSON.stringify({ name: 'val_loss', step: 1, value: 0.5 }) + '\n');
+      assert.equal(ingest(store, forgedRun.id).status, 'complete');
+
+      const missingEventEval = evaluateCalibrationResult(store, forgedRun.id, { studyId: studyA.id });
+      assert.equal(missingEventEval.separately_approved, false);
+      assert.equal(missingEventEval.ready_for_baseline, false);
+      assert.equal(missingEventEval.checks.find(c => c.id === 'calibration_execution')?.status, 'fail');
+
+      // 4. Missing startup_check_report when startup_check is enabled -> must FAIL (not warn)
+      const noStartupRun = store.run(calProp.run.id);
+      const savedStartupReport = noStartupRun.startup_check_report;
+      delete noStartupRun.startup_check_report;
+      store.put('runs', noStartupRun);
+      const missingStartupEval = evaluateCalibrationResult(store, calProp.run.id, { studyId: studyA.id });
+      assert.equal(missingStartupEval.ready_for_baseline, false);
+      assert.equal(missingStartupEval.checks.find(c => c.id === 'calibration_observed_parameters')?.status, 'fail');
+      // Restore startup report
+      noStartupRun.startup_check_report = savedStartupReport;
+      store.put('runs', noStartupRun);
+
+      // 5. Auxiliary-only metrics with stale cached summary_metrics -> primaryFinal MUST be null and check MUST fail!
+      const auxProp = proposeCalibrationRun(store, studyA.id, { availableGpuIds: [], calibrationTimeoutSec: 30 });
+      approve(store, auxProp.run.id);
+      const auxRun = store.run(auxProp.run.id);
+      auxRun.status = 'completed';
+      auxRun.startup_check_report = savedStartupReport;
+      store.put('runs', auxRun);
+      const auxTs = new Date().toISOString();
+      store.putJob({
+        id: 'job-aux-only',
+        run_id: auxRun.id,
+        status: 'exited',
+        worker: null,
+        child: null,
+        created_at: auxTs,
+        started_at: auxTs,
+        finished_at: auxTs,
+        heartbeat_at: auxTs,
+        exit_code: 0,
+        signal: null,
+        reason: null,
+        cancel_requested: false,
+        device_ids: [],
+      });
+      const auxDir = runDirectory(store, auxRun.id);
+      mkdirSync(auxDir, { recursive: true });
+      writeFileSync(join(auxDir, 'metrics.jsonl'), JSON.stringify({ name: 'train_loss', step: 1, value: 0.33 }) + '\n');
+      assert.equal(ingest(store, auxRun.id).status, 'complete');
+      const auxWithCache = store.run(auxRun.id);
+      auxWithCache.summary_metrics = { primary_final: 0.41, primary_best: 0.41, wall_time_sec: 5 };
+      store.put('runs', auxWithCache);
+
+      const auxEval = evaluateCalibrationResult(store, auxRun.id, { studyId: studyA.id });
+      assert.equal(auxEval.metrics.primary_final, null, 'must never fall back to cached summary_metrics');
+      assert.equal(auxEval.ready_for_baseline, false);
+      assert.equal(auxEval.checks.find(c => c.id === 'calibration_metrics')?.status, 'fail');
     } finally {
       store.close();
     }

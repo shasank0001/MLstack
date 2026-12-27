@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
 import {
@@ -509,6 +509,133 @@ test('P1 #8: MLflow adapter scopes duplicates by study, preserves idempotency/re
   const peeks = store.listEvalPeeks({ split_role: 'test' });
   assert.equal(peeks.length, 1);
   assert.ok(peeks[0]?.run_ids.includes(validFinalImport.id));
+
+  // 6. H7: Re-requesting an existing validation import as a test import (or with differing immutable metadata)
+  //    MUST throw a conflict error instead of silently returning the validation run.
+  await assert.rejects(
+    () => importMlflow(
+      store,
+      studyA.id,
+      trackingUri,
+      extRunId,
+      {
+        name: 'reused-as-test',
+        metric: 'accuracy',
+        direction: 'maximize',
+        protocol: { dataset: 'cifar100-v1', split: 'blind-test', evaluation: 'top1-acc' },
+        split_role: 'test',
+        parent_run_id: finalist.run.id,
+        seed: 11,
+      },
+      {
+        source_digest: finalist.run.provenance!.source_digest,
+        checkpoint_sha256: finalist.checkpointSha256!,
+        fetchRun: mockFetch,
+      },
+    ),
+    /Import conflict/i,
+    'validation import re-requested as test split must fail conflict check',
+  );
+
+  // 7. H7: Protected-split idempotent repeat revalidates finalist binding & frozen checkpoint integrity
+  const validFinalRepeat = await importMlflow(
+    store,
+    studyA.id,
+    trackingUri,
+    'mlflow-bound-test',
+    {
+      name: 'mlflow-final-test',
+      metric: 'accuracy',
+      direction: 'maximize',
+      protocol: { dataset: 'cifar100-v1', split: 'blind-test', evaluation: 'top1-acc' },
+      split_role: 'test',
+      parent_run_id: finalist.run.id,
+      seed: 11,
+    },
+    {
+      source_digest: finalist.run.provenance!.source_digest,
+      checkpoint_sha256: finalist.checkpointSha256!,
+      fetchRun: mockFetch,
+    },
+  );
+  assert.equal(validFinalRepeat.id, validFinalImport.id);
+
+  // Tamper the frozen finalist checkpoint on disk -> protected-split idempotent repeat MUST fail!
+  const frozenCkptPath = resolve(root, store.study(studyA.id).finalists!.runs[0]!.checkpoints[0]!.path);
+  const origBytes = readFileSync(frozenCkptPath);
+  chmodSync(frozenCkptPath, 0o600);
+  writeFileSync(frozenCkptPath, 'tampered-mlflow-ckpt');
+  chmodSync(frozenCkptPath, 0o400);
+  await assert.rejects(
+    () => importMlflow(
+      store,
+      studyA.id,
+      trackingUri,
+      'mlflow-bound-test',
+      {
+        name: 'mlflow-final-test',
+        metric: 'accuracy',
+        direction: 'maximize',
+        protocol: { dataset: 'cifar100-v1', split: 'blind-test', evaluation: 'top1-acc' },
+        split_role: 'test',
+        parent_run_id: finalist.run.id,
+        seed: 11,
+      },
+      {
+        source_digest: finalist.run.provenance!.source_digest,
+        checkpoint_sha256: finalist.checkpointSha256!,
+        fetchRun: mockFetch,
+      },
+    ),
+    /checkpoint is changed on disk/,
+  );
+  chmodSync(frozenCkptPath, 0o600);
+  writeFileSync(frozenCkptPath, origBytes);
+  chmodSync(frozenCkptPath, 0o400);
+});
+
+test('H6: importMlflow refuses symlinked .mlstack/runs before writing snapshots or cleaning up', async t => {
+  const root = makeTempDir(t, 'mlstack-h6-mlflow-symlink-');
+  const outside = makeTempDir(t, 'mlstack-h6-mlflow-outside-');
+  const store = new Store(root);
+  t.after(() => store.close());
+
+  const study = createStudy(store, 'MLflow Symlink Safety', 'Reject symlinked .mlstack/runs');
+  const runsDir = join(store.state, 'runs');
+  const outsideRuns = join(outside, 'runs-target');
+  mkdirSync(outsideRuns, { recursive: true });
+  if (existsSync(runsDir)) renameSync(runsDir, join(outside, 'orig-runs'));
+  symlinkSync(outsideRuns, runsDir);
+
+  let fetched = false;
+  await assert.rejects(
+    () => importMlflow(
+      store,
+      study.id,
+      'sqlite:///fake/mlflow.sqlite',
+      'mlflow-symlink-run',
+      {
+        name: 'symlink-test',
+        metric: 'accuracy',
+        direction: 'maximize',
+        protocol: { dataset: 'cifar100-v1', split: 'val', evaluation: 'top1-acc' },
+      },
+      {
+        fetchRun: async () => {
+          fetched = true;
+          return {
+            run_id: 'mlflow-symlink-run',
+            status: 'FINISHED',
+            document: { schema_version: 1, metrics: [{ name: 'accuracy', step: 1, value: 0.9 }] },
+          };
+        },
+      },
+    ),
+    /must not traverse symlinks/i,
+  );
+  assert.equal(fetched, false, 'symlinked .mlstack/runs must be rejected before invoking MLflow helper');
+  assert.deepEqual(readdirSync(outsideRuns), [], 'outside symlink target must remain untouched');
+  assert.equal(store.runsForStudy(study.id).length, 0);
 });
 
 test('P1 #11: Trackio sink fails closed on corrupt complete evidence without invoking helper, while preserving metadata-only and valid publications', async t => {

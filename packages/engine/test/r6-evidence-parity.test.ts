@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { MetricPoint, RunRecord, StartupCheckReport } from '@mlstack/contracts';
@@ -21,8 +21,10 @@ import {
   saveEvidence,
   setStudyStatus,
   studyTreatmentContext,
+  verifyCheckpointRef,
   type Run,
 } from '@mlstack/engine';
+import { evaluateStudyPromotionGate } from '@mlstack/autonomy';
 import {
   evaluatePromotionEligibility,
   findPromotableCandidateGroups,
@@ -586,6 +588,7 @@ test('P1 #7: Engine and Evaluate produce identical decisions on shared fixtures 
           promote_after_seeds: study.config?.promote_after_seeds,
           promote_require_ci: study.config?.promote_require_ci,
           allow_budget_mismatch: study.config?.allow_budget_mismatch,
+          startup_check_enabled: Boolean(study.config?.startup_check?.enabled),
         },
         candidates: candIds.map(id => loadResult(st.run(id))),
         baseline: resolvedBaseIds.map(id => loadResult(st.run(id))),
@@ -730,4 +733,140 @@ test('P1 #7: Engine and Evaluate produce identical decisions on shared fixtures 
     metrics: metricPoints(store, store.run(slowBetter.id)),
   });
   assert.equal(freshEvidence.sha256, store.run(slowBetter.id).metrics_evidence?.sha256);
+});
+
+test('H5 / Neon #2: study-level startup_check.enabled is rejected identically by Engine fallback, @mlstack/autonomy Evaluate adapter, and freezeFinalists', t => {
+  const root = makeProjectRoot(t, 'mlstack-h5-startup-parity-');
+  const store = new Store(root);
+  const prevEvaluator = getRegisteredPromotionEvaluator();
+  t.after(() => {
+    registerPromotionEvaluator(prevEvaluator);
+    store.close();
+  });
+
+  const study = createStudy(store, 'Study-Level Startup Check', 'Enforce study.config.startup_check.enabled everywhere');
+  const baseNoReport = createIngestedManagedRun(store, root, study.id, {
+    name: 'base-no-report',
+    seed: 1,
+    valLoss: 2.0,
+    sourceContent: '# base v1\n',
+  });
+  const baseVerified = createIngestedManagedRun(store, root, study.id, {
+    name: 'base-verified',
+    seed: 1,
+    valLoss: 2.0,
+    sourceContent: '# base v1\n',
+    startupReport: makeStartupReport('verified'),
+  });
+  const candNoReport = createIngestedManagedRun(store, root, study.id, {
+    name: 'cand-no-report',
+    seed: 1,
+    valLoss: 1.0,
+    sourceContent: '# cand v2\n',
+  });
+  const candVerified = createIngestedManagedRun(store, root, study.id, {
+    name: 'cand-verified',
+    seed: 1,
+    valLoss: 1.0,
+    sourceContent: '# cand v2\n',
+    startupReport: makeStartupReport('verified'),
+  });
+
+  // Enable startup_check ONLY at the study config level (runs themselves have no spec.startup_check)
+  const s = store.study(study.id);
+  s.root_run_id = baseVerified.id;
+  s.baseline_run_ids = [baseVerified.id];
+  s.config = {
+    command_template: ['python3', 'train.py'],
+    metric: 'val_loss',
+    direction: 'minimize',
+    immutable_paths: [],
+    mutable_paths: ['train.py'],
+    immutable_digest: '0'.repeat(64),
+    max_runs: 10,
+    max_wall_time_sec: 60,
+    max_total_wall_time_sec: 600,
+    promote_after_seeds: 1,
+    startup_check: { enabled: true },
+    approved_at: null,
+    approval_digest: null,
+  };
+  store.put('studies', s);
+
+  // 1. Engine fallback (unregistered evaluator) rejects unverified candidate AND unverified baseline
+  registerPromotionEvaluator(null);
+  const engCandFail = evaluatePromotionGate(store, study.id, [candNoReport.id], [baseVerified.id], undefined, { strictAuto: true });
+  const engBaseFail = evaluatePromotionGate(store, study.id, [candVerified.id], [baseNoReport.id], undefined, { strictAuto: true });
+  const engBothOk = evaluatePromotionGate(store, study.id, [candVerified.id], [baseVerified.id], undefined, { strictAuto: true });
+
+  assert.equal(engCandFail.eligible, false);
+  assert.ok(engCandFail.reasons.some(r => r.includes(`Unverified implementation: ${candNoReport.id}`)));
+  assert.equal(engBaseFail.eligible, false);
+  assert.ok(engBaseFail.reasons.some(r => r.includes(`Unverified implementation: ${baseNoReport.id}`)));
+  assert.equal(engBothOk.eligible, true);
+
+  // 2. Registered Evaluate adapter via @mlstack/autonomy produces identical decisions
+  registerPromotionEvaluator(evaluateStudyPromotionGate);
+  const evalCandFail = evaluatePromotionGate(store, study.id, [candNoReport.id], [baseVerified.id], undefined, { strictAuto: true });
+  const evalBaseFail = evaluatePromotionGate(store, study.id, [candVerified.id], [baseNoReport.id], undefined, { strictAuto: true });
+  const evalBothOk = evaluatePromotionGate(store, study.id, [candVerified.id], [baseVerified.id], undefined, { strictAuto: true });
+
+  assert.equal(evalCandFail.eligible, false);
+  assert.deepEqual(evalCandFail.reasons, engCandFail.reasons);
+  assert.equal(evalBaseFail.eligible, false);
+  assert.deepEqual(evalBaseFail.reasons, engBaseFail.reasons);
+  assert.equal(evalBothOk.eligible, true);
+  assert.equal(evalBothOk.delta, engBothOk.delta);
+
+  // 3. freezeFinalists rejects finalist missing verified startup_check_report when study.config.startup_check.enabled=true
+  setStudyStatus(store, study.id, 'completed');
+  assert.throws(
+    () => freezeFinalists(store, study.id, [candNoReport.id]),
+    /Finalists require verified/,
+  );
+  assert.equal(store.study(study.id).finalists, undefined);
+
+  // Positive control: finalist with verified startup_check_report freezes cleanly
+  const frozen = freezeFinalists(store, study.id, [candVerified.id]);
+  assert.equal(frozen.runs.length, 1);
+  assert.equal(frozen.runs[0]?.run_id, candVerified.id);
+});
+
+test('H6: symlinked .mlstack/runs causes verifyCheckpointRef to fail closed and saveCheckpoint to refuse', t => {
+  const root = makeProjectRoot(t, 'mlstack-h6-symlink-');
+  const outside = makeProjectRoot(t, 'mlstack-h6-outside-');
+  const store = new Store(root);
+  t.after(() => store.close());
+
+  const study = createStudy(store, 'Symlink State Safety', 'Reject symlinked ancestors under .mlstack');
+  const run = createIngestedManagedRun(store, root, study.id, {
+    name: 'ckpt-run',
+    seed: 1,
+    valLoss: 0.7,
+  });
+  const srcFile = join(root, 'model.pt');
+  writeFileSync(srcFile, 'legit-checkpoint-bytes');
+  const ckpt = saveCheckpoint(store, run.id, 3, srcFile);
+  assert.equal(verifyCheckpointRef(store, ckpt), 'verified');
+
+  // Relocate .mlstack/runs outside the project and replace .mlstack/runs with a symlink to it.
+  // Even though the target contains the exact matching checkpoint bytes, verifyCheckpointRef must fail closed!
+  const runsDir = join(store.state, 'runs');
+  const movedRunsDir = join(outside, 'runs-target');
+  renameSync(runsDir, movedRunsDir);
+  symlinkSync(movedRunsDir, runsDir);
+
+  assert.equal(
+    verifyCheckpointRef(store, ckpt),
+    'changed',
+    'symlinked .mlstack/runs must fail closed as changed',
+  );
+
+  // saveCheckpoint must also refuse to write through symlinked .mlstack/runs
+  const srcFile2 = join(root, 'model2.pt');
+  writeFileSync(srcFile2, 'second-checkpoint');
+  assert.throws(
+    () => saveCheckpoint(store, run.id, 4, srcFile2),
+    /must not traverse symlinks/i,
+  );
 });

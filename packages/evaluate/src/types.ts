@@ -139,6 +139,7 @@ export interface PromotionStudyPolicy {
   promote_after_seeds?: number;
   promote_require_ci?: boolean;
   allow_budget_mismatch?: boolean;
+  startup_check_enabled?: boolean;
   metric?: string;
   direction?: 'maximize' | 'minimize';
 }

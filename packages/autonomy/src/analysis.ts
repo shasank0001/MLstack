@@ -192,6 +192,7 @@ export function evaluateStudyPromotionGate(
       promote_after_seeds: study.config?.promote_after_seeds,
       promote_require_ci: study.config?.promote_require_ci,
       allow_budget_mismatch: study.config?.allow_budget_mismatch,
+      startup_check_enabled: Boolean(study.config?.startup_check?.enabled),
     },
     candidates: candidateResults,
     baseline: baselineResults,

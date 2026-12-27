@@ -2,8 +2,9 @@ import { spawn } from 'node:child_process';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { validateMetrics, type MetricsDocument, type RunSpec } from '@mlstack/contracts';
+import { evaluationRole, validateMetrics, type MetricsDocument, type RunSpec } from '@mlstack/contracts';
 import {
+  assertNoSymlinkStatePath,
   captureRunArtifacts,
   id,
   metricPoints,
@@ -18,6 +19,7 @@ import {
   verifyCapture,
   type Run,
   type SinkPublishResult,
+  type Study,
   type TelemetrySink,
 } from '@mlstack/engine';
 import { helperPython } from '../helper-python.js';
@@ -58,11 +60,15 @@ export async function syncMlflow(store: Store, runId: string): Promise<Run> {
     const captured = store.run(runId); const manifest = verifyCapture(store, captured);
     if (captured.capture?.status === 'error') throw new Error(`Artifact capture incomplete: ${captured.capture.errors.join('; ')}`);
     const document = { schema_version: 1, metrics: metricPoints(store, run) };
+    const runDir = runDirectory(store, runId);
+    assertNoSymlinkStatePath(store, runDir);
+    const artifactRoot = join(store.state, 'mlflow-artifacts');
+    assertNoSymlinkStatePath(store, artifactRoot);
     const value = await helper(store, { operation: 'sync', uri, local_id: run.id, study_id: run.study_id,
       spec: run.spec, source_digest: run.provenance?.source_digest ?? 'unknown',
       capture: captured.capture, manifest, project_root: store.root,
       document, previous_run_id: run.mlflow?.run_id,
-      artifact_root: join(store.state, 'mlflow-artifacts'), run_dir: runDirectory(store, runId),
+      artifact_root: artifactRoot, run_dir: runDir,
       status: run.status === 'completed' ? 'FINISHED' : run.status === 'cancelled' ? 'KILLED' : 'FAILED' });
     return store.transaction(() => {
       const current = store.run(runId);
@@ -91,6 +97,87 @@ export interface MlflowImportOptions {
   fetchRun?: (store: Store, request: unknown) => Promise<Record<string, any>>;
 }
 
+function assertIdempotentImportCompatible(
+  store: Store,
+  study: Study,
+  existing: Run,
+  request: {
+    spec: RunSpec;
+    protocol_epoch: number;
+    source_digest?: string;
+    checkpoint_sha256?: string;
+  },
+): void {
+  const mismatches: string[] = [];
+  const existingRole = evaluationRole(existing.spec);
+  const requestedRole = evaluationRole(request.spec);
+  if (existingRole !== requestedRole) {
+    mismatches.push(`evaluation_role (${existingRole} vs ${requestedRole})`);
+  }
+  if ((existing.spec.protocol?.split ?? null) !== (request.spec.protocol?.split ?? null)) {
+    mismatches.push(`split (${existing.spec.protocol?.split ?? 'null'} vs ${request.spec.protocol?.split ?? 'null'})`);
+  }
+  if ((existing.spec.protocol?.dataset ?? null) !== (request.spec.protocol?.dataset ?? null)) {
+    mismatches.push(`dataset (${existing.spec.protocol?.dataset ?? 'null'} vs ${request.spec.protocol?.dataset ?? 'null'})`);
+  }
+  if ((existing.spec.protocol?.evaluation ?? null) !== (request.spec.protocol?.evaluation ?? null)) {
+    mismatches.push(`evaluation (${existing.spec.protocol?.evaluation ?? 'null'} vs ${request.spec.protocol?.evaluation ?? 'null'})`);
+  }
+  if ((existing.spec.split_digest ?? null) !== (request.spec.split_digest ?? null)) {
+    mismatches.push(`split_digest (${existing.spec.split_digest ?? 'null'} vs ${request.spec.split_digest ?? 'null'})`);
+  }
+  const existingParent = existing.parent_run_id ?? existing.spec.parent_run_id ?? null;
+  const requestedParent = request.spec.parent_run_id ?? null;
+  if (existingParent !== requestedParent) {
+    mismatches.push(`parent_run_id (${existingParent ?? 'null'} vs ${requestedParent ?? 'null'})`);
+  }
+  const existingEpoch = existing.protocol_epoch ?? 1;
+  if (existingEpoch !== request.protocol_epoch) {
+    mismatches.push(`protocol_epoch (${existingEpoch} vs ${request.protocol_epoch})`);
+  }
+  if ((existing.spec.seed ?? null) !== (request.spec.seed ?? null)) {
+    mismatches.push(`seed (${existing.spec.seed ?? 'null'} vs ${request.spec.seed ?? 'null'})`);
+  }
+  const existingSourceDigest =
+    existing.final_evaluation?.source_digest ??
+    (typeof existing.annotations?.import_source_digest === 'string'
+      ? existing.annotations.import_source_digest
+      : null);
+  const requestedSourceDigest = request.source_digest ?? null;
+  if (existingSourceDigest !== requestedSourceDigest) {
+    mismatches.push(`source_digest (${existingSourceDigest ?? 'null'} vs ${requestedSourceDigest ?? 'null'})`);
+  }
+  const existingCheckpointSha =
+    existing.final_evaluation?.checkpoint_sha256 ??
+    (typeof existing.annotations?.import_checkpoint_sha256 === 'string'
+      ? existing.annotations.import_checkpoint_sha256
+      : null);
+  const requestedCheckpointSha = request.checkpoint_sha256 ?? null;
+  if (existingCheckpointSha !== requestedCheckpointSha) {
+    mismatches.push(`checkpoint_sha256 (${existingCheckpointSha ?? 'null'} vs ${requestedCheckpointSha ?? 'null'})`);
+  }
+  if (existing.spec.metric !== request.spec.metric) {
+    mismatches.push(`metric (${existing.spec.metric} vs ${request.spec.metric})`);
+  }
+  if (existing.spec.direction !== request.spec.direction) {
+    mismatches.push(`direction (${existing.spec.direction} vs ${request.spec.direction})`);
+  }
+  if (mismatches.length > 0) {
+    throw new Error(
+      `Import conflict for existing MLflow run ${existing.id}: immutable metadata differs (${mismatches.join(', ')})`,
+    );
+  }
+  if (requestedRole !== 'validation') {
+    validateFinalistImportBinding(store, {
+      study,
+      spec: request.spec,
+      protocol_epoch: request.protocol_epoch,
+      source_digest: request.source_digest,
+      checkpoint_sha256: request.checkpoint_sha256,
+    });
+  }
+}
+
 export async function importMlflow(
   store: Store,
   studyId: string,
@@ -110,6 +197,8 @@ export async function importMlflow(
     }
   }
   if (details.parent_run_id) store.run(details.parent_run_id);
+
+  assertNoSymlinkStatePath(store, join(store.state, 'runs'));
 
   const spec: RunSpec = {
     name: details.name,
@@ -132,7 +221,15 @@ export async function importMlflow(
       .find(run => run.kind === 'imported' && run.mlflow?.uri === uri && run.mlflow.run_id === externalId);
 
   const duplicate = findStudyDuplicate();
-  if (duplicate && !options.refresh) return duplicate;
+  if (duplicate && !options.refresh) {
+    assertIdempotentImportCompatible(store, study, duplicate, {
+      spec,
+      protocol_epoch: protocolEpoch,
+      source_digest: options.source_digest,
+      checkpoint_sha256: options.checkpoint_sha256,
+    });
+    return duplicate;
+  }
 
   validateFinalistImportBinding(store, {
     study,
@@ -162,16 +259,29 @@ export async function importMlflow(
 
   let committed: Run | undefined;
   let returnedExisting = false;
+  let createdDir = false;
   try {
+    assertNoSymlinkStatePath(store, dir);
     mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, 'metrics.snapshot.json'), JSON.stringify(document, null, 2));
-    writeFileSync(join(dir, 'import.snapshot.json'), JSON.stringify({ ...result, source_uri: uri, captured_at: createdAt }, null, 2));
+    createdDir = true;
+    const metricsSnapshotPath = join(dir, 'metrics.snapshot.json');
+    const importSnapshotPath = join(dir, 'import.snapshot.json');
+    assertNoSymlinkStatePath(store, metricsSnapshotPath);
+    assertNoSymlinkStatePath(store, importSnapshotPath);
+    writeFileSync(metricsSnapshotPath, JSON.stringify(document, null, 2));
+    writeFileSync(importSnapshotPath, JSON.stringify({ ...result, source_uri: uri, captured_at: createdAt }, null, 2));
     const metricsEvidence = document.metrics.length ? saveEvidence(store, runId, 'metrics', document) : undefined;
 
     committed = store.transaction(() => {
       const freshStudy = store.study(studyId);
       const latestDuplicate = findStudyDuplicate();
       if (latestDuplicate && !options.refresh) {
+        assertIdempotentImportCompatible(store, freshStudy, latestDuplicate, {
+          spec,
+          protocol_epoch: protocolEpoch,
+          source_digest: options.source_digest,
+          checkpoint_sha256: options.checkpoint_sha256,
+        });
         returnedExisting = true;
         return latestDuplicate;
       }
@@ -182,6 +292,10 @@ export async function importMlflow(
         source_digest: options.source_digest,
         checkpoint_sha256: options.checkpoint_sha256,
       });
+      const importAnnotations: Record<string, unknown> = {
+        ...(options.source_digest ? { import_source_digest: options.source_digest } : {}),
+        ...(options.checkpoint_sha256 ? { import_checkpoint_sha256: options.checkpoint_sha256 } : {}),
+      };
       const run: Run = {
         id: runId,
         study_id: studyId,
@@ -206,6 +320,7 @@ export async function importMlflow(
           : {}),
         ...(metricsEvidence ? { metrics_evidence: metricsEvidence } : {}),
         ...(binding ? { final_evaluation: binding } : {}),
+        ...(Object.keys(importAnnotations).length > 0 ? { annotations: importAnnotations } : {}),
         import_source: {
           uri,
           run_id: externalId,
@@ -240,8 +355,13 @@ export async function importMlflow(
       return run;
     });
   } finally {
-    if (!committed || returnedExisting) {
-      rmSync(dir, { recursive: true, force: true });
+    if ((!committed || returnedExisting) && createdDir) {
+      try {
+        assertNoSymlinkStatePath(store, dir);
+        rmSync(dir, { recursive: true, force: true });
+      } catch {
+        /* Refuse removing files through a symlinked state path. */
+      }
     }
   }
   return committed;

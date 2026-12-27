@@ -83,13 +83,85 @@ export function readHead(
   } finally { if (fd !== undefined) closeSync(fd); }
 }
 
+/**
+ * Validate that a path stays inside `store.state` (`.mlstack`), that no existing path
+ * component from `store.state` down to `targetPath` is a symbolic link, and that canonical
+ * `realpathSync` containment remains strictly within `realpathSync(store.state)`.
+ */
+export function assertNoSymlinkStatePath(
+  store: Pick<Store, 'root' | 'state'>,
+  targetPath: string,
+  options: { requireExisting?: boolean } = {},
+): string {
+  const expectedState = resolve(store.state);
+  const absTarget = isAbsolute(targetPath) ? resolve(targetPath) : resolve(store.root, targetPath);
+  const relFromState = relative(expectedState, absTarget);
+  if (relFromState === '..' || relFromState.startsWith(`..${sep}`) || isAbsolute(relFromState)) {
+    throw new Error(`State path escapes .mlstack: ${targetPath}`);
+  }
+
+  let stateStat;
+  try {
+    stateStat = lstatSync(expectedState);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT' && !options.requireExisting) {
+      return absTarget;
+    }
+    throw error;
+  }
+  if (stateStat.isSymbolicLink()) {
+    throw new Error('State path must not traverse symlinks: .mlstack');
+  }
+  if (!stateStat.isDirectory()) {
+    throw new Error('State path is not a directory: .mlstack');
+  }
+  const realRoot = realpathSync(store.root);
+  const realState = realpathSync(expectedState);
+  if (realState !== expectedState || (!realState.startsWith(realRoot + sep) && realState !== realRoot)) {
+    throw new Error('State directory .mlstack is not a canonical project-local directory');
+  }
+
+  const segments = relFromState ? relFromState.split(sep).filter(Boolean) : [];
+  let cur = expectedState;
+  let lastExisting = expectedState;
+  for (let i = 0; i < segments.length; i += 1) {
+    cur = join(cur, segments[i]!);
+    let st;
+    try {
+      st = lstatSync(cur);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT' && !options.requireExisting) {
+        break;
+      }
+      throw error;
+    }
+    if (st.isSymbolicLink()) {
+      throw new Error(`State path must not traverse symlinks: ${relative(store.root, cur)}`);
+    }
+    if (i < segments.length - 1 && !st.isDirectory()) {
+      throw new Error(`State path ancestor is not a directory: ${relative(store.root, cur)}`);
+    }
+    lastExisting = cur;
+  }
+
+  const realLast = realpathSync(lastExisting);
+  if (realLast !== realState && !realLast.startsWith(realState + sep)) {
+    throw new Error(`Canonical state path escapes .mlstack: ${targetPath}`);
+  }
+  return absTarget;
+}
+
 export function saveEvidence(store: Store, runId: string, kind: EvidenceRef['kind'], value: unknown): EvidenceRef {
   const content = JSON.stringify(value, null, 2);
   const sha256 = createHash('sha256').update(content).digest('hex');
-  const dir = join(store.state, 'evidence'); mkdirSync(dir, { recursive: true });
+  const dir = join(store.state, 'evidence');
+  assertNoSymlinkStatePath(store, dir);
+  mkdirSync(dir, { recursive: true });
   const path = join(dir, `${sha256}.json`);
+  assertNoSymlinkStatePath(store, path);
   if (existsSync(path)) {
-    if (createHash('sha256').update(readFileSync(path)).digest('hex') !== sha256) throw new Error('Existing evidence artifact has been modified');
+    const existing = sha256RegularFileStream(path);
+    if (existing.sha256 !== sha256) throw new Error('Existing evidence artifact has been modified');
   } else {
     const temporary = join(dir, `.${randomUUID()}.tmp`);
     writeFileSync(temporary, content, { mode: 0o600 });
@@ -100,15 +172,33 @@ export function saveEvidence(store: Store, runId: string, kind: EvidenceRef['kin
 
 export function evidenceState(store: Store, ref: EvidenceRef): 'verified' | 'missing' | 'changed' {
   try {
+    if (!ref.artifact || isAbsolute(ref.artifact) || ref.artifact.includes('\0') || ref.artifact.includes('\\')) {
+      return 'changed';
+    }
+    const abs = resolve(store.root, ref.artifact);
+    const expectedState = resolve(store.state);
+    if (abs === expectedState || abs.startsWith(expectedState + sep)) {
+      assertNoSymlinkStatePath(store, abs);
+    }
     const path = projectPath(store.root, ref.artifact);
     if (!existsSync(path)) return 'missing';
-    return createHash('sha256').update(readFileSync(path)).digest('hex') === ref.sha256 ? 'verified' : 'changed';
+    if (lstatSync(path).isSymbolicLink()) return 'changed';
+    const { sha256 } = sha256RegularFileStream(path);
+    return sha256 === ref.sha256 ? 'verified' : 'changed';
   } catch { return 'changed'; }
 }
 
 export function readEvidence(store: Store, ref: EvidenceRef): unknown {
   if (evidenceState(store, ref) !== 'verified') throw new Error(`Evidence is missing or changed: ${ref.artifact}`);
-  return JSON.parse(readFileSync(projectPath(store.root, ref.artifact), 'utf8')) as unknown;
+  const path = projectPath(store.root, ref.artifact);
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+  try {
+    const info = fstatSync(fd);
+    if (!info.isFile()) throw new Error(`Evidence is not a regular file: ${ref.artifact}`);
+    return JSON.parse(readFileSync(fd, 'utf8')) as unknown;
+  } finally {
+    closeSync(fd);
+  }
 }
 
 /** Stream-hash a regular file (O_NOFOLLOW) without loading multi-GB files into memory. */
@@ -223,11 +313,14 @@ export function saveCheckpoint(
   const rawExt = extname(absSource);
   const safeExt = /^[.][a-zA-Z0-9_-]{1,16}$/.test(rawExt) ? rawExt : '.ckpt';
   const dir = join(store.state, 'runs', runId, 'checkpoints');
+  assertNoSymlinkStatePath(store, dir);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
+  assertNoSymlinkStatePath(store, dir, { requireExisting: true });
 
   const tmpPath = join(dir, `.${randomUUID()}.tmp`);
   const { sha256 } = streamCopyAndHashRegularFile(absSource, tmpPath, 0o400);
   const targetPath = join(dir, `step-${step}-${sha256.slice(0, 12)}${safeExt}`);
+  assertNoSymlinkStatePath(store, targetPath);
 
   const ref: CheckpointRef = {
     run_id: runId,
@@ -241,7 +334,9 @@ export function saveCheckpoint(
     hooks?.onAfterStage?.(tmpPath, targetPath);
     store.transaction(() => {
       const current = store.run(runId) as Run;
+      assertNoSymlinkStatePath(store, dir);
       mkdirSync(dir, { recursive: true, mode: 0o700 });
+      assertNoSymlinkStatePath(store, targetPath);
       if (existsSync(targetPath)) {
         const existing = sha256RegularFileStream(targetPath);
         if (existing.sha256 !== sha256) {
@@ -278,11 +373,20 @@ export function verifyCheckpointRef(store: Store, ref: CheckpointRef): 'verified
     const expectedDir = resolve(store.state, 'runs', ref.run_id, 'checkpoints');
     const abs = resolve(store.root, ref.path);
     if (!abs.startsWith(expectedDir + sep)) return 'changed';
+    // Verify every path component from store.state down to the checkpoint file has no symlinks
+    // before checking existsSync, so symlinked ancestors always fail closed as 'changed'.
+    assertNoSymlinkStatePath(store, abs);
     if (!existsSync(abs)) return 'missing';
-    if (lstatSync(abs).isSymbolicLink()) return 'changed';
+    const realState = realpathSync(store.state);
     const realExpectedDir = realpathSync(expectedDir);
     const realAbs = realpathSync(abs);
-    if (!realAbs.startsWith(realExpectedDir + sep)) return 'changed';
+    if (
+      !realExpectedDir.startsWith(realState + sep) ||
+      !realAbs.startsWith(realState + sep) ||
+      !realAbs.startsWith(realExpectedDir + sep)
+    ) {
+      return 'changed';
+    }
     const { sha256: actualSha } = sha256RegularFileStream(realAbs);
     return actualSha === ref.sha256 ? 'verified' : 'changed';
   } catch {

@@ -75,9 +75,16 @@ function withReadablePrimarySummary(item: ExperimentResult, primary: number): Ex
   };
 }
 
-function checkStartupVerification(run: ExperimentResult['run'], reasons: string[]): void {
+function checkStartupVerification(
+  run: ExperimentResult['run'],
+  reasons: string[],
+  studyStartupCheckEnabled?: boolean,
+): void {
   const status = run.startup_check_report?.status;
-  if ((run.spec.startup_check?.enabled || run.startup_check_report) && status !== 'verified') {
+  if (
+    (run.spec.startup_check?.enabled || run.startup_check_report || studyStartupCheckEnabled) &&
+    status !== 'verified'
+  ) {
     reasons.push(`Unverified implementation: ${run.id}${status ? ` (${status})` : ''}`);
   }
 }
@@ -179,10 +186,11 @@ export function evaluatePromotionEligibility(
   }
   const all = [...uniqueCandidates, ...uniqueBaseline];
   const readablePrimaryById = new Map<string, number | null>();
+  const studyStartupCheckEnabled = Boolean(study.startup_check_enabled);
   for (const item of all) {
     const r = item.run;
     if (evaluationRole(r.spec) !== 'validation') reasons.push('Protected split cannot influence promotion: ' + r.id);
-    checkStartupVerification(r, reasons);
+    checkStartupVerification(r, reasons, studyStartupCheckEnabled);
     if (item.metrics_error) {
       reasons.push(`Metric evidence unreadable for ${r.id}: ${item.metrics_error}`);
     }

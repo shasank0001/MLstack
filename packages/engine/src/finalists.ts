@@ -10,10 +10,10 @@ export interface FreezeFinalistsOptions {
   checkpointSha256ByRunId?: Record<string, string>;
 }
 
-export function verifiedSearchRun(run: Run): boolean {
+export function verifiedSearchRun(run: Run, studyStartupCheckEnabled = false): boolean {
   return run.kind === 'managed' && !['reported', 'imported'].includes(resolveEvidenceProvenance(run)) &&
     evaluationRole(run.spec) === 'validation' && run.status === 'completed' && run.ingestion === 'complete' &&
-    (!(run.spec.startup_check?.enabled || run.startup_check_report) || run.startup_check_report?.status === 'verified');
+    (!(run.spec.startup_check?.enabled || run.startup_check_report || studyStartupCheckEnabled) || run.startup_check_report?.status === 'verified');
 }
 
 function selectFinalistCheckpoint(
@@ -72,9 +72,10 @@ export function freezeFinalists(store: Store, studyId: string, ids: string[], op
     if (study.finalists) throw new Error('Finalists already frozen');
     if (!ids.length || new Set(ids).size !== ids.length) throw new Error('Specify distinct finalist run IDs');
     const epoch = study.protocol_epoch ?? 1;
+    const studyStartupCheckEnabled = Boolean(study.config?.startup_check?.enabled);
     const runs = ids.map(id => {
       const run = store.run(id);
-      if (run.study_id !== study.id || !verifiedSearchRun(run) || resolveJobKind(run.spec) === 'eval' ||
+      if (run.study_id !== study.id || !verifiedSearchRun(run, studyStartupCheckEnabled) || resolveJobKind(run.spec) === 'eval' ||
           !run.provenance?.source_digest || (run.protocol_epoch ?? 1) !== epoch)
         throw new Error('Finalists require verified current-epoch validation training results');
       if (!run.metrics_evidence || evidenceState(store, run.metrics_evidence) !== 'verified') {

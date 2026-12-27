@@ -20,7 +20,7 @@ import type {
   StartupCheckReport,
 } from '@mlstack/contracts';
 import { verifyCapture } from './artifacts.js';
-import { finalPrimaryMetric, metricPoints, propose, runDirectory } from './core.js';
+import { metricPoints, propose, runDirectory } from './core.js';
 import { evidenceState, sha256RegularFileStream, verifyCheckpointRef } from './evidence.js';
 import {
   AMBIGUOUS_PATH_RE,
@@ -79,6 +79,8 @@ export interface PreflightOptions {
 }
 
 export interface EvaluateCalibrationOptions {
+  studyId?: string;
+  requireCheckpoint?: boolean;
   expectedFullRunMultiplier?: number;
 }
 
@@ -1146,6 +1148,8 @@ export function evaluateCalibrationResult(
   options: EvaluateCalibrationOptions = {},
 ): CalibrationEvaluationReport {
   const run = store.run(runId);
+  const runStudy = store.study(run.study_id);
+  const expectedStudy = options.studyId ? store.study(options.studyId) : runStudy;
   const job = store.jobFor(runId) ?? null;
   const checks: PreflightCheck[] = [];
 
@@ -1154,8 +1158,74 @@ export function evaluateCalibrationResult(
     throw new Error('expectedFullRunMultiplier must be a finite positive number');
   }
 
+  // 0. Calibration provenance & study/epoch binding
+  const studyMatches = !options.studyId || run.study_id === options.studyId;
+  const epochMatches = (run.protocol_epoch ?? 1) === (expectedStudy.protocol_epoch ?? 1);
+  const hasCalibrationAnnotation = run.annotations?.calibration === true;
+  const annotatedStudyId =
+    typeof run.annotations?.calibration_study_id === 'string'
+      ? run.annotations.calibration_study_id
+      : null;
+  const annotatedStudyMatches =
+    !annotatedStudyId || annotatedStudyId === (options.studyId ?? run.study_id);
+  const provenanceBindingIssues: string[] = [];
+  if (!studyMatches) {
+    provenanceBindingIssues.push(
+      `run ${run.id} belongs to study ${run.study_id}, not ${options.studyId}`,
+    );
+  }
+  if (!epochMatches) {
+    provenanceBindingIssues.push(
+      `run protocol_epoch (${run.protocol_epoch ?? 1}) does not match study protocol_epoch (${expectedStudy.protocol_epoch ?? 1})`,
+    );
+  }
+  if (!hasCalibrationAnnotation) {
+    provenanceBindingIssues.push('run is missing calibration provenance annotation (annotations.calibration=true)');
+  }
+  if (!annotatedStudyMatches) {
+    provenanceBindingIssues.push(
+      `calibration_study_id annotation (${annotatedStudyId}) does not match target study (${options.studyId ?? run.study_id})`,
+    );
+  }
+  if (provenanceBindingIssues.length === 0) {
+    checks.push({
+      id: 'calibration_provenance',
+      label: 'Calibration provenance & study binding',
+      status: 'pass',
+      message: `Calibration provenance verified for study ${expectedStudy.id} (protocol_epoch=${expectedStudy.protocol_epoch ?? 1}).`,
+      details: {
+        study_id: run.study_id,
+        protocol_epoch: run.protocol_epoch ?? 1,
+        calibration_annotated: true,
+      },
+    });
+  } else {
+    checks.push({
+      id: 'calibration_provenance',
+      label: 'Calibration provenance & study binding',
+      status: 'fail',
+      message: `Calibration provenance check failed: ${provenanceBindingIssues.join('; ')}.`,
+      remediation: `Propose a dedicated calibration run on study ${expectedStudy.id} via proposeCalibrationRun / mlctl preflight --propose-calibration.`,
+      details: {
+        run_study_id: run.study_id,
+        expected_study_id: expectedStudy.id,
+        run_protocol_epoch: run.protocol_epoch ?? 1,
+        expected_protocol_epoch: expectedStudy.protocol_epoch ?? 1,
+        calibration_annotated: hasCalibrationAnnotation,
+        calibration_study_id: annotatedStudyId,
+      },
+    });
+  }
+
   // 1. Separate approval & clean completion
-  const separatelyApproved = Boolean(run.approved_at && run.approval_digest);
+  const approvalEvents = store.events({ aggregate_id: run.id, type: 'run.approved', limit: 20 });
+  const hasExplicitApprovalEvent = approvalEvents.some(ev => {
+    const payload =
+      ev.payload && typeof ev.payload === 'object' ? (ev.payload as Record<string, unknown>) : null;
+    const digestMatches = !payload?.digest || payload.digest === run.approval_digest;
+    return digestMatches && payload?.author !== 'autonomous_study';
+  });
+  const separatelyApproved = Boolean(run.approved_at && run.approval_digest && hasExplicitApprovalEvent);
   const completedCleanly =
     run.kind === 'managed' &&
     run.status === 'completed' &&
@@ -1168,18 +1238,29 @@ export function evaluateCalibrationResult(
       label: 'Calibration execution & approval',
       status: 'pass',
       message: `Calibration run ${run.id} was separately approved at ${run.approved_at} and exited cleanly (exit_code=0).`,
-      details: { approved_at: run.approved_at, job_id: job?.id ?? null, exit_code: job?.exit_code ?? null },
+      details: {
+        approved_at: run.approved_at,
+        approval_event_count: approvalEvents.length,
+        job_id: job?.id ?? null,
+        exit_code: job?.exit_code ?? null,
+      },
     });
   } else {
     checks.push({
       id: 'calibration_execution',
       label: 'Calibration execution & approval',
       status: 'fail',
-      message: `Calibration run ${run.id} has not completed cleanly under separate approval (status=${run.status}, approved=${separatelyApproved}, job_status=${job?.status ?? 'none'}, exit_code=${job?.exit_code ?? 'null'}).`,
+      message: `Calibration run ${run.id} has not completed cleanly under separate approval (status=${run.status}, approved=${separatelyApproved}, approval_event=${hasExplicitApprovalEvent}, job_status=${job?.status ?? 'none'}, exit_code=${job?.exit_code ?? 'null'}).`,
       remediation: !separatelyApproved
         ? `Approve and launch the calibration run explicitly via: mlctl run approve ${run.id} --dialog --launch`
         : `Inspect calibration run logs via: mlctl logs ${run.id}`,
-      details: { status: run.status, separately_approved: separatelyApproved, job_status: job?.status ?? null, exit_code: job?.exit_code ?? null },
+      details: {
+        status: run.status,
+        separately_approved: separatelyApproved,
+        has_approval_event: hasExplicitApprovalEvent,
+        job_status: job?.status ?? null,
+        exit_code: job?.exit_code ?? null,
+      },
     });
   }
 
@@ -1288,14 +1369,25 @@ export function evaluateCalibrationResult(
 
   // 4. Observed parameters / startup_check_report
   const report = run.startup_check_report ?? null;
+  const startupCheckRequired = Boolean(
+    run.spec.startup_check?.enabled ||
+    runStudy.config?.startup_check?.enabled ||
+    expectedStudy.config?.startup_check?.enabled,
+  );
   if (!report) {
     checks.push({
       id: 'calibration_observed_parameters',
       label: 'Observed parameters & startup check',
-      status: 'warn',
-      message: 'No startup_check_report was recorded; trainer did not emit observed parameters to MLSTACK_STARTUP_REPORT_PATH.',
+      status: startupCheckRequired ? 'fail' : 'warn',
+      message: startupCheckRequired
+        ? 'Startup check is required, but no startup_check_report was recorded.'
+        : 'No startup_check_report was recorded; trainer did not emit observed parameters to MLSTACK_STARTUP_REPORT_PATH.',
       remediation: 'Emit a JSON startup report (model, optimizer, scheduler, parameters) to os.environ["MLSTACK_STARTUP_REPORT_PATH"] when MLSTACK_STARTUP_CHECK=1.',
-      details: { startup_check_present: false, declared_parameters: run.spec.parameters ?? null },
+      details: {
+        startup_check_present: false,
+        startup_check_required: startupCheckRequired,
+        declared_parameters: run.spec.parameters ?? null,
+      },
     });
   } else if (report.status === 'mismatch' || report.status === 'error') {
     checks.push({
@@ -1317,11 +1409,12 @@ export function evaluateCalibrationResult(
     checks.push({
       id: 'calibration_observed_parameters',
       label: 'Observed parameters & startup check',
-      status: 'warn',
+      status: startupCheckRequired ? 'fail' : 'warn',
       message: `Startup check ran with unverified fields: ${report.unverified_fields.join(', ')}.`,
       remediation: 'Report all expected fields (model, optimizer, scheduler, parameters) in MLSTACK_STARTUP_REPORT_PATH.',
       details: {
         startup_check_status: report.status,
+        startup_check_required: startupCheckRequired,
         observed: report.observed ?? null,
         unverified_fields: report.unverified_fields,
       },
@@ -1339,7 +1432,7 @@ export function evaluateCalibrationResult(
     });
   }
 
-  // 5. Ingested metrics
+  // 5. Ingested metrics (derive primaryFinal strictly from readable metricPoints; never fall back to cached summary_metrics)
   let points: ReturnType<typeof metricPoints> = [];
   let metricsReadError: string | null = null;
   if (run.ingestion === 'complete') {
@@ -1353,9 +1446,14 @@ export function evaluateCalibrationResult(
     ? evidenceState(store, run.metrics_evidence)
     : 'absent';
   const primaryPts = points.filter(p => p.name === run.spec.metric).sort((a, b) => a.step - b.step);
-  const primaryFinal = primaryPts.at(-1)?.value ?? finalPrimaryMetric(store, run);
+  const hasNonFinitePrimary = primaryPts.some(p => typeof p.value !== 'number' || !Number.isFinite(p.value));
+  const rawLastPrimary = primaryPts.at(-1)?.value;
+  const primaryFinal =
+    !hasNonFinitePrimary && typeof rawLastPrimary === 'number' && Number.isFinite(rawLastPrimary)
+      ? rawLastPrimary
+      : null;
   const primaryBest =
-    primaryPts.length > 0
+    primaryPts.length > 0 && !hasNonFinitePrimary
       ? run.spec.direction === 'maximize'
         ? Math.max(...primaryPts.map(p => p.value))
         : Math.min(...primaryPts.map(p => p.value))
@@ -1469,18 +1567,23 @@ export function evaluateCalibrationResult(
     checks.push({
       id: 'calibration_checkpoints',
       label: 'Checkpoint capture',
-      status: 'warn',
-      message: `Found ${unregisteredFiles.length} unregistered checkpoint file(s) in run checkpoints directory; register them via saveCheckpoint for immutable hashing.`,
+      status: options.requireCheckpoint ? 'fail' : 'warn',
+      message: options.requireCheckpoint
+        ? `Verified checkpoint capture is required, but found only ${unregisteredFiles.length} unregistered file(s) in run checkpoints directory.`
+        : `Found ${unregisteredFiles.length} unregistered checkpoint file(s) in run checkpoints directory; register them via saveCheckpoint for immutable hashing.`,
       remediation: `Register checkpoints using: mlctl checkpoint save ${run.id} --step <step> --file <path>`,
-      details: { unregistered_files: unregisteredFiles },
+      details: { unregistered_files: unregisteredFiles, require_checkpoint: Boolean(options.requireCheckpoint) },
     });
   } else {
     checks.push({
       id: 'calibration_checkpoints',
       label: 'Checkpoint capture',
-      status: 'warn',
-      message: 'No checkpoints were saved during calibration; checkpoint capture remains unverified.',
+      status: options.requireCheckpoint ? 'fail' : 'warn',
+      message: options.requireCheckpoint
+        ? 'Verified checkpoint capture is required, but no checkpoints were saved during calibration.'
+        : 'No checkpoints were saved during calibration; checkpoint capture remains unverified.',
       remediation: 'Save at least one checkpoint during calibration if checkpoint evaluation or finalist freezing is required.',
+      details: { require_checkpoint: Boolean(options.requireCheckpoint) },
     });
   }
 
@@ -1990,7 +2093,8 @@ export function runExperimentPreflight(
         .filter(
           r =>
             r.status === 'completed' &&
-            r.annotations?.preflight_calibration === true &&
+            r.annotations?.calibration === true &&
+            (r.protocol_epoch ?? 1) === (study.protocol_epoch ?? 1) &&
             Boolean(r.approved_at && r.approval_digest),
         )
         .at(-1);
@@ -1998,14 +2102,16 @@ export function runExperimentPreflight(
     }
     if (targetCalRunId) {
       calibrationEvaluation = evaluateCalibrationResult(options.store, targetCalRunId, {
+        ...(study?.id ?? options.studyId ? { studyId: study?.id ?? options.studyId } : {}),
         expectedFullRunMultiplier: options.expectedFullRunMultiplier,
       });
     }
   }
 
-  const resourceEstimate = calibrationEvaluation
-    ? calibrationEvaluation.calibrated_estimate
-    : buildHeuristicResourceEstimate(recommendedEntryPoint, device, study);
+  const resourceEstimate =
+    calibrationEvaluation && calibrationEvaluation.ready_for_baseline
+      ? calibrationEvaluation.calibrated_estimate
+      : buildHeuristicResourceEstimate(recommendedEntryPoint, device, study);
 
   const calibrationDraft = buildCalibrationDraft(
     realRoot,
@@ -2203,15 +2309,21 @@ export function runExperimentPreflight(
 
 /**
  * Propose a separately-approved calibration run from preflight inspection.
- * Always creates a `status: 'proposed'` run with NO approval and NO job — even on an
- * approved autonomous study — so the human must explicitly run `mlctl run approve <id> --dialog --launch`.
+ * Refuses autonomous studies (where plain `propose()` would create an unlaunchable
+ * worktree-less run and consume study budget); calibration runs must be proposed and
+ * verified on an interactive study before switching to autonomous mode.
  */
 export function proposeCalibrationRun(
   store: Store,
   studyId: string,
   options: Omit<PreflightOptions, 'store' | 'studyId'> = {},
 ): ProposedCalibrationResult {
-  store.study(studyId); // Ensure study exists before preflight.
+  const study = store.study(studyId); // Ensure study exists before preflight.
+  if (study.mode === 'autonomous') {
+    throw new Error(
+      `Cannot propose a worktree-less calibration run on autonomous study ${study.id}: calibration runs must be proposed on an interactive study before switching to autonomous mode.`,
+    );
+  }
   const preflight = runExperimentPreflight(store.root, {
     ...options,
     store,
@@ -2224,7 +2336,11 @@ export function proposeCalibrationRun(
     );
   }
   const run = propose(store, studyId, preflight.calibration_draft.spec, {
-    annotations: preflight.calibration_draft.annotations,
+    annotations: {
+      ...(preflight.calibration_draft.annotations ?? {}),
+      calibration: true,
+      calibration_study_id: studyId,
+    },
   });
   const approvalCommand = `mlctl run approve ${run.id} --dialog --launch`;
   const updatedPreflight: ExperimentPreflightReport = {
