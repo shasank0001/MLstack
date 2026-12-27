@@ -14,6 +14,7 @@ import { buildAcpTurnPrompt } from './context.js';
 import {
   isProposedRunSpec,
   partitionProposedRuns,
+  ProposalEnvelopeError,
   resolveProposalEnvelope,
 } from '../acp/proposals.js';
 import {
@@ -560,6 +561,7 @@ export class AntigravityAcpAdapter implements AgentAdapter {
         promptRes.proposedRuns,
         promptRes.proposedRunSpec,
         combinedText,
+        promptRes.summary,
       );
       const { accepted: limitedRuns, excess: excessRuns } = partitionProposedRuns(
         extractedRuns,
@@ -601,6 +603,9 @@ export class AntigravityAcpAdapter implements AgentAdapter {
           transcriptRef: maybeSaveTranscript(),
           events,
         };
+      }
+      if (error instanceof ProposalEnvelopeError) {
+        return { status: 'failed', summary: error.message, transcriptRef: maybeSaveTranscript(), events };
       }
       const failure = classifyAcpFailure(error, {
         stderrTail: client.getStderrTail(),

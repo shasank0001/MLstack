@@ -44,6 +44,7 @@ import {
   extractValidatedImageAttachments,
   isProposedRunSpec,
   partitionProposedRuns,
+  ProposalEnvelopeError,
   resolveProposalEnvelope,
   saveTurnTranscript,
 } from './proposals.js';
@@ -806,6 +807,7 @@ export class GenericAcpAdapter implements AgentAdapter {
         promptRes.proposedRuns,
         promptRes.proposedRunSpec,
         combinedText,
+        promptRes.summary,
       );
       const { accepted: limitedRuns, excess: excessRuns } = partitionProposedRuns(
         extractedRuns,
@@ -847,6 +849,9 @@ export class GenericAcpAdapter implements AgentAdapter {
           transcriptRef: maybeSaveTranscript(),
           events,
         };
+      }
+      if (error instanceof ProposalEnvelopeError) {
+        return { status: 'failed', summary: error.message, transcriptRef: maybeSaveTranscript(), events };
       }
       const failure = classifyAcpFailure(error, {
         stderrTail: client.getStderrTail(),

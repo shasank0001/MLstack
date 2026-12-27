@@ -1,3 +1,4 @@
+import { GenericAcpAdapter } from '../integrations/agents/acp/adapter.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -465,5 +466,37 @@ createInterface({ input: process.stdin }).on('line', line => {
     }
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('ACP adapters refuse conflicting proposals even when streamed prose hides the summary', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'mlstack-acp-conflict-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const script = join(root, 'conflict.mjs');
+  const summary = '```mlstack-proposal\n{"name":"different","seed":2}\n```';
+  writeFileSync(script, `
+import { createInterface } from 'node:readline';
+createInterface({ input: process.stdin }).on('line', line => {
+  const { id, method } = JSON.parse(line);
+  const reply = result => console.log(JSON.stringify({ id, jsonrpc: '2.0', result }));
+  if (method === 'initialize') reply({ protocolVersion: 1 });
+  if (method === 'session/new') reply({ sessionId: 'conflict' });
+  if (method === 'session/prompt') {
+    console.log(JSON.stringify({ jsonrpc: '2.0', method: 'session/update',
+      params: { sessionId: 'conflict', update: { sessionUpdate: 'agent_message_chunk', text: 'Ready' } } }));
+    reply({ stopReason: 'end_turn', proposedRuns: [{ name: 'first', seed: 1 }], summary: ${JSON.stringify(summary)} });
+  }
+});`);
+  const binary = { executablePath: process.execPath, args: [script] };
+  for (const adapter of [new AntigravityAcpAdapter(binary),
+    new GenericAcpAdapter({ ...binary, provider: { id: 'mock', label: 'Mock' } })]) {
+    const result = await adapter.runTurn({
+      worktreeDir: root, statePacket: makeDummyPacket(), prompt: 'Propose', timeout: 10,
+      permissions: { mode: 'act', allow_execution: false, mutable_paths: [], immutable_paths: [] },
+    });
+    assert.equal(result.status, 'failed');
+    assert.match(result.summary, /conflicting/i);
+    assert.equal(result.proposedRuns, undefined);
+    assert.equal(result.proposedRunSpec, undefined);
   }
 });

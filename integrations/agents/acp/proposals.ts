@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
@@ -15,6 +16,13 @@ import {
   type ProposedRunSpecInput,
 } from '@mlstack/autonomy';
 import { AcpProtocolError } from '../antigravity/protocol.js';
+
+// Only fixed parser diagnostics can be shown to the user. Never include raw provider payloads.
+export class ProposalEnvelopeError extends AcpProtocolError {
+  constructor(message: string) {
+    super('invalid_response', message);
+  }
+}
 
 const SUPPORTED_IMAGE_MIME_TYPES = new Set([
   'image/png',
@@ -45,12 +53,13 @@ export function partitionProposedRuns(
   runs: readonly ProposedRunSpecInput[],
   maxProposedRuns?: number,
 ): { accepted: ProposedRunSpecInput[]; excess: ProposedRunSpecInput[] } {
-  if (!maxProposedRuns || maxProposedRuns <= 0 || runs.length <= maxProposedRuns) {
+  if (maxProposedRuns === undefined || runs.length <= maxProposedRuns) {
     return { accepted: [...runs], excess: [] };
   }
+  const limit = Math.max(0, maxProposedRuns);
   return {
-    accepted: runs.slice(0, maxProposedRuns),
-    excess: runs.slice(maxProposedRuns),
+    accepted: runs.slice(0, limit),
+    excess: runs.slice(limit),
   };
 }
 
@@ -61,19 +70,20 @@ export function partitionProposedRuns(
  * Ordinary prose and non-proposal code fences return an empty array.
  */
 export function extractProposedRunsFromText(text: string): ProposedRunSpecInput[] {
+  return parseProposalBlock(text) ?? [];
+}
+
+function parseProposalBlock(text: string): ProposedRunSpecInput[] | undefined {
   const fenceOpenings = text.match(/```mlstack-proposal\b/gi);
-  if (!fenceOpenings || fenceOpenings.length === 0) return [];
+  if (!fenceOpenings) return undefined;
   if (fenceOpenings.length > 1) {
-    throw new AcpProtocolError(
-      'invalid_response',
-      `Multiple proposal blocks are not allowed; expected exactly one, found ${fenceOpenings.length}.`,
-    );
+    throw new ProposalEnvelopeError('Multiple proposal blocks. Use one block with an array of runs.');
   }
   const match = /```mlstack-proposal[ \t]*\r?\n([\s\S]*?)```/i.exec(text);
   if (!match?.[1]) {
-    throw new AcpProtocolError('invalid_response', 'Incomplete proposal block: missing closing fence.');
+    throw new ProposalEnvelopeError('Incomplete proposal block: missing closing fence.');
   }
-  const invalid = new AcpProtocolError('invalid_response', 'Invalid proposal block');
+  const invalid = new ProposalEnvelopeError('Invalid proposal block');
   let parsed: unknown;
   try {
     parsed = JSON.parse(match[1]);
@@ -89,34 +99,24 @@ export function extractProposedRunsFromText(text: string): ProposedRunSpecInput[
   return runs;
 }
 
-/**
- * Resolve the proposal envelope from structured ACP fields and text fences.
- * When both structured data and text fences carry proposals, they must agree;
- * a conflict is rejected so no proposal silently overrides another.
- * Throws `AcpProtocolError('invalid_response', ...)` on conflicting envelopes
- * or when the text contains multiple/incomplete fences.
- */
+/** The legacy single proposal mirrors the first entry of a multi-run response. */
 export function resolveProposalEnvelope(
   structuredRuns: readonly ProposedRunSpecInput[] | undefined,
   structuredSpec: ProposedRunSpecInput | undefined,
   text: string,
+  summary?: string,
 ): ProposedRunSpecInput[] {
-  const textRuns = extractProposedRunsFromText(text);
-  const structured: ProposedRunSpecInput[] =
-    structuredRuns !== undefined
-      ? [...structuredRuns]
-      : structuredSpec !== undefined
-        ? [structuredSpec]
-        : [];
-  if (structured.length === 0) return textRuns;
-  if (textRuns.length === 0) return structured;
-  if (JSON.stringify(structured) !== JSON.stringify(textRuns)) {
-    throw new AcpProtocolError(
-      'invalid_response',
-      'Conflicting structured and text proposal envelopes; they must agree.',
-    );
+  const conflict = new ProposalEnvelopeError('Conflicting proposal envelopes');
+  if (structuredRuns && structuredSpec && !isDeepStrictEqual(structuredRuns[0], structuredSpec)) throw conflict;
+  let runs = structuredRuns ?? (structuredSpec ? [structuredSpec] : undefined);
+  for (const message of new Set([text, summary])) {
+    if (!message) continue;
+    const block = parseProposalBlock(message);
+    if (!block) continue;
+    if (runs && !isDeepStrictEqual(runs, block)) throw conflict;
+    runs = block;
   }
-  return structured;
+  return runs ? [...runs] : [];
 }
 
 /**
