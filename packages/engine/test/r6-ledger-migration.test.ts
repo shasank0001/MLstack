@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -738,7 +738,7 @@ test('R6-4: interrupted migration rolls back cleanly; backup restore retries to 
   assert.deepEqual(afterFailure.indexes.filter(n => n.startsWith('idx_')), [], 'no v3 indexes may survive');
   assert.deepEqual(preservedRows(afterFailure), preservedRows(preFailure), 'all existing rows/events must be untouched');
   assert.deepEqual(afterFailure.triggers, ['fail_v3_migration'], 'the injected trigger itself persists');
-  t.diagnostic(`journal_mode across interrupted migration: ${pristine.journal_mode} -> ${afterFailure.journal_mode} (the WAL switch happens before the migration transaction and persists; logical content is unchanged)`);
+  t.diagnostic(`journal_mode across interrupted migration: ${pristine.journal_mode} -> ${afterFailure.journal_mode} (logical content is unchanged)`);
 
   // Restore the clean backup and retry: the upgrade must complete cleanly.
   rmSync(root, { recursive: true, force: true });
@@ -1058,3 +1058,51 @@ test('M2 re-review: snapshot open on valid live-WAL ledger with absent -shm read
   assert.equal(existsSync(`${dstDbPath}-shm`), false, 'closing snapshot Store must NOT create .mlstack/ledger.db-shm');
   assertDirBytesEqual(filesBefore, dirBytes(dstState), 'closing snapshot Store must leave .mlstack byte-identical');
 });
+
+for (const phase of ['before', 'after'] as const) {
+  test(`R6-4: SIGKILL ${phase} migration commit preserves WAL evidence and permits one upgrade`, t => {
+    const root = makeRoot(t, 'mlstack-r6-crash-');
+    const fixture = buildSchema2Fixture(root);
+    const path = join(root, '.mlstack', 'ledger.db');
+    const db = new DatabaseSync(path);
+    db.exec('PRAGMA journal_mode=WAL');
+    db.close();
+    const original = snapshotLogical(path);
+    assert.equal(original.schema_version, '2');
+    assert.equal(original.journal_mode, 'wal');
+
+    // Intercept only in the disposable process. Force dirty pages into the WAL
+    // so the pre-commit crash exercises recovery of actual uncommitted frames.
+    const child = spawnSync(process.execPath, ['--input-type=module', '-e', `
+      import { DatabaseSync } from 'node:sqlite';
+      import { Store } from ${JSON.stringify(new URL('../store.js', import.meta.url).href)};
+      const exec = DatabaseSync.prototype.exec;
+      DatabaseSync.prototype.exec = function(sql) {
+        if (sql === 'BEGIN IMMEDIATE') exec.call(this, 'PRAGMA cache_size=1');
+        if (sql !== 'COMMIT') return exec.call(this, sql);
+        if (!this.prepare('SELECT 1 FROM migrations WHERE version=3').get()) {
+          throw new Error('Did not reach the v3 migration');
+        }
+        if (process.argv[2] === 'after') exec.call(this, sql);
+        process.kill(process.pid, 'SIGKILL');
+      };
+      new Store(process.argv[1]);
+    `, root, phase], { encoding: 'utf8', timeout: 15000 });
+    assert.equal(child.signal, 'SIGKILL', child.stderr);
+    assert.ok(readFileSync(path + '-wal').length > 32, 'expected WAL frames after crash');
+    const recovered = snapshotLogical(path);
+    assert.equal(recovered.schema_version, phase === 'before' ? '2' : '3');
+    assert.deepEqual(recovered.migrations.map(row => row[0]), phase === 'before' ? [] : [3]);
+    assert.deepEqual(recovered.indexes.filter(n => n.startsWith('idx_')), phase === 'before' ? [] : V3_INDEX_NAMES);
+    assert.deepEqual(preservedRows(recovered), preservedRows(original));
+
+    const retry = new Store(root);
+    try {
+      assert.equal(retry.project.id, fixture.projectId);
+      assert.equal(retry.getMeta('schema_version'), '3');
+    } finally { retry.close(); }
+    const final = snapshotLogical(path);
+    assert.deepEqual(final.migrations.map(row => row[0]), [3]);
+    assert.deepEqual(preservedRows(final), preservedRows(original));
+  });
+}
