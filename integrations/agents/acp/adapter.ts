@@ -41,10 +41,10 @@ import {
   type AcpProviderSpec,
 } from './presets.js';
 import {
-  extractProposedRunsFromText,
   extractValidatedImageAttachments,
   isProposedRunSpec,
   partitionProposedRuns,
+  resolveProposalEnvelope,
   saveTurnTranscript,
 } from './proposals.js';
 import { extractAcpSubagentSessionEvent, type SubagentSessionEvent } from './subagent.js';
@@ -802,9 +802,11 @@ export class GenericAcpAdapter implements AgentAdapter {
       }
 
       const combinedText = messageChunks.join('').trim() || promptRes.summary || '';
-      const extractedRuns =
-        promptRes.proposedRuns ??
-        (promptRes.proposedRunSpec ? [promptRes.proposedRunSpec] : extractProposedRunsFromText(combinedText));
+      const extractedRuns = resolveProposalEnvelope(
+        promptRes.proposedRuns,
+        promptRes.proposedRunSpec,
+        combinedText,
+      );
       const { accepted: limitedRuns, excess: excessRuns } = partitionProposedRuns(
         extractedRuns,
         request.maxProposedRuns,

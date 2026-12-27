@@ -12,9 +12,9 @@ import {
 } from '@mlstack/autonomy';
 import { buildAcpTurnPrompt } from './context.js';
 import {
-  extractProposedRunsFromText,
   isProposedRunSpec,
   partitionProposedRuns,
+  resolveProposalEnvelope,
 } from '../acp/proposals.js';
 import {
   classifyAcpFailure,
@@ -556,9 +556,11 @@ export class AntigravityAcpAdapter implements AgentAdapter {
         throw new AcpProtocolError('invalid_response', 'Invalid ACP prompt result');
       }
       const combinedText = messageChunks.join('').trim() || promptRes.summary || '';
-      const extractedRuns =
-        promptRes.proposedRuns ??
-        (promptRes.proposedRunSpec ? [promptRes.proposedRunSpec] : extractProposedRunsFromText(combinedText));
+      const extractedRuns = resolveProposalEnvelope(
+        promptRes.proposedRuns,
+        promptRes.proposedRunSpec,
+        combinedText,
+      );
       const { accepted: limitedRuns, excess: excessRuns } = partitionProposedRuns(
         extractedRuns,
         request.maxProposedRuns,

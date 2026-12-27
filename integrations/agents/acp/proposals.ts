@@ -56,13 +56,24 @@ export function partitionProposedRuns(
 
 /**
  * Extract fenced ```mlstack-proposal JSON blocks from an agent's final response text.
- * Throws `AcpProtocolError('invalid_response', ...)` if a proposal block is malformed.
+ * Throws `AcpProtocolError('invalid_response', ...)` if a proposal block is malformed,
+ * if multiple proposal fences are present, or if a fence is incomplete (no closing).
+ * Ordinary prose and non-proposal code fences return an empty array.
  */
 export function extractProposedRunsFromText(text: string): ProposedRunSpecInput[] {
-  if (!/```mlstack-proposal\b/i.test(text)) return [];
-  const match = /```mlstack-proposal\s*\n([\s\S]*?)```/i.exec(text);
+  const fenceOpenings = text.match(/```mlstack-proposal\b/gi);
+  if (!fenceOpenings || fenceOpenings.length === 0) return [];
+  if (fenceOpenings.length > 1) {
+    throw new AcpProtocolError(
+      'invalid_response',
+      `Multiple proposal blocks are not allowed; expected exactly one, found ${fenceOpenings.length}.`,
+    );
+  }
+  const match = /```mlstack-proposal[ \t]*\r?\n([\s\S]*?)```/i.exec(text);
+  if (!match?.[1]) {
+    throw new AcpProtocolError('invalid_response', 'Incomplete proposal block: missing closing fence.');
+  }
   const invalid = new AcpProtocolError('invalid_response', 'Invalid proposal block');
-  if (!match?.[1]) throw invalid;
   let parsed: unknown;
   try {
     parsed = JSON.parse(match[1]);
@@ -76,6 +87,36 @@ export function extractProposedRunsFromText(text: string): ProposedRunSpecInput[
       : [parsed];
   if (!Array.isArray(runs) || !runs.every(isProposedRunSpec)) throw invalid;
   return runs;
+}
+
+/**
+ * Resolve the proposal envelope from structured ACP fields and text fences.
+ * When both structured data and text fences carry proposals, they must agree;
+ * a conflict is rejected so no proposal silently overrides another.
+ * Throws `AcpProtocolError('invalid_response', ...)` on conflicting envelopes
+ * or when the text contains multiple/incomplete fences.
+ */
+export function resolveProposalEnvelope(
+  structuredRuns: readonly ProposedRunSpecInput[] | undefined,
+  structuredSpec: ProposedRunSpecInput | undefined,
+  text: string,
+): ProposedRunSpecInput[] {
+  const textRuns = extractProposedRunsFromText(text);
+  const structured: ProposedRunSpecInput[] =
+    structuredRuns !== undefined
+      ? [...structuredRuns]
+      : structuredSpec !== undefined
+        ? [structuredSpec]
+        : [];
+  if (structured.length === 0) return textRuns;
+  if (textRuns.length === 0) return structured;
+  if (JSON.stringify(structured) !== JSON.stringify(textRuns)) {
+    throw new AcpProtocolError(
+      'invalid_response',
+      'Conflicting structured and text proposal envelopes; they must agree.',
+    );
+  }
+  return structured;
 }
 
 /**
