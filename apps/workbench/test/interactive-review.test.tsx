@@ -49,3 +49,40 @@ test('Desktop launch review separates closing, refusing and approving one exact 
     env.restore();
   }
 });
+
+test('switching an interactive study to Act shows paths and preserves the draft until explicitly sent', async () => {
+  const env = installDom();
+  const { createRoot } = await import('react-dom/client');
+  const { default: AgentChat } = await import('../src/components/AgentChat.js');
+  const root = createRoot(env.host);
+  const actions: string[] = [];
+  const render = (path: string) => act(async () => root.render(<AgentChat
+    available acpMode="mock" acpDetail="Test" mode="discuss" onModeChange={mode => actions.push(mode)}
+    messages={[]} liveEvents={[]} draft="train a model" onDraftChange={() => actions.push('draft changed')}
+    busy={false} onSend={async () => { actions.push('sent'); }}
+    editScope={{ projectRoot: '/repo', study: 'Baseline', mutable: [path], immutable: ['eval.py'] }}
+  />));
+  const click = (name: string) => act(async () => {
+    const button = [...env.host.querySelectorAll('button')].find(b => b.textContent === name);
+    assert.ok(button && !button.disabled, name);
+    button.click();
+  });
+  try {
+    await render('train.py');
+    await click('Act');
+    const text = env.host.querySelector('[role="dialog"]')!.textContent!;
+    assert.match(text, /train\.py/);
+    assert.match(text, /eval\.py/);
+    await click('Cancel');
+    await click('Act');
+    await render('model.py');
+    assert.equal(env.host.querySelector('[role="dialog"]'), null);
+    assert.deepEqual(actions, []);
+    await click('Act');
+    await click('Switch to Act');
+    assert.deepEqual(actions, ['act']);
+  } finally {
+    await act(async () => root.unmount());
+    env.restore();
+  }
+});

@@ -1097,6 +1097,7 @@ export interface PreferenceAccess {
 
 export interface ChatPanelProps {
   memory?: PreferenceAccess;
+  editScope?: { projectRoot: string | null; study: string; mutable: string[]; immutable: string[] };
   renderLaunch?: (runId: string) => import('react').ReactNode;
   onProposeRun?: (proposal: ChatProposal) => Promise<void>;
   studyPreview?: {

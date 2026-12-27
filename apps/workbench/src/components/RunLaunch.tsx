@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react';
+import { reviewText } from '../approval-review.js';
 import { getDesktopBridge } from '../notifications.js';
 import type { PreparedLaunch, RunListItem } from '../types.js';
 import { ConfirmModal } from './ConfirmModal.js';
@@ -12,12 +13,6 @@ interface RunLaunchProps {
   prepare: () => Promise<PreparedLaunch | null>;
   dismiss: (prepared: PreparedLaunch, outcome: 'cancelled' | 'refused') => Promise<void>;
   launch: (prepared: PreparedLaunch) => Promise<void>;
-}
-
-// Show invisible and bidirectional characters explicitly in the approval text.
-function reviewText(value: unknown) {
-  return JSON.stringify(value, null, 2).replace(/[\p{Cf}\p{Zl}\p{Zp}]/gu, c =>
-    c.split('').map(unit => '\\u' + unit.charCodeAt(0).toString(16).padStart(4, '0')).join(''));
 }
 
 export function LaunchDetails({ binding }: Pick<PreparedLaunch, 'binding'>) {

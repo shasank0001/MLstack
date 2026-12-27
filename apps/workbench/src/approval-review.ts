@@ -53,3 +53,9 @@ export function reviewIssue(review: ApprovalReview, now = Date.now()): string | 
   }
   return null;
 }
+
+// Show invisible and bidirectional characters explicitly in the approval text.
+export function reviewText(value: unknown) {
+  return JSON.stringify(value, null, 2).replace(/[\p{Cf}\p{Zl}\p{Zp}]/gu, c =>
+    c.split('').map(unit => '\\u' + unit.charCodeAt(0).toString(16).padStart(4, '0')).join(''));
+}

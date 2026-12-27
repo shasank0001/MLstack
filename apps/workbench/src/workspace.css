@@ -3158,11 +3158,18 @@
 .attempt-limits legend { padding: 0 10px 0 0; font-weight: 600; }
 .attempt-fields {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 134px), 1fr));
   gap: 8px 14px;
 }
 .attempt-fields label { display: grid; gap: 4px; color: var(--text-secondary); }
-.attempt-fields :is(input, select) { width: 100%; min-width: 0; }
+.attempt-fields :is(input, select) { width: 100%; min-width: 0; height: 32px; }
+.attempt-fields input {
+  padding: 0 10px;
+  border-radius: var(--r-2);
+  background: var(--surface-alt);
+  border: 1px solid var(--border-strong);
+  font-variant-numeric: tabular-nums;
+}
 .attempt-limits small { color: var(--text-secondary); }
 .attempt-limits > small { display: block; margin: 7px 0; }
 .attempt-limits [role="alert"] { color: var(--warn-text); }
@@ -3207,6 +3214,7 @@
   border-top: 1px solid var(--border);
   padding: 7px 0;
 }
+.auto-activity li button { margin-left: 6px; }
 .auto-activity li > div { flex: 1 1 250px; min-width: 0; overflow-wrap: anywhere; }
 .auto-activity time { font: 11px var(--mono); color: var(--text-secondary); }
 .auto-activity label { display: flex; gap: 5px; align-items: center; }

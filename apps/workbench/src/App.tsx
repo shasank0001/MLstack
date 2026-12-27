@@ -2227,7 +2227,12 @@ function WorkspaceStage({
                 onDraftChange={updateDraft}
                 busy={currentChatBusy || remoteBusy}
                 onSend={handleSendChat}
-                memory={desktopChat && !remoteMonitor && thread ? api.memory : undefined}
+                memory={desktopChat && initialized && !remoteMonitor && thread ? api.memory : undefined}
+                editScope={page === 'Chat' && interactive ? {
+                  projectRoot: resolvedProjectRoot, study: selectedStudy.title,
+                  mutable: selectedStudy.config?.mutable_paths ?? [],
+                  immutable: selectedStudy.config?.immutable_paths ?? [],
+                } : undefined}
                 renderLaunch={desktopChat ? id => renderLaunch(id, true) : undefined}
                 onProposeRun={interactive && !busy ? async proposal => {
                   if (proposal.run_id) return inspect(proposal.run_id);

@@ -12,6 +12,8 @@ import type {
   ChatProposal,
   ChatPanelProps,
 } from '../types.js';
+import { reviewText } from '../approval-review.js';
+import { ConfirmModal } from './ConfirmModal.js';
 import { MemoryPicker } from './MemoryPicker.js';
 import { Copy, RichText } from './RichText.js';
 import { Disclosure } from './ui/Disclosure.js';
@@ -263,10 +265,10 @@ function Message() {
             <small>{proposal.run_id ? `Run · ${proposal.run_id}` : 'Save for review. Training requires Desktop approval.'}</small>
           </div>
           <div className="row">
-          <button type="button" className={proposal.run_id ? 'btn-ghost' : 'btn-primary'} onClick={() => void onPropose(proposal)}>
-            {proposal.run_id ? 'View run' : 'Propose run'}
-          </button>
-          {proposal.run_id && renderLaunch?.(proposal.run_id)}
+            <button type="button" className={proposal.run_id ? 'btn-ghost' : 'btn-primary'} onClick={() => void onPropose(proposal)}>
+              {proposal.run_id ? 'View run' : 'Propose run'}
+            </button>
+            {proposal.run_id && renderLaunch?.(proposal.run_id)}
           </div>
         </div>
         {(proposalPreview.command?.length || proposalPreview.metric || proposalPreview.timeout_seconds || proposalPreview.source_files?.length) && (
@@ -327,6 +329,31 @@ function StudyPreview({ title, baseline, recommended, inspect }: NonNullable<Cha
         </button>
       );
     })}
+  </>;
+}
+
+function ActModeButton({ scope, mode, onModeChange, busy }: {
+  scope: NonNullable<ChatPanelProps['editScope']>;
+} & Pick<ChatPanelProps, 'mode' | 'onModeChange' | 'busy'>) {
+  const [open, setOpen] = useState(false);
+  return <>
+    <button type="button" className="mode-seg-btn" data-mode-opt="act" aria-pressed={mode === 'act'}
+      aria-haspopup="dialog" title="Review Act permissions" disabled={busy} onClick={() => setOpen(true)}>Act</button>
+    <ConfirmModal open={open} title="Act permissions"
+      description="In Act, the agent can edit project files and propose runs. Launching a job requires separate approval."
+      onCancel={() => setOpen(false)} cancelLabel={mode === 'act' ? 'Close' : 'Cancel'}
+      confirmLabel={mode === 'act' ? undefined : 'Switch to Act'} confirmDisabled={busy} variant="warn"
+      onConfirm={() => { setOpen(false); onModeChange('act'); }}>
+      <div className="launch-details">
+        <dl>
+          <dt>Project</dt><dd>{scope.projectRoot ? reviewText(scope.projectRoot) : 'Current project'}</dd>
+          <dt>Study</dt><dd>{reviewText(scope.study)}</dd>
+          <dt>Editable</dt><dd>{scope.mutable.length ? reviewText(scope.mutable) : 'Project files outside protected paths'}</dd>
+          <dt>Protected</dt><dd>{reviewText(['.git/', '.mlstack/', ...scope.immutable])}</dd>
+        </dl>
+        <p>Act messages are saved to local history. Switching modes leaves your draft unsent.</p>
+      </div>
+    </ConfirmModal>
   </>;
 }
 
@@ -729,7 +756,10 @@ export default function AgentChat(props: ChatPanelProps) {
                 { id: 'discuss', label: 'Discuss', title: 'Discuss · read only' },
                 { id: 'plan', label: 'Plan', title: 'Plan · planning files' },
                 { id: 'act', label: 'Act', title: 'Act · runs need approval' },
-              ] as const).map(opt => (
+              ] as const).map(opt => opt.id === 'act' && props.editScope
+                ? <ActModeButton key={JSON.stringify([props.editScope, mode])} scope={props.editScope} mode={mode}
+                    busy={busy || Boolean(props.archived)} onModeChange={props.onModeChange} />
+                : (
                 <button
                   key={opt.id}
                   type="button"

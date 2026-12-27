@@ -70,7 +70,7 @@ export function MemoryPicker({ memory, onClose, onAttach, onChange }: Props) {
   const scopeLabel = shared ? 'All projects' : 'This project';
   const forgetting = editor?.action === 'forget';
   const end = offset + (page?.records.length ?? 0);
-  return <ConfirmModal open title={editor ? scopeLabel + (forgetting ? ' · Forget preference' : ' · Edit preference') : 'Saved preferences'}
+  return <ConfirmModal open title={editor ? scopeLabel + (forgetting ? ' · Forget preference' : editor.record ? ' · Edit preference' : ' · New preference') : 'Saved preferences'}
     description={forgetting
       ? 'This removes the saved value and its receipts. Earlier messages and external backups are unchanged.'
       : editor
@@ -86,7 +86,7 @@ export function MemoryPicker({ memory, onClose, onAttach, onChange }: Props) {
         {!editor && <button type="button" onClick={() => browse(scope, query, offset)}>Reload</button>}
       </div>}
       {editor ? forgetting ? <div><strong>{key}</strong><p>{text}</p></div> : <>
-        <label>Key<input maxLength={120} disabled={saving || !!editor.record} value={key}
+        <label>Key<input type="text" maxLength={120} disabled={saving || !!editor.record} value={key}
           onChange={e => setKey(e.target.value)} placeholder="training-environment" /></label>
         <label>Preference<textarea maxLength={4000} rows={6} disabled={saving} value={text}
           onChange={e => setText(e.target.value)} /></label>
