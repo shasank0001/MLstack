@@ -243,6 +243,8 @@ test('R6 Linux packaging: pack-cli helpers fail closed on source symlinks and el
   writeFileSync(join(staged, 'dist', 'p.js'), 'export * from "electron/main";\n');
   writeFileSync(join(staged, 'dist', 'q.cjs'), 'require("electron" + "/main");\n');
   writeFileSync(join(staged, 'dist', 'r.d.ts'), 'export type T = import("electron").BrowserWindow;\n');
+  writeFileSync(join(staged, 'dist', 't.js'), 'import(`electron/${1}`);\n');
+  writeFileSync(join(staged, 'dist', 'u.js'), 'require(`electron/${false}`);\n');
   writeFileSync(join(staged, 'dist', 's.js'), 'import(`electron/${"main"}`);\n');
   writeFileSync(join(staged, 'dist', 'clean.js'), 'export const ok = 42;\n');
 
@@ -250,7 +252,7 @@ test('R6 Linux packaging: pack-cli helpers fail closed on source symlinks and el
   assert.deepEqual(scan.electronNames, [], 'neutral filenames should not trigger filename check');
   assert.deepEqual(
     scan.electronImports.sort(),
-    ['dist/a.js', 'dist/b.js', 'dist/c.cjs', 'dist/d.js', 'dist/e.js', 'dist/f.js', 'dist/g.cjs', 'dist/h.js', 'dist/i.js', 'dist/j.js', 'dist/k.js', 'dist/l.js', 'dist/m.js', 'dist/n.js', 'dist/o.cjs', 'dist/p.js', 'dist/q.cjs', 'dist/r.d.ts', 'dist/s.js'],
+    ['dist/a.js', 'dist/b.js', 'dist/c.cjs', 'dist/d.js', 'dist/e.js', 'dist/f.js', 'dist/g.cjs', 'dist/h.js', 'dist/i.js', 'dist/j.js', 'dist/k.js', 'dist/l.js', 'dist/m.js', 'dist/n.js', 'dist/o.cjs', 'dist/p.js', 'dist/q.cjs', 'dist/r.d.ts', 'dist/s.js', 'dist/t.js', 'dist/u.js'],
     'AST scanner must catch all electron and electron-builder import/require/re-export/concat/import-type forms',
   );
 });

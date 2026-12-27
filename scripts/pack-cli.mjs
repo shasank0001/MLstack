@@ -135,7 +135,13 @@ function extractLiteralString(node) {
   if (ts.isTemplateExpression(unwrapped)) {
     let out = unwrapped.head.text;
     for (const span of unwrapped.templateSpans) {
-      const part = extractLiteralString(span.expression);
+      const expr = unwrapExpression(span.expression);
+      const part = ts.isNumericLiteral(expr) ? String(Number(expr.text))
+        : expr.kind === ts.SyntaxKind.TrueKeyword ? 'true'
+        : expr.kind === ts.SyntaxKind.FalseKeyword ? 'false'
+        : expr.kind === ts.SyntaxKind.NullKeyword ? 'null'
+        : ts.isBigIntLiteral(expr) ? String(BigInt(expr.text.slice(0, -1)))
+        : extractLiteralString(expr);
       if (part === null) return null;
       out += part + span.literal.text;
     }
