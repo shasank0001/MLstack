@@ -241,14 +241,17 @@ test('R6 Linux packaging: pack-cli helpers fail closed on source symlinks and el
   writeFileSync(join(staged, 'dist', 'n.js'), 'const pattern = /"/; import("electron");\n');
   writeFileSync(join(staged, 'dist', 'o.cjs'), 'require(("electron-builder"));\n');
   writeFileSync(join(staged, 'dist', 'p.js'), 'export * from "electron/main";\n');
+  writeFileSync(join(staged, 'dist', 'q.cjs'), 'require("electron" + "/main");\n');
+  writeFileSync(join(staged, 'dist', 'r.d.ts'), 'export type T = import("electron").BrowserWindow;\n');
+  writeFileSync(join(staged, 'dist', 's.js'), 'import(`electron/${"main"}`);\n');
   writeFileSync(join(staged, 'dist', 'clean.js'), 'export const ok = 42;\n');
 
   const scan = packMod.scanStagedPackage(staged);
   assert.deepEqual(scan.electronNames, [], 'neutral filenames should not trigger filename check');
   assert.deepEqual(
     scan.electronImports.sort(),
-    ['dist/a.js', 'dist/b.js', 'dist/c.cjs', 'dist/d.js', 'dist/e.js', 'dist/f.js', 'dist/g.cjs', 'dist/h.js', 'dist/i.js', 'dist/j.js', 'dist/k.js', 'dist/l.js', 'dist/m.js', 'dist/n.js', 'dist/o.cjs', 'dist/p.js'],
-    'AST scanner must catch all electron and electron-builder import/require/re-export forms including regex literals and parenthesized arguments',
+    ['dist/a.js', 'dist/b.js', 'dist/c.cjs', 'dist/d.js', 'dist/e.js', 'dist/f.js', 'dist/g.cjs', 'dist/h.js', 'dist/i.js', 'dist/j.js', 'dist/k.js', 'dist/l.js', 'dist/m.js', 'dist/n.js', 'dist/o.cjs', 'dist/p.js', 'dist/q.cjs', 'dist/r.d.ts', 'dist/s.js'],
+    'AST scanner must catch all electron and electron-builder import/require/re-export/concat/import-type forms',
   );
 });
 

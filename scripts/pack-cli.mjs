@@ -120,8 +120,26 @@ function unwrapExpression(node) {
 function extractLiteralString(node) {
   const unwrapped = unwrapExpression(node);
   if (!unwrapped) return null;
+  if (ts.isLiteralTypeNode(unwrapped)) {
+    return extractLiteralString(unwrapped.literal);
+  }
   if (ts.isStringLiteral(unwrapped) || ts.isNoSubstitutionTemplateLiteral(unwrapped)) {
     return unwrapped.text;
+  }
+  if (ts.isBinaryExpression(unwrapped) && unwrapped.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+    const left = extractLiteralString(unwrapped.left);
+    const right = extractLiteralString(unwrapped.right);
+    if (left !== null && right !== null) return left + right;
+    return null;
+  }
+  if (ts.isTemplateExpression(unwrapped)) {
+    let out = unwrapped.head.text;
+    for (const span of unwrapped.templateSpans) {
+      const part = extractLiteralString(span.expression);
+      if (part === null) return null;
+      out += part + span.literal.text;
+    }
+    return out;
   }
   return null;
 }
@@ -208,6 +226,12 @@ export function hasElectronImportOrRequire(source, filePath = 'staged.js') {
       node.moduleReference.expression
     ) {
       const spec = extractLiteralString(node.moduleReference.expression);
+      if (spec !== null && ELECTRON_SPECIFIER_RE.test(spec)) {
+        found = true;
+        return;
+      }
+    } else if (ts.isImportTypeNode(node)) {
+      const spec = extractLiteralString(node.argument);
       if (spec !== null && ELECTRON_SPECIFIER_RE.test(spec)) {
         found = true;
         return;
