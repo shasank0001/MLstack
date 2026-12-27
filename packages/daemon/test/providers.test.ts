@@ -178,6 +178,18 @@ test('daemon routes per-thread and per-study provider/model/effort selections wi
     const studyCfg = (await readStudyCfg.json()) as { config: { provider: string; model: string; effort: string } };
     assert.deepEqual(studyCfg.config, { provider: 'codex', model: 'gpt-5.4', effort: 'high' });
 
+    const limits = { maxTurns: 6, maxTransientRetries: 0, turnTimeoutSec: 300, waitOnPause: false };
+    const update = (patch: object) => fetch(`${daemon.url}/api/studies/${studyId}/agent-config`, {
+      method: 'POST', headers: { 'X-MLStack-Token': adminToken, 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    });
+    assert.equal((await update({ limits: { ...limits, maxTurns: 0 } })).status, 400);
+    assert.equal((await update({ limits })).status, 200);
+    const changed = await update({ effort: 'medium' });
+    assert.deepEqual((await changed.json() as { config: object }).config, { ...studyCfg.config, effort: 'medium', limits });
+    const reset = await update({ limits: null, effort: 'high' });
+    assert.deepEqual((await reset.json() as { config: object }).config, studyCfg.config);
+
     // Unknown provider fails closed (400)
     const badStudyCfg = await fetch(`${daemon.url}/api/studies/${studyId}/agent-config`, {
       method: 'POST',
@@ -337,9 +349,12 @@ test('History safely backs up and migrates workbench.sqlite from schema v2 to v3
   mkdirSync(repoDir, { recursive: true });
 
   try {
+    const limits = { maxTurns: 7, maxTransientRetries: 1, turnTimeoutSec: 210, waitOnPause: false };
     const history = new History(repoDir, 't'.repeat(32));
     try {
       assert.equal(history.warning, undefined);
+      const project = history.register(repoDir);
+      history.setStudyAgentConfig(project, 'study', { limits });
       const ver = Number(history.db.prepare('PRAGMA user_version').get()!.user_version);
       assert.equal(ver, 3);
       const backups = readdirSync(mlstackStateDir).filter(f => f.includes('.v2-') && f.endsWith('.bak'));
@@ -347,6 +362,12 @@ test('History safely backs up and migrates workbench.sqlite from schema v2 to v3
     } finally {
       history.db.close();
     }
+    const reopened = new History(repoDir, 's'.repeat(32));
+    try {
+      const project = reopened.projects()[0]!;
+      assert.deepEqual(reopened.getStudyAgentConfig(project, 'study').limits, limits);
+      assert.equal(reopened.getStudyAgentConfig(project, 'other').limits, undefined);
+    } finally { reopened.db.close(); }
   } finally {
     if (prevStateHome === undefined) delete process.env.XDG_STATE_HOME;
     else process.env.XDG_STATE_HOME = prevStateHome;

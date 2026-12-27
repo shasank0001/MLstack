@@ -1,3 +1,4 @@
+import { conflict } from '../history.js';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { DaemonAuthManager } from '../auth.js';
 import { decodeSegment, parseOptionalAgentConfigId, readJsonBody, sendJson } from '../http-utils.js';
@@ -188,7 +189,9 @@ export async function handleProviderRoutes(
         return true;
       }
       ctx.withReadStore(store => store.study(studyId));
+      if (body.limits !== undefined && ctx.history.warning) conflict('Study defaults require private storage');
       const saved = ctx.history.setStudyAgentConfig(ctx.project, studyId, {
+        limits: body.limits,
         ...(body.provider !== undefined ? { provider } : {}),
         ...(body.model !== undefined ? { model } : {}),
         ...(body.effort !== undefined ? { effort } : {}),

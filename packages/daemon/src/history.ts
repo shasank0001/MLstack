@@ -3,6 +3,7 @@ import { closeSync, lstatSync, mkdirSync, openSync, realpathSync } from 'node:fs
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { parseStudyLimits, type AutoModeLimits } from './auto-limits.js';
 import { publicText, type SafeUiTurnEvent } from './sanitize.js';
 import { isProcessAlive, readDaemonRuntimeFile } from './runtime-file.js';
 
@@ -196,6 +197,10 @@ function open(file: string) {
       study_id TEXT NOT NULL, attempt_id TEXT NOT NULL, provider TEXT NOT NULL,
       model TEXT, effort TEXT, PRIMARY KEY(project_id, study_id)
     )`);
+    const agentColumns = db.prepare('PRAGMA table_info(study_agent_config)').all();
+    if (!agentColumns.some(column => column.name === 'limits_v1')) {
+      db.exec('ALTER TABLE study_agent_config ADD COLUMN limits_v1 TEXT');
+    }
     const recoveryColumns = db.prepare('PRAGMA table_info(study_recovery_config)').all();
     if (!recoveryColumns.some(column => column.name === 'limits_v1')) {
       db.exec('ALTER TABLE study_recovery_config ADD COLUMN limits_v1 TEXT');
@@ -483,22 +488,23 @@ export class History {
   getStudyAgentConfig(
     p: Project,
     studyId: string,
-  ): { provider: string | null; model: string | null; effort: string | null } {
+  ): { provider: string | null; model: string | null; effort: string | null; limits?: AutoModeLimits } {
     const row = this.db
-      .prepare('SELECT provider, model, effort FROM study_agent_config WHERE project_id=? AND study_id=?')
-      .get(p.id, studyId) as { provider?: string | null; model?: string | null; effort?: string | null } | undefined;
+      .prepare('SELECT provider, model, effort, limits_v1 FROM study_agent_config WHERE project_id=? AND study_id=?')
+      .get(p.id, studyId) as { provider?: string | null; model?: string | null; effort?: string | null; limits_v1?: string | null } | undefined;
     return {
       provider: row?.provider ?? null,
       model: row?.model ?? null,
       effort: row?.effort ?? null,
+      ...(row?.limits_v1 != null ? { limits: parseStudyLimits(JSON.parse(row.limits_v1)) } : {}),
     };
   }
 
   setStudyAgentConfig(
     p: Project,
     studyId: string,
-    config: { provider?: string | null; model?: string | null; effort?: string | null },
-  ): { provider: string | null; model: string | null; effort: string | null } {
+    config: { provider?: string | null; model?: string | null; effort?: string | null; limits?: unknown },
+  ): { provider: string | null; model: string | null; effort: string | null; limits?: AutoModeLimits } {
     const clean = (raw: unknown): string | null => {
       if (raw === undefined || raw === null || raw === '') return null;
       if (typeof raw !== 'string') conflict('Invalid study agent selection');
@@ -511,15 +517,17 @@ export class History {
     const provider = config.provider !== undefined ? clean(config.provider) : prev.provider;
     const model = config.model !== undefined ? clean(config.model) : prev.model;
     const effort = config.effort !== undefined ? clean(config.effort) : prev.effort;
+    const limits = config.limits === undefined ? prev.limits :
+      config.limits === null ? undefined : parseStudyLimits(config.limits);
     this.db
       .prepare(
-        `INSERT INTO study_agent_config(project_id, study_id, provider, model, effort, updated)
-         VALUES(?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+        `INSERT INTO study_agent_config(project_id, study_id, provider, model, effort, limits_v1, updated)
+         VALUES(?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
          ON CONFLICT(project_id, study_id) DO UPDATE
-         SET provider=excluded.provider, model=excluded.model, effort=excluded.effort, updated=CURRENT_TIMESTAMP`,
+         SET provider=excluded.provider, model=excluded.model, effort=excluded.effort, limits_v1=excluded.limits_v1, updated=CURRENT_TIMESTAMP`,
       )
-      .run(p.id, studyId, provider, model, effort);
-    return { provider, model, effort };
+      .run(p.id, studyId, provider, model, effort, limits ? JSON.stringify(limits) : null);
+    return { provider, model, effort, ...(limits ? { limits } : {}) };
   }
 
   forget(p: Project) {

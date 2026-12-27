@@ -48,6 +48,7 @@ export interface ProvidersResponse {
 }
 
 export interface StudyAgentConfig {
+  limits?: AutoModeLimits | null;
   provider: string | null;
   model: string | null;
   effort: string | null;

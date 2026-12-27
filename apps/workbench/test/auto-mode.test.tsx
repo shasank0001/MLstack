@@ -13,7 +13,9 @@ test('shared Auto Mode controls require an agent for Start only', async () => {
   let starts = 0;
   let stops = 0;
   let submitted: unknown;
+  let saved: Partial<NonNullable<AutoModeBarProps['studyAgentConfig']>> = {};
   const props: AutoModeBarProps = {
+    onStudyAgentConfigChange: patch => { saved = patch; },
     agentAvailable: false, busy: false, steeringDraft: '', autoMode: null, slotPool: null,
     study: { id: 'a', title: 'A', hypothesis: 'test', mode: 'autonomous', status: 'active' },
     readiness: {
@@ -55,7 +57,9 @@ test('shared Auto Mode controls require an agent for Start only', async () => {
     props.projectId = 'other';
     await render();
     assert.equal(host.querySelector<HTMLInputElement>('[aria-label="Turn limit"]')!.value, '10');
+    assert.deepEqual(saved.limits, submitted);
     props.projectId = undefined;
+    props.studyAgentConfig = { provider: null, model: null, effort: null, ...saved };
     await render();
     assert.equal(host.querySelector<HTMLInputElement>('[aria-label="Turn limit"]')!.value, '5');
     props.agentAvailable = false;

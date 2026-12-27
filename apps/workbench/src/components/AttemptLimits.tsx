@@ -7,17 +7,6 @@ function valid(n: number, min: number, max: number) {
   return Number.isInteger(n) && n >= min && n <= max;
 }
 
-function load(key: string): AutoModeLimits {
-  try {
-    const data = JSON.parse(window.localStorage.getItem(key) ?? 'null');
-    if (data && valid(data.maxTurns, 1, 200) && valid(data.maxTransientRetries, 0, 3) &&
-        valid(data.turnTimeoutSec, 1, 3600) && typeof data.waitOnPause === 'boolean') {
-      return data;
-    }
-  } catch { /* Storage can be disabled. Starting with explicit limits still works. */ }
-  return defaults;
-}
-
 function draft(limits: AutoModeLimits) {
   return {
     turns: String(limits.maxTurns), retries: String(limits.maxTransientRetries),
@@ -26,10 +15,8 @@ function draft(limits: AutoModeLimits) {
 }
 
 // The parent is keyed by project and study. Never inherit an unsaved draft on navigation.
-export function useAttemptLimits(project: string | null, study?: string) {
-  const key = 'mlstack.auto.limits.v1.' + JSON.stringify([project, study]);
-  const [fields, setFields] = useState(() => draft(load(key)));
-  const [message, setMessage] = useState('');
+export function useAttemptLimits(saved?: AutoModeLimits | null) {
+  const [fields, setFields] = useState(() => draft(saved ?? defaults));
   const limits: AutoModeLimits = {
     maxTurns: Number(fields.turns), maxTransientRetries: Number(fields.retries),
     turnTimeoutSec: Number(fields.timeout), waitOnPause: fields.wait,
@@ -39,24 +26,17 @@ export function useAttemptLimits(project: string | null, study?: string) {
 
   function change(patch: Partial<typeof fields>) {
     setFields(prev => ({ ...prev, ...patch }));
-    setMessage('');
   }
-  function persist(reset: boolean) {
-    if (reset) change(draft(defaults));
-    try {
-      if (reset) window.localStorage.removeItem(key);
-      else window.localStorage.setItem(key, JSON.stringify(limits));
-      setMessage(reset ? 'Study defaults reset.' : 'Saved for this study on this device.');
-    } catch {
-      setMessage('Local storage unavailable. These limits apply to this start only.');
-    }
-  }
-
-  return { limits, invalid, fields, change, persist, message };
+  const dirty = Object.entries(limits).some(([key, value]) => (saved ?? defaults)[key as keyof AutoModeLimits] !== value);
+  return { limits, invalid, fields, change, dirty, saved };
 }
 
-export function AttemptLimits({ settings, busy }: { settings: ReturnType<typeof useAttemptLimits>; busy: boolean }) {
-  const { fields, change, persist, invalid, message } = settings;
+export function AttemptLimits({ settings, busy, onSave }: {
+  settings: ReturnType<typeof useAttemptLimits>;
+  busy: boolean;
+  onSave?: (limits: AutoModeLimits | null) => void;
+}) {
+  const { fields, change, invalid, limits, saved, dirty } = settings;
   return <fieldset className="attempt-limits" disabled={busy}>
     <legend>Next Auto Mode attempt</legend>
     <div className="attempt-fields">
@@ -83,10 +63,12 @@ export function AttemptLimits({ settings, busy }: { settings: ReturnType<typeof 
     </div>
     {invalid ? <small role="alert">Use whole numbers from 1 to 200 turns and 1 to 3,600 seconds.</small>
       : <small>Retries count toward the turn limit. The approved run and wall time budgets still apply.</small>}
-    <div className="row">
-      <button type="button" className="btn-compact" disabled={invalid} onClick={() => persist(false)}>Save study defaults</button>
-      <button type="button" className="btn-compact btn-ghost" onClick={() => persist(true)}>Reset defaults</button>
-      {message && <small role="status">{message}</small>}
-    </div>
+    {onSave && <div className="row">
+      <button type="button" className="btn-compact" disabled={invalid || !dirty}
+        onClick={() => onSave(limits)}>Save study defaults</button>
+      <button type="button" className="btn-compact btn-ghost" disabled={!saved && !dirty && !invalid}
+        onClick={() => { change(draft(defaults)); if (saved) onSave(null); }}>Reset defaults</button>
+      <small role="status">{dirty || invalid ? 'Unsaved changes' : saved ? 'Saved for this study' : 'Workbench defaults'}</small>
+    </div>}
   </fieldset>;
 }

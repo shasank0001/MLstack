@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { detectAvailableGpuIds } from '@mlstack/engine';
 import { readStudyAttempt, studyRecoveryStatus, type AutoModeEvent } from '@mlstack/autonomy';
+import { limit } from '../auto-limits.js';
 import { conflict } from '../history.js';
 import { decodeSegment, parseOptionalAgentConfigId, readJsonBody, sendJson } from '../http-utils.js';
 import { sanitizeAutoModeEvent } from '../sanitize.js';
@@ -68,14 +69,6 @@ export function recoverSupervisedStudy(ctx: ProjectRouteContext, studyId: string
   // A supervisor restart must not restart a stopped, cancelled or never-started study.
   if (!prior || prior.phase === 'stopped') return;
   startStudyController(ctx, studyId, { recover_attempt_id: prior.attempt_id });
-}
-
-function limit(value: unknown, name: string, min: number, max: number): number | undefined {
-  if (value === undefined) return;
-  if (typeof value !== 'number' || !Number.isInteger(value) || value < min || value > max) {
-    throw Object.assign(new Error(`${name} must be an integer from ${min} to ${max}`), { statusCode: 400 });
-  }
-  return value;
 }
 
 function startStudyController(ctx: ProjectRouteContext, studyId: string, body: Record<string, unknown>) {

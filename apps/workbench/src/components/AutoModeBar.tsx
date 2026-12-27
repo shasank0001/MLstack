@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { resolveAutoModeDisplay, type SteeringSubmitStatus } from '../state.js';
 import { providerModelKey, unavailableChoice } from '../provider-models.js';
 import type {
@@ -50,7 +50,7 @@ export interface AutoModeBarProps {
 }
 
 export const AutoModeBar: React.FC<AutoModeBarProps> = props =>
-  <StudyControls key={JSON.stringify([props.projectId, props.study?.id])} {...props} />;
+  <StudyControls key={JSON.stringify([props.projectId, props.study?.id, props.studyAgentConfig?.limits])} {...props} />;
 
 const StudyControls: React.FC<AutoModeBarProps> = ({
   projectId = null,
@@ -82,13 +82,9 @@ const StudyControls: React.FC<AutoModeBarProps> = ({
   onResume,
   onCancelRun,
 }) => {
-  const settings = useAttemptLimits(projectId, study?.id);
+  const settings = useAttemptLimits(studyAgentConfig?.limits);
   const progress = autoMode?.progress;
   const [cancelTargetRunId, setCancelTargetRunId] = useState<string | null>(null);
-
-  useEffect(() => {
-    setCancelTargetRunId(null);
-  }, [projectId, study?.id]);
 
   const handleSteerSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -319,7 +315,9 @@ const StudyControls: React.FC<AutoModeBarProps> = ({
         </div>
       )}
 
-      {study && onStartAutoMode && !display.isLoopActive && <AttemptLimits settings={settings} busy={busy} />}
+      {study && onStartAutoMode && !display.isLoopActive && <AttemptLimits settings={settings}
+        busy={busy || configStatus !== 'ready' || temporary}
+        onSave={onStudyAgentConfigChange && (limits => onStudyAgentConfigChange({ limits }))} />}
 
       {(budget || slotPool || progress) && (
         <div className="auto-kpi-bar budget-usage">
