@@ -56,6 +56,7 @@ import {
   opListStudies,
   opListStudyReports,
   opPauseStudy,
+  opPreflight,
   opPreviewRun,
   opPromoteCandidate,
   opProposeRun,
@@ -98,6 +99,7 @@ Global flags:
 Commands (read-only commands read .mlstack/ledger.db directly in WAL mode):
   mlctl init
   mlctl doctor [--project <dir>]
+  mlctl preflight [--project <dir>] [--study <id>] [--calibration-run <id>] [--propose-calibration] [--timeout <sec>] [--json]
   mlctl status [--study <id>]
   mlctl reconcile
   mlctl study create --title <t> --hypothesis <h> [--mode interactive|autonomous] [--config <json>] [--root-run <id>]
@@ -504,6 +506,8 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
       challenge: { type: 'string' },
       'remote-project': { type: 'string' },
       'remote-mlctl': { type: 'string' },
+      'propose-calibration': { type: 'boolean', default: false },
+      'calibration-run': { type: 'string' },
     },
   });
 
@@ -519,6 +523,17 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
       probeDaemon: ext.probeDaemonHealth,
     });
     return { code: 0, output: report };
+  }
+  if (cmd === 'preflight') {
+    const root = resolve(values.project ?? process.env.MLSTACK_PROJECT ?? process.cwd());
+    const calibrationTimeoutSec = parseIntFlag(values.timeout, '--timeout', 10);
+    const result = opPreflight(root, {
+      studyId: values.study,
+      proposeCalibration: values['propose-calibration'],
+      calibrationRunId: values['calibration-run'],
+      ...(calibrationTimeoutSec !== undefined ? { calibrationTimeoutSec } : {}),
+    });
+    return { code: 0, output: result };
   }
   if (cmd === 'auth') {
     if (sub === 'keygen') {

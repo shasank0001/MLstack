@@ -1,0 +1,495 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import {
+  approve,
+  approveAutonomousStudy,
+  captureRunArtifacts,
+  createAutonomousStudy,
+  createStudy,
+  evaluateCalibrationResult,
+  launch,
+  proposeCalibrationRun,
+  runExperimentPreflight,
+  saveCheckpoint,
+  Store,
+} from '@mlstack/engine';
+
+function initRepo(root: string): void {
+  execFileSync('git', ['init', '-b', 'main'], { cwd: root, stdio: 'ignore' });
+  execFileSync('git', ['config', 'user.email', 'r6@mlstack.local'], { cwd: root, stdio: 'ignore' });
+  execFileSync('git', ['config', 'user.name', 'MLStack R6'], { cwd: root, stdio: 'ignore' });
+  execFileSync('git', ['add', '.'], { cwd: root, stdio: 'ignore' });
+  execFileSync('git', ['commit', '-m', 'init'], { cwd: root, stdio: 'ignore' });
+}
+
+async function waitForTerminal(store: Store, runId: string, timeoutMs = 15_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const r = store.run(runId);
+    if (r.status !== 'active' && r.status !== 'approved' && r.status !== 'proposed') {
+      const j = store.jobFor(runId);
+      const finalized = !j?.finalization || Boolean(j.finalization.completed_at);
+      if (finalized && r.ingestion !== 'pending' && (r.status !== 'completed' || Boolean(r.capture || r.capture_error))) {
+        return;
+      }
+    }
+    await new Promise(res => setTimeout(res, 50));
+  }
+  throw new Error(`Timed out waiting for run ${runId}`);
+}
+
+test('R6 preflight detects Python, PyTorch, Lightning, Hugging Face Trainer, and Node entry points & evaluators', () => {
+  const fixtures: Array<{
+    label: string;
+    files: Record<string, string>;
+    expectedPath: string;
+    expectedFramework: string;
+    expectedEvalPath?: string;
+  }> = [
+    {
+      label: 'PyTorch',
+      files: {
+        'src/train.py': [
+          'import torch',
+          'import torch.nn as nn',
+          'batch_size = 64',
+          'epochs = 10',
+          'def train():',
+          '    loss.backward()',
+          '    optimizer.step()',
+          'if __name__ == "__main__":',
+          '    train()',
+        ].join('\n'),
+        'eval.py': 'def evaluate(): return 0.9\n',
+        'data/train.csv': 'x,y\n1,2\n',
+      },
+      expectedPath: 'src/train.py',
+      expectedFramework: 'pytorch',
+      expectedEvalPath: 'eval.py',
+    },
+    {
+      label: 'PyTorch Lightning',
+      files: {
+        'train.py': [
+          'import torch',
+          'import lightning.pytorch as L',
+          'class LitModel(L.LightningModule): pass',
+          'if __name__ == "__main__":',
+          '    trainer = L.Trainer(max_epochs=5)',
+          '    trainer.fit(LitModel())',
+        ].join('\n'),
+        'evaluate.py': 'print("eval")\n',
+      },
+      expectedPath: 'train.py',
+      expectedFramework: 'pytorch_lightning',
+      expectedEvalPath: 'evaluate.py',
+    },
+    {
+      label: 'Hugging Face Trainer',
+      files: {
+        'finetune.py': [
+          'from transformers import AutoModelForCausalLM, Trainer, TrainingArguments',
+          'args = TrainingArguments(output_dir="out", bf16=True, per_device_train_batch_size=8)',
+          'model = AutoModelForCausalLM.from_pretrained("gpt2")',
+          'trainer = Trainer(model=model, args=args)',
+          'if __name__ == "__main__":',
+          '    trainer.train()',
+        ].join('\n'),
+      },
+      expectedPath: 'finetune.py',
+      expectedFramework: 'huggingface_trainer',
+    },
+    {
+      label: 'Generic Python',
+      files: {
+        'main.py': [
+          'import argparse',
+          'def main():',
+          '    print("running")',
+          'if __name__ == "__main__":',
+          '    main()',
+        ].join('\n'),
+      },
+      expectedPath: 'main.py',
+      expectedFramework: 'python',
+    },
+    {
+      label: 'Node.js',
+      files: {
+        'train.mjs': [
+          'import { writeFileSync } from "node:fs";',
+          'console.log("MLSTACK_METRICS_JSONL_PATH");',
+        ].join('\n'),
+        'eval.mjs': 'export function score() { return 1; }\n',
+      },
+      expectedPath: 'train.mjs',
+      expectedFramework: 'node',
+      expectedEvalPath: 'eval.mjs',
+    },
+  ];
+
+  for (const fx of fixtures) {
+    const root = mkdtempSync(join(tmpdir(), 'mlstack-r6-preflight-fx-'));
+    try {
+      for (const [rel, content] of Object.entries(fx.files)) {
+        const full = join(root, rel);
+        mkdirSync(join(full, '..'), { recursive: true });
+        writeFileSync(full, content);
+      }
+
+      const report = runExperimentPreflight(root, { availableGpuIds: ['0'] });
+      assert.equal(report.read_only, true, `${fx.label}: must be read_only`);
+      assert.equal(report.safety.code_executed, false, `${fx.label}: must not execute code`);
+      assert.equal(report.safety.ledger_mutated, false, `${fx.label}: must not mutate ledger`);
+      assert.equal(existsSync(join(root, '.mlstack')), false, `${fx.label}: must not create .mlstack`);
+
+      assert.ok(report.recommended_entry_point, `${fx.label}: expected entry point`);
+      assert.equal(report.recommended_entry_point.path, fx.expectedPath, `${fx.label}: path`);
+      assert.equal(report.recommended_entry_point.framework, fx.expectedFramework, `${fx.label}: framework`);
+
+      if (fx.expectedEvalPath) {
+        const ev = report.evaluators.find(e => e.path === fx.expectedEvalPath);
+        assert.ok(ev, `${fx.label}: expected evaluator ${fx.expectedEvalPath}`);
+        assert.equal(ev.exists, true);
+        assert.equal(ev.hashable, true);
+        assert.match(ev.sha256 ?? '', /^[a-f0-9]{64}$/);
+        assert.equal(
+          report.entry_points.some(ep => ep.path === fx.expectedEvalPath),
+          false,
+          `${fx.label}: evaluator must not be listed as training entry point`,
+        );
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  }
+});
+
+test('R6 preflight skips secret files/dirs and rejects symlinks escaping project root', () => {
+  const root = mkdtempSync(join(tmpdir(), 'mlstack-r6-preflight-sec-'));
+  const outside = mkdtempSync(join(tmpdir(), 'mlstack-r6-preflight-out-'));
+  try {
+    writeFileSync(join(outside, 'evil_train.py'), 'import torch\nif __name__ == "__main__": pass\n');
+    writeFileSync(join(outside, 'secret_data.csv'), 'secret,val\n1,2\n');
+
+    writeFileSync(join(root, '.env'), 'API_KEY=super-secret-value\n');
+    writeFileSync(join(root, 'secrets.json'), '{"token": "never-expose"}\n');
+    writeFileSync(join(root, 'api_key.py'), 'SECRET = "12345"\n');
+    writeFileSync(join(root, 'id_rsa'), 'PRIVATE KEY\n');
+    writeFileSync(join(root, 'train.py'), 'import torch\nif __name__ == "__main__":\n    print("ok")\n');
+    writeFileSync(join(root, 'eval.py'), 'print("eval")\n');
+
+    // Escaping symlinks + in-project symlink
+    symlinkSync(join(outside, 'evil_train.py'), join(root, 'linked_train.py'));
+    symlinkSync(outside, join(root, 'linked_data'));
+    symlinkSync(join(root, 'train.py'), join(root, 'local_alias_train.py'));
+
+    const report = runExperimentPreflight(root, {
+      availableGpuIds: [],
+      datasetPaths: ['.env', 'linked_data'],
+      evaluatorPaths: ['.env', 'linked_train.py'],
+    });
+
+    // Secret files never leak into entry points, evaluators, or data access.
+    assert.ok(report.safety.secret_paths_skipped >= 4);
+    assert.equal(report.entry_points.some(e => e.path.includes('api_key') || e.path.includes('linked_train')), false);
+    assert.equal(report.entry_points.some(e => e.path === 'local_alias_train.py'), false);
+    assert.equal(report.recommended_entry_point?.path, 'train.py');
+
+    // Escaping symlinks explicitly rejected.
+    assert.ok(report.safety.rejected_symlinks.some(s => s.path === 'linked_train.py' && s.reason === 'symlink_escapes_root'));
+    assert.ok(report.safety.rejected_symlinks.some(s => s.path === 'linked_data' && s.reason === 'symlink_escapes_root'));
+    assert.ok(report.safety.skipped_symlinks.includes('local_alias_train.py'));
+
+    // Explicit secret & escaping dataset/evaluator paths fail safely.
+    assert.equal(report.data_access.status, 'fail');
+    const envData = report.data_access.items.find(i => i.path === '.env');
+    assert.equal(envData?.accessible, false);
+    assert.equal(envData?.kind, 'rejected');
+    const escapeData = report.data_access.items.find(i => i.path === 'linked_data');
+    assert.equal(escapeData?.accessible, false);
+    assert.equal(escapeData?.kind, 'rejected');
+
+    assert.equal(report.evaluator_integrity.status, 'fail');
+    const envEval = report.evaluators.find(e => e.path === '.env');
+    assert.equal(envEval?.hashable, false);
+    const escapeEval = report.evaluators.find(e => e.path === 'linked_train.py');
+    assert.equal(escapeEval?.hashable, false);
+
+    // Ensure secret contents never appear anywhere in serialized output.
+    const serialized = JSON.stringify(report);
+    assert.equal(serialized.includes('super-secret-value'), false);
+    assert.equal(serialized.includes('never-expose'), false);
+  } finally {
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    rmSync(outside, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test('R6 preflight is strictly read-only, labels heuristic estimates & uncertainty, reports study budget, and calibration draft requires separate approval', () => {
+  const root = mkdtempSync(join(tmpdir(), 'mlstack-r6-preflight-ro-'));
+  try {
+    writeFileSync(join(root, '.gitignore'), '.mlstack/\n');
+    writeFileSync(
+      join(root, 'train.mjs'),
+      "import { writeFileSync } from 'node:fs'; writeFileSync('EXECUTED.marker', 'must-never-run');\n",
+    );
+    writeFileSync(join(root, 'eval.mjs'), 'export const VERSION = 1;\n');
+    mkdirSync(join(root, 'data'), { recursive: true });
+    writeFileSync(join(root, 'data', 'val.jsonl'), '{"x":1}\n');
+
+    // 1. Uninitialized project: zero files created, zero code executed.
+    const uninitReport = runExperimentPreflight(root, {
+      availableGpuIds: ['0', '1'],
+      gpuInfo: [
+        { id: '0', name: 'RTX 4090', total_vram_mib: 24576 },
+        { id: '1', name: 'RTX 4090', total_vram_mib: 24576 },
+      ],
+    });
+    assert.equal(existsSync(join(root, 'EXECUTED.marker')), false, 'preflight must never execute project code');
+    assert.equal(existsSync(join(root, '.mlstack')), false, 'preflight must never create .mlstack');
+    assert.equal(uninitReport.device.mode, 'gpu');
+    assert.deepEqual(uninitReport.device.available_device_ids, ['0', '1']);
+    assert.equal(uninitReport.device.total_vram_mib, 24576);
+    assert.equal(uninitReport.data_access.status, 'pass');
+    assert.equal(uninitReport.budget, null);
+
+    // Labeled pre-calibration resource estimates.
+    assert.equal(uninitReport.resource_estimate.source, 'pre_calibration_heuristic');
+    assert.equal(uninitReport.resource_estimate.calibrated, false);
+    assert.equal(uninitReport.resource_estimate.uncertainty_level, 'high');
+    assert.ok(uninitReport.resource_estimate.assumptions.length >= 3);
+    assert.ok(uninitReport.resource_estimate.assumptions.some(a => a.toLowerCase().includes('pre-calibration')));
+    assert.ok(uninitReport.resource_estimate.estimated_wall_time_sec !== null);
+    assert.ok(uninitReport.resource_estimate.estimated_peak_vram_mib !== null);
+
+    // Calibration draft requires explicit approval and never auto-approves or launches.
+    assert.equal(uninitReport.calibration_draft.available, true);
+    assert.equal(uninitReport.calibration_draft.approval_required, true);
+    assert.equal(uninitReport.calibration_draft.auto_approved, false);
+    assert.equal(uninitReport.calibration_draft.auto_launched, false);
+    assert.equal(uninitReport.calibration_draft.approval_command, 'mlctl run approve <id> --dialog --launch');
+    assert.equal(uninitReport.calibration_draft.spec?.purpose, 'exploration');
+    assert.equal(uninitReport.calibration_draft.spec?.startup_check?.enabled, true);
+
+    // 2. With initialized Store + autonomous study: zero ledger mutation, reports budget & immutable digest.
+    initRepo(root);
+    const store = new Store(root);
+    try {
+      const study = createAutonomousStudy(store, {
+        title: 'R6 Preflight Study',
+        hypothesis: 'Test budget and preflight inspection',
+        command_template: [process.execPath, 'train.mjs'],
+        eval_command_template: [process.execPath, 'eval.mjs'],
+        metric: 'val_acc',
+        direction: 'maximize',
+        protocol: { dataset: 'data/val.jsonl', split: 'val', evaluation: 'eval.mjs' },
+        immutable_paths: ['eval.mjs'],
+        mutable_paths: ['train.mjs'],
+        max_runs: 8,
+        reserved_confirmations: 2,
+        max_wall_time_sec: 120,
+        max_total_wall_time_sec: 600,
+        sandbox: { mode: 'off' },
+      });
+      approveAutonomousStudy(store, study.id);
+
+      const runsBefore = store.runsForStudy(study.id).length;
+      const eventsBefore = store.latestEventSeq();
+
+      const studyReport = runExperimentPreflight(root, {
+        store,
+        studyId: study.id,
+        availableGpuIds: ['0'],
+      });
+
+      assert.equal(existsSync(join(root, 'EXECUTED.marker')), false);
+      assert.equal(store.runsForStudy(study.id).length, runsBefore, 'preflight must not add runs');
+      assert.equal(store.latestEventSeq(), eventsBefore, 'preflight must not emit events');
+      assert.equal(studyReport.evaluator_integrity.immutable_digest_verified, true);
+      assert.equal(studyReport.budget?.runs_remaining, 8);
+      assert.equal(studyReport.budget?.reserved_confirmations, 2);
+      assert.equal(studyReport.budget?.exploration_runs_remaining, 6);
+      assert.equal(studyReport.budget?.wall_time_remaining_sec, 600);
+      assert.deepEqual(studyReport.calibration_draft.spec?.command, [process.execPath, 'train.mjs']);
+      assert.equal(studyReport.calibration_draft.spec?.timeout_seconds, 60);
+
+      // 3. proposeCalibrationRun ALWAYS leaves run 'proposed' with NO approval and NO job,
+      // even when the study is an approved autonomous study!
+      const proposed = proposeCalibrationRun(store, study.id, { availableGpuIds: ['0'] });
+      assert.equal(proposed.status, 'proposed');
+      assert.equal(proposed.approved, false);
+      assert.equal(proposed.launched, false);
+      assert.equal(proposed.approval_required, true);
+      assert.equal(proposed.approval_command, `mlctl run approve ${proposed.run.id} --dialog --launch`);
+      assert.equal(proposed.run.status, 'proposed');
+      assert.equal(proposed.run.approved_at, null);
+      assert.equal(proposed.run.approval_digest, null);
+      assert.equal(proposed.run.annotations?.preflight_calibration, true);
+      assert.equal(store.jobFor(proposed.run.id), undefined, 'proposing calibration must create zero jobs');
+      assert.equal(existsSync(join(root, 'EXECUTED.marker')), false, 'proposing calibration must never execute code');
+    } finally {
+      store.close();
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test('R6 evaluateCalibrationResult verifies device, provenance, observed parameters, metrics, checkpoint capture, and calibrated estimates on a completed separately-approved run', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'mlstack-r6-calibration-eval-'));
+  const prevGpu = process.env.MLSTACK_GPU_IDS;
+  process.env.MLSTACK_GPU_IDS = 'none';
+  try {
+    writeFileSync(join(root, '.gitignore'), '.mlstack/\nckpt.bin\n');
+    mkdirSync(join(root, 'data'), { recursive: true });
+    writeFileSync(join(root, 'data', 'train.jsonl'), '{"id":1}\n{"id":2}\n');
+    writeFileSync(join(root, 'eval.mjs'), 'export const EVAL = "top1";\n');
+    writeFileSync(
+      join(root, 'train.mjs'),
+      [
+        "import { mkdirSync, writeFileSync } from 'node:fs';",
+        "import { dirname } from 'node:path';",
+        'if (process.env.MLSTACK_STARTUP_CHECK === "1" && process.env.MLSTACK_STARTUP_REPORT_PATH) {',
+        '  const report = {',
+        '    schema_version: 1,',
+        '    model: { arch: "tiny_cnn", width: 32 },',
+        '    optimizer: { name: "adamw", lr: 0.001 },',
+        '    scheduler: { name: "cosine" },',
+        '    parameters: { lr: 0.001, batch_size: 16 },',
+        '    batch_loss: 0.62,',
+        '    grad_norm: 1.15,',
+        '    estimated_vram_mib: 1024,',
+        '  };',
+        '  mkdirSync(dirname(process.env.MLSTACK_STARTUP_REPORT_PATH), { recursive: true });',
+        '  writeFileSync(process.env.MLSTACK_STARTUP_REPORT_PATH, JSON.stringify(report));',
+        '  process.exit(0);',
+        '}',
+        'const metricsPath = process.env.MLSTACK_METRICS_JSONL_PATH;',
+        'mkdirSync(dirname(metricsPath), { recursive: true });',
+        'const lines = [',
+        '  JSON.stringify({ name: "train_loss", step: 1, value: 0.61 }),',
+        '  JSON.stringify({ name: "val_loss", step: 1, value: 0.54 }),',
+        '  JSON.stringify({ name: "val_loss", step: 2, value: 0.42 }),',
+        '];',
+        'writeFileSync(metricsPath, lines.join("\\n") + "\\n");',
+        'writeFileSync("ckpt.bin", Buffer.from("calibration-checkpoint-weights-v1"));',
+      ].join('\n') + '\n',
+    );
+    initRepo(root);
+
+    const store = new Store(root);
+    try {
+      const study = createStudy(store, 'R6 Calibration Verification', 'Verify calibration workflow end-to-end');
+
+      // Propose calibration run (uses process.execPath via explicit override or detected node).
+      const proposed = proposeCalibrationRun(store, study.id, {
+        availableGpuIds: [],
+        calibrationTimeoutSec: 30,
+      });
+      assert.equal(proposed.run.status, 'proposed');
+      assert.equal(store.jobFor(proposed.run.id), undefined);
+
+      // An unapproved proposed run must fail evaluateCalibrationResult.
+      const preApprovalEval = evaluateCalibrationResult(store, proposed.run.id);
+      assert.equal(preApprovalEval.ready_for_baseline, false);
+      assert.equal(preApprovalEval.separately_approved, false);
+      assert.equal(preApprovalEval.status, 'failed');
+
+      // Separately approve and launch the calibration run.
+      approve(store, proposed.run.id);
+      launch(store, proposed.run.id);
+      await waitForTerminal(store, proposed.run.id);
+
+      // Register checkpoint and refresh capture so checkpoint integrity + manifest reference are verified.
+      const ckpt = saveCheckpoint(store, proposed.run.id, 2, 'ckpt.bin');
+      captureRunArtifacts(store, proposed.run.id, { refresh: true });
+
+      const calEval = evaluateCalibrationResult(store, proposed.run.id);
+      assert.equal(calEval.separately_approved, true);
+      assert.equal(calEval.ready_for_baseline, true);
+      assert.equal(calEval.status, 'verified');
+      assert.equal(calEval.summary.fail, 0);
+
+      // Device recorded
+      assert.equal(calEval.device.recorded, true);
+      assert.equal(calEval.device.mode, 'cpu');
+      assert.deepEqual(calEval.device.device_ids, []);
+
+      // Provenance & capture verified
+      assert.equal(calEval.inputs_and_provenance.provenance_present, true);
+      assert.match(calEval.inputs_and_provenance.source_digest ?? '', /^[a-f0-9]{64}$/);
+      assert.equal(calEval.inputs_and_provenance.capture_verified, true);
+
+      // Observed startup parameters verified
+      assert.equal(calEval.observed_parameters.startup_check_present, true);
+      assert.equal(calEval.observed_parameters.startup_check_status, 'verified');
+      assert.equal(calEval.observed_parameters.observed?.batch_loss, 0.62);
+      assert.equal(calEval.observed_parameters.observed?.estimated_vram_mib, 1024);
+
+      // Structured metrics ingested
+      assert.equal(calEval.metrics.ingestion, 'complete');
+      assert.equal(calEval.metrics.primary_metric, 'val_loss');
+      assert.equal(calEval.metrics.primary_final, 0.42);
+      assert.equal(calEval.metrics.evidence_state, 'verified');
+      assert.ok(calEval.metrics.point_count >= 3);
+
+      // Checkpoint capture verified
+      assert.equal(calEval.checkpoint_capture.checkpoints_present, true);
+      assert.equal(calEval.checkpoint_capture.total, 1);
+      assert.equal(calEval.checkpoint_capture.verified, 1);
+      assert.equal(calEval.checkpoint_capture.failed, 0);
+      assert.equal(calEval.checkpoint_capture.in_capture_manifest, true);
+
+      // Calibrated estimates replace heuristics and label their measured assumptions.
+      assert.equal(calEval.calibrated_estimate.source, 'calibrated_run');
+      assert.equal(calEval.calibrated_estimate.calibrated, true);
+      assert.equal(calEval.calibrated_estimate.calibration_run_id, proposed.run.id);
+      assert.ok(typeof calEval.calibrated_estimate.estimated_wall_time_sec === 'number');
+      assert.equal(calEval.calibrated_estimate.estimated_peak_vram_mib, 1024);
+      assert.ok(calEval.calibrated_estimate.assumptions.some(a => a.includes(proposed.run.id)));
+      assert.ok(calEval.calibrated_estimate.assumptions.some(a => a.includes('1024 MiB')));
+
+      // Preflight automatically picks up the completed calibration run and updates resource_estimate!
+      const postPreflight = runExperimentPreflight(root, {
+        store,
+        studyId: study.id,
+        availableGpuIds: [],
+        expectedFullRunMultiplier: 10,
+      });
+      assert.equal(postPreflight.resource_estimate.source, 'calibrated_run');
+      assert.equal(postPreflight.resource_estimate.calibrated, true);
+      assert.equal(postPreflight.resource_estimate.calibration_run_id, proposed.run.id);
+      assert.equal(postPreflight.resource_estimate.uncertainty_level, 'medium');
+      assert.ok(postPreflight.resource_estimate.assumptions.some(a => a.includes('10x')));
+      assert.equal(postPreflight.calibration_evaluation?.run_id, proposed.run.id);
+
+      // Mutating the captured immutable checkpoint must fail checkpoint verification!
+      const ckptAbs = join(root, ckpt.path);
+      chmodSync(ckptAbs, 0o600);
+      writeFileSync(ckptAbs, Buffer.from('corrupted-checkpoint-bytes'));
+      const tamperedEval = evaluateCalibrationResult(store, proposed.run.id);
+      assert.equal(tamperedEval.ready_for_baseline, false);
+      assert.equal(tamperedEval.checkpoint_capture.failed, 1);
+      assert.equal(tamperedEval.checkpoint_capture.items[0]?.state, 'changed');
+    } finally {
+      store.close();
+    }
+  } finally {
+    if (prevGpu === undefined) delete process.env.MLSTACK_GPU_IDS;
+    else process.env.MLSTACK_GPU_IDS = prevGpu;
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});

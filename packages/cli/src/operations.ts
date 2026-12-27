@@ -45,6 +45,7 @@ import {
   previewStudyContract,
   promoteCandidate,
   propose,
+  proposeCalibrationRun,
   proposeStudyUnlock,
   publishToSinks,
   readHead,
@@ -61,6 +62,7 @@ import {
   resumeStudy,
   revokeStudyGrant,
   runDirectory,
+  runExperimentPreflight,
   type SteerStudyOptions,
   saveCheckpoint,
   selectAssistedCandidate,
@@ -72,6 +74,7 @@ import {
   transitionStudyWorkflow,
   type ApplyStudyRunResult,
   type AttachStudyContractOptions,
+  type ExperimentPreflightReport,
   type ExperimentProposalPreview,
   type Job,
   type PreviewProposalOptions,
@@ -116,6 +119,106 @@ async function resolveOperationalConfirm(
 
 export function opInit(store: Store) {
   return { project: store.project, state_dir: store.state, ledger: store.dbPath };
+}
+
+export interface OpPreflightOptions {
+  studyId?: string;
+  proposeCalibration?: boolean;
+  calibrationRunId?: string;
+  datasetPaths?: string[];
+  evaluatorPaths?: string[];
+  calibrationTimeoutSec?: number;
+  expectedFullRunMultiplier?: number;
+  availableGpuIds?: string[];
+  env?: NodeJS.ProcessEnv;
+}
+
+export type OpPreflightResult =
+  | ExperimentPreflightReport
+  | (ExperimentPreflightReport & {
+      proposed_calibration: {
+        run: Run;
+        status: 'proposed';
+        approved: false;
+        launched: false;
+        approval_required: true;
+        approval_command: string;
+      };
+    });
+
+export function opPreflight(
+  projectRoot: string,
+  options: OpPreflightOptions = {},
+): OpPreflightResult {
+  const root = resolve(projectRoot);
+  const ledgerPath = join(root, '.mlstack', 'ledger.db');
+  const hasLedger = existsSync(ledgerPath);
+  if (options.proposeCalibration) {
+    if (!options.studyId || !options.studyId.trim()) {
+      throw new Error('--propose-calibration requires --study <study_id>');
+    }
+    if (!hasLedger) {
+      throw new Error('MLStack ledger not found (.mlstack/ledger.db). Initialize the project and create a study first.');
+    }
+    const store = new Store(root);
+    try {
+      const result = proposeCalibrationRun(store, options.studyId.trim(), {
+        calibrationRunId: options.calibrationRunId,
+        datasetPaths: options.datasetPaths,
+        evaluatorPaths: options.evaluatorPaths,
+        calibrationTimeoutSec: options.calibrationTimeoutSec,
+        expectedFullRunMultiplier: options.expectedFullRunMultiplier,
+        availableGpuIds: options.availableGpuIds,
+        env: options.env,
+      });
+      return {
+        ...result.preflight,
+        proposed_calibration: {
+          run: result.run,
+          status: result.status,
+          approved: result.approved,
+          launched: result.launched,
+          approval_required: result.approval_required,
+          approval_command: result.approval_command,
+        },
+      };
+    } finally {
+      store.close();
+    }
+  }
+
+  // Strictly read-only path: never create .mlstack/ or ledger.db if absent.
+  if (!hasLedger && (options.studyId || options.calibrationRunId)) {
+    throw new Error('MLStack ledger not found (.mlstack/ledger.db). Initialize the project and create a study first.');
+  }
+
+  if (hasLedger && (options.studyId || options.calibrationRunId)) {
+    const store = new Store(root, { readOnly: true });
+    try {
+      return runExperimentPreflight(root, {
+        store,
+        studyId: options.studyId,
+        calibrationRunId: options.calibrationRunId,
+        datasetPaths: options.datasetPaths,
+        evaluatorPaths: options.evaluatorPaths,
+        calibrationTimeoutSec: options.calibrationTimeoutSec,
+        expectedFullRunMultiplier: options.expectedFullRunMultiplier,
+        availableGpuIds: options.availableGpuIds,
+        env: options.env,
+      });
+    } finally {
+      store.close();
+    }
+  }
+
+  return runExperimentPreflight(root, {
+    datasetPaths: options.datasetPaths,
+    evaluatorPaths: options.evaluatorPaths,
+    calibrationTimeoutSec: options.calibrationTimeoutSec,
+    expectedFullRunMultiplier: options.expectedFullRunMultiplier,
+    availableGpuIds: options.availableGpuIds,
+    env: options.env,
+  });
 }
 
 export function opReconcile(store: Store) {
