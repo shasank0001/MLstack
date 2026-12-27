@@ -26,19 +26,27 @@
  * The script never leaves artifacts in the repository root.
  */
 
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import {
+  closeSync,
+  constants as fsConstants,
   cpSync,
   existsSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
+  openSync,
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
+  unlinkSync,
   writeFileSync,
+  writeSync,
 } from 'node:fs';
-import { dirname, join, relative, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 
@@ -87,13 +95,9 @@ function parseArgs(argv) {
 export const STRICT_SEMVER_RE =
   /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$/;
 
-// Detect electron static imports, dynamic imports, and CommonJS requires in staged file contents.
+// Detect electron / electron-builder static imports, side-effect imports, dynamic imports, and CommonJS requires.
 export const ELECTRON_IMPORT_RE =
-  /\bfrom\s+['"]electron['"]|\bimport\s*\(\s*['"]electron['"]|\brequire\s*\(\s*['"]electron['"]/;
-
-function sha256File(path) {
-  return createHash('sha256').update(readFileSync(path)).digest('hex');
-}
+  /\b(?:from\s+|import\s*\(\s*|import\s+|require\s*\(\s*)['"]electron(?:-builder)?(?:\/[^'"]*)?['"]/;
 
 function lstatOrNull(path) {
   try {
@@ -121,27 +125,136 @@ export function assertNoSymlinkPathComponents(targetPath, label) {
   }
 }
 
-export function assertNoSourceSymlinks(srcPath) {
-  const st = lstatSync(srcPath);
+export function assertNotSymlinkTarget(targetPath, label) {
+  const st = lstatOrNull(targetPath);
+  if (!st) return;
   if (st.isSymbolicLink()) {
-    throw new Error(`Refusing to pack source symlink: ${srcPath}`);
+    throw new Error(`Refusing to write ${label} through symlink: ${targetPath}`);
   }
   if (st.isDirectory()) {
-    for (const entry of readdirSync(srcPath)) {
-      assertNoSourceSymlinks(join(srcPath, entry));
+    throw new Error(`Refusing to overwrite directory for ${label}: ${targetPath}`);
+  }
+}
+
+export function writeFileAtomicNoFollow(targetPath, content, label) {
+  assertNoSymlinkPathComponents(dirname(targetPath), `${label} directory`);
+  assertNotSymlinkTarget(targetPath, label);
+
+  const buf = Buffer.isBuffer(content) ? content : Buffer.from(content, 'utf8');
+  const tmpPath = join(
+    dirname(targetPath),
+    `.${basename(targetPath)}.tmp-${process.pid}-${randomBytes(8).toString('hex')}`,
+  );
+  let fd = null;
+  let renamed = false;
+  try {
+    fd = openSync(
+      tmpPath,
+      fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY | fsConstants.O_NOFOLLOW,
+      0o600,
+    );
+    let offset = 0;
+    while (offset < buf.length) {
+      offset += writeSync(fd, buf, offset, buf.length - offset);
+    }
+    closeSync(fd);
+    fd = null;
+
+    assertNotSymlinkTarget(targetPath, label);
+    renameSync(tmpPath, targetPath);
+    renamed = true;
+  } finally {
+    if (fd !== null) {
+      try {
+        closeSync(fd);
+      } catch {
+        // Ignore close error during cleanup.
+      }
+    }
+    if (!renamed) {
+      try {
+        unlinkSync(tmpPath);
+      } catch {
+        // Ignore cleanup error if temp file was not created.
+      }
     }
   }
 }
 
-function copyFileStrict(src, dest) {
-  assertNoSourceSymlinks(src);
+function checkSourceAncestors(srcPath, baseRoot, { allowMissing = false } = {}) {
+  const base = resolve(baseRoot);
+  const target = resolve(srcPath);
+  const rel = relative(base, target);
+  if (rel === '..' || rel.startsWith('../') || rel.startsWith('..\\')) {
+    throw new Error(`Refusing to pack source outside root (${base}): ${target}`);
+  }
+  const baseStat = allowMissing ? lstatOrNull(base) : lstatSync(base);
+  if (!baseStat) return null;
+  if (baseStat.isSymbolicLink()) {
+    throw new Error(`Refusing to pack source symlink: ${base}`);
+  }
+  if (!rel) return baseStat;
+
+  const parts = rel.split(/[\\/]/).filter(Boolean);
+  let cur = base;
+  let lastStat = baseStat;
+  for (const part of parts) {
+    cur = join(cur, part);
+    const st = allowMissing ? lstatOrNull(cur) : lstatSync(cur);
+    if (!st) return null;
+    if (st.isSymbolicLink()) {
+      throw new Error(`Refusing to pack source symlink: ${cur}`);
+    }
+    lastStat = st;
+  }
+  return lastStat;
+}
+
+function walkSourceDescendants(dirPath) {
+  for (const entry of readdirSync(dirPath)) {
+    const childPath = join(dirPath, entry);
+    const st = lstatSync(childPath);
+    if (st.isSymbolicLink()) {
+      throw new Error(`Refusing to pack source symlink: ${childPath}`);
+    }
+    if (st.isDirectory()) {
+      walkSourceDescendants(childPath);
+    }
+  }
+}
+
+export function assertNoSourceSymlinks(srcPath, baseRoot = null) {
+  const resolvedSrc = resolve(srcPath);
+  const effectiveRoot =
+    baseRoot ??
+    (resolvedSrc === REPO_ROOT || resolvedSrc.startsWith(REPO_ROOT + '/') ? REPO_ROOT : null);
+
+  let st;
+  if (effectiveRoot) {
+    st = checkSourceAncestors(resolvedSrc, effectiveRoot, { allowMissing: false });
+  } else {
+    st = lstatSync(resolvedSrc);
+    if (st.isSymbolicLink()) {
+      throw new Error(`Refusing to pack source symlink: ${resolvedSrc}`);
+    }
+  }
+  if (st.isDirectory()) {
+    walkSourceDescendants(resolvedSrc);
+  }
+}
+
+function copyFileStrict(src, dest, baseRoot = null) {
+  assertNoSourceSymlinks(src, baseRoot);
   mkdirSync(dirname(dest), { recursive: true });
   cpSync(src, dest, { dereference: false });
 }
 
 function copyDirStrict(src, dest, options = {}) {
-  if (!lstatOrNull(src)) return false;
-  assertNoSourceSymlinks(src);
+  const existing = options.baseRoot
+    ? checkSourceAncestors(src, options.baseRoot, { allowMissing: true })
+    : lstatOrNull(src);
+  if (!existing) return false;
+  assertNoSourceSymlinks(src, options.baseRoot ?? null);
   cpSync(src, dest, {
     recursive: true,
     dereference: false,
@@ -224,19 +337,15 @@ const REQUIRED_STAGED_FILES = [
 // Main
 // ---------------------------------------------------------------------------
 
-async function main() {
-  const args = parseArgs(process.argv.slice(2));
-  if (args.help) {
-    process.stdout.write(HELP);
-    return;
-  }
-  if (!args.outDir || !args.outDir.trim() || /[\0\r\n]/.test(args.outDir)) {
+export async function packCli(options) {
+  const { outDir: rawOutDir, version: versionOverride = null, repoRoot: rawRepoRoot = REPO_ROOT } = options ?? {};
+  if (!rawOutDir || typeof rawOutDir !== 'string' || !rawOutDir.trim() || /[\0\r\n]/.test(rawOutDir)) {
     throw new Error('--out-dir is required and must be a valid directory path (refusing to write into repo root)');
   }
 
-  const outDir = resolve(args.outDir);
+  const outDir = resolve(rawOutDir);
   assertNoSymlinkPathComponents(outDir, '--out-dir');
-  const repoRoot = REPO_ROOT;
+  const repoRoot = resolve(rawRepoRoot);
   const realRepoRoot = realpathSync(repoRoot);
   if (
     outDir === repoRoot ||
@@ -247,26 +356,45 @@ async function main() {
     throw new Error(`--out-dir must be outside the repository root (got ${outDir})`);
   }
 
-  // Read root package.json for base metadata.
-  const rootPkg = readJson(join(repoRoot, 'package.json'));
-  const version = args.version ?? rootPkg.version;
+  // Read root package.json for base metadata (validating no symlink).
+  const rootPkgPath = join(repoRoot, 'package.json');
+  assertNoSourceSymlinks(rootPkgPath, repoRoot);
+  const rootPkg = readJson(rootPkgPath);
+  const version = versionOverride ?? rootPkg.version;
   if (!version || typeof version !== 'string' || !STRICT_SEMVER_RE.test(version)) {
     throw new Error(`Invalid --version (must be strict SemVer): ${version}`);
   }
 
-  // Verify dist/ exists (must be built before packing).
+  // Verify dist/ and required bin entries exist without symlinked ancestors.
   const distDir = join(repoRoot, 'dist');
-  if (!existsSync(join(distDir, 'cli.js')) || !existsSync(join(distDir, 'mlctl.js')) || !existsSync(join(distDir, 'mlstackd.js'))) {
+  const distStat = checkSourceAncestors(distDir, repoRoot, { allowMissing: true });
+  if (!distStat || !distStat.isDirectory()) {
     throw new Error('dist/ is missing built bin entries (cli.js, mlctl.js, mlstackd.js). Run `tsc` first.');
+  }
+  for (const requiredBin of ['cli.js', 'mlctl.js', 'mlstackd.js']) {
+    const binStat = checkSourceAncestors(join(distDir, requiredBin), repoRoot, { allowMissing: true });
+    if (!binStat || !binStat.isFile()) {
+      throw new Error('dist/ is missing built bin entries (cli.js, mlctl.js, mlstackd.js). Run `tsc` first.');
+    }
   }
 
   mkdirSync(outDir, { recursive: true });
 
-  // Stage into a temporary directory inside outDir.
-  const stageDir = join(outDir, `.stage-${version}-${process.pid}`);
+  // Fail closed early if any output target already exists as a symlink or directory.
+  const tarballName = `mlstack-${version}.tgz`;
+  const tarballPath = join(outDir, tarballName);
+  const shaPath = join(outDir, `${tarballName}.sha256`);
+  const manifestPath = join(outDir, `mlstack-${version}.manifest.json`);
+  assertNotSymlinkTarget(tarballPath, 'tarball');
+  assertNotSymlinkTarget(shaPath, 'sha256 sidecar');
+  assertNotSymlinkTarget(manifestPath, 'manifest');
+
+  // Stage into a unique owned temporary directory under tmpdir() (never inside outDir).
+  const stageDir = mkdtempSync(join(tmpdir(), 'mlstack-pack-stage-'));
   const pkgDir = join(stageDir, 'package');
-  rmSync(stageDir, { recursive: true, force: true });
+  const packOutDir = join(stageDir, 'pack-out');
   mkdirSync(pkgDir, { recursive: true });
+  mkdirSync(packOutDir, { recursive: true });
 
   const manifest = {
     name: rootPkg.name,
@@ -323,22 +451,22 @@ async function main() {
     const distSubdirs = ['src', 'workflows', 'integrations', 'apps'];
     for (const entry of distEntries) {
       const src = join(distDir, entry);
-      if (lstatOrNull(src)) {
-        copyFileStrict(src, join(pkgDir, 'dist', entry));
+      if (checkSourceAncestors(src, repoRoot, { allowMissing: true })) {
+        copyFileStrict(src, join(pkgDir, 'dist', entry), repoRoot);
         manifest.files.push(`dist/${entry}`);
       }
     }
     // Also copy .js.map files for the entry points.
     for (const entry of ['cli.js.map', 'mlctl.js.map', 'mlstackd.js.map', 'demo.js.map']) {
       const src = join(distDir, entry);
-      if (lstatOrNull(src)) {
-        copyFileStrict(src, join(pkgDir, 'dist', entry));
+      if (checkSourceAncestors(src, repoRoot, { allowMissing: true })) {
+        copyFileStrict(src, join(pkgDir, 'dist', entry), repoRoot);
       }
     }
     for (const subdir of distSubdirs) {
       const src = join(distDir, subdir);
-      if (lstatOrNull(src)) {
-        copyDirStrict(src, join(pkgDir, 'dist', subdir));
+      if (checkSourceAncestors(src, repoRoot, { allowMissing: true })) {
+        copyDirStrict(src, join(pkgDir, 'dist', subdir), { baseRoot: repoRoot });
         manifest.files.push(`dist/${subdir}/`);
       }
     }
@@ -346,8 +474,8 @@ async function main() {
     // 3. Copy root-level runtime directories and host integration templates.
     for (const dir of ROOT_DIRS) {
       const src = join(repoRoot, dir);
-      if (lstatOrNull(src)) {
-        copyDirStrict(src, join(pkgDir, dir), { excludePycache: dir === 'python' });
+      if (checkSourceAncestors(src, repoRoot, { allowMissing: true })) {
+        copyDirStrict(src, join(pkgDir, dir), { excludePycache: dir === 'python', baseRoot: repoRoot });
         manifest.files.push(`${dir}/`);
       } else {
         manifest.warnings.push(`Root directory ${dir}/ not found; skipping`);
@@ -355,17 +483,17 @@ async function main() {
     }
 
     const hostsSrc = join(repoRoot, 'integrations', 'hosts');
-    if (!lstatOrNull(hostsSrc)) {
+    if (!checkSourceAncestors(hostsSrc, repoRoot, { allowMissing: true })) {
       throw new Error(`Required host integration templates missing at ${hostsSrc}`);
     }
-    copyDirStrict(hostsSrc, join(pkgDir, 'integrations', 'hosts'));
+    copyDirStrict(hostsSrc, join(pkgDir, 'integrations', 'hosts'), { baseRoot: repoRoot });
     manifest.files.push('integrations/hosts/');
 
     // 4. Copy root-level files.
     for (const file of ROOT_FILES) {
       const src = join(repoRoot, file);
-      if (lstatOrNull(src)) {
-        copyFileStrict(src, join(pkgDir, file));
+      if (checkSourceAncestors(src, repoRoot, { allowMissing: true })) {
+        copyFileStrict(src, join(pkgDir, file), repoRoot);
         manifest.files.push(file);
       } else {
         manifest.warnings.push(`Root file ${file} not found; skipping`);
@@ -374,8 +502,8 @@ async function main() {
 
     // 5. Copy Workbench static frontend if built.
     const workbenchWebSrc = join(repoRoot, 'apps/workbench/dist/web');
-    if (lstatOrNull(workbenchWebSrc)) {
-      copyDirStrict(workbenchWebSrc, join(pkgDir, 'apps/workbench/dist/web'));
+    if (checkSourceAncestors(workbenchWebSrc, repoRoot, { allowMissing: true })) {
+      copyDirStrict(workbenchWebSrc, join(pkgDir, 'apps/workbench/dist/web'), { baseRoot: repoRoot });
       manifest.files.push('apps/workbench/dist/web/');
     } else {
       manifest.skipped.push('apps/workbench/dist/web/ (Workbench frontend not built; `mlctl ui` will be unavailable)');
@@ -388,9 +516,10 @@ async function main() {
       const srcDir = join(repoRoot, wp.dir);
       const destDir = join(nmDir, wp.name.replace('@mlstack/', ''));
       const wpPkgPath = join(srcDir, 'package.json');
-      if (!existsSync(wpPkgPath)) {
+      if (!checkSourceAncestors(wpPkgPath, repoRoot, { allowMissing: true })) {
         throw new Error(`Workspace package ${wp.name} missing package.json at ${wpPkgPath}`);
       }
+      assertNoSourceSymlinks(wpPkgPath, repoRoot);
       mkdirSync(destDir, { recursive: true });
 
       // Copy package.json, rewriting workspace deps to the staged version and
@@ -411,16 +540,18 @@ async function main() {
       writeFileSync(join(destDir, 'package.json'), JSON.stringify(stagedWpPkg, null, 2) + '\n');
 
       // Copy included subdirectories as real files, excluding test artifacts.
+      const included = [];
       for (const inc of wp.includes) {
         const incSrc = join(srcDir, inc);
-        if (lstatOrNull(incSrc)) {
+        if (checkSourceAncestors(incSrc, repoRoot, { allowMissing: true })) {
           const incDest = join(destDir, inc);
-          copyDirStrict(incSrc, incDest, { excludePycache: inc === 'python' });
+          copyDirStrict(incSrc, incDest, { excludePycache: inc === 'python', baseRoot: repoRoot });
           // Remove test directories from the bundled package.
           const testDir = join(incDest, 'test');
           if (existsSync(testDir)) {
             rmSync(testDir, { recursive: true, force: true });
           }
+          included.push(inc);
         } else {
           manifest.warnings.push(`${wp.name}: ${inc}/ not found; skipping`);
         }
@@ -428,7 +559,7 @@ async function main() {
       manifest.workspace_packages.push({
         name: wp.name,
         version,
-        includes: wp.includes.filter(inc => existsSync(join(srcDir, inc))),
+        includes: included,
       });
       manifest.files.push(`node_modules/${wp.name}/`);
     }
@@ -451,12 +582,8 @@ async function main() {
       throw new Error(`Staged package contains electron imports/requires (must be zero):\n${scan.electronImports.join('\n')}`);
     }
 
-    // 9. Create the tarball using npm pack from the staging directory.
-    const tarballName = `mlstack-${version}.tgz`;
-    const tarballPath = join(outDir, tarballName);
-    rmSync(tarballPath, { force: true });
-
-    execFileSync('npm', ['pack', '--pack-destination', outDir], {
+    // 9. Create the tarball using npm pack inside the owned staging directory.
+    execFileSync('npm', ['pack', '--pack-destination', packOutDir], {
       cwd: pkgDir,
       encoding: 'utf8',
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -464,46 +591,56 @@ async function main() {
 
     // npm pack names the tarball <name>-<version>.tgz
     const packedName = `${rootPkg.name}-${version}.tgz`;
-    const packedPath = join(outDir, packedName);
-    if (packedName !== tarballName && existsSync(packedPath)) {
-      execFileSync('mv', [packedPath, tarballPath]);
-    }
-    if (!existsSync(tarballPath)) {
-      throw new Error(`npm pack did not produce expected tarball at ${tarballPath}`);
+    const packedPath = join(packOutDir, packedName);
+    if (!existsSync(packedPath)) {
+      throw new Error(`npm pack did not produce expected tarball at ${packedPath}`);
     }
 
-    // 10. Compute SHA-256 and write sidecar files.
-    const digest = sha256File(tarballPath);
-    writeFileSync(join(outDir, `${tarballName}.sha256`), `${digest}  ${tarballName}\n`);
+    // 10. Compute SHA-256 and atomically write tarball + sidecars (no symlink traversal/overwrite).
+    const tarballBytes = readFileSync(packedPath);
+    const digest = createHash('sha256').update(tarballBytes).digest('hex');
 
     manifest.tarball = tarballName;
     manifest.tarball_path = tarballPath;
     manifest.sha256 = digest;
-    manifest.size_bytes = readFileSync(tarballPath).length;
-    writeFileSync(
-      join(outDir, `mlstack-${version}.manifest.json`),
-      JSON.stringify(manifest, null, 2) + '\n',
-    );
+    manifest.size_bytes = tarballBytes.length;
 
-    // Cleanup staging directory.
-    rmSync(stageDir, { recursive: true, force: true });
+    assertNotSymlinkTarget(tarballPath, 'tarball');
+    assertNotSymlinkTarget(shaPath, 'sha256 sidecar');
+    assertNotSymlinkTarget(manifestPath, 'manifest');
 
-    // Emit structured JSON result to stdout.
-    process.stdout.write(JSON.stringify({
+    writeFileAtomicNoFollow(tarballPath, tarballBytes, 'tarball');
+    writeFileAtomicNoFollow(shaPath, `${digest}  ${tarballName}\n`, 'sha256 sidecar');
+    writeFileAtomicNoFollow(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'manifest');
+
+    return {
       ok: true,
       tarball: tarballPath,
       version,
       sha256: digest,
       size_bytes: manifest.size_bytes,
-      manifest: join(outDir, `mlstack-${version}.manifest.json`),
+      manifest: manifestPath,
       workspace_packages: manifest.workspace_packages.map(p => p.name),
       skipped: manifest.skipped,
       warnings: manifest.warnings,
-    }) + '\n');
-  } catch (error) {
+    };
+  } finally {
     rmSync(stageDir, { recursive: true, force: true });
-    throw error;
   }
+}
+
+async function main() {
+  const args = parseArgs(process.argv.slice(2));
+  if (args.help) {
+    process.stdout.write(HELP);
+    return;
+  }
+  const result = await packCli({
+    outDir: args.outDir,
+    version: args.version,
+    repoRoot: REPO_ROOT,
+  });
+  process.stdout.write(JSON.stringify(result) + '\n');
 }
 
 const isEntrypoint = (() => {

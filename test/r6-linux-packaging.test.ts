@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -188,7 +189,8 @@ test('R6 Linux packaging: pack-cli rejects invalid --version and symlink --out-d
 
 test('R6 Linux packaging: pack-cli helpers fail closed on source symlinks and electron imports in file contents', async t => {
   const packMod = (await import(pathToFileURL(PACK_SCRIPT).href)) as {
-    assertNoSourceSymlinks: (srcPath: string) => void;
+    assertNoSourceSymlinks: (srcPath: string, baseRoot?: string | null) => void;
+    packCli: (options: { outDir: string; version?: string | null; repoRoot?: string }) => Promise<PackResult>;
     scanStagedPackage: (pkgDir: string) => {
       symlinks: string[];
       electronNames: string[];
@@ -218,22 +220,251 @@ test('R6 Linux packaging: pack-cli helpers fail closed on source symlinks and el
     /Refusing to pack source symlink/i,
   );
 
-  // 2. Staged file content scan must catch static import, dynamic import, and require of electron
+  // 2. H17c: Staged file content scan must catch static import, side-effect import,
+  //    dynamic import, subpath import, require of electron, AND electron-builder
   //    even when the filename does not contain "electron".
   const staged = join(sandbox, 'staged');
   mkdirSync(join(staged, 'dist'), { recursive: true });
   writeFileSync(join(staged, 'dist', 'a.js'), "import { app } from 'electron';\n");
   writeFileSync(join(staged, 'dist', 'b.js'), 'export const load = () => import("electron");\n');
   writeFileSync(join(staged, 'dist', 'c.cjs'), "const e = require('electron');\n");
+  writeFileSync(join(staged, 'dist', 'd.js'), "import 'electron';\n");
+  writeFileSync(join(staged, 'dist', 'e.js'), "import { build } from 'electron-builder';\n");
+  writeFileSync(join(staged, 'dist', 'f.js'), "import 'electron/main';\n");
+  writeFileSync(join(staged, 'dist', 'g.cjs'), "const eb = require('electron-builder/out/cli/cli');\n");
   writeFileSync(join(staged, 'dist', 'clean.js'), 'export const ok = 42;\n');
 
   const scan = packMod.scanStagedPackage(staged);
   assert.deepEqual(scan.electronNames, [], 'neutral filenames should not trigger filename check');
   assert.deepEqual(
     scan.electronImports.sort(),
-    ['dist/a.js', 'dist/b.js', 'dist/c.cjs'],
-    'content scanner must catch all electron import/require forms',
+    ['dist/a.js', 'dist/b.js', 'dist/c.cjs', 'dist/d.js', 'dist/e.js', 'dist/f.js', 'dist/g.cjs'],
+    'content scanner must catch all electron and electron-builder import/require forms',
   );
+});
+
+test('R6 Linux packaging (H17a): symlinked dist/ source ancestor is rejected before packing', async t => {
+  const packMod = (await import(pathToFileURL(PACK_SCRIPT).href)) as {
+    assertNoSourceSymlinks: (srcPath: string, baseRoot?: string | null) => void;
+    packCli: (options: { outDir: string; version?: string | null; repoRoot?: string }) => Promise<PackResult>;
+  };
+
+  const sandbox = mkdtempSync(join(tmpdir(), 'mlstack-pack-h17a-'));
+  t.after(() => rmSync(sandbox, { recursive: true, force: true }));
+
+  const fakeRepo = join(sandbox, 'repo');
+  const outsideDist = join(sandbox, 'outside-dist');
+  const outDir = join(sandbox, 'out');
+  mkdirSync(fakeRepo, { recursive: true });
+  mkdirSync(outsideDist, { recursive: true });
+  mkdirSync(outDir, { recursive: true });
+
+  writeFileSync(
+    join(fakeRepo, 'package.json'),
+    JSON.stringify({ name: 'mlstack', version: '2.0.0-rc.1' }, null, 2) + '\n',
+  );
+  writeFileSync(join(outsideDist, 'cli.js'), 'export {};\n');
+  writeFileSync(join(outsideDist, 'mlctl.js'), 'export {};\n');
+  writeFileSync(join(outsideDist, 'mlstackd.js'), 'export {};\n');
+  symlinkSync(outsideDist, join(fakeRepo, 'dist'));
+
+  // Direct ancestor validation on a regular file under a symlinked dist/ ancestor must fail.
+  assert.throws(
+    () => packMod.assertNoSourceSymlinks(join(fakeRepo, 'dist', 'cli.js'), fakeRepo),
+    /Refusing to pack source symlink/i,
+  );
+
+  // Full packCli must reject the symlinked dist/ ancestor before staging or packing.
+  await assert.rejects(
+    () => packMod.packCli({ outDir, repoRoot: fakeRepo }),
+    /Refusing to pack source symlink/i,
+  );
+  assert.deepEqual(readdirSync(outDir), [], 'outDir must remain empty when source ancestor symlink is rejected');
+});
+
+test('R6 Linux packaging (H17b): pre-existing symlinked tarball/checksum/manifest targets are rejected without touching sentinels', t => {
+  const sandbox = mkdtempSync(join(tmpdir(), 'mlstack-pack-h17b-'));
+  t.after(() => rmSync(sandbox, { recursive: true, force: true }));
+
+  const sentinelDir = join(sandbox, 'sentinels');
+  const outDir = join(sandbox, 'out');
+  mkdirSync(sentinelDir, { recursive: true });
+  mkdirSync(outDir, { recursive: true });
+
+  const cases = [
+    {
+      label: 'sha256 sidecar',
+      version: '2.0.0-rc.91',
+      linkName: 'mlstack-2.0.0-rc.91.tgz.sha256',
+      sentinelFile: join(sentinelDir, 'sentinel-sha.txt'),
+      sentinelContent: 'DO-NOT-OVERWRITE-SHA-SENTINEL\n',
+    },
+    {
+      label: 'manifest JSON',
+      version: '2.0.0-rc.92',
+      linkName: 'mlstack-2.0.0-rc.92.manifest.json',
+      sentinelFile: join(sentinelDir, 'sentinel-manifest.txt'),
+      sentinelContent: 'DO-NOT-OVERWRITE-MANIFEST-SENTINEL\n',
+    },
+    {
+      label: 'tarball',
+      version: '2.0.0-rc.93',
+      linkName: 'mlstack-2.0.0-rc.93.tgz',
+      sentinelFile: join(sentinelDir, 'sentinel-tgz.txt'),
+      sentinelContent: 'DO-NOT-OVERWRITE-TGZ-SENTINEL\n',
+    },
+  ];
+
+  for (const c of cases) {
+    writeFileSync(c.sentinelFile, c.sentinelContent);
+    const linkPath = join(outDir, c.linkName);
+    symlinkSync(c.sentinelFile, linkPath);
+
+    const res = spawnSync(
+      process.execPath,
+      [PACK_SCRIPT, '--out-dir', outDir, '--version', c.version],
+      { encoding: 'utf8', timeout: 60000, cwd: REPO_ROOT },
+    );
+
+    assert.notEqual(res.status, 0, `pack-cli must reject pre-existing symlinked ${c.label}`);
+    assert.match(res.stderr, /symlink/i, `stderr should explain symlink rejection for ${c.label}`);
+    assert.equal(
+      readFileSync(c.sentinelFile, 'utf8'),
+      c.sentinelContent,
+      `unrelated sentinel file behind ${c.label} symlink must remain untouched`,
+    );
+    assert.equal(
+      lstatSync(linkPath).isSymbolicLink(),
+      true,
+      `pre-existing ${c.label} symlink must not be replaced`,
+    );
+  }
+
+  // Ensure no temp or stage files were left behind in outDir.
+  const leftoverTmp = readdirSync(outDir).filter(name => name.startsWith('.'));
+  assert.deepEqual(leftoverTmp, [], 'no hidden temp or staging files may remain in outDir');
+});
+
+test('R6 Linux packaging (M4): verifier isolates child env from contaminated parent env vars', async t => {
+  const verifyMod = (await import(pathToFileURL(VERIFY_SCRIPT).href)) as {
+    Verifier: new (args: Record<string, unknown>) => {
+      homeDir: string;
+      xdgStateDir: string;
+      xdgConfigDir: string;
+      xdgCacheDir: string;
+      xdgDataDir: string;
+      tmpDir: string;
+      npmCacheDir: string;
+      npmUserConfigFile: string;
+      buildChildEnv: (overrides?: Record<string, string>) => Record<string, string>;
+    };
+  };
+
+  // 1. Unit check: buildChildEnv returns ONLY the minimal explicit allowlist.
+  const v = new verifyMod.Verifier({});
+  v.homeDir = '/tmp/isolated/home';
+  v.xdgStateDir = '/tmp/isolated/xdg-state';
+  v.xdgConfigDir = '/tmp/isolated/xdg-config';
+  v.xdgCacheDir = '/tmp/isolated/xdg-cache';
+  v.xdgDataDir = '/tmp/isolated/xdg-data';
+  v.tmpDir = '/tmp/isolated/tmp';
+  v.npmCacheDir = '/tmp/isolated/npm-cache';
+  v.npmUserConfigFile = '/tmp/isolated/npmrc';
+
+  const origNodeOpts = process.env.NODE_OPTIONS;
+  const origGrants = process.env.MLSTACK_GRANTS_DIR;
+  const origProject = process.env.MLSTACK_PROJECT;
+  const origNpmrc = process.env.npm_config_userconfig;
+  const origNpmUpper = process.env.NPM_CONFIG_PREFIX;
+  try {
+    process.env.NODE_OPTIONS = '--require /nonexistent';
+    process.env.MLSTACK_GRANTS_DIR = '/nonexistent/grants';
+    process.env.MLSTACK_PROJECT = '/nonexistent/proj';
+    process.env.npm_config_userconfig = '/nonexistent/npmrc';
+    process.env.NPM_CONFIG_PREFIX = '/nonexistent/prefix';
+
+    const childEnv = v.buildChildEnv();
+    assert.deepEqual(
+      Object.keys(childEnv).sort(),
+      [
+        'HOME',
+        'LANG',
+        'LC_ALL',
+        'PATH',
+        'TMPDIR',
+        'XDG_CACHE_HOME',
+        'XDG_CONFIG_HOME',
+        'XDG_DATA_HOME',
+        'XDG_STATE_HOME',
+        'npm_config_cache',
+        'npm_config_userconfig',
+      ],
+      'child env must contain only the minimal explicit allowlist',
+    );
+    assert.equal(childEnv.NODE_OPTIONS, undefined);
+    assert.equal(childEnv.MLSTACK_GRANTS_DIR, undefined);
+    assert.equal(childEnv.MLSTACK_PROJECT, undefined);
+    assert.equal(childEnv.NPM_CONFIG_PREFIX, undefined);
+    assert.equal(childEnv.npm_config_userconfig, '/tmp/isolated/npmrc');
+  } finally {
+    if (origNodeOpts === undefined) delete process.env.NODE_OPTIONS;
+    else process.env.NODE_OPTIONS = origNodeOpts;
+    if (origGrants === undefined) delete process.env.MLSTACK_GRANTS_DIR;
+    else process.env.MLSTACK_GRANTS_DIR = origGrants;
+    if (origProject === undefined) delete process.env.MLSTACK_PROJECT;
+    else process.env.MLSTACK_PROJECT = origProject;
+    if (origNpmrc === undefined) delete process.env.npm_config_userconfig;
+    else process.env.npm_config_userconfig = origNpmrc;
+    if (origNpmUpper === undefined) delete process.env.NPM_CONFIG_PREFIX;
+    else process.env.NPM_CONFIG_PREFIX = origNpmUpper;
+  }
+
+  // 2. End-to-end check: run full verifier in a subprocess whose own process.env is
+  //    contaminated with NODE_OPTIONS='--require /nonexistent', MLSTACK_GRANTS_DIR,
+  //    MLSTACK_PROJECT, and npm_config_userconfig before verifier main() executes.
+  //    Every child process spawned by the verifier (npm, mlstack, mlctl, mlstackd, node)
+  //    would fail immediately if any of these leaked into child env.
+  const outDir = mkdtempSync(join(tmpdir(), 'mlstack-verify-m4-'));
+  t.after(() => rmSync(outDir, { recursive: true, force: true }));
+
+  const v1 = pack(outDir);
+  assert.equal(v1.ok, true);
+
+  const contaminatedEnv = {
+    NODE_OPTIONS: '--require /nonexistent',
+    NODE_PATH: '/nonexistent/node_path',
+    MLSTACK_GRANTS_DIR: '/nonexistent/grants',
+    MLSTACK_PROJECT: '/nonexistent/proj',
+    MLSTACK_PYTHON_DIR: '/nonexistent/python',
+    npm_config_userconfig: '/nonexistent/npmrc',
+    NPM_CONFIG_PREFIX: '/nonexistent/prefix',
+  };
+
+  const res = spawnSync(
+    process.execPath,
+    [
+      '--input-type=module',
+      '-e',
+      [
+        'Object.assign(process.env, JSON.parse(process.argv[1]));',
+        'const mod = await import(process.argv[2]);',
+        'await mod.main(process.argv.slice(3));',
+      ].join(' '),
+      JSON.stringify(contaminatedEnv),
+      pathToFileURL(VERIFY_SCRIPT).href,
+      '--tarball',
+      v1.tarball,
+    ],
+    {
+      encoding: 'utf8',
+      timeout: 300000,
+      cwd: REPO_ROOT,
+    },
+  );
+  assert.ifError(res.error);
+  assert.equal(res.status, 0, `Verifier failed under contaminated parent env: ${res.stderr}\n${res.stdout}`);
+  const report = JSON.parse(res.stdout) as VerifyReport;
+  assert.equal(report.ok, true, `Verifier report not ok under contaminated parent env: ${report.error ?? 'unknown'}`);
 });
 
 test('R6 Linux packaging: verifier preserves unrelated sentinel file in --work-dir across both successful and failed runs', t => {

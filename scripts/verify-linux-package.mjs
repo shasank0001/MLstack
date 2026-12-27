@@ -39,10 +39,12 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
 
 const HELP = `Usage:
   node scripts/verify-linux-package.mjs --tarball <path> [options]
@@ -210,7 +212,7 @@ function assertEqualSnapshot(label, expected, actual) {
 // Verification context
 // ---------------------------------------------------------------------------
 
-class Verifier {
+export class Verifier {
   constructor(args) {
     this.args = args;
     this.report = {
@@ -233,22 +235,29 @@ class Verifier {
     this.homeDir = null;
     this.xdgStateDir = null;
     this.xdgConfigDir = null;
+    this.xdgCacheDir = null;
+    this.xdgDataDir = null;
+    this.tmpDir = null;
     this.npmCacheDir = null;
+    this.npmUserConfigFile = null;
     this.installedVersion = null;
     this.capturedIds = null;
   }
 
   buildChildEnv(overrides = {}) {
-    const env = { ...process.env };
-    delete env.NODE_PATH;
-    delete env.MLSTACK_PROJECT;
-    delete env.MLSTACK_PYTHON_DIR;
-    delete env.MLSTACK_WORKER_SCRIPT;
-    delete env.MLSTACK_SINK_RUNNER;
-    env.HOME = this.homeDir;
-    env.XDG_STATE_HOME = this.xdgStateDir;
-    env.XDG_CONFIG_HOME = this.xdgConfigDir;
-    env.npm_config_cache = this.npmCacheDir;
+    const env = {
+      PATH: process.env.PATH ?? '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
+      HOME: this.homeDir,
+      XDG_STATE_HOME: this.xdgStateDir,
+      XDG_CONFIG_HOME: this.xdgConfigDir,
+      XDG_CACHE_HOME: this.xdgCacheDir,
+      XDG_DATA_HOME: this.xdgDataDir,
+      TMPDIR: this.tmpDir,
+      LANG: process.env.LANG || 'C.UTF-8',
+      LC_ALL: process.env.LC_ALL || 'C.UTF-8',
+      npm_config_cache: this.npmCacheDir,
+      npm_config_userconfig: this.npmUserConfigFile,
+    };
     return { ...env, ...overrides };
   }
 
@@ -492,8 +501,8 @@ function buildImportFixture() {
 // Main verification flow
 // ---------------------------------------------------------------------------
 
-async function main() {
-  const args = parseArgs(process.argv.slice(2));
+export async function main(argv = process.argv.slice(2)) {
+  const args = parseArgs(argv);
   if (args.help) {
     process.stdout.write(HELP);
     return;
@@ -539,14 +548,22 @@ async function main() {
   v.homeDir = join(v.ownedRunDir, 'home');
   v.xdgStateDir = join(v.ownedRunDir, 'xdg-state');
   v.xdgConfigDir = join(v.ownedRunDir, 'xdg-config');
+  v.xdgCacheDir = join(v.ownedRunDir, 'xdg-cache');
+  v.xdgDataDir = join(v.ownedRunDir, 'xdg-data');
+  v.tmpDir = join(v.ownedRunDir, 'tmp');
   v.npmCacheDir = join(v.ownedRunDir, 'npm-cache');
+  v.npmUserConfigFile = join(v.ownedRunDir, 'npmrc');
   mkdirSync(v.prefixDir, { recursive: true });
   mkdirSync(v.unrelatedCwd, { recursive: true });
   mkdirSync(v.projectDir, { recursive: true });
   mkdirSync(v.homeDir, { recursive: true });
   mkdirSync(v.xdgStateDir, { recursive: true });
   mkdirSync(v.xdgConfigDir, { recursive: true });
+  mkdirSync(v.xdgCacheDir, { recursive: true });
+  mkdirSync(v.xdgDataDir, { recursive: true });
+  mkdirSync(v.tmpDir, { recursive: true });
   mkdirSync(v.npmCacheDir, { recursive: true });
+  writeFileSync(v.npmUserConfigFile, '', { mode: 0o600 });
 
   if (args.workDir) {
     v.report.base_work_dir = baseWorkDir;
@@ -1269,7 +1286,18 @@ async function main() {
   }
 }
 
-main().catch(error => {
-  process.stderr.write(`verify-linux-package: ${error instanceof Error ? error.message : String(error)}\n`);
-  process.exitCode = 1;
-});
+const isEntrypoint = (() => {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+})();
+
+if (isEntrypoint) {
+  main().catch(error => {
+    process.stderr.write(`verify-linux-package: ${error instanceof Error ? error.message : String(error)}\n`);
+    process.exitCode = 1;
+  });
+}
