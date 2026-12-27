@@ -1,0 +1,608 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
+import {
+  applyRetentionPolicy,
+  captureRunArtifacts,
+  compare,
+  computeAndSaveDiagnostics,
+  createStudy,
+  freezeFinalists,
+  importExternalRun,
+  ingest,
+  propose,
+  runDirectory,
+  saveCheckpoint,
+  Store,
+  verifyCapture,
+  verifyCheckpointRef,
+  type Run,
+} from '@mlstack/engine';
+import type { RunSpec } from '@mlstack/contracts';
+
+interface FixtureRunOptions {
+  studyId: string;
+  name: string;
+  valLoss: number;
+  wallTimeSec?: number;
+  timeoutSec?: number;
+  seed?: number;
+  split?: string;
+  splitRole?: 'validation' | 'holdout' | 'test';
+  evaluation?: string;
+  purpose?: 'exploration' | 'confirmation';
+  parentRunId?: string;
+  checkpointRef?: RunSpec['checkpoint_ref'];
+  withCheckpoint?: boolean;
+  withCapture?: boolean;
+  status?: Run['status'];
+  startupCheckStatus?: 'verified' | 'unverified' | 'mismatch';
+  sourceDigest?: string;
+}
+
+function makeFixture(t: test.TestContext): { root: string; store: Store } {
+  const root = mkdtempSync(join(tmpdir(), 'mlstack-retention-'));
+  writeFileSync(join(root, 'train.py'), 'print("train")\n');
+  const store = new Store(root);
+  t.after(() => {
+    try { store.close(); } catch { /* Ignore. */ }
+    rmSync(root, { recursive: true, force: true });
+  });
+  return { root, store };
+}
+
+function createCompletedRun(store: Store, root: string, opts: FixtureRunOptions): Run {
+  const spec: RunSpec = {
+    name: opts.name,
+    command: ['python3', 'train.py'],
+    metric: 'val_loss',
+    direction: 'minimize',
+    protocol: {
+      dataset: 'cifar10-v1',
+      split: opts.split ?? 'val',
+      evaluation: opts.evaluation ?? 'top1',
+    },
+    timeout_seconds: opts.timeoutSec ?? 60,
+    ...(opts.seed !== undefined ? { seed: opts.seed } : {}),
+    ...(opts.splitRole !== undefined ? { split_role: opts.splitRole } : {}),
+    ...(opts.purpose !== undefined ? { purpose: opts.purpose } : {}),
+    ...(opts.parentRunId !== undefined ? { parent_run_id: opts.parentRunId } : {}),
+    ...(opts.checkpointRef !== undefined ? { checkpoint_ref: opts.checkpointRef } : {}),
+    ...(opts.startupCheckStatus !== undefined ? { startup_check: { enabled: true } } : {}),
+  };
+
+  const run = propose(store, opts.studyId, spec);
+  const dir = runDirectory(store, run.id);
+  mkdirSync(dir, { recursive: true });
+  const targetStatus = opts.status ?? 'completed';
+  run.status = targetStatus;
+  if (opts.parentRunId) run.parent_run_id = opts.parentRunId;
+  run.provenance = {
+    source_digest: opts.sourceDigest ?? 'a'.repeat(64),
+    files: ['train.py'],
+    git_commit: null,
+    git_dirty: false,
+    platform: process.platform,
+    captured_at: new Date().toISOString(),
+  };
+  if (opts.startupCheckStatus !== undefined) {
+    run.startup_check_report = {
+      schema_version: 1,
+      status: opts.startupCheckStatus,
+      checked_at: new Date().toISOString(),
+      mismatches: opts.startupCheckStatus === 'mismatch' ? [{ field: 'model', expected: 'a', observed: 'b', message: 'mismatch' }] : [],
+      unverified_fields: opts.startupCheckStatus === 'unverified' ? ['model'] : [],
+      error: null,
+    };
+  }
+  store.put('runs', run);
+
+  if (targetStatus === 'completed') {
+    writeFileSync(join(dir, 'metrics.json'), JSON.stringify({
+      schema_version: 1,
+      metrics: [
+        { name: 'train_loss', value: opts.valLoss + 0.1, step: 1 },
+        { name: 'val_loss', value: opts.valLoss, step: 2 },
+      ],
+    }));
+    ingest(store, run.id);
+    computeAndSaveDiagnostics(store, run.id);
+    if (opts.wallTimeSec !== undefined) {
+      const updated = store.run(run.id);
+      updated.summary_metrics = {
+        ...(updated.summary_metrics ?? { primary_final: opts.valLoss, primary_best: opts.valLoss }),
+        wall_time_sec: opts.wallTimeSec,
+      };
+      if (updated.diagnostics) {
+        updated.diagnostics = { ...updated.diagnostics, wall_time_sec: opts.wallTimeSec };
+      }
+      store.put('runs', updated);
+    }
+  }
+
+  if (opts.withCheckpoint !== false) {
+    const src = join(root, `ckpt-${run.id}.bin`);
+    writeFileSync(src, `checkpoint-bytes-${run.id}-${'x'.repeat(1024)}`);
+    saveCheckpoint(store, run.id, 2, src);
+    rmSync(src, { force: true });
+  }
+
+  if (opts.withCapture && targetStatus === 'completed') {
+    captureRunArtifacts(store, run.id, { refresh: true });
+  }
+
+  return store.run(run.id);
+}
+
+test('P0 #3: retention pins frozen finalist and original baseline against post-freeze protected imports (K=1, dry run + real prune)', t => {
+  const { root, store } = makeFixture(t);
+  const study = createStudy(store, 'Frozen Finalist Study', 'Protect frozen finalist');
+
+  const b0 = createCompletedRun(store, root, {
+    studyId: study.id, name: 'baseline', valLoss: 2.0, seed: 1, withCapture: true,
+  });
+  const s = store.study(study.id);
+  s.root_run_id = b0.id;
+  s.baseline_run_ids = [b0.id];
+  s.original_baseline_run_ids = [b0.id];
+  store.put('studies', s);
+
+  const c0 = createCompletedRun(store, root, {
+    studyId: study.id, name: 'finalist-c0', valLoss: 1.1, seed: 1, withCapture: true,
+    sourceDigest: 'b'.repeat(64),
+  });
+  const u0 = createCompletedRun(store, root, {
+    studyId: study.id, name: 'unpinned-u0', valLoss: 1.8, seed: 1, withCapture: true,
+    sourceDigest: 'c'.repeat(64),
+  });
+  const cBest = createCompletedRun(store, root, {
+    studyId: study.id, name: 'better-later', valLoss: 0.9, seed: 1, withCapture: true,
+    sourceDigest: 'd'.repeat(64),
+  });
+
+  // Mark study completed and freeze non-root run C0.
+  const completedStudy = store.study(study.id);
+  completedStudy.status = 'completed';
+  store.put('studies', completedStudy);
+  freezeFinalists(store, study.id, [c0.id]);
+
+  // Supply a later imported test record with better loss than everything.
+  importExternalRun(store, study.id, {
+    schema_version: 1,
+    name: 'post-freeze-test-import',
+    evidence_provenance: 'imported',
+    metric: 'val_loss',
+    direction: 'minimize',
+    protocol: { dataset: 'cifar10-v1', split: 'test', evaluation: 'top1' },
+    split_role: 'test',
+    seed: 1,
+    parent_run_id: c0.id,
+    metrics: [{ name: 'val_loss', value: 0.1, step: 2 }],
+    source_digest: c0.provenance!.source_digest,
+    checkpoint_sha256: c0.checkpoints![0]!.sha256,
+  });
+
+  // Dry run must keep C0, B0, cBest; prune only U0; and report protected reasons + bytes.
+  const dry = applyRetentionPolicy(store, study.id, { keepTopK: 1, dryRun: true });
+  assert.ok(!dry.pruned_checkpoints.includes(c0.id), 'frozen finalist C0 must not be pruned in dry run');
+  assert.ok(dry.kept_checkpoints.includes(c0.id));
+  assert.ok(dry.kept_checkpoints.includes(b0.id));
+  assert.ok(dry.pruned_checkpoints.includes(u0.id));
+  assert.ok(dry.protected_bytes > 0, 'dry run must report protected_bytes');
+  const c0Info = dry.protected_runs.find(p => p.run_id === c0.id);
+  assert.ok(c0Info, 'dry run must report protected_runs entry for C0');
+  assert.ok(c0Info.reasons.includes('frozen_finalist'), `expected frozen_finalist reason, got ${JSON.stringify(c0Info.reasons)}`);
+  assert.ok(c0Info.checkpoint_bytes > 0);
+  assert.ok(existsSync(resolve(root, u0.checkpoints![0]!.path)), 'dry run must not delete files');
+
+  // Real pruning.
+  const applied = applyRetentionPolicy(store, study.id, { keepTopK: 1, dryRun: false });
+  assert.ok(!applied.pruned_checkpoints.includes(c0.id));
+  assert.ok(applied.pruned_checkpoints.includes(u0.id));
+  assert.ok(applied.bytes_freed > 0);
+
+  // Every pinned reference and capture manifest must still verify.
+  for (const pinnedId of [b0.id, c0.id, cBest.id]) {
+    const pinned = store.run(pinnedId);
+    assert.equal(verifyCheckpointRef(store, pinned.checkpoints![0]!), 'verified', `checkpoint must verify for ${pinnedId}`);
+    assert.doesNotThrow(() => verifyCapture(store, pinned), `capture manifest must verify for ${pinnedId}`);
+  }
+
+  // Unpinned U0 is intentionally evicted; never certify absent bytes from stored digest.
+  const evictedU0 = store.run(u0.id);
+  assert.equal(verifyCheckpointRef(store, evictedU0.checkpoints![0]!), 'missing');
+  assert.throws(() => verifyCapture(store, evictedU0));
+  const eviction = evictedU0.annotations?.retention_eviction as Record<string, unknown> | undefined;
+  assert.ok(eviction, 'unpinned run must explicitly record retention_eviction metadata');
+  assert.equal(eviction.checkpoints_evicted, true);
+  assert.equal(eviction.reason, 'unpinned_retention_policy');
+});
+
+test('P0 #3: retention pins original baseline after promotion, nonwinning comparators, and declared confirmation cohorts', t => {
+  const { root, store } = makeFixture(t);
+  const study = createStudy(store, 'Comparators & Confirmation', 'Protect comparators and confirmation');
+
+  const origBase = createCompletedRun(store, root, {
+    studyId: study.id, name: 'orig-base', valLoss: 2.5, seed: 1, withCapture: true,
+  });
+  const winner = createCompletedRun(store, root, {
+    studyId: study.id, name: 'promoted-winner', valLoss: 0.7, seed: 1, withCapture: true,
+    sourceDigest: 'b'.repeat(64),
+  });
+  const nonwinningComparator = createCompletedRun(store, root, {
+    studyId: study.id, name: 'nonwinning-comparator', valLoss: 1.9, seed: 1, withCapture: true,
+    sourceDigest: 'c'.repeat(64),
+  });
+  const confParent = createCompletedRun(store, root, {
+    studyId: study.id, name: 'conf-parent', valLoss: 1.6, seed: 1, withCapture: true,
+    sourceDigest: 'd'.repeat(64),
+  });
+  const confSeed2 = createCompletedRun(store, root, {
+    studyId: study.id, name: 'conf-seed2', valLoss: 1.7, seed: 2, purpose: 'confirmation',
+    parentRunId: confParent.id, withCapture: true, sourceDigest: 'd'.repeat(64),
+  });
+  const unpinnedLoser = createCompletedRun(store, root, {
+    studyId: study.id, name: 'unpinned-loser', valLoss: 2.2, seed: 1, withCapture: true,
+    sourceDigest: 'e'.repeat(64),
+  });
+  const latest = createCompletedRun(store, root, {
+    studyId: study.id, name: 'latest-run', valLoss: 2.1, seed: 1, withCapture: true,
+    sourceDigest: 'f'.repeat(64),
+  });
+
+  // Simulate post-promotion state: root_run_id & baseline_run_ids moved to winner, original_baseline_run_ids holds origBase.
+  const s = store.study(study.id);
+  s.root_run_id = winner.id;
+  s.baseline_run_ids = [winner.id];
+  s.original_baseline_run_ids = [origBase.id];
+  store.put('studies', s);
+
+  // Record explicit comparison with nonwinningComparator.
+  compare(store, winner.id, nonwinningComparator.id);
+
+  const dry = applyRetentionPolicy(store, study.id, { keepTopK: 1, dryRun: true });
+  assert.deepEqual(dry.pruned_checkpoints, [unpinnedLoser.id]);
+  assert.ok(dry.protected_runs.find(r => r.run_id === origBase.id)?.reasons.includes('original_baseline'));
+  assert.ok(dry.protected_runs.find(r => r.run_id === nonwinningComparator.id)?.reasons.includes('comparison_reference'));
+  assert.ok(dry.protected_runs.find(r => r.run_id === confSeed2.id)?.reasons.includes('confirmation_cohort'));
+  assert.ok(dry.protected_runs.find(r => r.run_id === confParent.id)?.reasons.includes('confirmation_reference'));
+
+  const applied = applyRetentionPolicy(store, study.id, { keepTopK: 1, dryRun: false });
+  assert.deepEqual(applied.pruned_checkpoints, [unpinnedLoser.id]);
+  for (const pinnedId of [origBase.id, winner.id, nonwinningComparator.id, confParent.id, confSeed2.id, latest.id]) {
+    const pinned = store.run(pinnedId);
+    assert.equal(verifyCheckpointRef(store, pinned.checkpoints![0]!), 'verified', `checkpoint must verify for ${pinnedId}`);
+    assert.doesNotThrow(() => verifyCapture(store, pinned));
+  }
+  assert.equal(verifyCheckpointRef(store, store.run(unpinnedLoser.id).checkpoints![0]!), 'missing');
+});
+
+test('P0 #3: retention pins cross-study checkpoint consumers and pending auto-mode checkpoint evals', t => {
+  const { root, store } = makeFixture(t);
+  const studyA = createStudy(store, 'Study A', 'Producer study');
+  const studyB = createStudy(store, 'Study B', 'Consumer study');
+
+  const baseA = createCompletedRun(store, root, {
+    studyId: studyA.id, name: 'base-a', valLoss: 1.0, withCapture: true,
+  });
+  const sA = store.study(studyA.id);
+  sA.root_run_id = baseA.id;
+  sA.baseline_run_ids = [baseA.id];
+  store.put('studies', sA);
+
+  const sharedConsumerTarget = createCompletedRun(store, root, {
+    studyId: studyA.id, name: 'shared-ckpt-run', valLoss: 2.5, withCapture: true,
+  });
+  const pendingAutoTarget = createCompletedRun(store, root, {
+    studyId: studyA.id, name: 'pending-auto-ckpt', valLoss: 2.6, withCapture: true,
+  });
+  const unpinnedA = createCompletedRun(store, root, {
+    studyId: studyA.id, name: 'unpinned-a', valLoss: 2.7, withCapture: true,
+  });
+  const latestA = createCompletedRun(store, root, {
+    studyId: studyA.id, name: 'latest-a', valLoss: 2.8, withCapture: true,
+  });
+
+  // Study B has a proposed standalone eval run consuming sharedConsumerTarget's checkpoint.
+  createCompletedRun(store, root, {
+    studyId: studyB.id,
+    name: 'cross-study-eval',
+    valLoss: 0,
+    status: 'proposed',
+    checkpointRef: sharedConsumerTarget.checkpoints![0]!,
+    withCheckpoint: false,
+  });
+
+  // Study B has pending auto-mode checkpoint state referencing pendingAutoTarget's checkpoint.
+  store.putAutoModeCheckpointState({
+    study_id: studyB.id,
+    wakeup_cursor_seq: 0,
+    pending_checkpoints: [pendingAutoTarget.checkpoints![0]!],
+    dispatched_keys: [],
+    updated_at: new Date().toISOString(),
+  });
+
+  const dry = applyRetentionPolicy(store, studyA.id, { keepTopK: 1, dryRun: true });
+  assert.deepEqual(dry.pruned_checkpoints, [unpinnedA.id]);
+  assert.ok(dry.protected_runs.find(r => r.run_id === sharedConsumerTarget.id)?.reasons.includes('cross_study_checkpoint_consumer'));
+  assert.ok(dry.protected_runs.find(r => r.run_id === pendingAutoTarget.id)?.reasons.includes('cross_study_pending_checkpoint_eval'));
+
+  const applied = applyRetentionPolicy(store, studyA.id, { keepTopK: 1, dryRun: false });
+  assert.deepEqual(applied.pruned_checkpoints, [unpinnedA.id]);
+  assert.equal(verifyCheckpointRef(store, store.run(sharedConsumerTarget.id).checkpoints![0]!), 'verified');
+  assert.equal(verifyCheckpointRef(store, store.run(pendingAutoTarget.id).checkpoints![0]!), 'verified');
+  assert.equal(verifyCheckpointRef(store, store.run(latestA.id).checkpoints![0]!), 'verified');
+  assert.equal(verifyCheckpointRef(store, store.run(unpinnedA.id).checkpoints![0]!), 'missing');
+});
+
+test('P0 #2 (retention): protected imports, disguised tests, unverified startups, different evaluators, and corrupt evidence do not alter retention', t => {
+  const buildHistory = (withDistractors: boolean) => {
+    const { root, store } = makeFixture(t);
+    const study = createStudy(store, 'P0-2 Cleanliness', 'No protected/unverified leakage');
+    const b0 = createCompletedRun(store, root, { studyId: study.id, name: 'base', valLoss: 1.0, withCapture: true });
+    const s = store.study(study.id);
+    s.root_run_id = b0.id;
+    s.baseline_run_ids = [b0.id];
+    store.put('studies', s);
+
+    const good = createCompletedRun(store, root, { studyId: study.id, name: 'good', valLoss: 0.5, withCapture: true });
+    const mid = createCompletedRun(store, root, { studyId: study.id, name: 'mid', valLoss: 0.7, withCapture: true });
+    const latest = createCompletedRun(store, root, { studyId: study.id, name: 'latest', valLoss: 0.9, withCapture: true });
+
+    if (withDistractors) {
+      // 1. High-scoring protected import.
+      importExternalRun(store, study.id, {
+        schema_version: 1,
+        name: 'protected-import',
+        evidence_provenance: 'imported',
+        metric: 'val_loss',
+        direction: 'minimize',
+        protocol: { dataset: 'cifar10-v1', split: 'test', evaluation: 'top1' },
+        split_role: 'test',
+        metrics: [{ name: 'val_loss', value: 0.01, step: 2 }],
+      });
+      // 2. Disguised test (protocol.split='test' with split_role='validation').
+      createCompletedRun(store, root, {
+        studyId: study.id, name: 'disguised-test', valLoss: 0.02,
+        split: 'test', splitRole: 'validation', withCheckpoint: false,
+      });
+      // 3. Unverified startup.
+      createCompletedRun(store, root, {
+        studyId: study.id, name: 'unverified-startup', valLoss: 0.03,
+        startupCheckStatus: 'unverified', withCheckpoint: false,
+      });
+      // 4. Different evaluator.
+      createCompletedRun(store, root, {
+        studyId: study.id, name: 'diff-evaluator', valLoss: 0.04,
+        evaluation: 'other_eval', withCheckpoint: false,
+      });
+      // 5. Corrupted metrics evidence.
+      const corrupt = createCompletedRun(store, root, {
+        studyId: study.id, name: 'corrupt-metrics', valLoss: 0.05, withCheckpoint: false,
+      });
+      writeFileSync(resolve(root, corrupt.metrics_evidence!.artifact), '{"tampered":true}');
+    }
+
+    const dry = applyRetentionPolicy(store, study.id, { keepTopK: 1, dryRun: true });
+    const applied = applyRetentionPolicy(store, study.id, { keepTopK: 1, dryRun: false });
+    return { store, b0, good, mid, latest, dry, applied };
+  };
+
+  const clean = buildHistory(false);
+  const polluted = buildHistory(true);
+
+  const mapByName = (store: Store, ids: string[]) => ids.map(id => store.run(id).spec.name).sort();
+  assert.deepEqual(mapByName(polluted.store, polluted.dry.kept_checkpoints), mapByName(clean.store, clean.dry.kept_checkpoints));
+  assert.deepEqual(mapByName(polluted.store, polluted.dry.pruned_checkpoints), mapByName(clean.store, clean.dry.pruned_checkpoints));
+  assert.deepEqual(mapByName(polluted.store, polluted.applied.kept_checkpoints), ['base', 'good', 'latest']);
+  assert.deepEqual(mapByName(polluted.store, polluted.applied.pruned_checkpoints), ['mid']);
+  assert.equal(verifyCheckpointRef(polluted.store, polluted.store.run(polluted.good.id).checkpoints![0]!), 'verified');
+  assert.equal(verifyCheckpointRef(polluted.store, polluted.store.run(polluted.latest.id).checkpoints![0]!), 'verified');
+});
+
+test('P0 #3: retention ranks by declared objective (compute_at_quality, quality_at_fixed_time, and conservative unknown objective)', t => {
+  // Part A: compute_at_quality
+  {
+    const { root, store } = makeFixture(t);
+    const study = createStudy(store, 'Compute Objective', 'Fastest meeting threshold');
+    const s = store.study(study.id);
+    s.config = {
+      objective: { kind: 'compute_at_quality', threshold: 1.5 },
+      command_template: ['python3', 'train.py'],
+      immutable_paths: [],
+      mutable_paths: ['train.py'],
+      immutable_digest: '0'.repeat(64),
+      max_runs: 10,
+      max_wall_time_sec: 60,
+      max_total_wall_time_sec: 600,
+      approved_at: null,
+      approval_digest: null,
+    };
+    store.put('studies', s);
+
+    const b0 = createCompletedRun(store, root, { studyId: study.id, name: 'base', valLoss: 2.0, wallTimeSec: 30 });
+    const s2 = store.study(study.id);
+    s2.root_run_id = b0.id;
+    s2.baseline_run_ids = [b0.id];
+    store.put('studies', s2);
+
+    const fastOk = createCompletedRun(store, root, { studyId: study.id, name: 'fast-ok', valLoss: 1.4, wallTimeSec: 10 });
+    const slowBestLoss = createCompletedRun(store, root, { studyId: study.id, name: 'slow-best-loss', valLoss: 0.8, wallTimeSec: 25 });
+    const missed = createCompletedRun(store, root, { studyId: study.id, name: 'missed', valLoss: 1.8, wallTimeSec: 5 });
+    const latest = createCompletedRun(store, root, { studyId: study.id, name: 'latest', valLoss: 2.1, wallTimeSec: 40 });
+
+    const dry = applyRetentionPolicy(store, study.id, { keepTopK: 1, dryRun: true });
+    assert.ok(dry.kept_checkpoints.includes(fastOk.id), 'faster model meeting threshold must win top-K');
+    assert.ok(dry.pruned_checkpoints.includes(slowBestLoss.id), 'slower model with better raw quality must not beat faster qualifying model');
+    assert.ok(dry.pruned_checkpoints.includes(missed.id));
+    assert.ok(dry.kept_checkpoints.includes(latest.id));
+  }
+
+  // Part B: quality_at_fixed_time
+  {
+    const { root, store } = makeFixture(t);
+    const study = createStudy(store, 'Fixed Time Objective', 'Best within 60s');
+    const s = store.study(study.id);
+    s.config = {
+      objective: { kind: 'quality_at_fixed_time', seconds: 60, tolerance_sec: 3 },
+      command_template: ['python3', 'train.py'],
+      immutable_paths: [],
+      mutable_paths: ['train.py'],
+      immutable_digest: '0'.repeat(64),
+      max_runs: 10,
+      max_wall_time_sec: 120,
+      max_total_wall_time_sec: 600,
+      approved_at: null,
+      approval_digest: null,
+    };
+    store.put('studies', s);
+
+    const b0 = createCompletedRun(store, root, { studyId: study.id, name: 'base', valLoss: 2.0, wallTimeSec: 60, timeoutSec: 60 });
+    const s2 = store.study(study.id);
+    s2.root_run_id = b0.id;
+    s2.baseline_run_ids = [b0.id];
+    store.put('studies', s2);
+
+    const onBudget = createCompletedRun(store, root, { studyId: study.id, name: 'on-budget', valLoss: 1.2, wallTimeSec: 60, timeoutSec: 60 });
+    const overBudget = createCompletedRun(store, root, { studyId: study.id, name: 'over-budget', valLoss: 0.4, wallTimeSec: 120, timeoutSec: 120 });
+    const latest = createCompletedRun(store, root, { studyId: study.id, name: 'latest', valLoss: 1.9, wallTimeSec: 60, timeoutSec: 60 });
+
+    const dry = applyRetentionPolicy(store, study.id, { keepTopK: 1, dryRun: true });
+    assert.ok(dry.kept_checkpoints.includes(onBudget.id), 'on-budget run must win top-K');
+    assert.ok(dry.pruned_checkpoints.includes(overBudget.id), 'over-budget run must not displace on-budget run');
+    assert.ok(dry.kept_checkpoints.includes(latest.id));
+  }
+
+  // Part C: unknown objective kind is handled conservatively (no pruning of eligible runs)
+  {
+    const { root, store } = makeFixture(t);
+    const study = createStudy(store, 'Unknown Objective', 'Conservative fallback');
+    const s = store.study(study.id);
+    s.config = {
+      objective: { kind: 'future_objective' } as unknown as NonNullable<typeof s.config>['objective'],
+      command_template: ['python3', 'train.py'],
+      immutable_paths: [],
+      mutable_paths: ['train.py'],
+      immutable_digest: '0'.repeat(64),
+      max_runs: 10,
+      max_wall_time_sec: 60,
+      max_total_wall_time_sec: 600,
+      approved_at: null,
+      approval_digest: null,
+    };
+    store.put('studies', s);
+
+    const b0 = createCompletedRun(store, root, { studyId: study.id, name: 'base', valLoss: 2.0 });
+    const s2 = store.study(study.id);
+    s2.root_run_id = b0.id;
+    s2.baseline_run_ids = [b0.id];
+    store.put('studies', s2);
+
+    const c1 = createCompletedRun(store, root, { studyId: study.id, name: 'c1', valLoss: 1.5 });
+    const c2 = createCompletedRun(store, root, { studyId: study.id, name: 'c2', valLoss: 1.8 });
+
+    const dry = applyRetentionPolicy(store, study.id, { keepTopK: 1, dryRun: true });
+    assert.deepEqual(dry.pruned_checkpoints, []);
+    assert.ok(dry.kept_checkpoints.includes(c1.id));
+    assert.ok(dry.kept_checkpoints.includes(c2.id));
+  }
+});
+
+test('P0 #3: concurrent freeze during retention rechecks pins under transaction and preserves frozen checkpoint', t => {
+  const { root, store } = makeFixture(t);
+  const store2 = new Store(root);
+  t.after(() => { try { store2.close(); } catch { /* Ignore. */ } });
+
+  const study = createStudy(store, 'Concurrent Freeze', 'Serialize pin check vs deletion');
+  const b0 = createCompletedRun(store, root, { studyId: study.id, name: 'base', valLoss: 2.0, withCapture: true });
+  const s = store.study(study.id);
+  s.root_run_id = b0.id;
+  s.baseline_run_ids = [b0.id];
+  store.put('studies', s);
+
+  const target = createCompletedRun(store, root, { studyId: study.id, name: 'concurrent-target', valLoss: 1.5, withCapture: true });
+  const best = createCompletedRun(store, root, { studyId: study.id, name: 'best', valLoss: 0.8, withCapture: true });
+  const latest = createCompletedRun(store, root, { studyId: study.id, name: 'latest', valLoss: 1.9, withCapture: true });
+
+  const sDone = store.study(study.id);
+  sDone.status = 'completed';
+  store.put('studies', sDone);
+
+  // Target is initially unpinned; right before deleting it, another connection freezes it!
+  const result = applyRetentionPolicy(store, study.id, {
+    keepTopK: 1,
+    dryRun: false,
+    hooks: {
+      onBeforePrune: (runId) => {
+        if (runId === target.id) {
+          freezeFinalists(store2, study.id, [target.id]);
+        }
+      },
+    },
+  });
+
+  assert.ok(!result.pruned_checkpoints.includes(target.id), 'concurrently frozen run must not be pruned');
+  assert.ok(result.kept_checkpoints.includes(target.id));
+  assert.ok(result.skipped_concurrent_pins.includes(target.id));
+  assert.equal(verifyCheckpointRef(store, store.run(target.id).checkpoints![0]!), 'verified');
+  assert.doesNotThrow(() => verifyCapture(store, store.run(target.id)));
+  assert.equal(verifyCheckpointRef(store, store.run(best.id).checkpoints![0]!), 'verified');
+  assert.equal(verifyCheckpointRef(store, store.run(latest.id).checkpoints![0]!), 'verified');
+});
+
+test('P0 #3: interrupted deletion journals partial outcomes and preserves all pinned references', t => {
+  const { root, store } = makeFixture(t);
+  const study = createStudy(store, 'Interrupted Deletion', 'Journal partial outcomes');
+
+  const b0 = createCompletedRun(store, root, { studyId: study.id, name: 'base', valLoss: 2.0, withCapture: true });
+  const s = store.study(study.id);
+  s.root_run_id = b0.id;
+  s.baseline_run_ids = [b0.id];
+  store.put('studies', s);
+
+  const u1 = createCompletedRun(store, root, { studyId: study.id, name: 'unpinned-1', valLoss: 1.7, withCapture: true });
+  const u2 = createCompletedRun(store, root, { studyId: study.id, name: 'unpinned-2', valLoss: 1.8, withCapture: true });
+  const best = createCompletedRun(store, root, { studyId: study.id, name: 'best', valLoss: 0.7, withCapture: true });
+  const latest = createCompletedRun(store, root, { studyId: study.id, name: 'latest', valLoss: 1.9, withCapture: true });
+
+  assert.throws(
+    () =>
+      applyRetentionPolicy(store, study.id, {
+        keepTopK: 1,
+        dryRun: false,
+        hooks: {
+          removePath: (targetPath, _kind, runId) => {
+            if (runId === u2.id) {
+              throw new Error('EIO: simulated interrupted deletion');
+            }
+            rmSync(targetPath, { recursive: true, force: true });
+          },
+        },
+      }),
+    /simulated interrupted deletion/,
+  );
+
+  // U1 was pruned and durably journaled before U2 failed.
+  assert.equal(verifyCheckpointRef(store, store.run(u1.id).checkpoints![0]!), 'missing');
+  assert.ok(store.run(u1.id).annotations?.retention_eviction, 'U1 eviction must be recorded');
+
+  // U2 was not deleted and not marked evicted.
+  assert.equal(verifyCheckpointRef(store, store.run(u2.id).checkpoints![0]!), 'verified');
+  assert.equal(store.run(u2.id).annotations?.retention_eviction, undefined);
+
+  // Partial outcome event is journaled in the ledger.
+  const interruptedEvents = store.events({ aggregate_id: study.id, type: 'study.retention_interrupted' });
+  assert.equal(interruptedEvents.length, 1);
+  const payload = interruptedEvents[0]!.payload as Record<string, unknown>;
+  assert.deepEqual(payload.pruned_checkpoints, [u1.id]);
+  assert.equal(payload.failed_run_id, u2.id);
+
+  // Every pinned reference and manifest still verifies.
+  for (const pinnedId of [b0.id, best.id, latest.id]) {
+    const pinned = store.run(pinnedId);
+    assert.equal(verifyCheckpointRef(store, pinned.checkpoints![0]!), 'verified');
+    assert.doesNotThrow(() => verifyCapture(store, pinned));
+  }
+});
