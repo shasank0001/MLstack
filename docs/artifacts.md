@@ -47,6 +47,10 @@ The source snapshot is the approved source selection, not the entire machine or 
 
 Inside managed execution, a bounded probe uses the directly approved Python executable and inherited environment. Its time counts toward the approved job timeout. It records interpreter/version, platform and available installed distribution versions for common ML packages; it does not run training code or collect arbitrary environment variables.
 
+Each queued job records an execution digest. The worker checks the copied source against the recorded file digest and rechecks the current source and run specification before startup, training and evaluation. This includes mutable worktree files. Keep generated outputs separate from source. Drain queued jobs before upgrading because a job without its original queued digest cannot start under this worker.
+
+The worker commits the process outcome before writing final telemetry. If that write fails, inspect the job’s `telemetry_error` and the `telemetry.error` event. A successful exit alone does not establish successful metric ingestion, capture or publication.
+
 The bounded environment probe captures interpreter/version, platform, installed ML package distributions, GPU/CUDA/driver metadata (`nvidia-smi`), and lockfile hashes (`uv.lock`, `requirements*.txt`, `pyproject.toml`, `package-lock.json`). During managed runs, the detached supervisor also samples GPU utilization and VRAM every 2–5 seconds (filtering by `CUDA_VISIBLE_DEVICES` and matching the managed descendant process tree) and writes `telemetry.json` and `diagnostics.json`.
 
 This metadata comes from the training command's interpreter when supported, not the separate MLflow-helper environment. It is best-effort reproducibility evidence, not a complete environment lock or a guarantee that a run can be reproduced.

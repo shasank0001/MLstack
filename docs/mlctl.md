@@ -132,6 +132,8 @@ Apply prepares the candidate in a private checkout and publishes a new review br
 }
 ```
 
+Baseline and ASHA pruning use completed, ingested, managed validation runs with readable metric evidence and any required startup verification. The protocol epoch, dataset, split, split digest, evaluation, metric, direction, job kind and timeout must agree. Unknown dataset, split or evaluation labels disable this comparison. Imported and protected results cannot supply a parent or peer curve.
+
 ## Research findings and protected evaluation
 
 Use `mlctl study step "$study" --json` after a restart or provider change. The study hypothesis, contract objective and path and budget constraints persist across turns. Steering is delivered once. The `research` section reconstructs up to eight recent observations and six unresolved attempts in the current protocol epoch, each linked to a run ID. A failed setup leaves the question open. An `execution_only` result verifies the measured run. To verify a particular change such as a mixup coefficient, declare a startup check that reads the effective training configuration.

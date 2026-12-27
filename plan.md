@@ -21,6 +21,8 @@ The [full audit and implementation plan](docs/architecture/r6-r7-audit.md) gives
 - [ ] Reject ambiguous or incomplete proposal blocks before dispatch. Account for every entry in a valid array.
 - [ ] Persist process exit before telemetry writes. Report failures in telemetry, ingestion and publication independently.
 
+**Integration in progress.** Focused worker tests cover early stopping, source drift, archive integrity and telemetry failures on success, failure and cancellation. Keep the six items open until integration and independent review.
+
 ### 2. Protect attempts and evidence before live trials
 
 - [ ] Test cancellation and grant loss between preparation and launch. Account for approved runs without jobs. Never revive cancelled work automatically. Keep devices reserved while child ownership is unresolved.
