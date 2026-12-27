@@ -29,18 +29,20 @@
  */
 
 import { createHash } from 'node:crypto';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
-  writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join, relative, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 
 const HELP = `Usage:
   node scripts/verify-linux-package.mjs --tarball <path> [options]
@@ -85,6 +87,125 @@ function readJson(path) {
   return JSON.parse(readFileSync(path, 'utf8'));
 }
 
+const SQLITE_TRANSIENT_NAMES = new Set([
+  'ledger.db',
+  'ledger.db-wal',
+  'ledger.db-shm',
+  'ledger.db-journal',
+]);
+
+function captureEvidenceDigests(mlstackDir, { includeSqliteFiles = false } = {}) {
+  const digests = {};
+  function walk(dir) {
+    const entries = readdirSync(dir).sort();
+    for (const entry of entries) {
+      const abs = join(dir, entry);
+      const rel = relative(mlstackDir, abs);
+      const st = lstatSync(abs);
+      if (st.isDirectory()) {
+        walk(abs);
+      } else if (st.isFile()) {
+        if (!includeSqliteFiles && SQLITE_TRANSIENT_NAMES.has(rel)) continue;
+        digests[rel] = sha256File(abs);
+      }
+    }
+  }
+  walk(mlstackDir);
+  return digests;
+}
+
+function captureLogicalLedgerState(ledgerPath) {
+  const db = new DatabaseSync(ledgerPath, { readOnly: true });
+  try {
+    const projectRow = db.prepare("SELECT value FROM meta WHERE key = 'project'").get();
+    if (!projectRow) {
+      throw new Error('Ledger meta.project row is missing');
+    }
+    const project = JSON.parse(projectRow.value);
+
+    const studies = db.prepare('SELECT id, data FROM studies ORDER BY id ASC').all().map(row => {
+      const data = JSON.parse(row.data);
+      return {
+        id: row.id,
+        title: data.title ?? null,
+        status: data.status ?? null,
+        root_run_id: data.root_run_id ?? null,
+        adopted_baseline_run_id: data.adopted_baseline_run_id ?? null,
+        baseline_run_ids: data.baseline_run_ids ?? null,
+        finalists: data.finalists ?? null,
+      };
+    });
+
+    const runs = db.prepare('SELECT id, data FROM runs ORDER BY id ASC').all().map(row => {
+      const data = JSON.parse(row.data);
+      return {
+        id: row.id,
+        study_id: data.study_id ?? null,
+        status: data.status ?? null,
+        name: data.spec?.name ?? null,
+        ingestion: data.ingestion ?? null,
+        metrics_evidence_sha256: data.metrics_evidence?.sha256 ?? null,
+      };
+    });
+
+    const comparisons = db.prepare('SELECT id, data FROM comparisons ORDER BY id ASC').all().map(row => ({
+      id: row.id,
+      data: JSON.parse(row.data),
+    }));
+
+    const decisionEvents = db
+      .prepare(
+        `SELECT seq, id, type, aggregate_id, payload
+         FROM events
+         WHERE type IN (
+           'study.baseline_adopted',
+           'study.comparison_decided',
+           'study.candidate_promoted',
+           'comparison.created',
+           'study.finalists_frozen'
+         )
+         ORDER BY seq ASC`,
+      )
+      .all()
+      .map(row => ({
+        seq: row.seq,
+        id: row.id,
+        type: row.type,
+        aggregate_id: row.aggregate_id,
+        payload: JSON.parse(row.payload),
+      }));
+
+    return {
+      project_id: project.id,
+      study_ids: studies.map(s => s.id),
+      run_ids: runs.map(r => r.id),
+      studies,
+      runs,
+      comparisons,
+      decisions: {
+        study_baselines: studies.map(s => ({
+          study_id: s.id,
+          root_run_id: s.root_run_id,
+          adopted_baseline_run_id: s.adopted_baseline_run_id,
+          baseline_run_ids: s.baseline_run_ids,
+          finalists: s.finalists,
+        })),
+        decision_events: decisionEvents,
+      },
+    };
+  } finally {
+    db.close();
+  }
+}
+
+function assertEqualSnapshot(label, expected, actual) {
+  const expectedJson = JSON.stringify(expected);
+  const actualJson = JSON.stringify(actual);
+  if (expectedJson !== actualJson) {
+    throw new Error(`${label} mismatch.\nExpected: ${expectedJson}\nActual:   ${actualJson}`);
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Verification context
 // ---------------------------------------------------------------------------
@@ -105,11 +226,30 @@ class Verifier {
       ok: false,
     };
     this.workDir = null;
+    this.ownedRunDir = null;
     this.prefixDir = null;
     this.unrelatedCwd = null;
     this.projectDir = null;
+    this.homeDir = null;
+    this.xdgStateDir = null;
+    this.xdgConfigDir = null;
+    this.npmCacheDir = null;
     this.installedVersion = null;
     this.capturedIds = null;
+  }
+
+  buildChildEnv(overrides = {}) {
+    const env = { ...process.env };
+    delete env.NODE_PATH;
+    delete env.MLSTACK_PROJECT;
+    delete env.MLSTACK_PYTHON_DIR;
+    delete env.MLSTACK_WORKER_SCRIPT;
+    delete env.MLSTACK_SINK_RUNNER;
+    env.HOME = this.homeDir;
+    env.XDG_STATE_HOME = this.xdgStateDir;
+    env.XDG_CONFIG_HOME = this.xdgConfigDir;
+    env.npm_config_cache = this.npmCacheDir;
+    return { ...env, ...overrides };
   }
 
   step(name, fn) {
@@ -138,13 +278,13 @@ class Verifier {
     this.report.limitations.push({ name, reason });
   }
 
-  // Run a command from the unrelated cwd and return { status, stdout, stderr }.
+  // Run a command from the unrelated cwd with an isolated environment and return { status, stdout, stderr }.
   run(cmd, args, options = {}) {
     const result = spawnSync(cmd, args, {
       cwd: options.cwd ?? this.unrelatedCwd,
       encoding: 'utf8',
       timeout: options.timeout ?? 30000,
-      env: { ...process.env, ...options.env },
+      env: this.buildChildEnv(options.env),
       input: options.input,
     });
     return {
@@ -387,23 +527,37 @@ async function main() {
     };
   }
 
-  // Set up isolated work directory.
-  v.workDir = args.workDir ?? mkdtempSync(join(tmpdir(), 'mlstack-verify-'));
-  mkdirSync(v.workDir, { recursive: true });
-  v.prefixDir = join(v.workDir, 'prefix');
-  v.unrelatedCwd = join(v.workDir, 'unrelated-cwd');
-  v.projectDir = join(v.workDir, 'project');
+  // Set up an owned unique temporary child directory inside --work-dir (or tmpdir()).
+  // NEVER delete the user-supplied --work-dir itself — only this owned child is cleaned up.
+  const baseWorkDir = args.workDir ? resolve(args.workDir) : tmpdir();
+  mkdirSync(baseWorkDir, { recursive: true });
+  v.ownedRunDir = mkdtempSync(join(baseWorkDir, 'mlstack-verify-'));
+  v.workDir = v.ownedRunDir;
+  v.prefixDir = join(v.ownedRunDir, 'prefix');
+  v.unrelatedCwd = join(v.ownedRunDir, 'unrelated-cwd');
+  v.projectDir = join(v.ownedRunDir, 'project');
+  v.homeDir = join(v.ownedRunDir, 'home');
+  v.xdgStateDir = join(v.ownedRunDir, 'xdg-state');
+  v.xdgConfigDir = join(v.ownedRunDir, 'xdg-config');
+  v.npmCacheDir = join(v.ownedRunDir, 'npm-cache');
   mkdirSync(v.prefixDir, { recursive: true });
   mkdirSync(v.unrelatedCwd, { recursive: true });
   mkdirSync(v.projectDir, { recursive: true });
+  mkdirSync(v.homeDir, { recursive: true });
+  mkdirSync(v.xdgStateDir, { recursive: true });
+  mkdirSync(v.xdgConfigDir, { recursive: true });
+  mkdirSync(v.npmCacheDir, { recursive: true });
 
-  v.report.work_dir = v.workDir;
+  if (args.workDir) {
+    v.report.base_work_dir = baseWorkDir;
+  }
+  v.report.work_dir = v.ownedRunDir;
   v.report.prefix_dir = v.prefixDir;
 
   // Record skipped/limited checks up front.
   v.limit('desktop-gui', 'Desktop AppImage/.deb GUI checks not run in headless CLI test');
   v.limit('electron-ipc', 'Electron IPC and resource path checks not run (zero electron in CLI tarball)');
-  v.limit('daemon-live', 'Live daemon server start/stop not exercised (mlstackd binary resolution verified via module load)');
+  v.limit('daemon-live', 'Live daemon HTTP server listen loop not started (mlstackd CLI invocation and ESM imports verified from installed prefix)');
   v.limit('gpu-execution', 'No GPU training runs executed; offline replay uses imported fixture evidence only');
   v.skip('appimage', 'AppImage packaging not tested (CLI tarball only)');
   v.skip('deb', 'Debian .deb packaging not tested (CLI tarball only)');
@@ -465,27 +619,66 @@ async function main() {
     });
 
     // -----------------------------------------------------------------
-    // Step 6: Verify mlstackd binary resolves (module load check)
+    // Step 6: Verify mlstackd binary executes & resolves ESM modules from installed prefix
     // -----------------------------------------------------------------
     v.step('mlstackd-resolves', () => {
-      // mlstackd starts a server; we verify the binary's module graph loads
-      // by checking the installed file exists and the daemon package resolves.
       const binPath = v.assertBinExists('mlstackd');
       const pkgDir = v.installedPackageDir();
+      const rootEntry = join(pkgDir, 'dist', 'mlstackd.js');
       const daemonDist = join(pkgDir, 'node_modules', '@mlstack', 'daemon', 'dist', 'bin.js');
+      if (!existsSync(rootEntry)) {
+        throw new Error(`Root mlstackd entry not found at ${rootEntry}`);
+      }
       if (!existsSync(daemonDist)) {
         throw new Error(`Daemon dist not found at ${daemonDist}`);
       }
-      return { bin_path: binPath, daemon_dist: daemonDist };
+      // Exercise real ESM import resolution from the installed prefix in an isolated child process.
+      // Pass a dummy argv[1] ('--verify-import') so imported entrypoints do not treat argv[1] as isEntrypoint.
+      const importCheck = v.runJson(process.execPath, [
+        '--input-type=module',
+        '-e',
+        [
+          "import { pathToFileURL } from 'node:url';",
+          'const entry = await import(pathToFileURL(process.argv[2]).href);',
+          'const bin = await import(pathToFileURL(process.argv[3]).href);',
+          "if (typeof entry.resolveAntigravityDaemonAdapter !== 'function') throw new Error('mlstackd entry missing resolveAntigravityDaemonAdapter');",
+          "if (typeof bin.runDaemonCli !== 'function') throw new Error('daemon bin missing runDaemonCli');",
+          'console.log(JSON.stringify({ ok: true, entry_exports: Object.keys(entry), bin_exports: Object.keys(bin) }));',
+        ].join(' '),
+        '--',
+        'verify-import',
+        rootEntry,
+        daemonDist,
+      ]);
+      // Also invoke the installed mlstackd binary directly (--help exercises CLI startup & module graph).
+      const cliCheck = v.runBin('mlstackd', ['--help']);
+      if (cliCheck.error) {
+        throw new Error(`Failed to spawn installed mlstackd: ${cliCheck.error.message}`);
+      }
+      const combined = `${cliCheck.stdout}\n${cliCheck.stderr}`;
+      if (/ERR_MODULE_NOT_FOUND|Cannot find (module|package)|SyntaxError/i.test(combined)) {
+        throw new Error(`Installed mlstackd failed module resolution:\n${combined}`);
+      }
+      if (cliCheck.status !== 0 && !/Unknown option '--help'/i.test(combined)) {
+        throw new Error(`Unexpected mlstackd --help failure (exit ${cliCheck.status}):\n${combined}`);
+      }
+      return {
+        bin_path: binPath,
+        daemon_dist: daemonDist,
+        esm_import_ok: importCheck.ok,
+        cli_status: cliCheck.status,
+      };
     });
 
     // -----------------------------------------------------------------
-    // Step 7: Verify Python helpers resolve from installed package
+    // Step 7: Verify ALL Python helpers resolve from installed package
     // -----------------------------------------------------------------
     v.step('python-helpers', () => {
       const pkgDir = v.installedPackageDir();
       const helpers = [
         join(pkgDir, 'python', 'mlstack_log.py'),
+        join(pkgDir, 'python', 'mlstack_callbacks.py'),
+        join(pkgDir, 'python', 'tensorboard_helper.py'),
         join(pkgDir, 'python', 'dataset_inspect.py'),
         join(pkgDir, 'python', 'mlflow_helper.py'),
         join(pkgDir, 'python', 'trackio_helper.py'),
@@ -495,10 +688,18 @@ async function main() {
       if (missing.length > 0) {
         throw new Error(`Missing Python helpers in installed package: ${missing.join(', ')}`);
       }
-      // Verify mlstack_log.py contains the expected env var reference.
+      // Verify key helper contents are non-empty and contain expected symbols.
       const logContent = readFileSync(helpers[0], 'utf8');
       if (!logContent.includes('MLSTACK_METRICS_JSONL_PATH')) {
         throw new Error('mlstack_log.py missing MLSTACK_METRICS_JSONL_PATH reference');
+      }
+      const callbacksContent = readFileSync(helpers[1], 'utf8');
+      if (callbacksContent.trim().length === 0) {
+        throw new Error('python/mlstack_callbacks.py is empty');
+      }
+      const tbContent = readFileSync(helpers[2], 'utf8');
+      if (tbContent.trim().length === 0) {
+        throw new Error('python/tensorboard_helper.py is empty');
       }
       return { helpers: helpers.map(p => p.replace(pkgDir, '.')) };
     });
@@ -554,19 +755,89 @@ async function main() {
     });
 
     // -----------------------------------------------------------------
-    // Step 11: Verify worker module resolves from installed package
+    // Step 11: Verify worker module executes real ESM resolution from installed prefix
     // -----------------------------------------------------------------
     v.step('worker-resolves', () => {
       const pkgDir = v.installedPackageDir();
+      const rootWorkerPath = join(pkgDir, 'dist', 'src', 'worker.js');
       const workerPath = join(pkgDir, 'node_modules', '@mlstack', 'engine', 'dist', 'worker.js');
+      const supervisorPath = join(pkgDir, 'dist', 'src', 'supervisor.js');
+      if (!existsSync(rootWorkerPath)) {
+        throw new Error(`Root worker not found at ${rootWorkerPath}`);
+      }
       if (!existsSync(workerPath)) {
         throw new Error(`Worker not found at ${workerPath}`);
       }
-      const supervisorPath = join(pkgDir, 'dist', 'src', 'supervisor.js');
       if (!existsSync(supervisorPath)) {
         throw new Error(`Root supervisor not found at ${supervisorPath}`);
       }
-      return { worker: workerPath.replace(pkgDir, '.'), supervisor: supervisorPath.replace(pkgDir, '.') };
+      const importCheck = v.runJson(process.execPath, [
+        '--input-type=module',
+        '-e',
+        [
+          "import { pathToFileURL } from 'node:url';",
+          'const rootWorker = await import(pathToFileURL(process.argv[2]).href);',
+          'const engineWorker = await import(pathToFileURL(process.argv[3]).href);',
+          'await import(pathToFileURL(process.argv[4]).href);',
+          "if (typeof rootWorker.runWorker !== 'function' || typeof engineWorker.runWorker !== 'function') throw new Error('worker missing runWorker export');",
+          "if (typeof rootWorker.resolvePythonHelperDir !== 'function') throw new Error('worker missing resolvePythonHelperDir export');",
+          'const pythonDir = rootWorker.resolvePythonHelperDir();',
+          'console.log(JSON.stringify({ ok: true, python_dir: pythonDir }));',
+        ].join(' '),
+        '--',
+        'verify-import',
+        rootWorkerPath,
+        workerPath,
+        supervisorPath,
+      ]);
+      const realPrefix = realpathSync(v.prefixDir);
+      const realPythonDir = realpathSync(importCheck.python_dir);
+      if (!realPythonDir.startsWith(realPrefix + '/')) {
+        throw new Error(
+          `Installed worker resolved Python helpers outside installed prefix: ${realPythonDir} (prefix: ${realPrefix})`,
+        );
+      }
+      return {
+        root_worker: rootWorkerPath.replace(pkgDir, '.'),
+        worker: workerPath.replace(pkgDir, '.'),
+        supervisor: supervisorPath.replace(pkgDir, '.'),
+        resolved_python_dir: realPythonDir.replace(realPrefix, '<prefix>'),
+      };
+    });
+
+    // -----------------------------------------------------------------
+    // Step 11b: Verify integrations/hosts discovery via mlctl integrate --dry-run
+    // -----------------------------------------------------------------
+    v.step('integrations-hosts-discover', () => {
+      const pkgDir = v.installedPackageDir();
+      const pluginTemplate = join(pkgDir, 'integrations', 'hosts', 'antigravity', 'mlstack', 'plugin.json');
+      if (!existsSync(pluginTemplate)) {
+        throw new Error(`Host integration template missing at ${pluginTemplate}`);
+      }
+      const out = v.runBinJson('mlctl', [
+        'integrate', 'antigravity',
+        '--dry-run',
+        '--project', v.projectDir,
+        '--json',
+      ]);
+      if (out.host !== 'antigravity' || out.dry_run !== true || out.written !== false) {
+        throw new Error(`Unexpected integrate dry-run response: ${JSON.stringify(out)}`);
+      }
+      if (!Array.isArray(out.files) || !out.files.includes('plugin.json')) {
+        throw new Error(`integrate dry-run missing plugin.json in staged files: ${JSON.stringify(out.files)}`);
+      }
+      const realPrefix = realpathSync(v.prefixDir);
+      const realEntrypoint = realpathSync(out.mlctl_entrypoint);
+      if (!realEntrypoint.startsWith(realPrefix + '/')) {
+        throw new Error(
+          `integrate resolved mlctl entrypoint outside installed prefix: ${realEntrypoint} (prefix: ${realPrefix})`,
+        );
+      }
+      return {
+        host: out.host,
+        files_count: out.files.length,
+        skills_count: Array.isArray(out.skills) ? out.skills.length : 0,
+      };
     });
 
     // -----------------------------------------------------------------
@@ -640,6 +911,21 @@ async function main() {
     });
 
     // -----------------------------------------------------------------
+    // Step 15b: Adopt imported run as study baseline (records decision state in SQLite)
+    // -----------------------------------------------------------------
+    v.step('study-adopt-baseline', () => {
+      const out = v.runBinJson('mlctl', [
+        'study', 'adopt-baseline', studyId,
+        '--run', runId,
+        '--json',
+      ], { cwd: v.projectDir });
+      if (!out.study || out.study.root_run_id !== runId) {
+        throw new Error(`mlctl study adopt-baseline returned unexpected output: ${JSON.stringify(out)}`);
+      }
+      return { study_id: studyId, root_run_id: out.study.root_run_id };
+    });
+
+    // -----------------------------------------------------------------
     // Step 16: Verify offline replay via mlctl status --json
     // -----------------------------------------------------------------
     let statusBeforeUpgrade;
@@ -680,17 +966,41 @@ async function main() {
     });
 
     // -----------------------------------------------------------------
-    // Step 19: Capture evidence directory state before upgrade
+    // Step 19: Capture logical SQLite records AND evidence file SHA-256 digests before upgrade
     // -----------------------------------------------------------------
-    let evidenceDigestBefore;
+    let preUpgradeLedger;
+    let preUpgradeEvidenceDigests;
     v.step('evidence-capture-pre-upgrade', () => {
       const mlstackDir = join(v.projectDir, '.mlstack');
       const ledgerPath = join(mlstackDir, 'ledger.db');
       if (!existsSync(ledgerPath)) {
         throw new Error(`Ledger not found at ${ledgerPath}`);
       }
-      evidenceDigestBefore = sha256File(ledgerPath);
-      return { ledger_sha256: evidenceDigestBefore };
+      preUpgradeLedger = captureLogicalLedgerState(ledgerPath);
+      preUpgradeEvidenceDigests = captureEvidenceDigests(mlstackDir, { includeSqliteFiles: false });
+      if (!preUpgradeLedger.project_id) {
+        throw new Error('Logical ledger snapshot missing project_id');
+      }
+      if (!preUpgradeLedger.study_ids.includes(studyId)) {
+        throw new Error(`Logical ledger snapshot missing study ${studyId}`);
+      }
+      if (!preUpgradeLedger.run_ids.includes(runId)) {
+        throw new Error(`Logical ledger snapshot missing run ${runId}`);
+      }
+      if (preUpgradeLedger.decisions.decision_events.length < 1) {
+        throw new Error('Logical ledger snapshot missing recorded decision events');
+      }
+      const evidenceCount = Object.keys(preUpgradeEvidenceDigests).length;
+      if (evidenceCount < 1) {
+        throw new Error('Expected at least 1 project evidence file with SHA-256 digest');
+      }
+      return {
+        project_id: preUpgradeLedger.project_id,
+        study_ids: preUpgradeLedger.study_ids,
+        run_ids: preUpgradeLedger.run_ids,
+        decision_events: preUpgradeLedger.decisions.decision_events.length,
+        evidence_files_hashed: evidenceCount,
+      };
     });
 
     // -----------------------------------------------------------------
@@ -770,7 +1080,7 @@ async function main() {
       });
 
       // -----------------------------------------------------------------
-      // Step 24: Verify evidence integrity after upgrade
+      // Step 24: Verify logical SQLite records & evidence SHA-256 digests after upgrade
       // -----------------------------------------------------------------
       v.step('post-upgrade-evidence', () => {
         const mlstackDir = join(v.projectDir, '.mlstack');
@@ -778,7 +1088,11 @@ async function main() {
         if (!existsSync(ledgerPath)) {
           throw new Error(`Ledger missing after upgrade at ${ledgerPath}`);
         }
-        // Ledger may have WAL files; check the main db file exists and is readable.
+        const postUpgradeLedger = captureLogicalLedgerState(ledgerPath);
+        const postUpgradeEvidenceDigests = captureEvidenceDigests(mlstackDir, { includeSqliteFiles: false });
+        assertEqualSnapshot('post-upgrade logical SQLite ledger', preUpgradeLedger, postUpgradeLedger);
+        assertEqualSnapshot('post-upgrade evidence file SHA-256 digests', preUpgradeEvidenceDigests, postUpgradeEvidenceDigests);
+
         const runsDir = join(mlstackDir, 'runs', runId);
         if (!existsSync(runsDir)) {
           throw new Error(`Run evidence directory missing after upgrade at ${runsDir}`);
@@ -793,6 +1107,9 @@ async function main() {
         }
         return {
           ledger_exists: true,
+          logical_ledger_unchanged: true,
+          evidence_digests_unchanged: true,
+          evidence_files_hashed: Object.keys(postUpgradeEvidenceDigests).length,
           run_dir_exists: true,
           metrics_points: snapshot.metrics.length,
         };
@@ -802,18 +1119,17 @@ async function main() {
     }
 
     // -----------------------------------------------------------------
-    // Step 25: Capture evidence state before uninstall
+    // Step 25: Capture full .mlstack/ digests and logical SQLite state before uninstall
     // -----------------------------------------------------------------
-    let evidenceFilesBefore;
+    let preUninstallFullDigests;
+    let preUninstallLedger;
     v.step('evidence-capture-pre-uninstall', () => {
       const mlstackDir = join(v.projectDir, '.mlstack');
-      const entries = execFileSync('find', [mlstackDir, '-type', 'f'], { encoding: 'utf8' })
-        .trim()
-        .split('\n')
-        .filter(Boolean)
-        .sort();
-      evidenceFilesBefore = entries;
-      return { file_count: entries.length };
+      const ledgerPath = join(mlstackDir, 'ledger.db');
+      preUninstallFullDigests = captureEvidenceDigests(mlstackDir, { includeSqliteFiles: true });
+      preUninstallLedger = captureLogicalLedgerState(ledgerPath);
+      assertEqualSnapshot('pre-uninstall logical SQLite ledger', preUpgradeLedger, preUninstallLedger);
+      return { file_count: Object.keys(preUninstallFullDigests).length };
     });
 
     // -----------------------------------------------------------------
@@ -840,28 +1156,27 @@ async function main() {
     });
 
     // -----------------------------------------------------------------
-    // Step 28: Verify project .mlstack/ evidence is untouched
+    // Step 28: Verify project .mlstack/ evidence digests and logical SQLite records are untouched
     // -----------------------------------------------------------------
     v.step('post-uninstall-evidence-untouched', () => {
       const mlstackDir = join(v.projectDir, '.mlstack');
       if (!existsSync(mlstackDir)) {
         throw new Error(`.mlstack/ directory was deleted by uninstall!`);
       }
-      const entries = execFileSync('find', [mlstackDir, '-type', 'f'], { encoding: 'utf8' })
-        .trim()
-        .split('\n')
-        .filter(Boolean)
-        .sort();
-      if (JSON.stringify(entries) !== JSON.stringify(evidenceFilesBefore)) {
-        const before = new Set(evidenceFilesBefore);
-        const after = new Set(entries);
-        const removed = [...before].filter(f => !after.has(f));
-        const added = [...after].filter(f => !before.has(f));
-        throw new Error(
-          `.mlstack/ evidence changed during uninstall. Removed: ${removed.join(', ')}; Added: ${added.join(', ')}`,
-        );
-      }
-      return { file_count: entries.length, unchanged: true };
+      const postUninstallFullDigests = captureEvidenceDigests(mlstackDir, { includeSqliteFiles: true });
+      const postUninstallEvidenceDigests = captureEvidenceDigests(mlstackDir, { includeSqliteFiles: false });
+      const postUninstallLedger = captureLogicalLedgerState(join(mlstackDir, 'ledger.db'));
+
+      assertEqualSnapshot('post-uninstall full .mlstack/ file SHA-256 digests', preUninstallFullDigests, postUninstallFullDigests);
+      assertEqualSnapshot('post-uninstall evidence file SHA-256 digests', preUpgradeEvidenceDigests, postUninstallEvidenceDigests);
+      assertEqualSnapshot('post-uninstall logical SQLite ledger', preUpgradeLedger, postUninstallLedger);
+
+      return {
+        file_count: Object.keys(postUninstallFullDigests).length,
+        evidence_files_hashed: Object.keys(postUninstallEvidenceDigests).length,
+        logical_ledger_unchanged: true,
+        unchanged: true,
+      };
     });
 
     // -----------------------------------------------------------------
@@ -888,7 +1203,7 @@ async function main() {
     });
 
     // -----------------------------------------------------------------
-    // Step 31: Verify offline replay after reinstall with identical IDs
+    // Step 31: Verify offline replay, logical SQLite records & evidence SHA-256 digests after reinstall
     // -----------------------------------------------------------------
     v.step('post-reinstall-offline-replay', () => {
       const out = v.runBinJson('mlctl', ['status', '--json'], { cwd: v.projectDir });
@@ -909,10 +1224,19 @@ async function main() {
         throw new Error(`Study ID changed after reinstall`);
       }
 
+      const mlstackDir = join(v.projectDir, '.mlstack');
+      const postReinstallLedger = captureLogicalLedgerState(join(mlstackDir, 'ledger.db'));
+      const postReinstallEvidenceDigests = captureEvidenceDigests(mlstackDir, { includeSqliteFiles: false });
+      assertEqualSnapshot('post-reinstall logical SQLite ledger', preUpgradeLedger, postReinstallLedger);
+      assertEqualSnapshot('post-reinstall evidence file SHA-256 digests', preUpgradeEvidenceDigests, postReinstallEvidenceDigests);
+
       return {
         project: afterIds.project,
         study_ids: afterIds.study_ids,
         runs_count: afterIds.runs_count,
+        logical_ledger_unchanged: true,
+        evidence_digests_unchanged: true,
+        evidence_files_hashed: Object.keys(postReinstallEvidenceDigests).length,
       };
     });
 
@@ -923,17 +1247,17 @@ async function main() {
   } finally {
     v.report.finished_at = new Date().toISOString();
 
-    // Cleanup unless --keep was passed.
-    if (!args.keep && v.workDir) {
+    // Cleanup ONLY the unique owned child directory (NEVER a user-supplied --work-dir).
+    if (!args.keep && v.ownedRunDir) {
       try {
-        rmSync(v.workDir, { recursive: true, force: true });
+        rmSync(v.ownedRunDir, { recursive: true, force: true });
         v.report.cleaned_up = true;
       } catch {
         v.report.cleaned_up = false;
       }
     } else {
       v.report.cleaned_up = false;
-      v.report.kept_work_dir = v.workDir;
+      v.report.kept_work_dir = v.ownedRunDir;
     }
 
     // Emit the JSON report.

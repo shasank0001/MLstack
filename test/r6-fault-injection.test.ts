@@ -12,6 +12,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import {
   Store,
   alive,
@@ -277,9 +278,24 @@ test('R6-FI-1b: dead worker after job.exited before ingest -> reconcile recovers
 // 2. DAEMON LOSS & DELAYED/DUPLICATE ACKNOWLEDGEMENTS
 // ============================================================================
 
-test('R6-FI-2: repeated launch requests and duplicate delivery produce strictly ONE job and ONE execution per run', async t => {
-  const { store } = makeProject(t);
-  const study = createStudy(store, 'Duplicate launch', 'idempotent launch under retries');
+test('R6-FI-2: concurrent multi-process launch requests produce strictly ONE job and ONE execution per run', async t => {
+  const { root, store } = makeProject(t);
+  const counterFile = join(root, 'exec-counter.log');
+
+  // Training script atomically appends one line per invocation to a durable execution-counter file.
+  writeFileSync(
+    join(root, 'train.mjs'),
+    [
+      "import { appendFileSync, writeFileSync } from 'node:fs';",
+      `appendFileSync(${JSON.stringify(counterFile)}, \`\${process.pid}\\n\`);`,
+      'const out = process.env.MLSTACK_METRICS_PATH;',
+      "if (out) writeFileSync(out, JSON.stringify({ schema_version: 1, metrics: [{ name: 'val_acc', value: 0.9, step: 1 }] }));",
+      '',
+    ].join('\n'),
+  );
+  initGit(root);
+
+  const study = createStudy(store, 'Duplicate launch', 'idempotent launch under multi-process retries');
 
   const run = propose(store, study.id, {
     name: 'dup-run',
@@ -291,45 +307,103 @@ test('R6-FI-2: repeated launch requests and duplicate delivery produce strictly 
   });
   approve(store, run.id);
 
-  // Simulate daemon loss + retry: call launch() multiple times concurrently.
-  const results = await Promise.allSettled([
-    Promise.resolve().then(() => launch(store, run.id)),
-    Promise.resolve().then(() => launch(store, run.id)),
-    Promise.resolve().then(() => launch(store, run.id)),
-  ]);
+  // Create a standalone contender script in a separate temp directory (outside project root).
+  const helperDir = makeTempDir(t, 'mlstack-r6-contender-');
+  const contenderScript = join(helperDir, 'launch-contender.mjs');
+  writeFileSync(
+    contenderScript,
+    [
+      'const [engineUrl, projectRoot, runId, barrierRaw] = process.argv.slice(2);',
+      'const barrierMs = Number(barrierRaw);',
+      'const { Store, launch } = await import(engineUrl);',
+      'const store = new Store(projectRoot);',
+      'try {',
+      '  const waitMs = barrierMs - Date.now() - 15;',
+      '  if (waitMs > 0) await new Promise(r => setTimeout(r, waitMs));',
+      '  while (Date.now() < barrierMs) { /* align all processes on the shared start barrier */ }',
+      '  const job = launch(store, runId);',
+      '  process.stdout.write(JSON.stringify({ ok: true, pid: process.pid, job_id: job.id }) + "\\n");',
+      '} catch (error) {',
+      '  process.stdout.write(JSON.stringify({ ok: false, pid: process.pid, error: error instanceof Error ? error.message : String(error) }) + "\\n");',
+      '  process.exitCode = 1;',
+      '} finally {',
+      '  store.close();',
+      '}',
+      '',
+    ].join('\n'),
+  );
 
-  // All should either succeed with the same job or fail; but only ONE job exists.
+  const engineEntryUrl = pathToFileURL(
+    resolve(import.meta.dirname, '..', '..', 'packages', 'engine', 'dist', 'index.js'),
+  ).href;
+
+  // Spawn 3 independent OS processes synchronized on a shared start-barrier timestamp.
+  const barrierMs = Date.now() + 600;
+  const runContender = () =>
+    new Promise<{ code: number | null; stdout: string; stderr: string }>((resolvePromise, rejectPromise) => {
+      const child = spawn(
+        process.execPath,
+        [contenderScript, engineEntryUrl, root, run.id, String(barrierMs)],
+        { stdio: ['ignore', 'pipe', 'pipe'] },
+      );
+      let stdout = '';
+      let stderr = '';
+      child.stdout.on('data', chunk => { stdout += String(chunk); });
+      child.stderr.on('data', chunk => { stderr += String(chunk); });
+      child.on('error', rejectPromise);
+      child.on('close', code => resolvePromise({ code, stdout, stderr }));
+    });
+
+  const contenderResults = await Promise.all([runContender(), runContender(), runContender()]);
+
+  const parsedResults = contenderResults.map(res => {
+    assert.equal(res.code, 0, `contender exited ${res.code}; stdout=${res.stdout} stderr=${res.stderr}`);
+    const parsed = JSON.parse(res.stdout.trim()) as { ok: boolean; pid: number; job_id?: string; error?: string };
+    assert.equal(parsed.ok, true, `contender launch failed: ${parsed.error ?? 'unknown'}`);
+    assert.ok(parsed.job_id, 'contender must return a job_id');
+    return parsed;
+  });
+
+  // All 3 independent processes must converge on the exact same job_id.
+  const returnedJobIds = new Set(parsedResults.map(r => r.job_id));
+  assert.equal(returnedJobIds.size, 1, 'all 3 concurrent processes must return the exact same job id');
+
+  // Strictly ONE job exists in the ledger.
   const jobs = store.list<Job>('jobs').filter(j => j.run_id === run.id);
-  assert.equal(jobs.length, 1, 'exactly one job must exist despite repeated launch requests');
+  assert.equal(jobs.length, 1, 'strictly one job must exist despite 3 concurrent launch processes');
+  const jobId = jobs[0]!.id;
+  assert.equal(parsedResults[0]!.job_id, jobId);
 
-  // The job_id returned by all successful calls must be identical.
-  const succeeded = results.filter(r => r.status === 'fulfilled').map(r => (r as PromiseFulfilledResult<Job>).value);
-  if (succeeded.length > 1) {
-    const ids = new Set(succeeded.map(j => j.id));
-    assert.equal(ids.size, 1, 'all successful launch calls must return the same job id');
-  }
+  // job.queued event appears strictly once.
+  const queuedEvents = store.events({ aggregate_id: jobId, type: 'job.queued' });
+  assert.equal(queuedEvents.length, 1, 'job.queued event must be recorded strictly once');
 
-  // Simulate repeated checkpoint event delivery: the job.queued event should appear exactly once.
-  const queuedEvents = store.events({ aggregate_id: jobs[0]!.id, type: 'job.queued' });
-  assert.equal(queuedEvents.length, 1, 'job.queued event must be recorded exactly once');
-
-  // Wait for the worker to finish AND finalization to complete, then verify only one execution happened.
+  // Wait for the detached worker to finish AND finalization to complete.
   const deadline = Date.now() + 15000;
   while (Date.now() < deadline) {
-    const j = store.job(jobs[0]!.id);
+    const j = store.job(jobId);
     if (['exited', 'failed', 'terminated'].includes(j.status) && j.finalization?.completed_at) break;
     await new Promise(r => setTimeout(r, 100));
   }
-  const finalJob = store.job(jobs[0]!.id);
-  assert.ok(['exited', 'failed', 'terminated'].includes(finalJob.status), 'job must reach terminal state');
+  const finalJob = store.job(jobId);
+  assert.equal(finalJob.status, 'exited', `job must exit cleanly (status=${finalJob.status}, reason=${finalJob.reason})`);
 
-  // Still exactly one job — no duplicate execution.
+  // Still strictly one job after execution completes.
   const jobsAfter = store.list<Job>('jobs').filter(j => j.run_id === run.id);
-  assert.equal(jobsAfter.length, 1, 'still exactly one job after execution completes');
+  assert.equal(jobsAfter.length, 1, 'still strictly one job after execution completes');
 
-  // job.exited event appears exactly once.
-  const exitedEvents = store.events({ aggregate_id: jobs[0]!.id, type: 'job.exited' });
-  assert.ok(exitedEvents.length <= 1, 'job.exited must be recorded at most once');
+  // job.exited event appears strictly once.
+  const exitedEvents = store.events({ aggregate_id: jobId, type: 'job.exited' });
+  assert.equal(exitedEvents.length, 1, 'job.exited must be recorded strictly once');
+
+  // Durable execution counter proves training ran strictly once.
+  assert.equal(existsSync(counterFile), true, 'execution counter file must exist');
+  const counterLines = readFileSync(counterFile, 'utf8').trim().split('\n').filter(Boolean);
+  assert.equal(counterLines.length, 1, `training script must execute strictly once (observed ${counterLines.length} executions)`);
+
+  // Run completed cleanly.
+  const finalRun = store.run(run.id);
+  assert.equal(finalRun.status, 'completed', 'run status must be completed');
 });
 
 // ============================================================================
@@ -431,7 +505,17 @@ test('R6-FI-4a: mutate tracked script after approve() before launch() -> executi
 test('R6-FI-4b: mutate evaluator script during training before eval phase -> eval phase spawn refused', async t => {
   const { root, store } = makeProject(t);
 
-  // Train script mutates eval.mjs during training.
+  // Evaluator script writes a sentinel marker if it is ever spawned.
+  writeFileSync(
+    join(root, 'eval.mjs'),
+    [
+      "import { writeFileSync } from 'node:fs';",
+      "writeFileSync('eval-ran.marker', 'EVAL_EXECUTED\\n');",
+      '',
+    ].join('\n'),
+  );
+
+  // Train script mutates eval.mjs during training (keeping it valid JS that would write eval-ran.marker if run).
   writeFileSync(
     join(root, 'train.mjs'),
     [
@@ -472,9 +556,12 @@ test('R6-FI-4b: mutate evaluator script during training before eval phase -> eva
   assert.equal(finalJob.status, 'failed', 'job must fail when eval source drifted');
   assert.match(finalJob.reason ?? '', /changed since approval|changed/i);
 
-  // Verify eval.mjs was NOT executed (no output file from eval).
-  // The eval.mjs script is just a comment, so we check the job reason instead.
-  // The key assertion is that the job failed with a drift reason.
+  // Prove eval.mjs was NEVER spawned after source-drift refusal.
+  assert.equal(
+    existsSync(join(root, 'eval-ran.marker')),
+    false,
+    'eval.mjs must not have been executed after source-drift refusal',
+  );
 });
 
 // ============================================================================
@@ -888,8 +975,24 @@ test('R6-FI-7b: failing/missing sink runner -> sink_status records error while r
   assert.equal(afterRun3.status, 'completed');
   assert.equal(afterRun3.ingestion, 'complete');
 
-  // The sinks phase may record an error or the sink_status may show the runner error.
-  // The key assertion: run status and metrics are NOT affected by sink failures.
+  // Missing sink runner must explicitly record mlflow sink error.
+  const missingRunnerSinkEvents = store.events({ aggregate_id: run3.id, type: 'sink.error' });
+  assert.ok(
+    afterRun3.sink_status?.['mlflow']?.status === 'error' || missingRunnerSinkEvents.length > 0,
+    'missing sink runner must explicitly record mlflow sink_status error or sink.error event',
+  );
+  assert.equal(
+    afterRun3.sink_status?.['mlflow']?.status,
+    'error',
+    'missing sink runner must record sink_status.mlflow.status === "error"',
+  );
+  assert.match(
+    afterRun3.sink_status?.['mlflow']?.error ?? '',
+    /not found/i,
+    'missing sink runner error must explain that runner script was not found',
+  );
+
+  // Finalization completes cleanly despite missing sink runner.
   assert.ok(afterJob3.finalization?.completed_at, 'finalization must complete despite sink issues');
 });
 
