@@ -178,4 +178,38 @@ test('preview distinguishes checkpoint inputs and rejects a mismatched automatic
   const mismatched = { ...store.run(run.id), startup_check_report: {status: 'mismatch'} };
   store.put('runs', mismatched);
   assert.equal(resolveParentReference(store, study, 'best_verified').run, null);
+
+  // 'baseline' / 'root' fallback must not pick an imported or unverified run when root_run_id is unset.
+  study.root_run_id = null;
+  study.baseline_run_ids = null;
+  store.put('studies', study);
+  const importedRun = { ...store.run(run.id), id: 'imported-only', kind: 'imported' as const, evidence_provenance: 'imported' as const, startup_check_report: undefined };
+  store.put('runs', importedRun);
+  assert.equal(resolveParentReference(store, study, 'baseline').run?.id !== importedRun.id, true);
+});
+
+test('two-phase run passing phase-1 generated output on eval_command argv succeeds without false drift', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'mlstack-twophase-argv-'));
+  const store = new Store(root);
+  t.after(() => { store.close(); rmSync(root, { recursive: true, force: true }); });
+  writeFileSync(join(root, 'train.mjs'),
+    "import fs from 'node:fs'; fs.mkdirSync('outputs', {recursive:true}); fs.writeFileSync(process.argv[2], JSON.stringify({pred:1}));");
+  writeFileSync(join(root, 'eval.mjs'),
+    "import fs from 'node:fs'; const d = JSON.parse(fs.readFileSync(process.argv[2], 'utf8')); fs.writeFileSync('evaluated', String(d.pred));");
+  const study = createStudy(store, 'Two-phase argv output', 'phase 1 generates output consumed by phase 2');
+  const run = propose(store, study.id, {
+    name: 'two-phase-preds',
+    command: [process.execPath, 'train.mjs', 'outputs/preds.json'],
+    eval_command: [process.execPath, 'eval.mjs', 'outputs/preds.json'],
+    artifacts: ['outputs/preds.json'],
+    metric: 'loss',
+    direction: 'minimize',
+    timeout_seconds: 15,
+    protocol: { dataset: 'fixture', split: 'val', evaluation: 'mse' },
+  });
+  approve(store, run.id);
+  const { id } = launch(store, run.id);
+  await inspectRuns(store, { run_ids: [run.id], wait_seconds: 15 });
+  assert.equal(store.job(id).status, 'exited', store.job(id).reason ?? '');
+  assert.equal(existsSync(join(root, 'evaluated')), true);
 });

@@ -15,9 +15,9 @@ export interface ParsedChatProposalDraft {
 }
 
 export function parseChatProposalDraft(answer: string): ParsedChatProposalDraft | null {
-  const markers = answer.match(/^```mlstack-proposal\b/gim);
+  const markers = answer.match(/^[ \t]*```mlstack-proposal\b/gim);
   if (markers?.length !== 1) return null;
-  const block = /^```mlstack-proposal[ \t]*\r?\n([\s\S]*?)^```[ \t]*\r?$/im.exec(answer)?.[1];
+  const block = /^[ \t]*```mlstack-proposal[ \t]*\r?\n([\s\S]*?)^[ \t]*```[ \t]*\r?$/im.exec(answer)?.[1];
   if (!block || block.length > 16_384 || block.includes('[redacted]')) return null;
   try {
     const raw = JSON.parse(block);

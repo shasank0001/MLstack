@@ -358,6 +358,7 @@ export function findPromotableCandidateGroups(
       allConfiguredArePriorEpoch = false;
     }
   }
+  if (hasMissingBaselineRecord) return [];
   // R3: Only clear configured baseline when every configured baseline is confirmed to be from an earlier epoch.
   // Missing/unreadable baseline records stay configured so evaluatePromotionEligibility fails closed.
   const effectivePolicy: PromotionStudyPolicy =

@@ -77,7 +77,12 @@ export function projectPath(root: string, file: string): string {
   return resolve(actual, relative(ancestor, path));
 }
 
-export function sourceSnapshot(root: string, spec: RunSpec, approvedBeforeTraining?: readonly string[]) {
+export function sourceSnapshot(
+  root: string,
+  spec: RunSpec,
+  approvedBeforeTraining?: readonly string[],
+  allowedOutputPaths?: readonly string[],
+) {
   const fileSet = new Set<string>();
   function walk(dir: string) {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -94,20 +99,28 @@ export function sourceSnapshot(root: string, spec: RunSpec, approvedBeforeTraini
     walk(root);
   }
   collectCommandProjectFiles(root, spec.command, fileSet, !!spec.source_files);
-  // Training can create a declared data output named in argv. Keep every existing
-  // input bound, and always add evaluator and startup dependencies back below.
+  collectCommandProjectFiles(root, spec.eval_command, fileSet, !!spec.source_files);
+  collectCommandProjectFiles(root, spec.startup_check?.command, fileSet, !!spec.source_files);
+  // Training can create a declared data output passed to train or eval argv. Keep every
+  // pre-existing input/script/config bound via `approved`, and only ignore newly generated
+  // data outputs under outputs/, results/, declared metrics/artifacts, or allowed_output_paths.
   if (approvedBeforeTraining) {
     const approved = new Set(approvedBeforeTraining);
     const declaredOutputs = new Set<string>();
     if (spec.metrics_file) declaredOutputs.add(relative(root, resolve(root, spec.metrics_file)));
     for (const artifact of spec.artifacts ?? []) declaredOutputs.add(relative(root, resolve(root, artifact)));
+    const allowedPrefixes = (allowedOutputPaths ?? [])
+      .map(p => relative(root, resolve(root, p)).replace(/\\/g, '/').replace(/\/+$/, ''))
+      .filter(p => p && p !== '.' && !p.startsWith('..'));
     for (const path of fileSet) {
       if (approved.has(path) || !/\.(json|jsonl|csv|txt|bin|pt|npy)$/i.test(path)) continue;
-      if (path.startsWith('outputs/') || path.startsWith('results/') || declaredOutputs.has(path)) fileSet.delete(path);
+      const normPath = path.replace(/\\/g, '/');
+      const underAllowed = allowedPrefixes.some(prefix => normPath === prefix || normPath.startsWith(`${prefix}/`));
+      if (normPath.startsWith('outputs/') || normPath.startsWith('results/') || declaredOutputs.has(path) || underAllowed) {
+        fileSet.delete(path);
+      }
     }
   }
-  collectCommandProjectFiles(root, spec.eval_command, fileSet, !!spec.source_files);
-  collectCommandProjectFiles(root, spec.startup_check?.command, fileSet, !!spec.source_files);
   const files = [...fileSet].sort();
   return { files, source_digest: digestSourceFiles(root, files) };
 }

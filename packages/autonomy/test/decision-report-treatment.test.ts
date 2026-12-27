@@ -4,8 +4,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ProposalPrimitive, RunSpec } from '@mlstack/contracts';
-import { Store, type Run, type Study } from '@mlstack/engine';
-import { buildDecisionReportPreview } from '@mlstack/autonomy';
+import { saveEvidence, Store, type Run, type Study } from '@mlstack/engine';
+import { buildDecisionReportPreview, buildStudyStatePacket } from '@mlstack/autonomy';
 
 function makeProjectRoot(t: { after: (fn: () => void) => void }): string {
   const root = mkdtempSync(join(tmpdir(), 'mlstack-decision-treatment-'));
@@ -169,4 +169,162 @@ test('Decision report uses shared treatment grouping (not source_digest) and fla
   const unresExplicit = buildDecisionReportPreview(store, unresolvedStudy.id, { candidateRunId: unresolvedRun.id }).report;
   assert.equal(unresExplicit.apply_command, null);
   assert.ok(unresExplicit.caveats.some(c => /Unresolved treatment history/i.test(c) && c.includes(unresolvedRun.id)));
+});
+
+test('Decision report blocks legacy promoted null-provenance, mixed-cohort/duplicate-seed groups, and inconsistent baselines', t => {
+  const root = makeProjectRoot(t);
+  const store = new Store(root);
+  t.after(() => store.close());
+
+  // 1. Single-run legacy promoted run with null provenance must flag caveat and suppress apply_command.
+  const s1: Study = {
+    id: 'study-legacy-promoted-null',
+    title: 'Legacy single null provenance',
+    hypothesis: 'h',
+    created_at: '2026-12-27T00:00:00.000Z',
+    status: 'active',
+    mode: 'autonomous',
+    root_run_id: 'leg1',
+    baseline_run_ids: ['leg1'],
+    original_baseline_run_ids: ['s1-base'],
+    protocol_epoch: 1,
+  };
+  store.put('studies', s1);
+  const s1Base = seedRun(store, {
+    id: 's1-base', studyId: s1.id, name: 's1-base', seed: 1, value: 0.70,
+    source_digest: 'f'.repeat(64), command: ['python3', 'train.py'],
+  });
+  const leg1 = seedRun(store, {
+    id: 'leg1', studyId: s1.id, name: 'leg1', seed: 1, value: 0.91,
+    source_digest: null, command: ['python3', 'train.py'],
+  });
+  store.event('study.candidate_promoted', s1.id, {
+    candidate_run_ids: [leg1.id],
+    representative_run_id: leg1.id,
+    previous_baseline_run_ids: [s1Base.id],
+    previous_root_run_id: s1Base.id,
+    protocol_epoch: 1,
+  });
+  for (const r of [
+    buildDecisionReportPreview(store, s1.id).report,
+    buildDecisionReportPreview(store, s1.id, { candidateRunId: leg1.id }).report,
+  ]) {
+    assert.deepEqual(r.recommended_run?.run_ids, [leg1.id]);
+    assert.equal(r.apply_command, null);
+    assert.ok(r.caveats.some(c => /Unresolved treatment history/i.test(c) && c.includes(leg1.id)));
+  }
+
+  // 2. Legacy promoted group with duplicate seed + mixed confirmation/exploration must suppress apply_command.
+  const s2: Study = {
+    ...s1,
+    id: 'study-legacy-mixed-cohort',
+    root_run_id: 'c1',
+    baseline_run_ids: ['c1', 'c2'],
+    original_baseline_run_ids: ['s2-base'],
+  };
+  store.put('studies', s2);
+  const digest = 'c'.repeat(64);
+  const s2Base = seedRun(store, {
+    id: 's2-base', studyId: s2.id, name: 's2-base', seed: 1, value: 0.70,
+    source_digest: 'f'.repeat(64), command: ['python3', 'train.py'],
+  });
+  const c1 = seedRun(store, {
+    id: 'c1', studyId: s2.id, name: 'c1', seed: 1, value: 0.90,
+    source_digest: digest, command: ['python3', 'train.py'], purpose: 'confirmation',
+  });
+  const c2 = seedRun(store, {
+    id: 'c2', studyId: s2.id, name: 'c2', seed: 1, value: 0.92,
+    source_digest: digest, command: ['python3', 'train.py'], purpose: 'exploration',
+  });
+  store.event('study.candidate_promoted', s2.id, {
+    candidate_run_ids: [c1.id, c2.id],
+    representative_run_id: c1.id,
+    previous_baseline_run_ids: [s2Base.id],
+    previous_root_run_id: s2Base.id,
+    protocol_epoch: 1,
+  });
+  const mixedRep = buildDecisionReportPreview(store, s2.id).report;
+  assert.deepEqual(mixedRep.recommended_run?.run_ids, [c1.id, c2.id]);
+  assert.equal(mixedRep.apply_command, null);
+  assert.ok(mixedRep.caveats.some(c => /confirmation|duplicate/i.test(c)));
+
+  // 3. Multi-run baseline with mixed treatments must flag Baseline caveat and suppress apply_command.
+  const s3: Study = { ...s1, id: 'study-mixed-baseline', root_run_id: 'b1', baseline_run_ids: ['b1', 'b2'], original_baseline_run_ids: null };
+  store.put('studies', s3);
+  seedRun(store, {
+    id: 'b1', studyId: s3.id, name: 'b1', seed: 1, value: 0.70,
+    source_digest: digest, command: ['python3', 'train.py', '--lr', '0.01'],
+  });
+  seedRun(store, {
+    id: 'b2', studyId: s3.id, name: 'b2', seed: 2, value: 0.72,
+    source_digest: digest, command: ['python3', 'train.py', '--lr', '0.1'],
+  });
+  const cand = seedRun(store, {
+    id: 'cand1', studyId: s3.id, name: 'cand1', seed: 1, value: 0.95,
+    source_digest: 'd'.repeat(64), command: ['python3', 'train.py', '--lr', '0.001'],
+  });
+  const baseMixedRep = buildDecisionReportPreview(store, s3.id, { candidateRunId: cand.id }).report;
+  assert.equal(baseMixedRep.apply_command, null);
+  assert.ok(baseMixedRep.caveats.some(c => /^Baseline:/i.test(c)));
+});
+
+test('buildStudyStatePacket excludes incompatible-evaluator, standalone-eval, and unverified runs from best_run and guidance', t => {
+  const root = makeProjectRoot(t);
+  const store = new Store(root);
+  t.after(() => store.close());
+
+  const study: Study = {
+    id: 'study-packet-compat',
+    title: 'Packet comparability',
+    hypothesis: 'h',
+    created_at: '2026-12-27T00:00:00.000Z',
+    status: 'active',
+    mode: 'interactive',
+    root_run_id: 'root-mse',
+    baseline_run_ids: ['root-mse'],
+    protocol_epoch: 1,
+  };
+  store.put('studies', study);
+
+  const attachEvidence = (run: Run, value: number) => {
+    const doc = { schema_version: 1, metrics: [{ name: run.spec.metric, step: 1, value }] };
+    run.metrics_evidence = saveEvidence(store, run.id, 'metrics', doc);
+    store.put('runs', run);
+    return run;
+  };
+
+  const rootRun = seedRun(store, {
+    id: 'root-mse', studyId: study.id, name: 'root-mse', seed: 1, value: 0.50,
+    source_digest: 'e'.repeat(64), command: ['python3', 'train.py'],
+  });
+  rootRun.spec = { ...rootRun.spec, metric: 'loss', direction: 'minimize', protocol: { dataset: 'd', split: 'val', evaluation: 'mse' } };
+  attachEvidence(rootRun, 0.50);
+
+  // Incompatible evaluator (mae) with lower loss must not become best_run or enter pareto_frontier.
+  const wrongEval = seedRun(store, {
+    id: 'wrong-mae', studyId: study.id, name: 'wrong-mae', seed: 2, value: 0.01,
+    source_digest: 'e'.repeat(64), command: ['python3', 'train.py'],
+  });
+  wrongEval.spec = { ...wrongEval.spec, metric: 'loss', direction: 'minimize', protocol: { dataset: 'd', split: 'val', evaluation: 'mae' } };
+  attachEvidence(wrongEval, 0.01);
+
+  // Standalone eval job with lower loss must not become best_run or enter pareto_frontier.
+  const standaloneEval = seedRun(store, {
+    id: 'standalone-eval', studyId: study.id, name: 'standalone-eval', seed: 3, value: 0.02,
+    source_digest: 'e'.repeat(64), command: ['python3', 'eval.py'],
+  });
+  standaloneEval.spec = { ...standaloneEval.spec, job_kind: 'eval', metric: 'loss', direction: 'minimize', protocol: { dataset: 'd', split: 'val', evaluation: 'mse' } };
+  attachEvidence(standaloneEval, 0.02);
+
+  // Unverified run (missing metrics_evidence) with lower loss must not become best_run.
+  const unverified = seedRun(store, {
+    id: 'unverified-mse', studyId: study.id, name: 'unverified-mse', seed: 4, value: 0.03,
+    source_digest: 'e'.repeat(64), command: ['python3', 'train.py'],
+  });
+  unverified.spec = { ...unverified.spec, metric: 'loss', direction: 'minimize', protocol: { dataset: 'd', split: 'val', evaluation: 'mse' } };
+  store.put('runs', unverified);
+
+  const packet = buildStudyStatePacket(store, study.id);
+  assert.equal(packet.best_run?.id, rootRun.id);
+  assert.deepEqual(packet.search_guidance.pareto_frontier.map(p => p.run_id), [rootRun.id]);
 });

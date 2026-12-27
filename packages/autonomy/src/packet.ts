@@ -1,6 +1,6 @@
 import { researchContext } from './findings.js';
-import { evaluationRole, objectiveValue } from '@mlstack/contracts';
-import { verifiedSearchRun } from '@mlstack/engine';
+import { evaluationRole, objectiveValue, resolveJobKind } from '@mlstack/contracts';
+import { evidenceState, verifiedSearchRun } from '@mlstack/engine';
 import { needsWorkerReview } from '@mlstack/engine';
 import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readSync } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
@@ -583,31 +583,76 @@ export function buildStudyStatePacket(
     nextReason = `All execution slots occupied by active run(s): ${activeRunIds.join(', ')}.`;
   }
 
-  // Find best completed run in current protocol_epoch on a consistent (metric, direction) basis.
+  // Find best completed run in current protocol_epoch on a consistent comparable validation basis.
   const objective = study.config?.objective;
-  const score = (run: Run) => verifiedSearchRun(run) ? objectiveValue(run, finalPrimaryMetric(store, run), objective) : null;
-  const epochCompletedAll = studyRuns
-    .filter(r => verifiedSearchRun(r) && (r.protocol_epoch ?? 1) === currentEpoch)
+  const sameCommand = (a: readonly string[] | null | undefined, b: readonly string[] | null | undefined): boolean => {
+    if (!a && !b) return true;
+    if (!a || !b || a.length !== b.length) return false;
+    return a.every((v, i) => v === b[i]);
+  };
+  const eligibleEpochRuns = studyRuns.filter(
+    r =>
+      verifiedSearchRun(r) &&
+      (r.protocol_epoch ?? 1) === currentEpoch &&
+      resolveJobKind(r.spec) !== 'eval' &&
+      !!r.metrics_evidence &&
+      evidenceState(store, r.metrics_evidence) === 'verified',
+  );
+  let rootSpec = studyRuns.find(r => r.id === study.root_run_id && (r.protocol_epoch ?? 1) === currentEpoch)?.spec;
+  if (!rootSpec && study.root_run_id) {
+    try {
+      const adoptedRoot = store.run(study.root_run_id);
+      if ((adoptedRoot.protocol_epoch ?? 1) === currentEpoch) rootSpec = adoptedRoot.spec;
+    } catch { /* Missing adopted root handled by fallback. */ }
+  }
+  const configMatchingSpec = study.config
+    ? eligibleEpochRuns.find(r =>
+        (!study.config?.metric || r.spec.metric === study.config.metric) &&
+        (!study.config?.direction || r.spec.direction === study.config.direction) &&
+        (!study.config?.protocol || (
+          r.spec.protocol.dataset === study.config.protocol.dataset &&
+          r.spec.protocol.split === study.config.protocol.split &&
+          r.spec.protocol.evaluation === study.config.protocol.evaluation
+        )) &&
+        (!study.config?.eval_command_template || sameCommand(r.spec.eval_command ?? null, study.config.eval_command_template)),
+      )?.spec
+    : undefined;
+  const refSpec = rootSpec ?? configMatchingSpec ?? eligibleEpochRuns[0]?.spec;
+  const targetMetric = study.config?.metric ?? refSpec?.metric;
+  const targetDir = study.config?.direction ?? refSpec?.direction;
+  const targetProtocol = study.config?.protocol ?? refSpec?.protocol;
+  const targetEvalCmd = study.config?.eval_command_template ?? refSpec?.eval_command;
+  const isComparableSearchRun = (run: Run): boolean => {
+    if (!verifiedSearchRun(run) || resolveJobKind(run.spec) === 'eval') return false;
+    if (!run.metrics_evidence || evidenceState(store, run.metrics_evidence) !== 'verified') return false;
+    if (targetMetric && run.spec.metric !== targetMetric) return false;
+    if (targetDir && run.spec.direction !== targetDir) return false;
+    if (targetProtocol && (
+      run.spec.protocol.dataset !== targetProtocol.dataset ||
+      run.spec.protocol.split !== targetProtocol.split ||
+      run.spec.protocol.evaluation !== targetProtocol.evaluation
+    )) return false;
+    if (refSpec && run.spec.split_digest !== refSpec.split_digest) return false;
+    if ((targetEvalCmd !== undefined || refSpec) && !sameCommand(run.spec.eval_command ?? null, targetEvalCmd ?? null)) return false;
+    return true;
+  };
+  const score = (run: Run) => isComparableSearchRun(run) ? objectiveValue(run, finalPrimaryMetric(store, run), objective) : null;
+  const epochCompletedAll = eligibleEpochRuns
+    .filter(isComparableSearchRun)
     .map(r => ({ run: r, val: score(r) }))
     .filter((x): x is { run: Run; val: number } => x.val !== null);
   let bestRun: StudyStatePacket['best_run'] = null;
-  if (epochCompletedAll.length > 0) {
-    const targetMetric = study.config?.metric ?? epochCompletedAll.at(-1)!.run.spec.metric;
-    const targetDir = study.config?.direction ?? epochCompletedAll.at(-1)!.run.spec.direction;
-    const epochCompleted = epochCompletedAll.filter(
-      x => x.run.spec.metric === targetMetric && x.run.spec.direction === targetDir,
-    );
-    if (epochCompleted.length > 0) {
-      epochCompleted.sort((a, b) => (objective?.kind !== 'compute_at_quality' && targetDir === 'maximize' ? b.val - a.val : a.val - b.val));
-      const top = epochCompleted[0]!;
-      bestRun = {
-        id: top.run.id,
-        name: top.run.spec.name,
-        metric: objective?.kind === 'compute_at_quality' ? 'wall_time_sec' : top.run.spec.metric,
-        value: top.val,
-        protocol_epoch: top.run.protocol_epoch ?? 1,
-      };
-    }
+  if (epochCompletedAll.length > 0 && targetMetric && targetDir) {
+    const epochCompleted = [...epochCompletedAll];
+    epochCompleted.sort((a, b) => (objective?.kind !== 'compute_at_quality' && targetDir === 'maximize' ? b.val - a.val : a.val - b.val));
+    const top = epochCompleted[0]!;
+    bestRun = {
+      id: top.run.id,
+      name: top.run.spec.name,
+      metric: objective?.kind === 'compute_at_quality' ? 'wall_time_sec' : top.run.spec.metric,
+      value: top.val,
+      protocol_epoch: top.run.protocol_epoch ?? 1,
+    };
   }
 
   const latest = studyRuns.at(-1) ?? null;

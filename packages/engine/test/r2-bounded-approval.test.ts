@@ -69,7 +69,9 @@ async function waitForTerminal(store: Store, runId: string, timeoutMs = 10_000):
   while (Date.now() < deadline) {
     const r = store.run(runId);
     if (r.status !== 'active' && r.status !== 'approved' && r.status !== 'proposed') {
-      if (r.status !== 'completed' || r.ingestion !== 'pending') return;
+      const j = store.jobFor(runId);
+      const finalized = !j?.finalization || Boolean(j.finalization.completed_at);
+      if (finalized && (r.status !== 'completed' || r.ingestion !== 'pending')) return;
     }
     await new Promise(res => setTimeout(res, 50));
   }

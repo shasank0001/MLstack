@@ -233,7 +233,7 @@ export function resolveParentReference(
         /* Fall through to first baseline run in epoch. */
       }
     }
-    const firstCompleted = epochRuns.find(r => r.status === 'completed');
+    const firstCompleted = epochRuns.find(r => verifiedSearchRun(r) && resolveJobKind(r.spec) !== 'eval');
     if (firstCompleted) {
       return { resolved: makeInfo(firstCompleted, 'alias', clean), run: firstCompleted };
     }
@@ -253,7 +253,15 @@ export function resolveParentReference(
   if (lower === 'best' || lower === 'best_verified') {
     const eligible = epochRuns.filter(r => verifiedSearchRun(r) && resolveJobKind(r.spec) !== 'eval' &&
       r.metrics_evidence && evidenceState(store, r.metrics_evidence) === 'verified');
-    const rootSpec = epochRuns.find(r => r.id === study.root_run_id)?.spec;
+    let rootSpec = epochRuns.find(r => r.id === study.root_run_id)?.spec;
+    if (!rootSpec && study.root_run_id) {
+      try {
+        const adoptedRoot = store.run(study.root_run_id);
+        if ((adoptedRoot.protocol_epoch ?? 1) === currentEpoch) rootSpec = adoptedRoot.spec;
+      } catch {
+        /* Missing adopted root falls back to eligible runs. */
+      }
+    }
     const configMatching = study.config
       ? eligible.find(r =>
           (!study.config?.metric || r.spec.metric === study.config.metric) &&

@@ -321,7 +321,7 @@ export function buildDecisionReportPreview(
     }
   }
 
-  if (candidateEntries.length > 1) {
+  if (candidateEntries.length > 0) {
     const consistency = checkTreatmentGroupConsistency(
       candidateEntries.map(e => e.run),
       treatmentCtx,
@@ -334,6 +334,40 @@ export function buildDecisionReportPreview(
         if (!unresolvedHistory.has(rid)) unresolvedHistory.set(rid, consistency.reasons);
       }
       candidateTreatmentBlocked = true;
+    }
+    const seedResolution = resolveSeedReplicates(candidateEntries.map(e => e.run), 'reject');
+    if (!seedResolution.ok) {
+      for (const reason of seedResolution.reasons) {
+        if (!treatmentCaveats.includes(reason)) treatmentCaveats.push(reason);
+      }
+      candidateTreatmentBlocked = true;
+    }
+  }
+
+  if (baselineEntries.length > 0) {
+    const managedBaseline = baselineEntries.map(e => e.run).filter(r => r.kind !== 'imported');
+    if (managedBaseline.length > 0) {
+      const baseConsistency = checkTreatmentGroupConsistency(managedBaseline, treatmentCtx);
+      if (!baseConsistency.consistent) {
+        for (const reason of baseConsistency.reasons) {
+          const msg = `Baseline: ${reason}`;
+          if (!treatmentCaveats.includes(msg)) treatmentCaveats.push(msg);
+        }
+        for (const rid of baseConsistency.unresolvable_run_ids) {
+          if (!unresolvedHistory.has(rid)) unresolvedHistory.set(rid, baseConsistency.reasons);
+        }
+        if (baselineEntries.length > 1) candidateTreatmentBlocked = true;
+      }
+    }
+    if (baselineEntries.length > 1) {
+      const baseSeeds = resolveSeedReplicates(baselineEntries.map(e => e.run), 'reject');
+      if (!baseSeeds.ok) {
+        for (const reason of baseSeeds.reasons) {
+          const msg = `Baseline: ${reason}`;
+          if (!treatmentCaveats.includes(msg)) treatmentCaveats.push(msg);
+        }
+        candidateTreatmentBlocked = true;
+      }
     }
   }
 

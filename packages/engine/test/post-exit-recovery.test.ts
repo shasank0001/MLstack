@@ -508,3 +508,28 @@ test('autonomous post-exit recovery runs auto_promote and auto_prune once and ne
   assert.equal(readWakeupLines(store.state).filter(w => w.run_id === run.id && w.event === 'run.settled').length, 1);
 });
 
+test('reconcile completes artifact capture when worker crashed between ingest commit and captureAfterIngest', async t => {
+  const { store, study } = createFixture(t);
+  const { run, job } = seedTerminalJob(store, study, {
+    name: 'mid-ingest-capture-crash',
+    metricValue: 0.75,
+    finalization: { skip_ingest: false, ingest: 'in_progress' },
+  });
+  // Simulate ingest() having committed run.ingestion='complete' just before worker died prior to captureAfterIngest().
+  const savedRun = store.run(run.id);
+  savedRun.ingestion = 'complete';
+  savedRun.capture = undefined;
+  savedRun.capture_error = null;
+  store.put('runs', savedRun);
+
+  reconcile(store);
+  await flushMicrotasks();
+
+  const recoveredRun = store.run(run.id);
+  const recoveredJob = store.job(job.id);
+  assert.equal(recoveredRun.ingestion, 'complete');
+  assert.ok(recoveredRun.capture !== undefined || recoveredRun.capture_error !== null, 'recovery must invoke artifact capture');
+  assert.equal(recoveredJob.finalization?.ingest, 'completed');
+  assert.ok(recoveredJob.finalization?.completed_at);
+});
+

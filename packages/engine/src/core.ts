@@ -284,7 +284,7 @@ export function snapshotSource(store: Store, run: Run): void {
   writeFileSync(join(runDirectory(store, run.id), 'spec.json'), JSON.stringify({ spec: run.spec, provenance: run.provenance, approved_at: run.approved_at }, null, 2));
 }
 
-function captureAfterIngest(store: Store, runId: string): void {
+export function captureAfterIngest(store: Store, runId: string): void {
   try { captureRunArtifacts(store, runId, { refresh: true }); }
   catch (error) { store.transaction(() => { const run = store.run(runId); run.capture_error = error instanceof Error ? error.message : String(error); store.put('runs', run); store.event('artifacts.error', runId, { error: run.capture_error }); }); }
 }

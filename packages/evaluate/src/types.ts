@@ -105,6 +105,7 @@ export interface DiagnosticsInput {
   run: Pick<RunRecord, 'id' | 'status' | 'spec'>;
   points: MetricPoint[];
   telemetry?: TelemetrySummary | null;
+  final_wall_time_sec?: number | null;
   wall_time_sec?: number | null;
   watchdog_trigger?: WatchdogTrigger | null;
   raw_error_slices?: unknown;

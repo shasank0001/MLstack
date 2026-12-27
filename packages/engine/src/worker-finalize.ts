@@ -1,5 +1,5 @@
 import { now, type Store } from './store.js';
-import { ingest } from './core.js';
+import { captureAfterIngest, ingest } from './core.js';
 import { computeAndSaveDiagnostics } from './diagnostics.js';
 import { applyRetentionPolicy } from './retention.js';
 import { findPromotableCandidates, promoteCandidate, resolveCurrentEpochBaselineIds } from './study.js';
@@ -104,10 +104,14 @@ export function finalizeWorkerRun(
     if (!state.ingest || state.ingest === 'pending' || state.ingest === 'in_progress') {
       const currentRun = store.run(run.id);
       if ((state.ingest === 'in_progress' || options.recover) && currentRun.ingestion !== 'pending') {
-        if (currentRun.ingestion === 'error') {
+        if (!state.skip_ingest && !currentRun.capture && !currentRun.capture_error) {
+          captureAfterIngest(store, run.id);
+        }
+        const refreshedRun = store.run(run.id);
+        if (refreshedRun.ingestion === 'error') {
           persistFinalization({
             ingest: 'failed',
-            ingest_error: currentRun.ingestion_error ?? 'Metric ingestion failed',
+            ingest_error: refreshedRun.ingestion_error ?? 'Metric ingestion failed',
           });
         } else {
           persistFinalization({

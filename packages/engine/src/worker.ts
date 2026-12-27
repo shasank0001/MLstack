@@ -118,7 +118,15 @@ export async function runWorker(root: string, jobId: string): Promise<void> {
     const expected = job.queued_digest;
     if (!expected || !run.provenance || current.approval_digest !== expected ||
         current.worktree_path !== run.worktree_path || executionDigest(current.spec, run.provenance) !== expected ||
-        executionDigest(run.spec, sourceSnapshot(execCwd, run.spec, afterTraining ? run.provenance.files : undefined)) !== expected) {
+        executionDigest(
+          run.spec,
+          sourceSnapshot(
+            execCwd,
+            run.spec,
+            afterTraining ? run.provenance.files : undefined,
+            afterTraining ? freshStudy.config?.allowed_output_paths : undefined,
+          ),
+        ) !== expected) {
       throw new Error('Source or run specification changed since approval. Refusing execution.');
     }
     if (store.job(jobId).cancel_requested) throw new Error('Cancelled before process launch');

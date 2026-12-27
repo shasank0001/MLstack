@@ -900,3 +900,23 @@ test('P0 #3: partial recursive checkpoint deletion journals intent and reconcile
   assert.equal(finalEviction.checkpoint_bytes, ckpt1Bytes + ckpt2Bytes);
   assert.equal(finalEviction.total_bytes, ckpt1Bytes + ckpt2Bytes);
 });
+
+test('P0 #3: standalone job_kind=eval validation runs cannot enter top_k/latest_run or evict training checkpoints', t => {
+  const { root, store } = makeFixture(t);
+  const study = createStudy(store, 'Standalone eval retention isolation', 'eval jobs must not displace train checkpoints');
+  const base = createCompletedRun(store, root, { studyId: study.id, name: 'base', valLoss: 1.0 });
+  study.root_run_id = base.id;
+  study.baseline_run_ids = [base.id];
+  store.put('studies', study);
+
+  const trainBest = createCompletedRun(store, root, { studyId: study.id, name: 'train-best', valLoss: 0.5, withCheckpoint: true });
+  const standaloneEval = createCompletedRun(store, root, { studyId: study.id, name: 'standalone-eval', valLoss: 0.1 });
+  const evalRun = store.run(standaloneEval.id);
+  evalRun.spec = { ...evalRun.spec, job_kind: 'eval' };
+  store.put('runs', evalRun);
+
+  const preview = applyRetentionPolicy(store, study.id, { keepTopK: 1, dryRun: true });
+  assert.ok(!preview.pruned_checkpoints.includes(trainBest.id), 'standalone eval must not evict best training checkpoint');
+  assert.ok(preview.kept_checkpoints.includes(trainBest.id));
+  assert.ok(!preview.protected_runs.some(p => p.run_id === standaloneEval.id));
+});

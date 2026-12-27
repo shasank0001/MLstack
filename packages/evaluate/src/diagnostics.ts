@@ -103,7 +103,7 @@ export function computeRunDiagnostics(input: DiagnosticsInput): RunDiagnostics {
   const telemetry = input.telemetry ?? null;
   const wallTimeSec: number | null = input.wall_time_sec !== undefined
     ? input.wall_time_sec
-    : (telemetry?.wall_time_sec ?? null);
+    : (input.final_wall_time_sec ?? telemetry?.wall_time_sec ?? null);
   const watchdogTrigger = input.watchdog_trigger ?? null;
 
   // Identify primary loss series for slope analysis

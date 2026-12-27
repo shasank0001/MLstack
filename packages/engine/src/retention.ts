@@ -2,6 +2,7 @@ import { existsSync, readdirSync, rmdirSync, rmSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import {
   objectiveValue,
+  resolveJobKind,
   type Comparison,
   type Protocol,
 } from '@mlstack/contracts';
@@ -191,7 +192,6 @@ function computeRetentionPlan(store: Store, studyId: string, keepTopK: number): 
   const allComparisons = store.list<Comparison>('comparisons');
 
   const studyRuns = allRuns.filter(r => r.study_id === studyId);
-  const studyRunMap = new Map<string, Run>(studyRuns.map(r => [r.id, r]));
   const allRunMap = new Map<string, Run>(allRuns.map(r => [r.id, r]));
 
   const pinMap = new Map<string, RetentionProtectionReason[]>();
@@ -301,20 +301,27 @@ function computeRetentionPlan(store: Store, studyId: string, keepTopK: number): 
     ...(study.original_baseline_run_ids ?? []),
     ...(study.root_run_id ? [study.root_run_id] : []),
   ]
-    .map(id => studyRunMap.get(id))
+    .map(id => allRunMap.get(id))
     .find(r => r && (r.protocol_epoch ?? 1) === currentEpoch);
 
   const refMetric = study.config?.metric ?? refBaseline?.spec.metric;
   const refDirection = study.config?.direction ?? refBaseline?.spec.direction;
   const refProtocol = study.config?.protocol ?? refBaseline?.spec.protocol;
+  const refEvalCmd = study.config?.eval_command_template ?? refBaseline?.spec.eval_command;
+  const sameEvalCmd = (a: readonly string[] | undefined, b: readonly string[] | undefined): boolean => {
+    if (!a && !b) return true;
+    if (!a || !b || a.length !== b.length) return false;
+    return a.every((v, i) => v === b[i]);
+  };
 
   const objective = study.config?.objective;
   const groups = new Map<string, { id: string; score: number }[]>();
   let latestId: string | undefined;
   for (const run of studyRuns) {
-    if (!verifiedSearchRun(run) || (run.protocol_epoch ?? 1) !== currentEpoch ||
+    if (!verifiedSearchRun(run) || resolveJobKind(run.spec) === 'eval' || (run.protocol_epoch ?? 1) !== currentEpoch ||
         !matchesReferenceProtocol(run, refMetric, refDirection, refProtocol) ||
         (refBaseline && refBaseline.spec.split_digest !== run.spec.split_digest) ||
+        ((refEvalCmd !== undefined || refBaseline) && !sameEvalCmd(run.spec.eval_command, refEvalCmd)) ||
         !run.metrics_evidence || evidenceState(store, run.metrics_evidence) !== 'verified') continue;
     const quality = finalPrimaryMetric(store, run);
     if (quality === null || !Number.isFinite(quality)) continue;
