@@ -12,22 +12,61 @@ import type { Run } from './types.js';
 export { artifactLimits };
 const sha = (bytes: Buffer | string) => createHash('sha256').update(bytes).digest('hex');
 
+function readBoundedFd(fd: number, path: string): Buffer {
+  const info = fstatSync(fd);
+  if (!info.isFile()) throw new Error(`Artifact is not a regular file: ${path}`);
+  if (info.size > artifactLimits.fileBytes) throw new Error(`Artifact exceeds 64 MiB: ${path}`);
+  const chunks: Buffer[] = []; let length = 0;
+  while (true) {
+    const chunk = Buffer.alloc(Math.min(1024 * 1024, artifactLimits.fileBytes + 1 - length));
+    const count = readSync(fd, chunk, 0, chunk.length, null);
+    if (!count) break; length += count;
+    if (length > artifactLimits.fileBytes) throw new Error(`Artifact exceeds 64 MiB: ${path}`);
+    chunks.push(chunk.subarray(0, count));
+  }
+  return Buffer.concat(chunks, length);
+}
+
 function boundedFile(path: string): Buffer {
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
   try {
-    const info = fstatSync(fd);
-    if (!info.isFile()) throw new Error(`Artifact is not a regular file: ${path}`);
-    if (info.size > artifactLimits.fileBytes) throw new Error(`Artifact exceeds 64 MiB: ${path}`);
-    const chunks: Buffer[] = []; let length = 0;
-    while (true) {
-      const chunk = Buffer.alloc(Math.min(1024 * 1024, artifactLimits.fileBytes + 1 - length));
-      const count = readSync(fd, chunk, 0, chunk.length, null);
-      if (!count) break; length += count;
-      if (length > artifactLimits.fileBytes) throw new Error(`Artifact exceeds 64 MiB: ${path}`);
-      chunks.push(chunk.subarray(0, count));
-    }
-    return Buffer.concat(chunks, length);
+    return readBoundedFd(fd, path);
   } finally { closeSync(fd); }
+}
+
+/**
+ * Descriptor-based state file reader with O_NOFOLLOW and pre/post symlink & inode verification.
+ * Returns null if the optional file does not exist; throws immediately on any symlink or containment violation.
+ */
+function readContainedStateFile(store: Store, filePath: string): Buffer | null {
+  assertNoSymlinkStatePath(store, filePath);
+  let fd: number;
+  try {
+    fd = openSync(filePath, constants.O_RDONLY | constants.O_NOFOLLOW);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT') return null;
+    if (code === 'ELOOP') {
+      throw new Error(`State path must not traverse symlinks: ${filePath}`);
+    }
+    throw error;
+  }
+  try {
+    const fdStat = fstatSync(fd);
+    if (!fdStat.isFile()) {
+      throw new Error(`State path must be a regular file: ${filePath}`);
+    }
+    // Re-validate ancestor chain & canonical containment while holding fd open,
+    // and verify the open descriptor matches the validated path's inode/device (zero TOCTOU).
+    assertNoSymlinkStatePath(store, filePath, { requireExisting: true });
+    const pathStat = lstatSync(filePath);
+    if (pathStat.isSymbolicLink() || pathStat.ino !== fdStat.ino || pathStat.dev !== fdStat.dev) {
+      throw new Error(`State path changed or traversed a symlink during read: ${filePath}`);
+    }
+    return readBoundedFd(fd, filePath);
+  } finally {
+    closeSync(fd);
+  }
 }
 
 const directory = (store: Store, id: string) => join(store.state, 'runs', id);
@@ -163,8 +202,8 @@ export function readCaptureManifest(store: Store, run: Run): CaptureManifest | n
   const path = resolve(store.root, run.capture.manifest);
   const expected = join(directory(store, run.id), 'captures');
   if (!path.startsWith(expected + sep)) throw new Error('Capture manifest path is outside this run');
-  assertNoSymlinkStatePath(store, path);
-  const bytes = readFileSync(path);
+  const bytes = readContainedStateFile(store, path);
+  if (bytes === null) throw new Error('Capture manifest is missing');
   if (sha(bytes) !== run.capture.sha256) throw new Error('Capture manifest integrity check failed');
   return JSON.parse(bytes.toString()) as CaptureManifest;
 }
@@ -178,15 +217,17 @@ export function verifyCapture(store: Store, run: Run): CaptureManifest {
     const path = resolve(store.root, file.captured_path);
     const allowedDir = file.role === 'checkpoint' ? ckptsDir : blobsDir;
     if (!path.startsWith(allowedDir)) throw new Error('Captured artifact path is outside this run');
-    assertNoSymlinkStatePath(store, path);
     if (file.role === 'checkpoint') {
+      assertNoSymlinkStatePath(store, path);
       const { sha256: actualSha, sizeBytes } = sha256RegularFileStream(path);
       if (sizeBytes !== file.size_bytes || actualSha !== file.sha256) {
         throw new Error(`Captured checkpoint integrity check failed: ${file.path}`);
       }
     } else {
-      const bytes = readFileSync(path);
-      if (bytes.byteLength !== file.size_bytes || sha(bytes) !== file.sha256) throw new Error(`Captured artifact integrity check failed: ${file.path}`);
+      const bytes = readContainedStateFile(store, path);
+      if (bytes === null || bytes.byteLength !== file.size_bytes || sha(bytes) !== file.sha256) {
+        throw new Error(`Captured artifact integrity check failed: ${file.path}`);
+      }
     }
   }
   return manifest;
@@ -210,10 +251,15 @@ export function captureRunArtifacts(store: Store, runId: string, options: { refr
     if (total + bytes.length > artifactLimits.totalBytes) throw new Error('Capture exceeds 256 MiB');
     total += bytes.length; const digest = sha(bytes); const target = join(blobs, digest);
     assertNoSymlinkStatePath(store, target);
-    if (existsSync(target)) { if (sha(readFileSync(target)) !== digest) throw new Error(`Existing captured blob is corrupted: ${path}`); }
+    const existingBlob = readContainedStateFile(store, target);
+    if (existingBlob !== null) { if (sha(existingBlob) !== digest) throw new Error(`Existing captured blob is corrupted: ${path}`); }
     else {
       try { writeFileSync(target, bytes, { flag: 'wx', mode: 0o600 }); }
-      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST' || sha(readFileSync(target)) !== digest) throw error; }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+        const racedBlob = readContainedStateFile(store, target);
+        if (racedBlob === null || sha(racedBlob) !== digest) throw error;
+      }
     }
     files.push({ path, role, size_bytes: bytes.length, sha256: digest, captured_path: relative(store.root, target) });
   };
@@ -224,9 +270,15 @@ export function captureRunArtifacts(store: Store, runId: string, options: { refr
     } catch (error) { errors.push(error instanceof Error ? error.message : String(error)); }
   };
   const addStateFile = (path: string, role: CapturedFile['role'], physical: string, required = false) => {
-    // Reject symlinked state inputs/ancestors before reading; never swallow containment violations.
-    assertNoSymlinkStatePath(store, physical);
-    addFile(path, role, physical, required);
+    // Descriptor-based O_NOFOLLOW read with containment verification; never swallow symlink violations.
+    const bytes = readContainedStateFile(store, physical);
+    if (bytes === null) {
+      if (required) errors.push(`Requested artifact is missing: ${path}`);
+      return;
+    }
+    try {
+      add(path, role, bytes);
+    } catch (error) { errors.push(error instanceof Error ? error.message : String(error)); }
   };
   addStateFile('spec.json', 'specification', join(dir, 'spec.json'), false);
   if (!files.some(f => f.role === 'specification')) add('spec.json', 'specification', Buffer.from(JSON.stringify({ spec: run.spec, provenance: run.provenance, approved_at: run.approved_at }, null, 2)));
@@ -236,19 +288,28 @@ export function captureRunArtifacts(store: Store, runId: string, options: { refr
   }
   for (const file of run.provenance?.files ?? []) addStateFile(`source/${file}`, 'source', join(dir, 'source', file), false);
   let environment: Record<string, unknown> = { status: 'unknown', interpreter: null, packages: null, gpu: 'unknown', reason: 'No execution-side environment probe is available for this run.' };
-  const environmentPath = join(dir, 'environment.json');
-  assertNoSymlinkStatePath(store, environmentPath);
-  try { if (existsSync(environmentPath)) environment = JSON.parse(readFileSync(environmentPath, 'utf8')); } catch (error) { errors.push(`Environment capture unreadable: ${String(error)}`); }
+  const environmentBytes = readContainedStateFile(store, join(dir, 'environment.json'));
+  if (environmentBytes !== null) {
+    try { environment = JSON.parse(environmentBytes.toString('utf8')); } catch (error) { errors.push(`Environment capture unreadable: ${String(error)}`); }
+  }
   add('environment.json', 'environment', Buffer.from(JSON.stringify(environment, null, 2)));
   if (run.ingestion === 'complete') {
-    const metricsFallbackPath = join(dir, 'metrics.snapshot.json');
-    if (!run.metrics_evidence) {
-      assertNoSymlinkStatePath(store, metricsFallbackPath);
+    if (run.metrics_evidence) {
+      try {
+        const document = readEvidence(store, run.metrics_evidence);
+        add('metrics.snapshot.json', 'metrics', Buffer.from(JSON.stringify(document, null, 2)));
+      } catch (error) { errors.push(`Metrics evidence unavailable: ${String(error)}`); }
+    } else {
+      const metricsBytes = readContainedStateFile(store, join(dir, 'metrics.snapshot.json'));
+      if (metricsBytes === null) {
+        errors.push('Metrics evidence unavailable: metrics.snapshot.json is missing');
+      } else {
+        try {
+          const document = JSON.parse(metricsBytes.toString('utf8'));
+          add('metrics.snapshot.json', 'metrics', Buffer.from(JSON.stringify(document, null, 2)));
+        } catch (error) { errors.push(`Metrics evidence unavailable: ${String(error)}`); }
+      }
     }
-    try {
-      const document = run.metrics_evidence ? readEvidence(store, run.metrics_evidence) : JSON.parse(readFileSync(metricsFallbackPath, 'utf8'));
-      add('metrics.snapshot.json', 'metrics', Buffer.from(JSON.stringify(document, null, 2)));
-    } catch (error) { errors.push(`Metrics evidence unavailable: ${String(error)}`); }
   }
   const workspace = runWorkspaceRoot(store, run);
   for (const file of run.spec.artifacts ?? []) {

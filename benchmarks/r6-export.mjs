@@ -865,17 +865,28 @@ function verifyMetricsEvidence(projectRoot, run) {
     if (!isObject(doc) || !Array.isArray(doc.metrics)) {
       return { ok: false, reason: 'invalid_metrics_evidence_document', doc: null, sha256: null, hasPrimary: false, primaryMaxStep: null };
     }
-    const primaryMetric = typeof run.spec?.metric === 'string' && run.spec.metric.trim()
-      ? run.spec.metric.trim()
+    // H12: Preserve exact declared metric name (no .trim() normalization) so `"acc "` never matches `"acc"`.
+    const primaryMetric = typeof run.spec?.metric === 'string' && run.spec.metric.trim().length > 0
+      ? run.spec.metric
       : null;
     let primaryMaxStep = null;
     if (primaryMetric) {
       for (const pt of doc.metrics) {
         if (!isObject(pt) || pt.name !== primaryMetric) continue;
         if (typeof pt.value !== 'number' || !Number.isFinite(pt.value)) continue;
-        const s = finiteNonNegNumber(pt.step);
-        if (s !== null && (primaryMaxStep === null || s > primaryMaxStep)) {
-          primaryMaxStep = s;
+        // H10: Metrics contract requires nonnegative safe integer steps (reject fractional steps like 0.5).
+        if (typeof pt.step !== 'number' || !Number.isSafeInteger(pt.step) || pt.step < 0) {
+          return {
+            ok: false,
+            reason: 'invalid_metrics_evidence_step',
+            doc: null,
+            sha256: actualSha,
+            hasPrimary: false,
+            primaryMaxStep: null,
+          };
+        }
+        if (primaryMaxStep === null || pt.step > primaryMaxStep) {
+          primaryMaxStep = pt.step;
         }
       }
     }
@@ -915,7 +926,8 @@ function extractProtocolIdentity(run) {
   const dataset = typeof protocol.dataset === 'string' && protocol.dataset.trim() ? protocol.dataset.trim() : null;
   const split = typeof protocol.split === 'string' && protocol.split.trim() ? protocol.split.trim() : null;
   const evaluation = typeof protocol.evaluation === 'string' && protocol.evaluation.trim() ? protocol.evaluation.trim() : null;
-  const metric = typeof run.spec?.metric === 'string' && run.spec.metric.trim() ? run.spec.metric.trim() : null;
+  // H12: Preserve exact metric name (do not trim) so `"acc "` and `"acc"` hash to distinct protocol identities.
+  const metric = typeof run.spec?.metric === 'string' && run.spec.metric.trim().length > 0 ? run.spec.metric : null;
   const direction = typeof run.spec?.direction === 'string' && run.spec.direction.trim() ? run.spec.direction.trim() : null;
   if (!dataset || !split || !evaluation || !metric || !direction) return null;
   const splitDigest = typeof run.spec?.split_digest === 'string' && run.spec.split_digest.trim()
@@ -1472,6 +1484,7 @@ function verifyCompleteness({
       dispatchIssuesByStudy.set(key, {
         missingRuns: new Set(),
         wrongStudyRuns: new Set(),
+        conflictingStudyIdEvents: 0,
         unreconciledRuns: new Set(),
         missingJobForRun: new Set(),
         missingJobs: new Set(),
@@ -1528,20 +1541,30 @@ function verifyCompleteness({
 
     if (evt.type === 'auto_mode.job_dispatched' || evt.type === 'auto_mode.checkpoint_eval_dispatched') {
       const payload = isObject(evt.payload) ? evt.payload : {};
-      const eventStudyId = typeof payload.study_id === 'string' && payload.study_id.trim()
-        ? payload.study_id.trim()
-        : evt.aggregate_id;
+      // H9: Bind strictly to the aggregate study ID; reject conflicting payload.study_id.
+      const eventStudyId = evt.aggregate_id.trim();
       const bucket = getStudyBucket(eventStudyId);
+      if (
+        payload.study_id !== undefined &&
+        (typeof payload.study_id !== 'string' || !payload.study_id.trim() || payload.study_id.trim() !== eventStudyId)
+      ) {
+        bucket.conflictingStudyIdEvents++;
+      }
       const runId = typeof payload.run_id === 'string' && payload.run_id.trim() ? payload.run_id.trim() : null;
       const jobId = typeof payload.job_id === 'string' && payload.job_id.trim() ? payload.job_id.trim() : null;
       checkDispatchedRun(bucket, runId, eventStudyId);
       checkDispatchedJob(bucket, jobId, runId);
     } else if (evt.type === 'auto_mode.turn_completed' || evt.type === 'auto_mode.turn_complete') {
       const payload = isObject(evt.payload) ? evt.payload : {};
-      const eventStudyId = typeof payload.study_id === 'string' && payload.study_id.trim()
-        ? payload.study_id.trim()
-        : evt.aggregate_id;
+      // H9: Bind strictly to the aggregate study ID; reject conflicting payload.study_id.
+      const eventStudyId = evt.aggregate_id.trim();
       const bucket = getStudyBucket(eventStudyId);
+      if (
+        payload.study_id !== undefined &&
+        (typeof payload.study_id !== 'string' || !payload.study_id.trim() || payload.study_id.trim() !== eventStudyId)
+      ) {
+        bucket.conflictingStudyIdEvents++;
+      }
       if (Array.isArray(payload.dispatched_run_ids)) {
         for (const runId of payload.dispatched_run_ids) {
           checkDispatchedRun(bucket, runId, eventStudyId);
@@ -1594,6 +1617,14 @@ function verifyCompleteness({
         study_id: studyId,
         count: bucket.wrongStudyRuns.size,
         message: `Study '${studyId}' has ${bucket.wrongStudyRuns.size} autonomous dispatch event(s) referencing run(s) belonging to a different study`,
+      });
+    }
+    if (bucket.conflictingStudyIdEvents > 0) {
+      discrepancies.push({
+        kind: 'dispatch_event_study_id_conflict',
+        study_id: studyId,
+        count: bucket.conflictingStudyIdEvents,
+        message: `Study '${studyId}' has ${bucket.conflictingStudyIdEvents} autonomous dispatch event(s) where payload.study_id conflicts with aggregate_id`,
       });
     }
     if (bucket.unreconciledRuns.size > 0) {
@@ -2276,11 +2307,20 @@ function verifyCheckpointIntegrity({
 
     const runCps = [...(rawRun.checkpoints ?? [])];
     if (isObject(rawRun.checkpoint_ref)) runCps.push(rawRun.checkpoint_ref);
-    const runCpShas = new Set(
-      runCps
-        .map(c => (typeof c?.sha256 === 'string' ? c.sha256.trim().toLowerCase() : null))
-        .filter(Boolean)
+    const validRunCps = runCps.filter(
+      c =>
+        isObject(c) &&
+        typeof c.step === 'number' &&
+        Number.isSafeInteger(c.step) &&
+        c.step >= 0 &&
+        typeof c.path === 'string' &&
+        c.path.trim().length > 0 &&
+        typeof c.sha256 === 'string' &&
+        /^[a-f0-9]{64}$/i.test(c.sha256.trim()) &&
+        (!c.run_id || c.run_id === finalist.run_id)
     );
+    const maxRunStep = validRunCps.reduce((max, c) => (c.step > max ? c.step : max), -Infinity);
+    const highestStepRunCps = validRunCps.filter(c => c.step === maxRunStep);
 
     for (const cp of finalist.checkpoints) {
       if (cp.run_id && cp.run_id !== finalist.run_id) {
@@ -2294,12 +2334,25 @@ function verifyCheckpointIntegrity({
         continue;
       }
       const cpSha = typeof cp?.sha256 === 'string' ? cp.sha256.trim().toLowerCase() : null;
-      if (!cpSha || !runCpShas.has(cpSha)) {
+      const cpStep = typeof cp?.step === 'number' && Number.isSafeInteger(cp.step) && cp.step >= 0 ? cp.step : null;
+      const cpPath = typeof cp?.path === 'string' && cp.path.trim().length > 0 ? cp.path.trim() : null;
+      const matchesSelectedHighestStep =
+        cpSha !== null &&
+        cpStep !== null &&
+        cpPath !== null &&
+        highestStepRunCps.some(
+          rc =>
+            (!rc.run_id || rc.run_id === finalist.run_id) &&
+            rc.step === cpStep &&
+            rc.path.trim() === cpPath &&
+            rc.sha256.trim().toLowerCase() === cpSha
+        );
+      if (!matchesSelectedHighestStep) {
         discrepancies.push({
           kind: 'frozen_finalist_checkpoint_not_on_run',
           attempt_id: labelId,
           study_id: finalist.study_id,
-          message: `Frozen finalist '${labelId}' checkpoint is not registered on the training run`,
+          message: `Frozen finalist '${labelId}' checkpoint does not match the training run's selected highest-step checkpoint (run_id, step, path, sha256)`,
         });
         if (linkedAttempt) affectedAttemptIds.add(linkedAttempt.attempt_id);
       }

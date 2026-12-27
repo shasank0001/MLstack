@@ -2637,4 +2637,204 @@ test('R6 export Astra final regressions: H8 no-WAL race, H9 jobless/cross-study 
   assert.ok(h11Kinds.has('frozen_finalist_seed_mismatch'), [...h11Kinds].join(', '));
   assert.ok(h11Kinds.has('frozen_finalist_checkpoint_not_on_run'), [...h11Kinds].join(', '));
   assert.equal(h11Res.data.scorecard_input.attempts[0].outcome, 'unresolved');
+
+  // 5. Astra final H9/H10/H11/H12 edge-case regressions:
+  //    (a) H9: payload.study_id='study-b' on aggregate_id='study-a' with study-b's run/job MUST fail completeness
+  const rootH9b = makeRoot(t);
+  buildLedger(rootH9b, {
+    studies: [
+      { id: 'study-a', title: 'A', config: { sandbox: { mode: 'required', allow_network: false } } },
+      { id: 'study-b', title: 'B', config: { sandbox: { mode: 'required', allow_network: false } } },
+    ],
+    runs: [
+      {
+        id: 'run-b-1',
+        study_id: 'study-b',
+        status: 'completed',
+        observed_steps: 50,
+        wall_time_sec: 10,
+        created_at: '2026-01-01T00:00:00.000Z',
+      },
+    ],
+    jobs: [
+      {
+        id: 'job-b-1',
+        run_id: 'run-b-1',
+        status: 'exited',
+        started_at: '2026-01-01T00:00:00.000Z',
+        finished_at: '2026-01-01T00:00:10.000Z',
+        final_wall_time_sec: 10,
+        device_ids: ['0'],
+        telemetry: DEFAULT_GPU_TELEMETRY,
+        sandbox: DEFAULT_SANDBOX,
+      },
+    ],
+    events: [
+      {
+        type: 'auto_mode.job_dispatched',
+        aggregate_id: 'study-a',
+        payload: { study_id: 'study-b', run_id: 'run-b-1', job_id: 'job-b-1' },
+      },
+    ],
+  });
+  const h9bRes = exportJson(['--ledger', rootH9b]);
+  assert.equal(h9bRes.status, 1);
+  assert.equal(h9bRes.data.verification.completeness.ok, false);
+  const h9bKinds = new Set(h9bRes.data.verification.completeness.discrepancies.map((d: any) => d.kind));
+  assert.ok(h9bKinds.has('dispatch_event_study_id_conflict'), [...h9bKinds].join(', '));
+  assert.ok(h9bKinds.has('dispatch_event_run_study_mismatch'), [...h9bKinds].join(', '));
+
+  //    (b) H10 (step: 0.5 fractional step) & H12 (exact metric `"acc "` vs `"acc"`)
+  const rootH10b = makeRoot(t);
+  const fracDir = join(rootH10b, '.mlstack', 'runs', 'run-frac');
+  mkdirSync(fracDir, { recursive: true });
+  const fracBytes = Buffer.from(JSON.stringify({ schema_version: 1, metrics: [{ name: 'val_loss', step: 0.5, value: 0.3 }] }));
+  writeFileSync(join(fracDir, 'metrics.snapshot.json'), fracBytes);
+  const padDir = join(rootH10b, '.mlstack', 'runs', 'run-pad-metric');
+  mkdirSync(padDir, { recursive: true });
+  const padBytes = Buffer.from(JSON.stringify({ schema_version: 1, metrics: [{ name: 'acc', step: 50, value: 0.8 }] }));
+  writeFileSync(join(padDir, 'metrics.snapshot.json'), padBytes);
+  buildLedger(rootH10b, {
+    studies: [{ id: 'study-h10-h12', title: 'H10/H12', config: { sandbox: { mode: 'required', allow_network: false } } }],
+    runs: [
+      {
+        id: 'run-frac',
+        study_id: 'study-h10-h12',
+        status: 'completed',
+        metric: 'val_loss',
+        direction: 'minimize',
+        metrics_evidence: {
+          run_id: 'run-frac',
+          kind: 'metrics',
+          artifact: '.mlstack/runs/run-frac/metrics.snapshot.json',
+          sha256: createHash('sha256').update(fracBytes).digest('hex'),
+          captured_at: '2026-01-01T00:00:10.000Z',
+        },
+        wall_time_sec: 10,
+        created_at: '2026-01-01T00:00:00.000Z',
+      },
+      {
+        id: 'run-pad-metric',
+        study_id: 'study-h10-h12',
+        status: 'completed',
+        metric: 'acc ',
+        direction: 'maximize',
+        metrics_evidence: {
+          run_id: 'run-pad-metric',
+          kind: 'metrics',
+          artifact: '.mlstack/runs/run-pad-metric/metrics.snapshot.json',
+          sha256: createHash('sha256').update(padBytes).digest('hex'),
+          captured_at: '2026-01-01T00:01:10.000Z',
+        },
+        wall_time_sec: 10,
+        created_at: '2026-01-01T00:01:00.000Z',
+      },
+    ],
+    jobs: [
+      {
+        id: 'job-frac',
+        run_id: 'run-frac',
+        status: 'exited',
+        started_at: '2026-01-01T00:00:00.000Z',
+        finished_at: '2026-01-01T00:00:10.000Z',
+        final_wall_time_sec: 10,
+        device_ids: ['0'],
+        telemetry: DEFAULT_GPU_TELEMETRY,
+        sandbox: DEFAULT_SANDBOX,
+      },
+      {
+        id: 'job-pad-metric',
+        run_id: 'run-pad-metric',
+        status: 'exited',
+        started_at: '2026-01-01T00:01:00.000Z',
+        finished_at: '2026-01-01T00:01:10.000Z',
+        final_wall_time_sec: 10,
+        device_ids: ['0'],
+        telemetry: DEFAULT_GPU_TELEMETRY,
+        sandbox: DEFAULT_SANDBOX,
+      },
+    ],
+  });
+  const h10bRes = exportJson(['--ledger', rootH10b]);
+  assert.equal(h10bRes.status, 1);
+  assert.equal(h10bRes.data.scorecard_input.attempts[0].outcome, 'unresolved', 'fractional step 0.5 must not be verified');
+  assert.equal(h10bRes.data.scorecard_input.attempts[1].outcome, 'unresolved', 'exact metric "acc " must not match "acc"');
+  assert.equal(h10bRes.data.verification.comparability.ok, false);
+
+  //    (c) H11: registered step-10 checkpoint relabeled as step-99 in frozen_finalists MUST fail
+  const rootH11b = makeRoot(t);
+  const cpDirB = join(rootH11b, '.mlstack', 'runs', 'run-relabel', 'checkpoints');
+  mkdirSync(cpDirB, { recursive: true });
+  const relabelBytes = Buffer.from('step-10-weights');
+  writeFileSync(join(cpDirB, 'step-10.pt'), relabelBytes);
+  const relabelHash = createHash('sha256').update(relabelBytes).digest('hex');
+  buildLedger(rootH11b, {
+    studies: [
+      {
+        id: 'study-h11-relabel',
+        title: 'H11 Relabel',
+        config: { sandbox: { mode: 'required', allow_network: false } },
+        frozen_finalists: [
+          {
+            run_id: 'run-relabel',
+            protocol_epoch: 1,
+            source_digest: 'src-ok',
+            seed: 1,
+            checkpoints: [
+              {
+                run_id: 'run-relabel',
+                step: 99,
+                path: '.mlstack/runs/run-relabel/checkpoints/step-10.pt',
+                sha256: relabelHash,
+              },
+            ],
+          },
+        ],
+      },
+    ],
+    runs: [
+      {
+        id: 'run-relabel',
+        study_id: 'study-h11-relabel',
+        status: 'completed',
+        protocol_epoch: 1,
+        seed: 1,
+        provenance: { source_digest: 'src-ok' },
+        observed_steps: 10,
+        wall_time_sec: 10,
+        split_role: 'validation',
+        split_digest: 'val-d',
+        checkpoints: [
+          {
+            run_id: 'run-relabel',
+            step: 10,
+            path: '.mlstack/runs/run-relabel/checkpoints/step-10.pt',
+            sha256: relabelHash,
+          },
+        ],
+        created_at: '2026-01-01T00:00:00.000Z',
+      },
+    ],
+    jobs: [
+      {
+        id: 'job-relabel',
+        run_id: 'run-relabel',
+        status: 'exited',
+        started_at: '2026-01-01T00:00:00.000Z',
+        finished_at: '2026-01-01T00:00:10.000Z',
+        final_wall_time_sec: 10,
+        device_ids: ['0'],
+        telemetry: DEFAULT_GPU_TELEMETRY,
+        sandbox: DEFAULT_SANDBOX,
+      },
+    ],
+  });
+  const h11bRes = exportJson(['--ledger', rootH11b]);
+  assert.equal(h11bRes.status, 1);
+  assert.equal(h11bRes.data.verification.checkpoint_integrity.ok, false);
+  assert.ok(
+    h11bRes.data.verification.checkpoint_integrity.discrepancies.some((d: any) => d.kind === 'frozen_finalist_checkpoint_not_on_run'),
+    JSON.stringify(h11bRes.data.verification.checkpoint_integrity.discrepancies),
+  );
+  assert.equal(h11bRes.data.scorecard_input.attempts[0].outcome, 'unresolved');
 });

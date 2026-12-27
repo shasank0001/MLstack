@@ -235,14 +235,17 @@ test('R6 Linux packaging: pack-cli helpers fail closed on source symlinks and el
   writeFileSync(join(staged, 'dist', 'h.js'), 'import"electron";\n');
   writeFileSync(join(staged, 'dist', 'i.js'), 'import{build}from"electron-builder";\n');
   writeFileSync(join(staged, 'dist', 'j.js'), "import*as e from'electron/main';\n");
+  writeFileSync(join(staged, 'dist', 'k.js'), 'import/**/"electron";\n');
+  writeFileSync(join(staged, 'dist', 'l.js'), 'export const load2 = () => import(/* c */`electron`);\n');
+  writeFileSync(join(staged, 'dist', 'm.js'), 'export const s = `${require(`electron-builder/out/cli/cli`)}`;\n');
   writeFileSync(join(staged, 'dist', 'clean.js'), 'export const ok = 42;\n');
 
   const scan = packMod.scanStagedPackage(staged);
   assert.deepEqual(scan.electronNames, [], 'neutral filenames should not trigger filename check');
   assert.deepEqual(
     scan.electronImports.sort(),
-    ['dist/a.js', 'dist/b.js', 'dist/c.cjs', 'dist/d.js', 'dist/e.js', 'dist/f.js', 'dist/g.cjs', 'dist/h.js', 'dist/i.js', 'dist/j.js'],
-    'content scanner must catch all electron and electron-builder import/require forms including compact syntax',
+    ['dist/a.js', 'dist/b.js', 'dist/c.cjs', 'dist/d.js', 'dist/e.js', 'dist/f.js', 'dist/g.cjs', 'dist/h.js', 'dist/i.js', 'dist/j.js', 'dist/k.js', 'dist/l.js', 'dist/m.js'],
+    'content scanner must catch all electron and electron-builder import/require forms including compact, commented, and template syntax',
   );
 });
 

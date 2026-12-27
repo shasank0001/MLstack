@@ -1604,4 +1604,40 @@ test('Astra final H1 regression: unresolved spawned child markers stay quarantin
   const afterFast = store.job(jobFast.id);
   assert.ok(afterFast.child, 'fast-exiting leader must persist non-null child identity (or unresolved marker)');
   assert.ok(afterFast.child.pid > 0);
+
+  // 4. Subsequent phase (eval) MUST overwrite a prior dead train child with the new phase's identity,
+  //    while an existing unresolved marker MUST remain sticky across subsequent phases.
+  const stickyJob = store.job(jobFast.id);
+  stickyJob.child = { pid: 999_999_996, start: 'unresolved', boot: 'unresolved' };
+  store.putJob(stickyJob);
+  const stdoutFd2 = openSync(join(runDir, 'stdout.log'), 'a');
+  const stderrFd2 = openSync(join(runDir, 'stderr.log'), 'a');
+  try {
+    await runPhase({
+      store,
+      jobId: jobFast.id,
+      run: runFastObj,
+      study: store.study(study.id),
+      command: [process.execPath, '-e', 'process.exit(0)'],
+      cwd: store.root,
+      env: { ...process.env },
+      handles: [stdoutFd2, stderrFd2],
+      executionStart: Date.now(),
+      timeoutSeconds: 10,
+      isEvalPhase: true,
+      phaseMetricsJsonlPath: join(runDir, 'metrics.jsonl'),
+      telemetry: new TelemetryCollector(),
+      baselinePoints: [],
+      peerCurves: [],
+      verifyBeforeSpawn: () => {},
+    });
+  } finally {
+    closeSync(stdoutFd2);
+    closeSync(stderrFd2);
+  }
+  assert.equal(
+    store.job(jobFast.id).child?.boot,
+    'unresolved',
+    'subsequent phase must never clear an existing unresolved child marker',
+  );
 });

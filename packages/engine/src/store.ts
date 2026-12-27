@@ -274,17 +274,31 @@ function openSnapshotCopy(dbPath: string): { db: DatabaseSync; snapshotDir: stri
         continue;
       }
 
-      db = new DatabaseSync(snapshotDb);
-      db.exec('PRAGMA busy_timeout=10000;');
-      assertLedgerSchemaCompatible(db, { requireMeta: true });
-      const proj = db.prepare("SELECT value FROM meta WHERE key='project'").get() as
-        | { value: string }
-        | undefined;
-      if (!proj) {
-        throw new Error('Ledger project metadata is missing');
+      if (beforeWal.exists) {
+        db = new DatabaseSync(snapshotDb);
+        db.exec('PRAGMA busy_timeout=10000;');
+        assertLedgerSchemaCompatible(db, { requireMeta: true });
+        const proj = db.prepare("SELECT value FROM meta WHERE key='project'").get() as
+          | { value: string }
+          | undefined;
+        if (!proj) {
+          throw new Error('Ledger project metadata is missing');
+        }
+        db.exec('PRAGMA query_only=ON;');
+        return { db, snapshotDir, project: JSON.parse(proj.value) as Project };
+      } else {
+        const immutableUrl = pathToFileURL(snapshotDb).href + '?immutable=1';
+        db = new DatabaseSync(immutableUrl, { readOnly: true });
+        db.exec('PRAGMA busy_timeout=10000;');
+        assertLedgerSchemaCompatible(db, { requireMeta: true });
+        const proj = db.prepare("SELECT value FROM meta WHERE key='project'").get() as
+          | { value: string }
+          | undefined;
+        if (!proj) {
+          throw new Error('Ledger project metadata is missing');
+        }
+        return { db, snapshotDir, project: JSON.parse(proj.value) as Project };
       }
-      db.exec('PRAGMA query_only=ON;');
-      return { db, snapshotDir, project: JSON.parse(proj.value) as Project };
     } catch (err) {
       try {
         db?.close();
@@ -563,9 +577,10 @@ export class Store {
         throw new Error('MLStack ledger not found (.mlstack/ledger.db). Initialize the project first.');
       }
       assertLedgerNotSymlink(this.dbPath);
-      if (options.snapshot && existsSync(`${this.dbPath}-wal`)) {
-        // Retain a private temporary copy (ledger.db + -wal) for the lifetime of this snapshot
-        // so opening a live-WAL ledger with absent -shm NEVER creates .mlstack/ledger.db-shm.
+      if (options.snapshot) {
+        // Always route snapshot opens through the verified private-copy loop (even when -wal
+        // initially appears absent) so a concurrent writer creating/checkpointing a WAL can never
+        // race with an immutable=1 read of the live ledger, and .mlstack/ is never mutated.
         const opened = openSnapshotCopy(this.dbPath);
         this.db = opened.db;
         this.snapshotDir = opened.snapshotDir;
@@ -574,18 +589,7 @@ export class Store {
       }
       probeExistingLedger(this.dbPath, { requireMeta: true });
       assertLedgerNotSymlink(this.dbPath);
-      if (options.snapshot && existsSync(`${this.dbPath}-wal`)) {
-        const opened = openSnapshotCopy(this.dbPath);
-        this.db = opened.db;
-        this.snapshotDir = opened.snapshotDir;
-        this.project = opened.project;
-        return;
-      }
-      let source = this.dbPath;
-      if (options.snapshot) {
-        source = pathToFileURL(source).href + '?immutable=1';
-      }
-      this.db = new DatabaseSync(source, { readOnly: true });
+      this.db = new DatabaseSync(this.dbPath, { readOnly: true });
       this.db.exec('PRAGMA busy_timeout=10000;');
       try {
         assertLedgerSchemaCompatible(this.db, { requireMeta: true });

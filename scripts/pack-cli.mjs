@@ -95,9 +95,195 @@ function parseArgs(argv) {
 export const STRICT_SEMVER_RE =
   /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$/;
 
-// Detect electron / electron-builder static imports (including compact syntax), side-effect imports, dynamic imports, and CommonJS requires.
-export const ELECTRON_IMPORT_RE =
-  /(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s*|\brequire\s*\(\s*)['"]electron(?:-builder)?(?:\/[^'"]*)?['"]/;
+// Electron specifier matcher applied to decoded string / no-substitution template literals.
+export const ELECTRON_SPECIFIER_RE = /^electron(?:-builder)?(?:\/|$)/;
+
+function decodeJsEscape(src, idx) {
+  const ch = src[idx];
+  if (ch === undefined) return { value: '', next: idx };
+  if (ch === 'n') return { value: '\n', next: idx + 1 };
+  if (ch === 'r') return { value: '\r', next: idx + 1 };
+  if (ch === 't') return { value: '\t', next: idx + 1 };
+  if (ch === 'b') return { value: '\b', next: idx + 1 };
+  if (ch === 'f') return { value: '\f', next: idx + 1 };
+  if (ch === 'v') return { value: '\v', next: idx + 1 };
+  if (ch === '0') return { value: '\0', next: idx + 1 };
+  if (ch === '\n') return { value: '', next: idx + 1 };
+  if (ch === '\r') return { value: '', next: src[idx + 1] === '\n' ? idx + 2 : idx + 1 };
+  if (ch === 'x') {
+    const hex = src.slice(idx + 1, idx + 3);
+    if (/^[0-9a-fA-F]{2}$/.test(hex)) {
+      return { value: String.fromCharCode(parseInt(hex, 16)), next: idx + 3 };
+    }
+  }
+  if (ch === 'u') {
+    if (src[idx + 1] === '{') {
+      const close = src.indexOf('}', idx + 2);
+      if (close !== -1) {
+        const hex = src.slice(idx + 2, close);
+        if (/^[0-9a-fA-F]+$/.test(hex)) {
+          const cp = parseInt(hex, 16);
+          if (cp <= 0x10ffff) return { value: String.fromCodePoint(cp), next: close + 1 };
+        }
+      }
+    } else {
+      const hex = src.slice(idx + 1, idx + 5);
+      if (/^[0-9a-fA-F]{4}$/.test(hex)) {
+        return { value: String.fromCharCode(parseInt(hex, 16)), next: idx + 5 };
+      }
+    }
+  }
+  return { value: ch, next: idx + 1 };
+}
+
+/**
+ * Syntax-aware JS/TS tokenizer + import/require scanner for electron / electron-builder specifiers.
+ * Strips line/block comments, handles compact syntax (`import"electron"`, `import/**\/"electron"`),
+ * dynamic imports, CommonJS requires, no-substitution template literals (``import(`electron`)``),
+ * and JS string escape sequences.
+ */
+export function hasElectronImportOrRequire(source) {
+  const tokens = [];
+  const templateBraceDepths = [];
+  const len = source.length;
+  let i = 0;
+
+  function scanTemplateChunk() {
+    let value = '';
+    let hasExpr = false;
+    while (i < len && source[i] !== '`') {
+      if (source[i] === '\\') {
+        const esc = decodeJsEscape(source, i + 1);
+        value += esc.value;
+        i = esc.next;
+      } else if (source[i] === '$' && source[i + 1] === '{') {
+        hasExpr = true;
+        i += 2;
+        templateBraceDepths.push(1);
+        tokens.push({ kind: 'template', value });
+        return;
+      } else {
+        value += source[i];
+        i++;
+      }
+    }
+    if (i < len) i++;
+    tokens.push({ kind: hasExpr ? 'template' : 'string', value });
+  }
+
+  while (i < len) {
+    const ch = source[i];
+    // Whitespace
+    if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '\f' || ch === '\v') {
+      i++;
+      continue;
+    }
+    // Line comment
+    if (ch === '/' && source[i + 1] === '/') {
+      i += 2;
+      while (i < len && source[i] !== '\n' && source[i] !== '\r') i++;
+      continue;
+    }
+    // Block comment
+    if (ch === '/' && source[i + 1] === '*') {
+      i += 2;
+      while (i < len && !(source[i] === '*' && source[i + 1] === '/')) i++;
+      i = Math.min(len, i + 2);
+      continue;
+    }
+    // Single or double quoted string literal
+    if (ch === '"' || ch === "'") {
+      const quote = ch;
+      i++;
+      let value = '';
+      while (i < len && source[i] !== quote) {
+        if (source[i] === '\\') {
+          const esc = decodeJsEscape(source, i + 1);
+          value += esc.value;
+          i = esc.next;
+        } else {
+          value += source[i];
+          i++;
+        }
+      }
+      if (i < len) i++;
+      tokens.push({ kind: 'string', value });
+      continue;
+    }
+    // Template literal (no-substitution -> 'string'; interpolated `${...}` continues tokenizing JS inside!)
+    if (ch === '`') {
+      i++;
+      scanTemplateChunk();
+      continue;
+    }
+    if (templateBraceDepths.length > 0) {
+      if (ch === '{') {
+        templateBraceDepths[templateBraceDepths.length - 1]++;
+      } else if (ch === '}') {
+        templateBraceDepths[templateBraceDepths.length - 1]--;
+        if (templateBraceDepths[templateBraceDepths.length - 1] === 0) {
+          templateBraceDepths.pop();
+          i++;
+          scanTemplateChunk();
+          continue;
+        }
+      }
+    }
+    // Identifier / keyword
+    if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch === '_' || ch === '$') {
+      const start = i;
+      i++;
+      while (i < len) {
+        const c = source[i];
+        if (
+          (c >= 'a' && c <= 'z') ||
+          (c >= 'A' && c <= 'Z') ||
+          (c >= '0' && c <= '9') ||
+          c === '_' ||
+          c === '$'
+        ) {
+          i++;
+        } else {
+          break;
+        }
+      }
+      tokens.push({ kind: 'ident', value: source.slice(start, i) });
+      continue;
+    }
+    // Punctuator
+    tokens.push({ kind: 'punct', value: ch });
+    i++;
+  }
+
+  for (let t = 0; t < tokens.length; t++) {
+    const tok = tokens[t];
+    if (tok.kind !== 'ident') continue;
+
+    // `import "electron"` or `from "electron"` (static / side-effect / re-export)
+    if (tok.value === 'import' || tok.value === 'from') {
+      const next = tokens[t + 1];
+      if (next && next.kind === 'string' && ELECTRON_SPECIFIER_RE.test(next.value)) {
+        return true;
+      }
+    }
+    // `import("electron")` or `require("electron")` (including comments & no-sub templates)
+    if (tok.value === 'import' || tok.value === 'require') {
+      const open = tokens[t + 1];
+      const arg = tokens[t + 2];
+      if (
+        open &&
+        open.kind === 'punct' &&
+        open.value === '(' &&
+        arg &&
+        arg.kind === 'string' &&
+        ELECTRON_SPECIFIER_RE.test(arg.value)
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
 
 function lstatOrNull(path) {
   try {
@@ -289,7 +475,7 @@ export function scanStagedPackage(pkgDir) {
         walk(abs);
       } else if (st.isFile()) {
         const content = readFileSync(abs, 'utf8');
-        if (ELECTRON_IMPORT_RE.test(content)) {
+        if (hasElectronImportOrRequire(content)) {
           electronImports.push(rel);
         }
       }

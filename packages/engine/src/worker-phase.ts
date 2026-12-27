@@ -244,10 +244,10 @@ export async function runPhase(input: RunPhaseInput): Promise<PhaseResult> {
           childRef ?? (child.pid ? { pid: child.pid, start: 'unresolved', boot: 'unresolved' } : null);
         store.transaction(() => {
           const active = store.job(jobId);
-          if (
-            persistedChild &&
-            (!active.child || active.child.boot === 'unresolved' || persistedChild.boot !== 'unresolved')
-          ) {
+          // Once a job records an unresolved child marker, never let a later phase clear it;
+          // otherwise always persist the current phase's identity (including an unresolved marker
+          // if a subsequent phase such as eval exits before /proc capture).
+          if (persistedChild && active.child?.boot !== 'unresolved') {
             active.child = persistedChild;
           }
           active.status = 'running';
