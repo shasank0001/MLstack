@@ -680,6 +680,19 @@ test('Sprint 20 (6): persisted preferences validate/clamp values, recover from c
     notificationsEnabled: false,
   });
 
+  // Density and font scale persist when non-default and clamp invalid values safely
+  savePreferences(
+    { theme: 'dark', sidebarHidden: false, notificationsEnabled: true, density: 'compact', fontScale: 'lg' },
+    memoryStorage,
+  );
+  const custom = loadPreferences(memoryStorage);
+  assert.equal(custom.density, 'compact');
+  assert.equal(custom.fontScale, 'lg');
+  memoryStorage.setItem(PREFERENCES_STORAGE_KEY, JSON.stringify({ theme: 'dark', density: 'bogus', fontScale: 'huge' }));
+  const clamped = loadPreferences(memoryStorage);
+  assert.equal(clamped.density, undefined);
+  assert.equal(clamped.fontScale, undefined);
+
   // Corrupt JSON resets cleanly and removes the bad key
   memoryStorage.setItem(PREFERENCES_STORAGE_KEY, '{corrupt json');
   const recovered = loadPreferences(memoryStorage);

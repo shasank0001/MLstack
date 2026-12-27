@@ -2,7 +2,7 @@ import { Dialog } from '@base-ui/react/dialog';
 import { X } from 'lucide-react';
 import { ProviderSetupPanel, type ProviderSetupPanelProps } from './ProviderSetupPanel.js';
 import type { Activity } from '../workspace-tools.js';
-import type { ThemePreference } from '../preferences.js';
+import type { DensityPreference, FontScalePreference, ThemePreference } from '../preferences.js';
 import type { StudyOverviewItem } from '../types.js';
 
 type Props = {
@@ -12,6 +12,10 @@ type Props = {
   guide?: React.ReactNode;
   theme: ThemePreference;
   setTheme: (theme: ThemePreference) => void;
+  density?: DensityPreference;
+  setDensity?: (density: DensityPreference) => void;
+  fontScale?: FontScalePreference;
+  setFontScale?: (scale: FontScalePreference) => void;
   notifications: boolean;
   toggleNotifications: () => void;
   recover: boolean;
@@ -43,6 +47,23 @@ export function WorkspaceTools(props: Props) {
                 <option value="system">System</option><option value="dark">Dark</option><option value="light">Light</option>
               </select>
             </label>
+            {props.setDensity && (
+              <label>Layout density
+                <select value={props.density ?? 'comfortable'} onChange={e => props.setDensity!(e.target.value as DensityPreference)}>
+                  <option value="comfortable">Comfortable</option>
+                  <option value="compact">Compact</option>
+                </select>
+              </label>
+            )}
+            {props.setFontScale && (
+              <label>Text size
+                <select value={props.fontScale ?? 'md'} onChange={e => props.setFontScale!(e.target.value as FontScalePreference)}>
+                  <option value="sm">Small</option>
+                  <option value="md">Default</option>
+                  <option value="lg">Large</option>
+                </select>
+              </label>
+            )}
             <label>System notifications<input type="checkbox" checked={props.notifications} onChange={props.toggleNotifications}/></label>
             <label>Restore drafts after reload<input type="checkbox" checked={props.recover} onChange={props.toggleRecovery}/></label>
             <small>Stores unsent text in this tab’s session storage. Reattach files after reloading or changing conversations. Turning this off removes the backups.</small>

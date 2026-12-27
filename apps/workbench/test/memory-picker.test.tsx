@@ -59,3 +59,41 @@ test('saved preferences are read on demand and attached only by explicit choice 
     env.restore();
   }
 });
+
+test('saved preferences can also be inserted directly into the chat composer as a prompt template', async () => {
+  const env = installDom();
+  const { createRoot } = await import('react-dom/client');
+  const { default: AgentChat } = await import('../src/components/AgentChat.js');
+  const root = createRoot(env.host);
+  const records: PreferenceRecord[] = [{
+    id: 'tpl-1', key: 'ablation-template', text: 'Run a controlled ablation changing only learning rate.',
+    revision: 'v1', updated_at: new Date().toISOString(), scope: 'project',
+  }];
+  let draft = 'Context: CIFAR-10.';
+  const render = () => act(async () => root.render(<AgentChat
+    available acpMode="mock" acpDetail="Test" mode="discuss" onModeChange={() => {}}
+    messages={[]} liveEvents={[]} draft={draft} onDraftChange={next => { draft = next; }} busy={false}
+    onSend={async () => {}}
+    memory={{
+      async list() { return { records, total: records.length }; },
+      async save() {},
+      async forget() {},
+    }}
+  />));
+  const click = async (label: string) => act(async () => {
+    const button = [...env.host.querySelectorAll('button')].find(b =>
+      b.getAttribute('aria-label') === label || b.textContent === label);
+    assert.ok(button && !button.disabled, label);
+    button.click();
+  });
+  try {
+    await render();
+    await click('Saved preferences');
+    await click('Insert');
+    assert.equal(env.host.querySelector('[role="dialog"]'), null);
+    assert.equal(draft, 'Context: CIFAR-10.\n\nRun a controlled ablation changing only learning rate.');
+  } finally {
+    await act(async () => root.unmount());
+    env.restore();
+  }
+});

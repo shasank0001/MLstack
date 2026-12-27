@@ -34,8 +34,12 @@ import {
   applyDocumentTheme,
   loadPreferences,
   nextThemePreference,
+  resolveDensity,
+  resolveFontScale,
   resolveIsDark,
   savePreferences,
+  type DensityPreference,
+  type FontScalePreference,
   type ThemePreference,
   type WorkbenchPreferences,
 } from './preferences.js';
@@ -515,10 +519,12 @@ export function VersionA({
   const rootRef = useRef<HTMLDivElement>(null);
 
   const dark = resolveIsDark(prefs.theme, systemDark);
+  const density = resolveDensity(prefs);
+  const fontScale = resolveFontScale(prefs);
 
   useEffect(() => {
-    applyDocumentTheme(prefs.theme, dark);
-  }, [prefs.theme, dark]);
+    applyDocumentTheme(prefs.theme, dark, density, fontScale);
+  }, [prefs.theme, dark, density, fontScale]);
 
   useEffect(() => {
     const mq = window.matchMedia?.('(prefers-color-scheme: dark)');
@@ -580,6 +586,20 @@ export function VersionA({
   const setTheme = useCallback(
     (theme: ThemePreference) => {
       updatePrefs({ theme });
+    },
+    [updatePrefs],
+  );
+
+  const setDensity = useCallback(
+    (nextDensity: DensityPreference) => {
+      updatePrefs({ density: nextDensity === 'compact' ? 'compact' : undefined });
+    },
+    [updatePrefs],
+  );
+
+  const setFontScale = useCallback(
+    (nextScale: FontScalePreference) => {
+      updatePrefs({ fontScale: nextScale === 'md' ? undefined : nextScale });
     },
     [updatePrefs],
   );
@@ -973,9 +993,23 @@ export function VersionA({
         keywords: ['appearance', 'night'],
         onSelect: () => setTheme('dark'),
       },
+      {
+        id: 'density:toggle',
+        category: 'Appearance',
+        title: `Density: ${density === 'compact' ? 'Switch to Comfortable' : 'Switch to Compact'}`,
+        keywords: ['compact', 'comfortable', 'spacing', 'layout'],
+        onSelect: () => setDensity(density === 'compact' ? 'comfortable' : 'compact'),
+      },
+      {
+        id: 'font:scale',
+        category: 'Appearance',
+        title: `Text size: ${fontScale === 'sm' ? 'Small → Default' : fontScale === 'md' ? 'Default → Large' : 'Large → Small'}`,
+        keywords: ['font', 'text', 'size', 'zoom', 'scale'],
+        onSelect: () => setFontScale(fontScale === 'sm' ? 'md' : fontScale === 'md' ? 'lg' : 'sm'),
+      },
     );
     return items;
-  }, [registry, openTool, remoteMonitor, projects, views, workspacePalette, hidden, current, view, study, prefs.theme, desktopEditors, select, selectStudy, renderStudy, setSidebarHidden, setTheme]);
+  }, [registry, openTool, remoteMonitor, projects, views, workspacePalette, hidden, current, view, study, prefs.theme, density, fontScale, desktopEditors, select, selectStudy, renderStudy, setSidebarHidden, setTheme, setDensity, setFontScale]);
 
   const availableThread =
     activeThread && view?.threads.find(t => t.id === activeThread.id && t.study_id === activeThread.study_id);
@@ -1415,7 +1449,10 @@ export function VersionA({
         <strong>{current ? name(current) : 'MLStack'}{guideStudy && ' / ' + guideStudy.title}</strong>
         {guide}
       </>} container={rootRef.current} close={() => setTool(null)}
-      theme={prefs.theme} setTheme={setTheme} notifications={prefs.notificationsEnabled}
+      theme={prefs.theme} setTheme={setTheme}
+      density={density} setDensity={setDensity}
+      fontScale={fontScale} setFontScale={setFontScale}
+      notifications={prefs.notificationsEnabled}
       toggleNotifications={() => {
         if (!prefs.notificationsEnabled) void requestBrowserNotificationPermission();
         toggleNotifications();

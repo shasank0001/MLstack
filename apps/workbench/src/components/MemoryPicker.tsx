@@ -7,10 +7,11 @@ interface Props {
   memory: PreferenceAccess;
   onClose: () => void;
   onAttach: (record: PreferenceRecord) => string | null;
+  onInsert?: (record: PreferenceRecord) => string | null;
   onChange: (id: string) => void;
 }
 
-export function MemoryPicker({ memory, onClose, onAttach, onChange }: Props) {
+export function MemoryPicker({ memory, onClose, onAttach, onInsert, onChange }: Props) {
   const [scope, setScope] = useState<PreferenceScope>('project');
   const [query, setQuery] = useState('');
   const [offset, setOffset] = useState(0);
@@ -114,6 +115,11 @@ export function MemoryPicker({ memory, onClose, onAttach, onChange }: Props) {
               if (issue) setError(issue);
               else onClose();
             }}>Attach</button>
+            {onInsert && <button type="button" className="btn-compact btn-ghost" onClick={() => {
+              const issue = onInsert(record);
+              if (issue) setError(issue);
+              else onClose();
+            }}>Insert</button>}
             <button type="button" className="btn-compact btn-ghost" onClick={() => edit({ action: 'save', record })}>Edit</button>
             <button type="button" className="btn-compact btn-ghost" onClick={() => edit({ action: 'forget', record })}>Forget</button>
           </div>

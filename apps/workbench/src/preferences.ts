@@ -1,9 +1,13 @@
 export type ThemePreference = 'system' | 'light' | 'dark';
+export type DensityPreference = 'comfortable' | 'compact';
+export type FontScalePreference = 'sm' | 'md' | 'lg';
 
 export interface WorkbenchPreferences {
   theme: ThemePreference;
   sidebarHidden: boolean | null;
   notificationsEnabled: boolean;
+  density?: DensityPreference;
+  fontScale?: FontScalePreference;
 }
 
 export const PREFERENCES_STORAGE_KEY = 'mlstack.workbench.prefs.v1';
@@ -57,7 +61,16 @@ export function loadPreferences(storageOverride?: StorageLike | null): Workbench
       typeof obj.notificationsEnabled === 'boolean'
         ? obj.notificationsEnabled
         : DEFAULT_PREFERENCES.notificationsEnabled;
-    return { theme, sidebarHidden, notificationsEnabled };
+    const density: DensityPreference | undefined = obj.density === 'compact' ? 'compact' : undefined;
+    const fontScale: FontScalePreference | undefined =
+      obj.fontScale === 'sm' || obj.fontScale === 'lg' ? obj.fontScale : undefined;
+    return {
+      theme,
+      sidebarHidden,
+      notificationsEnabled,
+      ...(density ? { density } : {}),
+      ...(fontScale ? { fontScale } : {}),
+    };
   } catch {
     try {
       storage.removeItem(PREFERENCES_STORAGE_KEY);
@@ -79,6 +92,8 @@ export function savePreferences(
       theme: prefs.theme === 'light' || prefs.theme === 'dark' ? prefs.theme : 'system',
       sidebarHidden: typeof prefs.sidebarHidden === 'boolean' ? prefs.sidebarHidden : null,
       notificationsEnabled: Boolean(prefs.notificationsEnabled),
+      ...(prefs.density === 'compact' ? { density: 'compact' as const } : {}),
+      ...(prefs.fontScale === 'sm' || prefs.fontScale === 'lg' ? { fontScale: prefs.fontScale } : {}),
     };
     storage.setItem(PREFERENCES_STORAGE_KEY, JSON.stringify(normalized));
     return true;
@@ -99,8 +114,23 @@ export function nextThemePreference(current: ThemePreference): ThemePreference {
   return 'system';
 }
 
-export function applyDocumentTheme(theme: ThemePreference, isDark: boolean): void {
+export function resolveDensity(prefs: Pick<WorkbenchPreferences, 'density'>): DensityPreference {
+  return prefs.density === 'compact' ? 'compact' : 'comfortable';
+}
+
+export function resolveFontScale(prefs: Pick<WorkbenchPreferences, 'fontScale'>): FontScalePreference {
+  return prefs.fontScale === 'sm' || prefs.fontScale === 'lg' ? prefs.fontScale : 'md';
+}
+
+export function applyDocumentTheme(
+  theme: ThemePreference,
+  isDark: boolean,
+  density: DensityPreference = 'comfortable',
+  fontScale: FontScalePreference = 'md',
+): void {
   if (typeof document === 'undefined' || !document.documentElement) return;
   document.documentElement.dataset.theme = isDark ? 'dark' : 'light';
   document.documentElement.dataset.themePref = theme;
+  document.documentElement.dataset.density = density;
+  document.documentElement.dataset.fontScale = fontScale;
 }

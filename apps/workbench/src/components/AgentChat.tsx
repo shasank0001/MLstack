@@ -898,6 +898,13 @@ export default function AgentChat(props: ChatPanelProps) {
         </div>
       </div>
       {memoryOpen && props.memory && <MemoryPicker memory={props.memory} onClose={() => setMemoryOpen(false)}
+        onInsert={record => {
+          if (busy || readingRef.current || props.archived) return 'Wait until the composer is available.';
+          const next = draft.trim() ? `${draft.trimEnd()}\n\n${record.text}` : record.text;
+          onDraftChange(next);
+          window.setTimeout(() => textareaRef.current?.focus(), 0);
+          return null;
+        }}
         onChange={id => {
           const keep = (file: PendingAttachment) => file.id !== 'preference-' + id;
           setAttachments(files => files.filter(keep));

@@ -63,6 +63,30 @@
 
   --focus: light-dark(#b8461b, #ff7a3d);
   --send-bg: light-dark(#b8461b, #ff7a3d);
+}
+
+:root[data-font-scale="sm"] .version-a {
+  font-size: 13px;
+}
+
+:root[data-font-scale="lg"] .version-a {
+  font-size: 16px;
+}
+
+:root[data-density="compact"] .version-a .compose {
+  padding: 6px 8px 6px 10px;
+}
+
+:root[data-density="compact"] .version-a .conversation-feed {
+  gap: 8px;
+}
+
+:root[data-density="compact"] .version-a .panel,
+:root[data-density="compact"] .version-a .card {
+  padding: 10px 12px;
+}
+
+.version-a {
   --send-hover: light-dark(#9c3b16, #ff8c55);
   --code-bg: light-dark(#efeee9, #1a1a18);
   --series-baseline: light-dark(#6b6960, #8a8880);
