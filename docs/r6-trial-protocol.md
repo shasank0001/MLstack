@@ -1,6 +1,13 @@
 # R6.3 Matched Trial Protocol (Preregistration)
 
-**Status:** Pinned before live execution — **no live trial is authorized by this document alone; separate explicit user authorization is required before downloading California Housing or launching live runs.**
+**Status:** Pinned & separately authorized by user on 28 December 2026 (`main` base `62f6ecc`, earlier loop `v2.0.0-rc.1` `56fdf07`).
+
+### Pinned Snapshot & Split Digests (Recorded Before First Launch)
+
+| Dataset | Initial Snapshot Commit | Public Train/Val Split SHA-256 | External Protected Holdout SHA-256 |
+| --- | --- | --- | --- |
+| `cal-housing-r6-v1` | `0295dcc34c4be2e9b3d1ccd84c965700cb1ad4e7` | `e76e4a669dc29267203dc4aee2f79b7564ba8eba0fe8b7c4fd857b85c279f58c` (`14,448` train / `3,096` val) | `8ce4047f3cee531aab46550e58b2a179daea7036216825feae4384d6d8f6e4f5` (`3,096` holdout) |
+| `cifar100-r6-v2` | `9756bbb78beafb42b726566b7d85d160bdf04d8e` | `e8d388e76b552f0abbfe1f9c916737f55c0011cca5268f681832dfa632b6626d` (`45,000` train / `5,000` val; train batch `735e79b0...`) | `4b67687d9933c4db8f0831104447f15b93774f4f464bd0516f0f0f2ac83b7864` (`10,000` `test_protected`) |
 
 This protocol pins every precondition required by [plan.md](../plan.md#3-run-matched-trials-and-measure-the-workflow) and [R6 and R7 trial design](validation-v2.md#r6-and-r7-trial-design) before comparing the earlier loop, the repaired single-agent loop, and conventional parameter search on **CIFAR-100** and **California Housing**.
 
