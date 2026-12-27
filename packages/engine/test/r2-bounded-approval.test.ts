@@ -634,3 +634,31 @@ test('R2 Neon regressions: approveStudyUnlock never resurrects revoked grants an
     cleanup();
   }
 });
+
+test('a mutable file changed during autonomous training invalidates queued evaluation', async () => {
+  const { root, grantsDir, cleanup } = makeProject("import { appendFileSync } from 'node:fs'; appendFileSync('train.mjs', '\\n// changed');");
+  const previous = process.env.MLSTACK_GRANTS_DIR;
+  process.env.MLSTACK_GRANTS_DIR = grantsDir;
+  const store = new Store(root);
+  try {
+    const study = createAutonomousStudy(store, {
+      title: 'Queued source binding', hypothesis: 'Mutable paths are bound at dispatch',
+      command_template: [process.execPath, 'train.mjs'], eval_command_template: [process.execPath, 'eval.mjs'],
+      metric: 'val_acc', direction: 'maximize', protocol: { dataset: 'fixture', split: 'val', evaluation: 'eval-v1' },
+      immutable_paths: ['eval.mjs'], mutable_paths: ['train.mjs'],
+      max_runs: 2, max_wall_time_sec: 30, max_total_wall_time_sec: 60, sandbox: { mode: 'off' },
+    });
+    approveAutonomousStudy(store, study.id, undefined, { grantStoreDir: grantsDir });
+    const run = prepareAutonomousRun(store, study.id, { name: 'mutate', seed: 1 }, { grantStoreDir: grantsDir });
+    const { id } = launch(store, run.id, { grantStoreDir: grantsDir });
+    await waitForTerminal(store, run.id);
+    assert.equal(store.events({ type: 'job.started', aggregate_id: id }).length, 1);
+    assert.equal(store.events({ type: 'job.eval_started', aggregate_id: id }).length, 0);
+    assert.match(store.job(id).reason ?? '', /changed since approval/);
+  } finally {
+    store.close();
+    if (previous === undefined) delete process.env.MLSTACK_GRANTS_DIR;
+    else process.env.MLSTACK_GRANTS_DIR = previous;
+    cleanup();
+  }
+});
