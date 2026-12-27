@@ -3,11 +3,14 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   evaluateStartupCheckReport,
+  evaluationRole,
   resolveJobKind,
   type MetricPoint,
   type StartupCheckReport,
 } from '@mlstack/contracts';
+import type { Run, WatchdogConfig } from './types.js';
 import { Store, now } from './store.js';
+import { verifiedSearchRun } from './finalists.js';
 import { verifyCheckpointRef } from './evidence.js';
 import { createRenewedLease } from './scheduler.js';
 import {
@@ -47,6 +50,34 @@ export function resolvePythonHelperDir(): string {
   return resolve(selfDir, '../python');
 }
 
+export function loadPruningCurves(store: Store, run: Run, rootId: string | null | undefined, watchdogs?: WatchdogConfig) {
+  const peerCurves: MetricPoint[][] = [];
+  let baselinePoints: MetricPoint[] = [];
+  const usePeers = !!watchdogs?.asha_rungs?.length;
+  const baselineId = watchdogs?.enable_baseline_pruning ? run.parent_run_id ?? rootId : null;
+  const spec = run.spec;
+  const { dataset, evaluation, split } = spec.protocol;
+  if ((!usePeers && !baselineId) || evaluationRole(spec) !== 'validation' || !dataset || !evaluation || !split ||
+      resolveJobKind(spec) === 'eval') return { baselinePoints, peerCurves };
+
+  for (const peer of store.runsForStudy(run.study_id)) {
+    const other = peer.spec;
+    if (peer.id === run.id || (!usePeers && peer.id !== baselineId) ||
+        !verifiedSearchRun(peer) || !peer.metrics_evidence ||
+        (peer.protocol_epoch ?? 1) !== (run.protocol_epoch ?? 1) ||
+        resolveJobKind(other) !== resolveJobKind(spec) || other.timeout_seconds !== spec.timeout_seconds ||
+        other.metric !== spec.metric || other.direction !== spec.direction || other.split_digest !== spec.split_digest ||
+        other.protocol.dataset !== dataset || other.protocol.split !== split || other.protocol.evaluation !== evaluation) continue;
+    try {
+      const points = metricPoints(store, peer);
+      if (!points.some(point => point.name === spec.metric)) continue;
+      if (peer.id === baselineId) baselinePoints = points;
+      if (usePeers) peerCurves.push(points);
+    } catch { /* Unreadable evidence cannot justify early termination. */ }
+  }
+  return { baselinePoints, peerCurves };
+}
+
 export async function runWorker(root: string, jobId: string): Promise<void> {
   const store = new Store(root);
   const claimed = store.transaction(() => {
@@ -69,30 +100,7 @@ export async function runWorker(root: string, jobId: string): Promise<void> {
   const handles: number[] = [];
   const telemetry = new TelemetryCollector();
 
-  // Load baseline points if opt-in baseline pruning is enabled.
-  let baselinePoints: MetricPoint[] = [];
-  if (study.config?.watchdogs?.enable_baseline_pruning) {
-    const baseId = run.parent_run_id ?? study.root_run_id;
-    if (baseId) {
-      try {
-        const baseRun = store.run(baseId);
-        if ((baseRun.protocol_epoch ?? 1) === (run.protocol_epoch ?? 1) && baseRun.ingestion === 'complete') {
-          baselinePoints = metricPoints(store, baseRun);
-        }
-      } catch { /* Baseline unavailable. */ }
-    }
-  }
-
-  // Load peer curves if opt-in ASHA-lite rungs are enabled.
-  const peerCurves: MetricPoint[][] = [];
-  if (study.config?.watchdogs?.asha_rungs?.length) {
-    const epoch = run.protocol_epoch ?? 1;
-    for (const peer of store.runsForStudy(study.id)) {
-      if (peer.id === run.id || peer.status !== 'completed' || peer.ingestion !== 'complete') continue;
-      if ((peer.protocol_epoch ?? 1) !== epoch || peer.spec.metric !== run.spec.metric) continue;
-      try { peerCurves.push(metricPoints(store, peer)); } catch { /* Skip unreadable peer. */ }
-    }
-  }
+  const { baselinePoints, peerCurves } = loadPruningCurves(store, run, study.root_run_id, study.config?.watchdogs);
 
   const verifyPreLaunch = () => {
     const freshStudy = store.study(run.study_id);

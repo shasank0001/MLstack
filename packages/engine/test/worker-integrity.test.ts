@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Store, approve, createStudy, inspectRuns, launch, propose, runDirectory } from '@mlstack/engine';
+import { Store, approve, createStudy, evaluateTier2Watchdogs, ingest, loadPruningCurves, inspectRuns, launch, propose, runDirectory } from '@mlstack/engine';
 
 function fixture(t: TestContext, train: string, evaluate = false) {
   const root = mkdtempSync(join(tmpdir(), 'mlstack-integrity-'));
@@ -51,3 +51,44 @@ for (const drift of [false, true]) {
     if (drift) assert.match(store.job(id).reason ?? '', /changed/i);
   });
 }
+
+test('protected and incompatible curves cannot change pruning, while comparable peers can', t => {
+  const { store, run } = fixture(t, '');
+  const config = { asha_rungs: [0.5], enable_baseline_pruning: true };
+  const add = (value: number) => {
+    const peer = propose(store, run.study_id, run.spec);
+    peer.status = 'completed';
+    store.put('runs', peer);
+    const dir = runDirectory(store, peer.id);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'metrics.json'), JSON.stringify({
+      schema_version: 1, metrics: [{ name: 'loss', step: 1, value }],
+    }));
+    ingest(store, peer.id);
+    return store.run(peer.id);
+  };
+  const decision = () => {
+    const { peerCurves } = loadPruningCurves(store, run, null, config);
+    return evaluateTier2Watchdogs({ config, peerCurves, direction: 'minimize', primaryMetric: 'loss',
+      points: [{ name: 'loss', step: 1, value: 0.7 }], runElapsedSec: 8, maxWallTimeSec: 15 });
+  };
+  add(0.6);
+  add(0.8);
+  assert.equal(decision(), null);
+  const peer = add(0.1);
+  for (const change of [
+    { kind: 'imported' },
+    { spec: { ...peer.spec, split_role: 'test' } },
+    { spec: { ...peer.spec, protocol: { ...peer.spec.protocol, evaluation: 'mae' } } },
+    { spec: { ...peer.spec, direction: 'maximize' } },
+    { spec: { ...peer.spec, timeout_seconds: 60 } },
+    { startup_check_report: { status: 'mismatch' } },
+  ]) {
+    store.put('runs', { ...peer, ...change });
+    assert.equal(decision(), null, JSON.stringify(change));
+    assert.deepEqual(loadPruningCurves(store, run, peer.id, config).baselinePoints, []);
+  }
+  store.put('runs', peer);
+  assert.equal(decision()?.code, 'baseline_pruned');
+  assert.equal(loadPruningCurves(store, run, peer.id, config).baselinePoints.length, 1);
+});
