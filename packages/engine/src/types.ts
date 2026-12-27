@@ -153,6 +153,7 @@ export interface Job {
   cancel_requested: boolean;
   telemetry?: TelemetrySummary | null;
   telemetry_error?: string;
+  final_wall_time_sec?: number;
   watchdog_trigger?: WatchdogTrigger | null;
   backend?: 'local' | 'ssh';
   node_id?: string | null;
