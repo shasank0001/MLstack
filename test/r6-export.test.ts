@@ -2877,6 +2877,11 @@ test('R6 export Astra final regressions: H8 no-WAL race, H9 jobless/cross-study 
     const badAggRes = exportJson(['--ledger', rootBadAgg]);
     assert.equal(badAggRes.status, 1, `aggregate_id=${JSON.stringify(badAgg)} must fail export`);
     assert.equal(badAggRes.data.verification.completeness.ok, false);
+
+    // Also under --study scoping: blank/"unknown" aggregate_id referencing study-real's run/job must NOT disappear!
+    const badAggScoped = exportJson(['--ledger', rootBadAgg, '--study', 'study-real']);
+    assert.equal(badAggScoped.status, 1, `--study study-real with aggregate_id=${JSON.stringify(badAgg)} must fail export`);
+    assert.equal(badAggScoped.data.verification.completeness.ok, false);
   }
 
   //    (e) H11: frozen checkpoint with missing run_id OR trailing-space path MUST fail
@@ -2962,4 +2967,90 @@ test('R6 export Astra final regressions: H8 no-WAL race, H9 jobless/cross-study 
   assert.ok(h11cKinds.has('frozen_finalist_checkpoint_run_mismatch'), [...h11cKinds].join(', '));
   assert.ok(h11cKinds.has('frozen_finalist_checkpoint_not_on_run'), [...h11cKinds].join(', '));
   assert.equal(h11cRes.data.scorecard_input.attempts[0].outcome, 'unresolved');
+
+  //    (f) H11: malformed step-20 checkpoint on run (missing run_id) must NOT be silently dropped to let step-10 pass
+  const rootH11d = makeRoot(t);
+  const cpDirD = join(rootH11d, '.mlstack', 'runs', 'run-malformed-hi', 'checkpoints');
+  mkdirSync(cpDirD, { recursive: true });
+  const cp10Bytes = Buffer.from('ckpt-step-10');
+  const cp20Bytes = Buffer.from('ckpt-step-20');
+  writeFileSync(join(cpDirD, 'step-10.pt'), cp10Bytes);
+  writeFileSync(join(cpDirD, 'step-20.pt'), cp20Bytes);
+  const cp10Hash = createHash('sha256').update(cp10Bytes).digest('hex');
+  const cp20Hash = createHash('sha256').update(cp20Bytes).digest('hex');
+  buildLedger(rootH11d, {
+    studies: [
+      {
+        id: 'study-h11-malformed',
+        title: 'H11 Malformed High Step',
+        config: { sandbox: { mode: 'required', allow_network: false } },
+        frozen_finalists: [
+          {
+            run_id: 'run-malformed-hi',
+            protocol_epoch: 1,
+            source_digest: 'src-m',
+            seed: 1,
+            checkpoints: [
+              {
+                run_id: 'run-malformed-hi',
+                step: 10,
+                path: '.mlstack/runs/run-malformed-hi/checkpoints/step-10.pt',
+                sha256: cp10Hash,
+              },
+            ],
+          },
+        ],
+      },
+    ],
+    runs: [
+      {
+        id: 'run-malformed-hi',
+        study_id: 'study-h11-malformed',
+        status: 'completed',
+        protocol_epoch: 1,
+        seed: 1,
+        provenance: { source_digest: 'src-m' },
+        observed_steps: 20,
+        wall_time_sec: 10,
+        split_role: 'validation',
+        split_digest: 'val-d',
+        checkpoints: [
+          {
+            run_id: 'run-malformed-hi',
+            step: 10,
+            path: '.mlstack/runs/run-malformed-hi/checkpoints/step-10.pt',
+            sha256: cp10Hash,
+          },
+          {
+            // Malformed higher-step checkpoint missing run_id
+            step: 20,
+            path: '.mlstack/runs/run-malformed-hi/checkpoints/step-20.pt',
+            sha256: cp20Hash,
+          } as any,
+        ],
+        created_at: '2026-01-01T00:00:00.000Z',
+      },
+    ],
+    jobs: [
+      {
+        id: 'job-malformed-hi',
+        run_id: 'run-malformed-hi',
+        status: 'exited',
+        started_at: '2026-01-01T00:00:00.000Z',
+        finished_at: '2026-01-01T00:00:10.000Z',
+        final_wall_time_sec: 10,
+        device_ids: ['0'],
+        telemetry: DEFAULT_GPU_TELEMETRY,
+        sandbox: DEFAULT_SANDBOX,
+      },
+    ],
+  });
+  const h11dRes = exportJson(['--ledger', rootH11d]);
+  assert.equal(h11dRes.status, 1);
+  assert.equal(h11dRes.data.verification.checkpoint_integrity.ok, false);
+  assert.ok(
+    h11dRes.data.verification.checkpoint_integrity.discrepancies.some((d: any) => d.kind === 'run_checkpoint_malformed'),
+    JSON.stringify(h11dRes.data.verification.checkpoint_integrity.discrepancies),
+  );
+  assert.equal(h11dRes.data.scorecard_input.attempts[0].outcome, 'unresolved');
 });

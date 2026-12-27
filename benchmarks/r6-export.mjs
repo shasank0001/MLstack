@@ -1191,13 +1191,37 @@ function extractLedgerData(db, studyId, projectRoot) {
   const relevantJobs = studyId ? allJobs.filter(j => rawRunIds.has(j.run_id)) : allJobs;
   const relevantJobIds = new Set(relevantJobs.map(j => j.id));
 
-  // Filter events to study scope if --study is set
+  // Filter events to study scope if --study is set, including events whose payload
+  // references any scoped run_id or job_id (so blank/"unknown" aggregate_id dispatches
+  // targeting a scoped study's run/job are never silently dropped before H9 validation).
+  const eventReferencesScopedTarget = evt => {
+    if (!isObject(evt.payload)) return false;
+    const p = evt.payload;
+    if (p.study_id === studyId) return true;
+    if (typeof p.run_id === 'string' && rawRunIds.has(p.run_id.trim())) return true;
+    if (typeof p.job_id === 'string' && relevantJobIds.has(p.job_id.trim())) return true;
+    if (Array.isArray(p.dispatched_run_ids)) {
+      for (const r of p.dispatched_run_ids) {
+        if (typeof r === 'string' && rawRunIds.has(r.trim())) return true;
+      }
+    }
+    if (Array.isArray(p.dispatched_runs)) {
+      for (const item of p.dispatched_runs) {
+        if (typeof item === 'string' && rawRunIds.has(item.trim())) return true;
+        if (isObject(item)) {
+          if (typeof item.run_id === 'string' && rawRunIds.has(item.run_id.trim())) return true;
+          if (typeof item.job_id === 'string' && relevantJobIds.has(item.job_id.trim())) return true;
+        }
+      }
+    }
+    return false;
+  };
   const relevantEvents = studyId
     ? allEvents.filter(evt =>
         evt.aggregate_id === studyId ||
         rawRunIds.has(evt.aggregate_id) ||
         relevantJobIds.has(evt.aggregate_id) ||
-        (isObject(evt.payload) && evt.payload.study_id === studyId)
+        eventReferencesScopedTarget(evt)
       )
     : allEvents;
 
@@ -2315,20 +2339,34 @@ function verifyCheckpointIntegrity({
 
     const runCps = [...(rawRun.checkpoints ?? [])];
     if (isObject(rawRun.checkpoint_ref)) runCps.push(rawRun.checkpoint_ref);
-    // H11: Require explicit matching run_id and exact untrimmed path on both run and frozen checkpoints.
-    const validRunCps = runCps.filter(
-      c =>
-        isObject(c) &&
-        typeof c.run_id === 'string' &&
-        c.run_id === finalist.run_id &&
-        typeof c.step === 'number' &&
-        Number.isSafeInteger(c.step) &&
-        c.step >= 0 &&
-        typeof c.path === 'string' &&
-        c.path.length > 0 &&
-        typeof c.sha256 === 'string' &&
-        /^[a-f0-9]{64}$/i.test(c.sha256)
-    );
+    // H11: Reject malformed run checkpoints BEFORE selecting the highest step so a malformed
+    // higher-step checkpoint (e.g. step-20 missing run_id) cannot be silently dropped to let
+    // a lower-step (step-10) claim pass.
+    const isValidRunCheckpoint = c =>
+      isObject(c) &&
+      typeof c.run_id === 'string' &&
+      c.run_id === finalist.run_id &&
+      typeof c.step === 'number' &&
+      Number.isSafeInteger(c.step) &&
+      c.step >= 0 &&
+      typeof c.path === 'string' &&
+      c.path.length > 0 &&
+      typeof c.sha256 === 'string' &&
+      /^[a-f0-9]{64}$/i.test(c.sha256);
+
+    const malformedRunCps = runCps.filter(c => !isValidRunCheckpoint(c));
+    if (malformedRunCps.length > 0) {
+      discrepancies.push({
+        kind: 'run_checkpoint_malformed',
+        attempt_id: labelId,
+        study_id: finalist.study_id,
+        count: malformedRunCps.length,
+        message: `Training run for frozen finalist '${labelId}' contains ${malformedRunCps.length} malformed checkpoint reference(s)`,
+      });
+      if (linkedAttempt) affectedAttemptIds.add(linkedAttempt.attempt_id);
+    }
+
+    const validRunCps = malformedRunCps.length === 0 ? runCps : [];
     const maxRunStep = validRunCps.reduce((max, c) => (c.step > max ? c.step : max), -Infinity);
     const highestStepRunCps = validRunCps.filter(c => c.step === maxRunStep);
 
