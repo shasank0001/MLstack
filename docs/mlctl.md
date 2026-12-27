@@ -97,6 +97,8 @@ Use `--mock-acp` for offline testing. For real agents, configure any supported s
 
 Study approval binds the Engine to the study contract. ACP command requests are denied even in Act mode. A managed agent can propose runs, and the Engine validates and dispatches eligible proposals. A refused or incomplete ACP turn retains its steering notes and cannot launch its proposed runs.
 
+Use one complete `mlstack-proposal` block per response. Auto Mode accepts an array in that block and reports proposals beyond the available slots. Multiple blocks, unfinished blocks and conflicting proposal fields fail the turn. When both a list and a single structured proposal are present, the single entry must match the first list item.
+
 Apply prepares the candidate in a private checkout and publishes a new review branch only if the target ref is absent. If another writer claimed the name, choose a new name and repeat the review. If Git produces a patch that cannot be displayed losslessly as UTF-8, Apply stops before issuing approval. Git binary patches can still be applied when the resulting tree matches the reviewed candidate exactly.
 
 ## Autonomous Study Config (`--config study.json`)
@@ -139,6 +141,12 @@ Baseline and ASHA pruning use completed, ingested, managed validation runs with 
 Use `mlctl study step "$study" --json` after a restart or provider change. The study hypothesis, contract objective and path and budget constraints persist across turns. Steering is delivered once. The `research` section reconstructs up to eight recent observations and six unresolved attempts in the current protocol epoch, each linked to a run ID. A failed setup leaves the question open. An `execution_only` result verifies the measured run. To verify a particular change such as a mixup coefficient, declare a startup check that reads the effective training configuration.
 
 Use `mlctl study show "$study" --json` to inspect `evidence`. The same record appears in MCP study details, structured reports and decision reports. It distinguishes the original baseline, the current winner and the exact groups in the latest promotion decision. A rejected promotion records its reasons and leaves the winner unchanged. A dry run makes no record. An incomplete comparison lists exclusions and omits the estimate. Earlier decisions remain in `study.comparison_decided` events.
+
+### Confirming one configuration
+
+Multi-seed confirmation checks the effective training configuration, including source digest, commands, parameters, checkpoint input and evaluation protocol. For example, six different learning rates from the same source file cannot establish six replications of one learning rate. A declared run seed can vary. Changing a command argument also changes the configuration unless the caller explicitly identifies its replicate seed binding and the value matches the run seed. Duplicate completed seeds block automatic selection by default.
+
+When a configuration has explicit confirmation runs, discovery evaluates those runs separately. Exploration cannot fill missing confirmation seeds. New comparison events include a versioned treatment ID when the group can be resolved. Existing decisions remain historical records.
 
 ### Declaring an objective
 

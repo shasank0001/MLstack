@@ -103,3 +103,9 @@ Imported runs do not have managed jobs, process control, inferred source provena
 MLflow can store selected checkpoints, predictions, plots and configurations, but they must be emitted and selected. Checkpoint storage does not implement resuming training. The three protocol strings are declared identities, not transformed-data fingerprints or full data versioning. No model registry, automatic framework conversion, autologging, live system metrics or recursive dataset upload is added.
 
 Use [the metrics contract](metrics.md) for accepted JSON and comparison rules, [the workflow guide](workflows.md) for approvals/modes, and [the validation record](validation.md) for actual tests and known limits.
+
+## Checkpoint retention
+
+Preview retention before pruning. The result lists protected runs, reasons and estimated bytes. Frozen finalists, baseline and comparison history, confirmation runs, pending evaluations and active consumers can protect checkpoints beyond the configured top K. Ranking uses eligible validation results and the study objective. The worker checks protection again under a ledger write transaction before removal.
+
+Intentional removal leaves the original references in place. Inspect `retention_eviction` in run annotations and the `study.retention_run_pruned` events. Missing bytes cannot pass artifact verification. If cleanup fails, inspect `study.retention_interrupted` and the filesystem before retrying. A database rollback cannot restore deleted files.
