@@ -51,7 +51,8 @@ export type StudyGrantAuthorityState =
   | 'expired'
   | 'revoked'
   | 'scope_changed'
-  | 'missing_external_grant';
+  | 'missing_external_grant'
+  | 'ledger_uncommitted';
 
 export interface StudyGrantVerification {
   ok: boolean;
@@ -407,6 +408,14 @@ export function verifyStudyGrantAuthority(
   }
 
   if (!cfg || !cfg.approved_at || !cfg.approval_digest) {
+    if (ext) {
+      return {
+        ...baseResult,
+        ok: false,
+        status: 'ledger_uncommitted',
+        reason: `External study grant ${ext.grant_id} exists outside project files (${loaded.path}), but ledger approval is uncommitted (interrupted approval). Re-approve or revoke the study to reconcile authority.`,
+      };
+    }
     return {
       ...baseResult,
       ok: false,
@@ -436,7 +445,7 @@ export function verifyStudyGrantAuthority(
   }
 
   const mismatches: string[] = [];
-  if (cfg.grant_id && ext.grant_id !== cfg.grant_id) mismatches.push('grant_id');
+  if (!cfg.grant_id || ext.grant_id !== cfg.grant_id) mismatches.push('grant_id');
   if (ext.host_id !== hostId) mismatches.push('host_id');
   if (ext.project_root !== realProject) mismatches.push('project_root');
   if (ext.study_id !== study.id) mismatches.push('study_id');

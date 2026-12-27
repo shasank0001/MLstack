@@ -22,6 +22,8 @@ import {
   type Store,
   type Study,
 } from '@mlstack/engine';
+import { isRunSettled } from '@mlstack/engine/worker-finalize';
+export { isRunSettled };
 import {
   buildDecisionReportPreview,
   buildStructuredReportEvidence,
@@ -135,20 +137,6 @@ function asStringArray(value: unknown, field: string): string[] {
     throw new Error(`${field} must be a non-empty array of strings`);
   }
   return value.map(v => (v as string).trim());
-}
-
-function isRunSettled(run: Run): boolean {
-  if (run.status === 'active') return false;
-  if (run.status === 'proposed' || run.status === 'approved' || run.status === 'unknown') {
-    return true;
-  }
-  if (run.ingestion === 'pending') return false;
-  // Managed terminal runs commit artifact capture in a second transaction right after ingest;
-  // wait for capture or capture_error so callers don't observe a transient "not_captured" race.
-  if (run.kind === 'managed' && !run.capture && !run.capture_error) {
-    return false;
-  }
-  return true;
 }
 
 function negotiateProtocolVersion(rawParams: unknown): string {
@@ -1018,7 +1006,7 @@ export async function dispatchMcpRequest(
 
         // Open a short-lived read-only Store on each poll so no SQLite connection is held across sleeps.
         let detail = host.withReadStore(resolved.projectRoot, store => opShowRun(store, runId));
-        while (waitSec > 0 && !isRunSettled(detail.run) && Date.now() < deadline) {
+        while (waitSec > 0 && !isRunSettled(detail.run, detail.job) && Date.now() < deadline) {
           await new Promise(r => setTimeout(r, Math.min(250, Math.max(10, deadline - Date.now()))));
           detail = host.withReadStore(resolved.projectRoot, store => opShowRun(store, runId));
         }
@@ -1033,7 +1021,7 @@ export async function dispatchMcpRequest(
           project_root: resolved.projectRoot,
           run_id: detail.run.id,
           study_id: detail.run.study_id,
-          settled: isRunSettled(detail.run),
+          settled: isRunSettled(detail.run, detail.job),
           waited_sec: waitedSec,
           live: detail.live,
           outcomes: {
@@ -1055,10 +1043,18 @@ export async function dispatchMcpRequest(
                   sha256: detail.run.capture.sha256,
                   errors: detail.run.capture.errors,
                 }
-              : {
-                  status: 'not_captured',
-                  error: detail.run.capture_error ?? null,
-                },
+              : detail.job?.finalization?.ingest === 'skipped'
+                ? {
+                    status: 'skipped',
+                    reason:
+                      detail.job.reason ??
+                      'Ingestion and artifact capture skipped (startup check or pre-execution abort).',
+                    error: detail.run.capture_error ?? null,
+                  }
+                : {
+                    status: 'not_captured',
+                    error: detail.run.capture_error ?? null,
+                  },
             publication: {
               mlflow: detail.run.mlflow ?? null,
               mlflow_error: detail.run.mlflow_error ?? null,

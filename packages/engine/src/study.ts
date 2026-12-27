@@ -43,10 +43,11 @@ import { verifyCheckpointRef } from './evidence.js';
 import { assertNoSecretPathSegments, assertSafeProjectPath } from './path-safety.js';
 import { provenance, executionDigest, projectPath, validateSpec } from './provenance.js';
 import { verifyWorkerIsolation, type SandboxCapabilities, type WorkerIsolationCheckResult } from './sandbox.js';
-import { resolveStudyConcurrency, getSlotPoolStatus } from './scheduler.js';
+import { resolveStudyConcurrency, getSlotPoolStatus, resolveJobDeviceOwnership } from './scheduler.js';
 export { resolveStudyConcurrency, type StudyConcurrencyInfo } from './scheduler.js';
 import {
   earlierIsoTimestamp,
+  externalGrantFilePath,
   generateGrantId,
   readExternalStudyGrant,
   revokeExternalStudyGrant,
@@ -209,16 +210,22 @@ export function defaultPromotionComparison(
   const extractGroup = (runs: Run[]) => {
     const out: { seed: number | null; value: number }[] = [];
     for (const run of runs) {
-      const val = finalPrimaryMetric(store, run);
+      let val: number | null = null;
       if (run.ingestion === 'complete') {
         try {
           const primarySeries = metricPoints(store, run)
-            .filter(p => p.name === run.spec.metric)
+            .filter(p => p.name === run.spec.metric && Number.isFinite(p.value))
             .sort((a, b) => a.step - b.step);
-          const finalStep = primarySeries.at(-1)?.step ?? null;
-          if (finalStep !== null) observedSteps.add(finalStep);
-        } catch {
-          /* Handled via missing value / comparisonFacts. */
+          const finalPoint = primarySeries.at(-1) ?? null;
+          if (finalPoint !== null) {
+            observedSteps.add(finalPoint.step);
+            val = finalPoint.value;
+          }
+        } catch (error) {
+          missing = true;
+          reasons.push(
+            `Metrics evidence unreadable for ${run.id}: ${error instanceof Error ? error.message : String(error)}`,
+          );
         }
       }
       if (val === null) {
@@ -1775,34 +1782,52 @@ export function approveAutonomousStudy(
       approver_channel: options?.approverChannel ?? 'in_process',
     };
 
+    const existingGrant = readExternalStudyGrant(store.root, study.id, options?.grantStoreDir);
+    let externalGrantWritten = false;
     options?.onBeforeCommit?.();
-    writeExternalStudyGrant(store.root, externalRecord, options?.grantStoreDir);
+    try {
+      writeExternalStudyGrant(store.root, externalRecord, options?.grantStoreDir);
+      externalGrantWritten = true;
 
-    study.mode = 'autonomous';
-    study.workflow_mode = 'autonomous';
-    study.config.approved_at = approvedAtIso;
-    study.config.approval_digest = actualApprovalDigest;
-    study.config.grant_id = grantId;
-    study.config.grant_expires_at = effectiveExpiresAt;
-    study.config.grant_revoked_at = null;
-    study.config.grant_revoked_reason = null;
-    recordStudyTransition(store, study, {
-      priorState,
-      actor: options?.approverChannel ?? 'in_process',
-      reason: `Approved bounded autonomous Study Contract (grant ${grantId})`,
-      reasonCode: 'autonomous_grant_approved',
-      approvalReference: grantId,
-      nowMs: approvedMs,
-      grantStoreDir: options?.grantStoreDir,
-    });
-    store.event('study.approved', study.id, {
-      grant_id: grantId,
-      approval_digest: study.config.approval_digest,
-      immutable_digest: study.config.immutable_digest,
-      protocol_epoch: study.protocol_epoch ?? 1,
-      expires_at: effectiveExpiresAt,
-    });
-    return study;
+      study.mode = 'autonomous';
+      study.workflow_mode = 'autonomous';
+      study.config.approved_at = approvedAtIso;
+      study.config.approval_digest = actualApprovalDigest;
+      study.config.grant_id = grantId;
+      study.config.grant_expires_at = effectiveExpiresAt;
+      study.config.grant_revoked_at = null;
+      study.config.grant_revoked_reason = null;
+      recordStudyTransition(store, study, {
+        priorState,
+        actor: options?.approverChannel ?? 'in_process',
+        reason: `Approved bounded autonomous Study Contract (grant ${grantId})`,
+        reasonCode: 'autonomous_grant_approved',
+        approvalReference: grantId,
+        nowMs: approvedMs,
+        grantStoreDir: options?.grantStoreDir,
+      });
+      store.event('study.approved', study.id, {
+        grant_id: grantId,
+        approval_digest: study.config.approval_digest,
+        immutable_digest: study.config.immutable_digest,
+        protocol_epoch: study.protocol_epoch ?? 1,
+        expires_at: effectiveExpiresAt,
+      });
+      return study;
+    } catch (error) {
+      if (externalGrantWritten) {
+        try {
+          if (existingGrant.record) {
+            writeExternalStudyGrant(store.root, existingGrant.record, options?.grantStoreDir);
+          } else {
+            rmSync(externalGrantFilePath(store.root, study.id, options?.grantStoreDir), { force: true });
+          }
+        } catch {
+          /* Best-effort external grant rollback; verifyStudyGrantAuthority still fails closed as ledger_uncommitted. */
+        }
+      }
+      throw error;
+    }
   });
 }
 
@@ -1811,6 +1836,7 @@ export interface RevokeStudyGrantResult {
   grant: ExternalStudyGrantRecord;
   active_job_ids: string[];
   active_run_ids: string[];
+  prepared_run_ids?: string[];
   effect: 'future_dispatch_revoked_active_jobs_continue';
 }
 
@@ -1855,6 +1881,10 @@ export function revokeStudyGrant(
     });
 
     const pool = getSlotPoolStatus(store, study.id);
+    const preparedRunIds = store
+      .runsForStudy(study.id)
+      .filter(r => r.kind === 'managed' && r.status === 'approved' && !store.jobFor(r.id))
+      .map(r => r.id);
     store.event('study.grant_revoked', study.id, {
       grant_id: record.grant_id,
       revoked_at: revokedAt,
@@ -1862,6 +1892,7 @@ export function revokeStudyGrant(
       by,
       active_job_ids: pool.active_job_ids,
       active_run_ids: pool.active_run_ids,
+      prepared_run_ids: preparedRunIds,
       effect: 'future_dispatch_revoked_active_jobs_continue',
     });
     return {
@@ -1869,8 +1900,46 @@ export function revokeStudyGrant(
       grant: record,
       active_job_ids: pool.active_job_ids,
       active_run_ids: pool.active_run_ids,
+      prepared_run_ids: preparedRunIds,
       effect: 'future_dispatch_revoked_active_jobs_continue',
     };
+  });
+}
+
+/**
+ * Cancel an unlaunched managed run (approved or proposed without a job) so it can never be
+ * launched or revived automatically after cancellation, grant loss, revocation, or restart.
+ * Budget usage continues to account for the cancelled run.
+ */
+export function cancelPreparedRun(
+  store: Store,
+  runId: string,
+  reason = 'Cancelled before launch',
+): Run {
+  return store.transaction(() => {
+    const run = store.run(runId);
+    if (run.kind !== 'managed') {
+      throw new Error('Only managed runs can be cancelled');
+    }
+    if (store.jobFor(run.id)) {
+      throw new Error('Run already has a managed job; use requestCancellation or stopManagedRun');
+    }
+    if (run.status === 'cancelled') {
+      throw new Error(`Run ${run.id} is already cancelled`);
+    }
+    if (run.status !== 'approved' && run.status !== 'proposed') {
+      throw new Error(`Only unlaunched proposed or approved runs can be cancelled before launch (got ${run.status})`);
+    }
+    const cleanReason = reason.trim() || 'Cancelled before launch';
+    run.status = 'cancelled';
+    run.ingestion = 'not_available';
+    run.ingestion_error = null;
+    store.put('runs', run);
+    store.event('run.cancelled', run.id, {
+      reason: cleanReason,
+      had_job: false,
+    });
+    return run;
   });
 }
 
@@ -1944,6 +2013,7 @@ export interface StudyAuthoritySummary {
   isolation: WorkerIsolationCheckResult;
   active_job_ids: string[];
   active_run_ids: string[];
+  prepared_run_ids?: string[];
   can_dispatch_exploration: boolean;
   can_dispatch_confirmation: boolean;
   blocking_reasons: string[];
@@ -1970,6 +2040,10 @@ export function getStudyAuthorityStatus(
   });
   const usage = studyBudgetUsage(store, study.id);
   const pool = getSlotPoolStatus(store, study.id);
+  const preparedRunIds = store
+    .runsForStudy(study.id)
+    .filter(r => r.kind === 'managed' && r.status === 'approved' && !store.jobFor(r.id))
+    .map(r => r.id);
   const isolation = verifyWorkerIsolation(study, {
     capabilities: options.sandboxCapabilities,
   });
@@ -2037,6 +2111,7 @@ export function getStudyAuthorityStatus(
     isolation,
     active_job_ids: pool.active_job_ids,
     active_run_ids: pool.active_run_ids,
+    prepared_run_ids: preparedRunIds,
     can_dispatch_exploration: baseExecutable && explorationRunsRemaining > 0,
     can_dispatch_confirmation: baseExecutable && runsRemaining > 0,
     blocking_reasons: blockingReasons,
@@ -2057,13 +2132,28 @@ export function getCheckpointEvalRecovery(
   const dispatchedKeys = new Set(persistedDispatchedKeys);
   const preparedEvalRunsByKey = new Map<string, Run>();
   const epoch = study.protocol_epoch ?? 1;
+  const currentTransitionId = study.last_transition?.id ?? null;
+  const studyActive = (study.status ?? 'active') === 'active';
   for (const run of runs) {
     if (resolveJobKind(run.spec) !== 'eval' || !run.spec.checkpoint_ref) continue;
     const key = checkpointKey(run.spec.checkpoint_ref);
     if (store.jobFor(run.id) || run.status !== 'approved') {
       dispatchedKeys.add(key);
       preparedEvalRunsByKey.delete(key);
-    } else if (run.kind === 'managed' && (run.protocol_epoch ?? 1) === epoch && !dispatchedKeys.has(key)) {
+    } else if (
+      run.kind === 'managed' &&
+      run.approval_transition_id !== undefined &&
+      (run.approval_transition_id ?? null) !== currentTransitionId
+    ) {
+      // Never revive an eval run prepared before a study stop, revocation, or workflow transition.
+      dispatchedKeys.add(key);
+      preparedEvalRunsByKey.delete(key);
+    } else if (
+      run.kind === 'managed' &&
+      (run.protocol_epoch ?? 1) === epoch &&
+      studyActive &&
+      !dispatchedKeys.has(key)
+    ) {
       preparedEvalRunsByKey.set(key, run);
     }
   }
@@ -2715,6 +2805,44 @@ export function prepareAutonomousRun(
   }
 }
 
+function assertNoActiveOrUnresolvedStudyJobs(store: Store, studyId: string, actionLabel: string): void {
+  const runs = store.runsForStudy(studyId);
+  const unreconciled: string[] = [];
+  const active: string[] = [];
+  const nowMs = Date.now();
+  for (const run of runs) {
+    const job = store.jobFor(run.id);
+    if (!job) continue;
+    if (needsWorkerReview(job)) {
+      unreconciled.push(job.id);
+      continue;
+    }
+    const ownership = resolveJobDeviceOwnership(job, nowMs);
+    if (ownership === 'active_lease') {
+      active.push(job.id);
+    } else if (ownership === 'quarantined_live_child' || ownership === 'quarantined_unresolved_child') {
+      unreconciled.push(job.id);
+    }
+  }
+  if (unreconciled.length > 0) {
+    throw new StudyTransitionError(
+      'unreconciled_jobs_present',
+      `Resolve stalled, orphaned, or unreconciled job(s) [${unreconciled.join(', ')}] before ${actionLabel}.`,
+    );
+  }
+  if (active.length > 0) {
+    throw new StudyTransitionError(
+      'unreconciled_jobs_present',
+      `Wait for or stop active job(s) [${active.join(', ')}] before ${actionLabel}.`,
+    );
+  }
+}
+
+export interface ProposeStudyUnlockOptions {
+  expectedProtocolEpoch?: number;
+  expectedTransitionId?: string | null;
+}
+
 /**
  * Escape hatch step 1: propose an unlock patch for immutable_paths.
  * Transitions study to `paused_awaiting_approval`.
@@ -2725,6 +2853,7 @@ export function proposeStudyUnlock(
   patchPath: string,
   reason: string,
   proposedBy = 'agent',
+  options?: ProposeStudyUnlockOptions,
 ): Study {
   if (!reason?.trim()) throw new Error('Unlock proposal requires a non-empty --reason');
   const resolvedPatch = projectPath(store.root, patchPath);
@@ -2751,6 +2880,18 @@ export function proposeStudyUnlock(
     }
     if (hasPendingStudyUnlock(study)) {
       throw new Error('Study already has a pending unlock proposal');
+    }
+    const currentEpoch = study.protocol_epoch ?? 1;
+    if (options?.expectedProtocolEpoch !== undefined && currentEpoch !== options.expectedProtocolEpoch) {
+      throw new Error(
+        `Study protocol_epoch changed before unlock proposal (expected ${options.expectedProtocolEpoch}, found ${currentEpoch})`,
+      );
+    }
+    if (
+      options?.expectedTransitionId !== undefined &&
+      (study.last_transition?.id ?? null) !== options.expectedTransitionId
+    ) {
+      throw new Error('Study workflow transition changed before unlock proposal; refresh and retry.');
     }
     const priorState = snapshotStudyTransitionState(store, study);
     const unlockId = id('unlock');
@@ -2791,6 +2932,8 @@ export interface UnlockApprovalBinding {
   expectedPreUnlockApprovalDigest?: string;
   expectedPriorApprovedAt?: string | null;
   expectedPriorApprovalDigest?: string | null;
+  expectedPriorGrantRevokedAt?: string | null;
+  expectedTransitionId?: string | null;
   expectedRootRunId?: string | null;
   expectedRootRunSourceDigest?: string | null;
 }
@@ -2803,6 +2946,8 @@ export interface PreparedStudyUnlockApproval {
   preUnlockApprovalDigest: string;
   priorApprovedAt: string | null;
   priorApprovalDigest: string | null;
+  priorGrantRevokedAt: string | null;
+  transitionId: string | null;
   rootRunId: string | null;
   rootRunSourceDigest: string | null;
   patchBytes: Buffer;
@@ -2819,6 +2964,9 @@ export function prepareStudyUnlockApproval(store: Store, studyId: string): Prepa
   }
   if (study.finalists) {
     throw new Error('Frozen finalist selection closes protocol unlocks');
+  }
+  if (study.status === 'completed') {
+    throw new Error('Cannot approve protocol unlock on a completed study');
   }
   if (!study.pending_unlock) {
     throw new Error('Study has no pending unlock proposal to approve');
@@ -2860,6 +3008,8 @@ export function prepareStudyUnlockApproval(store: Store, studyId: string): Prepa
     preUnlockApprovalDigest,
     priorApprovedAt: study.config.approved_at ?? null,
     priorApprovalDigest: study.config.approval_digest ?? null,
+    priorGrantRevokedAt: study.config.grant_revoked_at ?? null,
+    transitionId: study.last_transition?.id ?? null,
     rootRunId,
     rootRunSourceDigest,
     patchBytes,
@@ -2877,6 +3027,9 @@ function assertUnlockApprovalBinding(
   }
   if (study.finalists) {
     throw new Error('Frozen finalist selection closes protocol unlocks');
+  }
+  if (study.status === 'completed') {
+    throw new Error('Cannot approve protocol unlock on a completed study');
   }
   if (!study.pending_unlock) {
     throw new Error('Study has no pending unlock proposal to approve');
@@ -2908,6 +3061,12 @@ function assertUnlockApprovalBinding(
   }
   if (expected?.expectedPriorApprovalDigest !== undefined && (study.config.approval_digest ?? null) !== expected.expectedPriorApprovalDigest) {
     throw new Error('Prior study approval digest changed while unlock approval was pending. Review and approve again.');
+  }
+  if (expected?.expectedPriorGrantRevokedAt !== undefined && (study.config.grant_revoked_at ?? null) !== expected.expectedPriorGrantRevokedAt) {
+    throw new Error('Study grant revocation state changed while unlock approval was pending. Review and approve again.');
+  }
+  if (expected?.expectedTransitionId !== undefined && (study.last_transition?.id ?? null) !== expected.expectedTransitionId) {
+    throw new Error('Study workflow transition changed while unlock approval was pending. Review and approve again.');
   }
   if (expected?.expectedRootRunId !== undefined && (study.root_run_id ?? null) !== expected.expectedRootRunId) {
     throw new Error('Study baseline root_run_id changed while unlock approval was pending. Review and approve again.');
@@ -2957,9 +3116,19 @@ export function approveStudyUnlock(
   old_immutable_digest: string;
   new_immutable_digest: string;
 } {
+  // Reconcile dead local workers first so stale/orphaned jobs cannot slip past the unlock gate.
+  store.transaction(() => {
+    for (const run of store.runsForStudy(studyId)) {
+      const job = store.jobFor(run.id);
+      if (job) reconcileLocalJob(store, job);
+    }
+  });
+  assertNoActiveOrUnresolvedStudyJobs(store, studyId, 'approving protocol unlock');
+
   const prepared = prepareStudyUnlockApproval(store, studyId);
   const { study, proposal, baseRefSha: oldBaseSha, patchBytes } = prepared;
   assertUnlockApprovalBinding(study, oldBaseSha, prepared.rootRunSourceDigest, expected);
+  const initialExternalRevokedAt = readExternalStudyGrant(store.root, study.id, options?.grantStoreDir).record?.revoked_at ?? null;
 
   const oldEpoch = study.protocol_epoch ?? 1;
   const newEpoch = oldEpoch + 1;
@@ -3008,10 +3177,18 @@ export function approveStudyUnlock(
   });
 
   let refUpdated = false;
+  let externalGrantWritten = false;
+  let priorExternalRecord: ExternalStudyGrantRecord | null = null;
   try {
     const newDigest = computeImmutableDigestFromRef(store.root, newBaseSha, study.config!.immutable_paths);
 
     const updated = store.transaction(() => {
+      for (const run of store.runsForStudy(studyId)) {
+        const job = store.jobFor(run.id);
+        if (job) reconcileLocalJob(store, job);
+      }
+      assertNoActiveOrUnresolvedStudyJobs(store, studyId, 'approving protocol unlock');
+
       const current = store.study(studyId);
       if (!current.base_ref) {
         throw new Error('Study base_ref is missing before unlock approval commit');
@@ -3029,6 +3206,8 @@ export function approveStudyUnlock(
         expectedPreUnlockApprovalDigest: expected?.expectedPreUnlockApprovalDigest ?? prepared.preUnlockApprovalDigest,
         expectedPriorApprovedAt: expected?.expectedPriorApprovedAt !== undefined ? expected.expectedPriorApprovedAt : prepared.priorApprovedAt,
         expectedPriorApprovalDigest: expected?.expectedPriorApprovalDigest !== undefined ? expected.expectedPriorApprovalDigest : prepared.priorApprovalDigest,
+        expectedPriorGrantRevokedAt: expected?.expectedPriorGrantRevokedAt !== undefined ? expected.expectedPriorGrantRevokedAt : prepared.priorGrantRevokedAt,
+        expectedTransitionId: expected?.expectedTransitionId !== undefined ? expected.expectedTransitionId : prepared.transitionId,
         expectedRootRunId: expected?.expectedRootRunId !== undefined ? expected.expectedRootRunId : prepared.rootRunId,
         expectedRootRunSourceDigest: expected?.expectedRootRunSourceDigest !== undefined ? expected.expectedRootRunSourceDigest : prepared.rootRunSourceDigest,
       });
@@ -3049,6 +3228,12 @@ export function approveStudyUnlock(
 
       // Run transactional pre-commit checks (e.g. atomic remote challenge consumption) before mutating Git refs.
       options?.onBeforeCommit?.();
+
+      const priorExternal = readExternalStudyGrant(store.root, current.id, options?.grantStoreDir);
+      priorExternalRecord = priorExternal.record;
+      if ((priorExternal.record?.revoked_at ?? null) !== initialExternalRevokedAt) {
+        throw new Error('Study grant revocation state changed while unlock approval was pending. Review and approve again.');
+      }
 
       // Atomically compare-and-swap canonical study branch from pinned oldBaseSha to newBaseSha.
       try {
@@ -3074,7 +3259,6 @@ export function approveStudyUnlock(
       current.config!.immutable_digest = newDigest;
       const unlockNowMs = Date.now();
       const unlockApprovedAt = new Date(unlockNowMs).toISOString();
-      const priorExternal = readExternalStudyGrant(store.root, current.id, options?.grantStoreDir);
       const priorRevoked = Boolean(priorExternal.record?.revoked_at || current.config!.grant_revoked_at);
       const effectivePriorExpiry = earlierIsoTimestamp(
         priorExternal.record?.expires_at,
@@ -3126,6 +3310,7 @@ export function approveStudyUnlock(
           approver_channel: options?.approverChannel ?? 'in_process',
         };
         writeExternalStudyGrant(store.root, grantRecord, options?.grantStoreDir);
+        externalGrantWritten = true;
         current.config!.grant_id = refreshedGrantId;
         current.config!.grant_expires_at = effectivePriorExpiry;
         current.config!.grant_revoked_at = null;
@@ -3173,6 +3358,17 @@ export function approveStudyUnlock(
       new_immutable_digest: newDigest,
     };
   } catch (error) {
+    if (externalGrantWritten) {
+      try {
+        if (priorExternalRecord) {
+          writeExternalStudyGrant(store.root, priorExternalRecord, options?.grantStoreDir);
+        } else {
+          rmSync(externalGrantFilePath(store.root, study.id, options?.grantStoreDir), { force: true });
+        }
+      } catch {
+        /* Best-effort external grant rollback; verifyStudyGrantAuthority fails closed on mismatch. */
+      }
+    }
     // Rollback study.base_ref via CAS only; never force-overwrite a concurrent update.
     if (refUpdated) {
       try {
@@ -3203,6 +3399,7 @@ export interface RejectStudyUnlockOptions {
   expectedUnlockId?: string;
   expectedPatchSha256?: string;
   expectedProtocolEpoch?: number;
+  expectedTransitionId?: string | null;
 }
 
 export function rejectStudyUnlock(
@@ -3213,6 +3410,12 @@ export function rejectStudyUnlock(
 ): Study {
   return store.transaction(() => {
     const study = store.study(studyId);
+    if (study.finalists) {
+      throw new Error('Frozen finalist selection closes protocol unlocks');
+    }
+    if (study.status === 'completed') {
+      throw new Error('Cannot reject protocol unlock on a completed study');
+    }
     if (!study.pending_unlock) {
       throw new Error('Study has no pending unlock proposal to reject');
     }
@@ -3232,6 +3435,12 @@ export function rejectStudyUnlock(
       throw new Error(
         `Study protocol_epoch changed before unlock rejection (expected ${options.expectedProtocolEpoch}, found ${epoch})`,
       );
+    }
+    if (
+      options.expectedTransitionId !== undefined &&
+      (study.last_transition?.id ?? null) !== options.expectedTransitionId
+    ) {
+      throw new Error('Study workflow transition changed before unlock rejection; refresh and review again');
     }
     const priorState = snapshotStudyTransitionState(store, study);
     study.pending_unlock = null;
@@ -3357,8 +3566,10 @@ export function evaluatePromotionGate(
 
   const candidates = uniqueCandIds.map(id => store.run(id));
   if (study.config?.objective) reasons.push('Declared objectives require the scientific evaluator');
+  const requiresStartupCheck = (run: Run): boolean =>
+    Boolean(run.spec.startup_check?.enabled || run.startup_check_report || study.config?.startup_check?.enabled);
   for (const run of candidates) {
-    if ((run.spec.startup_check?.enabled || run.startup_check_report) && run.startup_check_report?.status !== 'verified')
+    if (requiresStartupCheck(run) && run.startup_check_report?.status !== 'verified')
       reasons.push('Unverified implementation: ' + run.id);
     if (evaluationRole(run.spec) !== 'validation' || run.kind === 'imported') reasons.push('Protected or external results cannot be promoted');
     if (run.study_id !== studyId) reasons.push(`Run ${run.id} does not belong to study ${studyId}`);
@@ -3423,6 +3634,27 @@ export function evaluatePromotionGate(
 
   let delta: number | null = null;
   if (isBaselineEstablishment) {
+    for (const cand of candidates) {
+      if (cand.ingestion !== 'complete') continue;
+      let points: ReturnType<typeof metricPoints>;
+      try {
+        points = metricPoints(store, cand);
+      } catch (error) {
+        reasons.push(
+          `Candidate ${cand.id} metrics evidence is unreadable (${error instanceof Error ? error.message : String(error)}); cannot establish baseline from cached summary alone`,
+        );
+        continue;
+      }
+      const primaryPts = points
+        .filter(p => p.name === cand.spec.metric && Number.isFinite(p.value))
+        .sort((a, b) => a.step - b.step);
+      const finalVal = primaryPts.at(-1)?.value;
+      if (finalVal === undefined || !Number.isFinite(finalVal)) {
+        reasons.push(
+          `Candidate ${cand.id} has no readable finite primary metric "${cand.spec.metric}" in metrics evidence; cannot establish baseline`,
+        );
+      }
+    }
     addPromotionWarning(
       warnings,
       warningCodes,
@@ -3447,6 +3679,9 @@ export function evaluatePromotionGate(
         continue;
       }
       loadedBaselineRuns.push(bRun);
+      if (requiresStartupCheck(bRun) && bRun.startup_check_report?.status !== 'verified') {
+        reasons.push('Unverified implementation: ' + bRun.id);
+      }
       if (evaluationRole(bRun.spec) !== 'validation') reasons.push('Protected results cannot anchor promotion');
       const bProv = bRun.kind === 'imported' && resolveEvidenceProvenance(bRun) === 'reproduced' ? 'imported' : resolveEvidenceProvenance(bRun);
       if (bProv === 'reported' || bProv === 'imported') {

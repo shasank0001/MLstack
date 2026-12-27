@@ -22,6 +22,38 @@ function sameIdentity(a: ProcessIdentity | null | undefined, b: ProcessIdentity 
 }
 
 /**
+ * Canonical terminal-settlement predicate shared across Engine recovery, CLI, and MCP.
+ * - Active runs are never settled.
+ * - Non-running pre-execution or unknown runs (`proposed`, `approved`, `unknown`) are settled.
+ * - Terminal runs with `ingestion === 'pending'` remain unsettled so pending ingestion stays visible.
+ * - Terminal runs with `ingestion === 'not_available'` (e.g., startup-check mismatch with `skip_ingest`,
+ *   or pre-launch cancellation) settle once ingest is skipped or finalization completes, without hanging
+ *   on missing artifact capture.
+ * - Normal ingested managed runs (`complete` / `error`) wait for artifact `capture` or `capture_error`
+ *   (or completed finalization) to avoid observing the post-ingest capture race.
+ */
+export function isRunSettled(run: Run, job?: Job | null): boolean {
+  if (run.status === 'active') return false;
+  if (run.status === 'proposed' || run.status === 'approved' || run.status === 'unknown') {
+    return true;
+  }
+  if (run.ingestion === 'pending') return false;
+  if (run.ingestion === 'not_available') {
+    if (job?.finalization && !job.finalization.completed_at && job.finalization.ingest !== 'skipped') {
+      return false;
+    }
+    return true;
+  }
+  if (run.kind === 'managed' && !run.capture && !run.capture_error) {
+    if (job?.finalization?.completed_at) {
+      return true;
+    }
+    return false;
+  }
+  return true;
+}
+
+/**
  * Post-exit run finalization:
  * ingest metrics, generate diagnostics, run optional autonomous auto-promote & auto-prune,
  * emit run.settled wakeup, and dispatch non-blocking telemetry sinks.
@@ -126,6 +158,10 @@ export function finalizeWorkerRun(
             current.ingestion = 'not_available';
             current.ingestion_error = null;
             store.put('runs', current);
+            store.event('artifacts.capture_skipped', run.id, {
+              job_id: jobId,
+              reason: 'skip_ingest',
+            });
             if (jobId) {
               const currentJob = store.job(jobId);
               const merged: JobFinalizationState = {
