@@ -8,7 +8,6 @@ import {
   lstatSync,
   openSync,
   readdirSync,
-  readFileSync,
   readSync,
   realpathSync,
   statSync,
@@ -260,7 +259,7 @@ export interface CalibrationEvaluationReport {
     unregistered_files: string[];
     items: Array<{ step: number; path: string; sha256: string; state: 'verified' | 'missing' | 'changed' }>;
   };
-  calibrated_estimate: ResourceEstimate;
+  calibrated_estimate: ResourceEstimate | null;
   checks: PreflightCheck[];
   next_steps: string[];
 }
@@ -989,6 +988,11 @@ function buildHeuristicResourceEstimate(
   };
 }
 
+// Only for copyable CLI hints. Execution always uses argument arrays.
+function shellArgument(value: string): string {
+  return "'" + value.replaceAll("'", "'\\''") + "'";
+}
+
 function buildCalibrationDraft(
   realRoot: string,
   recommended: DetectedEntryPoint | null,
@@ -999,7 +1003,7 @@ function buildCalibrationDraft(
   options: PreflightOptions,
 ): CalibrationRunDraft {
   const studyTarget = studyId ?? study?.id ?? '<study_id>';
-  const proposeCommand = `mlctl preflight --project ${realRoot} --study ${studyTarget} --propose-calibration`;
+  const proposeCommand = `mlctl preflight --project ${shellArgument(realRoot)} --study ${shellArgument(studyTarget)} --propose-calibration`;
   const approvalCommand = 'mlctl run approve <id> --dialog --launch';
   const verificationGoals = [
     'device',
@@ -1097,22 +1101,6 @@ function buildCalibrationDraft(
     approval_command: approvalCommand,
     verification_goals: verificationGoals,
   };
-}
-
-function readEnvironmentGpuNames(store: Store, runId: string): string[] {
-  const envPath = join(runDirectory(store, runId), 'environment.json');
-  if (!existsSync(envPath)) return [];
-  try {
-    const raw = JSON.parse(readFileSync(envPath, 'utf8')) as {
-      gpu?: { devices?: Array<{ name?: string }> };
-    };
-    const names = raw.gpu?.devices
-      ?.map(d => (typeof d.name === 'string' ? d.name.trim() : ''))
-      .filter(Boolean);
-    return names ?? [];
-  } catch {
-    return [];
-  }
 }
 
 function measuredWallTimeSec(run: Run, job: Job | null): number | null {
@@ -1336,7 +1324,7 @@ export function evaluateCalibrationResult(
     : deviceIds.length > 0
       ? 'gpu'
       : 'cpu';
-  const gpuNames = readEnvironmentGpuNames(store, run.id);
+  const gpuNames: string[] = [];
 
   if (deviceRecorded) {
     checks.push({
@@ -1402,6 +1390,15 @@ export function evaluateCalibrationResult(
   if (run.capture) {
     try {
       const manifest = verifyCapture(store, run);
+      if (manifest.run_id !== run.id || run.capture.status !== 'complete' || manifest.errors.length) {
+        throw new Error('Incomplete capture or incorrect run identity');
+      }
+      const gpu = manifest.environment.gpu as { devices?: Array<{ name?: string }> } | undefined;
+      if (Array.isArray(gpu?.devices)) {
+        for (const device of gpu.devices) {
+          if (typeof device?.name === 'string' && device.name.trim()) gpuNames.push(device.name.trim());
+        }
+      }
       captureVerified = true;
       captureManifestFiles = manifest.files.map(f => ({
         role: f.role,
@@ -1609,7 +1606,7 @@ export function evaluateCalibrationResult(
     step: ckpt.step,
     path: ckpt.path,
     sha256: ckpt.sha256,
-    state: verifyCheckpointRef(store, ckpt),
+    state: ckpt.run_id === run.id ? verifyCheckpointRef(store, ckpt) : 'changed' as const,
   }));
   const verifiedCkpts = ckptItems.filter(c => c.state === 'verified').length;
   const failedCkpts = ckptItems.length - verifiedCkpts;
@@ -1617,8 +1614,9 @@ export function evaluateCalibrationResult(
   const registeredAbsPaths = new Set(registeredCkpts.map(c => resolve(store.root, c.path)));
   const unregisteredFiles: string[] = [];
   const ckptDir = join(runDirectory(store, run.id), 'checkpoints');
-  if (existsSync(ckptDir)) {
-    try {
+  try {
+    assertNoSymlinkStatePath(store, ckptDir);
+    if (existsSync(ckptDir)) {
       for (const entry of readdirSync(ckptDir, { withFileTypes: true })) {
         if (!entry.isFile() || entry.name.startsWith('.')) continue;
         const abs = join(ckptDir, entry.name);
@@ -1626,9 +1624,9 @@ export function evaluateCalibrationResult(
           unregisteredFiles.push(relative(store.root, abs).replace(/\\/g, '/'));
         }
       }
-    } catch {
-      /* ignore unreadable checkpoints dir */
     }
+  } catch {
+    // Never enumerate an unsafe directory. Only registered checkpoints count as evidence.
   }
 
   const inCaptureManifest: boolean | null =
@@ -1650,13 +1648,15 @@ export function evaluateCalibrationResult(
         remediation: 'Re-run calibration and verify immutable checkpoints are not modified or deleted.',
         details: { items: ckptItems },
       });
-    } else if (inCaptureManifest === false) {
+    } else if (inCaptureManifest !== true) {
       checks.push({
         id: 'calibration_checkpoints',
         label: 'Checkpoint capture',
-        status: 'warn',
-        message: `All ${verifiedCkpts} registered checkpoint(s) verified on disk, but capture manifest predates checkpoint registration.`,
-        remediation: 'Refresh artifact capture after saving checkpoints so the capture manifest references them.',
+        status: options.requireCheckpoint ? 'fail' : 'warn',
+        message: 'The verified capture manifest does not cover all registered checkpoints.',
+        remediation: captureVerified
+          ? `Add verified checkpoints with mlctl checkpoint capture ${run.id}`
+          : 'Resolve the missing or invalid artifact capture before calibrating.',
         details: { verified: verifiedCkpts, items: ckptItems },
       });
     } else {
@@ -1687,7 +1687,7 @@ export function evaluateCalibrationResult(
       message: options.requireCheckpoint
         ? 'Verified checkpoint capture is required, but no checkpoints were saved during calibration.'
         : 'No checkpoints were saved during calibration; checkpoint capture remains unverified.',
-      remediation: 'Save at least one checkpoint during calibration if checkpoint evaluation or finalist freezing is required.',
+      remediation: `Register a checkpoint with mlctl checkpoint save ${run.id} --step <step> --file <path>, then run mlctl checkpoint capture ${run.id}.`,
       details: { require_checkpoint: Boolean(options.requireCheckpoint) },
     });
   }
@@ -1754,7 +1754,7 @@ export function evaluateCalibrationResult(
     vramSource === 'cpu_mode'
       ? 'Measured device mode is CPU-only (device_ids=[]); peak GPU VRAM is 0 MiB.'
       : measuredVram !== null
-        ? `Measured peak VRAM: ${measuredVram} MiB (source: ${vramSource}).`
+        ? `${vramSource === 'startup_check' ? 'Startup estimate of' : 'Measured'} peak VRAM: ${measuredVram} MiB (source: ${vramSource}).`
         : 'Peak GPU VRAM was not observed in telemetry, diagnostics, or startup_check_report.',
     `Assumes full runs preserve hardware, batch size, model dimensions, and precision from calibration run ${run.id}.`,
   ];
@@ -1850,7 +1850,7 @@ export function evaluateCalibrationResult(
       unregistered_files: unregisteredFiles,
       items: ckptItems,
     },
-    calibrated_estimate: calibratedEstimate,
+    calibrated_estimate: fail === 0 ? calibratedEstimate : null,
     checks,
     next_steps: nextSteps,
   };
@@ -1868,8 +1868,8 @@ export function runExperimentPreflight(
   const maxDepth = Math.max(1, Math.min(8, options.maxDepth ?? 4));
   const maxFiles = Math.max(50, Math.min(10_000, options.maxFiles ?? 2000));
 
-  const study: Study | null =
-    options.store && options.studyId ? options.store.study(options.studyId) : null;
+  const studyId = options.studyId ?? (options.calibrationRunId ? options.store?.run(options.calibrationRunId).study_id : undefined);
+  const study = options.store && studyId ? options.store.study(studyId) : null;
 
   const studyCommandScripts = new Set(extractCommandScripts(realRoot, study?.config?.command_template));
   const studyEvalScripts = new Set(extractCommandScripts(realRoot, study?.config?.eval_command_template));
@@ -2207,16 +2207,15 @@ export function runExperimentPreflight(
     }
     if (targetCalRunId) {
       calibrationEvaluation = evaluateCalibrationResult(options.store, targetCalRunId, {
-        ...(study?.id ?? options.studyId ? { studyId: study?.id ?? options.studyId } : {}),
+        requireCheckpoint: true,
+        studyId,
         expectedFullRunMultiplier: options.expectedFullRunMultiplier,
       });
     }
   }
 
   const resourceEstimate =
-    calibrationEvaluation && calibrationEvaluation.ready_for_baseline
-      ? calibrationEvaluation.calibrated_estimate
-      : buildHeuristicResourceEstimate(recommendedEntryPoint, device, study);
+    calibrationEvaluation?.calibrated_estimate ?? buildHeuristicResourceEstimate(recommendedEntryPoint, device, study);
 
   const calibrationDraft = buildCalibrationDraft(
     realRoot,
@@ -2354,9 +2353,11 @@ export function runExperimentPreflight(
         : 'fail'
       : 'warn',
     message: calibrationEvaluation
-      ? `Resource estimates calibrated from run ${calibrationEvaluation.run_id} (uncertainty=${resourceEstimate.uncertainty_level}).`
+      ? calibrationEvaluation.ready_for_baseline
+        ? `Resource estimates calibrated from run ${calibrationEvaluation.run_id} (uncertainty=${resourceEstimate.uncertainty_level}).`
+        : `Calibration ${calibrationEvaluation.run_id} failed verification. Resource estimates remain heuristic.`
       : `Resource estimates are pre-calibration heuristics (uncertainty=${resourceEstimate.uncertainty_level}). Propose and separately approve a calibration run to measure real runtime, VRAM, parameters, metrics, and checkpoints.`,
-    ...(!calibrationEvaluation && calibrationDraft.available
+    ...(!calibrationEvaluation && calibrationDraft.available && study?.mode !== 'autonomous'
       ? {
           remediation: `Propose a calibration run (${calibrationDraft.propose_command}) and approve it explicitly (${calibrationDraft.approval_command}).`,
         }
@@ -2408,7 +2409,7 @@ export function runExperimentPreflight(
     calibration_draft: calibrationDraft,
     calibration_evaluation: calibrationEvaluation,
     checks,
-    next_steps: nextSteps,
+    next_steps: [...new Set([...(calibrationEvaluation?.next_steps ?? []), ...nextSteps])],
   };
 }
 
@@ -2447,9 +2448,13 @@ export function proposeCalibrationRun(
       calibration_study_id: studyId,
     },
   });
-  const approvalCommand = `mlctl run approve ${run.id} --dialog --launch`;
+  const approvalCommand = `mlctl run approve ${run.id} --dialog --launch --project ${shellArgument(store.root)}`;
   const updatedPreflight: ExperimentPreflightReport = {
     ...preflight,
+    next_steps: [
+      ...preflight.next_steps.filter(step => !step.includes(preflight.calibration_draft.propose_command)),
+      `Review the proposed run, then approve it separately with ${approvalCommand}`,
+    ],
     calibration_draft: {
       ...preflight.calibration_draft,
       approval_command: approvalCommand,

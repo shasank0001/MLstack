@@ -137,7 +137,9 @@ export interface OpPreflightOptions {
 
 export type OpPreflightResult =
   | ExperimentPreflightReport
-  | (ExperimentPreflightReport & {
+  | (Omit<ExperimentPreflightReport, 'read_only' | 'safety'> & {
+      read_only: false;
+      safety: Omit<ExperimentPreflightReport['safety'], 'ledger_mutated'> & { ledger_mutated: true };
       proposed_calibration: {
         run: Run;
         status: 'proposed';
@@ -156,6 +158,9 @@ export function opPreflight(
   const ledgerPath = join(root, '.mlstack', 'ledger.db');
   const hasLedger = existsSync(ledgerPath);
   if (options.proposeCalibration) {
+    if (options.calibrationRunId !== undefined) {
+      throw new Error('--propose-calibration and --calibration-run cannot be combined');
+    }
     if (!options.studyId || !options.studyId.trim()) {
       throw new Error('--propose-calibration requires --study <study_id>');
     }
@@ -175,6 +180,8 @@ export function opPreflight(
       });
       return {
         ...result.preflight,
+        read_only: false,
+        safety: { ...result.preflight.safety, ledger_mutated: true },
         proposed_calibration: {
           run: result.run,
           status: result.status,

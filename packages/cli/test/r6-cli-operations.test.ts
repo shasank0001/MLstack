@@ -18,6 +18,7 @@ import {
   revokeStudyGrant,
   runDirectory,
   stopStudy,
+  verifyCapture,
   type Job,
 } from '@mlstack/engine';
 import { finalizeWorkerRun, isRunSettled } from '@mlstack/engine/worker-finalize';
@@ -368,4 +369,88 @@ test('H3 re-review: CLI study reject-unlock rejects workflow transition occurrin
   );
   assert.equal(res.code, 0);
   assert.equal(store.study(studyB.id).pending_unlock, null);
+});
+
+test('CLI preflight keeps proposals separate from approval and requires captured checkpoints for estimates', async t => {
+  const { root, store } = makeProject(t);
+  const previousGpu = process.env.MLSTACK_GPU_IDS;
+  process.env.MLSTACK_GPU_IDS = 'none';
+  t.after(() => {
+    if (previousGpu === undefined) delete process.env.MLSTACK_GPU_IDS;
+    else process.env.MLSTACK_GPU_IDS = previousGpu;
+  });
+  mkdirSync(join(root, 'data'));
+  writeFileSync(join(root, 'data', 'sample.txt'), 'sample');
+  writeFileSync(join(root, 'train.mjs'), `
+    import { writeFileSync } from 'node:fs';
+    if (process.env.MLSTACK_STARTUP_CHECK === '1') {
+      writeFileSync(process.env.MLSTACK_STARTUP_REPORT_PATH, JSON.stringify({
+        schema_version: 1, model: { arch: 'tiny' }, optimizer: { name: 'sgd' },
+        scheduler: { name: 'constant' }, parameters: { lr: 0.01 }
+      }));
+    } else {
+      writeFileSync(process.env.MLSTACK_METRICS_JSONL_PATH, JSON.stringify({ name: 'val_loss', step: 1, value: 0.4 }) + '\\n');
+      writeFileSync('calibration.bin', 'fixture');
+    }
+  `);
+  const study = createStudy(store, 'CLI calibration', 'Verify measured inputs');
+  const cli = (...args: string[]) => runMlctl([...args, '--project', root, '--json']);
+  const preview = await cli('preflight', '--study', study.id);
+  assert.equal((preview.output as { read_only: boolean }).read_only, true);
+  assert.equal(store.runsForStudy(study.id).length, 0);
+
+  await assert.rejects(
+    cli('preflight', '--study', study.id, '--propose-calibration', '--calibration-run', 'previous'),
+    /cannot be combined/,
+  );
+  assert.equal(store.runsForStudy(study.id).length, 0);
+  const result = await cli('preflight', '--study', study.id, '--propose-calibration', '--timeout', '20');
+  const proposal = result.output as ReturnType<typeof opPreflight>;
+  assert.ok('proposed_calibration' in proposal);
+  assert.equal(proposal.read_only, false);
+  assert.equal(proposal.safety.ledger_mutated, true);
+  assert.equal(proposal.safety.code_executed, false);
+  const id = proposal.proposed_calibration.run.id;
+  assert.equal(store.run(id).spec.timeout_seconds, 20);
+  assert.equal(store.run(id).approved_at, null);
+  assert.equal(store.jobFor(id), undefined);
+  assert.equal(existsSync(join(root, 'calibration.bin')), false);
+
+  await runMlctl(['run', 'approve', id, '--project', root, '--dialog', '--launch'], {
+    dialogRunner: async () => ({ outcome: 'approved' }),
+  });
+  assert.equal((await opWaitRun(store, id, 15)).code, 0);
+  const inspect = async () => (await cli('preflight', '--calibration-run', id)).output as ReturnType<typeof opPreflight>;
+  const missing = await inspect();
+  assert.equal(missing.budget?.study_id, study.id);
+  assert.equal(missing.calibration_evaluation?.separately_approved, true);
+  assert.equal(missing.resource_estimate.calibrated, false);
+  assert.equal(missing.calibration_evaluation?.calibrated_estimate, null);
+  assert.equal(missing.status, 'blocked');
+
+  await cli('checkpoint', 'save', id, '--step', '1', '--file', 'calibration.bin');
+  const stale = await inspect();
+  assert.equal(stale.calibration_evaluation?.checkpoint_capture.in_capture_manifest, false);
+  assert.equal(stale.resource_estimate.calibrated, false);
+  assert.ok(stale.next_steps.some(step => step.includes(`mlctl checkpoint capture ${id}`)));
+  const original = verifyCapture(store, store.run(id));
+  writeFileSync(join(runDirectory(store, id), 'stdout.log'), 'added after capture');
+  const registered = store.run(id);
+  const ref = registered.checkpoints![0]!;
+  const mismatched = { ...registered, checkpoints: [{ ...ref, run_id: 'other-run' }] };
+  store.put('runs', mismatched);
+  await assert.rejects(cli('checkpoint', 'capture', id), /checkpoint integrity/i);
+  assert.deepEqual(store.run(id).capture, registered.capture);
+  store.put('runs', registered);
+  await cli('checkpoint', 'capture', id);
+  const captured = verifyCapture(store, store.run(id));
+  assert.deepEqual(captured.files.filter(f => f.role !== 'checkpoint'), original.files);
+  const eventSeq = store.latestEventSeq();
+  await cli('checkpoint', 'capture', id);
+  const verified = await inspect();
+  assert.equal(store.latestEventSeq(), eventSeq);
+  assert.equal(verified.calibration_evaluation?.checkpoint_capture.in_capture_manifest, true);
+  assert.equal(verified.calibration_evaluation?.metrics.primary_final, 0.4);
+  assert.equal(verified.resource_estimate.calibration_run_id, id);
+  assert.equal(verified.resource_estimate.calibrated, true);
 });

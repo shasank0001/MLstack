@@ -380,8 +380,14 @@ export function captureRunArtifacts(store: Store, runId: string, options: { refr
     try { addFile(`outputs/${file}`, 'output', selectedArtifactPath(workspace, file)); }
     catch (error) { errors.push(error instanceof Error ? error.message : String(error)); }
   }
+  appendCheckpoints(store, run, files, errors);
+  const content = { schema_version: 1 as const, run_id: runId, command: run.spec.command, protocol: run.spec.protocol, source: run.provenance, environment, files, errors };
+  return persistCapture(store, run, content, run.capture ? readCaptureManifest(store, run) : null);
+}
+
+function appendCheckpoints(store: Store, run: Run, files: CapturedFile[], errors: string[]): void {
   for (const ckpt of run.checkpoints ?? []) {
-    const state = verifyCheckpointRef(store, ckpt);
+    const state = ckpt.run_id === run.id ? verifyCheckpointRef(store, ckpt) : 'changed';
     if (state !== 'verified') {
       errors.push(`Checkpoint integrity check failed (${state}): ${ckpt.path}`);
       continue;
@@ -397,10 +403,38 @@ export function captureRunArtifacts(store: Store, runId: string, options: { refr
       captured_path: ckpt.path,
     });
   }
-  const content = { schema_version: 1 as const, run_id: runId, command: run.spec.command, protocol: run.spec.protocol, source: run.provenance, environment, files, errors };
+}
+
+/** Attach registered checkpoints without re-reading mutable project files or logs. */
+export function captureRegisteredCheckpoints(store: Store, runId: string): ArtifactCapture {
+  const run = store.run(runId);
+  if (run.kind !== 'managed' || run.status !== 'completed' || run.capture?.status !== 'complete') {
+    throw new Error('Checkpoint capture requires a completed managed run with a complete artifact capture');
+  }
+  if (!run.checkpoints?.length) throw new Error('Register a checkpoint with mlctl checkpoint save first');
+  const prior = verifyCapture(store, run);
+  if (prior.run_id !== runId || prior.errors.length) throw new Error('Invalid prior capture for this run');
+  const files = [...prior.files];
+  const missing = run.checkpoints.filter(ref => !files.some(file =>
+    file.role === 'checkpoint' && file.captured_path === ref.path && file.sha256 === ref.sha256 && ref.run_id === runId,
+  ));
+  if (!missing.length) return run.capture;
+  const errors: string[] = [];
+  appendCheckpoints(store, { ...run, checkpoints: missing }, files, errors);
+  if (errors.length) throw new Error(errors.join('; '));
+  const { captured_at, content_digest, ...content } = prior;
+  return persistCapture(store, run, { ...content, files }, prior);
+}
+
+function persistCapture(
+  store: Store, run: Run, content: Omit<CaptureManifest, 'captured_at' | 'content_digest'>,
+  prior: CaptureManifest | null,
+): ArtifactCapture {
+  const runId = run.id;
+  const captures = join(directory(store, runId), 'captures');
+  const { errors } = content;
   const contentDigest = sha(JSON.stringify(content));
   let manifest: CaptureManifest;
-  const prior = run.capture ? readCaptureManifest(store, run) : null;
   if (prior?.content_digest === contentDigest) manifest = prior;
   else manifest = { ...content, content_digest: contentDigest, captured_at: now() };
   const bytes = JSON.stringify(manifest, null, 2); const digest = sha(bytes); const path = join(captures, digest, 'manifest.json');
@@ -409,6 +443,18 @@ export function captureRunArtifacts(store: Store, runId: string, options: { refr
   mkdirSync(dirname(path), { recursive: true });
   writeContainedStateFileExclusive(store, path, bytes, digest, 'Existing capture manifest is corrupted');
   const capture: ArtifactCapture = { manifest: relative(store.root, path), sha256: digest, captured_at: manifest.captured_at, status: errors.length ? 'error' : 'complete', errors };
-  store.transaction(() => { const current = store.run(runId); if (current.capture?.sha256 !== digest && current.mlflow) current.mlflow_error = 'Artifact capture changed; sync MLflow to publish the latest revision'; current.capture = capture; current.capture_error = errors.length ? errors.join('; ') : null; store.put('runs', current); store.event('artifacts.captured', runId, capture); });
+  store.transaction(() => {
+    const current = store.run(runId);
+    if (current.capture?.sha256 !== run.capture?.sha256) {
+      throw new Error('Artifact capture changed during verification. Retry against the current capture.');
+    }
+    if (current.capture?.sha256 !== digest && current.mlflow) {
+      current.mlflow_error = 'Artifact capture changed; sync MLflow to publish the latest revision';
+    }
+    current.capture = capture;
+    current.capture_error = errors.length ? errors.join('; ') : null;
+    store.put('runs', current);
+    store.event('artifacts.captured', runId, capture);
+  });
   return capture;
 }

@@ -9,6 +9,7 @@ import {
   type HumanApprovalResult,
 } from '@mlstack/contracts';
 import {
+  captureRegisteredCheckpoints,
   freezeFinalists,
   decodeChallengeToken,
   defaultApproverKeyPath,
@@ -136,6 +137,7 @@ Commands (read-only commands read .mlstack/ledger.db directly in WAL mode):
   mlctl run wait <run_id> [--timeout <sec>]
   mlctl run show <run_id>
   mlctl checkpoint save <run_id> --step <int> --file <path>
+  mlctl checkpoint capture <run_id>
   mlctl runs [--study <study_id>] [--status <status>] [--limit <n>]
   mlctl runs tree [--study <study_id>]
   mlctl tree [--study <study_id>]
@@ -1123,6 +1125,10 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
       }
 
       case 'checkpoint': {
+        if (sub === 'capture') {
+          const runId = required(arg3 ?? values.run, '<run_id>');
+          return { code: 0, output: { capture: captureRegisteredCheckpoints(store, runId) } };
+        }
         if (sub === 'save') {
           const runId = required(arg3 ?? values.run, '<run_id>');
           const step = parseIntFlag(required(values.step, '--step'), '--step', 0)!;

@@ -16,6 +16,7 @@ import { tmpdir } from 'node:os';
 import {
   approve,
   approveAutonomousStudy,
+  captureRegisteredCheckpoints,
   captureRunArtifacts,
   createAutonomousStudy,
   createStudy,
@@ -351,7 +352,7 @@ test('R6 preflight is strictly read-only, labels heuristic estimates & uncertain
       assert.equal(proposed.approved, false);
       assert.equal(proposed.launched, false);
       assert.equal(proposed.approval_required, true);
-      assert.equal(proposed.approval_command, `mlctl run approve ${proposed.run.id} --dialog --launch`);
+      assert.equal(proposed.approval_command, `mlctl run approve ${proposed.run.id} --dialog --launch --project '${root}'`);
       assert.equal(proposed.run.status, 'proposed');
       assert.equal(proposed.run.approved_at, null);
       assert.equal(proposed.run.approval_digest, null);
@@ -474,6 +475,7 @@ test('R6 evaluateCalibrationResult verifies device, provenance, observed paramet
       assert.equal(calEval.checkpoint_capture.in_capture_manifest, true);
 
       // Calibrated estimates replace heuristics and label their measured assumptions.
+      assert.ok(calEval.calibrated_estimate);
       assert.equal(calEval.calibrated_estimate.source, 'calibrated_run');
       assert.equal(calEval.calibrated_estimate.calibrated, true);
       assert.equal(calEval.calibrated_estimate.calibration_run_id, proposed.run.id);
@@ -501,6 +503,10 @@ test('R6 evaluateCalibrationResult verifies device, provenance, observed paramet
       chmodSync(ckptAbs, 0o600);
       writeFileSync(ckptAbs, Buffer.from('corrupted-checkpoint-bytes'));
       const tamperedEval = evaluateCalibrationResult(store, proposed.run.id);
+      const beforeRetry = store.run(proposed.run.id).capture;
+      assert.throws(() => captureRegisteredCheckpoints(store, proposed.run.id), /checkpoint integrity/i);
+      assert.deepEqual(store.run(proposed.run.id).capture, beforeRetry);
+      assert.equal(tamperedEval.calibrated_estimate, null);
       assert.equal(tamperedEval.ready_for_baseline, false);
       assert.equal(tamperedEval.checkpoint_capture.failed, 1);
       assert.equal(tamperedEval.checkpoint_capture.items[0]?.state, 'changed');
