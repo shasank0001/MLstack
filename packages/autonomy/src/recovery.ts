@@ -31,10 +31,13 @@ export function readStudyAttempt(store: Store, studyId: string): StudyAttempt | 
   const raw = store.getMeta(key(studyId));
   if (!raw) return null;
   const a = JSON.parse(raw) as StudyAttempt;
-  if (a?.version !== 1 || a.study_id !== studyId || typeof a.attempt_id !== 'string' ||
+  if (a?.version !== 1 || a.study_id !== studyId || typeof a.attempt_id !== 'string' || !a.attempt_id ||
+      !Number.isSafeInteger(a.protocol_epoch) || a.protocol_epoch < 1 ||
+      typeof a.updated_at !== 'string' || !Number.isFinite(Date.parse(a.updated_at)) ||
+      ![a.transition_id, a.grant_id, a.model, a.effort, a.stop_reason].every(v => v === null || typeof v === 'string') ||
       typeof a.provider !== 'string' || !['waiting', 'model', 'dispatch', 'backoff', 'stopped'].includes(a.phase) ||
       ![a.turns_started, a.turn_limit, a.retry_count, a.retry_limit, a.event_cursor].every(n => Number.isSafeInteger(n) && n >= 0) ||
-      a.turn_limit > 200 || a.turns_started > a.turn_limit || a.retry_limit > 3 || a.retry_count > a.retry_limit) {
+      a.turn_limit < 1 || a.turn_limit > 200 || a.turns_started > a.turn_limit || a.retry_limit > 3 || a.retry_count > a.retry_limit) {
     throw new Error('Unrecognized Auto Mode attempt. Inspect the ledger before continuing.');
   }
   return a;

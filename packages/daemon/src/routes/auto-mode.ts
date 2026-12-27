@@ -4,6 +4,7 @@ import { detectAvailableGpuIds } from '@mlstack/engine';
 import { readStudyAttempt, studyRecoveryStatus, type AutoModeEvent } from '@mlstack/autonomy';
 import { readBinding, saveBinding, verifyBinding } from '../attempt-binding.js';
 import { limit } from '../auto-limits.js';
+import { recoveryReview } from '../recovery-summary.js';
 import { conflict } from '../history.js';
 import { decodeSegment, parseOptionalAgentConfigId, readJsonBody, sendJson } from '../http-utils.js';
 import { sanitizeAutoModeEvent } from '../sanitize.js';
@@ -48,6 +49,13 @@ export async function handleAutoModeRoutes(
   if (sub === 'start') {
     ctx.requireScope(session, 'auto_start');
     const body = await readJsonBody(req);
+    if (body.expected_recovery_revision !== undefined) {
+      ctx.requireScope(session, 'approve');
+      if (typeof body.expected_recovery_revision !== 'string' || !/^[a-f0-9]{64}$/.test(body.expected_recovery_revision) ||
+          !body.recover_attempt_id) {
+        throw Object.assign(new Error('Expected an attempt and recovery revision'), { statusCode: 400 });
+      }
+    }
     const status = startStudyController(ctx, studyId, body);
     sendJson(res, 200, { auto_mode: status });
     return true;
@@ -118,6 +126,12 @@ function startStudyController(ctx: ProjectRouteContext, studyId: string, body: R
         conflict('Private recovery settings changed while starting the attempt');
       }
       verifyBinding(attempt, current);
+      if (body.expected_recovery_revision !== undefined) {
+        const review = ctx.withReadStore(store => recoveryReview(ctx, store, attempt));
+        if (!review || review.revision !== body.expected_recovery_revision) {
+          conflict('Recovery details changed. Refresh the study and review the attempt again.');
+        }
+      }
     }),
     onAttemptProgress: (_progress, attempt) => saveBinding(ctx.history.db, ctx.project.id, attempt, {
       provider: resolvedAdapter.providerId, model, effort, wait_on_pause: waitOnPause, turn_timeout_sec: turnTimeoutSec,

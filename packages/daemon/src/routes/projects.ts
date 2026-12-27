@@ -5,6 +5,7 @@ import { isAbsolute, join } from 'node:path';
 import { resolveEvidenceProvenance } from '@mlstack/contracts';
 import { finalPrimaryMetric, Store, type Run, type Study } from '@mlstack/engine';
 import { opInit, opReconcile, opStatus } from '@mlstack/cli';
+import { overviewRecoveryLabel, studyCoordinatorStatus } from '../recovery-summary.js';
 import { conflict, type Project } from '../history.js';
 import { projectBrowserJob, readJsonBody, requireConfirmed, sendJson } from '../http-utils.js';
 import type { AuthenticatedSession, FolderPickerResult, FolderPickerRunner } from '../types.js';
@@ -308,7 +309,7 @@ export async function handleProjectRoutes(
                 ? 'Unlock review'
                 : study.mode === 'autonomous' && !study.config?.approved_at
                   ? 'Draft contract'
-                  : null,
+                  : study.mode === 'autonomous' && !auto.loop_active ? overviewRecoveryLabel(store, study.id) : null,
           });
         }
       });
@@ -409,14 +410,18 @@ export async function handleProjectRoutes(
         }
         return { ...study, baseline_run };
       });
+      const selected = studyId && base.studies[0];
+      const auto_mode = selected
+        ? { [selected.id]: studyCoordinatorStatus(ctx, store, selected, base.jobs, session?.role === 'desktop-admin') }
+        : ctx.autoMode.getAllStatuses(new Map(base.studies.map(s => [s.id, s.status ?? 'active'])));
       return {
         ...base,
+        auto_mode,
         studies: enrichedStudies,
         jobs: base.jobs.map(job => projectBrowserJob(job)),
       };
     });
-    const statusById = new Map(status.studies.map(s => [s.id, s.status ?? 'active']));
-    sendJson(res, 200, { ...status, auto_mode: ctx.autoMode.getAllStatuses(statusById) });
+    sendJson(res, 200, status);
     return true;
   }
 

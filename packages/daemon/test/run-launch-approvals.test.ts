@@ -1469,13 +1469,19 @@ test('R4 supervised restart after client disconnect reattaches without repeating
   assert.deepEqual(body.auto_mode.recovery.unresolved_job_ids, [original.id]);
   assert.equal(store.run(candidate.id).status, 'unknown');
   assert.equal(store.runsForStudy(id).length, 1);
+  const scoped = await fetch(blocked.url + '/api/status?study=' + id, {
+    headers: { 'X-MLStack-Token': blocked.coordinatorToken },
+  });
+  const view = await scoped.json() as {auto_mode: Record<string, {recovery_summary: {
+    new_attempt_blocked: boolean; issues: object[]; review?: unknown;
+  }}>};
+  const summary = view.auto_mode[id]!.recovery_summary;
+  assert.equal(summary.new_attempt_blocked, true);
+  assert.equal(summary.review, undefined);
+  assert.deepEqual(summary.issues, [{ run_id: candidate.id, kind: 'unresolved' }]);
 });
 
-test('Auto Mode rejects replayed progress and override attempts before restarting a stopped coordinator', async t => {
-  const { dir, onCleanup } = withIsolatedState(t);
-  const repo = initFixtureRepo(dir);
-  const store = new Store(repo);
-  onCleanup(() => store.close());
+async function setupRecoveryStudy(store: Store, repo: string) {
   const baseline = createStudy(store, 'Baseline', 'Offline fixture');
   const run = propose(store, baseline.id, makeFixtureSpec('baseline'));
   approve(store, run.id);
@@ -1488,6 +1494,15 @@ test('Auto Mode rejects replayed progress and override attempts before restartin
     max_runs: 3, max_wall_time_sec: 30, max_total_wall_time_sec: 90, sinks: [], sandbox: { mode: 'off' },
   });
   approveAutonomousStudy(store, id);
+  return id;
+}
+
+test('Auto Mode rejects replayed progress and override attempts before restarting a stopped coordinator', async t => {
+  const { dir, onCleanup } = withIsolatedState(t);
+  const repo = initFixtureRepo(dir);
+  const store = new Store(repo);
+  onCleanup(() => store.close());
+  const id = await setupRecoveryStudy(store, repo);
   const key = 'auto_mode_attempt:' + id;
   let calls = 0;
   let duringTurn = '';
@@ -1530,4 +1545,86 @@ test('Auto Mode rejects replayed progress and override attempts before restartin
     assert.equal(calls, 1);
     assert.equal(store.runsForStudy(id).length, 0);
   }
+});
+
+test('Desktop reviews exact interrupted progress across restarts without replaying an uncertain model call', { timeout: 20_000 }, async t => {
+  const { dir, onCleanup } = withIsolatedState(t);
+  const repo = initFixtureRepo(dir);
+  const store = new Store(repo);
+  onCleanup(() => store.close());
+  const id = await setupRecoveryStudy(store, repo);
+  const child = spawn(process.execPath, ['--input-type=module', '-e', `
+    import { createDaemonServer } from '@mlstack/daemon';
+    const daemon = await createDaemonServer({ projectRoot: process.argv[1], port: 0, mockAcp: true,
+      adapter: { name: 'offline-progress', async runTurn() { process.exit(23); } } });
+    const res = await fetch(daemon.url + '/api/studies/' + process.argv[2] + '/auto-mode/start', {
+      method: 'POST', headers: { 'X-MLStack-Token': daemon.coordinatorToken, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ max_turns: 8, model: 'frozen', effort: 'high', turn_timeout_sec: 45, wait_on_pause: false }),
+    });
+    if (!res.ok) throw new Error(await res.text());
+  `, repo, id], { stdio: ['ignore', 'ignore', 'pipe'], timeout: 10_000 });
+  let stderr = '';
+  child.stderr.on('data', chunk => { stderr += String(chunk); });
+  const [exit] = await once(child, 'exit');
+  assert.equal(exit, 23, stderr);
+  const adminToken = randomBytes(32).toString('hex');
+  let calls = 0;
+  const open = () => createDaemonServer({ projectRoot: repo, port: 0, mockAcp: true, adminToken,
+    adapter: { name: 'offline-progress', async runTurn() { calls++; assert.fail('unexpected retry'); } },
+  });
+  let daemon = await open();
+  onCleanup(() => daemon.close());
+  const status = async (token = adminToken) => {
+    const response = await fetch(daemon.url + '/api/status?study=' + id, { headers: { 'X-MLStack-Token': token } });
+    assert.equal(response.status, 200);
+    const body = await response.json() as { auto_mode: Record<string, {state: string; last_stopped_reason: string;
+      progress: {phase: string; turns_started: number}; recovery_summary: {
+        state: string; attempt_id: string; review?: { revision: string; provider: string; model: string;
+          effort: string; turn_timeout_sec: number; wait_on_pause: boolean };
+      }}>; jobs: object[] };
+    assert.deepEqual(body.jobs, [], 'baseline jobs in a different study are out of scope');
+    return body.auto_mode[id]!;
+  };
+  const seq = store.latestEventSeq();
+  const interrupted = await status();
+  assert.equal(interrupted.progress?.phase, 'model');
+  assert.equal(interrupted.progress.turns_started, 1);
+  const summary = interrupted.recovery_summary;
+  assert.equal(summary.state, 'interrupted');
+  assert.equal(summary.review?.provider, 'mock');
+  assert.equal(summary.review.model, 'frozen');
+  assert.equal(summary.review.effort, 'high');
+  assert.equal(summary.review.turn_timeout_sec, 45);
+  assert.equal(summary.review.wait_on_pause, false);
+  assert.ok(summary.review.revision);
+  assert.doesNotMatch(JSON.stringify(interrupted), /grant_id|transition_id|lease_token/);
+  assert.equal((await status(daemon.coordinatorToken)).recovery_summary.review, undefined);
+  const start = (revision: string, token = adminToken) => fetch(daemon.url + '/api/studies/' + id + '/auto-mode/start', {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-MLStack-Token': token },
+    body: JSON.stringify({ recover_attempt_id: summary.attempt_id, expected_recovery_revision: revision }),
+  });
+  assert.equal((await start(summary.review.revision, daemon.coordinatorToken)).status, 403);
+  assert.equal((await start('0'.repeat(64))).status, 409);
+  assert.equal(store.latestEventSeq(), seq);
+  const accepted = await start(summary.review.revision);
+  assert.equal(accepted.status, 200, await accepted.text());
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline && (await status()).state !== 'stopped') await new Promise(r => setTimeout(r, 25));
+  assert.equal((await start(summary.review.revision)).status, 409, 'review cannot be replayed');
+  await daemon.close();
+  daemon = await open();
+  const final = await status();
+  assert.equal(final.state, 'stopped');
+  assert.equal(final.last_stopped_reason, 'interrupted_model');
+  assert.equal(final.progress.turns_started, 1);
+  assert.equal(final.recovery_summary.state, 'stopped');
+  assert.equal(final.recovery_summary.review, undefined);
+  const key = 'auto_mode_attempt:' + id;
+  const saved = JSON.parse(store.getMeta(key)!);
+  for (const patch of [{ updated_at: {} }, { turn_limit: 0, turns_started: 0 }, { stop_reason: [] }, { protocol_epoch: -1 }]) {
+    store.setMeta(key, JSON.stringify({ ...saved, ...patch }));
+    assert.equal((await status()).recovery_summary.state, 'invalid');
+  }
+  assert.equal(calls, 0);
+  assert.equal(store.runsForStudy(id).length, 0);
 });
