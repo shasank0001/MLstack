@@ -82,7 +82,9 @@ import type {
   ChatAttachmentInput,
   ChatMessage,
   ChatEditReviewResolvedPayload,
+  ChatPresetsResponse,
   ChatSsePayload,
+  ChatTurnSendOptions,
   Conversation,
   PendingChatEditReview,
   DecisionReportResponse,
@@ -276,6 +278,7 @@ function WorkspaceStage({
     rejectUnlock,
     resumeStudy,
     sendChatTurn,
+    fetchChatPresets,
     listChatEditReviews,
     decideChatEditReview,
     startAutoMode,
@@ -289,7 +292,15 @@ function WorkspaceStage({
     Boolean(thread && ((pending?.has(key) ?? false) || thread.messages.some(m => m.status === 'running'))),
   );
   const [pendingEditReviews, setPendingEditReviews] = useState<PendingChatEditReview[]>([]);
+  const [chatPresets, setChatPresets] = useState<ChatPresetsResponse | null>(null);
   const scope = studyScopeKey(selectedStudyId);
+  useEffect(() => {
+    let active = true;
+    void fetchChatPresets()
+      .then(res => { if (active) setChatPresets(res); })
+      .catch(() => {});
+    return () => { active = false; };
+  }, [fetchChatPresets]);
   useEffect(() => () => { if (!remoteMonitor) void api.invalidate().catch(() => {}); }, [api, remoteMonitor]);
 
   const [health, setHealth] = useState<HealthResponse | null>(null);
@@ -1407,7 +1418,11 @@ function WorkspaceStage({
     }
   };
 
-  const handleSendChat = async (prompt: string, attachments?: ChatAttachmentInput[]) => {
+  const handleSendChat = async (
+    prompt: string,
+    attachments?: ChatAttachmentInput[],
+    options?: ChatTurnSendOptions,
+  ) => {
     if (!thread || !pending) return false;
     const originStudyId = selectedStudyIdRef.current;
     if (originStudyId !== selectedStudyId || pending.has(key)) return false;
@@ -1443,6 +1458,8 @@ function WorkspaceStage({
         provider: selectedProvider || null,
         model: selectedModel || null,
         effort: selectedEffort || null,
+        workflow: options?.workflow ?? null,
+        profile: options?.profile ?? null,
         reviewEdits: Boolean(getDesktopBridge()?.getBootstrap) && !remoteMonitor && chatMode !== 'discuss',
         attachments,
         signal: controller.signal,
@@ -2290,6 +2307,7 @@ function WorkspaceStage({
                 busy={currentChatBusy || remoteBusy}
                 onSend={handleSendChat}
                 memory={desktopChat && initialized && !remoteMonitor && thread ? api.memory : undefined}
+                presets={chatPresets}
                 pendingEditReviews={desktopChat && !remoteMonitor ? pendingEditReviews : undefined}
                 onDecideEditReview={desktopChat && !remoteMonitor ? handleDecideEditReview : undefined}
                 editScope={page === 'Chat' && interactive ? {

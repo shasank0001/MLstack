@@ -1138,8 +1138,32 @@ export interface ChatEditReviewResolvedPayload {
   outcome: 'allowed' | 'denied' | 'cancelled' | 'expired';
 }
 
+export interface ChatWorkflowPresetItem {
+  id: 'define' | 'onboard' | 'experiment' | 'review' | 'resume';
+  label: string;
+  description: string;
+  recommended_mode: 'discuss' | 'plan';
+}
+
+export interface ChatProfilePresetItem {
+  id: 'researcher' | 'perf-optimizer' | 'data-curator';
+  label: string;
+  description: string;
+}
+
+export interface ChatPresetsResponse {
+  workflows: ChatWorkflowPresetItem[];
+  profiles: ChatProfilePresetItem[];
+}
+
+export interface ChatTurnSendOptions {
+  workflow?: string | null;
+  profile?: string | null;
+}
+
 export interface ChatPanelProps {
   memory?: PreferenceAccess;
+  presets?: ChatPresetsResponse | null;
   pendingEditReviews?: PendingChatEditReview[];
   onDecideEditReview?: (review: PendingChatEditReview, decision: 'allow' | 'deny') => Promise<void>;
   editScope?: { projectRoot: string | null; study: string; mutable: string[]; immutable: string[] };
@@ -1193,6 +1217,6 @@ export interface ChatPanelProps {
   draft: string;
   onDraftChange: (text: string) => void;
   busy: boolean;
-  onSend: (prompt: string, attachments?: ChatAttachmentInput[]) => Promise<void | boolean>;
+  onSend: (prompt: string, attachments?: ChatAttachmentInput[], options?: ChatTurnSendOptions) => Promise<void | boolean>;
   onCancel?: () => Promise<void>;
 }

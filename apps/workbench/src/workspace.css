@@ -1993,6 +1993,26 @@
   gap: 8px;
 }
 
+.version-a .preset-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.version-a .preset-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: var(--r-1);
+  border: 1px solid var(--border-strong);
+  background: var(--accent-tint);
+  color: var(--text);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
 .mock-note {
   display: inline-flex;
   align-items: center;

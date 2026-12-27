@@ -364,6 +364,12 @@ export default function AgentChat(props: ChatPanelProps) {
   const [diagnostic, setDiagnostic] = useState('');
   const [showProviderSetup, setShowProviderSetup] = useState(false);
   const [memoryOpen, setMemoryOpen] = useState(false);
+  const [selectedWorkflow, setSelectedWorkflow] = useState('');
+  const [selectedProfile, setSelectedProfile] = useState('');
+  const workflowRef = useRef(selectedWorkflow);
+  workflowRef.current = selectedWorkflow;
+  const profileRef = useRef(selectedProfile);
+  profileRef.current = selectedProfile;
   const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
   const [attachError, setAttachError] = useState('');
   const [interrupted, setInterrupted] = useState<{ prompt: string; files: PendingAttachment[] } | null>(null);
@@ -504,6 +510,9 @@ export default function AgentChat(props: ChatPanelProps) {
       const part = message.content[0];
       if (part?.type === 'text' && !blockedFor(part.text)) {
         const queued = attachmentsRef.current;
+        const sendOpts = workflowRef.current || profileRef.current
+          ? { workflow: workflowRef.current || null, profile: profileRef.current || null }
+          : undefined;
         if (queued.length > 0) {
           const payload: ChatAttachmentInput[] = queued.map(({ name, mime_type, kind, content, size_bytes }) => ({
             name,
@@ -515,11 +524,11 @@ export default function AgentChat(props: ChatPanelProps) {
           setAttachments([]);
           attachmentsRef.current = [];
           setAttachError('');
-          if (await onSend(part.text, payload) === false) {
+          if (await onSend(part.text, payload, sendOpts) === false) {
             setInterrupted({ prompt: part.text, files: queued });
           }
         } else {
-          if (await onSend(part.text) === false) setInterrupted({ prompt: part.text, files: [] });
+          if (await onSend(part.text, undefined, sendOpts) === false) setInterrupted({ prompt: part.text, files: [] });
         }
       }
     },
@@ -696,6 +705,46 @@ export default function AgentChat(props: ChatPanelProps) {
               {attachError}
             </div>
           )}
+          {(selectedWorkflow || selectedProfile) && props.presets && (
+            <div className="preset-strip" aria-label="Active guidance presets">
+              {selectedWorkflow && (() => {
+                const wf = props.presets.workflows.find(w => w.id === selectedWorkflow);
+                if (!wf) return null;
+                return (
+                  <span className="preset-chip" title={wf.description}>
+                    Workflow: {wf.label}
+                    <button
+                      type="button"
+                      className="attachment-remove"
+                      aria-label="Clear workflow"
+                      disabled={busy}
+                      onClick={() => setSelectedWorkflow('')}
+                    >
+                      <X size={11} aria-hidden="true" />
+                    </button>
+                  </span>
+                );
+              })()}
+              {selectedProfile && (() => {
+                const prof = props.presets.profiles.find(p => p.id === selectedProfile);
+                if (!prof) return null;
+                return (
+                  <span className="preset-chip" title={prof.description}>
+                    Profile: {prof.label}
+                    <button
+                      type="button"
+                      className="attachment-remove"
+                      aria-label="Clear profile"
+                      disabled={busy}
+                      onClick={() => setSelectedProfile('')}
+                    >
+                      <X size={11} aria-hidden="true" />
+                    </button>
+                  </span>
+                );
+              })()}
+            </div>
+          )}
           {attachments.length > 0 && (
             <div className="attachment-strip" aria-label="Pending attachments">
               <small>Reattach files after switching conversations or reloading.</small>
@@ -778,6 +827,38 @@ export default function AgentChat(props: ChatPanelProps) {
                 </button>
               ))}
             </div>
+
+            {props.presets && props.presets.workflows.length > 0 && (
+              <select
+                aria-label="Workflow"
+                className="mode-select"
+                disabled={busy || props.archived}
+                value={selectedWorkflow}
+                title="Attach structured ML workflow guidance without changing host permissions"
+                onChange={event => setSelectedWorkflow(event.target.value)}
+              >
+                <option value="">Workflow · none</option>
+                {props.presets.workflows.map(w => (
+                  <option key={w.id} value={w.id}>{w.label}</option>
+                ))}
+              </select>
+            )}
+
+            {props.presets && props.presets.profiles.length > 0 && (
+              <select
+                aria-label="Profile"
+                className="mode-select"
+                disabled={busy || props.archived}
+                value={selectedProfile}
+                title="Adopt a specialist ML profile perspective without changing host permissions"
+                onChange={event => setSelectedProfile(event.target.value)}
+              >
+                <option value="">Profile · default</option>
+                {props.presets.profiles.map(p => (
+                  <option key={p.id} value={p.id}>{p.label}</option>
+                ))}
+              </select>
+            )}
 
             {props.providers && props.providers.length > 0 && props.onProviderChange && (
               <select

@@ -11,6 +11,12 @@ import {
 import { conflict } from '../history.js';
 import { parseChatProposal, proposeChatRun } from '../chat-proposal.js';
 import {
+  formatChatPresetPrefix,
+  listPublicChatPresets,
+  parseChatProfilePreset,
+  parseChatWorkflowPreset,
+} from '../chat-presets.js';
+import {
   decodeSegment,
   emptyOnboardingPacket,
   parseMode,
@@ -217,6 +223,14 @@ export async function handleChatRoutes(
 ): Promise<boolean> {
   const method = (req.method ?? 'GET').toUpperCase();
   const pathname = urlObj.pathname;
+
+  if (method === 'GET' && pathname === '/api/chat/presets') {
+    if (ctx.auth.requireAuthForReads || session) {
+      ctx.requireScope(session, 'read');
+    }
+    sendJson(res, 200, listPublicChatPresets());
+    return true;
+  }
 
   if (method === 'GET' && pathname === '/api/chat/options') {
     if (ctx.auth.requireAuthForReads || session) {
@@ -459,6 +473,10 @@ export async function handleChatRoutes(
     }));
     const adapterPrompt = attachments.length > 0 ? `${prompt}${formatAttachmentPromptBlock(attachments)}` : prompt;
     const mode = parseMode(body.mode ?? 'discuss');
+    const workflowPreset = parseChatWorkflowPreset(body.workflow);
+    const profilePreset = parseChatProfilePreset(body.profile);
+    const presetPrefix = formatChatPresetPrefix(mode, workflowPreset, profilePreset);
+    const fullAdapterPrompt = `${presetPrefix}${adapterPrompt}`;
     const reviewEdits = body.review_edits === true;
     const reviewSession = reviewEdits ? requireDesktopAdminEditReview(ctx, session) : null;
     const model = parseOptionalAgentConfigId(body.model, 'model');
@@ -554,6 +572,8 @@ export async function handleChatRoutes(
       study_id: studyId,
       client_id: clientId,
       turn_id: turnId,
+      ...(workflowPreset ? { workflow: workflowPreset.id } : {}),
+      ...(profilePreset ? { profile: profilePreset.id } : {}),
       ...(attachmentMeta.length > 0 ? { attachments: attachmentMeta } : {}),
     };
     if (record?.existing) {
@@ -583,7 +603,7 @@ export async function handleChatRoutes(
         worktreeDir: ctx.projectRoot,
         statePacket: packet,
         priorMessages,
-        prompt: adapterPrompt,
+        prompt: fullAdapterPrompt,
         ...(attachments.length > 0 ? { attachments } : {}),
         ...(effectiveModel ? { model: effectiveModel } : {}),
         ...(effectiveEffort ? { effort: effectiveEffort } : {}),

@@ -521,3 +521,14 @@ test('src/, workflows/, integrations/, apps/desktop/src/, and all packages/*/src
     }
   }
 });
+
+test('daemon chat presets stay synchronized with bundled workflows and profiles', () => {
+  assert.deepEqual(
+    daemonPkg.CHAT_WORKFLOW_PRESETS.map(w => w.id),
+    workflows.workflowRoutes.map(r => r.name),
+  );
+  assert.deepEqual(
+    daemonPkg.CHAT_PROFILE_PRESETS.map(p => p.id),
+    [...profiles.BUNDLED_PROFILE_NAMES],
+  );
+});

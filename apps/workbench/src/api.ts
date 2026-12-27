@@ -517,6 +517,8 @@ export function projectApi(project: string, tab: string, thread: string | null, 
       provider?: string | null;
       model?: string | null;
       effort?: string | null;
+      workflow?: string | null;
+      profile?: string | null;
       reviewEdits?: boolean;
       attachments?: ChatAttachmentInput[];
       signal?: AbortSignal;
@@ -535,10 +537,15 @@ export function projectApi(project: string, tab: string, thread: string | null, 
         ...(options.provider !== undefined ? { provider: options.provider } : {}),
         ...(options.model !== undefined ? { model: options.model } : {}),
         ...(options.effort !== undefined ? { effort: options.effort } : {}),
+        ...(options.workflow ? { workflow: options.workflow } : {}),
+        ...(options.profile ? { profile: options.profile } : {}),
         ...(options.reviewEdits ? { review_edits: true } : {}),
         ...(options.attachments && options.attachments.length > 0 ? { attachments: options.attachments } : {}),
       }),
     });
+
+  const fetchChatPresets = () =>
+    apiFetch<import('./types.js').ChatPresetsResponse>('/api/chat/presets');
 
   const listChatEditReviews = (options: { threadId?: string; clientId?: string; turnId?: string } = {}) => {
     const q = new URLSearchParams();
@@ -663,6 +670,7 @@ export function projectApi(project: string, tab: string, thread: string | null, 
     applyStudyRun,
     cancelRun,
     sendChatTurn,
+    fetchChatPresets,
     cancelChatTurn,
     listChatEditReviews,
     decideChatEditReview,

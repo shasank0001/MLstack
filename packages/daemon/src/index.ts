@@ -3,6 +3,7 @@ export * from './net.js';
 export * from './auth.js';
 export * from './approvals.js';
 export * from './chat-edit-review.js';
+export * from './chat-presets.js';
 export * from './auto-mode-controller.js';
 export * from './history.js';
 export * from './mock-acp.js';
