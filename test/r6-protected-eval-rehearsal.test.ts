@@ -1,9 +1,11 @@
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, relative, resolve } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import {
   Store,
   applyRetentionPolicy,
@@ -805,4 +807,40 @@ test('P1 #11: Trackio sink fails closed on corrupt complete evidence without inv
   assert.equal(intactPayload.run_id, intactRun.run.id);
   assert.equal(intactPayload.metrics.length, 2);
   assert.equal(intactPayload.metrics.at(-1)?.value, 0.89);
+});
+
+test('manifest creation cannot follow a parent replaced immediately before exclusive open', t => {
+  const root = makeTempDir(t, 'mlstack-capture-swap-');
+  const outside = makeTempDir(t, 'mlstack-capture-outside-');
+  const store = new Store(root);
+  t.after(() => store.close());
+  const study = createStudy(store, 'Manifest creation', 'Pin the parent directory');
+  const { run } = seedManagedValidationRun(store, root, study.id, {
+    name: 'capture', seed: 1, accuracy: 0.8, sourceCode: '# capture test\n',
+  });
+  const current = store.run(run.id);
+  delete current.capture;
+  store.put('runs', current);
+  rmSync(join(runDirectory(store, run.id), 'captures'), { recursive: true, force: true });
+  const open = fs.openSync;
+  let swapped = false;
+  const hook = t.mock.method(fs, 'openSync', (path: string, flags: number, mode?: number) => {
+    if (!swapped && String(path).endsWith('/manifest.json') && (flags & fs.constants.O_EXCL)) {
+      const parent = fs.realpathSync(dirname(path));
+      renameSync(parent, parent + '-original');
+      symlinkSync(outside, parent);
+      swapped = true;
+    }
+    return open(path, flags, mode);
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.throws(() => captureRunArtifacts(store, run.id, { refresh: true }), /symlink|changed/i);
+    assert.ok(swapped);
+    assert.deepEqual(readdirSync(outside), []);
+    assert.equal(store.run(run.id).capture, undefined);
+  } finally {
+    hook.mock.restore();
+    syncBuiltinESMExports();
+  }
 });

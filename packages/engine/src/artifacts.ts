@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync, openSync, closeSync, fstatSync, readSync, constants } from 'node:fs';
-import { dirname, join, relative, resolve, sep } from 'node:path';
+import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync, realpathSync, openSync, closeSync, fstatSync, readSync, constants } from 'node:fs';
+import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { artifactLimits, type ArtifactCapture, type CaptureManifest, type CapturedFile } from '@mlstack/contracts';
 import { now, type Store } from './store.js';
@@ -66,6 +66,70 @@ function readContainedStateFile(store: Store, filePath: string): Buffer | null {
     return readBoundedFd(fd, filePath);
   } finally {
     closeSync(fd);
+  }
+}
+
+/**
+ * Exclusive descriptor-based state file writer with O_CREAT | O_EXCL | O_NOFOLLOW.
+ * Re-validates ancestor symlink containment & inode identity before writing any bytes,
+ * falls back to descriptor-based readContainedStateFile on EEXIST, and verifies final digest.
+ */
+function writeContainedStateFileExclusive(
+  store: Store,
+  filePath: string,
+  bytes: Buffer | string,
+  expectedDigest: string,
+  corruptMessage: string,
+): void {
+  const buf = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes, 'utf8');
+  assertNoSymlinkStatePath(store, dirname(filePath), { requireExisting: true });
+  assertNoSymlinkStatePath(store, filePath);
+
+  const existing = readContainedStateFile(store, filePath);
+  if (existing !== null) {
+    if (sha(existing) !== expectedDigest) throw new Error(corruptMessage);
+    return;
+  }
+
+  // Linux resolves this path relative to the pinned directory even if its name
+  // is replaced between validation and creation. O_NOFOLLOW alone covers only the leaf.
+  const parent = dirname(filePath);
+  const parentFd = openSync(parent, constants.O_DIRECTORY | constants.O_RDONLY | constants.O_NOFOLLOW);
+  let fd: number | null = null;
+  try {
+    const pinned = `/proc/self/fd/${parentFd}`;
+    if (realpathSync(pinned) !== parent) throw new Error('Capture directory changed before creation');
+    fd = openSync(
+      join(pinned, basename(filePath)),
+      constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW,
+      0o600,
+    );
+    // Re-validate parent & file symlink containment and inode identity BEFORE writing any bytes.
+    assertNoSymlinkStatePath(store, filePath, { requireExisting: true });
+    const fdStat = fstatSync(fd);
+    const pathStat = lstatSync(filePath);
+    if (!fdStat.isFile() || pathStat.isSymbolicLink() || pathStat.ino !== fdStat.ino || pathStat.dev !== fdStat.dev) {
+      throw new Error(`State path changed or traversed a symlink before write: ${filePath}`);
+    }
+    writeFileSync(fd, buf);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'EEXIST') {
+      const raced = readContainedStateFile(store, filePath);
+      if (raced === null || sha(raced) !== expectedDigest) throw error;
+      return;
+    }
+    if (code === 'ELOOP') {
+      throw new Error(`State path must not traverse symlinks: ${filePath}`);
+    }
+    throw error;
+  } finally {
+    try { if (fd !== null) closeSync(fd); } finally { closeSync(parentFd); }
+  }
+
+  const verified = readContainedStateFile(store, filePath);
+  if (verified === null || sha(verified) !== expectedDigest) {
+    throw new Error(corruptMessage);
   }
 }
 
@@ -251,16 +315,7 @@ export function captureRunArtifacts(store: Store, runId: string, options: { refr
     if (total + bytes.length > artifactLimits.totalBytes) throw new Error('Capture exceeds 256 MiB');
     total += bytes.length; const digest = sha(bytes); const target = join(blobs, digest);
     assertNoSymlinkStatePath(store, target);
-    const existingBlob = readContainedStateFile(store, target);
-    if (existingBlob !== null) { if (sha(existingBlob) !== digest) throw new Error(`Existing captured blob is corrupted: ${path}`); }
-    else {
-      try { writeFileSync(target, bytes, { flag: 'wx', mode: 0o600 }); }
-      catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-        const racedBlob = readContainedStateFile(store, target);
-        if (racedBlob === null || sha(racedBlob) !== digest) throw error;
-      }
-    }
+    writeContainedStateFileExclusive(store, target, bytes, digest, `Existing captured blob is corrupted: ${path}`);
     files.push({ path, role, size_bytes: bytes.length, sha256: digest, captured_path: relative(store.root, target) });
   };
   const addFile = (path: string, role: CapturedFile['role'], physical: string, required = true) => {
@@ -343,17 +398,7 @@ export function captureRunArtifacts(store: Store, runId: string, options: { refr
   assertNoSymlinkStatePath(store, dirname(path));
   assertNoSymlinkStatePath(store, path);
   mkdirSync(dirname(path), { recursive: true });
-  const existingManifest = readContainedStateFile(store, path);
-  if (existingManifest !== null) {
-    if (sha(existingManifest) !== digest) throw new Error('Existing capture manifest is corrupted');
-  } else {
-    try { writeFileSync(path, bytes, { flag: 'wx', mode: 0o600 }); }
-    catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-      const racedManifest = readContainedStateFile(store, path);
-      if (racedManifest === null || sha(racedManifest) !== digest) throw error;
-    }
-  }
+  writeContainedStateFileExclusive(store, path, bytes, digest, 'Existing capture manifest is corrupted');
   const capture: ArtifactCapture = { manifest: relative(store.root, path), sha256: digest, captured_at: manifest.captured_at, status: errors.length ? 'error' : 'complete', errors };
   store.transaction(() => { const current = store.run(runId); if (current.capture?.sha256 !== digest && current.mlflow) current.mlflow_error = 'Artifact capture changed; sync MLflow to publish the latest revision'; current.capture = capture; current.capture_error = errors.length ? errors.join('; ') : null; store.put('runs', current); store.event('artifacts.captured', runId, capture); });
   return capture;
