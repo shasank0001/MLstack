@@ -809,7 +809,7 @@ test('P1 #11: Trackio sink fails closed on corrupt complete evidence without inv
   assert.equal(intactPayload.metrics.at(-1)?.value, 0.89);
 });
 
-test('manifest creation cannot follow a parent replaced immediately before exclusive open', t => {
+for (const moveOutside of [false, true]) test(`manifest creation cannot follow a parent replaced before open (move outside: ${moveOutside})`, t => {
   const root = makeTempDir(t, 'mlstack-capture-swap-');
   const outside = makeTempDir(t, 'mlstack-capture-outside-');
   const store = new Store(root);
@@ -827,7 +827,7 @@ test('manifest creation cannot follow a parent replaced immediately before exclu
   const hook = t.mock.method(fs, 'openSync', (path: string, flags: number, mode?: number) => {
     if (!swapped && String(path).endsWith('/manifest.json') && (flags & fs.constants.O_EXCL)) {
       const parent = fs.realpathSync(dirname(path));
-      renameSync(parent, parent + '-original');
+      renameSync(parent, moveOutside ? outside : parent + '-original');
       symlinkSync(outside, parent);
       swapped = true;
     }

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync, realpathSync, openSync, closeSync, fstatSync, readSync, constants } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync, unlinkSync, realpathSync, openSync, closeSync, fstatSync, readSync, constants } from 'node:fs';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { artifactLimits, type ArtifactCapture, type CaptureManifest, type CapturedFile } from '@mlstack/contracts';
@@ -95,12 +95,13 @@ function writeContainedStateFileExclusive(
   // is replaced between validation and creation. O_NOFOLLOW alone covers only the leaf.
   const parent = dirname(filePath);
   const parentFd = openSync(parent, constants.O_DIRECTORY | constants.O_RDONLY | constants.O_NOFOLLOW);
+  const pinned = `/proc/self/fd/${parentFd}`;
+  const target = join(pinned, basename(filePath));
   let fd: number | null = null;
   try {
-    const pinned = `/proc/self/fd/${parentFd}`;
     if (realpathSync(pinned) !== parent) throw new Error('Capture directory changed before creation');
     fd = openSync(
-      join(pinned, basename(filePath)),
+      target,
       constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW,
       0o600,
     );
@@ -113,6 +114,14 @@ function writeContainedStateFileExclusive(
     }
     writeFileSync(fd, buf);
   } catch (error) {
+    // A rename can move the pinned directory itself outside state. Roll back
+    // only our exclusive creation through that same descriptor, never the replacement.
+    if (fd !== null) {
+      const created = fstatSync(fd);
+      const current = lstatSync(target, { throwIfNoEntry: false });
+      if (current?.dev === created.dev && current.ino === created.ino) unlinkSync(target);
+      throw error;
+    }
     const code = (error as NodeJS.ErrnoException).code;
     if (code === 'EEXIST') {
       const raced = readContainedStateFile(store, filePath);
