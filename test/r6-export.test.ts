@@ -2837,4 +2837,129 @@ test('R6 export Astra final regressions: H8 no-WAL race, H9 jobless/cross-study 
     JSON.stringify(h11bRes.data.verification.checkpoint_integrity.discrepancies),
   );
   assert.equal(h11bRes.data.scorecard_input.attempts[0].outcome, 'unresolved');
+
+  //    (d) H9: aggregate_id="unknown" or "" with no payload.study_id MUST fail completeness
+  for (const badAgg of ['unknown', '']) {
+    const rootBadAgg = makeRoot(t);
+    buildLedger(rootBadAgg, {
+      studies: [{ id: 'study-real', title: 'Real', config: { sandbox: { mode: 'required', allow_network: false } } }],
+      runs: [
+        {
+          id: 'run-real-1',
+          study_id: 'study-real',
+          status: 'completed',
+          observed_steps: 50,
+          wall_time_sec: 10,
+          created_at: '2026-01-01T00:00:00.000Z',
+        },
+      ],
+      jobs: [
+        {
+          id: 'job-real-1',
+          run_id: 'run-real-1',
+          status: 'exited',
+          started_at: '2026-01-01T00:00:00.000Z',
+          finished_at: '2026-01-01T00:00:10.000Z',
+          final_wall_time_sec: 10,
+          device_ids: ['0'],
+          telemetry: DEFAULT_GPU_TELEMETRY,
+          sandbox: DEFAULT_SANDBOX,
+        },
+      ],
+      events: [
+        {
+          type: 'auto_mode.job_dispatched',
+          aggregate_id: badAgg,
+          payload: { run_id: 'run-real-1', job_id: 'job-real-1' },
+        },
+      ],
+    });
+    const badAggRes = exportJson(['--ledger', rootBadAgg]);
+    assert.equal(badAggRes.status, 1, `aggregate_id=${JSON.stringify(badAgg)} must fail export`);
+    assert.equal(badAggRes.data.verification.completeness.ok, false);
+  }
+
+  //    (e) H11: frozen checkpoint with missing run_id OR trailing-space path MUST fail
+  const rootH11c = makeRoot(t);
+  const cpDirC = join(rootH11c, '.mlstack', 'runs', 'run-exact', 'checkpoints');
+  mkdirSync(cpDirC, { recursive: true });
+  const exactBytes = Buffer.from('same-bytes');
+  writeFileSync(join(cpDirC, 'step-10.pt'), exactBytes);
+  writeFileSync(join(cpDirC, 'step-10.pt '), exactBytes);
+  const exactHash = createHash('sha256').update(exactBytes).digest('hex');
+  buildLedger(rootH11c, {
+    studies: [
+      {
+        id: 'study-h11-exact',
+        title: 'H11 Exact',
+        config: { sandbox: { mode: 'required', allow_network: false } },
+        frozen_finalists: [
+          {
+            run_id: 'run-exact',
+            protocol_epoch: 1,
+            source_digest: 'src-exact',
+            seed: 1,
+            checkpoints: [
+              {
+                // Missing run_id
+                step: 10,
+                path: '.mlstack/runs/run-exact/checkpoints/step-10.pt',
+                sha256: exactHash,
+              },
+              {
+                run_id: 'run-exact',
+                step: 10,
+                // Trailing space path
+                path: '.mlstack/runs/run-exact/checkpoints/step-10.pt ',
+                sha256: exactHash,
+              },
+            ],
+          },
+        ],
+      },
+    ],
+    runs: [
+      {
+        id: 'run-exact',
+        study_id: 'study-h11-exact',
+        status: 'completed',
+        protocol_epoch: 1,
+        seed: 1,
+        provenance: { source_digest: 'src-exact' },
+        observed_steps: 10,
+        wall_time_sec: 10,
+        split_role: 'validation',
+        split_digest: 'val-d',
+        checkpoints: [
+          {
+            run_id: 'run-exact',
+            step: 10,
+            path: '.mlstack/runs/run-exact/checkpoints/step-10.pt',
+            sha256: exactHash,
+          },
+        ],
+        created_at: '2026-01-01T00:00:00.000Z',
+      },
+    ],
+    jobs: [
+      {
+        id: 'job-exact',
+        run_id: 'run-exact',
+        status: 'exited',
+        started_at: '2026-01-01T00:00:00.000Z',
+        finished_at: '2026-01-01T00:00:10.000Z',
+        final_wall_time_sec: 10,
+        device_ids: ['0'],
+        telemetry: DEFAULT_GPU_TELEMETRY,
+        sandbox: DEFAULT_SANDBOX,
+      },
+    ],
+  });
+  const h11cRes = exportJson(['--ledger', rootH11c]);
+  assert.equal(h11cRes.status, 1);
+  assert.equal(h11cRes.data.verification.checkpoint_integrity.ok, false);
+  const h11cKinds = new Set(h11cRes.data.verification.checkpoint_integrity.discrepancies.map((d: any) => d.kind));
+  assert.ok(h11cKinds.has('frozen_finalist_checkpoint_run_mismatch'), [...h11cKinds].join(', '));
+  assert.ok(h11cKinds.has('frozen_finalist_checkpoint_not_on_run'), [...h11cKinds].join(', '));
+  assert.equal(h11cRes.data.scorecard_input.attempts[0].outcome, 'unresolved');
 });

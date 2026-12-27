@@ -343,10 +343,16 @@ export function captureRunArtifacts(store: Store, runId: string, options: { refr
   assertNoSymlinkStatePath(store, dirname(path));
   assertNoSymlinkStatePath(store, path);
   mkdirSync(dirname(path), { recursive: true });
-  assertNoSymlinkStatePath(store, path);
-  if (!existsSync(path)) {
+  const existingManifest = readContainedStateFile(store, path);
+  if (existingManifest !== null) {
+    if (sha(existingManifest) !== digest) throw new Error('Existing capture manifest is corrupted');
+  } else {
     try { writeFileSync(path, bytes, { flag: 'wx', mode: 0o600 }); }
-    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST' || sha(readFileSync(path)) !== digest) throw error; }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+      const racedManifest = readContainedStateFile(store, path);
+      if (racedManifest === null || sha(racedManifest) !== digest) throw error;
+    }
   }
   const capture: ArtifactCapture = { manifest: relative(store.root, path), sha256: digest, captured_at: manifest.captured_at, status: errors.length ? 'error' : 'complete', errors };
   store.transaction(() => { const current = store.run(runId); if (current.capture?.sha256 !== digest && current.mlflow) current.mlflow_error = 'Artifact capture changed; sync MLflow to publish the latest revision'; current.capture = capture; current.capture_error = errors.length ? errors.join('; ') : null; store.put('runs', current); store.event('artifacts.captured', runId, capture); });

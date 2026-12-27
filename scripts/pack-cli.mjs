@@ -27,6 +27,7 @@
  */
 
 import { createHash, randomBytes } from 'node:crypto';
+import ts from 'typescript';
 import {
   closeSync,
   constants as fsConstants,
@@ -95,194 +96,137 @@ function parseArgs(argv) {
 export const STRICT_SEMVER_RE =
   /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$/;
 
-// Electron specifier matcher applied to decoded string / no-substitution template literals.
+// Electron specifier matcher applied to AST-extracted string / no-substitution template literals.
 export const ELECTRON_SPECIFIER_RE = /^electron(?:-builder)?(?:\/|$)/;
 
-function decodeJsEscape(src, idx) {
-  const ch = src[idx];
-  if (ch === undefined) return { value: '', next: idx };
-  if (ch === 'n') return { value: '\n', next: idx + 1 };
-  if (ch === 'r') return { value: '\r', next: idx + 1 };
-  if (ch === 't') return { value: '\t', next: idx + 1 };
-  if (ch === 'b') return { value: '\b', next: idx + 1 };
-  if (ch === 'f') return { value: '\f', next: idx + 1 };
-  if (ch === 'v') return { value: '\v', next: idx + 1 };
-  if (ch === '0') return { value: '\0', next: idx + 1 };
-  if (ch === '\n') return { value: '', next: idx + 1 };
-  if (ch === '\r') return { value: '', next: src[idx + 1] === '\n' ? idx + 2 : idx + 1 };
-  if (ch === 'x') {
-    const hex = src.slice(idx + 1, idx + 3);
-    if (/^[0-9a-fA-F]{2}$/.test(hex)) {
-      return { value: String.fromCharCode(parseInt(hex, 16)), next: idx + 3 };
-    }
-  }
-  if (ch === 'u') {
-    if (src[idx + 1] === '{') {
-      const close = src.indexOf('}', idx + 2);
-      if (close !== -1) {
-        const hex = src.slice(idx + 2, close);
-        if (/^[0-9a-fA-F]+$/.test(hex)) {
-          const cp = parseInt(hex, 16);
-          if (cp <= 0x10ffff) return { value: String.fromCodePoint(cp), next: close + 1 };
-        }
-      }
+function unwrapExpression(node) {
+  let current = node;
+  while (current) {
+    if (
+      ts.isParenthesizedExpression(current) ||
+      ts.isAsExpression(current) ||
+      ts.isSatisfiesExpression(current) ||
+      ts.isTypeAssertionExpression(current) ||
+      ts.isNonNullExpression(current)
+    ) {
+      current = current.expression;
     } else {
-      const hex = src.slice(idx + 1, idx + 5);
-      if (/^[0-9a-fA-F]{4}$/.test(hex)) {
-        return { value: String.fromCharCode(parseInt(hex, 16)), next: idx + 5 };
-      }
+      break;
     }
   }
-  return { value: ch, next: idx + 1 };
+  return current;
+}
+
+function extractLiteralString(node) {
+  const unwrapped = unwrapExpression(node);
+  if (!unwrapped) return null;
+  if (ts.isStringLiteral(unwrapped) || ts.isNoSubstitutionTemplateLiteral(unwrapped)) {
+    return unwrapped.text;
+  }
+  return null;
+}
+
+function isRequireCallee(expr) {
+  const unwrapped = unwrapExpression(expr);
+  if (!unwrapped) return false;
+  if (ts.isIdentifier(unwrapped) && unwrapped.text === 'require') return true;
+  if (ts.isPropertyAccessExpression(unwrapped) && unwrapped.name.text === 'require') return true;
+  if (
+    ts.isElementAccessExpression(unwrapped) &&
+    extractLiteralString(unwrapped.argumentExpression) === 'require'
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function scriptKindForPath(filePath) {
+  const lower = (filePath || '').toLowerCase();
+  if (lower.endsWith('.tsx')) return ts.ScriptKind.TSX;
+  if (lower.endsWith('.jsx')) return ts.ScriptKind.JSX;
+  if (lower.endsWith('.ts') || lower.endsWith('.mts') || lower.endsWith('.cts')) return ts.ScriptKind.TS;
+  return ts.ScriptKind.JS;
 }
 
 /**
- * Syntax-aware JS/TS tokenizer + import/require scanner for electron / electron-builder specifiers.
- * Strips line/block comments, handles compact syntax (`import"electron"`, `import/**\/"electron"`),
- * dynamic imports, CommonJS requires, no-substitution template literals (``import(`electron`)``),
- * and JS string escape sequences.
+ * TypeScript AST-based scanner for electron / electron-builder imports, re-exports,
+ * dynamic imports, and CommonJS requires. Handles regex literals (`/"/`), comments,
+ * parenthesized arguments (`require(("electron-builder"))`), type assertions,
+ * no-substitution template literals, template interpolations, and escape sequences.
  */
-export function hasElectronImportOrRequire(source) {
-  const tokens = [];
-  const templateBraceDepths = [];
-  const len = source.length;
-  let i = 0;
+export function hasElectronImportOrRequire(source, filePath = 'staged.js') {
+  const lower = (filePath || '').toLowerCase();
+  if (lower.endsWith('.json')) {
+    try {
+      const parsed = JSON.parse(source);
+      if (parsed && typeof parsed === 'object') {
+        for (const field of [
+          'dependencies',
+          'devDependencies',
+          'optionalDependencies',
+          'peerDependencies',
+        ]) {
+          const map = parsed[field];
+          if (map && typeof map === 'object') {
+            for (const key of Object.keys(map)) {
+              if (ELECTRON_SPECIFIER_RE.test(key)) return true;
+            }
+          }
+        }
+        if (Array.isArray(parsed.bundledDependencies)) {
+          for (const key of parsed.bundledDependencies) {
+            if (typeof key === 'string' && ELECTRON_SPECIFIER_RE.test(key)) return true;
+          }
+        }
+      }
+    } catch {
+      // Fall through to AST scan if non-standard JSON.
+    }
+    return false;
+  }
 
-  function scanTemplateChunk() {
-    let value = '';
-    let hasExpr = false;
-    while (i < len && source[i] !== '`') {
-      if (source[i] === '\\') {
-        const esc = decodeJsEscape(source, i + 1);
-        value += esc.value;
-        i = esc.next;
-      } else if (source[i] === '$' && source[i + 1] === '{') {
-        hasExpr = true;
-        i += 2;
-        templateBraceDepths.push(1);
-        tokens.push({ kind: 'template', value });
+  const sf = ts.createSourceFile(filePath, source, ts.ScriptTarget.Latest, false, scriptKindForPath(filePath));
+  let found = false;
+
+  function visit(node) {
+    if (found) return;
+    if (ts.isImportDeclaration(node) && node.moduleSpecifier) {
+      const spec = extractLiteralString(node.moduleSpecifier);
+      if (spec !== null && ELECTRON_SPECIFIER_RE.test(spec)) {
+        found = true;
         return;
-      } else {
-        value += source[i];
-        i++;
       }
-    }
-    if (i < len) i++;
-    tokens.push({ kind: hasExpr ? 'template' : 'string', value });
-  }
-
-  while (i < len) {
-    const ch = source[i];
-    // Whitespace
-    if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '\f' || ch === '\v') {
-      i++;
-      continue;
-    }
-    // Line comment
-    if (ch === '/' && source[i + 1] === '/') {
-      i += 2;
-      while (i < len && source[i] !== '\n' && source[i] !== '\r') i++;
-      continue;
-    }
-    // Block comment
-    if (ch === '/' && source[i + 1] === '*') {
-      i += 2;
-      while (i < len && !(source[i] === '*' && source[i + 1] === '/')) i++;
-      i = Math.min(len, i + 2);
-      continue;
-    }
-    // Single or double quoted string literal
-    if (ch === '"' || ch === "'") {
-      const quote = ch;
-      i++;
-      let value = '';
-      while (i < len && source[i] !== quote) {
-        if (source[i] === '\\') {
-          const esc = decodeJsEscape(source, i + 1);
-          value += esc.value;
-          i = esc.next;
-        } else {
-          value += source[i];
-          i++;
-        }
+    } else if (ts.isExportDeclaration(node) && node.moduleSpecifier) {
+      const spec = extractLiteralString(node.moduleSpecifier);
+      if (spec !== null && ELECTRON_SPECIFIER_RE.test(spec)) {
+        found = true;
+        return;
       }
-      if (i < len) i++;
-      tokens.push({ kind: 'string', value });
-      continue;
-    }
-    // Template literal (no-substitution -> 'string'; interpolated `${...}` continues tokenizing JS inside!)
-    if (ch === '`') {
-      i++;
-      scanTemplateChunk();
-      continue;
-    }
-    if (templateBraceDepths.length > 0) {
-      if (ch === '{') {
-        templateBraceDepths[templateBraceDepths.length - 1]++;
-      } else if (ch === '}') {
-        templateBraceDepths[templateBraceDepths.length - 1]--;
-        if (templateBraceDepths[templateBraceDepths.length - 1] === 0) {
-          templateBraceDepths.pop();
-          i++;
-          scanTemplateChunk();
-          continue;
+    } else if (
+      ts.isImportEqualsDeclaration(node) &&
+      ts.isExternalModuleReference(node.moduleReference) &&
+      node.moduleReference.expression
+    ) {
+      const spec = extractLiteralString(node.moduleReference.expression);
+      if (spec !== null && ELECTRON_SPECIFIER_RE.test(spec)) {
+        found = true;
+        return;
+      }
+    } else if (ts.isCallExpression(node) && node.arguments.length > 0) {
+      const isDynamicImport = node.expression.kind === ts.SyntaxKind.ImportKeyword;
+      if (isDynamicImport || isRequireCallee(node.expression)) {
+        const spec = extractLiteralString(node.arguments[0]);
+        if (spec !== null && ELECTRON_SPECIFIER_RE.test(spec)) {
+          found = true;
+          return;
         }
       }
     }
-    // Identifier / keyword
-    if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch === '_' || ch === '$') {
-      const start = i;
-      i++;
-      while (i < len) {
-        const c = source[i];
-        if (
-          (c >= 'a' && c <= 'z') ||
-          (c >= 'A' && c <= 'Z') ||
-          (c >= '0' && c <= '9') ||
-          c === '_' ||
-          c === '$'
-        ) {
-          i++;
-        } else {
-          break;
-        }
-      }
-      tokens.push({ kind: 'ident', value: source.slice(start, i) });
-      continue;
-    }
-    // Punctuator
-    tokens.push({ kind: 'punct', value: ch });
-    i++;
+    ts.forEachChild(node, visit);
   }
 
-  for (let t = 0; t < tokens.length; t++) {
-    const tok = tokens[t];
-    if (tok.kind !== 'ident') continue;
-
-    // `import "electron"` or `from "electron"` (static / side-effect / re-export)
-    if (tok.value === 'import' || tok.value === 'from') {
-      const next = tokens[t + 1];
-      if (next && next.kind === 'string' && ELECTRON_SPECIFIER_RE.test(next.value)) {
-        return true;
-      }
-    }
-    // `import("electron")` or `require("electron")` (including comments & no-sub templates)
-    if (tok.value === 'import' || tok.value === 'require') {
-      const open = tokens[t + 1];
-      const arg = tokens[t + 2];
-      if (
-        open &&
-        open.kind === 'punct' &&
-        open.value === '(' &&
-        arg &&
-        arg.kind === 'string' &&
-        ELECTRON_SPECIFIER_RE.test(arg.value)
-      ) {
-        return true;
-      }
-    }
-  }
-  return false;
+  visit(sf);
+  return found;
 }
 
 function lstatOrNull(path) {
@@ -475,7 +419,7 @@ export function scanStagedPackage(pkgDir) {
         walk(abs);
       } else if (st.isFile()) {
         const content = readFileSync(abs, 'utf8');
-        if (hasElectronImportOrRequire(content)) {
+        if (hasElectronImportOrRequire(content, rel)) {
           electronImports.push(rel);
         }
       }

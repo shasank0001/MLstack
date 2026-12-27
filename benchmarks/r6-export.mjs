@@ -1500,13 +1500,17 @@ function verifyCompleteness({
       bucket.malformedEvents++;
       return;
     }
+    if (typeof expectedStudyId !== 'string' || !expectedStudyId.trim()) {
+      bucket.malformedEvents++;
+      return;
+    }
     const cleanRunId = runId.trim();
     if (!rawRunIdSet.has(cleanRunId)) {
       bucket.missingRuns.add(cleanRunId);
       return;
     }
     const run = rawRunById.get(cleanRunId);
-    if (expectedStudyId && expectedStudyId !== 'unknown' && run?.study_id !== expectedStudyId) {
+    if (run?.study_id !== expectedStudyId) {
       bucket.wrongStudyRuns.add(cleanRunId);
     }
     if (!reconciledRunIdSet.has(cleanRunId)) {
@@ -1541,10 +1545,12 @@ function verifyCompleteness({
 
     if (evt.type === 'auto_mode.job_dispatched' || evt.type === 'auto_mode.checkpoint_eval_dispatched') {
       const payload = isObject(evt.payload) ? evt.payload : {};
-      // H9: Bind strictly to the aggregate study ID; reject conflicting payload.study_id.
+      // H9: Bind strictly to non-empty aggregate study ID; reject blank aggregate_id and conflicting payload.study_id.
       const eventStudyId = evt.aggregate_id.trim();
       const bucket = getStudyBucket(eventStudyId);
-      if (
+      if (!eventStudyId) {
+        bucket.malformedEvents++;
+      } else if (
         payload.study_id !== undefined &&
         (typeof payload.study_id !== 'string' || !payload.study_id.trim() || payload.study_id.trim() !== eventStudyId)
       ) {
@@ -1556,10 +1562,12 @@ function verifyCompleteness({
       checkDispatchedJob(bucket, jobId, runId);
     } else if (evt.type === 'auto_mode.turn_completed' || evt.type === 'auto_mode.turn_complete') {
       const payload = isObject(evt.payload) ? evt.payload : {};
-      // H9: Bind strictly to the aggregate study ID; reject conflicting payload.study_id.
+      // H9: Bind strictly to non-empty aggregate study ID; reject blank aggregate_id and conflicting payload.study_id.
       const eventStudyId = evt.aggregate_id.trim();
       const bucket = getStudyBucket(eventStudyId);
-      if (
+      if (!eventStudyId) {
+        bucket.malformedEvents++;
+      } else if (
         payload.study_id !== undefined &&
         (typeof payload.study_id !== 'string' || !payload.study_id.trim() || payload.study_id.trim() !== eventStudyId)
       ) {
@@ -2307,45 +2315,47 @@ function verifyCheckpointIntegrity({
 
     const runCps = [...(rawRun.checkpoints ?? [])];
     if (isObject(rawRun.checkpoint_ref)) runCps.push(rawRun.checkpoint_ref);
+    // H11: Require explicit matching run_id and exact untrimmed path on both run and frozen checkpoints.
     const validRunCps = runCps.filter(
       c =>
         isObject(c) &&
+        typeof c.run_id === 'string' &&
+        c.run_id === finalist.run_id &&
         typeof c.step === 'number' &&
         Number.isSafeInteger(c.step) &&
         c.step >= 0 &&
         typeof c.path === 'string' &&
-        c.path.trim().length > 0 &&
+        c.path.length > 0 &&
         typeof c.sha256 === 'string' &&
-        /^[a-f0-9]{64}$/i.test(c.sha256.trim()) &&
-        (!c.run_id || c.run_id === finalist.run_id)
+        /^[a-f0-9]{64}$/i.test(c.sha256)
     );
     const maxRunStep = validRunCps.reduce((max, c) => (c.step > max ? c.step : max), -Infinity);
     const highestStepRunCps = validRunCps.filter(c => c.step === maxRunStep);
 
     for (const cp of finalist.checkpoints) {
-      if (cp.run_id && cp.run_id !== finalist.run_id) {
+      if (typeof cp?.run_id !== 'string' || cp.run_id !== finalist.run_id) {
         discrepancies.push({
           kind: 'frozen_finalist_checkpoint_run_mismatch',
           attempt_id: labelId,
           study_id: finalist.study_id,
-          message: `Frozen finalist '${labelId}' checkpoint belongs to a different run`,
+          message: `Frozen finalist '${labelId}' checkpoint has missing or mismatched run_id`,
         });
         if (linkedAttempt) affectedAttemptIds.add(linkedAttempt.attempt_id);
         continue;
       }
-      const cpSha = typeof cp?.sha256 === 'string' ? cp.sha256.trim().toLowerCase() : null;
+      const cpSha = typeof cp?.sha256 === 'string' && /^[a-f0-9]{64}$/i.test(cp.sha256) ? cp.sha256.toLowerCase() : null;
       const cpStep = typeof cp?.step === 'number' && Number.isSafeInteger(cp.step) && cp.step >= 0 ? cp.step : null;
-      const cpPath = typeof cp?.path === 'string' && cp.path.trim().length > 0 ? cp.path.trim() : null;
+      const cpPath = typeof cp?.path === 'string' && cp.path.length > 0 ? cp.path : null;
       const matchesSelectedHighestStep =
         cpSha !== null &&
         cpStep !== null &&
         cpPath !== null &&
         highestStepRunCps.some(
           rc =>
-            (!rc.run_id || rc.run_id === finalist.run_id) &&
+            rc.run_id === finalist.run_id &&
             rc.step === cpStep &&
-            rc.path.trim() === cpPath &&
-            rc.sha256.trim().toLowerCase() === cpSha
+            rc.path === cpPath &&
+            rc.sha256.toLowerCase() === cpSha
         );
       if (!matchesSelectedHighestStep) {
         discrepancies.push({
