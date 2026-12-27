@@ -151,6 +151,7 @@ export interface Job {
   reason: string | null;
   cancel_requested: boolean;
   telemetry?: TelemetrySummary | null;
+  telemetry_error?: string;
   watchdog_trigger?: WatchdogTrigger | null;
   backend?: 'local' | 'ssh';
   node_id?: string | null;

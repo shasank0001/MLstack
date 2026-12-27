@@ -110,6 +110,7 @@ export async function runWorker(root: string, jobId: string): Promise<void> {
 
   let executionStart = Date.now();
   let skipIngest = false;
+  let observedExit = false;
   try {
     verifyPreLaunch();
     snapshotSource(store, run);
@@ -399,13 +400,8 @@ export async function runWorker(root: string, jobId: string): Promise<void> {
       }
     }
 
-    const wallSec = (Date.now() - executionStart) / 1000;
-    const finalLive = isTwoPhase
-      ? [...readLiveMetrics(store, run, trainJsonl), ...readLiveMetrics(store, run, jsonlPath)]
-      : readLiveMetrics(store, run, jsonlPath);
-    const finalTel = telemetry.summary(finalLive, wallSec);
-    writeFileSync(join(dir, 'telemetry.json'), JSON.stringify(finalTel, null, 2), { mode: 0o600 });
-
+    // Once the process has returned, a persistence error is not a launch failure.
+    observedExit = true;
     store.transaction(() => {
       const finished = store.job(jobId);
       finished.finished_at = now();
@@ -413,7 +409,6 @@ export async function runWorker(root: string, jobId: string): Promise<void> {
       finished.signal = finalResult.signal;
       finished.reason = finalResult.stopReason || finalResult.error || null;
       finished.status = finalResult.stopReason ? 'terminated' : finalResult.code === 0 ? 'exited' : 'failed';
-      finished.telemetry = finalTel;
       finished.watchdog_trigger = finalResult.watchdogTrigger;
       finished.lease = null;
       const current = store.run(run.id);
@@ -422,7 +417,31 @@ export async function runWorker(root: string, jobId: string): Promise<void> {
       store.put('runs', current);
       store.event('job.exited', jobId, { code: finalResult.code, signal: finalResult.signal, reason: finished.reason, watchdog_trigger: finalResult.watchdogTrigger });
     });
+    try {
+      const wallSec = (Date.now() - executionStart) / 1000;
+      const finalLive = isTwoPhase
+        ? [...readLiveMetrics(store, run, trainJsonl), ...readLiveMetrics(store, run, jsonlPath)]
+        : readLiveMetrics(store, run, jsonlPath);
+      const finalTel = telemetry.summary(finalLive, wallSec);
+      writeFileSync(join(dir, 'telemetry.json'), JSON.stringify(finalTel, null, 2), { mode: 0o600 });
+      store.transaction(() => {
+        const finished = store.job(jobId);
+        finished.telemetry = finalTel;
+        store.putJob(finished);
+      });
+    } catch (error) {
+      store.transaction(() => {
+        const finished = store.job(jobId);
+        finished.telemetry_error = error instanceof Error ? error.message : String(error);
+        store.putJob(finished);
+        store.event('telemetry.error', jobId, { run_id: run.id, error: finished.telemetry_error });
+      });
+    }
   } catch (error) {
+    if (observedExit) {
+      store.close();
+      throw error;
+    }
     store.transaction(() => {
       const failed = store.job(jobId); failed.status = failed.cancel_requested ? 'terminated' : 'failed'; failed.finished_at = now();
       failed.reason = error instanceof Error ? error.message : String(error);
