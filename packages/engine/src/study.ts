@@ -3855,11 +3855,6 @@ export function findPromotableCandidates(
       .map(b => treatmentKeyForRun(b, treatmentCtx))
       .filter((k): k is string => k !== null),
   );
-  const baselineSeeds = new Set(
-    baselineRuns
-      .map(b => b.spec.seed)
-      .filter((s): s is number => typeof s === 'number' && Number.isInteger(s)),
-  );
   const retryPolicy = options?.retryPolicy ?? 'reject';
   const effectiveOptions: PromotionGateOptions = {
     ...options,
@@ -3899,54 +3894,38 @@ export function findPromotableCandidates(
       continue;
     }
     const { confirmation, nonConfirmation } = splitConfirmationCohort(group.runs);
-    const cohortAttempts: Run[][] = [];
-    if (confirmation.length > 0) {
-      cohortAttempts.push(confirmation);
-      if (nonConfirmation.length > 0) {
-        const allowCombinedFallback =
-          baselineSeeds.size === 0 ||
-          (nonConfirmation.some(r => typeof r.spec.seed === 'number' && baselineSeeds.has(r.spec.seed)) &&
-            group.runs.every(r => typeof r.spec.seed === 'number' && baselineSeeds.has(r.spec.seed)));
-        if (allowCombinedFallback) cohortAttempts.push(group.runs);
-      }
-    } else {
-      cohortAttempts.push(group.runs);
-    }
-
-    for (const cohortRuns of cohortAttempts) {
-      const resolved = resolveSeedReplicates(cohortRuns, retryPolicy);
-      if (!resolved.ok || resolved.selected.length === 0) continue;
-      const entries = resolved.selected
-        .map(r => scoredByRunId.get(r.id))
-        .filter((e): e is { run: Run; val: number } => e !== undefined);
-      if (entries.length === 0) continue;
-      const direction = compute ? 'minimize' : entries[0]!.run.spec.direction;
-      const metric = compute ? 'wall_time_sec' : entries[0]!.run.spec.metric;
-      // Place the best individual seed first so promoted_run_id points to the strongest replicate.
-      const sorted = [...entries].sort((a, b) => (direction === 'maximize' ? b.val - a.val : a.val - b.val));
-      const runIds = sorted.map(e => e.run.id);
-      const gate = evaluatePromotionGate(store, studyId, runIds, undefined, comparator, effectiveOptions);
-      if (!gate.eligible || !gate.promoted_run_id) continue;
-      const meanValue = sorted.reduce((acc, e) => acc + e.val, 0) / sorted.length;
-      candidates.push({
-        source_digest: group.source_digest,
-        treatment_id: group.treatment_id,
-        run_ids: runIds,
-        representative_run_id: sorted[0]!.run.id,
-        representative_name: sorted[0]!.run.spec.name,
-        metric,
-        direction,
-        mean_value: Math.round(meanValue * 1e6) / 1e6,
-        delta: gate.delta,
-        observed_distinct_seeds: gate.observed_distinct_seeds,
-        required_seeds: gate.required_seeds,
-        promotion_kind: gate.promotion_kind,
-        readiness: gate.readiness,
-        warnings: gate.warnings,
-        warning_codes: gate.warning_codes,
-      });
-      break;
-    }
+    const cohortRuns = confirmation.length ? confirmation : nonConfirmation;
+    const resolved = resolveSeedReplicates(cohortRuns, retryPolicy);
+    if (!resolved.ok || resolved.selected.length === 0) continue;
+    const entries = resolved.selected
+      .map(r => scoredByRunId.get(r.id))
+      .filter((e): e is { run: Run; val: number } => e !== undefined);
+    if (entries.length === 0) continue;
+    const direction = compute ? 'minimize' : entries[0]!.run.spec.direction;
+    const metric = compute ? 'wall_time_sec' : entries[0]!.run.spec.metric;
+    // Place the best individual seed first so promoted_run_id points to the strongest replicate.
+    const sorted = [...entries].sort((a, b) => (direction === 'maximize' ? b.val - a.val : a.val - b.val));
+    const runIds = sorted.map(e => e.run.id);
+    const gate = evaluatePromotionGate(store, studyId, runIds, undefined, comparator, effectiveOptions);
+    if (!gate.eligible || !gate.promoted_run_id) continue;
+    const meanValue = sorted.reduce((acc, e) => acc + e.val, 0) / sorted.length;
+    candidates.push({
+      source_digest: group.source_digest,
+      treatment_id: group.treatment_id,
+      run_ids: runIds,
+      representative_run_id: sorted[0]!.run.id,
+      representative_name: sorted[0]!.run.spec.name,
+      metric,
+      direction,
+      mean_value: Math.round(meanValue * 1e6) / 1e6,
+      delta: gate.delta,
+      observed_distinct_seeds: gate.observed_distinct_seeds,
+      required_seeds: gate.required_seeds,
+      promotion_kind: gate.promotion_kind,
+      readiness: gate.readiness,
+      warnings: gate.warnings,
+      warning_codes: gate.warning_codes,
+    });
   }
 
   candidates.sort((a, b) => (a.direction === 'maximize' ? b.mean_value - a.mean_value : a.mean_value - b.mean_value));

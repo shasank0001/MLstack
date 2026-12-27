@@ -362,6 +362,12 @@ test('P0 #1: disjoint exploration/confirmation cohorts and unresolvable legacy g
   );
   assert.equal(incomplete.length, 0, '5 confirmation seeds + 1 exploration seed must not satisfy 6-seed confirmation');
 
+  // Matching a baseline seed does not convert exploration into a confirmation.
+  exploreRun.run.spec.seed = 106;
+  const mixed = [...confirmRuns.slice(0, 5), exploreRun];
+  assert.deepEqual(findPromotableCandidateGroups(policy, [...baseline, ...mixed], { strict_auto: true }), []);
+  assert.equal(evaluatePromotionEligibility({ study: policy, candidates: mixed, baseline, strict_auto: true }).eligible, false);
+
   // Unresolvable grouping (missing provenance/source_digest) is explicitly flagged.
   const unresolvable = [101, 102].map(seed =>
     cloneResult(template, {
