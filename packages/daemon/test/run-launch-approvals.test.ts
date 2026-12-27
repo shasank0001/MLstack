@@ -26,6 +26,7 @@ import {
 } from '@mlstack/engine';
 import {
   ApprovalBindingStore,
+  AutoModeController,
   createDaemonServer,
   type LaunchRunApprovalReviewBinding,
 } from '@mlstack/daemon';
@@ -1627,4 +1628,29 @@ test('Desktop reviews exact interrupted progress across restarts without replayi
   }
   assert.equal(calls, 0);
   assert.equal(store.runsForStudy(id).length, 0);
+});
+
+test('Stopping or pausing a coordinator in the GPU queue never creates a replacement attempt', async t => {
+  const { dir, onCleanup } = withIsolatedState(t);
+  const repo = initFixtureRepo(dir);
+  const store = new Store(repo);
+  onCleanup(() => store.close());
+  const study = await setupRecoveryStudy(store, repo);
+  const controller = new AutoModeController();
+  onCleanup(() => controller.stopAll());
+  const start = () => controller.start(repo, study,
+    { name: 'queue', async runTurn() { assert.fail('No free devices'); } },
+    { canSchedule: () => false, waitOnPause: false });
+  const key = 'auto_mode_attempt:' + study;
+  assert.ok(start().queue_reason);
+  assert.equal(await controller.stopAndWait(study), true);
+  assert.equal(store.getMeta(key) ?? null, null);
+  assert.equal(controller.getStatus(study).last_stopped_reason, 'aborted');
+  assert.ok(start().queue_reason);
+  pauseStudy(store, study, 'Check progress');
+  const deadline = Date.now() + 2000;
+  while (controller.getStatus(study).loop_active && Date.now() < deadline) await new Promise(r => setTimeout(r, 25));
+  assert.equal(controller.getStatus(study).last_stopped_reason, 'paused');
+  assert.equal(store.getMeta(key) ?? null, null);
+  assert.equal(store.runsForStudy(study).length, 0);
 });

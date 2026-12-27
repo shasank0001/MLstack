@@ -1719,9 +1719,10 @@ function WorkspaceStage({
           onStopAutoMode={async () => {
             const targetId = selectedStudyIdRef.current;
             if (!targetId) return;
-            await runAction('Auto Mode stopped (detached jobs remain independent).', async () => {
-              await stopAutoMode(targetId);
-            });
+            await runAction(result => result.auto_mode.loop_active
+              ? 'Stop requested. Waiting for the coordinator to finish.'
+              : result.stopped ? 'Auto Mode stopped. Detached jobs continue independently.'
+              : 'No local coordinator was running.', () => stopAutoMode(targetId));
           }}
           onPause={async () => {
             const targetId = selectedStudyIdRef.current;

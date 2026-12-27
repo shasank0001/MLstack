@@ -465,7 +465,7 @@ export function projectApi(project: string, tab: string, thread: string | null, 
     });
 
   const stopAutoMode = (studyId: string) =>
-    apiFetch<{ stopped: boolean; auto_mode: unknown }>(`/api/studies/${encodeURIComponent(studyId)}/auto-mode/stop`, {
+    apiFetch<{ stopped: boolean; auto_mode: { loop_active: boolean } }>(`/api/studies/${encodeURIComponent(studyId)}/auto-mode/stop`, {
       method: 'POST',
       body: JSON.stringify({}),
     });

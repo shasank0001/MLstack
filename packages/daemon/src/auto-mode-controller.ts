@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises';
 import {
   evaluateStudyReadiness,
   getStudyControllerLease,
@@ -12,7 +13,7 @@ import {
   type AttemptProgress,
   type AutoModeEvent,
   type AutoModeOptions,
-  type AutoModeRunResult,
+  readStudyAttempt,
 } from '@mlstack/autonomy';
 import { sanitizeAutoModeError, streamAutoModeTurn, type SafeUiTurnEvent } from './sanitize.js';
 
@@ -44,7 +45,7 @@ export interface LiveAutoModeStatus {
 interface ActiveSession {
   studyId: string;
   controller: AbortController;
-  promise: Promise<AutoModeRunResult>;
+  promise: Promise<void>;
   status: LiveAutoModeStatus;
 }
 
@@ -173,6 +174,7 @@ export class AutoModeController {
 
     const identity = { provider: JSON.stringify([options.providerId ?? null, adapter.name]), model: options.model ?? null, effort: options.effort ?? null };
     const checkStore = new Store(projectRoot);
+    let originalAttempt: string | null;
     try {
       options.verify?.();
       reconcile(checkStore);
@@ -180,6 +182,7 @@ export class AutoModeController {
         throw Object.assign(new Error('Study already has a live controller'), { statusCode: 409 });
       }
       try {
+        originalAttempt = readStudyAttempt(checkStore, studyId)?.attempt_id ?? null;
         const attempt = beginAttempt(checkStore, studyId, identity, 1, 0, options.recoverAttemptId);
         if (options.recoverAttemptId) options.verifyRecovery?.(attempt);
       } catch (error) {
@@ -281,42 +284,55 @@ export class AutoModeController {
     const session: ActiveSession = {
       studyId,
       controller,
-      promise: undefined as unknown as Promise<AutoModeRunResult>,
+      promise: Promise.resolve(),
       status,
     };
     this.sessions.set(studyId, session);
 
+    const finish = (reason: string) => {
+      const queued = Boolean(status.queue_reason);
+      delete status.queue_reason;
+      status.state = 'stopped';
+      status.running = status.paused = status.stopping = status.loop_active = false;
+      status.finished_at = new Date().toISOString();
+      status.last_stopped_reason = reason;
+      this.history.set(studyId, { ...status });
+      if (queued) options.onAutoModeEvent?.(studyId, { type: 'stopped', reason, timestamp: status.finished_at });
+    };
     const promise = (async () => {
       let loopStore: Store | undefined;
       try {
-        while (options.canSchedule && !options.canSchedule() && !controller.signal.aborted) {
+        if (options.canSchedule && !options.canSchedule()) {
           status.queue_reason = 'Queued for shared GPU. Another project owns the pool or its jobs cannot be verified.';
-          await new Promise(resolve => setTimeout(resolve, 250));
+          const waiting = new Store(projectRoot, { readOnly: true });
+          try {
+            for (;;) {
+              await delay(250, undefined, { signal: controller.signal }).catch(error => {
+                if (!controller.signal.aborted) throw error;
+              });
+              // No attempt or controller lease exists in the queue. Never start the
+              // loop just to stop it, which would replace the last saved attempt.
+              if (controller.signal.aborted) return finish('aborted');
+              options.verify?.();
+              const study = waiting.study(studyId);
+              if (study.status === 'paused' && options.waitOnPause) continue;
+              if (study.status !== 'active') return finish(study.status === 'paused' ? 'paused' : 'study_inactive');
+              if ((readStudyAttempt(waiting, studyId)?.attempt_id ?? null) !== originalAttempt) {
+                throw new Error('Another coordinator changed the study attempt while queued');
+              }
+              if (options.canSchedule()) break;
+            }
+          } finally { waiting.close(); }
         }
         delete status.queue_reason;
         options.verify?.();
         loopStore = new Store(projectRoot);
         const result = await runAutoModeStudy(loopStore, studyId, uiAdapter, runOptions);
-        status.state = 'stopped';
-        status.running = false;
-        status.paused = false;
-        status.stopping = false;
-        status.loop_active = false;
-        status.finished_at = new Date().toISOString();
-        status.last_stopped_reason = result.stopped_reason;
         status.turns_executed = result.turns_executed;
-        this.history.set(studyId, { ...status });
-        return result;
+        finish(result.stopped_reason);
       } catch (error) {
-        status.state = 'stopped';
-        status.running = false;
-        status.paused = false;
-        status.stopping = false;
-        status.loop_active = false;
-        status.finished_at = new Date().toISOString();
         status.last_error = sanitizeAutoModeError(error);
-        status.last_stopped_reason = 'error';
-        this.history.set(studyId, { ...status });
+        finish('error');
         throw error;
       } finally {
         loopStore?.close();
@@ -346,10 +362,13 @@ export class AutoModeController {
     const active = this.sessions.get(studyId);
     if (!active) return false;
     this.stop(studyId);
-    await Promise.race([
-      active.promise.catch(() => {}),
-      new Promise<void>(resolveWait => setTimeout(resolveWait, Math.max(50, timeoutMs))),
-    ]);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        active.promise.catch(() => {}),
+        new Promise<void>(resolveWait => { timer = setTimeout(resolveWait, Math.max(50, timeoutMs)); }),
+      ]);
+    } finally { clearTimeout(timer); }
     return true;
   }
 

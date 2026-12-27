@@ -10,6 +10,8 @@ import {
   alive,
   identity,
   steerStudy,
+  pauseStudy,
+  resumeStudy,
   studyBudgetUsage,
   approveAutonomousStudy,
   createAutonomousStudy,
@@ -524,6 +526,64 @@ test('R4 resumes a charged dispatch once and blocks scheduling on a stale heartb
     assert.match(status.recovery_action!, /Cancellation stays pending/);
     assert.equal(evaluateStudyReadiness(store, id).checks.find(c => c.id === 'worker_recovery')?.status, 'fail');
   } finally {
+    store.close();
+    cleanup();
+  }
+});
+
+test('Stop on pause records the final event and releases the controller even during the last detached job', async () => {
+  const { root, cleanup } = createR0Project();
+  const previousDevices = process.env.MLSTACK_GPU_IDS;
+  process.env.MLSTACK_GPU_IDS = 'none';
+  const store = new Store(root);
+  let pause: ReturnType<typeof setInterval> | undefined;
+  try {
+    const { id } = createAutonomousStudy(store, {
+      title: 'Pause', hypothesis: 'Release without interrupting training',
+      command_template: [process.execPath, '-e', `setTimeout(() => require('fs').writeFileSync(
+        process.env.MLSTACK_METRICS_PATH, JSON.stringify({schema_version:1,metrics:[{name:'val_acc',value:0.9,step:1}]})), 850)`],
+      metric: 'val_acc', direction: 'maximize', protocol: { dataset: 'synth', split: 'val', evaluation: 'top1' },
+      immutable_paths: ['eval.mjs'], mutable_paths: ['train.mjs', 'config.json'],
+      max_runs: 2, max_wall_time_sec: 30, max_total_wall_time_sec: 90, sandbox: { mode: 'off' }, sinks: [],
+    });
+    approveAutonomousStudy(store, id);
+    const adapter: AgentAdapter = { name: 'offline', async runTurn() {
+      return { status: 'proposed', proposedRunSpec: { name: 'one', seed: 7 }, summary: 'One', transcriptRef: null };
+    } };
+    pauseStudy(store, id, 'Before work');
+    const before = await runAutoModeStudy(store, id, adapter, { waitOnPause: false });
+    assert.equal(before.stopped_reason, 'paused');
+    assert.equal(before.turns_executed, 0);
+    assert.equal(store.events({ type: 'auto_mode.stopped', aggregate_id: id }).length, 1);
+    resumeStudy(store, id);
+    const result = await runAutoModeStudy(store, id, adapter, {
+      waitOnPause: false, maxTurns: 1, pollIntervalMs: 25,
+      onEvent(event) {
+        if (event.type !== 'job_dispatched') return;
+        // Wait for actual process startup. A pause before authorization is
+        // rechecked by the supervisor should prevent startup instead.
+        pause = setInterval(() => {
+          if (store.jobFor(event.run_id)?.status !== 'running') return;
+          clearInterval(pause);
+          pauseStudy(store, id, 'After startup');
+        }, 20);
+      },
+    });
+    const run = result.dispatched_runs[0]!.run_id;
+    const stateOnReturn = store.run(run).status;
+    const deadline = Date.now() + 8000;
+    while (Date.now() < deadline && (store.run(run).status === 'active' || alive(store.jobFor(run)!.worker))) {
+      await new Promise(r => setTimeout(r, 30));
+    }
+    assert.equal(stateOnReturn, 'active');
+    assert.equal(result.stopped_reason, 'paused');
+    assert.equal(studyRecoveryStatus(store, id).controller, null);
+    assert.equal(store.events({ type: 'auto_mode.stopped', aggregate_id: id }).length, 2);
+    assert.equal(store.run(run).status, 'completed');
+  } finally {
+    clearInterval(pause);
+    if (previousDevices === undefined) delete process.env.MLSTACK_GPU_IDS;
+    else process.env.MLSTACK_GPU_IDS = previousDevices;
     store.close();
     cleanup();
   }

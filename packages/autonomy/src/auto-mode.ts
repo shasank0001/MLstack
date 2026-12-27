@@ -937,6 +937,9 @@ async function runAutoModeStudyWithLease(
       renewLease();
       await processCheckpointEvents();
       if (options.signal?.aborted) return;
+      const study = store.study(studyId);
+      if (hasPendingStudyUnlock(study) ||
+          (study.status !== 'active' && !(waitOnPause && study.status === 'paused'))) return;
       const active = store.runsForStudy(studyId).filter(r => r.status === 'active');
       if (active.length === 0 || active.some(r => needsWorkerReview(store.jobFor(r.id))) || (Date.now() >= deadline && !healthyWork())) return;
       await sleep(pollMs, options.signal);
@@ -959,9 +962,9 @@ async function runAutoModeStudyWithLease(
 
     // Handle durable Pause -> Steer -> Resume
     if (packet.next_action === 'paused') {
-      emit({ type: 'paused', reason: packet.next_action_reason, timestamp: new Date().toISOString() });
       if (!waitOnPause) {
         packets.push(packet);
+        emit({ type: 'stopped', reason: 'paused', timestamp: new Date().toISOString() });
         return {
           study_id: studyId,
           adapter_name: adapter.name,
@@ -976,6 +979,7 @@ async function runAutoModeStudyWithLease(
           final_packet: packet,
         };
       }
+      emit({ type: 'paused', reason: packet.next_action_reason, timestamp: new Date().toISOString() });
       const pauseDeadline = Date.now() + maxWaitMs;
       while (Date.now() < pauseDeadline) {
         if (options.signal?.aborted) break;
