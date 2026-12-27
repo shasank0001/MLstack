@@ -3,6 +3,7 @@
   "version": "2.0.0-rc.1",
   "private": true,
   "description": "MLStack Linux Desktop Workbench",
+  "homepage": "https://github.com/shasank0001/MLstack#readme",
   "desktopName": "mlstack-desktop.desktop",
   "author": "MLStack",
   "type": "module",

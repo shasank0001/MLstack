@@ -20,34 +20,44 @@ extraResources:
       - "!test/**"
   - from: ../../packages/contracts/dist
     to: mlstack/node_modules/@mlstack/contracts/dist
+    filter: ["**/*", "!test/**"]
   - from: ../../packages/contracts/package.json
     to: mlstack/node_modules/@mlstack/contracts/package.json
   - from: ../../packages/engine/dist
     to: mlstack/node_modules/@mlstack/engine/dist
+    filter: ["**/*", "!test/**"]
   - from: ../../packages/engine/package.json
     to: mlstack/node_modules/@mlstack/engine/package.json
   - from: ../../packages/engine/python
     to: mlstack/node_modules/@mlstack/engine/python
+    filter: ["**/*", "!**/__pycache__/**", "!**/*.pyc"]
   - from: ../../packages/evaluate/dist
     to: mlstack/node_modules/@mlstack/evaluate/dist
+    filter: ["**/*", "!test/**"]
   - from: ../../packages/evaluate/package.json
     to: mlstack/node_modules/@mlstack/evaluate/package.json
   - from: ../../packages/autonomy/dist
     to: mlstack/node_modules/@mlstack/autonomy/dist
+    filter: ["**/*", "!test/**"]
   - from: ../../packages/autonomy/package.json
     to: mlstack/node_modules/@mlstack/autonomy/package.json
   - from: ../../packages/cli/dist
     to: mlstack/node_modules/@mlstack/cli/dist
+    filter: ["**/*", "!test/**"]
   - from: ../../packages/cli/package.json
     to: mlstack/node_modules/@mlstack/cli/package.json
   - from: ../../packages/daemon/dist
     to: mlstack/node_modules/@mlstack/daemon/dist
+    filter: ["**/*", "!test/**"]
   - from: ../../packages/daemon/package.json
     to: mlstack/node_modules/@mlstack/daemon/package.json
   - from: ../workbench/dist/web
     to: mlstack/web
   - from: ../../python
     to: mlstack/python
+    filter: ["**/*", "!**/__pycache__/**", "!**/*.pyc"]
+  - from: ../../integrations/hosts
+    to: mlstack/integrations/hosts
   - from: ../../skills
     to: mlstack/skills
   - from: ../../profiles
@@ -69,6 +79,7 @@ linux:
       arch:
         - x64
 deb:
+  artifactName: mlstack-desktop_${version}_${arch}.deb
   packageName: mlstack-desktop
 appImage:
   artifactName: MLStack-${version}-${arch}.AppImage
