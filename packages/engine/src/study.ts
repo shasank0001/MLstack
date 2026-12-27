@@ -99,7 +99,7 @@ function treatmentId(key: string): string {
   return `trt_v${TREATMENT_IDENTITY_VERSION}:${createHash('sha256').update(key).digest('hex')}`;
 }
 
-function studyTreatmentContext(study: Study, override?: TreatmentIdentityContext): TreatmentIdentityContext {
+export function studyTreatmentContext(study: Study, override?: TreatmentIdentityContext): TreatmentIdentityContext {
   return {
     command_template: study.config?.command_template ?? null,
     eval_command_template: study.config?.eval_command_template ?? null,

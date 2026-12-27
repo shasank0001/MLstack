@@ -55,11 +55,7 @@ function addWarning(
  * caveats (`warnings`, `warning_codes`, `readiness`) for agent-guided trade-off
  * judgment and human `apply` review.
  */
-export function evaluatePromotionEligibility(input: PromotionEligibilityInput): PromotionGateResult {
-  return evaluatePromotionEligibilityInternal(input);
-}
-
-function evaluatePromotionEligibilityInternal(
+export function evaluatePromotionEligibility(
   input: PromotionEligibilityInput,
   treatmentContext?: TreatmentIdentityContext,
 ): PromotionGateResult {
@@ -420,7 +416,7 @@ export function findPromotableCandidateGroups(
     const metric = entries[0]!.item.run.spec.metric;
     const sorted = [...entries].sort((a, b) => (direction === 'maximize' ? b.val - a.val : a.val - b.val));
     const groupResults = sorted.map(e => e.item);
-    const gate = evaluatePromotionEligibilityInternal(
+    const gate = evaluatePromotionEligibility(
       {
         study: effectivePolicy,
         candidates: groupResults,

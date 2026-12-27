@@ -7,6 +7,7 @@ import {
   registerPromotionComparator,
   registerPromotionEvaluator,
   resolveCurrentEpochBaselineIds,
+  studyTreatmentContext,
   Store,
   type PromotionGateOptions,
   type PromotionGateResult,
@@ -196,7 +197,7 @@ export function evaluateStudyPromotionGate(
     baseline: baselineResults,
     allow_baseline_establishment: options?.allowBaselineEstablishment,
     strict_auto: options?.strictAuto,
-  });
+  }, studyTreatmentContext(study, options?.treatmentContext));
 }
 
 // Wire canonical Evaluate promotion eligibility and statistical comparison into Engine,

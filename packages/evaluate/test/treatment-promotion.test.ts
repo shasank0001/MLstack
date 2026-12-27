@@ -457,6 +457,9 @@ test('P0 #1: retry policies (failed attempt + completed retry, duplicate complet
   assert.equal(withoutBinding.length, 0, 'Arbitrary --seed argv must not be stripped without declared replicate binding');
 
   const seedCtx = { replicate_seed_flag: '--seed' };
+  const gateInput = { study: policy, candidates: [cand1Early, cand2], baseline };
+  assert.equal(evaluatePromotionEligibility(gateInput).eligible, false);
+  assert.equal(evaluatePromotionEligibility(gateInput, seedCtx).eligible, true);
 
   // Failed attempt + single completed retry per seed succeeds under default reject policy.
   const afterFailedRetry = findPromotableCandidateGroups(
