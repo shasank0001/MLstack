@@ -458,6 +458,12 @@ export function projectApi(project: string, tab: string, thread: string | null, 
     });
   };
 
+  const recoverAutoMode = (studyId: string, attemptId: string, revision: string) =>
+    apiFetch<{ auto_mode: unknown }>(`/api/studies/${encodeURIComponent(studyId)}/auto-mode/start`, {
+      method: 'POST',
+      body: JSON.stringify({ recover_attempt_id: attemptId, expected_recovery_revision: revision }),
+    });
+
   const stopAutoMode = (studyId: string) =>
     apiFetch<{ stopped: boolean; auto_mode: unknown }>(`/api/studies/${encodeURIComponent(studyId)}/auto-mode/stop`, {
       method: 'POST',
@@ -631,6 +637,7 @@ export function projectApi(project: string, tab: string, thread: string | null, 
     resumeStudy,
     stopStudy,
     startAutoMode,
+    recoverAutoMode,
     stopAutoMode,
     prepareApplyStudyRun,
     applyStudyRun,

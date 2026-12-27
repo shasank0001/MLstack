@@ -3220,3 +3220,23 @@
 .auto-activity label { display: flex; gap: 5px; align-items: center; }
 .auto-activity input[type="checkbox"] { width: auto; accent-color: var(--accent); }
 .auto-activity .activity-warning { color: var(--warn-text); }
+
+.auto-recovery {
+  margin: 10px 0;
+  padding: 12px 14px;
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+  border-inline-start: 3px solid var(--warn);
+  border-radius: var(--r-1);
+  background: var(--warn-tint);
+  overflow-wrap: anywhere;
+}
+.auto-recovery > .row { gap: 8px; color: var(--warn-text); flex-wrap: wrap; }
+.auto-recovery time { font: 11px var(--mono); color: var(--text-secondary); }
+.auto-recovery p, .auto-recovery ul { margin: 0; }
+.auto-recovery ul { padding: 0; display: grid; gap: 4px; }
+.auto-recovery li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
+.auto-recovery li > span { flex: 1 1 260px; min-width: 0; }
+.auto-recovery li button, .recovery-prepared code { overflow-wrap: anywhere; white-space: normal; }
+.auto-recovery small { color: var(--text-secondary); }

@@ -409,7 +409,8 @@ export function resolveAutoModeDisplay(
   const isStudyPaused = study?.status === 'paused';
   const isPaused = !isStopping && (isStudyPaused || isAwaitingUnlock || Boolean(autoMode?.paused || autoMode?.state === 'paused'));
   const isRunning = !isStopping && !isPaused && Boolean(autoMode?.running && autoMode?.state === 'running');
-  const canStart = Boolean(study && readiness?.can_start_auto_mode && !isLoopActive && !isPaused);
+  const canStart = Boolean(study && readiness?.can_start_auto_mode && !isLoopActive && !isPaused &&
+    !autoMode?.recovery_summary?.new_attempt_blocked);
 
   if (isStopping) {
     return {

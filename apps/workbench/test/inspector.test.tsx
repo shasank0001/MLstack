@@ -583,7 +583,7 @@ test('Version A Experiment Inspector streams sparse steps without overlapping po
     if (url.endsWith('/health')) {
       return Response.json({ ok: true, project: '/tmp/proj-a', acp_mode: 'mock', acp_detail: 'mock', acp_available: true, version: '1.2.0' });
     }
-    if (url.endsWith('/status')) {
+    if (url.endsWith('/status?study=study-1')) {
       return Response.json({
         project: '/tmp/proj-a',
         read_only_wal: true,
@@ -862,7 +862,7 @@ test('transient polling failure retries and recovers, 3 consecutive failures pau
     if (url.endsWith('/health')) {
       return Response.json({ ok: true, project: '/tmp/proj-a', acp_mode: 'mock', acp_detail: 'mock', acp_available: true, version: '1.2.0' });
     }
-    if (url.endsWith('/status')) {
+    if (url.endsWith('/status?study=study-1')) {
       return Response.json({
         project: '/tmp/proj-a',
         read_only_wal: true,

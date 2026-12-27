@@ -95,7 +95,27 @@ export interface AutoModeLimits {
   waitOnPause: boolean;
 }
 
+export interface RecoverySummary {
+  state: 'attached' | 'external' | 'none' | 'stopped' | 'interrupted' | 'invalid' | 'unverified' | 'superseded';
+  attempt_id?: string;
+  updated_at?: string;
+  new_attempt_blocked: boolean;
+  issues: Array<{ run_id: string; kind: 'stalled' | 'unresolved' | 'prepared' | 'finalization' }>;
+  issue_count: number;
+  review?: {
+    revision: string;
+    provider: string;
+    model: string | null;
+    effort: string | null;
+    turn_timeout_sec: number;
+    wait_on_pause: boolean;
+    pending_count: number;
+    pending_run_ids: string[];
+  };
+}
+
 export interface LiveAutoModeStatus {
+  recovery_summary?: RecoverySummary;
   turn_timeout_sec?: number;
   wait_on_pause?: boolean;
   progress?: {

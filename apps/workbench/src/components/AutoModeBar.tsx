@@ -12,6 +12,7 @@ import type {
   StudyReadinessReport,
   StudySummary,
 } from '../types.js';
+import { AutoRecovery } from './AutoRecovery.js';
 import { AttemptLimits, useAttemptLimits } from './AttemptLimits.js';
 import { ConfirmModal } from './ConfirmModal.js';
 import { EffortGlyph, resolveEffortGlyph } from './ui/EffortGlyph.js';
@@ -42,6 +43,8 @@ export interface AutoModeBarProps {
   onRefreshStudyModels?: () => void;
   onStudyAgentConfigChange?: (patch: Partial<StudyAgentConfig>) => void;
   onStartAutoMode?: (limits: AutoModeLimits) => Promise<void>;
+  onRecoverAutoMode?: (attemptId: string, revision: string) => Promise<void>;
+  onInspectRun?: (id: string, logs: boolean) => void;
   onStopAutoMode: () => Promise<void>;
   onPause: () => Promise<void>;
   onSteer: (note: string) => Promise<boolean>;
@@ -76,6 +79,8 @@ const StudyControls: React.FC<AutoModeBarProps> = ({
   onRefreshStudyModels,
   onStudyAgentConfigChange,
   onStartAutoMode,
+  onRecoverAutoMode,
+  onInspectRun,
   onStopAutoMode,
   onPause,
   onSteer,
@@ -84,6 +89,9 @@ const StudyControls: React.FC<AutoModeBarProps> = ({
 }) => {
   const settings = useAttemptLimits(studyAgentConfig?.limits);
   const progress = autoMode?.progress;
+  const recovery = autoMode?.study_id === study?.id ? autoMode?.recovery_summary : undefined;
+  const interrupted = recovery?.state === 'interrupted' || recovery?.state === 'unverified';
+  const [replace, setReplace] = useState<string | null>(null);
   const [cancelTargetRunId, setCancelTargetRunId] = useState<string | null>(null);
 
   const handleSteerSubmit = async (e: React.FormEvent) => {
@@ -107,6 +115,8 @@ const StudyControls: React.FC<AutoModeBarProps> = ({
   const coordinator = display.isStopping ? 'stopping'
     : display.isLoopActive && display.isPaused ? 'paused'
     : autoMode?.queue_reason ? 'queued'
+    : interrupted ? 'interrupted'
+    : recovery?.state === 'external' ? 'running elsewhere'
     : autoMode?.state ?? 'inactive';
   const budget = study?.budget_usage ?? null;
   const maxRuns = budget?.max_runs ?? study?.config?.max_runs ?? null;
@@ -120,6 +130,7 @@ const StudyControls: React.FC<AutoModeBarProps> = ({
   const studyProviderReady = configStatus === 'ready' && !missing && selectedStudyProvider?.authState !== 'auth_required' &&
     !(studyProviderConfigLoading && (studyAgentConfig?.model || studyAgentConfig?.effort)) &&
     (selectedStudyProvider ? selectedStudyProvider.available : agentAvailable);
+  const startDisabled = busy || temporary || settings.invalid || !studyProviderReady || !display.canStart || isAutoStartGuarded;
   const studyEffModel = studyAgentConfig?.model || studyProviderSessionConfig?.currentModel || '';
   const studyAllowedEfforts =
     studyProviderSessionConfig &&
@@ -160,22 +171,27 @@ const StudyControls: React.FC<AutoModeBarProps> = ({
           {!display.isLoopActive ? onStartAutoMode && (
             <button
               type="button"
-              className="btn-primary"
-              disabled={busy || temporary || settings.invalid || !studyProviderReady || !display.canStart || isAutoStartGuarded}
+              className={interrupted ? 'btn-ghost' : 'btn-primary'}
+              disabled={startDisabled}
               title={
                 isAutoStartGuarded
                   ? 'Auto Mode just stopped — wait a moment before restarting'
                   : temporary
                   ? 'Auto Mode unavailable in temporary session. Fix private storage and restart.'
+                  : recovery?.new_attempt_blocked
+                    ? 'Review the existing attempt and worker status before starting'
                   : !studyProviderReady
                     ? `${selectedStudyProvider?.label ?? 'Agent'} unavailable. Check provider auth or install CLI.`
                     : display.canStart
                       ? 'Start single-agent multi-GPU Auto Mode'
                       : 'Study must be approved, active, and ready'
               }
-              onClick={() => void onStartAutoMode(settings.limits)}
+              onClick={() => {
+                if (interrupted && recovery?.attempt_id) setReplace(recovery.attempt_id);
+                else void onStartAutoMode(settings.limits);
+              }}
             >
-              Start Auto Mode
+              {interrupted ? 'Start new attempt' : 'Start Auto Mode'}
             </button>
           ) : (
             <button
@@ -207,6 +223,19 @@ const StudyControls: React.FC<AutoModeBarProps> = ({
           </button>
         </div>
       </div>
+
+      {autoMode && recovery && <AutoRecovery key={JSON.stringify([recovery.attempt_id, recovery.review?.revision, recovery.state])}
+        summary={recovery} status={autoMode} project={projectRoot ?? projectId ?? 'Current project'}
+        ready={Boolean(readiness?.can_start_auto_mode && study?.status === 'active') && !temporary}
+        busy={busy} onRecover={onRecoverAutoMode} onInspect={onInspectRun} />}
+      {interrupted && replace && replace === recovery?.attempt_id && onStartAutoMode && (
+        <ConfirmModal open title="Replace interrupted attempt?"
+          description="Starting fresh discards the previous coordinator's remaining turns. Existing jobs keep running and the study budget stays spent."
+          details={[projectRoot ?? projectId ?? 'Current project', `Study ${study?.id} · ${replace}`,
+            `${settings.limits.maxTurns} new turns · ${settings.limits.maxTransientRetries} retries · ${settings.limits.turnTimeoutSec} seconds per turn`]}
+          confirmLabel="Start fresh" onCancel={() => setReplace(null)} confirmDisabled={startDisabled}
+          onConfirm={() => { setReplace(null); void onStartAutoMode(settings.limits); }} />
+      )}
 
       <p className="dispatch-note">
         Detached jobs continue running independently when Auto Mode is paused or stopped. Use individual run cancellation to stop a single active run.

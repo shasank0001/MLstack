@@ -505,7 +505,7 @@ function WorkspaceStage({
         fetchHealth(),
         !initialized && !selectedStudyId
           ? Promise.resolve(null)
-          : fetchStatus().catch(error => {
+          : fetchStatus(selectedStudyId ?? undefined).catch(error => {
               if (selectedStudyId) throw error;
               return null;
             }),
@@ -1709,6 +1709,12 @@ function WorkspaceStage({
                 effort: studyAgentConfig.effort || undefined,
               });
             });
+          }}
+          onInspectRun={(id, logs) => inspect(id, logs ? 'logs' : 'metrics')}
+          onRecoverAutoMode={remoteMonitor || temporary || !getDesktopBridge()?.getBootstrap ? undefined : async (id, revision) => {
+            if (selectedStudyIdRef.current !== selectedStudyId || activeAutoMode?.recovery_summary?.attempt_id !== id) return;
+            const result = await runAction('Recovery request accepted.', () => api.recoverAutoMode(selectedStudyId, id, revision));
+            if (!result.ok) await refreshAll();
           }}
           onStopAutoMode={async () => {
             const targetId = selectedStudyIdRef.current;
