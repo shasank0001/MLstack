@@ -182,7 +182,7 @@ At `8daa6dd`, `npm run check` passed, `npm test` passed all 621 tests with no sk
 | No silent loss of inputs | Compare intended inputs with observed startup settings and captured artifacts. Deliberately omit a setting and corrupt a checkpoint to verify detection. |
 | Protected evaluation | Repeat the isolated refusal and aggregate-only import checks with the authorized trial evaluator and its pinned inputs. |
 | Upgrade and recovery | Historical copies passed the [recovery rehearsal](#ledger-refusal-and-migration-rehearsal). Repeat if the schema or migration changes. Workbench registry tests cover a different database. |
-| Linux distribution | Repeat the [CLI rehearsal](#clean-linux-cli-rehearsal) with distinct release builds. Desktop packages remain unqualified. |
+| Linux distribution | Repeat the [CLI](#clean-linux-cli-rehearsal) and [Desktop](#linux-desktop-rehearsal) rehearsals on final artifacts. Check Debian installation and removal, packaged IPC and startup cancellation on a clean desktop. |
 
 A missing observation leaves the corresponding check open. Record the revision, fixture, command and outcome for each check before recommending a release.
 
@@ -233,7 +233,37 @@ At `1786abd`, [all 33 CLI checks](validation-v2/r6-linux-cli.json) passed on Deb
 
 Build both tarballs with `scripts/pack-cli.mjs --out-dir <temporary-directory> --version <version>`. Run `node verify-linux-package.mjs --tarball mlstack-2.0.0-rc.1.tgz --upgrade-tarball mlstack-2.0.0-rc.2.tgz` inside the isolated environment. The upgrade retained project, study and run IDs. Uninstall and reinstall preserved the logical ledger and all five evidence file digests.
 
-Both version labels used the same code. This checks package replacement and replay only. AppImage and Debian desktop packages were skipped. The live daemon, GUI, Electron IPC and GPU execution were outside scope. Keep rc.2 and stable pending distinct release builds and live qualification.
+Both labels in that initial test used the same code. The 27 December follow-up used two different compiled CLIs. All 34 steps passed on both [Node 22.19.0 with npm 10.9.3](validation-v2/r6-cli-upgrade-node-22.19.json) and [Node 22.23.5 with npm 10.9.9](validation-v2/r6-cli-upgrade.json) in the same isolated Debian image. The temporary Node 22.19.0 Linux x64 archive matched the upstream SHA-256 `c0649af18e6a24f6fe5535a3e86b341dd49a8e71117c8b68bde973ef834f16f2` and was removed after use.
+
+1. Build the tagged `v2.0.0-rc.1` source (`56fdf07`) and `57e0a7f` in separate clean directories. Both builds used the existing checkout's build dependencies. The tag predates the standalone packer. For the historical fixture, stage the compiled root without tests, Workbench web assets, Python helpers, skills, profiles, workflows and notices. Bundle the six compiled workspaces under `node_modules/@mlstack` with their manifests and engine Python helpers. Keep the tag's bin entries, package name, type, license, engines and version. Mark the six workspaces as bundled dependencies. This fixture reconstructs the distribution layout from source.
+2. Use `scripts/pack-cli.mjs --version 2.0.0-rc.2-rehearsal.57e0a7f --out-dir <dir>` for the newer build. This label is local. Neither tarball is a published release.
+3. Copy the two tarballs and verifier into the clean environment. Run `node verify-linux-package.mjs --tarball mlstack-2.0.0-rc.2-rehearsal.57e0a7f.tgz --previous-tarball mlstack-2.0.0-rc.1.tgz`. The verifier checks current-only commands first, installs the older build to initialize a fresh project and adopt the imported baseline, then upgrades that installation in place. The tag predates `study report --list`, so that check runs after the upgrade.
+
+The verifier records both tarball hashes and both compiled `mlctl.js` hashes. Historical mode rejects a version-only change. Upgrade, uninstall and reinstall preserved the logical ledger, baseline decision and all five evidence file digests. The CLI reports explicitly skip Desktop and GPU checks.
+
+### Linux Desktop rehearsal
+
+On Ubuntu 24.04.5 x64 with Node 22.23.5 and Electron 45.8.2, the local Desktop builds from the sources through `d66788c` passed the following rehearsal. The build retains the repository's rc.1 version label. These artifacts include subsequent changes. Keep them separate from the historical tag.
+
+```sh
+npm run build
+npm -w @mlstack/desktop run dist:linux
+release=apps/desktop/dist/release
+xvfb-run -a scripts/verify-linux-desktop.sh \
+  "$release/MLStack-2.0.0-rc.1-x86_64.AppImage" \
+  "$release/mlstack-desktop_2.0.0-rc.1_amd64.deb"
+```
+
+| Local artifact | SHA-256 |
+| --- | --- |
+| AppImage | `dedf90c3616f0cb19b6c08fcb07ba918c77c7df07cf49ac26561d3100b2b961f` |
+| Debian package | `f5c58c6d255d598f7889ce3b08beee8ad71e746d0cb04861df46f80525e772f6` |
+
+The Debian build needed a homepage and an explicit artifact filename to avoid interpreting the npm scope as a directory. The packaged Antigravity preview failed until the host templates were included. Both packages now carry the project license and third-party notices. A simulated failed namespace probe made the generated AppImage launcher request an unsandboxed process. Desktop refused it before backend startup.
+
+The [smoke test](../scripts/verify-linux-desktop.sh) uses temporary homes and projects, Xvfb, xdotool, curl, Git, FUSE and dpkg-deb. The mounted AppImage and the extracted Debian executable each displayed the Workbench twice with mock ACP. Both rejected an unauthenticated health read with HTTP 403, saved private window state and stopped their daemon on each shutdown. Both packaged CLIs previewed the integration without writing files.
+
+`npm run check` and all 629 offline tests passed with zero skips. The Desktop suite covers IPC and startup cancellation in isolation. The packaged checks used the host's desktop libraries and did not exercise Debian maintainer scripts or the full IPC flow. Keep clean installation, removal, final artifact checks and live trial gates open.
 
 ## R6 Study 4 checkpoint inventory
 

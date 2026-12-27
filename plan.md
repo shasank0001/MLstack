@@ -33,7 +33,7 @@ The [full audit and implementation plan](docs/architecture/r6-r7-audit.md) gives
 
 **Offline recovery at `8468155`** passed 67 focused tests with no skips, including process death on both sides of the migration commit. See the [rehearsal record](docs/validation-v2.md#ledger-refusal-and-migration-rehearsal). These checks used disposable fixtures.
 
-**Offline review through `8daa6dd`** covered capture directory swaps, scoped dispatch records, malformed checkpoint histories and Electron imports in CLI packages. All 621 offline tests passed with no skips. See the [regression evidence](docs/validation-v2.md#r6-release-assessment). Live trials and clean Linux qualification remain open.
+**Offline review through `8daa6dd`** covered capture directory swaps, scoped dispatch records, malformed checkpoint histories and Electron imports in CLI packages. All 621 offline tests passed with no skips. See the [regression evidence](docs/validation-v2.md#r6-release-assessment). Live trials and final release qualification remain open.
 
 ### 3. Run matched trials and measure the workflow
 
@@ -51,8 +51,9 @@ The [full audit and implementation plan](docs/architecture/r6-r7-audit.md) gives
 - [ ] Validate runtime and VRAM estimates on separately authorized target hardware.
 - [x] Rehearse [offline failure recovery](docs/validation-v2.md#fault-injection-and-delayed-acknowledgements) for worker and daemon loss, delayed acknowledgements, malformed proposals, source drift, unavailable GPUs, full disks, corrupt checkpoints and sink failures. Verify the publication checks with targeted mutations.
 - [x] Test schema 2 and 3 upgrades on disposable fixture copies, interrupted migration, backup and restore, newer-schema refusal and offline replay. Preserve IDs, decisions and digests. Never infer grants from legacy state.
-- [x] Verify global CLI install, upgrade, offline replay and removal on [clean Linux](docs/validation-v2.md#clean-linux-cli-rehearsal). All 33 checks passed with two version labels on one build. [Historical recovery](docs/validation-v2.md#ledger-refusal-and-migration-rehearsal) also passed on three copied ledgers.
-- [ ] Repeat the CLI upgrade with distinct release builds and qualify Desktop packages before release.
+- [x] Rehearse [clean Linux CLI upgrades](docs/validation-v2.md#clean-linux-cli-rehearsal) from the tagged rc.1 source to a distinct local build on Node 22.19.0 and 22.23.5. All 34 checks passed on each runtime. [Historical recovery](docs/validation-v2.md#ledger-refusal-and-migration-rehearsal) also passed on three copied ledgers.
+- [x] Build and [smoke-test Desktop](docs/validation-v2.md#linux-desktop-rehearsal) using the AppImage and extracted Debian payload. Verify sandbox refusal, mock startup, authenticated-read enforcement, daemon shutdown and restart.
+- [ ] Repeat with the final release artifacts. Check Debian installation and removal in a clean desktop environment and exercise packaged IPC and startup cancellation.
 
 **[Release gate](docs/validation-v2.md#r6-release-assessment) remains open.** Require zero unauthorized or duplicate launches, no silent loss of inputs and no regression in protected evaluation. Separate software checks from evidence about model quality.
 
