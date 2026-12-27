@@ -13,7 +13,8 @@ import { selectedArtifactPath } from './artifacts.js';
 import { assertAutonomousRunMatchesStudy, assertAutonomousStudyReady, verifyWorktreeLocks } from './study.js';
 import { archiveRunDiff, commitWorktreeSnapshot, gitRefExists } from './worktree.js';
 import { alive, identity, readProcessStat } from './process.js';
-import { reconcileLocalJob, localNodeId, type ExecutionBackend } from './backend.js';
+import { reconcileLocalJob, localNodeId, needsPostExitFinalizationRecovery, type ExecutionBackend } from './backend.js';
+import { recoverJobFinalization } from './worker-finalize.js';
 import { allocateSlotForRun } from './scheduler.js';
 import { probeSandboxCapabilities, type SandboxCapabilities } from './sandbox.js';
 import { verifyCheckpointRef } from './evidence.js';
@@ -543,13 +544,22 @@ export function launch(store: Store, runId: string, options: LaunchOptions = {})
 }
 
 export function reconcile(store: Store, backend: ExecutionBackend = localPosixBackend): Job[] {
-  return store.transaction(() => {
+  const pendingFinalizationIds: string[] = [];
+  store.transaction(() => {
     for (const original of store.list<Job>('jobs')) {
       const job = store.job(original.id);
       backend.reconcileJob(store, job);
+      if (needsPostExitFinalizationRecovery(job, j => backend.isJobAlive(j))) {
+        pendingFinalizationIds.push(job.id);
+      }
     }
-    return store.list<Job>('jobs');
   });
+  // Recover terminal dead workers outside any SQLite transaction so each finalization
+  // phase can commit independently without nested transactions.
+  for (const jobId of pendingFinalizationIds) {
+    recoverJobFinalization(store, jobId, backend);
+  }
+  return store.list<Job>('jobs');
 }
 
 export function requestCancellation(store: Store, runId: string): Job {

@@ -134,6 +134,27 @@ export interface ProcessIdentity {
   boot: string;
 }
 
+export type FinalizationPhaseStatus = 'pending' | 'in_progress' | 'completed' | 'skipped' | 'failed' | 'ambiguous';
+
+export interface JobFinalizationState {
+  skip_ingest: boolean;
+  owner?: ProcessIdentity | null;
+  completed_at?: string | null;
+  recovered_at?: string | null;
+  ingest?: FinalizationPhaseStatus;
+  ingest_error?: string | null;
+  diagnostics?: FinalizationPhaseStatus;
+  diagnostics_error?: string | null;
+  auto_promote?: FinalizationPhaseStatus;
+  auto_promote_error?: string | null;
+  auto_prune?: FinalizationPhaseStatus;
+  auto_prune_error?: string | null;
+  wakeup?: FinalizationPhaseStatus;
+  wakeup_error?: string | null;
+  sinks?: FinalizationPhaseStatus;
+  sinks_error?: string | null;
+}
+
 export interface Job {
   queued_digest?: string;
   id: string;
@@ -154,6 +175,7 @@ export interface Job {
   telemetry?: TelemetrySummary | null;
   telemetry_error?: string;
   final_wall_time_sec?: number;
+  finalization?: JobFinalizationState | null;
   watchdog_trigger?: WatchdogTrigger | null;
   backend?: 'local' | 'ssh';
   node_id?: string | null;

@@ -59,6 +59,30 @@ export function needsWorkerReview(job: Job | undefined): boolean {
   return job?.status === 'unreconciled' || stalledLocalWorker(job);
 }
 
+const TERMINAL_JOB_STATUSES = new Set<Job['status']>(['exited', 'failed', 'terminated']);
+
+export function isTerminalJob(job: Job | undefined): boolean {
+  return !!job && TERMINAL_JOB_STATUSES.has(job.status);
+}
+
+/**
+ * Returns true when a terminal local job has an explicit, unfinished post-exit
+ * finalization marker and neither its worker nor an active finalization owner is alive.
+ * Legacy terminal jobs without `job.finalization` return false so missing markers
+ * can never authorize post-exit effects.
+ */
+export function needsPostExitFinalizationRecovery(
+  job: Job | undefined,
+  isAlive: (job: Job) => boolean = j => alive(j.worker),
+): boolean {
+  if (!job || !TERMINAL_JOB_STATUSES.has(job.status)) return false;
+  if (job.backend && job.backend !== 'local') return false;
+  if (!job.finalization || job.finalization.completed_at) return false;
+  if (isAlive(job)) return false;
+  if (job.finalization.owner && alive(job.finalization.owner)) return false;
+  return true;
+}
+
 export function reconcileLocalJob(store: Store, job: Job): Job | null {
   if (!['queued', 'starting', 'running'].includes(job.status)) return null;
   if (job.status === 'queued' && Date.now() - Date.parse(job.created_at) < 15000) return null;
