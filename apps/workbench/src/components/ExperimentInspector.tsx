@@ -48,7 +48,8 @@ export interface ExperimentInspectorProps {
 
 function fmtNum(v: number | null | undefined, digits = 6): string {
   if (v === null || v === undefined || !Number.isFinite(v)) return '—';
-  return Number(v.toFixed(digits)).toString();
+  const rounded = Number(v.toFixed(digits));
+  return rounded === 0 && v !== 0 ? Number(v.toPrecision(4)).toString() : rounded.toString();
 }
 
 function primaryValue(run: RunListItem): number | null {
@@ -121,11 +122,23 @@ export const RunMeasurementsChart: React.FC<{
 }> = ({ points, metricName, direction, live, stepProvenance = 'training_step', emaAlpha = 0, logScale = false }) => {
   const stepUnit = stepProvenance === 'observation_order' ? 'observation' : 'step';
   const axisLabel = stepProvenance === 'observation_order' ? 'Observation index' : 'Training step';
-  const [hoveredStep, setHoveredStep] = useState<MetricPointSummary | null>(null);
+  const [cursor, setCursor] = useState<{ metric: string; index: number; step: number; hover: boolean } | null>(null);
+  const chartRef = React.useRef<SVGSVGElement>(null);
+  const [compact, setCompact] = useState(false);
   const sorted = useMemo(
     () => [...points].filter(p => Number.isFinite(p.step) && Number.isFinite(p.value)).sort((a, b) => a.step - b.step),
     [points],
   );
+  const hasCurve = sorted.length > 1;
+  useEffect(() => {
+    if (!hasCurve || !chartRef.current || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(entries => {
+      const width = entries[0]?.contentRect.width;
+      if (width) setCompact(width < 460);
+    });
+    observer.observe(chartRef.current);
+    return () => observer.disconnect();
+  }, [hasCurve]);
   const emaPoints = useMemo(() => {
     if (emaAlpha <= 0 || sorted.length < 2) return null;
     const out: MetricPointSummary[] = [];
@@ -162,17 +175,17 @@ export const RunMeasurementsChart: React.FC<{
     );
   }
 
-  const W = 560;
-  const H = 216;
-  const pad = { l: 12, r: 62, t: 14, b: 36 };
+  const W = compact ? 340 : 560;
+  const H = compact ? 188 : 216;
+  const pad = { l: 12, r: 68, t: 14, b: 26 };
   const steps = sorted.map(p => p.step);
   const canLog = logScale && sorted.every(p => p.value > 0);
   const transformY = (v: number) => (canLog ? Math.log10(v) : v);
   const vals = sorted.map(p => transformY(p.value));
-  let minX = Math.min(...steps);
-  let maxX = Math.max(...steps);
-  const rawMinY = Math.min(...vals);
-  const rawMaxY = Math.max(...vals);
+  let minX = steps[0]!;
+  let maxX = steps[steps.length - 1]!;
+  const rawMinY = vals.reduce((a, b) => Math.min(a, b));
+  const rawMaxY = vals.reduce((a, b) => Math.max(a, b));
   if (maxX === minX) {
     minX = minX - 1;
     maxX = maxX + 1;
@@ -190,7 +203,7 @@ export const RunMeasurementsChart: React.FC<{
   }
   const yTicks: number[] = [];
   for (let v = minY; v <= maxY + niceStep * 0.01 && yTicks.length < 6; v += niceStep) {
-    yTicks.push(Number(v.toPrecision(6)));
+    yTicks.push(v);
   }
 
   const xOf = (step: number) => pad.l + ((step - minX) / (maxX - minX)) * (W - pad.l - pad.r);
@@ -207,16 +220,76 @@ export const RunMeasurementsChart: React.FC<{
           const idx = Math.min(sorted.length - 1, Math.round(f * (sorted.length - 1)));
           return sorted[idx]!.step;
         });
-  const uniqueXTicks = [...new Set(xTicks)];
-  const activePt = hoveredStep ?? sorted[sorted.length - 1]!;
+  const uniqueXTicks: number[] = [];
+  for (const step of new Set(xTicks)) {
+    const previous = uniqueXTicks.at(-1);
+    if (previous !== undefined && xOf(step) - xOf(previous) < 54) continue;
+    if (step !== maxX && step !== minX && xOf(maxX) - xOf(step) < 54) continue;
+    uniqueXTicks.push(step);
+  }
+  const lastIndex = sorted.length - 1;
+  const inspecting = cursor?.metric === metricName && sorted[cursor.index]?.step === cursor.step;
+  const activeIndex = inspecting ? cursor.index : lastIndex;
+  const activePt = sorted[activeIndex]!;
+  const readout = `${stepUnit} ${activePt.step} · ${metricName}=${fmtNum(activePt.value)}`;
+  const selectPoint = (index: number, hover = false) => {
+    const point = sorted[index];
+    if (point && (!inspecting || activeIndex !== index || cursor.hover !== hover)) {
+      setCursor({ metric: metricName, index, step: point.step, hover });
+    }
+  };
+  function inspectPointer(event: React.PointerEvent<SVGSVGElement>) {
+    const rect = event.currentTarget.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const x = (event.clientX - rect.left) * W / rect.width;
+    const y = (event.clientY - rect.top) * H / rect.height;
+    // Snap horizontally to a recorded step. Use vertical distance to disambiguate repeated steps.
+    let nearest = 0;
+    let dx = Infinity;
+    let dy = Infinity;
+    sorted.forEach((point, index) => {
+      const distance = Math.abs(xOf(point.step) - x);
+      if (distance > dx) return;
+      const vertical = Math.abs(yOf(point.value) - y);
+      if (distance < dx || vertical < dy) {
+        nearest = index;
+        dx = distance;
+        dy = vertical;
+      }
+    });
+    selectPoint(nearest, event.pointerType === 'mouse');
+  }
 
-  return (
+  return <>
     <svg
+      ref={chartRef}
       viewBox={`0 0 ${W} ${H}`}
-      className="chart-svg"
-      role="img"
+      className="chart-svg measurement-plot"
+      role="slider"
+      tabIndex={0}
+      aria-valuemin={1}
+      aria-valuemax={sorted.length}
+      aria-valuenow={activeIndex + 1}
+      aria-valuetext={readout}
       aria-label={`${metricName} by ${axisLabel.toLowerCase()}`}
       data-testid="run-measurements-chart"
+      onPointerMove={inspectPointer}
+      onPointerDown={inspectPointer}
+      onPointerLeave={event => { if (cursor?.hover && event.pointerType === 'mouse') setCursor(null); }}
+      onBlur={e => { if (!e.relatedTarget?.closest?.('.measurement-readout')) setCursor(null); }}
+      onKeyDown={event => {
+        switch (event.key) {
+          case 'Home': selectPoint(0); break;
+          case 'End':
+          case 'Escape': setCursor(null); break;
+          case 'ArrowLeft':
+          case 'ArrowDown': selectPoint(Math.max(0, activeIndex - 1)); break;
+          case 'ArrowRight':
+          case 'ArrowUp': selectPoint(Math.min(lastIndex, activeIndex + 1)); break;
+          default: return;
+        }
+        event.preventDefault();
+      }}
     >
       {yTicks.map(tv => {
         const y = yTickPos(tv);
@@ -225,7 +298,7 @@ export const RunMeasurementsChart: React.FC<{
           <g key={tv}>
             <line x1={pad.l} y1={y} x2={W - pad.r} y2={y} stroke="var(--grid)" strokeWidth={1} />
             <text x={W - pad.r + 8} y={y + 3.5} textAnchor="start" fill="var(--text-muted)" fontSize="10.5" fontFamily="var(--mono)">
-              {fmtNum(displayVal, canLog && displayVal < 0.01 ? 4 : 3)}
+              {Number(displayVal.toPrecision(5))}
             </text>
           </g>
         );
@@ -235,18 +308,18 @@ export const RunMeasurementsChart: React.FC<{
         return (
           <g key={step}>
             <line x1={x} y1={H - pad.b} x2={x} y2={H - pad.b + 4} stroke="var(--border-strong)" />
-            <text x={x} y={H - pad.b + 15} textAnchor="middle" fill="var(--text-muted)" fontSize="10.5" fontFamily="var(--mono)">
+            <text x={x} y={H - pad.b + 15} textAnchor={x <= pad.l + 10 ? 'start' : 'middle'} fill="var(--text-muted)" fontSize="10.5" fontFamily="var(--mono)">
               {step}
             </text>
           </g>
         );
       })}
       <line x1={pad.l} y1={H - pad.b} x2={W - pad.r} y2={H - pad.b} stroke="var(--border)" strokeWidth={1} />
-      {hoveredStep && (
+      {inspecting && (
         <line
-          x1={xOf(hoveredStep.step)}
+          x1={xOf(activePt.step)}
           y1={pad.t}
-          x2={xOf(hoveredStep.step)}
+          x2={xOf(activePt.step)}
           y2={H - pad.b}
           stroke="var(--text-muted)"
           strokeWidth={1}
@@ -261,11 +334,12 @@ export const RunMeasurementsChart: React.FC<{
       ) : (
         <polyline fill="none" stroke="var(--accent)" strokeWidth={1.75} strokeLinejoin="round" strokeLinecap="round" points={rawLine} />
       )}
-      {sorted.map(p => {
-        const isHov = hoveredStep?.step === p.step && hoveredStep?.value === p.value;
+      {sorted.map((p, index) => {
+        const isHov = inspecting && activeIndex === index;
+        if (!isHov && sorted.length > (compact ? 40 : 80)) return null;
         return (
           <circle
-            key={`${p.step}-${p.value}`}
+            key={index}
             cx={xOf(p.step)}
             cy={yOf(p.value)}
             r={isHov ? 4.5 : sorted.length <= 24 ? 2.6 : 1.8}
@@ -273,8 +347,6 @@ export const RunMeasurementsChart: React.FC<{
             fillOpacity={emaLine && !isHov ? 0.45 : 1}
             stroke={isHov ? 'var(--text)' : 'var(--surface)'}
             strokeWidth={isHov ? 1.5 : 1}
-            onMouseEnter={() => setHoveredStep(p)}
-            onMouseLeave={() => setHoveredStep(prev => (prev === p ? null : prev))}
           >
             <title>
               {stepUnit} {p.step}: {metricName}={fmtNum(p.value, 6)}
@@ -282,14 +354,15 @@ export const RunMeasurementsChart: React.FC<{
           </circle>
         );
       })}
-      <text x={pad.l} y={H - 4} textAnchor="start" fill="var(--text-muted)" fontSize="10.5" fontFamily="var(--mono)">
-        {axisLabel} · {sorted.length} samples{canLog ? ' · log' : ''}{emaLine ? ` · EMA ${emaAlpha}` : ''}{live ? ' · live' : ''}
-      </text>
-      <text x={W - pad.r} y={H - 4} textAnchor="end" fill="var(--text-secondary)" fontSize="10.5" fontFamily="var(--mono)">
-        {stepUnit} {activePt.step}: {metricName}={fmtNum(activePt.value, 6)}
-      </text>
     </svg>
-  );
+    <div className="measurement-readout">
+      <span className="mono">{readout}</span>
+      {emaPoints && <span className="mono">EMA {emaAlpha} = {fmtNum(emaPoints[activeIndex]!.value)}</span>}
+      <small>{axisLabel} · {activeIndex + 1} of {sorted.length} samples{canLog ? ' · log' : ''}{live ? ' · live' : ''}</small>
+      {inspecting && !cursor.hover && <button type="button" className="btn-ghost btn-compact"
+        onClick={() => { setCursor(null); chartRef.current?.focus(); }}>Latest</button>}
+    </div>
+  </>;
 };
 
 const RunDetailView: React.FC<{
@@ -499,6 +572,7 @@ const RunDetailView: React.FC<{
               </div>
             )}
             <RunMeasurementsChart
+              key={selectedMetricName}
               points={selectedPoints}
               metricName={selectedMetricName}
               direction={selectedMetricName === run.spec.metric ? run.spec.direction : undefined}
