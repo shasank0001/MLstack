@@ -137,6 +137,7 @@ export interface LiveAutoModeStatus {
   recovery_summary?: RecoverySummary;
   search_guidance?: SearchGuidanceSummary | null;
   search_guidance_unavailable?: boolean;
+  stagnation_count?: number;
   search_strategy?: string;
   max_stagnation?: number | null;
   turn_timeout_sec?: number;

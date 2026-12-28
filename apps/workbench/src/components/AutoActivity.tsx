@@ -99,9 +99,11 @@ export function AutoActivity({ studyId, load, runs, autoMode, onInspect }: Activ
   const guidance = autoMode?.search_guidance ?? null;
   const pareto = Array.isArray(guidance?.pareto_frontier) ? guidance.pareto_frontier : [];
   const deadBranches = Array.isArray(guidance?.dead_branches) ? guidance.dead_branches : [];
+  const limit = autoMode?.max_stagnation;
+  const stagnation = typeof limit === 'number' ? autoMode?.stagnation_count ?? guidance?.stagnation_count : guidance?.stagnation_count;
   const hasGuidance = Boolean(
     guidance && (
-      guidance.stagnation_count > 0 ||
+      typeof limit === 'number' || (stagnation ?? 0) > 0 ||
       pareto.length > 0 ||
       deadBranches.length > 0 ||
       guidance.eval_peeks_warning ||
@@ -132,9 +134,9 @@ export function AutoActivity({ studyId, load, runs, autoMode, onInspect }: Activ
     {hasGuidance && guidance && (
       <div className="search-guidance-strip" aria-label="Search intelligence">
         <div className="search-guidance-badges">
-          <span className={`badge ${guidance.stagnation_count >= 3 ? 'badge-warn' : 'badge-muted'}`}>
-            Stagnation: {guidance.stagnation_count}
-            {typeof autoMode?.max_stagnation === 'number' ? ` / ${autoMode.max_stagnation}` : ''}
+          <span className={`badge ${(stagnation ?? 0) >= (limit ?? 3) ? 'badge-warn' : 'badge-muted'}`}>
+            Stagnation: {stagnation}
+            {typeof limit === 'number' ? ` / ${limit}` : ''}
           </span>
           {deadBranches.length > 0 && (
             <span className="badge badge-warn">

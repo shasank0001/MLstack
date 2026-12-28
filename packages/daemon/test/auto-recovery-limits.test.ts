@@ -123,18 +123,26 @@ test('Auto Mode recovery preserves search_strategy and max_stagnation, rejects o
   assert.equal(startBody.auto_mode.max_stagnation, 2);
 
   // Wait for coordinator loop to finish
+  let stopped = false;
   for (let i = 0; i < 40; i++) {
     const st = (await (await fetch(`${daemon.url}/api/studies/${encodeURIComponent(study.id)}/auto-mode`, { headers })).json()) as {
-      auto_mode: { loop_active: boolean; last_stopped_reason: string | null; search_guidance?: { pareto_frontier: unknown[] }; search_strategy?: string };
+      auto_mode: { stagnation_count: number; loop_active: boolean; last_stopped_reason: string | null; search_guidance?: { pareto_frontier: unknown[] }; search_strategy?: string };
     };
     if (!st.auto_mode.loop_active) {
       assert.equal(st.auto_mode.last_stopped_reason, 'stagnation_limit_reached');
       assert.equal(st.auto_mode.search_strategy, 'disabled');
       assert.deepEqual(st.auto_mode.search_guidance?.pareto_frontier, []);
+      assert.equal(st.auto_mode.stagnation_count, 2);
+      stopped = true;
       break;
     }
     await new Promise(r => setTimeout(r, 50));
   }
+  assert.ok(stopped, 'coordinator should reach its stagnation limit');
+  const status = await (await fetch(`${daemon.url}/api/status?study=${encodeURIComponent(study.id)}`, { headers })).json() as {
+    auto_mode: Record<string, { stagnation_count: number }>;
+  };
+  assert.equal(status.auto_mode[study.id]?.stagnation_count, 2);
   assert.equal(adapterCalls, 0);
 
   // Record projectId, stop daemon1 cleanly (simulating restart), then seed an interrupted waiting attempt + private binding

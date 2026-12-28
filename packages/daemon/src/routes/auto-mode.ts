@@ -34,10 +34,9 @@ export async function handleAutoModeRoutes(
     }
     const studyId = decodeSegment(statusMatch[1]!);
     let liveStudyStatus: string | null = null;
-    let searchGuidance: ReturnType<typeof computeStudySearchGuidance>['guidance'] | null = null;
     let searchGuidanceUnavailable = false;
     let recovery: ReturnType<typeof studyRecoveryStatus> | undefined;
-    let projectedStrategy: string | undefined;
+    let projection: ReturnType<typeof computeStudySearchGuidance> | undefined;
     const baseStatus = ctx.autoMode.getStatusForStudy(studyId, null);
     const effectiveStrategy =
       baseStatus.search_strategy ??
@@ -50,12 +49,10 @@ export async function handleAutoModeRoutes(
         if (liveStudyStatus) {
           recovery = studyRecoveryStatus(store, studyId);
           try {
-            const projected = computeStudySearchGuidance(store, studyId, {
+            projection = computeStudySearchGuidance(store, studyId, {
               searchStrategy: resolveSearchStrategy(effectiveStrategy),
               verifyEvidence: false,
             });
-            searchGuidance = projected.guidance;
-            projectedStrategy = projected.strategy;
           } catch {
             searchGuidanceUnavailable = true;
           }
@@ -69,7 +66,11 @@ export async function handleAutoModeRoutes(
       auto_mode: {
         ...ctx.autoMode.getStatusForStudy(studyId, liveStudyStatus),
         ...(recovery ? { recovery } : {}),
-        ...(searchGuidance ? { search_guidance: searchGuidance, search_strategy: projectedStrategy } : {}),
+        ...(projection ? {
+          search_guidance: projection.guidance,
+          search_strategy: projection.strategy,
+          stagnation_count: projection.stagnation_count,
+        } : {}),
         ...(searchGuidanceUnavailable ? { search_guidance_unavailable: true } : {}),
       },
     });

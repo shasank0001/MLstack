@@ -46,7 +46,7 @@ export function studyCoordinatorStatus(ctx: ProjectRouteContext, store: Store, s
   const savedStrategy = ctx.history.getStudyAgentConfig(ctx.project, study.id).limits?.searchStrategy ?? 'default';
   const effectiveStrategyName = liveBase.search_strategy ?? savedStrategy;
   let searchGuidancePatch:
-    | { search_guidance: ReturnType<typeof computeStudySearchGuidance>['guidance']; search_strategy: string }
+    | { search_guidance: ReturnType<typeof computeStudySearchGuidance>['guidance']; search_strategy: string; stagnation_count: number }
     | { search_guidance_unavailable: true }
     | Record<string, never> = {};
   try {
@@ -56,6 +56,7 @@ export function studyCoordinatorStatus(ctx: ProjectRouteContext, store: Store, s
     });
     searchGuidancePatch = {
       search_guidance: projected.guidance,
+      stagnation_count: projected.stagnation_count,
       search_strategy: projected.strategy,
     };
   } catch {

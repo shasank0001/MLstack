@@ -77,6 +77,15 @@ test('AutoActivity renders live search guidance, Pareto links, dead branches, an
     assert.ok(paretoBtn);
     await act(async () => paretoBtn.click());
     assert.deepEqual(inspected, ['r-pareto']);
+    await act(async () => root.render(<AutoActivity studyId="s1" load={async () => ({ events: [] })}
+      runs={[]} onInspect={() => {}} autoMode={{
+        study_id: 's1', state: 'stopped', running: false, paused: false, stopping: false, loop_active: false,
+        adapter_name: 'mock', started_at: null, finished_at: null, last_stopped_reason: 'stagnation_limit_reached',
+        last_error: null, turns_executed: 0, search_strategy: 'disabled', max_stagnation: 2, stagnation_count: 2,
+        search_guidance: { stagnation_count: 0, pareto_frontier: [], dead_branches: [],
+          eval_peeks_warning: null, duplicate_digest_warning: null },
+      }} />));
+    assert.match(env.host.querySelector('.search-guidance-strip .badge-warn')!.textContent!, /Stagnation: 2 \/ 2/);
   } finally {
     await act(async () => root.unmount());
     env.restore();
