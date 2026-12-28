@@ -1884,6 +1884,7 @@ function WorkspaceStage({
           onRetryReadiness={selectedStudyId ? () => void refreshStudyDetails(selectedStudyId) : undefined}
           busy={busy}
           theme={theme}
+          onInspectDraft={id => inspect(id)}
           onDraft={async (action, input) => {
             if (!selectedStudyId || readiness?.handoff?.study_id !== selectedStudyId) throw new Error('Refresh study before editing.');
             const request = studyDraft(selectedStudyId, readiness.handoff.last_transition?.id ?? null);

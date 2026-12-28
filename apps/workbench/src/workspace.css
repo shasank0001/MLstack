@@ -4124,3 +4124,9 @@
 .start-blockers li + li { margin-top: 3px; }
 .start-blockers .row { flex-wrap: wrap; }
 .attempt-limits input:invalid { border-color: var(--danger); }
+
+.study-draft-editor { margin-block: 12px; min-width: 0; overflow-wrap: anywhere; }
+.study-draft-editor textarea { display: block; width: 100%; margin-block: 8px; }
+.study-draft-editor pre { white-space: pre-wrap; max-height: 40dvh; overflow: auto; }
+.contract-changes > div { padding: 8px 0; border-bottom: 1px solid var(--border); }
+.contract-changes code { white-space: pre-wrap; }
