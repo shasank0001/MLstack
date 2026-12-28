@@ -320,6 +320,7 @@ test('scoped auth enforces desktop-admin, browser-local CSRF, remote-monitor 403
     [`/api/studies/${unlockStudy.id}/apply`, { confirmed: true, run_id: imported.id }],
   ];
   const forbiddenForRemote: Array<[string, object]> = [
+    ['/api/reconcile', {}],
     [`/api/studies/${draftStudy.id}/auto-mode/start`, { max_turns: 1 }],
     ['/api/studies', { title: 'Blocked', hypothesis: 'No write scope' }],
     ['/api/chat/turn', { prompt: 'hi', mode: 'discuss' }],

@@ -79,6 +79,29 @@ test('Auto Mode reviews the saved attempt separately from unsaved settings and d
     props.onRecoverAutoMode = undefined;
     await render();
     assert.equal(button('Review recovery'), undefined);
+
+    recovery.issue_count = 1;
+    recovery.issues = [{ kind: 'finalization', run_id: 'run-b' }];
+    await render();
+    assert.match(env.host.textContent!, /mlctl reconcile/);
+    assert.equal(button('Review reconciliation'), undefined);
+    props.onReconcile = async ids => { decisions.push(ids.join(',')); };
+    await render();
+    await click('Review reconciliation');
+    assert.match(env.host.querySelector('[role="dialog"]')!.textContent!, /all studies/);
+    await click('Cancel');
+    assert.equal(decisions.at(-1), 'fresh');
+    await click('Review reconciliation');
+    recovery.issues = [{ kind: 'stalled', run_id: 'run-b' }];
+    await render();
+    assert.equal(env.host.querySelector('[role="dialog"]'), null);
+    assert.equal(button('Review reconciliation'), undefined);
+    recovery.issues.push({ kind: 'finalization', run_id: 'run-c' });
+    recovery.issue_count = 2;
+    await render();
+    await click('Review reconciliation');
+    await click('Reconcile project');
+    assert.equal(decisions.at(-1), 'run-c');
   } finally {
     await act(async () => root.unmount());
     env.restore();

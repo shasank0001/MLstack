@@ -460,6 +460,11 @@ export function projectApi(project: string, tab: string, thread: string | null, 
     });
   };
 
+  const reconcileProject = () =>
+    apiFetch<{ jobs: Array<{ run_id: string; finalization?: { completed_at?: string | null } | null }> }>(
+      '/api/reconcile', { method: 'POST', body: '{}' },
+    );
+
   const recoverAutoMode = (studyId: string, attemptId: string, revision: string) =>
     apiFetch<{ auto_mode: unknown }>(`/api/studies/${encodeURIComponent(studyId)}/auto-mode/start`, {
       method: 'POST',
@@ -668,6 +673,7 @@ export function projectApi(project: string, tab: string, thread: string | null, 
     resumeStudy,
     stopStudy,
     startAutoMode,
+    reconcileProject,
     recoverAutoMode,
     stopAutoMode,
     prepareApplyStudyRun,

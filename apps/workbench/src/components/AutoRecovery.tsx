@@ -1,13 +1,14 @@
 import { useState } from 'react';
 import { AlertTriangle } from 'lucide-react';
 import type { LiveAutoModeStatus, RecoverySummary } from '../types.js';
+import { Copy } from './ui/Copy.js';
 import { ConfirmModal } from './ConfirmModal.js';
 
 const issueLabels = {
   unresolved: 'Worker identity unknown. Inspect logs before running anything again.',
   stalled: 'Supervisor heartbeat is overdue. The slot stays reserved.',
   prepared: 'Approved allocation with no job.',
-  finalization: 'Process exited. Run mlctl reconcile in the project to finish recording its outcome.',
+  finalization: 'Process exited before recording finished.',
 };
 
 const headings = {
@@ -19,17 +20,19 @@ const headings = {
   attached: 'Check managed jobs', none: 'Check managed jobs', stopped: 'Check managed jobs',
 };
 
-export function AutoRecovery({ summary, status, project, ready, busy, onRecover, onInspect }: {
+export function AutoRecovery({ summary, status, project, ready, busy, onReconcile, onRecover, onInspect }: {
   summary: RecoverySummary;
   status: LiveAutoModeStatus;
   project: string;
   ready: boolean;
   busy: boolean;
+  onReconcile?: (ids: string[]) => Promise<void>;
   onRecover?: (attemptId: string, revision: string) => Promise<void>;
   onInspect?: (id: string, logs: boolean) => void;
 }) {
   const [open, setOpen] = useState(false);
   const { state, attempt_id, review, issues, issue_count, updated_at } = summary;
+  const unfinished = issues.filter(issue => issue.kind === 'finalization').map(issue => issue.run_id);
   const progress = status.progress;
   if (!issue_count && ['attached', 'none', 'stopped'].includes(state)) return null;
   const interrupted = state === 'interrupted' && !status.loop_active;
@@ -54,6 +57,8 @@ export function AutoRecovery({ summary, status, project, ready, busy, onRecover,
       <span>{issueLabels[issue.kind]}</span>
     </li>)}</ul>}
     {issue_count > issues.length && <small>Showing {issues.length} of {issue_count} issues. Inspect Runs for the complete history.</small>}
+    {!!unfinished.length && <ProjectReconciliation key={JSON.stringify([project, unfinished])}
+      project={project} ids={unfinished} busy={busy} onReconcile={onReconcile}/>}
     {showReview ? <>
       <button type="button" className="btn-primary" disabled={busy || !ready}
         onClick={() => setOpen(true)}>Review recovery</button>
@@ -83,4 +88,29 @@ export function AutoRecovery({ summary, status, project, ready, busy, onRecover,
       </ConfirmModal>
     </> : interrupted && <small>Check readiness and use Desktop with the original private registry to review recovery.</small>}
   </section>;
+}
+
+function ProjectReconciliation({ project, ids, busy, onReconcile }: {
+  project: string;
+  ids: string[];
+  busy: boolean;
+  onReconcile?: (ids: string[]) => Promise<void>;
+}) {
+  const [open, setOpen] = useState(false);
+  return <>
+    <p>Reconciliation checks all studies in this project. It can finish recording exited runs,
+      apply configured promotion and pruning rules, and send pending telemetry. Expired publications
+      are marked as errors. Training is never restarted.</p>
+    <div className="row">
+      {onReconcile && <button type="button" disabled={busy} onClick={() => setOpen(true)}>Review reconciliation</button>}
+      <span>From the project folder</span>
+      <code>mlctl reconcile</code>
+      <Copy text="mlctl reconcile" label="Copy reconciliation command" className="btn-compact" />
+    </div>
+    {onReconcile && <ConfirmModal open={open} title="Reconcile all studies in this project?"
+      description="This checks every managed job, including jobs outside this list. It can capture artifacts, promote candidates, prune retained data and publish telemetry according to project settings. Expired publications are marked as errors without retrying. Training will not restart."
+      details={[project, 'Unfinished runs shown here', ...ids]} variant="warn" busy={busy}
+      confirmLabel="Reconcile project" onCancel={() => setOpen(false)}
+      onConfirm={() => { setOpen(false); void onReconcile(ids); }} />}
+  </>;
 }

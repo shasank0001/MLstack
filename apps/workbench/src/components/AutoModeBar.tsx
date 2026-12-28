@@ -45,6 +45,7 @@ export interface AutoModeBarProps {
   onRefreshStudyModels?: () => void;
   onStudyAgentConfigChange?: (patch: Partial<StudyAgentConfig>) => void;
   onStartAutoMode?: (limits: AutoModeLimits) => Promise<void>;
+  onReconcile?: (ids: string[]) => Promise<void>;
   onRecoverAutoMode?: (attemptId: string, revision: string) => Promise<void>;
   onInspectRun?: (id: string, logs: boolean) => void;
   onStopAutoMode: () => Promise<void>;
@@ -83,6 +84,7 @@ const StudyControls: React.FC<AutoModeBarProps> = ({
   onRefreshStudyModels,
   onStudyAgentConfigChange,
   onStartAutoMode,
+  onReconcile,
   onRecoverAutoMode,
   onInspectRun,
   onStopAutoMode,
@@ -260,7 +262,7 @@ const StudyControls: React.FC<AutoModeBarProps> = ({
       {autoMode && recovery && <AutoRecovery key={JSON.stringify([recovery.attempt_id, recovery.review?.revision, recovery.state])}
         summary={recovery} status={autoMode} project={projectRoot ?? projectId ?? 'Current project'}
         ready={Boolean(readiness?.can_start_auto_mode && study?.status === 'active') && !temporary}
-        busy={busy} onRecover={onRecoverAutoMode} onInspect={onInspectRun} />}
+        busy={busy} onReconcile={temporary ? undefined : onReconcile} onRecover={onRecoverAutoMode} onInspect={onInspectRun} />}
       {interrupted && replace && replace === recovery?.attempt_id && onStartAutoMode && (
         <ConfirmModal open title="Replace interrupted attempt?"
           description="Starting fresh discards the previous coordinator's remaining turns. Existing jobs keep running and the study budget stays spent."

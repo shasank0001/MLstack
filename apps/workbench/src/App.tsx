@@ -1837,6 +1837,14 @@ function WorkspaceStage({
             });
           }}
           onInspectRun={(id, logs) => inspect(id, logs ? 'logs' : 'metrics')}
+          onReconcile={remoteMonitor || temporary || !getDesktopBridge()?.getBootstrap ? undefined : async ids => {
+            if (selectedStudyIdRef.current !== selectedStudyId || busy) return;
+            await runAction(({ jobs }) => {
+              const completed = new Set(jobs.filter(job => job.finalization?.completed_at).map(job => job.run_id));
+              const count = ids.filter(id => completed.has(id)).length;
+              return `Project checked. Finalization recorded for ${count} of ${ids.length} listed runs. Inspect runs for individual outcomes.`;
+            }, api.reconcileProject);
+          }}
           onRecoverAutoMode={remoteMonitor || temporary || !getDesktopBridge()?.getBootstrap ? undefined : async (id, revision) => {
             if (selectedStudyIdRef.current !== selectedStudyId || activeAutoMode?.recovery_summary?.attempt_id !== id) return;
             const result = await runAction('Recovery request accepted.', () => api.recoverAutoMode(selectedStudyId, id, revision));
