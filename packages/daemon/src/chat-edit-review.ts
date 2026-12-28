@@ -23,7 +23,6 @@ interface StoredEditReview {
   publicView: PendingChatEditReview;
   sessionTokenId: string;
   expiresAtMs: number;
-  promise: Promise<boolean>;
   verifyBeforeAllow?: () => boolean;
   settle: (allowed: boolean, outcome: ChatEditReviewOutcome) => void;
 }
@@ -61,7 +60,7 @@ function canonicalEditKey(edit: AgentEditRequest): string {
  * Single-use, session-bound interactive file-edit review broker for Desktop chat turns.
  * - Never persists decisions across turns or grants persistent ("allow always") authority.
  * - Remembers explicit refusals for the originating turn (no repeat prompts for the same edit).
- * - Coalesces concurrent duplicate requests within the same turn.
+ * - Refuses concurrent duplicates so one decision only authorizes one tool call.
  * - Uses unique internal turn ownership so concurrent turns sharing a caller turn_id never cancel each other.
  * - Re-verifies live study authority before returning an affirmative decision.
  */
@@ -83,10 +82,10 @@ export class ChatEditReviewBroker {
       return Promise.resolve(false);
     }
 
-    // Coalesce concurrent duplicate requests within the same turn.
+    // Paths identify repeated prompts, not identical edits. Never share an affirmative decision.
     for (const existing of this.pending.values()) {
       if (existing.ownerId === params.ownerId && existing.editKey === key && existing.expiresAtMs > Date.now()) {
-        return existing.promise;
+        return Promise.resolve(false);
       }
     }
 
@@ -152,7 +151,6 @@ export class ChatEditReviewBroker {
       publicView,
       sessionTokenId: params.sessionTokenId,
       expiresAtMs,
-      promise,
       verifyBeforeAllow: params.verifyBeforeAllow,
       settle: settleRef,
     });

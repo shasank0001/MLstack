@@ -354,8 +354,8 @@ test('Interactive chat edit review: desktop-admin allow/deny/replay, role isolat
   assert.match(expireJson.result.summary, /declined/i);
 });
 
-test('H4 + M1 + M2: edit review revalidates live study authority, blocks repeat prompts after refusal, coalesces duplicates, and isolates turn cleanup', async t => {
-  // M1 + M2 broker unit checks: refusal memory, duplicate coalescing, and owner isolation
+test('H4 + M1 + M2: edit review revalidates live study authority, blocks repeat prompts after refusal, rejects concurrent duplicates, and isolates turn cleanup', async t => {
+  // M1 + M2 broker unit checks: refusal memory, single-use approval, and owner isolation
   const broker = new ChatEditReviewBroker();
   const opened: string[] = [];
   const p1 = broker.request({
@@ -363,7 +363,7 @@ test('H4 + M1 + M2: edit review revalidates live study authority, blocks repeat 
     mode: 'act', sessionTokenId: 'tok1', edit: { operation: 'edit', paths: ['train.py'] },
     onOpen: r => opened.push(r.review_id),
   });
-  // Concurrent duplicate in same owner coalesces onto the same review
+  // Concurrent duplicate must not inherit the original decision
   const p1Dup = broker.request({
     ownerId: 'owner-A', projectId: 'p1', threadId: null, studyId: null, clientId: 'c1', turnId: 'shared-turn',
     mode: 'act', sessionTokenId: 'tok1', edit: { operation: 'edit', paths: ['train.py'] },
@@ -380,7 +380,7 @@ test('H4 + M1 + M2: edit review revalidates live study authority, blocks repeat 
   });
   assert.equal(openedB.length, 1);
 
-  // Decline owner-A's edit -> both coalesced promises resolve false, and repeat prompt in owner-A is refused immediately
+  // Decline owner-A's edit -> both requests resolve false, and repeat prompt in owner-A is refused immediately
   const dec = broker.decide({ reviewId: opened[0]!, projectId: 'p1', turnId: 'shared-turn', sessionTokenId: 'tok1', decision: 'deny' });
   assert.equal(dec.ok, true);
   assert.deepEqual(await Promise.all([p1, p1Dup]), [false, false]);
@@ -396,9 +396,15 @@ test('H4 + M1 + M2: edit review revalidates live study authority, blocks repeat 
 
   // Cancelling owner-A must leave owner-B pending and approvable
   broker.cancelOwner('owner-A');
+  const duplicateB = broker.request({
+    ownerId: 'owner-B', projectId: 'p1', threadId: null, studyId: null, clientId: 'c2', turnId: 'shared-turn',
+    mode: 'act', sessionTokenId: 'tok2', edit: { operation: 'edit', paths: ['model.py'] },
+    onOpen: r => openedB.push(r.review_id),
+  });
+  assert.equal(openedB.length, 1);
   const decB = broker.decide({ reviewId: openedB[0]!, projectId: 'p1', turnId: 'shared-turn', sessionTokenId: 'tok2', decision: 'allow' });
   assert.equal(decB.ok, true);
-  assert.equal(await p2, true);
+  assert.deepEqual(await Promise.all([p2, duplicateB]), [true, false]);
 
   // H4 integration check: changing study authority/paths while a review is pending must reject Allow with 409
   const { dir, cleanup } = makeTempProject('mlstack-h4-drift-');
