@@ -3861,3 +3861,33 @@
   background: var(--accent-tint);
   border-radius: var(--r-2);
 }
+
+.settings-sections {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.settings-nav {
+  display: flex;
+  flex: none;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--border);
+  overflow-x: auto;
+}
+
+.version-a .settings-nav button {
+  padding: 10px;
+  height: auto;
+  font-size: 13px;
+  color: var(--muted);
+  border-radius: 0;
+  border-bottom: 2px solid transparent;
+}
+
+.version-a .settings-nav button[aria-selected="true"] {
+  color: var(--text);
+  border-bottom-color: var(--accent);
+}
+
+.workspace-tools .tools-body[hidden] { display: none; }

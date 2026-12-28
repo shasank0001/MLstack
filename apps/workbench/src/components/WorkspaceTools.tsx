@@ -1,4 +1,5 @@
 import { Dialog } from '@base-ui/react/dialog';
+import { Tabs } from '@base-ui/react/tabs';
 import { useState } from 'react';
 import { CircleAlert, CircleCheck, Info, TriangleAlert, X } from 'lucide-react';
 import { ProviderSetupPanel, type ProviderSetupPanelProps } from './ProviderSetupPanel.js';
@@ -6,7 +7,12 @@ import type { Activity } from '../workspace-tools.js';
 import type { DensityPreference, FontScalePreference, ThemePreference } from '../preferences.js';
 import type { StudyOverviewItem } from '../types.js';
 
+export type SettingsSection = 'General' | 'Providers' | 'Shortcuts';
+
 type Props = {
+  initialSection?: SettingsSection;
+  providerState?: 'loading' | 'ready' | 'failed';
+  retryProviders?: () => void;
   container: HTMLElement | null;
   close: () => void;
   tool: 'Settings' | 'Inbox' | 'Setup guide';
@@ -38,46 +44,56 @@ export function WorkspaceTools(props: Props) {
           <Dialog.Title>{props.tool}</Dialog.Title>
           <Dialog.Close aria-label="Close"><X size={17}/></Dialog.Close>
         </header>
-        <div className="tools-body">
-          {props.tool === 'Setup guide' ? props.guide : props.tool === 'Settings' ? <>
-            <h3>General</h3>
-            <label>Appearance
-              <select value={props.theme} onChange={e => props.setTheme(e.target.value as ThemePreference)}>
-                <option value="system">System</option><option value="dark">Dark</option><option value="light">Light</option>
-              </select>
-            </label>
-            {props.setDensity && (
-              <label>Layout density
-                <select value={props.density ?? 'comfortable'} onChange={e => props.setDensity!(e.target.value as DensityPreference)}>
-                  <option value="comfortable">Comfortable</option>
-                  <option value="compact">Compact</option>
+        {props.tool === 'Settings' ? (
+          <Tabs.Root className="settings-sections" defaultValue={props.initialSection ?? 'General'}>
+            <Tabs.List className="settings-nav" aria-label="Settings sections">
+              {['General', 'Providers', 'Shortcuts'].map(section =>
+                <Tabs.Tab key={section} value={section}>{section}</Tabs.Tab>)}
+            </Tabs.List>
+            <Tabs.Panel className="tools-body" value="General">
+              <label>Appearance
+                <select value={props.theme} onChange={e => props.setTheme(e.target.value as ThemePreference)}>
+                  <option value="system">System</option><option value="dark">Dark</option><option value="light">Light</option>
                 </select>
               </label>
-            )}
-            {props.setFontScale && (
-              <label>Text size
-                <select value={props.fontScale ?? 'md'} onChange={e => props.setFontScale!(e.target.value as FontScalePreference)}>
-                  <option value="sm">Small</option>
-                  <option value="md">Default</option>
-                  <option value="lg">Large</option>
-                </select>
-              </label>
-            )}
-            <label>System notifications<input type="checkbox" checked={props.notifications} onChange={props.toggleNotifications}/></label>
-            <label>Restore drafts after reload<input type="checkbox" checked={props.recover} onChange={props.toggleRecovery}/></label>
-            <small>Stores unsent text in this tab’s session storage. Reattach files after reloading or changing conversations. Turning this off removes the backups.</small>
-            <h3>Providers</h3>
-            {props.providers.providers.length ? <ProviderSetupPanel {...props.providers}/> : <small>No provider details available.</small>}
-            <h3>Keyboard shortcuts</h3>
-            <div className="shortcut-list">
-              <span>Command palette</span><kbd>Ctrl K</kbd>
-              <span>Search the sidebar</span><kbd>Ctrl Shift F</kbd>
-              <span>Toggle sidebar</span><kbd>Ctrl B</kbd>
-              <span>Find in focused chat</span><kbd>Ctrl F</kbd>
-              <span>New line</span><kbd>Shift Enter</kbd>
-            </div>
-          </> : <InboxContents {...props}/>}
-        </div>
+              {props.setDensity && (
+                <label>Layout density
+                  <select value={props.density ?? 'comfortable'} onChange={e => props.setDensity!(e.target.value as DensityPreference)}>
+                    <option value="comfortable">Comfortable</option>
+                    <option value="compact">Compact</option>
+                  </select>
+                </label>
+              )}
+              {props.setFontScale && (
+                <label>Text size
+                  <select value={props.fontScale ?? 'md'} onChange={e => props.setFontScale!(e.target.value as FontScalePreference)}>
+                    <option value="sm">Small</option>
+                    <option value="md">Default</option>
+                    <option value="lg">Large</option>
+                  </select>
+                </label>
+              )}
+              <label>System notifications<input type="checkbox" checked={props.notifications} onChange={props.toggleNotifications}/></label>
+              <label>Restore drafts after reload<input type="checkbox" checked={props.recover} onChange={props.toggleRecovery}/></label>
+              <small>Stores unsent text in this tab’s session storage. Reattach files after reloading or changing conversations. Turning this off removes the backups.</small>
+            </Tabs.Panel>
+            <Tabs.Panel className="tools-body" value="Providers" keepMounted>
+              {props.providerState === 'loading' ? <small role="status">Loading providers…</small>
+                : props.providerState === 'failed' ? <div role="alert">
+                  Could not load providers. {props.retryProviders && <button type="button" onClick={props.retryProviders}>Retry</button>}
+                </div> : <ProviderSetupPanel {...props.providers}/>}
+            </Tabs.Panel>
+            <Tabs.Panel className="tools-body" value="Shortcuts">
+              <div className="shortcut-list">
+                <span>Command palette</span><kbd>Ctrl K</kbd>
+                <span>Search the sidebar</span><kbd>Ctrl Shift F</kbd>
+                <span>Toggle sidebar</span><kbd>Ctrl B</kbd>
+                <span>Find in focused chat</span><kbd>Ctrl F</kbd>
+                <span>New line</span><kbd>Shift Enter</kbd>
+              </div>
+            </Tabs.Panel>
+          </Tabs.Root>
+        ) : <div className="tools-body">{props.tool === 'Setup guide' ? props.guide : <InboxContents {...props}/>}</div>}
       </Dialog.Popup>
     </Dialog.Portal>
   </Dialog.Root>;

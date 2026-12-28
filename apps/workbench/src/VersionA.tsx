@@ -1,5 +1,5 @@
 import { ActivityContext, RecentConversations, WorkspaceDrafts, appendActivity, type Activity } from './workspace-tools.js';
-import { WorkspaceTools } from './components/WorkspaceTools.js';
+import { WorkspaceTools, type SettingsSection } from './components/WorkspaceTools.js';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Dialog as SheetDialog } from '@base-ui/react/dialog';
 import {
@@ -488,6 +488,9 @@ export function VersionA({
   const [pairModalOpen, setPairModalOpen] = useState(false);
   const [workspacePalette, setWorkspacePalette] = useState<WorkspacePaletteContribution | null>(null);
   const [desktopEditors, setDesktopEditors] = useState<DesktopEditorInfo[]>([]);
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>('General');
+  const [providerState, setProviderState] = useState<'loading' | 'ready' | 'failed'>('loading');
+  const [providerRetry, setProviderRetry] = useState(0);
   const [globalProviders, setGlobalProviders] = useState<ProviderSummary[]>([]);
   const [globalDefaultProvider, setGlobalDefaultProvider] = useState('');
   const [globalAcpMode, setGlobalAcpMode] = useState<'antigravity' | 'mock'>('antigravity');
@@ -586,7 +589,8 @@ export function VersionA({
     [updatePrefs],
   );
 
-  const openTool = useCallback((target: 'Settings' | 'Inbox' | 'Setup guide') => {
+  const openTool = useCallback((target: 'Settings' | 'Inbox' | 'Setup guide', section: SettingsSection = 'General') => {
+    setSettingsSection(section);
     if (isMobileViewport) setSidebarHidden(true);
     setTool(target);
   }, [isMobileViewport, setSidebarHidden]);
@@ -935,6 +939,16 @@ export function VersionA({
     }
     if (!remoteMonitor && registry) items.push(
       {
+        id: 'nav:providers', category: 'Navigation', title: 'Provider settings',
+        keywords: ['agents', 'verify', 'authentication', 'models'],
+        onSelect: () => openTool('Settings', 'Providers'),
+      },
+      {
+        id: 'nav:shortcuts', category: 'Navigation', title: 'Keyboard shortcuts',
+        keywords: ['settings', 'keys', 'help'],
+        onSelect: () => openTool('Settings', 'Shortcuts'),
+      },
+      {
         id: 'nav:add-project',
         category: 'Navigation',
         title: 'Add project…',
@@ -1038,9 +1052,15 @@ export function VersionA({
   useEffect(() => {
     if (!hasRegistry || !showProviders) return;
     let active = true;
+    setProviderState('loading');
     void fetchGlobalProviders()
       .then(res => {
-        if (!active || !res || !Array.isArray(res.providers)) return;
+        if (!active) return;
+        if (!Array.isArray(res?.providers)) {
+          setProviderState('failed');
+          return;
+        }
+        setProviderState('ready');
         setGlobalProviders(res.providers);
         setGlobalDefaultProvider(typeof res.default_provider === 'string' ? res.default_provider : '');
         if (res.acp_mode === 'mock' || res.acp_mode === 'antigravity') {
@@ -1048,12 +1068,12 @@ export function VersionA({
         }
       })
       .catch(() => {
-        /* Optional on older servers. */
+        if (active) setProviderState('failed');
       });
     return () => {
       active = false;
     };
-  }, [hasRegistry, showProviders]);
+  }, [hasRegistry, showProviders, providerRetry]);
 
   const handleVerifyGlobalProvider = useCallback(async (providerId: string) => {
     try {
@@ -1484,6 +1504,7 @@ export function VersionA({
     </div>
     </ActivityContext.Provider>
     {tool && <WorkspaceTools tool={tool}
+      initialSection={settingsSection} providerState={providerState} retryProviders={() => setProviderRetry(n => n + 1)}
       guide={<>
         <strong>{current ? name(current) : 'MLStack'}{guideStudy && ' / ' + guideStudy.title}</strong>
         {guide}
