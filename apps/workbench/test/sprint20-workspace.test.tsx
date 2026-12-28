@@ -618,6 +618,7 @@ test('Sprint 20 (4): AgentChat renders accessible Base UI collapsible tool activ
     });
     assert.equal(env.host.querySelectorAll('.attachment-chip').length, 2);
 
+    assert.ok(env.host.querySelector('[role="group"][aria-label="Pending attachments"]'));
     assert.match(env.host.querySelector('.attachment-strip')!.textContent!, /2\/4 files/);
     for (const name of ['notes.txt', 'curve.png']) {
       await act(async () => env.host.querySelector<HTMLButtonElement>(`[aria-label="Preview ${name}"]`)!.click());
@@ -625,11 +626,24 @@ test('Sprint 20 (4): AgentChat renders accessible Base UI collapsible tool activ
       if (name === 'notes.txt') {
         assert.equal(preview.querySelector('pre')?.textContent, '<b>loss=0.12</b>');
         assert.equal(preview.querySelector('b'), null);
+        assert.equal(preview.querySelector('pre[role="region"]')?.getAttribute('tabindex'), '0');
       } else assert.match(preview.querySelector('img')!.src, /^data:image\/png;base64,/);
       await act(async () => preview.querySelector<HTMLButtonElement>('[aria-label="Close preview"]')!.click());
       assert.equal(env.host.querySelector('dialog[open]'), null);
       assert.equal(env.host.querySelectorAll('.attachment-chip').length, 2);
     }
+
+    let finishRead!: (value: string) => void;
+    const pending = new globalThis.File(['x'], 'pending.txt', { type: 'text/plain' });
+    pending.text = () => new Promise(resolve => { finishRead = resolve; });
+    Object.defineProperty(fileInput, 'files', { value: [pending, txtFile, pngFile], configurable: true });
+    await act(async () => { fileInput.dispatchEvent(new env.dom.window.Event('change', { bubbles: true })); });
+    assert.ok(env.host.querySelector<HTMLButtonElement>('.attachment-remove')!.disabled);
+    await act(async () => { finishRead('x'); });
+    assert.match(env.host.querySelector('.attach-alert')!.textContent!, /Maximum 4/);
+    await act(async () => env.host.querySelector<HTMLButtonElement>('[aria-label="Remove pending.txt"]')!.click());
+    assert.equal(env.host.querySelector('.attach-alert'), null);
+    await act(async () => env.host.querySelector<HTMLButtonElement>('[aria-label="Remove notes.txt"]')!.click());
 
     // Remove the text attachment, keep PNG, then send
     const removeTxt = env.host.querySelector<HTMLButtonElement>('button[aria-label="Remove notes.txt"]')!;

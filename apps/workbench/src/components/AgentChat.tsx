@@ -109,7 +109,7 @@ function AttachmentStrip({ files, busy, remove }: {
   };
 
   return <>
-    <div className="attachment-strip" aria-label="Pending attachments">
+    <div className="attachment-strip" role="group" aria-label="Pending attachments">
       <small>{files.length}/{MAX_CHAT_ATTACHMENTS} files · {fmtBytes(total)} of {fmtBytes(MAX_TOTAL_ATTACHMENT_BYTES)} · Reattach after switching conversations or reloading.</small>
       {files.map(file => {
         const label = file.preferenceKey ?? file.name;
@@ -135,7 +135,7 @@ function AttachmentStrip({ files, busy, remove }: {
         </div>
         <button type="button" aria-label="Close preview" onClick={close}><X size={16}/></button>
       </header>
-      {selected.previewUrl ? <img src={selected.previewUrl} alt={selected.name}/> : <pre>{selected.content}</pre>}
+      {selected.previewUrl ? <img src={selected.previewUrl} alt={selected.name}/> : <pre tabIndex={0} role="region" aria-label="Attachment preview content">{selected.content}</pre>}
       <footer>
         <button type="button" disabled={busy} onClick={() => { close(); remove(selected.id); }}>Remove attachment</button>
         <button type="button" className="primary" onClick={close}>Done</button>
@@ -836,8 +836,9 @@ export default function AgentChat(props: ChatPanelProps) {
               })()}
             </div>
           )}
-          {attachments.length > 0 && <AttachmentStrip files={attachments} busy={busy}
+          {attachments.length > 0 && <AttachmentStrip files={attachments} busy={busy || reading}
             remove={id => {
+              setAttachErrors([]);
               setAttachments(prev => prev.filter(item => item.id !== id));
               textareaRef.current?.focus();
             }}/>}
