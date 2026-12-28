@@ -404,7 +404,13 @@ test('MetricOverlay guards mismatched study, protocol, epoch, split_digest, same
       label: 'unknown step provenance',
       baseline: { ...makeRunDetail({ id: 'a', metrics: pts }), step_provenance: undefined },
       candidate: makeRunDetail({ id: 'b', metrics: pts }),
-      expectPattern: /step_provenance/i,
+      expectPattern: /axis for the baseline/i,
+    },
+    {
+      label: 'both axes unknown',
+      baseline: { ...makeRunDetail({ id: 'a', metrics: pts }), step_provenance: undefined },
+      candidate: { ...makeRunDetail({ id: 'b', metrics: pts }), step_provenance: undefined },
+      expectPattern: /axis for both runs/i,
     },
     {
       label: 'mismatched study',

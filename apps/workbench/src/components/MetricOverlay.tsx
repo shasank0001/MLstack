@@ -310,6 +310,9 @@ function evaluateGuards(baseline: RunDetailResponse, candidate: RunDetailRespons
   }
 
   const mismatchReasons: string[] = [];
+  function affectedRuns(baselineMissing: boolean, candidateMissing: boolean) {
+    return baselineMissing && candidateMissing ? 'both runs' : baselineMissing ? 'the baseline' : 'the candidate';
+  }
 
   if (bRun.id === cRun.id) {
     mismatchReasons.push(`Baseline and candidate refer to the same run (${bRun.id}). Select two distinct runs.`);
@@ -331,7 +334,7 @@ function evaluateGuards(baseline: RunDetailResponse, candidate: RunDetailRespons
     const bv = typeof bProto?.[field] === 'string' ? bProto[field].trim() : '';
     const cv = typeof cProto?.[field] === 'string' ? cProto[field].trim() : '';
     if (!bv || !cv) {
-      mismatchReasons.push(`Missing protocol ${field} identity on baseline or candidate.`);
+      mismatchReasons.push(`Missing protocol ${field} identity for ${affectedRuns(!bv, !cv)}.`);
     } else if (bv !== cv) {
       mismatchReasons.push(`Protocol ${field} mismatch: baseline "${bv}" vs candidate "${cv}".`);
     }
@@ -355,7 +358,7 @@ function evaluateGuards(baseline: RunDetailResponse, candidate: RunDetailRespons
   const cProv = normalizeProvenance(candidate.step_provenance);
   if (bProv === 'invalid' || cProv === 'invalid') {
     mismatchReasons.push(
-      `Unrecognized step_provenance (${String(baseline.step_provenance)} vs ${String(candidate.step_provenance)}).`,
+      `Unknown horizontal axis for ${affectedRuns(bProv === 'invalid', cProv === 'invalid')}. Each run needs to identify training steps or observation order before the curves can be aligned.`,
     );
   } else if (bProv !== cProv) {
     mismatchReasons.push(
@@ -598,7 +601,7 @@ export const MetricOverlay: React.FC<MetricOverlayProps> = ({ baseline, candidat
               className={`badge ${isError ? 'badge-danger' : 'badge-warn'}`}
               data-testid="metric-overlay-guard-badge"
             >
-              {isError ? 'Ingestion error' : 'Guard blocked'}
+              {isError ? 'Ingestion error' : 'Chart unavailable'}
             </span>
           </div>
         </div>
