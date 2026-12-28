@@ -1825,7 +1825,7 @@
   color: var(--text-muted);
 }
 
-.version-a .conversation .answer-meta button {
+.version-a .conversation :is(.answer-meta, .prompt-meta) button {
   height: 24px;
   font-size: 11.5px;
   padding: 0 7px;
@@ -1834,7 +1834,7 @@
   background: transparent;
 }
 
-.version-a .conversation .answer-meta button:hover {
+.version-a .conversation :is(.answer-meta, .prompt-meta) button:hover {
   color: var(--text);
   background: var(--surface-alt);
 }
@@ -2378,10 +2378,25 @@
   user-select: none;
 }
 
-.version-a .conversation article.question .msg-timestamp {
-  display: block;
-  text-align: right;
+.version-a .conversation .prompt-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
   margin-top: 4px;
+}
+
+.prompt-meta .msg-timestamp { margin-right: auto; }
+
+@media (hover: hover) and (pointer: fine) {
+  .question:not(:hover):not(:focus-within) .prompt-meta button {
+    opacity: 0;
+  }
+}
+
+@media (hover: none) {
+  .conversation .msg-timestamp { opacity: 1; }
 }
 
 .version-a .conversation article:hover .msg-timestamp,

@@ -45,7 +45,12 @@ function MlstackHtmlBlock({ html }: { html: string }) {
 
 export function Copy({ text }: { text: string }) {
   const [label, setLabel] = useState('Copy');
-  return <button type="button" onClick={async () => {
+  useEffect(() => {
+    if (label === 'Copy') return;
+    const timer = setTimeout(() => setLabel('Copy'), 2500);
+    return () => clearTimeout(timer);
+  }, [label]);
+  return <button type="button" aria-live="polite" onClick={async () => {
     try {
       await navigator.clipboard.writeText(text);
       setLabel('Copied');

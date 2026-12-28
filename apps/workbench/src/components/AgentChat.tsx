@@ -1,5 +1,5 @@
 import { checkAgent } from '../api.js';
-import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AssistantRuntimeProvider, ThreadPrimitive, useAuiState, useExternalStoreRuntime,
   type ThreadMessageLike,
@@ -143,6 +143,19 @@ export const ActivityShimmerOverlay: React.FC<{ active: boolean; children: React
   </span>
 );
 
+const AppendPrompt = createContext<((text: string) => void) | null>(null);
+
+function PromptActions({ text }: { text: string }) {
+  const append = useContext(AppendPrompt);
+  return <>
+    <Copy text={text}/>
+    {append && <button type="button" aria-label="Append prompt to draft"
+      title="Add text to the current draft without attachments" onClick={() => append(text)}>
+      Reuse text
+    </button>}
+  </>;
+}
+
 const LaunchAction = createContext<ChatPanelProps['renderLaunch']>(undefined);
 const ProposalAction = createContext<ChatPanelProps['onProposeRun']>(undefined);
 
@@ -221,11 +234,12 @@ function Message() {
         </div>
       )}
       <div className="question-text">{text}</div>
-      {hoverTime && (
-        <time className="msg-timestamp" dateTime={createdAt?.toISOString()}>
+      <div className="prompt-meta">
+        {hoverTime && <time className="msg-timestamp" dateTime={createdAt?.toISOString()}>
           {hoverTime}
-        </time>
-      )}
+        </time>}
+        {text && <PromptActions text={text}/>}
+      </div>
     </article>;
   }
   const proposalPreview = extractProposalPreview(text, proposal);
@@ -381,6 +395,12 @@ export default function AgentChat(props: ChatPanelProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const feedRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const appendPrompt = useCallback((text: string) => {
+    const input = textareaRef.current;
+    if (!input) return;
+    onDraftChange(input.value ? input.value + '\n\n' + text : text);
+    input.focus();
+  }, [onDraftChange]);
   useEffect(() => {
     const el = textareaRef.current;
     if (!el) return;
@@ -654,7 +674,9 @@ export default function AgentChat(props: ChatPanelProps) {
         </div>}
         <ProposalAction.Provider value={busy ? undefined : props.onProposeRun}>
           <LaunchAction.Provider value={props.renderLaunch}>
-            <ThreadPrimitive.Messages components={components} />
+            <AppendPrompt.Provider value={props.archived ? null : appendPrompt}>
+              <ThreadPrimitive.Messages components={components} />
+            </AppendPrompt.Provider>
           </LaunchAction.Provider>
         </ProposalAction.Provider>
       </ThreadPrimitive.Viewport>

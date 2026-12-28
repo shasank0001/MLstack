@@ -50,3 +50,32 @@ test('find in conversation navigates rendered messages without touching the draf
     env.restore();
   }
 });
+
+test('reuse appends prompt text without switching modes, sending or restoring attachment metadata', async () => {
+  const env = installDom();
+  const { createRoot } = await import('react-dom/client');
+  const { default: AgentChat } = await import('../src/components/AgentChat.js');
+  const root = createRoot(env.host);
+  const props: ChatPanelProps = {
+    available: true, acpMode: 'mock', acpDetail: '', mode: 'discuss', onModeChange: () => assert.fail('mode changed'),
+    liveEvents: [], draft: 'unsent', onDraftChange: text => { props.draft = text; },
+    busy: false, onSend: async () => assert.fail('sent'), onCancel: async () => {},
+    messages: [{ id: 'u', role: 'user', text: 'old prompt', mode: 'act', timestamp: new Date().toISOString() }],
+  };
+  const render = async () => act(async () => root.render(<AgentChat {...props}/>));
+  try {
+    await render();
+    const reuse = () => env.host.querySelector<HTMLButtonElement>('[aria-label="Append prompt to draft"]');
+    assert.ok(reuse());
+    await act(async () => reuse()!.click());
+    await render();
+    assert.equal(props.draft, 'unsent\n\nold prompt');
+    assert.equal(document.activeElement, env.host.querySelector('textarea'));
+    props.archived = true;
+    await render();
+    assert.equal(reuse(), null);
+  } finally {
+    await act(async () => root.unmount());
+    env.restore();
+  }
+});
