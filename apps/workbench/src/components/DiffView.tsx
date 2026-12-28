@@ -314,7 +314,7 @@ export const DiffView: React.FC<DiffViewProps> = ({
             {files.map((file, index) => <option key={index} value={index}>{index + 1}. {file.name}</option>)}
           </select>
         </div>}
-        <div className="diff-files" ref={fileList} style={{ maxHeight }}>
+        <div className="diff-files" ref={fileList} tabIndex={0} role="group" aria-label="Patch files" style={{ maxHeight }}>
           {files.map((file, index) => <section key={index} aria-label={file.name}>
             {renderFile(file.text, 'none')}
           </section>)}

@@ -46,12 +46,17 @@ test('assistant-ui renders scoped turns and routes composer, cancellation and re
     await render();
     await click('Restore message');
     assert.equal(props.draft, 'recover this');
+    await render();
+    await act(async () => { enter(false); });
+    await render();
+    assert.match(host.textContent!, /Send interrupted/);
     props.onSend = normalSend;
     props.draft = 'hello';
     await render();
     assert.equal(enter(true), true);
     await act(async () => { assert.equal(enter(false), false); });
     assert.deepEqual(sent, ['hello']);
+    assert.doesNotMatch(host.textContent!, /Send interrupted|Restore message/);
     assert.equal(props.draft, '');
     const timestamp = new Date().toISOString();
     props.messages = [{ id: 'u-1', mode: 'discuss', role: 'user', text: 'hello', timestamp }];

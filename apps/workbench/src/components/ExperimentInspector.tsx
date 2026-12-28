@@ -1312,7 +1312,9 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
                           )}
                         </span>
                       </button>
-                      {isOpen && group.items.map(run => renderRunRow(run, true))}
+                      {isOpen && <div role="list" aria-label={`Replicates of ${group.baseName}`}>
+                        {group.items.map(run => renderRunRow(run, true))}
+                      </div>}
                     </div>
                   );
                 });

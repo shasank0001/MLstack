@@ -596,6 +596,7 @@ export default function AgentChat(props: ChatPanelProps) {
     onNew: async message => {
       const part = message.content[0];
       if (part?.type === 'text' && !blockedFor(part.text)) {
+        setInterrupted(null);
         const queued = attachmentsRef.current;
         const sendOpts = workflowRef.current || profileRef.current
           ? { workflow: workflowRef.current || null, profile: profileRef.current || null }

@@ -179,6 +179,9 @@ test('ExperimentInspector groups replicates, displays error slices, and toggles 
     assert.ok(groupToggle, 'Group replicates button must appear when multi-seed groups exist');
     await act(async () => { groupToggle.click(); });
     assert.match(host.textContent!, /n=2/);
+    const group = host.querySelector<HTMLButtonElement>('.replicate-group-row')!;
+    if (group.getAttribute('aria-expanded') !== 'true') await act(async () => group.click());
+    assert.equal(host.querySelectorAll('.replicate-group [role=list] > [role=listitem]').length, 2);
 
     // EMA and Log chart controls toggle cleanly without breaking chart SVG
     const emaBtn = [...host.querySelectorAll('button')].find(b => b.textContent === 'EMA 0.6');

@@ -589,6 +589,7 @@ test('multi-file patches share one worker pool, preserve non-text sections and c
     assert.equal(jump.options.length, 4);
     assert.equal(jump.options[2]?.textContent, '2. old file.py');
     const list = env.host.querySelector<HTMLElement>('.diff-files')!;
+    assert.equal(list.tabIndex, 0);
     list.children[1]!.getBoundingClientRect = () => ({ top: 240 }) as DOMRect;
     await act(async () => {
       jump.value = '1';
