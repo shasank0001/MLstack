@@ -374,7 +374,19 @@ export async function reviewToolPermission(
       if (!unchanged()) return deny('Permission context changed during review');
     }
     if (initial.edit && request.reviewEdit) {
-      if (await request.reviewEdit(structuredClone(initial.edit)) !== true) return deny('File access declined or review expired');
+      const signal = request.signal;
+      const review = request.reviewEdit(structuredClone(initial.edit), signal);
+      let cancel!: () => void;
+      const cancelledReview = new Promise<boolean>(resolve => {
+        cancel = () => resolve(false);
+        if (signal?.aborted) cancel();
+        else signal?.addEventListener('abort', cancel, { once: true });
+      });
+      try {
+        if (await Promise.race([review, cancelledReview]) !== true) return deny('File access declined or review expired');
+      } finally {
+        signal?.removeEventListener('abort', cancel);
+      }
       if (!unchanged()) return deny('Permission context changed during review');
     }
     return initial;

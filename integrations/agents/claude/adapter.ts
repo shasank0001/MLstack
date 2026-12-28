@@ -1040,7 +1040,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
               } catch {
                 writeControlResponse(false, 'Could not verify the permission decision');
               } finally {
-                pendingControls.delete(reqId);
+                if (pendingControls.get(reqId) === reqController) pendingControls.delete(reqId);
               }
             })();
             pendingControlPromises.add(task);

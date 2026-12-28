@@ -669,7 +669,7 @@ export async function handleChatRoutes(
         signal: turnController.signal,
         ...(reviewSession && mode !== 'discuss'
           ? {
-              reviewEdit: async edit =>
+              reviewEdit: async (edit, signal) =>
                 ctx.editReviews.request({
                   ownerId: reviewOwnerId,
                   projectId: ctx.project.id,
@@ -681,7 +681,7 @@ export async function handleChatRoutes(
                   sessionTokenId: reviewSession.tokenId,
                   edit,
                   ttlMs: ctx.approvalTtlMs ?? 60_000,
-                  signal: turnController.signal,
+                  signal: signal ? AbortSignal.any([turnController.signal, signal]) : turnController.signal,
                   verifyBeforeAllow: () => {
                     try {
                       return computeStudyAuthorityDigest() === initialAuthorityDigest;

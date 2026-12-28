@@ -77,7 +77,7 @@ export interface AgentEditRequest {
 
 export interface AgentTurnRequest {
   /** An additional one-time decision for a write already permitted by the host. */
-  reviewEdit?: (edit: AgentEditRequest) => Promise<boolean>;
+  reviewEdit?: (edit: AgentEditRequest, signal?: AbortSignal) => Promise<boolean>;
   priorMessages?: ReadonlyArray<{ role: "user" | "assistant"; text: string }>;
   worktreeDir: string;
   statePacket: StudyStatePacket;

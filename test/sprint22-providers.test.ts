@@ -740,17 +740,20 @@ rl.on('line', () => {
     );
     const earlyExitCli = new ClaudeAgentAdapter({ executablePath: earlyExitScript, transcriptDir: null });
     let sawReview = false;
+    let cancelledReview = false;
     const earlyResult = await earlyExitCli.runTurn({
       worktreeDir: work, statePacket: makePacket(), prompt: 'Trigger early exit during review',
       permissions: { mode: 'act', mutable_paths: ['train.py'], immutable_paths: [], allow_execution: false },
-      reviewEdit: async () => {
+      reviewEdit: async (_edit, signal) => {
         sawReview = true;
-        await new Promise(r => setTimeout(r, 200));
-        return true;
+        signal?.addEventListener('abort', () => { cancelledReview = true; }, { once: true });
+        // A third-party reviewer may ignore cancellation and never settle.
+        return new Promise<boolean>(() => {});
       },
       timeout: 10, persistTranscript: false,
     });
     assert.equal(sawReview, true);
+    assert.equal(cancelledReview, true);
     assert.equal(earlyResult.status, 'failed');
 
     const unauthCli = new ClaudeAgentAdapter({
