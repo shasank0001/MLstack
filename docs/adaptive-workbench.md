@@ -23,6 +23,8 @@ Use **Ctrl+K** to jump directly to a result. Choose **Runs** in the category men
 
 In **Chat**, select the magnifier beside the connection status or press **Ctrl+F** with focus in the conversation. Search visits each occurrence in prompts and rendered replies. **Enter** moves forward, **Shift+Enter** moves back and **Escape** closes search. Hover over a prompt or focus its actions to **Copy** or **Reuse text**. Reuse appends text to the current draft and keeps the current mode. Reattach any files you want to send.
 
+Select a pending attachment to preview the local image, plain text or saved preference. **Done** keeps it attached. **Remove attachment** takes it out of the next message. Check the file count and any skipped files before sending. Each message accepts up to four files, 256 KiB each and 512 KiB total.
+
 ### Inspect a long study
 
 1. Open **Monitor → Runs & comparison**. Search for `loss seed:1` to match seed 1 exactly. Combine search with a status filter or sort by name, seed or creation time. Clearing filters reveals a hidden selection without changing the inspected run.

@@ -1602,6 +1602,7 @@
   background: var(--surface);
   width: min(100%, 760px);
   height: 100%;
+  overflow-y: auto;
   min-height: 0;
   padding: 0 clamp(14px, 3cqw, 24px) 16px;
   border: 0;
@@ -1668,6 +1669,7 @@
 }
 
 .version-a .conversation-feed {
+  min-height: 48px;
   padding: 12px 2px 24px 0;
   scrollbar-width: thin;
   scrollbar-color: var(--border-strong) transparent;
@@ -3914,3 +3916,60 @@
 .removal-impact div { display: grid; gap: 8px; min-width: 0; }
 .removal-impact p { margin: 0; }
 .removal-impact strong:last-child { color: var(--danger-text); }
+
+.version-a .compose .attach-alert {
+  max-height: 100px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.version-a .attach-alert > button { float: right; padding: 4px; }
+.version-a .attachment-strip > small { flex-basis: 100%; }
+.version-a .compose .attachment-preview { min-width: 0; padding: 2px; font-size: inherit; }
+.attachment-preview > :is(svg, img, small), .attachment-remove { flex-shrink: 0; }
+.version-a dialog.attachment-dialog[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  width: min(720px, 94vw);
+  max-height: 88dvh;
+}
+.attachment-dialog header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  overflow-wrap: anywhere;
+}
+.attachment-dialog header button { flex: none; }
+.version-a .attachment-dialog > pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow: auto;
+  margin: 0;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-2);
+  background: var(--surface-alt);
+  font: 13px/1.55 var(--mono);
+}
+.attachment-dialog > img { min-height: 0; max-width: 100%; object-fit: contain; }
+.version-a .attachment-dialog footer { flex-wrap: wrap; }
+
+@media (max-height: 540px) {
+  .version-a .conversation { padding-bottom: 5px; }
+  .version-a .conversation .conversation-header { padding-block: 4px; }
+  .version-a .compose-dock { padding-top: 3px; gap: 2px; }
+  .version-a .compose { padding-block: 5px; }
+  .version-a .conversation .compose textarea { max-height: 48px; }
+  .version-a .compose .attachment-strip {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(145px, 100%), 1fr));
+    overflow-y: auto;
+    max-height: 90px;
+    gap: 3px;
+    margin-bottom: 2px;
+  }
+  .version-a .compose .attachment-strip > small { grid-column: 1 / -1; }
+  .version-a .compose .attachment-preview { flex: 1; justify-content: flex-start; }
+  .version-a .compose .attachment-preview small { display: none; }
+}

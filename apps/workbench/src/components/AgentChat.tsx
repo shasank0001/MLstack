@@ -86,6 +86,63 @@ function fmtBytes(bytes: number): string {
   return `${(bytes / 1024).toFixed(1)} KiB`;
 }
 
+function AttachmentStrip({ files, busy, remove }: {
+  files: PendingAttachment[];
+  busy: boolean;
+  remove: (id: string) => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [previewId, setPreviewId] = useState('');
+  const selected = files.find(file => file.id === previewId);
+  const total = files.reduce((sum, file) => sum + file.size_bytes, 0);
+  useEffect(() => {
+    const el = dialog.current;
+    if (!el || !selected) return;
+    el.showModal();
+    return () => el.close();
+  }, [selected]);
+  const close = () => {
+    // Close before unmount so the browser returns focus to the preview button.
+    dialog.current?.close();
+    setPreviewId('');
+  };
+
+  return <>
+    <div className="attachment-strip" aria-label="Pending attachments">
+      <small>{files.length}/{MAX_CHAT_ATTACHMENTS} files · {fmtBytes(total)} of {fmtBytes(MAX_TOTAL_ATTACHMENT_BYTES)} · Reattach after switching conversations or reloading.</small>
+      {files.map(file => {
+        const label = file.preferenceKey ?? file.name;
+        return <div key={file.id} className="attachment-chip">
+          <button type="button" className="attachment-preview" title={`Preview ${label}`}
+            aria-label={`Preview ${label}`} aria-haspopup="dialog" onClick={() => setPreviewId(file.id)}>
+            {file.previewUrl ? <img src={file.previewUrl} alt="" className="attachment-thumb"/> : <FileText size={14} aria-hidden="true"/>}
+            <span className="attachment-name">{label}</span>
+            <small>{fmtBytes(file.size_bytes)}</small>
+          </button>
+          <button type="button" className="attachment-remove" aria-label={`Remove ${label}`}
+            disabled={busy} onClick={() => remove(file.id)}><X size={12} aria-hidden="true"/></button>
+        </div>;
+      })}
+    </div>
+    {selected && <dialog className="attachment-dialog" ref={dialog} aria-labelledby="preview-filename"
+      onCancel={event => { event.preventDefault(); close(); }}
+      onPaste={event => event.stopPropagation()} onDrop={event => { event.preventDefault(); event.stopPropagation(); }}>
+      <header>
+        <div>
+          <h2 id="preview-filename">{selected.preferenceKey ?? selected.name}</h2>
+          <small>{selected.mime_type} · {fmtBytes(selected.size_bytes)} · Pending attachment</small>
+        </div>
+        <button type="button" aria-label="Close preview" onClick={close}><X size={16}/></button>
+      </header>
+      {selected.previewUrl ? <img src={selected.previewUrl} alt={selected.name}/> : <pre>{selected.content}</pre>}
+      <footer>
+        <button type="button" disabled={busy} onClick={() => { close(); remove(selected.id); }}>Remove attachment</button>
+        <button type="button" className="primary" onClick={close}>Done</button>
+      </footer>
+    </dialog>}
+  </>;
+}
+
 function bytesToBase64(bytes: Uint8Array): string {
   let binary = '';
   for (let i = 0; i < bytes.length; i += 1) {
@@ -387,7 +444,7 @@ export default function AgentChat(props: ChatPanelProps) {
   const profileRef = useRef(selectedProfile);
   profileRef.current = selectedProfile;
   const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
-  const [attachError, setAttachError] = useState('');
+  const [attachErrors, setAttachErrors] = useState<string[]>([]);
   const [interrupted, setInterrupted] = useState<{ prompt: string; files: PendingAttachment[] } | null>(null);
   const [reading, setReading] = useState(false);
   const readingRef = useRef(false);
@@ -424,36 +481,37 @@ export default function AgentChat(props: ChatPanelProps) {
   };
   const readFiles = async (fileList: FileList) => {
     if (!fileList || fileList.length === 0) return;
-    setAttachError('');
+    setAttachErrors([]);
     const current = [...attachmentsRef.current];
     let totalBytes = current.reduce((sum, a) => sum + a.size_bytes, 0);
     const additions: PendingAttachment[] = [];
+    const errors: string[] = [];
 
     for (const file of Array.from(fileList)) {
       if (current.length + additions.length >= MAX_CHAT_ATTACHMENTS) {
-        setAttachError(`Maximum ${MAX_CHAT_ATTACHMENTS} attachments per message.`);
+        errors.push(`Maximum ${MAX_CHAT_ATTACHMENTS} attachments per message.`);
         break;
       }
       const name = file.name.trim();
       if (!name || name.length > 120 || name.includes('/') || name.includes('\\') || name.includes('..')) {
-        setAttachError(`Invalid filename: "${file.name}".`);
+        errors.push(`Invalid filename: "${file.name}".`);
         continue;
       }
       const resolved = resolveAttachmentMime(file);
       if (!resolved) {
-        setAttachError(`Unsupported file type "${file.type || file.name}". Allowed: PNG, JPEG, WebP, GIF, and text/code files.`);
+        errors.push(`"${name}" · Unsupported file type. Choose PNG, JPEG, WebP, GIF or text/code.`);
         continue;
       }
       if (file.size === 0) {
-        setAttachError(`"${name}" is empty.`);
+        errors.push(`"${name}" is empty.`);
         continue;
       }
       if (file.size > MAX_ATTACHMENT_BYTES) {
-        setAttachError(`"${name}" exceeds the ${fmtBytes(MAX_ATTACHMENT_BYTES)} per-file limit.`);
+        errors.push(`"${name}" exceeds the ${fmtBytes(MAX_ATTACHMENT_BYTES)} per-file limit.`);
         continue;
       }
       if (totalBytes + file.size > MAX_TOTAL_ATTACHMENT_BYTES) {
-        setAttachError(`Total attachments exceed the ${fmtBytes(MAX_TOTAL_ATTACHMENT_BYTES)} limit.`);
+        errors.push(`"${name}" would exceed the total ${fmtBytes(MAX_TOTAL_ATTACHMENT_BYTES)} limit.`);
         continue;
       }
       try {
@@ -473,12 +531,12 @@ export default function AgentChat(props: ChatPanelProps) {
         } else {
           const text = await file.text();
           if (text.includes('\0')) {
-            setAttachError(`"${name}" contains binary NUL bytes and cannot be attached as text.`);
+            errors.push(`"${name}" contains binary NUL bytes and cannot be attached as text.`);
             continue;
           }
           const sizeBytes = new TextEncoder().encode(text).byteLength;
           if (sizeBytes > MAX_ATTACHMENT_BYTES || totalBytes + sizeBytes > MAX_TOTAL_ATTACHMENT_BYTES) {
-            setAttachError(`"${name}" exceeds the attachment size limit.`);
+            errors.push(`"${name}" exceeds the attachment size limit.`);
             continue;
           }
           additions.push({
@@ -492,10 +550,11 @@ export default function AgentChat(props: ChatPanelProps) {
           totalBytes += sizeBytes;
         }
       } catch {
-        setAttachError(`Could not read "${name}".`);
+        errors.push(`Could not read "${name}".`);
       }
     }
 
+    setAttachErrors(errors);
     if (additions.length > 0) {
       setAttachments(prev => [...prev, ...additions].slice(0, MAX_CHAT_ATTACHMENTS));
     }
@@ -546,7 +605,7 @@ export default function AgentChat(props: ChatPanelProps) {
           }));
           setAttachments([]);
           attachmentsRef.current = [];
-          setAttachError('');
+          setAttachErrors([]);
           if (await onSend(part.text, payload, sendOpts) === false) {
             setInterrupted({ prompt: part.text, files: queued });
           }
@@ -726,9 +785,10 @@ export default function AgentChat(props: ChatPanelProps) {
             void handleFilesSelected(event.clipboardData.files);
           }}>
           {reading && <small role="status">Reading files…</small>}
-          {attachError && (
+          {attachErrors.length > 0 && (
             <div role="alert" className="attach-alert">
-              {attachError}
+              <button type="button" aria-label="Dismiss attachment errors" onClick={() => setAttachErrors([])}><X size={14}/></button>
+              {attachErrors.map((error, index) => <div key={index}>{error}</div>)}
             </div>
           )}
           {(selectedWorkflow || selectedProfile) && props.presets && Array.isArray(props.presets.workflows) && Array.isArray(props.presets.profiles) && (
@@ -771,33 +831,11 @@ export default function AgentChat(props: ChatPanelProps) {
               })()}
             </div>
           )}
-          {attachments.length > 0 && (
-            <div className="attachment-strip" aria-label="Pending attachments">
-              <small>Reattach files after switching conversations or reloading.</small>
-              {attachments.map(att => (
-                <div key={att.id} className="attachment-chip">
-                  {att.previewUrl ? (
-                    <img src={att.previewUrl} alt={att.name} className="attachment-thumb" />
-                  ) : (
-                    <FileText size={14} aria-hidden="true" />
-                  )}
-                  <span className="attachment-name" title={att.preferenceKey ? att.content : att.name}>
-                    {att.preferenceKey ?? att.name}
-                  </span>
-                  <small>{fmtBytes(att.size_bytes)}</small>
-                  <button
-                    type="button"
-                    className="attachment-remove"
-                    aria-label={`Remove ${att.preferenceKey ?? att.name}`}
-                    disabled={busy}
-                    onClick={() => setAttachments(prev => prev.filter(item => item.id !== att.id))}
-                  >
-                    <X size={12} aria-hidden="true" />
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
+          {attachments.length > 0 && <AttachmentStrip files={attachments} busy={busy}
+            remove={id => {
+              setAttachments(prev => prev.filter(item => item.id !== id));
+              textareaRef.current?.focus();
+            }}/>}
           <input
             ref={fileInputRef}
             type="file"
@@ -1031,7 +1069,7 @@ export default function AgentChat(props: ChatPanelProps) {
             id, name: 'preference.json', preferenceKey: record.scope + ' / ' + record.key,
             mime_type: 'application/json', kind: 'text', content, size_bytes,
           }]);
-          setAttachError('');
+          setAttachErrors([]);
           return null;
         }} />}
     </ThreadPrimitive.Root>

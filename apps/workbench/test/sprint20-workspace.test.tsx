@@ -571,14 +571,19 @@ test('Sprint 20 (4): AgentChat renders accessible Base UI collapsible tool activ
     // Attach valid text + PNG and reject invalid SVG
     const fileInput = env.host.querySelector<HTMLInputElement>('input[aria-label="Attachment file input"]')!;
     const svgFile = new globalThis.File(['<svg/>'], 'bad.svg', { type: 'image/svg+xml' });
-    Object.defineProperty(fileInput, 'files', { value: [svgFile], configurable: true });
+    Object.defineProperty(fileInput, 'files', { value: [svgFile, new globalThis.File([], "empty.txt", { type: "text/plain" })], configurable: true });
     await act(async () => {
       fileInput.dispatchEvent(new env.dom.window.Event('change', { bubbles: true }));
       await new Promise(r => setTimeout(r, 20));
     });
     assert.match(env.host.querySelector('.attach-alert')?.textContent ?? '', /Unsupported file type/);
 
-    const txtFile = new globalThis.File(['loss=0.12'], 'notes.txt', { type: 'text/plain' });
+    assert.match(env.host.querySelector('.attach-alert')?.textContent ?? '', /bad.svg/);
+    assert.match(env.host.querySelector('.attach-alert')?.textContent ?? '', /empty.txt/);
+    await act(async () => env.host.querySelector<HTMLButtonElement>('[aria-label="Dismiss attachment errors"]')!.click());
+    assert.equal(env.host.querySelector('.attach-alert'), null);
+
+    const txtFile = new globalThis.File(['<b>loss=0.12</b>'], 'notes.txt', { type: 'text/plain' });
     const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
     const pngFile = new globalThis.File([pngBytes], 'curve.png', { type: 'image/png' });
     Object.defineProperty(fileInput, 'files', { value: [txtFile, pngFile], configurable: true });
@@ -587,6 +592,19 @@ test('Sprint 20 (4): AgentChat renders accessible Base UI collapsible tool activ
       await new Promise(r => setTimeout(r, 30));
     });
     assert.equal(env.host.querySelectorAll('.attachment-chip').length, 2);
+
+    assert.match(env.host.querySelector('.attachment-strip')!.textContent!, /2\/4 files/);
+    for (const name of ['notes.txt', 'curve.png']) {
+      await act(async () => env.host.querySelector<HTMLButtonElement>(`[aria-label="Preview ${name}"]`)!.click());
+      const preview = env.host.querySelector('dialog[open]')!;
+      if (name === 'notes.txt') {
+        assert.equal(preview.querySelector('pre')?.textContent, '<b>loss=0.12</b>');
+        assert.equal(preview.querySelector('b'), null);
+      } else assert.match(preview.querySelector('img')!.src, /^data:image\/png;base64,/);
+      await act(async () => preview.querySelector<HTMLButtonElement>('[aria-label="Close preview"]')!.click());
+      assert.equal(env.host.querySelector('dialog[open]'), null);
+      assert.equal(env.host.querySelectorAll('.attachment-chip').length, 2);
+    }
 
     // Remove the text attachment, keep PNG, then send
     const removeTxt = env.host.querySelector<HTMLButtonElement>('button[aria-label="Remove notes.txt"]')!;
