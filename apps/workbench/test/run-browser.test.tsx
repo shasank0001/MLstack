@@ -11,17 +11,18 @@ test('run browser finds exact seeds, restores hidden selections and navigates wi
   const { ExperimentInspector } = await import('../src/components/ExperimentInspector.js');
   const root = createRoot(env.host);
   const runs = [10, 1, 2].map((seed): RunListItem => ({
-    id: 'r' + seed, name: 'Trial seed ' + seed, seed, study_id: 'study', parent_run_id: null,
+    id: 'r' + seed, name: 'Trial seed ' + seed, seed, study_id: 'study', parent_run_id: seed === 10 ? 'r1' : null,
     status: seed === 2 ? 'running' : 'completed', protocol_epoch: 1, metric: 'loss',
     final_value: seed, final_metric: null, worktree_branch: null, diff_stats: null, ingestion: 'complete',
   }));
   const noop = () => {};
   const changes: string[] = [];
+  const inspected: string[] = [];
   const render = async () => act(async () => root.render(<ExperimentInspector
     studyId="study" runs={[...runs]} selectedRunId="r10" baselineRunId={null} recommendedRunId={null}
     runDetailState={createEmptyRunDetailState()} comparisonState={createEmptyComparisonState()}
     compareBaselineId="r1" compareCandidateId="r2" compareAggregation="final" onCancelRun={async () => {}}
-    onSelectRun={noop} onRefreshRun={noop} onCompareBaselineChange={id => changes.push('base:' + id)}
+    onSelectRun={id => inspected.push(id)} onRefreshRun={noop} onCompareBaselineChange={id => changes.push('base:' + id)}
     onCompareCandidateChange={id => changes.push('candidate:' + id)} onCompareAggregationChange={noop} onRunCompare={noop}
   />));
   try {
@@ -32,6 +33,14 @@ test('run browser finds exact seeds, restores hidden selections and navigates wi
       assert.ok(button, label);
       button.click();
     });
+    let copied = '';
+    Object.defineProperty(navigator, 'clipboard', { value: {
+      writeText: async (value: string) => { copied = value; },
+    } });
+    await act(async () => env.host.querySelector<HTMLButtonElement>('[aria-label="Copy run ID"]')!.click());
+    assert.equal(copied, 'r10');
+    await act(async () => env.host.querySelector<HTMLButtonElement>('.run-parent')!.click());
+    assert.deepEqual(inspected, ['r1']);
     await click('Back to runs');
     assert.equal(document.activeElement, browser.querySelector('[aria-current=true]'));
     await click('Choose runs to compare');

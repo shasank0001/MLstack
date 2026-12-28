@@ -1,24 +1,7 @@
+import { Copy } from './ui/Copy.js';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp, WrapText } from 'lucide-react';
 import type { RunDetailResponse, RunLogsResponse } from '../types.js';
-
-function CopyTail({ stream, text }: { stream: string; text: string }) {
-  const [message, setMessage] = useState('');
-  useEffect(() => {
-    if (!message) return;
-    const timer = setTimeout(() => setMessage(''), 2500);
-    return () => clearTimeout(timer);
-  }, [message]);
-  return <button type="button" className="btn-ghost btn-compact" aria-label={`Copy ${stream} tail`}
-    onClick={async () => {
-      try {
-        await navigator.clipboard.writeText(text);
-        setMessage('Copied');
-      } catch {
-        setMessage('Select and copy manually');
-      }
-    }}><span role="status">{message || 'Copy'}</span></button>;
-}
 
 type Stream = 'stdout' | 'stderr' | 'supervisor';
 
@@ -128,7 +111,7 @@ export function RunLogs({ logs, loading, onRefresh, liveSnapshot }: {
                   setQuery('');
                   setFollowing(following === name ? null : name);
                 }}>{following === name ? 'Following' : 'Follow'}</button>}
-              {log.text && !log.error && <CopyTail stream={name} text={log.text}/>}
+              {log.text && !log.error && <Copy label={`Copy ${name} tail`} className="btn-ghost btn-compact" text={log.text}/>}
             </span>
           </div>
           {log.error ? <p role="alert">Log unavailable: {log.error}</p> :

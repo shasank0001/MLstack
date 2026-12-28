@@ -1,3 +1,4 @@
+import { Copy } from './ui/Copy.js';
 import { Children, isValidElement, memo, useEffect, useState, type ReactNode } from 'react';
 import Markdown from 'react-markdown';
 import gfm from 'remark-gfm';
@@ -41,23 +42,6 @@ function MlstackHtmlBlock({ html }: { html: string }) {
       />
     </div>
   );
-}
-
-export function Copy({ text }: { text: string }) {
-  const [label, setLabel] = useState('Copy');
-  useEffect(() => {
-    if (label === 'Copy') return;
-    const timer = setTimeout(() => setLabel('Copy'), 2500);
-    return () => clearTimeout(timer);
-  }, [label]);
-  return <button type="button" aria-live="polite" onClick={async () => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setLabel('Copied');
-    } catch {
-      setLabel('Select and copy manually');
-    }
-  }}>{label}</button>;
 }
 
 function CodeBlock({ children }: { children?: ReactNode }) {

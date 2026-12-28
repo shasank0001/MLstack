@@ -4067,3 +4067,20 @@
 .compare-controls { align-items: start; }
 .compare-controls > button { margin-top: 20px; }
 .compare-controls small { overflow-wrap: anywhere; color: var(--muted); }
+
+.selected-run > .status-label { align-self: flex-start; }
+.run-identifier { display: flex; flex-wrap: wrap; align-items: center; gap: 0 6px; }
+.run-identifier code { color: var(--muted); overflow-wrap: anywhere; font-size: 11px; user-select: all; }
+.run-identifier button.btn-compact { padding: 3px 5px; font-size: 11px; }
+.run-name .run-parent {
+  display: inline;
+  background: none;
+  border: 0;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}

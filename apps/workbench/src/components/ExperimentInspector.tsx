@@ -13,6 +13,7 @@ import { groupVisibleRuns, primaryValue } from '../run-groups.js';
 import { ConfirmModal } from './ConfirmModal.js';
 import { RunOverview } from './RunOverview.js';
 import { RunEvidence, type RunEvidenceProps } from './RunEvidence.js';
+import { Copy } from './ui/Copy.js';
 import { EmptyState } from './ui/PanelState.js';
 import { statusGlyphFor, statusToneFor } from './ui/format.js';
 
@@ -1011,14 +1012,21 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
   const selected = runs.find(run => run.id === selectedRunId);
   const protectedRole = selected?.split_role === 'holdout' || selected?.split_role === 'test' ? selected.split_role : null;
   const parentId = selected?.parent_run_id;
+  const parent = parentId && parentId !== selectedRunId ? runs.find(run => run.id === parentId) : null;
   const runName = (id: string) => runs.find(run => run.id === id)?.name ?? id;
   const diffParentId = runEvidence?.evidence.diff?.parent_run_id;
   const header = (
     <div className="row selected-run">
       <div className="run-name">
         <strong>{selected?.name ?? selectedRunId}</strong>
+        {selected && selectedRunId && <div className="run-identifier">
+          <code>{selectedRunId}</code>
+          <Copy key={selectedRunId} text={selectedRunId} label="Copy run ID" className="btn-ghost btn-compact"/>
+        </div>}
         {protectedRole && <small>Protected {protectedRole} · Excluded from validation summaries</small>}
-        {parentId && <small title={parentId}>Parent · {runName(parentId)}</small>}
+        {parentId && <small title={parentId}>Parent · {parent
+          ? <button type="button" className="run-parent" onClick={() => onSelectRun(parent.id)}>{parent.name}</button>
+          : parentId}</small>}
       </div>
       {selected && (
         <span className={`status-label status-tone-${statusToneFor(selected.status)}`}>
