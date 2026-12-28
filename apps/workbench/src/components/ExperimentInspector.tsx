@@ -11,6 +11,7 @@ import type {
 } from '../types.js';
 import { groupVisibleRuns, primaryValue } from '../run-groups.js';
 import { ConfirmModal } from './ConfirmModal.js';
+import { RunOverview } from './RunOverview.js';
 import { RunEvidence, type RunEvidenceProps } from './RunEvidence.js';
 import { EmptyState } from './ui/PanelState.js';
 import { statusGlyphFor, statusToneFor } from './ui/format.js';
@@ -37,6 +38,7 @@ export interface ExperimentInspectorProps {
   compareCandidateId: string;
   compareAggregation: AggregationPoint;
   onSelectRun: (runId: string) => void;
+  onShowOverview?: () => void;
   onRefreshRun: () => void;
   onRetryRuns?: () => void;
   onOpenNewThread?: () => void;
@@ -865,6 +867,7 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
   compareCandidateId,
   compareAggregation,
   onSelectRun,
+  onShowOverview,
   onRefreshRun,
   onRetryRuns,
   onOpenNewThread,
@@ -892,16 +895,18 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
     setFilter('all');
     setExpandedGroups(new Set());
   }, [projectId, studyId]);
-  const visible = useMemo(() => {
+  const searched = useMemo(() => {
     const terms = search.split(/\s+/);
-    const result = runs.filter(run => {
-      if (filter !== 'all' && run.status !== filter) return false;
-      if (!search) return true;
+    if (!search) return runs;
+    return runs.filter(run => {
       const fields = [run.id, run.name, run.metric, run.status, run.split_role, run.job_kind, run.seed != null ? `seed ${run.seed}` : '',
         run.id === baselineRunId ? 'baseline' : '', run.id === recommendedRunId ? 'recommended' : ''].join(' ').toLowerCase();
       return terms.every(term => /^seed:-?\d+$/.test(term)
         ? run.seed === Number(term.slice(5)) : fields.includes(term));
     });
+  }, [runs, search, baselineRunId, recommendedRunId]);
+  const visible = useMemo(() => {
+    const result = searched.filter(run => filter === 'all' || run.status === filter);
     if (order === 'seed') result.sort((a, b) => (a.seed ?? Infinity) - (b.seed ?? Infinity));
     if (order === 'name') result.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
     if (order === 'newest' || order === 'oldest') {
@@ -912,7 +917,7 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
       result.sort((a, b) => timestamp(a) - timestamp(b));
     }
     return result;
-  }, [runs, filter, search, order, baselineRunId, recommendedRunId]);
+  }, [searched, filter, order]);
   const selectedHidden = selectedRunId && runs.some(run => run.id === selectedRunId) &&
     !visible.some(run => run.id === selectedRunId);
   const replicateGroups = useMemo(() => groupVisibleRuns(visible), [visible]);
@@ -982,6 +987,9 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
         </span>
       )}
       <div className="row run-actions">
+        {onShowOverview && <button type="button" className="btn-ghost btn-compact" onClick={onShowOverview}>
+          Run overview
+        </button>}
         {!protectedRole && selectedRunId && baselineRunId && selectedRunId !== baselineRunId && (
           <button
             type="button"
@@ -1265,34 +1273,19 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
           ) : null}
         </div>
       </section>
-      <section ref={inspectionRef} className="run-inspection" aria-label="Run inspection">
+      <section ref={inspectionRef} tabIndex={-1} className="run-inspection" aria-label="Run inspection">
         {selectedRunId && runs.length > 0 && <button type="button" className="btn-ghost btn-compact return-to-runs" onClick={backToRuns}>
           <ArrowUp size={14} aria-hidden="true"/> Back to runs
         </button>}
         {launchAction}
         {!selectedRunId ? (
-          <EmptyState
-            title="Select a run to inspect"
-            description="Choose a run from the list, lineage tree, or Pareto chart to inspect live measurements, resources, and evidence."
-            action={
-              runs.length > 0 ? (
-                <div className="row" style={{ gap: 6 }}>
-                  {baselineRunId && runs.some(r => r.id === baselineRunId) && (
-                    <button type="button" className="btn-ghost btn-compact" onClick={() => onSelectRun(baselineRunId)}>
-                      Inspect baseline
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className="btn-primary btn-compact"
-                    onClick={() => onSelectRun(runs[0]!.id)}
-                  >
-                    Inspect latest run
-                  </button>
-                </div>
-              ) : undefined
-            }
-          />
+          !runsError && searched.length > 0 && <RunOverview runs={searched} search={Boolean(search)} filter={filter}
+            baselineRunId={baselineRunId} recommendedRunId={recommendedRunId} onSelect={onSelectRun}
+            onFilter={status => {
+              setFilter(status);
+              if (runList.current) runList.current.scrollTop = 0;
+              searchInput.current?.scrollIntoView?.({ block: 'nearest' });
+            }}/>
         ) : runEvidence ? (
           <RunEvidence {...runEvidence} runId={selectedRunId} metrics={metrics} header={header}
             runName={selected?.name} parentName={diffParentId ? runName(diffParentId) : undefined} />

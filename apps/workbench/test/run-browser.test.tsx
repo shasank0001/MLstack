@@ -84,3 +84,54 @@ test('run browser finds exact seeds, restores hidden selections and navigates wi
     env.restore();
   }
 });
+
+test('overview filters the browser without reordering its highlights or leaking protected measurements', async () => {
+  const env = installDom();
+  const { createRoot } = await import('react-dom/client');
+  const { ExperimentInspector } = await import('../src/components/ExperimentInspector.js');
+  const root = createRoot(env.host);
+  const selected: string[] = [];
+  const runs = ['failed', 'running', 'completed', 'completed'].map((status, i): RunListItem => ({
+    id: 'r' + i, name: ['Warmup', 'Warmup live', 'Control', 'Warmup private'][i]!, seed: 10 - i,
+    study_id: 'study', parent_run_id: null, status, protocol_epoch: 1, metric: 'loss',
+    split_role: i === 3 ? 'test' : 'validation', final_value: i === 2 ? 0 : 9865,
+    final_metric: null, worktree_branch: null, diff_stats: null, ingestion: 'complete',
+  }));
+  const noop = () => {};
+  try {
+    await act(async () => root.render(<ExperimentInspector studyId="study" runs={runs} selectedRunId={null}
+      baselineRunId="r2" recommendedRunId="r3" runDetailState={createEmptyRunDetailState()}
+      comparisonState={createEmptyComparisonState()} compareBaselineId="" compareCandidateId="" compareAggregation="final"
+      onSelectRun={id => selected.push(id)} onRefreshRun={noop} onCompareBaselineChange={noop}
+      onCompareCandidateChange={noop} onCompareAggregationChange={noop} onRunCompare={noop}/>));
+    const overview = env.host.querySelector('.run-overview')!;
+    assert.match(overview.textContent!, /loss = 0/);
+    assert.match(overview.textContent!, /Protected test/);
+    assert.doesNotMatch(overview.textContent!, /9865/);
+    const click = async (text: string) => act(async () => {
+      [...overview.querySelectorAll('button')].find(button => button.textContent?.startsWith(text))!.click();
+    });
+    const sort = env.host.querySelector<HTMLSelectElement>('[aria-label="Sort runs"]')!;
+    await act(async () => {
+      sort.value = 'seed';
+      sort.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await click('Latest');
+    assert.deepEqual(selected, ['r0']);
+    await click('completed');
+    assert.equal(env.host.querySelectorAll('.run-list-row').length, 2);
+    const input = env.host.querySelector<HTMLInputElement>('.run-browser input')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'warmup');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    assert.equal(env.host.querySelectorAll('.run-list-row').length, 1);
+    await click('All statuses');
+    assert.equal(env.host.querySelectorAll('.run-list-row').length, 3);
+    assert.equal(input.value, 'warmup');
+    assert.deepEqual(selected, ['r0']);
+  } finally {
+    await act(async () => root.unmount());
+    env.restore();
+  }
+});

@@ -31,6 +31,8 @@ Open **Auto Mode → Coordinator activity**. Search the latest 200 study events 
 
 ### Inspect a long study
 
+Open **Run overview** from the inspector or command palette to return to the summary while keeping your filters and comparison choices. Status counts include all search matches. Select a status to narrow the list and highlighted runs, or select it again to clear it.
+
 1. Open **Monitor → Runs & comparison**. Search for `loss seed:1` to match seed 1 exactly. Combine search with a status filter or sort by name, seed or creation time. Clearing filters reveals a hidden selection without changing the inspected run.
 2. Press **↓** from the search field to focus the first row. Use **↑** and **↓** to move between rows and **Enter** to open a run or expand a group. On narrow screens, **Back to runs** returns to the selected row or the filter if the row is hidden.
 3. Tap the measurement plot or focus it and use the arrow keys to inspect recorded samples. **Home** selects the first sample. **End** or **Escape** returns to the latest. The readout shows the raw measurement alongside the exponential moving average when smoothing is enabled.

@@ -1589,6 +1589,15 @@ function WorkspaceStage({
     requestAnimationFrame(() => evidenceAnchor.current?.scrollIntoView?.({ block: 'start' }));
   }, [handleSelectRun, changeRunEvidenceTab, open]);
 
+  const showRunOverview = useCallback(() => {
+    handleSelectRun(null);
+    open('Runs');
+    requestAnimationFrame(() => {
+      evidenceAnchor.current?.focus({ preventScroll: true });
+      evidenceAnchor.current?.scrollIntoView?.({ block: 'start' });
+    });
+  }, [handleSelectRun, open]);
+
   // Keep the palette action stable as project overviews refresh in the sidebar.
   const openChat = useRef<() => void>(() => {});
   openChat.current = () => {
@@ -1613,6 +1622,13 @@ function WorkspaceStage({
         actions.push({ id: 'ws:' + destination, category: 'Navigation', title, onSelect: () => open(destination) });
       }
       actions.push(
+        {
+          id: 'ws:run-overview',
+          category: 'Navigation',
+          title: 'Open run overview',
+          keywords: ['status', 'failed', 'active', 'monitor'],
+          onSelect: showRunOverview,
+        },
         {
           id: 'ws:refresh',
           category: 'Navigation',
@@ -1666,7 +1682,7 @@ function WorkspaceStage({
     }
     onRegisterPaletteActions({ actions });
     return () => onRegisterPaletteActions(null);
-  }, [onRegisterPaletteActions, selectedStudyId, runs, inspect, refreshAll, open, remoteMonitor]);
+  }, [onRegisterPaletteActions, selectedStudyId, runs, inspect, showRunOverview, refreshAll, open, remoteMonitor]);
 
   const shell = useRef<HTMLDivElement>(null);
 
@@ -1941,6 +1957,7 @@ function WorkspaceStage({
           compareCandidateId={compareCandidateId}
           compareAggregation={compareAggregation}
           onSelectRun={inspect}
+          onShowOverview={showRunOverview}
           onRefreshRun={() => {
             if (selectedRunId) {
               loadRunDetail(selectedRunId, { isBackgroundRefresh: false, force: true });
