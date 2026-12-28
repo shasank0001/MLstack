@@ -761,6 +761,30 @@ export class CodexAppServerAdapter implements AgentAdapter {
         }
 
         if (method === 'item/fileChange/requestApproval' || method === 'applyPatchApproval') {
+          const reqCallId =
+            typeof rec.itemId === 'string' && rec.itemId.trim()
+              ? rec.itemId.trim()
+              : typeof rec.callId === 'string' && rec.callId.trim()
+                ? rec.callId.trim()
+                : undefined;
+          const wrongScope =
+            (typeof rec.threadId === 'string' && rec.threadId !== activeThreadId) ||
+            Boolean(activeTurnId && typeof rec.turnId === 'string' && rec.turnId !== activeTurnId);
+          if (!reqCallId || wrongScope) {
+            const reason = !reqCallId
+              ? 'Codex file change approval omitted bindable itemId/callId; refusing fail-closed'
+              : 'Codex file change approval threadId/turnId mismatch; refusing fail-closed';
+            emit({
+              type: 'permission',
+              requestId: reqId,
+              ...(reqCallId ? { callId: reqCallId } : {}),
+              action: 'write:fileChange',
+              allowed: false,
+              reason,
+              timestamp: ts,
+            });
+            return { decision: 'decline' };
+          }
           const paths = extractFileApprovalPaths(rec);
           const decision = await reviewToolPermission(
             {
@@ -777,24 +801,12 @@ export class CodexAppServerAdapter implements AgentAdapter {
               Boolean(activeTurnId && typeof rec.turnId === 'string' && rec.turnId !== activeTurnId) },
           );
           if (decision.allowed) {
-            const approvedId =
-              typeof rec.itemId === 'string'
-                ? rec.itemId
-                : typeof rec.callId === 'string'
-                  ? rec.callId
-                  : null;
-            if (approvedId) approvedItemPaths.set(approvedId, pathKey(decision.edit?.paths));
+            approvedItemPaths.set(reqCallId, pathKey(decision.edit?.paths));
           }
-          const reqCallId =
-            typeof rec.itemId === 'string'
-              ? rec.itemId
-              : typeof rec.callId === 'string'
-                ? rec.callId
-                : undefined;
           emit({
             type: 'permission',
             requestId: reqId,
-            ...(reqCallId ? { callId: reqCallId } : {}),
+            callId: reqCallId,
             action: decision.action,
             allowed: decision.allowed,
             reason: decision.reason,

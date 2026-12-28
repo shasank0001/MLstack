@@ -890,12 +890,29 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       };
       child.stdin.write(`${JSON.stringify(userEnvelope)}\n`);
 
+      let childExited = false;
+      const pendingControls = new Map<string, AbortController>();
+      const pendingControlPromises = new Set<Promise<void>>();
+      const abortAllPendingControls = () => {
+        for (const ctrl of pendingControls.values()) ctrl.abort();
+        pendingControls.clear();
+      };
+
       const donePromise = new Promise<{ code: number | null; signal: NodeJS.Signals | null; spawnErr?: Error }>(
         resolveExit => {
-          child.once('error', err => resolveExit({ code: null, signal: null, spawnErr: err }));
-          child.once('exit', (code, signal) => resolveExit({ code, signal }));
+          child.once('error', err => {
+            childExited = true;
+            abortAllPendingControls();
+            resolveExit({ code: null, signal: null, spawnErr: err });
+          });
+          child.once('exit', (code, signal) => {
+            childExited = true;
+            abortAllPendingControls();
+            resolveExit({ code, signal });
+          });
         },
       );
+      controller.signal.addEventListener('abort', abortAllPendingControls, { once: true });
 
       stdoutRl.on('line', line => {
         const trimmed = line.trim();
@@ -908,6 +925,15 @@ export class ClaudeAgentAdapter implements AgentAdapter {
         }
         if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
         const msg = parsed as Record<string, unknown>;
+
+        if (msg.type === 'control_cancel_request') {
+          const cancelId = typeof msg.request_id === 'string' ? msg.request_id : '';
+          if (cancelId) {
+            pendingControls.get(cancelId)?.abort();
+            pendingControls.delete(cancelId);
+          }
+          return;
+        }
 
         // Handle host permission control requests from Claude CLI
         if (msg.type === 'control_request') {
@@ -926,41 +952,101 @@ export class ClaudeAgentAdapter implements AgentAdapter {
                 : typeof ctrlReq.call_id === 'string'
                   ? ctrlReq.call_id
                   : undefined;
-            void (async () => {
-              const dec = await reviewToolPermission(
-                { toolCall: { kind: classifyClaudeToolKind(toolName), title: toolName, rawInput: toolInput } },
-                request,
-                { cancelled: () => cancelled || timedOut || controller.signal.aborted },
-              );
-              emit({
-                type: 'permission',
-                requestId: reqId || undefined,
-                ...(toolUseId ? { callId: toolUseId } : {}),
-                action: dec.action,
-                allowed: dec.allowed,
-                reason: dec.reason,
-                timestamp: new Date().toISOString(),
-              });
+
+            const writeControlResponse = (allowed: boolean, reason: string) => {
+              if (
+                cancelled ||
+                timedOut ||
+                childExited ||
+                sawResult ||
+                controller.signal.aborted ||
+                !child.stdin.writable ||
+                child.stdin.destroyed
+              ) {
+                return;
+              }
               const response = {
                 type: 'control_response',
                 response: {
                   subtype: 'success',
                   request_id: reqId,
-                  response: dec.allowed
+                  response: allowed
                     ? { behavior: 'allow', updatedInput: toolInput }
-                    : { behavior: 'deny', message: dec.reason },
+                    : { behavior: 'deny', message: reason },
                 },
               };
-              if (
-                !cancelled &&
-                !timedOut &&
-                !controller.signal.aborted &&
-                child.stdin.writable &&
-                !child.stdin.destroyed
-              ) {
+              try {
                 child.stdin.write(`${JSON.stringify(response)}\n`);
+              } catch {
+                /* stdin closed while writing response */
+              }
+            };
+
+            if (!reqId || pendingControls.has(reqId) || childExited || sawResult || controller.signal.aborted) {
+              const reason = !reqId
+                ? 'Control request omitted request_id; refusing fail-closed'
+                : pendingControls.has(reqId)
+                  ? `Duplicate control_request id "${reqId}"; refusing fail-closed`
+                  : 'Turn already ending before permission review';
+              try {
+                emit({
+                  type: 'permission',
+                  requestId: reqId || undefined,
+                  ...(toolUseId ? { callId: toolUseId } : {}),
+                  action: `edit:${toolName}`,
+                  allowed: false,
+                  reason,
+                  timestamp: new Date().toISOString(),
+                });
+              } catch {
+                /* ignore emit failure */
+              }
+              writeControlResponse(false, reason);
+              return;
+            }
+
+            const reqController = new AbortController();
+            pendingControls.set(reqId, reqController);
+            const task = (async () => {
+              try {
+                const dec = await reviewToolPermission(
+                  { toolCall: { kind: classifyClaudeToolKind(toolName), title: toolName, rawInput: toolInput } },
+                  { ...request, signal: reqController.signal },
+                  {
+                    cancelled: () =>
+                      cancelled ||
+                      timedOut ||
+                      childExited ||
+                      sawResult ||
+                      controller.signal.aborted ||
+                      reqController.signal.aborted,
+                  },
+                );
+                if (reqController.signal.aborted || childExited || sawResult) return;
+                try {
+                  emit({
+                    type: 'permission',
+                    requestId: reqId,
+                    ...(toolUseId ? { callId: toolUseId } : {}),
+                    action: dec.action,
+                    allowed: dec.allowed,
+                    reason: dec.reason,
+                    timestamp: new Date().toISOString(),
+                  });
+                } catch {
+                  /* ignore emit failure */
+                }
+                writeControlResponse(dec.allowed, dec.reason);
+              } catch {
+                writeControlResponse(false, 'Could not verify the permission decision');
+              } finally {
+                pendingControls.delete(reqId);
               }
             })();
+            pendingControlPromises.add(task);
+            void task.finally(() => {
+              pendingControlPromises.delete(task);
+            });
           }
           return;
         }
@@ -968,6 +1054,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
         const res = handleParsedMessage(msg);
         if (res.done) {
           sawResult = true;
+          abortAllPendingControls();
           finalResultText = res.resultText ?? '';
           finalIsError = Boolean(res.isError);
           finalAuthRequired = Boolean(res.authRequired);
@@ -980,9 +1067,14 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       });
 
       const exitInfo = await donePromise;
+      abortAllPendingControls();
+      if (pendingControlPromises.size > 0) {
+        await Promise.allSettled([...pendingControlPromises]);
+      }
       stdoutRl.close();
       stderrRl.close();
       controller.signal.removeEventListener('abort', onControllerAbort);
+      controller.signal.removeEventListener('abort', abortAllPendingControls);
 
       if (timedOut) {
         return { summary: `Claude turn timed out after ${request.timeout}s`, status: 'timeout', transcriptRef: maybeSaveTranscript(), events };

@@ -375,8 +375,13 @@ rl.on('line', async line => {
     }
     const tid = msg.params.threadId;
     const cmdApproval = await serverReq('item/commandExecution/requestApproval', { threadId: tid, command: ['rm', '-rf', '/'] });
-    const fileDeny = await serverReq('item/fileChange/requestApproval', { threadId: tid, changes: { 'eval.py': 'diff' } });
-    const fileAllow = await serverReq('item/fileChange/requestApproval', { threadId: tid, changes: { 'train.py': 'diff' } });
+    const fileDeny = await serverReq('item/fileChange/requestApproval', { threadId: tid, itemId: 'itm_eval', changes: { 'eval.py': 'diff' } });
+    const fileNoId = await serverReq('item/fileChange/requestApproval', { threadId: tid, changes: { 'train.py': 'diff' } });
+    const fileAllow = await serverReq('item/fileChange/requestApproval', { threadId: tid, itemId: 'itm_train', changes: { 'train.py': 'diff' } });
+    if (fileAllow?.decision === 'accept') {
+      send({ jsonrpc: '2.0', method: 'item/started', params: { threadId: tid, item: { id: 'itm_train', type: 'fileChange', changes: { 'train.py': 'diff' } } } });
+      send({ jsonrpc: '2.0', method: 'item/completed', params: { threadId: tid, item: { id: 'itm_train', type: 'fileChange', changes: { 'train.py': 'diff' }, status: 'completed' } } });
+    }
 
     send({ jsonrpc: '2.0', method: 'item/reasoning/summaryTextDelta', params: { threadId: tid, delta: 'Analyzing training loop' } });
     send({
@@ -390,6 +395,7 @@ rl.on('line', async line => {
           effort: msg.params.effort,
           cmdDecision: cmdApproval?.decision,
           fileDenyDecision: fileDeny?.decision,
+          fileNoIdDecision: fileNoId?.decision,
           fileAllowDecision: fileAllow?.decision,
         }),
       },
@@ -433,6 +439,7 @@ rl.on('line', async line => {
       effort: string;
       cmdDecision: string;
       fileDenyDecision: string;
+      fileNoIdDecision: string;
       fileAllowDecision: string;
     };
     assert.equal(payload.sawApiKey, false, 'OPENAI_API_KEY must be stripped in subscription mode');
@@ -440,6 +447,7 @@ rl.on('line', async line => {
     assert.equal(payload.effort, 'high');
     assert.equal(payload.cmdDecision, 'decline');
     assert.equal(payload.fileDenyDecision, 'decline');
+    assert.equal(payload.fileNoIdDecision, 'decline', 'Approval without bindable itemId/callId must fail closed');
     assert.equal(payload.fileAllowDecision, 'accept');
 
     const runCodexProposalTurn = (streamed: string, terminal: string) =>
@@ -712,6 +720,38 @@ rl.on('line', line => {
     });
     assert.equal(refused.summary, 'ledger_write=deny');
     assert.deepEqual(reviews.at(-1), { operation: 'write', paths: ['train.py'] });
+
+    // M3: Delayed Claude CLI control_request must settle cleanly if child exits early without hanging or rejecting
+    const earlyExitScript = writeExecutableScript(
+      work,
+      'mock-claude-early-exit.mjs',
+      `#!/usr/bin/env node
+import { createInterface } from 'node:readline';
+if (process.argv.includes('auth') && process.argv.includes('status')) {
+  process.stdout.write(JSON.stringify({ loggedIn: true, authMethod: 'claude.ai' }) + '\\n');
+  process.exit(0);
+}
+const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on('line', () => {
+  process.stdout.write(JSON.stringify({ type: 'control_request', request_id: 'req-early', request: { subtype: 'can_use_tool', tool_name: 'Write', input: { file_path: 'train.py' } } }) + '\\n');
+  setTimeout(() => process.exit(1), 40);
+});
+`,
+    );
+    const earlyExitCli = new ClaudeAgentAdapter({ executablePath: earlyExitScript, transcriptDir: null });
+    let sawReview = false;
+    const earlyResult = await earlyExitCli.runTurn({
+      worktreeDir: work, statePacket: makePacket(), prompt: 'Trigger early exit during review',
+      permissions: { mode: 'act', mutable_paths: ['train.py'], immutable_paths: [], allow_execution: false },
+      reviewEdit: async () => {
+        sawReview = true;
+        await new Promise(r => setTimeout(r, 200));
+        return true;
+      },
+      timeout: 10, persistTranscript: false,
+    });
+    assert.equal(sawReview, true);
+    assert.equal(earlyResult.status, 'failed');
 
     const unauthCli = new ClaudeAgentAdapter({
       executablePath: mockClaude,
