@@ -2461,8 +2461,21 @@
   margin: 6px 0;
 }
 
-.version-a .conversation .intro button,
-.version-a .welcome button {
+.version-a .reveal ~ .welcome { padding-top: 48px; }
+
+.welcome-heading, .welcome-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.welcome-actions { flex-wrap: wrap; }
+.welcome-heading > svg { flex: none; color: var(--accent); }
+.welcome-heading > div { min-width: 0; }
+.version-a .welcome-heading h1, .version-a .welcome > p { margin: 0; }
+
+.version-a .conversation .intro button:where(:not(.primary, .btn-primary, .btn-ghost)),
+.version-a .welcome button:where(:not(.primary, .btn-primary, .btn-ghost)) {
   border: 1px solid var(--border-strong);
   background: var(--surface-alt);
 }
@@ -2945,6 +2958,18 @@
   margin-top: 8px;
 }
 
+.onboarding-checklist .card-header,
+.onboarding-checklist .card-header > .row {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.onboarding-checklist .onboarding-step:not(.onboarding-step-current) .btn-primary:not(:hover) {
+  background: var(--surface-raised);
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+
 .onboarding-progress {
   width: 100%;
   height: 4px;
@@ -2980,8 +3005,12 @@
 }
 
 .onboarding-step-done {
-  opacity: 0.9;
+  background: transparent;
+  border-color: transparent;
 }
+
+.onboarding-step-done .onboarding-step-copy p { display: none; }
+.onboarding-step-action:empty { display: none; }
 
 .onboarding-step-head {
   display: flex;
@@ -3001,7 +3030,7 @@
 
 .onboarding-step-copy {
   flex: 1;
-  min-width: 180px;
+  min-width: min(180px, 100%);
 }
 
 .onboarding-step-action {

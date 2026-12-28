@@ -1445,23 +1445,27 @@ export function VersionA({
         })
       ) : (
         <div className="welcome">
-          <Icon kind="study"/><h1>{current ? name(current) : 'MLStack'}</h1><small>{current?.root}</small>
+          <header className="welcome-heading">
+            <Icon kind="study"/>
+            <div><h1>{current ? name(current) : 'MLStack'}</h1>
+              {current && <small>{current.root}</small>}
+            </div>
+          </header>
           {!registry ? <p>Opening workspace…</p> : remoteMonitor ? (
             <><p>Open an available study from the sidebar. Create or relink projects on Desktop.</p>
               <button onClick={() => void load(project)}>Refresh studies</button></>
           ) : !current ? (
             <>
-              <button type="button" onClick={() => setDialog({ action: 'Add project' })}>Add project</button>
+              <p>Choose a local Git repository to start tracking experiments.</p>
               {guide}
             </>
           ) : !current.online ? <button type="button" onClick={() => setDialog({ project: current, action: 'Relink' })}>Offline · Relink project</button> :
             !view ? <button type="button" onClick={() => void load(project)}>Project unavailable · Retry</button> :
             <>
-              <p>Open a study dashboard directly or follow the setup checklist below to get started.</p>
-              <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
-                <button type="button" className="primary" onClick={() => create(current)}>Start onboarding</button>
-                <button type="button" onClick={() => setDialog({ project: current, action: view.initialized ? 'New study' : 'Set up project' })}>
-                  {view.initialized ? 'New study' : 'Set up project'}</button>
+              <div className="row welcome-actions">
+                {view.studies.length > 0 && <button type="button" className="primary" onClick={() => setDialog({ project: current, action: 'New study' })}>
+                  New study</button>}
+                <button type="button" onClick={() => create(current)}>Start onboarding chat</button>
                 <OpenInIdeButton projectRoot={current.root} editors={desktopEditors} onError={setError} />
               </div>
               {guide}
