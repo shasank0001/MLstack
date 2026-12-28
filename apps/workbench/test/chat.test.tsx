@@ -66,6 +66,9 @@ test('assistant-ui renders scoped turns and routes composer, cancellation and re
     ];
     await render();
     assert.match(host.textContent!, /Partial/);
+    props.liveEvents = [...props.liveEvents, { type: 'message', text: ' **result**', timestamp }];
+    await render();
+    assert.equal(host.querySelector('.answer-body strong')?.textContent, 'result');
     assert.match(host.textContent!, /read · Result received/);
     assert.match(host.textContent!, /Denied · edit/);
     await click('Stop');

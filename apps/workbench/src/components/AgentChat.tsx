@@ -219,7 +219,7 @@ const ProposalAction = createContext<ChatPanelProps['onProposeRun']>(undefined);
 
 function extractProposalPreview(
   text: string,
-  proposal: ChatProposal | undefined,
+  proposal: ChatProposal,
 ): {
   command?: string[];
   metric?: string;
@@ -227,7 +227,6 @@ function extractProposalPreview(
   timeout_seconds?: number;
   source_files?: string[];
 } {
-  if (!proposal) return {};
   if (proposal.command?.length || proposal.metric || proposal.timeout_seconds || proposal.source_files?.length) {
     return {
       command: proposal.command,
@@ -259,9 +258,53 @@ function extractProposalPreview(
   }
 }
 
-function Message() {
+function ProposalCard({ proposal, text }: { proposal: ChatProposal; text: string }) {
   const onPropose = useContext(ProposalAction);
   const renderLaunch = useContext(LaunchAction);
+  if (!onPropose) return null;
+  const proposalPreview = extractProposalPreview(text, proposal);
+  return (
+    <div className="run-action" data-testid="chat-proposal-card">
+      <div className="run-action-head">
+        <div className="run-action-title">
+          <strong>{proposal.name}</strong>
+          <small>{proposal.run_id ? `Run · ${proposal.run_id}` : 'Save for review. Training requires Desktop approval.'}</small>
+        </div>
+        <div className="row">
+          <button type="button" className={proposal.run_id ? 'btn-ghost' : 'btn-primary'} onClick={() => void onPropose(proposal)}>
+            {proposal.run_id ? 'View run' : 'Propose run'}
+          </button>
+          {proposal.run_id && renderLaunch?.(proposal.run_id)}
+        </div>
+      </div>
+      {(proposalPreview.command?.length || proposalPreview.metric || proposalPreview.timeout_seconds || proposalPreview.source_files?.length) && (
+        <div className="run-action-spec">
+          {proposalPreview.command && proposalPreview.command.length > 0 && (
+            <code className="run-action-cmd">$ {proposalPreview.command.join(' ')}</code>
+          )}
+          <div className="run-action-meta">
+            {proposalPreview.metric && (
+              <span>
+                Metric: <strong className="mono">{proposalPreview.metric}</strong>
+                {proposalPreview.direction ? ` (${proposalPreview.direction})` : ''}
+              </span>
+            )}
+            {typeof proposalPreview.timeout_seconds === 'number' && (
+              <span>Timeout: <strong className="mono">{proposalPreview.timeout_seconds}s</strong></span>
+            )}
+            {proposalPreview.source_files && proposalPreview.source_files.length > 0 && (
+              <span>
+                Sources: <strong className="mono">{proposalPreview.source_files.slice(0, 3).join(', ')}{proposalPreview.source_files.length > 3 ? ` +${proposalPreview.source_files.length - 3}` : ''}</strong>
+              </span>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Message() {
   const message = useAuiState(s => s.message);
   const custom = message.metadata.custom;
   const proposal = custom.proposal as ChatProposal | undefined;
@@ -300,7 +343,6 @@ function Message() {
       </div>
     </article>;
   }
-  const proposalPreview = extractProposalPreview(text, proposal);
   return <article className="answer">
     {activity.length > 0 && (
       <Disclosure
@@ -331,45 +373,7 @@ function Message() {
     <div className="answer-body">
       <RichText text={text} />
     </div>
-    {proposal && onPropose && custom.mode === 'act' && (
-      <div className="run-action" data-testid="chat-proposal-card">
-        <div className="run-action-head">
-          <div className="run-action-title">
-            <strong>{proposal.name}</strong>
-            <small>{proposal.run_id ? `Run · ${proposal.run_id}` : 'Save for review. Training requires Desktop approval.'}</small>
-          </div>
-          <div className="row">
-            <button type="button" className={proposal.run_id ? 'btn-ghost' : 'btn-primary'} onClick={() => void onPropose(proposal)}>
-              {proposal.run_id ? 'View run' : 'Propose run'}
-            </button>
-            {proposal.run_id && renderLaunch?.(proposal.run_id)}
-          </div>
-        </div>
-        {(proposalPreview.command?.length || proposalPreview.metric || proposalPreview.timeout_seconds || proposalPreview.source_files?.length) && (
-          <div className="run-action-spec">
-            {proposalPreview.command && proposalPreview.command.length > 0 && (
-              <code className="run-action-cmd">$ {proposalPreview.command.join(' ')}</code>
-            )}
-            <div className="run-action-meta">
-              {proposalPreview.metric && (
-                <span>
-                  Metric: <strong className="mono">{proposalPreview.metric}</strong>
-                  {proposalPreview.direction ? ` (${proposalPreview.direction})` : ''}
-                </span>
-              )}
-              {typeof proposalPreview.timeout_seconds === 'number' && (
-                <span>Timeout: <strong className="mono">{proposalPreview.timeout_seconds}s</strong></span>
-              )}
-              {proposalPreview.source_files && proposalPreview.source_files.length > 0 && (
-                <span>
-                  Sources: <strong className="mono">{proposalPreview.source_files.slice(0, 3).join(', ')}{proposalPreview.source_files.length > 3 ? ` +${proposalPreview.source_files.length - 3}` : ''}</strong>
-                </span>
-              )}
-            </div>
-          </div>
-        )}
-      </div>
-    )}
+    {proposal && custom.mode === 'act' && <ProposalCard proposal={proposal} text={text}/>}
     <div className="answer-meta">
       <span className="mode-tag">{String(custom.mode)}</span>
       {isRunning && (

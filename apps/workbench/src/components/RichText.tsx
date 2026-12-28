@@ -1,4 +1,4 @@
-import { Children, isValidElement, useEffect, useState, type ReactNode } from 'react';
+import { Children, isValidElement, memo, useEffect, useState, type ReactNode } from 'react';
 import Markdown from 'react-markdown';
 import gfm from 'remark-gfm';
 import highlight from 'highlight.js/lib/core';
@@ -81,9 +81,9 @@ function CodeBlock({ children }: { children?: ReactNode }) {
 }
 
 const plugins = [gfm];
-export function RichText({ text }: { text: string }) {
+export const RichText = memo(function RichText({ text }: { text: string }) {
   return <Markdown skipHtml remarkPlugins={plugins}
     allowedElements={['p','strong','em','del','ul','ol','li','blockquote','pre','code','br','hr',
       'h1','h2','h3','h4','h5','h6','table','thead','tbody','th','tr','td']}
     unwrapDisallowed components={{ pre: CodeBlock }}>{text}</Markdown>;
-}
+});
