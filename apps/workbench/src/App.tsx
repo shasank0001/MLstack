@@ -2030,7 +2030,9 @@ function WorkspaceStage({
             setInspectionRequest({ target: 'comparison' });
             setCompareBaselineId(baseId);
             setCompareCandidateId(candId);
-            handleRunCompare([baseId], [candId], compareAggregation);
+            // Representative runs use the same aggregation as the Morning Summary.
+            setCompareAggregation('final');
+            handleRunCompare([baseId], [candId], 'final');
           }}
           onPrepareApplyRun={(sid, runId) => handlePrepare(() => prepareApplyStudyRun(sid, runId))}
           onFetchStudyReportHtml={(sid, signal) => api.fetchStudyReportHtml(sid, signal)}

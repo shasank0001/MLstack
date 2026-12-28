@@ -44,7 +44,7 @@ test('run browser finds exact seeds, restores hidden selections and navigates wi
     await click('Back to runs');
     assert.equal(document.activeElement, browser.querySelector('[aria-current=true]'));
     await click('Choose runs to compare');
-    assert.equal(env.host.querySelector('details[open] select'), document.activeElement);
+    assert.equal(env.host.querySelector('[aria-label="Search comparison runs"]'), document.activeElement);
     await click('Swap runs');
     assert.deepEqual(changes, ['base:r2', 'candidate:r1']);
     const rows = () => [...browser.querySelectorAll<HTMLButtonElement>('.run-list-row')];
@@ -69,7 +69,11 @@ test('run browser finds exact seeds, restores hidden selections and navigates wi
     assert.equal(candidate.value, 'r2');
     assert.equal(rows().length, 3);
     assert.deepEqual(changes, ['base:r2', 'candidate:r1']);
-    await narrow('');
+    await act(async () => {
+      comparison.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    assert.equal(comparison.value, '');
+    assert.ok(comparison.closest('details')?.open);
     assert.equal(candidate.options.length, 4);
     await type('loss seed:1');
     assert.equal(rows().length, 1);

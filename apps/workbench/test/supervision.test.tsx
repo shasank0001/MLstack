@@ -535,6 +535,12 @@ test('Sprint 16 UI (4): morning summary renders full metrics/caveats/honest miss
     assert.match(explanation(), /Baseline unknown · Candidate unknown/);
     assert.match(explanation(), /One matched seed/);
     assert.match(explanation(), /Requires at least two matched seed pairs/);
+    const previousCandidate = fullDecision.report.recommended_run;
+    fullDecision.report.recommended_run = null;
+    await renderRecommendation();
+    assert.match(explanation(), /No candidate recommended/);
+    assert.doesNotMatch(explanation(), /Candidate unknown/);
+    fullDecision.report.recommended_run = previousCandidate;
     const originalComparison = fullDecision.report.comparison;
     fullDecision.report.comparison = { ...originalComparison!, n: 8, paired: false,
       bootstrap_ci: { lower: 0, upper: 0.45, level: 0.9 } };

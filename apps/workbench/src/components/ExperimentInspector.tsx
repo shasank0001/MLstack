@@ -989,7 +989,7 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
   function chooseComparison() {
     if (!advanced.current) return;
     advanced.current.open = true;
-    advanced.current.querySelector('select')?.focus({ preventScroll: true });
+    advanced.current.querySelector<HTMLInputElement>('input[type="search"]')?.focus({ preventScroll: true });
     comparisonPanel.current?.scrollIntoView?.({ block: 'start' });
   }
   function backToRuns() {
@@ -1368,7 +1368,13 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
             <div className="comparison-search">
               <input type="search" aria-label="Search comparison runs"
                 aria-keyshortcuts="Control+f Meta+f" title="Search comparison runs (Ctrl+F)" placeholder="Filter by name, ID, seed:1 or epoch:2"
-                value={comparisonQuery} onChange={event => setComparisonQuery(event.target.value)}/>
+                value={comparisonQuery} onChange={event => setComparisonQuery(event.target.value)}
+                onKeyDown={event => {
+                  if (event.key !== 'Escape' || event.nativeEvent.isComposing || !comparisonQuery) return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  setComparisonQuery('');
+                }}/>
               <small role="status">{choices.length} of {runs.length} runs</small>
             </div>
             <div className="compare-controls">
@@ -1453,7 +1459,7 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
               <div className="comparison-context">
                 <span className={`badge ${cmp.compatibility !== 'comparable' ? statusBadgeClass(cmp.compatibility)
                   : cmp.comparability_tier === 'strict_matched' ? 'badge-ok' : 'badge-warn'}`}>
-                  {humanizeComparability(cmp.compatibility === 'comparable' ? cmp.comparability_tier : cmp.compatibility)}
+                  {humanizeComparability(cmp.compatibility === 'comparable' && cmp.comparability_tier ? cmp.comparability_tier : cmp.compatibility)}
                 </span>
                 <span>n={cmp.n_baseline} vs {cmp.n_candidate} · {cmp.paired ? 'paired' : 'unpaired'}</span>
               </div>

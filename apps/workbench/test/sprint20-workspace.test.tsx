@@ -147,6 +147,7 @@ test('Sprint 20 (1): Study-first navigation opens Study dashboard with 0 chat th
   const env = installDom();
   const sseUrls: string[] = [];
   let navigationCalls = 0;
+  const comparisons: string[] = [];
 
   class MockEventSource {
     static instances: MockEventSource[] = [];
@@ -215,10 +216,19 @@ test('Sprint 20 (1): Study-first navigation opens Study dashboard with 0 chat th
         const sid = url.includes('study-2') ? 'study-2' : 'study-1';
         return Response.json({ report: { study_id: sid, metric: 'val_loss', direction: 'minimize', epochs: [] }, jobs: [] });
       }
-      if (url.includes('/decision')) return Response.json({ report: null, patch: null });
+      if (url.includes('/decision')) {
+        const run = { metric: 'val_loss', direction: 'minimize', provenance: 'managed', protocol_epoch: 1 };
+        return Response.json({ report: url.includes('study-2') ? {
+          study_id: 'study-2', protocol_epoch: 1, runs_total: 2, runs_completed: 2, runs_failed: 0, runs_cancelled: 0,
+          baseline_run: { ...run, id: 'run-base', name: 'Baseline', value: 0.5 },
+          recommended_run: { ...run, id: 'run-new', name: 'Candidate', value: 0.25, delta_vs_baseline: -0.25 },
+          caveats: [], markdown: 'Summary',
+        } : null, patch: null });
+      }
       if (url.includes('/compare?')) {
-        assert.match(url, /baseline=run-base&candidate=run-new&study=study-2/);
-        return Response.json({ compatibility: 'comparable', delta: -0.25 });
+        comparisons.push(url);
+        return Response.json({ compatibility: 'comparable', delta: -0.25, reasons: [], warnings: [],
+          metric: 'val_loss', direction: 'minimize', aggregation_point: 'final', protocol_epoch: 1 });
       }
       if (url.includes('/runs')) {
         const runs = url.includes('study-2') ? [
@@ -276,6 +286,21 @@ test('Sprint 20 (1): Study-first navigation opens Study dashboard with 0 chat th
     assert.ok(navigationCalls >= 1, 'Switching studies must invoke POST /api/navigation');
     assert.match(env.host.querySelector('.study-header')?.textContent ?? '', /Ablation Study/);
     assert.ok(sseUrls.some(u => u.includes('study=study-2') && !u.includes('thread_id=')));
+    const click = async (label: string) => act(async () => {
+      [...env.host.querySelectorAll('button')].find(b => b.textContent?.trim() === label)!.click();
+    });
+    await click('Monitor');
+    const aggregation = () => env.host.querySelector<HTMLSelectElement>('[aria-label="Comparison aggregation"]')!;
+    await act(async () => {
+      aggregation().value = 'best';
+      aggregation().dispatchEvent(new env.dom.window.Event('change', { bubbles: true }));
+    });
+    assert.equal(aggregation().value, 'best');
+    await click('Review');
+    await click('Compare representative run');
+    assert.match(comparisons[0]!, /baseline=run-base&candidate=run-new&aggregation=final&study=study-2/);
+    assert.equal(aggregation().value, 'final');
+    assert.equal(env.host.querySelector('.comparison-context .badge')?.textContent, 'Comparable');
   } finally {
     await act(async () => root.unmount());
     env.restore();

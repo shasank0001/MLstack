@@ -415,7 +415,8 @@ export const EvidenceAndDecision: React.FC<EvidenceAndDecisionProps> = ({
             <summary>How to read this comparison</summary>
             <dl>
               <dt>Protocol epochs</dt>
-              <dd>Baseline {baseline?.protocol_epoch ?? 'unknown'} · Candidate {recommended?.protocol_epoch ?? 'unknown'}</dd>
+              <dd>Baseline {baseline?.protocol_epoch ?? 'unknown'} · {recommended
+                ? `Candidate ${recommended.protocol_epoch ?? 'unknown'}` : 'No candidate recommended'}</dd>
               <dt>Seeds</dt>
               <dd>{comparison.paired == null ? 'Pairing not reported.' : comparison.paired
                 ? comparison.n === 1 ? 'One matched seed. A single pair cannot show variation across seeds.'
