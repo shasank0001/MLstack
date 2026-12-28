@@ -13,6 +13,7 @@ import type {
   ChatPanelProps,
 } from '../types.js';
 import { reviewText } from '../approval-review.js';
+import { ConversationFind } from './ConversationFind.js';
 import { ConfirmModal } from './ConfirmModal.js';
 import { EditPermissionPrompt } from './EditPermissionPrompt.js';
 import { MemoryPicker } from './MemoryPicker.js';
@@ -378,6 +379,7 @@ export default function AgentChat(props: ChatPanelProps) {
   const attachmentsRef = useRef<PendingAttachment[]>([]);
   attachmentsRef.current = attachments;
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const feedRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
     const el = textareaRef.current;
@@ -605,6 +607,7 @@ export default function AgentChat(props: ChatPanelProps) {
           {acpMode === 'mock' ? 'Offline mock' : !effectiveAvailable ? `${providerLabel} · ${activeProvider?.authState === 'auth_required' ? 'sign in required' : 'offline'}`
             : connected ? `${providerLabel} · active` : busy ? 'Connecting…' : `${providerLabel} · ${idleStatusSuffix}`}
         </span>
+        {messages.length > 0 && <ConversationFind viewport={feedRef}/>}
       </div>
       {(!props.workspace || acpMode !== 'mock') && <small className="acp-detail">{effectiveDetail} {acpMode !== 'mock' && <>
         <button type="button" disabled={busy || checking} onClick={() => void runVerifyConnection()}>
@@ -638,7 +641,7 @@ export default function AgentChat(props: ChatPanelProps) {
           }}
         />
       )}
-      <ThreadPrimitive.Viewport className="conversation-feed" aria-live="polite" aria-relevant="additions text">
+      <ThreadPrimitive.Viewport ref={feedRef} className="conversation-feed" aria-live="polite" aria-relevant="additions text">
         {!messages.length && <div className="intro">
           {props.workspace && props.onboarding ? <>
             <strong>Explore this repository</strong>

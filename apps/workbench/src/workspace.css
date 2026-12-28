@@ -3551,3 +3551,42 @@
   color: var(--accent-fg);
   background: var(--accent);
 }
+
+.conversation-header .agent-pill { margin-left: auto; }
+
+.conversation-find {
+  flex: 1 0 100%;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.version-a .conversation-find input {
+  min-width: 0;
+  flex: 1;
+  height: 30px;
+}
+
+.version-a .conversation-find button {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+}
+
+.conversation-find [role="status"] {
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+}
+
+@supports not selector(::highlight(conversation-match)) {
+  .conversation article[data-find-current] {
+    outline: 1px solid var(--accent);
+    outline-offset: -1px;
+  }
+}
+
+::highlight(conversation-match) {
+  background-color: var(--accent);
+  color: var(--accent-fg);
+}
