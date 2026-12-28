@@ -865,11 +865,14 @@ function WorkspaceStage({
     if (evidenceTab === 'diff' && !options?.fullDiff) {
       setFullDiffRequestedRunId(null);
     }
-    setRunEvidence(
-      prevSameRunDiff
-        ? { ...beginRunEvidenceLoad(originStudyId, targetRunId), diff: prevSameRunDiff }
-        : beginRunEvidenceLoad(originStudyId, targetRunId),
-    );
+    const previousLogs = evidenceTab === 'logs'
+      ? resolveRunEvidenceForSelection(runEvidenceRef.current, originStudyId, targetRunId).logs
+      : null;
+    setRunEvidence({
+      ...beginRunEvidenceLoad(originStudyId, targetRunId),
+      diff: prevSameRunDiff,
+      logs: previousLogs,
+    });
 
     let diff = null;
     let logs = null;

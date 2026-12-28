@@ -3488,3 +3488,66 @@
 .auto-recovery li > span { flex: 1 1 260px; min-width: 0; }
 .auto-recovery li button, .recovery-prepared code { overflow-wrap: anywhere; white-space: normal; }
 .auto-recovery small { color: var(--text-secondary); }
+
+/* Run evidence */
+.run-logs {
+  min-width: 0;
+  margin-top: 12px;
+}
+
+.log-tools, .log-find, .log-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.log-find {
+  flex: 1 1 260px;
+  min-width: 0;
+}
+
+.version-a .log-find input {
+  flex: 1;
+  min-width: 72px;
+  height: 30px;
+}
+
+.log-find small, .log-label small {
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.log-streams {
+  max-height: min(52dvh, 620px);
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+
+.log-streams pre { max-height: none; }
+.log-label strong { color: var(--text); font-size: 13px; }
+
+.log-label {
+  min-height: 32px;
+  margin-top: 10px;
+}
+
+.log-label button { margin-left: auto; }
+.log-label .log-truncated { color: var(--warn-text); }
+.run-logs p { margin: 0; overflow-wrap: anywhere; }
+.run-logs [role="alert"] { color: var(--danger-text); }
+
+.run-logs pre[data-wrap="true"] {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.run-logs mark {
+  color: var(--warn-text);
+  background: var(--warn-tint);
+}
+
+.run-logs mark[aria-current] {
+  color: var(--accent-fg);
+  background: var(--accent);
+}

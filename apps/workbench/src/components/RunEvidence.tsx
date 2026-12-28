@@ -1,6 +1,7 @@
 import React from 'react';
 import { Tabs } from '@base-ui/react/tabs';
 import type { ResolvedRunEvidenceView } from '../state.js';
+import { RunLogs } from './RunLogs.js';
 import { DiffView } from './DiffView.js';
 import { EmptyState } from './ui/PanelState.js';
 
@@ -72,27 +73,9 @@ export function RunEvidence({
       </div>
       <Tabs.Panel value="metrics" keepMounted>{metrics}</Tabs.Panel>
       {tab === 'logs' && <Tabs.Panel value="logs">
-        {evidence.loading ? <p className="muted" role="status">Loading logs for {runId}…</p> :
-          evidence.logsError || !logs ? unavailable('logs', evidence.logsError) : (
-            <>
-              <button type="button" className="btn-compact" onClick={onRefresh}>Refresh logs</button>
-              {(['stdout', 'stderr', 'supervisor'] as const).map(stream => {
-                const log = logs[stream];
-                if (!log || (stream === 'supervisor' && !log.text && !log.error)) return null;
-                const bytes = log.bytes ?? log.size_bytes;
-                return (
-                  <div key={stream}>
-                    <div className="muted" style={{ marginBlock: 4 }}>
-                      {stream} (tail) · {runId}
-                      {log.truncated ? ' · truncated' : ''}
-                      {bytes !== undefined ? ` · ${bytes} B` : ''}
-                    </div>
-                    <pre className="diff-box">{log.error ? `Log unavailable: ${log.error}` : log.text || '(empty)'}</pre>
-                  </div>
-                );
-              })}
-            </>
-          )}
+        {evidence.loading && !logs ? <p className="muted" role="status">Loading logs for {runId}…</p> :
+          evidence.logsError || !logs ? unavailable('logs', evidence.logsError) :
+            <RunLogs key={runId} logs={logs} loading={evidence.loading} onRefresh={onRefresh}/>}
       </Tabs.Panel>}
       {tab === 'diff' && <Tabs.Panel value="diff">
         {evidence.loading && !diff ? <p className="muted" role="status">Loading evidence diff for {runId}…</p> :
