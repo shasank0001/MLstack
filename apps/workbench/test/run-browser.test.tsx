@@ -117,11 +117,12 @@ test('overview filters the browser without reordering its highlights or leaking 
   }));
   const noop = () => {};
   try {
-    await act(async () => root.render(<ExperimentInspector studyId="study" runs={runs} selectedRunId={null}
+    await act(async () => root.render(<ExperimentInspector inspectionRequest={{ target: "overview" }} studyId="study" runs={runs} selectedRunId={null}
       baselineRunId="r2" recommendedRunId="r3" runDetailState={createEmptyRunDetailState()}
       comparisonState={createEmptyComparisonState()} compareBaselineId="" compareCandidateId="" compareAggregation="final"
       onSelectRun={id => selected.push(id)} onRefreshRun={noop} onCompareBaselineChange={noop}
       onCompareCandidateChange={noop} onCompareAggregationChange={noop} onRunCompare={noop}/>));
+    assert.equal(document.activeElement, env.host.querySelector(".run-inspection"));
     const overview = env.host.querySelector('.run-overview')!;
     assert.match(overview.textContent!, /loss = 0/);
     assert.match(overview.textContent!, /Protected test/);

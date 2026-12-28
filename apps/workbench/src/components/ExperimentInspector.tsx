@@ -52,7 +52,7 @@ function ComparisonPicker({ label, choices, selected, onChange }: {
 }
 
 export interface ExperimentInspectorProps {
-  inspectionRef?: React.Ref<HTMLElement>;
+  inspectionRequest?: { target: 'run' | 'overview' | 'comparison' } | null;
   slotPool?: SlotPoolStatus;
   projectId?: string | null;
   projectRoot?: string | null;
@@ -881,7 +881,7 @@ const RunDetailView: React.FC<{
 };
 
 export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
-  inspectionRef,
+  inspectionRequest,
   slotPool,
   projectId = null,
   projectRoot = null,
@@ -978,6 +978,13 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
     compareBaselineId !== compareCandidateId;
 
   const comparisonPanel = React.useRef<HTMLDivElement>(null);
+  const inspectionRef = React.useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (!inspectionRequest) return;
+    const node = inspectionRequest.target === 'comparison' ? comparisonPanel.current : inspectionRef.current;
+    if (inspectionRequest.target === 'overview') node?.focus({ preventScroll: true });
+    node?.scrollIntoView?.({ block: 'start' });
+  }, [inspectionRequest]);
   const advanced = React.useRef<HTMLDetailsElement>(null);
   function chooseComparison() {
     if (!advanced.current) return;

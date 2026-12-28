@@ -7,12 +7,11 @@ import { getResolvedApiBaseUrl, projectApi, request } from './api.js';
 import { OpenInIdeButton } from './components/OpenInIdeButton.js';
 import { AutoActivity } from './components/AutoActivity.js';
 import { AutoModeBar } from './components/AutoModeBar.js';
-import { EvidenceAndDecision } from './components/EvidenceAndDecision.js';
 import type { RunEvidenceTab } from './components/RunEvidence.js';
+import type { ExperimentInspectorProps } from './components/ExperimentInspector.js';
 import { ReplicationPlan } from './components/ReplicationPlan.js';
 import { ComparisonMetrics } from './components/ComparisonMetrics.js';
 import { RunLaunch } from './components/RunLaunch.js';
-import { ExperimentInspector } from './components/ExperimentInspector.js';
 import { ReadinessCard } from './components/ReadinessCard.js';
 import { RecoveryBanner } from './components/RecoveryBanner.js';
 import { ErrorBoundary } from './components/ui/ErrorBoundary.js';
@@ -122,6 +121,12 @@ function createTurnId(): string {
   return `turn-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`;
 }
 
+const ExperimentInspector = React.lazy(async () => ({
+  default: (await import('./components/ExperimentInspector.js')).ExperimentInspector,
+}));
+const EvidenceAndDecision = React.lazy(async () => ({
+  default: (await import('./components/EvidenceAndDecision.js')).EvidenceAndDecision,
+}));
 const StudyCharts = React.lazy(() => import('./components/ChartsAndTree.js'));
 const AgentChat = React.lazy(() => import('./components/AgentChat.js'));
 
@@ -1580,22 +1585,23 @@ function WorkspaceStage({
   const interactive = hasStudy && !remoteMonitor && selectedStudy?.mode === 'interactive' && selectedStudy.status === 'active';
   const resolvedProjectRoot = health?.project ?? projectRoot ?? null;
 
-  const evidenceAnchor = useRef<HTMLElement>(null);
+  // Deliver navigation on mount even when the inspector bundle is still loading.
+  const [inspectionRequest, setInspectionRequest] = useState<ExperimentInspectorProps['inspectionRequest']>(null);
+  useEffect(() => {
+    if (!inspectorVisible) setInspectionRequest(null);
+  }, [inspectorVisible]);
   const reviewAnchor = useRef<HTMLDivElement>(null);
   const inspect = useCallback((id: string, evidenceTab?: RunEvidenceTab) => {
     handleSelectRun(id);
     if (evidenceTab) changeRunEvidenceTab(evidenceTab);
     open('Runs');
-    requestAnimationFrame(() => evidenceAnchor.current?.scrollIntoView?.({ block: 'start' }));
+    setInspectionRequest({ target: 'run' });
   }, [handleSelectRun, changeRunEvidenceTab, open]);
 
   const showRunOverview = useCallback(() => {
     handleSelectRun(null);
     open('Runs');
-    requestAnimationFrame(() => {
-      evidenceAnchor.current?.focus({ preventScroll: true });
-      evidenceAnchor.current?.scrollIntoView?.({ block: 'start' });
-    });
+    setInspectionRequest({ target: 'overview' });
   }, [handleSelectRun, open]);
 
   // Keep the palette action stable as project overviews refresh in the sidebar.
@@ -1911,8 +1917,9 @@ function WorkspaceStage({
 
       {page === 'Runs' && (
       <ErrorBoundary title="Experiment Inspector" resetKey={selectedStudyId}>
+        <React.Suspense fallback={<LoadingState label="Loading run inspector…" />}>
         <ExperimentInspector
-          inspectionRef={evidenceAnchor}
+          inspectionRequest={inspectionRequest}
           slotPool={status?.slot_pool}
           projectId={projectId}
           projectRoot={resolvedProjectRoot}
@@ -1977,6 +1984,7 @@ function WorkspaceStage({
           onCompareAggregationChange={handleCompareAggregationChange}
           onRunCompare={handleRunCompare}
         />
+        </React.Suspense>
       </ErrorBoundary>
       )}
 
@@ -1993,6 +2001,7 @@ function WorkspaceStage({
       <>
       <div ref={reviewAnchor} className="evidence-anchor" />
       <ErrorBoundary title="Evidence & Decision Report" resetKey={`${selectedStudyId}:${selectedRunId ?? ''}`}>
+        <React.Suspense fallback={<LoadingState label="Loading evidence report…" />}>
         <EvidenceAndDecision
           replication={!remoteMonitor && !runsError && (
             <ReplicationPlan runs={runs} studyId={selectedStudyId} baselineId={baselineRunId}
@@ -2016,6 +2025,7 @@ function WorkspaceStage({
           }
           onCompareRuns={(baseId, candId) => {
             open('Runs');
+            setInspectionRequest({ target: 'comparison' });
             setCompareBaselineId(baseId);
             setCompareCandidateId(candId);
             handleRunCompare([baseId], [candId], compareAggregation);
@@ -2036,6 +2046,7 @@ function WorkspaceStage({
             return outcome.ok ? (outcome.value.result ?? null) : null;
           }}
         />
+        </React.Suspense>
       </ErrorBoundary>
       </>
       )}
