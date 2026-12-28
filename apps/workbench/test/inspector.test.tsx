@@ -676,8 +676,12 @@ test('Version A Experiment Inspector streams sparse steps without overlapping po
     assert.match(host.textContent!, /3 samples/);
     assert.equal(scheduledPolls.filter(p => !p.cleared).length, 0, 'Polling must cease after terminal response');
 
-    // Leave Monitor view: must never call /cancel.
-    await clickButton(b => b.textContent?.trim() === 'Chat', 'Chat');
+    // Reselecting the current thread returns to the mounted composer without cancelling the job.
+    const composer = host.querySelector('.main-grid:not(.study-main)')!;
+    assert.ok(composer.hasAttribute('hidden'));
+    await clickButton(b => b.matches('.entry[aria-current="true"]'), 'current conversation');
+    assert.equal(host.querySelector('.main-grid'), composer);
+    assert.equal(composer.hasAttribute('hidden'), false);
     assert.equal(cancelCalls, 0);
   } finally {
     globalThis.fetch = originalFetch;

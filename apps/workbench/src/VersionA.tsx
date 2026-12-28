@@ -912,11 +912,13 @@ export function VersionA({
   const navigate = useCallback((id: string, overview?: Overview, threadId?: string) => {
     if (id === project && activeThread && (!threadId || threadId === activeThread.id) &&
         overview?.threads.some(item => item.id === activeThread.id && item.study_id === activeThread.study_id)) {
+      // Restore the mounted composer without replacing its draft or pending files.
+      if (threadId) workspacePalette?.actions.find(action => action.id === 'ws:chat')?.onSelect();
       if (window.innerWidth < 760) setMobileHidden(true);
       return;
     }
     void select(id, overview, threadId);
-  }, [activeThread, project, select]);
+  }, [activeThread, project, select, workspacePalette]);
 
   const projects = registry?.projects ?? [];
   const duplicateNames = useMemo(() => {
