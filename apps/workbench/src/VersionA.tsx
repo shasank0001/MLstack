@@ -26,7 +26,7 @@ import { CommandPalette, type CommandPaletteItem } from './components/ui/Command
 import {
   buildAutonomousConfigFromForm,
   DEFAULT_STRUCTURED_STUDY_DRAFT,
-  hydrateStructuredDraftFromConfig,
+  checkStructuredConversion,
   parseAdvancedStudyConfigJson,
   type StructuredStudyFormDraft,
 } from './onboarding-logic.js';
@@ -110,10 +110,8 @@ function ActionForm({ dialog, overview, submit, cancel }: {
   const [advancedJson, setAdvancedJson] = useState(false);
   const [studyDraft, setStudyDraft] = useState<StructuredStudyFormDraft>(DEFAULT_STRUCTURED_STUDY_DRAFT);
   const [studyExtraFields, setStudyExtraFields] = useState<Record<string, unknown>>({});
-  const [configJson, setConfigJson] = useState(() => {
-    const built = buildAutonomousConfigFromForm(DEFAULT_STRUCTURED_STUDY_DRAFT);
-    return built.ok ? JSON.stringify(built.config, null, 2) : '{}';
-  });
+  const [configJson, setConfigJson] = useState('');
+  const [conversionError, setConversionError] = useState('');
   const [rootPath, setRootPath] = useState(project?.root ?? '');
 
   useEffect(() => {
@@ -126,18 +124,26 @@ function ActionForm({ dialog, overview, submit, cancel }: {
     setError('');
     if (!advancedJson) {
       const built = buildAutonomousConfigFromForm(studyDraft, studyExtraFields);
-      if (built.ok) {
-        setConfigJson(JSON.stringify(built.config, null, 2));
+      if (!built.ok) {
+        setConversionError(built.errors.join(' '));
+        return;
       }
+      setConversionError('');
+      setConfigJson(JSON.stringify(built.config, null, 2));
       setAdvancedJson(true);
       return;
     }
     const parsed = parseAdvancedStudyConfigJson(configJson);
     if (!parsed.ok) {
-      setError(parsed.error);
+      setConversionError(parsed.error);
       return;
     }
-    const hydrated = hydrateStructuredDraftFromConfig(parsed.config);
+    const hydrated = checkStructuredConversion(parsed.config);
+    if (!hydrated.ok) {
+      setConversionError(hydrated.error);
+      return;
+    }
+    setConversionError('');
     setStudyDraft(hydrated.draft);
     setStudyExtraFields(hydrated.extraFields);
     setAdvancedJson(false);
@@ -165,6 +171,7 @@ function ActionForm({ dialog, overview, submit, cancel }: {
     field: K,
     value: StructuredStudyFormDraft[K],
   ) => {
+    setConversionError('');
     setStudyDraft(prev => ({ ...prev, [field]: value }));
   };
 
@@ -256,13 +263,15 @@ function ActionForm({ dialog, overview, submit, cancel }: {
                 {advancedJson ? 'Structured form' : 'Advanced JSON'}
               </button>
             </div>
+            {conversionError && <div role="alert">{conversionError}</div>}
             {advancedJson ? (
               <label>Study contract JSON
                 <textarea
                   name="config"
                   rows={9}
                   value={configJson}
-                  onChange={e => setConfigJson(e.target.value)}
+                  onChange={e => { setConfigJson(e.target.value); setConversionError(''); }}
+                  spellCheck={false}
                   className="mono"
                   required
                 />

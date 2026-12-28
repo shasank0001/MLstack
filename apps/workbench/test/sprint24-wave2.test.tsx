@@ -2,7 +2,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
 import React, { act } from 'react';
-import { createRoot } from 'react-dom/client';
 import { ProviderSetupPanel } from '../src/components/ProviderSetupPanel.js';
 import AgentChat from '../src/components/AgentChat.js';
 import { RecoveryBanner } from '../src/components/RecoveryBanner.js';
@@ -14,6 +13,7 @@ import {
   buildAutonomousConfigFromForm,
   DEFAULT_STRUCTURED_STUDY_DRAFT,
   deriveOnboardingChecklist,
+  checkStructuredConversion,
   hydrateStructuredDraftFromConfig,
   parseAdvancedStudyConfigJson,
 } from '../src/onboarding-logic.js';
@@ -70,6 +70,7 @@ function setupDom() {
 test('Sprint 24 Wave 2 (1): ProviderSetupPanel displays 3 honest stages, copyable verified CLI command, and triggers Verify/Retry', async () => {
   const dom = setupDom();
   const host = dom.window.document.getElementById('root')!;
+  const { createRoot } = await import('react-dom/client');
   const root = createRoot(host);
   let verifiedId: string | null = null;
 
@@ -171,6 +172,7 @@ test('Sprint 24 Wave 2 (1): ProviderSetupPanel displays 3 honest stages, copyabl
 test('Sprint 24 Wave 2 (2): AgentChat auth_required alert never hardcodes agy for Claude/Codex/Mistral Vibe', async () => {
   const dom = setupDom();
   const host = dom.window.document.getElementById('root')!;
+  const { createRoot } = await import('react-dom/client');
   const root = createRoot(host);
   let verifyCalls = 0;
 
@@ -329,6 +331,7 @@ test('Sprint 24 Wave 2 (3): onboarding-logic enforces 6 honest steps and structu
   // Render OnboardingChecklist & VersionA New study structured form
   const dom = setupDom();
   const host = dom.window.document.getElementById('root')!;
+  const { createRoot } = await import('react-dom/client');
   const root = createRoot(host);
   const prevFetch = globalThis.fetch;
   let postedBody: Record<string, unknown> | null = null;
@@ -380,10 +383,34 @@ test('Sprint 24 Wave 2 (3): onboarding-logic enforces 6 honest steps and structu
 
     // Toggle to Advanced JSON and back
     const advBtn = [...host.querySelectorAll<HTMLButtonElement>('dialog button')].find(b => b.textContent?.trim() === 'Advanced JSON')!;
+    const command = host.querySelector<HTMLInputElement>('dialog input[placeholder="python3 train.py"]')!;
+    const editCommand = async (value: string) => act(async () => {
+      Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!.call(command, value);
+      command.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    });
+    await editCommand('python3 "unfinished');
+    await act(async () => advBtn.click());
+    assert.equal(command.isConnected, true);
+    assert.equal(command.value, 'python3 "unfinished');
+    assert.ok(host.querySelector('.structured-study-form [role="alert"]'));
+    await editCommand('python3 train.py');
     await act(async () => advBtn.click());
     const jsonBox = host.querySelector<HTMLTextAreaElement>('dialog textarea[name="config"]')!;
     assert.ok(jsonBox && jsonBox.value.includes('command_template'));
+    const originalJson = jsonBox.value;
+    const editJson = async (value: string) => act(async () => {
+      Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype, 'value')!.set!.call(jsonBox, value);
+      jsonBox.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    });
+    const custom = JSON.stringify({ ...JSON.parse(originalJson), mutable_paths: ['a,b.py'] });
+    await editJson(custom);
     await act(async () => advBtn.click());
+    assert.equal(jsonBox.isConnected, true);
+    assert.equal(jsonBox.value, custom);
+    assert.match(host.querySelector('.structured-study-form [role="alert"]')!.textContent!, /mutable_paths/);
+    await editJson(originalJson);
+    await act(async () => advBtn.click());
+    assert.equal(jsonBox.isConnected, false);
 
     const form = host.querySelector('dialog form')!;
     await act(async () => {
@@ -403,6 +430,7 @@ test('Sprint 24 Wave 2 (3): onboarding-logic enforces 6 honest steps and structu
 test('Sprint 24 Wave 2 (4): PageEmptyState/PageEmptyTile, ExperimentInspector Resume live refresh, run evidence retries, and RecoveryBanner work cleanly', async () => {
   const dom = setupDom();
   const host = dom.window.document.getElementById('root')!;
+  const { createRoot } = await import('react-dom/client');
   const root = createRoot(host);
   let openedStudy = '';
   let refreshedRun = 0;
@@ -554,4 +582,17 @@ test('Sprint 24 Wave 2 (4): PageEmptyState/PageEmptyTile, ExperimentInspector Re
     await act(async () => root.unmount());
     dom.window.close();
   }
+});
+
+test('structured conversion respects absent metrics and nested extensions regardless of key order', () => {
+  const built = buildAutonomousConfigFromForm({ ...DEFAULT_STRUCTURED_STUDY_DRAFT, metric: '' });
+  assert.ok(built.ok);
+  const config = { ...built.config, sandbox: { mode: 'required', extra: { enabled: true } },
+    protocol: { split: 'validation', evaluation: 'acc', dataset: 'demo' } };
+  const result = checkStructuredConversion(config);
+  assert.ok(result.ok);
+  assert.equal(result.draft.metric, '');
+  assert.deepEqual(result.extraFields.sandbox, { extra: { enabled: true } });
+  assert.equal(checkStructuredConversion({ ...config, protocol: { ...config.protocol, extra: true } }).ok, false);
+  assert.equal(checkStructuredConversion({ ...config, sandbox: { mode: 'unknown' } }).ok, false);
 });

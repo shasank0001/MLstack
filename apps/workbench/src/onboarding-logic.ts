@@ -486,7 +486,7 @@ export function hydrateStructuredDraftFromConfig(config: Record<string, unknown>
       evalCommandTemplate: Array.isArray(config.eval_command_template)
         ? formatCommandTokens(config.eval_command_template.filter((x): x is string => typeof x === 'string'))
         : '',
-      metric: typeof config.metric === 'string' ? config.metric : DEFAULT_STRUCTURED_STUDY_DRAFT.metric,
+      metric: typeof config.metric === 'string' ? config.metric : '',
       direction,
       dataset: typeof proto?.dataset === 'string' ? proto.dataset : '',
       split: typeof proto?.split === 'string' ? proto.split : '',
@@ -522,6 +522,29 @@ export function hydrateStructuredDraftFromConfig(config: Record<string, unknown>
     },
     extraFields,
   };
+}
+
+// Compare the serialized contract before leaving JSON. The structured editor
+// supplies defaults and normalizes lists, which can change an explicit contract.
+export function checkStructuredConversion(config: Record<string, unknown>) {
+  const { draft, extraFields } = hydrateStructuredDraftFromConfig(config);
+  const rebuilt = buildAutonomousConfigFromForm(draft, extraFields);
+  if (!rebuilt.ok) return { ok: false, error: rebuilt.errors.join(' ') } as const;
+  const fields = new Set([...Object.keys(config), ...Object.keys(rebuilt.config)]);
+  const changed = [...fields].filter(key => {
+    const before = config[key];
+    const after = rebuilt.config[key];
+    if (before === after) return false;
+    if (!before || !after || typeof before !== 'object' || typeof after !== 'object'
+        || Array.isArray(before) !== Array.isArray(after)) return true;
+    // Only the first level of protocol, sandbox and array fields is reconstructed.
+    return Object.keys(before).length !== Object.keys(after).length ||
+      Object.entries(before).some(([name, value]) => !Object.hasOwn(after, name) || Reflect.get(after, name) !== value);
+  });
+  if (changed.length) {
+    return { ok: false, error: `Switching to the structured form would change ${changed.join(', ')}. Keep editing JSON or adjust these fields first.` } as const;
+  }
+  return { ok: true, draft, extraFields } as const;
 }
 
 export function parseAdvancedStudyConfigJson(raw: string):
