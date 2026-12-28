@@ -1055,6 +1055,7 @@ export interface StudyOverviewItem {
 }
 
 export interface PaletteWorkspaceAction {
+  runFilters?: Pick<RunListItem, 'seed' | 'protocol_epoch'>;
   id: string;
   category: 'Runs' | 'Navigation' | 'Appearance';
   title: string;

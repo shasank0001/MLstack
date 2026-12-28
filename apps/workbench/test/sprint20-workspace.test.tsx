@@ -808,6 +808,7 @@ test('command search matches across fields, scopes results and keeps the active 
       { id: 'study', category: 'Studies', title: 'CIFAR sweep', onSelect: () => {} },
       ...Array.from({ length: 32 }, (_, i) => ({
         id: 'run-' + i, category: 'Runs' as const, title: 'CIFAR trial ' + i,
+        runFilters: { seed: i, protocol_epoch: i === 1 ? 2 : 20 },
         subtitle: 'active', keywords: ['metric-' + i], onSelect: () => { selected.push(i); },
       })),
     ]}/>);
@@ -816,6 +817,11 @@ test('command search matches across fields, scopes results and keeps the active 
     await render();
     const input = env.host.querySelector<HTMLInputElement>('input[aria-label="Command palette search"]')!;
     const options = () => env.host.querySelectorAll('[role="option"]');
+    await act(async () => setInputValue(env.dom, input, 'CIFAR seed:1'));
+    assert.equal(options().length, 1);
+    assert.match(options()[0]!.textContent!, /trial 1active/);
+    await act(async () => setInputValue(env.dom, input, 'epoch:2'));
+    assert.equal(options().length, 1);
     await act(async () => setInputValue(env.dom, input, 'metric-31 cifar active'));
     assert.equal(options().length, 1);
     assert.match(options()[0]!.textContent!, /trial 31/);

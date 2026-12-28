@@ -9,7 +9,7 @@ import type {
   RunListItem,
   RunWatchdogEvent,
 } from '../types.js';
-import { groupVisibleRuns, primaryValue } from '../run-groups.js';
+import { groupVisibleRuns, matchesRunTerm, primaryValue } from '../run-groups.js';
 import { ConfirmModal } from './ConfirmModal.js';
 import { RunOverview } from './RunOverview.js';
 import { RunEvidence, type RunEvidenceProps } from './RunEvidence.js';
@@ -24,9 +24,7 @@ function searchRuns(runs: RunListItem[], search: string, baselineRunId: string |
   return runs.filter(run => {
     const fields = [run.id, run.name, run.metric, run.status, run.split_role, run.job_kind, run.seed != null ? `seed ${run.seed}` : '',
       run.id === baselineRunId ? 'baseline' : '', run.id === recommendedRunId ? 'recommended' : ''].join(' ').toLowerCase();
-    return terms.every(term => /^seed:-?\d+$/.test(term)
-      ? run.seed === Number(term.slice(5)) : /^epoch:\d+$/.test(term)
-        ? run.protocol_epoch === Number(term.slice(6)) : fields.includes(term));
+    return terms.every(term => matchesRunTerm(term, fields, run));
   });
 }
 

@@ -1,5 +1,11 @@
 import type { RunListItem } from './types.js';
 
+export function matchesRunTerm(term: string, text: string, run: Pick<RunListItem, 'seed' | 'protocol_epoch'>) {
+  if (/^seed:-?\d+$/.test(term)) return run.seed === Number(term.slice(5));
+  if (/^epoch:\d+$/.test(term)) return run.protocol_epoch === Number(term.slice(6));
+  return text.includes(term);
+}
+
 export function primaryValue(run: RunListItem): number | null {
   if (run.split_role && run.split_role !== 'validation') return null;
   const value = run.final_metric?.value ?? run.final_value;

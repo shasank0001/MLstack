@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Autocomplete } from '@base-ui/react/autocomplete';
 import { Dialog } from '@base-ui/react/dialog';
+import { matchesRunTerm } from '../../run-groups.js';
+import type { PaletteWorkspaceAction } from '../../types.js';
 import { Search } from 'lucide-react';
 
 export type CommandPaletteCategory =
@@ -11,13 +13,8 @@ export type CommandPaletteCategory =
   | 'Navigation'
   | 'Appearance';
 
-export interface CommandPaletteItem {
-  id: string;
+export interface CommandPaletteItem extends Omit<PaletteWorkspaceAction, 'category'> {
   category: CommandPaletteCategory;
-  title: string;
-  subtitle?: string;
-  keywords?: string[];
-  onSelect: () => void;
 }
 
 export interface CommandPaletteProps {
@@ -86,7 +83,8 @@ const CommandPaletteContent: React.FC<{
       if (scope === 'all' && !terms.length && item.category === 'Runs' && list.length >= 20) continue;
       if (terms.length) {
         const text = [item.category, item.title, item.subtitle, ...(item.keywords ?? [])].join(' ').toLowerCase();
-        if (!terms.every(term => text.includes(term))) continue;
+        if (!terms.every(term => item.runFilters
+          ? matchesRunTerm(term, text, item.runFilters) : text.includes(term))) continue;
       }
       list.push(item);
       byCategory.set(item.category, list);
@@ -165,7 +163,7 @@ const CommandPaletteContent: React.FC<{
             autoFocus
             type="text"
             aria-label="Command palette search"
-            placeholder={scope === 'all' ? 'Search workspace…' : `Search ${scope.toLowerCase()}…`}
+            placeholder={scope === 'Runs' ? 'Run, seed:1 or epoch:2' : scope === 'all' ? 'Search workspace…' : `Search ${scope.toLowerCase()}…`}
           />
           {categories.length > 0 && (
             <select aria-label="Search category" value={scope} onChange={e => {

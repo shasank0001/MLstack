@@ -1681,14 +1681,16 @@ function WorkspaceStage({
           category: 'Runs',
           title: r.name,
           subtitle: `${r.status}${r.seed == null ? '' : ` · seed ${r.seed}`} · ${r.metric} · epoch ${r.protocol_epoch} · ${r.id}`,
-          keywords: [r.metric, r.id],
+          runFilters: { seed: r.seed, protocol_epoch: r.protocol_epoch },
+          keywords: [r.metric, r.id, r.split_role ?? '', r.job_kind ?? '',
+            r.id === baselineRunId ? 'baseline' : '', r.id === recommendedRunId ? 'recommended' : ''],
           onSelect: () => inspect(r.id),
         });
       }
     }
     onRegisterPaletteActions({ actions });
     return () => onRegisterPaletteActions(null);
-  }, [onRegisterPaletteActions, selectedStudyId, runs, inspect, showRunOverview, refreshAll, open, remoteMonitor]);
+  }, [onRegisterPaletteActions, selectedStudyId, runs, baselineRunId, recommendedRunId, inspect, showRunOverview, refreshAll, open, remoteMonitor]);
 
   const shell = useRef<HTMLDivElement>(null);
 
