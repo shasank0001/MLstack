@@ -12,6 +12,26 @@ Open the command palette with **Ctrl+K** or **Cmd+K** and type the destination n
 - **Auto Mode** keeps intermediate completions from opening Review while the coordinator is working. After an observed stop, Follow run can open Review when training has completed, point to Monitor for outstanding runs, or point to Auto Mode for errors and approval gates. While inspecting details, editing or using another tool, follow the offered link when ready. The stop reason and navigation remain available in Auto Mode and Review.
 - **Review → Morning Summary → Plan replication** appears with a completed training baseline and candidate in the current study. Select the candidate, then copy the request or draft it in an open, writable conversation with an empty composer. Review the text before sending. The request leaves the current mode and baseline unchanged. Branch preparation, approval and apply remain separate.
 
+### Find a conversation or run
+
+Press **Ctrl+Shift+F** to search the sidebar by project path, study, conversation title or ID. Search temporarily expands matching groups and includes archived conversations. Clear the search to restore your collapsed studies.
+
+Use **Ctrl+K** to jump directly to a result. Choose **Runs** in the category menu to see every loaded run in the current study. The unfiltered palette initially shows up to 20 runs. A search such as `accuracy completed` checks all loaded runs and matches words across fields.
+
+In **Chat**, select the magnifier beside the connection status. The counter counts matching messages, including prompts and rendered replies. **Enter** moves forward, **Shift+Enter** moves back and **Escape** closes search. Hover over a prompt or focus its actions to **Copy** or **Reuse text**. Reuse appends text to the current draft and keeps the current mode. Reattach any files you want to send.
+
+### Inspect a long study
+
+1. Open **Monitor → Runs & comparison**. Search for `loss seed:1` to match seed 1 exactly. Combine search with a status filter or sort by name, seed or creation time. Clearing filters reveals a hidden selection without changing the inspected run.
+2. Press **↓** from the search field to focus the first row. Use **↑** and **↓** to move between rows and **Enter** to open a run or expand a group. On narrow screens, **Back to runs** returns to the selected row or the filter if the row is hidden.
+3. Tap the measurement plot or focus it and use the arrow keys to inspect recorded samples. **Home** selects the first sample. **End** or **Escape** returns to the latest. The readout shows the raw measurement alongside the exponential moving average when smoothing is enabled.
+4. In **Logs**, search the loaded tails of stdout, stderr and supervisor output. **Enter** and **Shift+Enter** move between matching lines. **Wrap** controls long lines. **Copy** copies the displayed stream's entire loaded tail, including unmatched lines. Earlier output may be missing when a tail is truncated.
+5. Select **Choose runs to compare** to jump to the comparison form. Use the inspected run for either side or **Swap runs**, then choose **Compare**. These controls only change the comparison inputs. The study baseline stays unchanged.
+
+### Check activity
+
+**Inbox** lists current reviews first. The sidebar count shows alerts received since the Inbox was last closed. **Warnings and errors** filters recent activity while leaving active studies and reviews visible. Activity covers up to 50 alerts from open studies during the page session. Clearing this list or reloading leaves the study history intact.
+
 ### Interactive run proposals
 
 In an active interactive study, choose **Act** and ask for a single run proposal. For example, ask the agent to inspect the training entrypoint and propose one baseline with a fixed seed and timeout. In offline mock sessions, paste a single JSON run spec into Act chat. Adapt the [example](../skills/mlstack-workflows/SKILL.md) to your project first. The mock provider echoes the draft. A confirmed launch still runs the real command.
