@@ -154,6 +154,7 @@ export function App() {
           onToggleNotifications={props.onToggleNotifications}
           onOpenStudyDashboard={props.onOpenStudyDashboard}
           onOpenPalette={props.onOpenPalette}
+          onOpenProviders={props.onOpenProviders}
           onRegisterPaletteActions={props.onRegisterPaletteActions}
           linkedThreads={props.linkedThreads}
           projectStudies={props.projectStudies}
@@ -183,6 +184,7 @@ export function App() {
           notificationsEnabled={props.notificationsEnabled}
           onToggleNotifications={props.onToggleNotifications}
           onOpenPalette={props.onOpenPalette}
+          onOpenProviders={props.onOpenProviders}
           onRegisterPaletteActions={props.onRegisterPaletteActions}
           linkedThreads={props.linkedThreads}
           projectStudies={props.projectStudies}
@@ -217,6 +219,7 @@ interface WorkspaceStageProps {
   onToggleNotifications?: () => void;
   onOpenStudyDashboard?: (studyId: string) => void;
   onOpenPalette?: () => void;
+  onOpenProviders?: () => void;
   onRegisterPaletteActions?: (contribution: WorkspacePaletteContribution | null) => void;
   linkedThreads?: Array<{ id: string; title: string; archived: number; responding: boolean }>;
   projectStudies?: StudyOverviewItem[];
@@ -247,6 +250,7 @@ function WorkspaceStage({
   onToggleNotifications,
   onOpenStudyDashboard,
   onOpenPalette,
+  onOpenProviders,
   onRegisterPaletteActions,
   linkedThreads = [],
   projectStudies = [],
@@ -1787,10 +1791,13 @@ function WorkspaceStage({
     />;
   };
 
+  const revealChecks = useRef<(() => void) | null>(null);
   const automationPanels = selectedStudyId && (
     <>
       <ErrorBoundary title="Auto Mode & Slot Pool" resetKey={selectedStudyId}>
         <AutoModeBar
+          onOpenProviders={onOpenProviders}
+          onShowReadiness={readiness ? () => revealChecks.current?.() : () => void refreshStudyDetails(selectedStudyId)}
           projectId={projectId}
           projectRoot={resolvedProjectRoot}
           temporary={temporary}
@@ -1867,6 +1874,7 @@ function WorkspaceStage({
       </ErrorBoundary>}
       <ErrorBoundary title="Study Readiness" resetKey={selectedStudyId}>
         <ReadinessCard
+          revealChecks={revealChecks}
           remoteMonitor={remoteMonitor}
           projectRoot={resolvedProjectRoot}
           projectId={projectId}

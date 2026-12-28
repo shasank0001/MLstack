@@ -1089,6 +1089,7 @@ export interface Conversation {
   onToggleNotifications?: () => void;
   onOpenStudyDashboard?: (studyId: string) => void;
   onOpenPalette?: () => void;
+  onOpenProviders?: () => void;
   onRegisterPaletteActions?: (contribution: WorkspacePaletteContribution | null) => void;
   linkedThreads?: Array<{ id: string; title: string; archived: number; responding: boolean }>;
   projectStudies?: StudyOverviewItem[];
@@ -1117,6 +1118,7 @@ export interface StudyWorkspaceProps {
   notificationsEnabled?: boolean;
   onToggleNotifications?: () => void;
   onOpenPalette?: () => void;
+  onOpenProviders?: () => void;
   onRegisterPaletteActions?: (contribution: WorkspacePaletteContribution | null) => void;
   linkedThreads: Array<{ id: string; title: string; archived: number; responding: boolean }>;
   projectStudies?: StudyOverviewItem[];

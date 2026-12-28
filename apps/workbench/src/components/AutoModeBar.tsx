@@ -38,6 +38,8 @@ export interface AutoModeBarProps {
   studyAgentConfig?: StudyAgentConfig;
   configStatus?: 'loading' | 'saving' | 'ready' | 'failed';
   onReloadConfig?: () => void;
+  onShowReadiness?: () => void;
+  onOpenProviders?: () => void;
   studyProviderSessionConfig?: AgentSessionConfig | null;
   studyProviderConfigLoading?: boolean;
   onRefreshStudyModels?: () => void;
@@ -74,6 +76,8 @@ const StudyControls: React.FC<AutoModeBarProps> = ({
   studyAgentConfig,
   configStatus = 'ready',
   onReloadConfig,
+  onShowReadiness,
+  onOpenProviders,
   studyProviderSessionConfig = null,
   studyProviderConfigLoading = false,
   onRefreshStudyModels,
@@ -131,6 +135,33 @@ const StudyControls: React.FC<AutoModeBarProps> = ({
     !(studyProviderConfigLoading && (studyAgentConfig?.model || studyAgentConfig?.effort)) &&
     (selectedStudyProvider ? selectedStudyProvider.available : agentAvailable);
   const startDisabled = busy || temporary || settings.invalid || !studyProviderReady || !display.canStart || isAutoStartGuarded;
+  const blockerId = React.useId();
+  const card = React.useRef<HTMLDivElement>(null);
+  const blockers: string[] = [];
+  const needsChecks = !display.canStart && !readiness?.can_start_auto_mode;
+  if (busy) blockers.push('Wait for the current operation to finish.');
+  if (temporary) blockers.push('Private storage is unavailable in this temporary session. Restore storage and restart.');
+  if (isAutoStartGuarded) blockers.push('Auto Mode just stopped. Wait a moment before restarting.');
+  if (settings.invalid) blockers.push('Correct the highlighted attempt limits.');
+  if (!studyProviderReady) {
+    if (configStatus === 'failed') blockers.push('Reload the saved study agent settings.');
+    else if (configStatus !== 'ready') blockers.push(configStatus === 'saving' ? 'Saving study agent settings…' : 'Loading study agent settings…');
+    else if (studyProviderConfigLoading && (studyAgentConfig?.model || studyAgentConfig?.effort)) blockers.push('Checking the selected model and effort…');
+    else if (missing) blockers.push(missing.message);
+    else if (selectedStudyProvider?.authState === 'auth_required') blockers.push(`Sign in to ${selectedStudyProvider.label}.`);
+    else blockers.push(`${selectedStudyProvider?.label ?? 'Study agent'} unavailable. Check provider setup.`);
+  }
+  if (!display.canStart) {
+    if (!study) blockers.push('Select a study.');
+    if (autoMode?.recovery_summary?.new_attempt_blocked) blockers.push('Review the existing attempt and worker status before starting.');
+    if (display.isPaused) blockers.push(study?.status === 'paused_awaiting_approval' ? 'Resolve the pending unlock request.' : 'Resume the paused study.');
+    if (needsChecks) {
+      const failures = readiness?.checks.filter(check => check.status === 'fail') ?? [];
+      if (!readiness) blockers.push('Study readiness is unavailable.');
+      else if (failures.length) blockers.push(...failures.map(check => `${check.label} — ${check.remediation || check.message}`));
+      else blockers.push(readiness.approved ? 'Resolve the remaining readiness checks.' : 'The study needs approval.');
+    }
+  }
   const studyEffModel = studyAgentConfig?.model || studyProviderSessionConfig?.currentModel || '';
   const studyAllowedEfforts =
     studyProviderSessionConfig &&
@@ -145,7 +176,7 @@ const StudyControls: React.FC<AutoModeBarProps> = ({
     : [];
 
   return (
-    <div className="card">
+    <div className="card" ref={card}>
       <div className="card-header">
         <div className="row" style={{ gap: 10 }}>
           <h2 className="card-title">Auto Mode &amp; Slot Pool</h2>
@@ -173,19 +204,8 @@ const StudyControls: React.FC<AutoModeBarProps> = ({
               type="button"
               className={interrupted ? 'btn-ghost' : 'btn-primary'}
               disabled={startDisabled}
-              title={
-                isAutoStartGuarded
-                  ? 'Auto Mode just stopped — wait a moment before restarting'
-                  : temporary
-                  ? 'Auto Mode unavailable in temporary session. Fix private storage and restart.'
-                  : recovery?.new_attempt_blocked
-                    ? 'Review the existing attempt and worker status before starting'
-                  : !studyProviderReady
-                    ? `${selectedStudyProvider?.label ?? 'Agent'} unavailable. Check provider auth or install CLI.`
-                    : display.canStart
-                      ? 'Start single-agent multi-GPU Auto Mode'
-                      : 'Study must be approved, active, and ready'
-              }
+              aria-describedby={startDisabled ? blockerId : undefined}
+              title={startDisabled ? blockers.join(' ') : 'Start single-agent multi-GPU Auto Mode'}
               onClick={() => {
                 if (interrupted && recovery?.attempt_id) setReplace(recovery.attempt_id);
                 else void onStartAutoMode(settings.limits);
@@ -223,6 +243,19 @@ const StudyControls: React.FC<AutoModeBarProps> = ({
           </button>
         </div>
       </div>
+
+      {!display.isLoopActive && onStartAutoMode && startDisabled && <section className="start-blockers">
+        <strong>Before you can start</strong>
+        <ul id={blockerId}>{blockers.map((message, i) => <li key={i}>{message}</li>)}</ul>
+        <div className="row">
+          {needsChecks && onShowReadiness && <button type="button" className="btn-compact" onClick={onShowReadiness}>Review readiness</button>}
+          {!studyProviderReady && configStatus === 'ready' && !studyProviderConfigLoading && onOpenProviders &&
+            <button type="button" className="btn-compact" onClick={onOpenProviders}>Provider settings</button>}
+          {settings.invalid && !busy && !temporary && configStatus === 'ready' &&
+            <button type="button" className="btn-compact" onClick={() =>
+              card.current?.querySelector<HTMLInputElement>('.attempt-limits input:invalid')?.focus()}>Edit limits</button>}
+        </div>
+      </section>}
 
       {autoMode && recovery && <AutoRecovery key={JSON.stringify([recovery.attempt_id, recovery.review?.revision, recovery.state])}
         summary={recovery} status={autoMode} project={projectRoot ?? projectId ?? 'Current project'}

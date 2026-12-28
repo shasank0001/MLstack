@@ -34,6 +34,27 @@ test('shared Auto Mode controls require an agent for Start only', async () => {
     button('Start Auto Mode').click();
     assert.equal(starts, 0);
     assert.equal(button('Pause study').disabled, false);
+    const ready = props.readiness!;
+    props.readiness = { ...ready, can_start_auto_mode: false, checks: [
+      { id: 'data', label: 'Dataset', status: 'fail', message: 'Missing', remediation: 'Check the data path.' },
+    ] };
+    props.temporary = true;
+    props.busy = true;
+    let settingsOpened = false;
+    props.onOpenProviders = () => { settingsOpened = true; };
+    await render();
+    const reasons = document.getElementById(button('Start Auto Mode').getAttribute('aria-describedby')!)!;
+    assert.match(reasons.textContent!, /temporary session/);
+    assert.match(reasons.textContent!, /current operation/);
+    assert.match(reasons.textContent!, /provider setup/);
+    assert.match(reasons.textContent!, /Check the data path/);
+    button('Start Auto Mode').click();
+    button('Provider settings').click();
+    assert.equal(settingsOpened, true);
+    assert.equal(starts, 0);
+    props.readiness = ready;
+    props.busy = false;
+    props.temporary = false;
     props.agentAvailable = true;
     await render();
     button('Start Auto Mode').click();
@@ -47,7 +68,10 @@ test('shared Auto Mode controls require an agent for Start only', async () => {
     });
     await edit('Turn limit', '201');
     assert.equal(button('Start Auto Mode').disabled, true);
+    button('Edit limits').click();
+    assert.equal(document.activeElement, host.querySelector('[aria-label="Turn limit"]'));
     await edit('Turn limit', '5');
+    assert.equal(host.querySelector('.start-blockers'), null);
     await edit('Transient retries', '0');
     await edit('Turn timeout in seconds', '240');
     await edit('When paused', 'stop');

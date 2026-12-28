@@ -13,6 +13,7 @@ import { ConfirmModal } from './ConfirmModal.js';
 import { statusGlyphFor, statusToneFor } from './ui/format.js';
 
 export interface ReadinessCardProps {
+  revealChecks?: React.Ref<() => void>;
   projectId?: string | null;
   projectRoot?: string | null;
   remoteMonitor?: boolean;
@@ -228,6 +229,7 @@ export const ReadinessCard: React.FC<ReadinessCardProps> = ({
   readiness,
   readinessError = null,
   onRetryReadiness,
+  revealChecks,
   busy,
   theme,
   onDraft,
@@ -260,6 +262,12 @@ export const ReadinessCard: React.FC<ReadinessCardProps> = ({
   );
   const [expanded, setExpanded] = useState<boolean>(shouldDefaultExpanded);
 
+  const heading = useRef<HTMLHeadingElement>(null);
+  React.useImperativeHandle(revealChecks, () => () => {
+    setExpanded(true);
+    heading.current?.focus();
+  }, []);
+
   const studyIdRef = useRef<string | null>(study?.id ?? null);
   const projectIdRef = useRef<string | null>(projectId);
   const prepareGuardRef = useRef(new AsyncEpochGuard());
@@ -288,7 +296,7 @@ export const ReadinessCard: React.FC<ReadinessCardProps> = ({
     return (
       <div className="card">
         <div className="card-header">
-          <h2 className="card-title">Study Contract Readiness</h2>
+          <h2 ref={heading} tabIndex={-1} className="card-title">Study Contract Readiness</h2>
         </div>
         <p className="muted" style={{ margin: 0 }}>
           Select or create a study to inspect readiness checks and human approval gates.
@@ -302,7 +310,7 @@ export const ReadinessCard: React.FC<ReadinessCardProps> = ({
       return (
         <div className="card" role="alert">
           <div className="card-header">
-            <h2 className="card-title">Study Contract Readiness</h2>
+            <h2 ref={heading} tabIndex={-1} className="card-title">Study Contract Readiness</h2>
             <span className="badge badge-danger">unavailable</span>
           </div>
           <p className="muted" style={{ margin: '0 0 8px' }}>
@@ -319,7 +327,7 @@ export const ReadinessCard: React.FC<ReadinessCardProps> = ({
     return (
       <div className="card">
         <div className="card-header">
-          <h2 className="card-title">Study Contract Readiness</h2>
+          <h2 ref={heading} tabIndex={-1} className="card-title">Study Contract Readiness</h2>
         </div>
         <p className="muted" style={{ margin: 0 }}>
           Select or create a study to inspect readiness checks and human approval gates.
@@ -538,7 +546,7 @@ export const ReadinessCard: React.FC<ReadinessCardProps> = ({
     <div className="card">
       <div className="card-header">
         <div className="row" style={{ gap: 8 }}>
-          <h2 className="card-title">Study Contract Readiness</h2>
+          <h2 ref={heading} tabIndex={-1} className="card-title">Study Contract Readiness</h2>
           {isCollapsible && (
             <button
               type="button"
