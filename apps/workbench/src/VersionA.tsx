@@ -116,6 +116,8 @@ function ActionForm({ dialog, overview, submit, cancel }: {
   const [studyDraft, setStudyDraft] = useState<StructuredStudyFormDraft>(DEFAULT_STRUCTURED_STUDY_DRAFT);
   const [studyExtraFields, setStudyExtraFields] = useState<Record<string, unknown>>({});
   const [configJson, setConfigJson] = useState('');
+  const initialJson = useRef('');
+  const discardDialog = useRef<HTMLDialogElement>(null);
   const [conversionError, setConversionError] = useState('');
   const [rootPath, setRootPath] = useState(project?.root ?? '');
 
@@ -134,7 +136,8 @@ function ActionForm({ dialog, overview, submit, cancel }: {
         return;
       }
       setConversionError('');
-      setConfigJson(JSON.stringify(built.config, null, 2));
+      initialJson.current = JSON.stringify(built.config, null, 2);
+      setConfigJson(initialJson.current);
       setAdvancedJson(true);
       return;
     }
@@ -180,12 +183,30 @@ function ActionForm({ dialog, overview, submit, cancel }: {
     setStudyDraft(prev => ({ ...prev, [field]: value }));
   };
 
+  const contractEdited = Object.entries(studyDraft).some(([key, value]) =>
+    value !== DEFAULT_STRUCTURED_STUDY_DRAFT[key as keyof StructuredStudyFormDraft]) ||
+    Object.keys(studyExtraFields).length > 0 || (advancedJson && configJson !== initialJson.current);
+
+  function requestClose() {
+    if (busy) return;
+    if (action === 'New study') {
+      const fields = ref.current!.querySelector('form')!;
+      const edited = [...fields.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('[name="title"], [name="hypothesis"]')]
+        .some(input => input.value.trim());
+      if (edited || contractEdited) {
+        discardDialog.current?.showModal();
+        return;
+      }
+    }
+    cancel();
+  }
+
   return <dialog
     ref={ref}
     aria-label={action}
     aria-describedby={destructive ? 'removal-impact' : undefined}
     className={action === 'New study' && auto ? 'dialog-wide' : undefined}
-    onCancel={e => { e.preventDefault(); if (!busy) cancel(); }}
+    onCancel={e => { e.preventDefault(); requestClose(); }}
   >
     <form onSubmit={async event => {
       event.preventDefault();
@@ -270,6 +291,9 @@ function ActionForm({ dialog, overview, submit, cancel }: {
         <label>Study type<select value={auto ? 'auto' : 'interactive'} onChange={e => setAuto(e.target.value === 'auto')}>
           <option value="interactive">Interactive</option><option value="auto">Autonomous draft</option>
         </select></label>
+        {!auto && contractEdited && <small role="status">
+          Creating an interactive study will omit your contract edits. Switch back to Autonomous draft to keep them.
+        </small>}
         {auto && (
           <div className="structured-study-form">
             <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
@@ -474,9 +498,19 @@ function ActionForm({ dialog, overview, submit, cancel }: {
           value={baseline} onChange={setBaseline} busy={busy}/>
       )}
       {error && <div role="alert">{error}</div>}
-      <footer><button type="button" disabled={busy} onClick={cancel}>Cancel</button>
+      <footer><button type="button" disabled={busy} onClick={requestClose}>Cancel</button>
         <button className={destructive ? 'btn-danger' : 'primary'} disabled={busy || (action === 'Adopt baseline' && !baseline)}>{busy ? 'Working…' : action}</button></footer>
     </form>
+    {action === 'New study' && <dialog ref={discardDialog} className="discard-study"
+      aria-labelledby="discard-study-title" aria-describedby="discard-study-detail"
+      onCancel={event => event.stopPropagation()}>
+      <h2 id="discard-study-title">Discard this study draft?</h2>
+      <p id="discard-study-detail">Closing will erase the title, hypothesis and any contract edits.</p>
+      <footer>
+        <button type="button" onClick={() => discardDialog.current?.close()}>Keep editing</button>
+        <button type="button" className="btn-danger" onClick={cancel}>Discard draft</button>
+      </footer>
+    </dialog>}
   </dialog>;
 }
 

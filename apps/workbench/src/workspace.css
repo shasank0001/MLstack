@@ -2521,6 +2521,8 @@
   box-shadow: var(--shadow-popover);
 }
 
+.version-a dialog.discard-study footer { flex-wrap: wrap; }
+
 .version-a dialog.dialog-wide {
   width: min(640px, 96vw);
   max-height: 92dvh;

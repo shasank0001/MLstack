@@ -78,6 +78,8 @@ Start offline harnesses alongside R6. Keep live comparisons and adoption decisio
 - [x] Add a searchable Monitor overview, comparison search with retained selections, log filtering and parent navigation. Defer Monitor and Review until opened. Explain seed pairing, epochs and uncertainty in Review separately from promotion eligibility.
 - [x] Return to the mounted Chat from the sidebar or palette, combine checkout and study context in sidebar searches, share exact seed and epoch filters, and isolate focused file permission controls between requests.
 
+**Study setup.** Confirm before discarding edited study forms and warn when creating an interactive study would omit contract edits. The production build and 138 Workbench tests passed. Mock Chromium at 320, 390, 768 and 1366 px verified keyboard cancellation, focus restoration, JSON retention and explicit discard.
+
 **Inbox and draft discovery through `7ab5ff4`.** Added Inbox search with study labels, preserved alerts received during clear confirmation and added `has:draft` to conversation search without indexing draft contents. Repository type checks, the production build and all 138 Workbench tests passed. Mock Chromium verified Inbox, draft searches and cross-project sidebar navigation at 320, 390, 768 and 1366 px.
 
 **Workbench review through `a4b6cd9`.** Addressed five review findings across Review aggregation, comparison search, attachment previews, clipboard feedback and log following. Repository type checks, the production build and all 138 Workbench tests passed. Mock Chromium checks at 320, 390, 768 and 1366 px covered mean-to-final comparison navigation, keyboard preview scrolling and clipboard success and refusal. Screen reader speech was not tested.

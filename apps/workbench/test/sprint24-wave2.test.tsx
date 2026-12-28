@@ -417,6 +417,17 @@ test('Sprint 24 Wave 2 (3): onboarding-logic enforces 6 honest steps and structu
     });
     const custom = JSON.stringify({ ...JSON.parse(originalJson), mutable_paths: ['a,b.py'] });
     await editJson(custom);
+    const studyDialog = host.querySelector<HTMLDialogElement>('dialog[aria-label="New study"]')!;
+    await act(async () => {
+      studyDialog.dispatchEvent(new dom.window.Event('cancel', { cancelable: true }));
+    });
+    const discard = host.querySelector<HTMLDialogElement>('.discard-study[open]')!;
+    assert.ok(discard);
+    assert.equal(postedBody, null);
+    await act(async () => discard.querySelector('button')!.click());
+    assert.equal(discard.open, false);
+    assert.equal(titleInput.value, 'LR Sweep');
+    assert.equal(jsonBox.value, custom);
     await act(async () => advBtn.click());
     assert.equal(jsonBox.isConnected, true);
     assert.equal(jsonBox.value, custom);
