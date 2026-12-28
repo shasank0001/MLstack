@@ -24,6 +24,7 @@ export interface ReadinessCardProps {
   busy: boolean;
   theme?: 'dark' | 'light';
   onDraft?: DraftRequest;
+  draftBuffers?: import('./StudyDraftEditor.js').DraftBuffers;
   onInspectDraft?: (id: string) => void;
   onHandoff?: (studyId: string, target: string, transitionId: string | null) => void;
   onPrepareApproveStudy: (studyId: string) => Promise<PreparedStudyApprovalResponse | null>;
@@ -235,6 +236,7 @@ export const ReadinessCard: React.FC<ReadinessCardProps> = ({
   theme,
   onDraft,
   onInspectDraft,
+  draftBuffers,
   onHandoff,
   onPrepareApproveStudy,
   onApproveStudy,
@@ -625,7 +627,7 @@ export const ReadinessCard: React.FC<ReadinessCardProps> = ({
       {desktop && !remoteMonitor && onDraft && handoff?.study_id === study.id &&
         <div hidden={handoff.workflow_mode === 'autonomous'}>
           <StudyDraftEditor key={JSON.stringify([projectId, study.id])} transitionId={handoff.last_transition?.id ?? null}
-            busy={busy || handoff.workflow_mode === 'autonomous'} request={onDraft} current={study.config} onInspect={onInspectDraft}/>
+            busy={busy || handoff.workflow_mode === 'autonomous'} request={onDraft} buffers={draftBuffers} current={study.config} onInspect={onInspectDraft}/>
         </div>}
       {reviewHint}
       {study.pending_unlock && (

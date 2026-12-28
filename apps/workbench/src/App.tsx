@@ -1795,6 +1795,8 @@ function WorkspaceStage({
     />;
   };
 
+  // Keep only the text through tab changes. Reviews and approvals expire on unmount.
+  const draftBuffers = useMemo(() => ({ current: { contract: '', proposal: '' } }), [projectId, selectedStudyId]);
   const revealChecks = useRef<(() => void) | null>(null);
   const automationPanels = selectedStudyId && (
     <>
@@ -1889,6 +1891,7 @@ function WorkspaceStage({
       <ErrorBoundary title="Study Readiness" resetKey={selectedStudyId}>
         <ReadinessCard
           revealChecks={revealChecks}
+          draftBuffers={draftBuffers}
           remoteMonitor={remoteMonitor}
           projectRoot={resolvedProjectRoot}
           projectId={projectId}

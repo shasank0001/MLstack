@@ -1,6 +1,7 @@
 import { useId, useRef, useState } from 'react';
 import type { StudySummary } from '../types.js';
 
+export type DraftBuffers = { current: { contract: string; proposal: string } };
 export type DraftAction = 'runs/preview' | 'assisted-draft' | 'contract-preview' | 'contract-attach';
 type Preview = {
   review_prompt?: string;
@@ -56,15 +57,21 @@ function ContractChanges({ current, proposed }: { current: StudySummary['config'
   </details>;
 }
 
-export function StudyDraftEditor({ request, busy, transitionId, current, onInspect }: {
+export function StudyDraftEditor({ request, busy, transitionId, current, onInspect, buffers }: {
   request: DraftRequest;
+  buffers?: DraftBuffers;
   busy: boolean;
   transitionId: string | null;
   current?: StudySummary['config'];
   onInspect?: (id: string) => void;
 }) {
   const [kind, setKind] = useState<'contract' | 'proposal'>('proposal');
-  const [sources, setSources] = useState({ contract: '', proposal: '' });
+  const [sources, setSources] = useState(() => buffers?.current ?? { contract: '', proposal: '' });
+  function updateSource(value: string) {
+    const next = { ...sources, [kind]: value };
+    if (buffers) buffers.current = next;
+    setSources(next);
+  }
   const [review, setReview] = useState<{ preview: Preview; transitionId: string | null } | null>(null);
   const editor = useRef<HTMLTextAreaElement>(null);
   const errorId = useId();
@@ -90,7 +97,7 @@ export function StudyDraftEditor({ request, busy, transitionId, current, onInspe
       const action = contract ? (preview ? 'contract-attach' : 'contract-preview') : (preview ? 'assisted-draft' : 'runs/preview');
       const result = await request(action, input);
       if (preview) {
-        setSources(prev => ({ ...prev, [kind]: '' }));
+        updateSource('');
         setSaved({ runId: result.run?.id });
       } else if (!result.preview || (contract ? !result.preview.review_prompt : result.preview.eligible !== true)) {
         setError(new Error(result.preview?.errors?.map(e => e.message).join(' ') || 'No eligible preview returned. Check the draft and try again.'));
@@ -116,7 +123,7 @@ export function StudyDraftEditor({ request, busy, transitionId, current, onInspe
         className="mono" rows={7} spellCheck={false}
         aria-label={contract ? 'Study contract JSON' : 'Candidate proposal JSON'}
         placeholder={contract ? 'Paste a study contract in JSON' : 'Paste a run proposal in JSON'}
-        disabled={disabled} value={source} onChange={e => { setSources({ ...sources, [kind]: e.target.value }); resetReview(); }} />
+        disabled={disabled} value={source} onChange={e => { updateSource(e.target.value); resetReview(); }} />
       {review && !preview && <p role="status">The study workflow changed. Preview this draft again before saving.</p>}
       {preview && <>
         {contract && preview.config && <ContractChanges current={current} proposed={preview.config}/>}

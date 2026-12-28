@@ -9,6 +9,7 @@ test('drafts keep separate buffers and require a fresh eligible preview after a 
   const { createRoot } = await import('react-dom/client');
   const { StudyDraftEditor } = await import('../src/components/StudyDraftEditor.js');
   const root = createRoot(env.host);
+  const buffers = { current: { contract: '', proposal: '' } };
   const calls: string[] = [];
   let resolvePreview!: (value: Awaited<ReturnType<DraftRequest>>) => void;
   const late = new Promise<Awaited<ReturnType<DraftRequest>>>(resolve => { resolvePreview = resolve; });
@@ -20,7 +21,7 @@ test('drafts keep separate buffers and require a fresh eligible preview after a 
     return { preview: { eligible: calls.length > 3, errors: [{ message: 'Missing seed' }] } };
   };
   const render = (id: string) => act(async () => root.render(<StudyDraftEditor busy={false}
-    transitionId={id} request={request} onInspect={id => calls.push(id)} />));
+    transitionId={id} request={request} buffers={buffers} onInspect={id => calls.push(id)} />));
   const area = () => env.host.querySelector('textarea')!;
   const edit = (text: string) => act(async () => {
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(area(), text);
@@ -64,8 +65,12 @@ test('drafts keep separate buffers and require a fresh eligible preview after a 
     assert.equal(area().value, '');
     await click('Inspect run');
     assert.deepEqual(calls, ['contract-preview', 'runs/preview', 'runs/preview', 'runs/preview', 'assisted-draft', 'run-42']);
+    await act(async () => root.render(null));
+    await render('b');
+    assert.equal(area().value, '');
     await select('contract');
     assert.equal(area().value, '{}');
+    assert.equal(env.host.querySelector('.contract-changes'), null);
   } finally {
     await act(async () => root.unmount());
     env.restore();
