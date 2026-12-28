@@ -508,6 +508,13 @@ export function VersionA({
   const [recover, setRecover] = useState(drafts.enabled);
   const [tool, setTool] = useState<'Settings' | 'Inbox' | 'Setup guide' | null>(null);
   const [events, setEvents] = useState<Activity[]>([]);
+  const [seenActivity, setSeenActivity] = useState(() => new WeakSet<Activity>());
+  const newCount = events.filter(event => !seenActivity.has(event)).length;
+  const inboxLabel = newCount ? `Inbox, ${newCount} new ${newCount === 1 ? 'alert' : 'alerts'}` : 'Inbox';
+  function closeTool() {
+    if (tool === 'Inbox') setSeenActivity(new WeakSet(events));
+    setTool(null);
+  }
   const recordActivity = useCallback((item: Activity) => {
     setEvents(prev => appendActivity(prev, item));
   }, []);
@@ -1274,7 +1281,10 @@ export function VersionA({
       </div>
       <div className="sidebar-footer">
         <div className="workspace-actions">
-          <button type="button" onClick={() => openTool('Inbox')}><Inbox size={14} aria-hidden="true" />Inbox</button>
+          <button type="button" aria-label={inboxLabel} onClick={() => openTool('Inbox')}>
+            <Inbox size={14} aria-hidden="true" />Inbox
+            {newCount > 0 && <span className="inbox-count">{newCount}</span>}
+          </button>
           {!remoteMonitor && <button type="button" onClick={() => openTool('Settings')}><Settings size={14} aria-hidden="true" />Settings</button>}
         </div>
         {remoteMonitor ? <p className="muted" style={{ margin: '4px 8px 0' }}>Paired monitor · Use Desktop for chat, setup and approvals.</p> : <>
@@ -1352,7 +1362,7 @@ export function VersionA({
             <button type="button" className="rail-btn" aria-label="Command palette" title="Command palette (Ctrl+K / Cmd+K)" onClick={() => setPaletteOpen(true)}>
               <Icon kind="search" />
             </button>
-            <button type="button" className="rail-btn" aria-label="Inbox" title="Inbox" onClick={() => openTool('Inbox')}>
+            <button type="button" className="rail-btn" aria-label={inboxLabel} title={inboxLabel} data-new={newCount > 0} onClick={() => openTool('Inbox')}>
               <Inbox size={15} aria-hidden="true" />
             </button>
             {!remoteMonitor && (
@@ -1470,7 +1480,7 @@ export function VersionA({
       guide={<>
         <strong>{current ? name(current) : 'MLStack'}{guideStudy && ' / ' + guideStudy.title}</strong>
         {guide}
-      </>} container={rootRef.current} close={() => setTool(null)}
+      </>} container={rootRef.current} close={closeTool}
       theme={prefs.theme} setTheme={setTheme}
       density={density} setDensity={setDensity}
       fontScale={fontScale} setFontScale={setFontScale}
@@ -1482,9 +1492,13 @@ export function VersionA({
       recover={recover} toggleRecovery={() => { drafts.toggle(!recover); setRecover(drafts.enabled); }}
       providers={{ providers: globalProviders, defaultProvider: globalDefaultProvider,
         acpMode: globalAcpMode, onVerifyProvider: handleVerifyGlobalProvider }}
-      events={events} clearEvents={() => setEvents([])}
-      projects={projects.map(p => ({ id: p.id, name: name(p), studies: views.get(p.id)?.studies ?? [] }))}
-      openStudy={(id, sid) => { setTool(null); selectStudy(id, sid); }}
+      events={events} newCount={newCount} clearEvents={() => setEvents([])}
+      projects={projects.map(p => ({
+        id: p.id,
+        name: projects.some(other => other.id !== p.id && name(other) === name(p)) ? p.root : name(p),
+        studies: views.get(p.id)?.studies ?? [],
+      }))}
+      openStudy={(id, sid) => { closeTool(); selectStudy(id, sid); }}
     />}
     {paletteOpen && (
       <CommandPalette

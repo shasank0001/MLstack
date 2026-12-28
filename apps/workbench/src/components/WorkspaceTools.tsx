@@ -1,5 +1,6 @@
 import { Dialog } from '@base-ui/react/dialog';
-import { X } from 'lucide-react';
+import { useState } from 'react';
+import { CircleAlert, CircleCheck, Info, TriangleAlert, X } from 'lucide-react';
 import { ProviderSetupPanel, type ProviderSetupPanelProps } from './ProviderSetupPanel.js';
 import type { Activity } from '../workspace-tools.js';
 import type { DensityPreference, FontScalePreference, ThemePreference } from '../preferences.js';
@@ -22,15 +23,13 @@ type Props = {
   toggleRecovery: () => void;
   providers: ProviderSetupPanelProps;
   events: Activity[];
+  newCount?: number;
   clearEvents: () => void;
   projects: { id: string; name: string; studies: StudyOverviewItem[] }[];
   openStudy: (project: string, study: string) => void;
 };
 
 export function WorkspaceTools(props: Props) {
-  const studies = props.projects.flatMap(p => p.studies.map(study => ({ project: p, study })));
-  const attention = studies.filter(({ study }) => study.review || study.coordinator || study.active)
-    .sort((a, b) => Number(Boolean(b.study.review)) - Number(Boolean(a.study.review)));
   return <Dialog.Root open onOpenChange={open => { if (!open) props.close(); }}>
     <Dialog.Portal container={props.container ?? undefined}>
       <Dialog.Backdrop className="palette-backdrop"/>
@@ -72,30 +71,76 @@ export function WorkspaceTools(props: Props) {
             <h3>Keyboard shortcuts</h3>
             <div className="shortcut-list">
               <span>Command palette</span><kbd>Ctrl K</kbd>
-              <span>Find studies and threads</span><kbd>Ctrl Shift F</kbd>
+              <span>Search the sidebar</span><kbd>Ctrl Shift F</kbd>
               <span>Toggle sidebar</span><kbd>Ctrl B</kbd>
               <span>New line</span><kbd>Shift Enter</kbd>
             </div>
-          </> : <>
-            <h3>Active studies &amp; reviews</h3>
-            {!attention.length && <small>No active studies or reviews in connected projects.</small>}
-            {attention.map(({ project, study }) =>
-              <button className="inbox-row" key={JSON.stringify([project.id, study.id])} onClick={() => props.openStudy(project.id, study.id)}>
-                <b>{study.title}</b><small>{project.name} · {[study.review, study.coordinator, study.active && 'Running'].filter(Boolean).join(' · ')}</small>
-              </button>)}
-            <header><h3>Recent activity</h3>{props.events.length > 0 && <button onClick={props.clearEvents}>Clear activity</button>}</header>
-            <small>Up to 50 alerts received from open studies since this page loaded.</small>
-            {props.events.map(event => {
-              const target = studies.find(({project, study}) => project.id === event.projectId && study.id === event.studyId);
-              return <button className="inbox-row" disabled={!target} key={JSON.stringify([event.projectId,event.studyId,event.dedupeKey])}
-                onClick={() => target && props.openStudy(target.project.id, target.study.id)}>
-                <b>{event.title}</b><span>{event.body}</span>
-                <small>{target?.project.name ?? 'Unavailable'} · {new Date(event.timestamp).toLocaleString()}</small>
-              </button>;
-            })}
-          </>}
+          </> : <InboxContents {...props}/>}
         </div>
       </Dialog.Popup>
     </Dialog.Portal>
   </Dialog.Root>;
+}
+
+const activityIcons = { warn: TriangleAlert, danger: CircleAlert, ok: CircleCheck, info: Info };
+const activityLabels = { warn: 'Warning', danger: 'Error', ok: 'Success', info: 'Information' };
+
+function InboxContents({ projects, events, newCount = 0, openStudy, clearEvents }: Props) {
+  const [warningsOnly, setWarningsOnly] = useState(false);
+  const [confirmClear, setConfirmClear] = useState(false);
+  const studies = projects.flatMap(project => project.studies.map(study => ({ project, study })));
+  const attention = studies.filter(({ study }) => study.review || study.coordinator || study.active)
+    .sort((a, b) => Number(Boolean(b.study.review)) - Number(Boolean(a.study.review)));
+  const warnings = events.filter(event => event.kind === 'warn' || event.kind === 'danger');
+  const visible = warningsOnly ? warnings : events;
+  return <>
+    <h3>Active studies &amp; reviews <small>{attention.length}</small></h3>
+    {!attention.length && <small>No active studies or reviews in connected projects.</small>}
+    <div className="inbox-list">
+      {attention.map(({ project, study }) =>
+        <button type="button" className="inbox-row" key={JSON.stringify([project.id, study.id])}
+          onClick={() => openStudy(project.id, study.id)}>
+          <span className="inbox-title"><b>{study.title}</b>{study.review && <span className="inbox-review">Review</span>}</span>
+          <small>{project.name} · {[study.review, study.coordinator, study.active && 'Running'].filter(Boolean).join(' · ')}</small>
+        </button>)}
+    </div>
+    <header className="inbox-heading">
+      <h3>Recent activity</h3>
+      {events.length > 0 && !confirmClear &&
+        <button type="button" className="btn-ghost btn-compact" onClick={() => setConfirmClear(true)}>Clear activity</button>}
+    </header>
+    {confirmClear && <div className="row">
+      <button type="button" className="btn-compact" onClick={() => setConfirmClear(false)}>Cancel</button>
+      <button type="button" className="btn-danger btn-compact" onClick={() => {
+        setConfirmClear(false);
+        setWarningsOnly(false);
+        clearEvents();
+      }}>Clear all {events.length} {events.length === 1 ? 'alert' : 'alerts'}</button>
+    </div>}
+    <small>Up to 50 alerts from studies opened in this session. Reloading clears this list.</small>
+    {events.length > 0 && <div className="row" role="group" aria-label="Filter activity">
+      <button type="button" className={`seg-btn${warningsOnly ? '' : ' active'}`} aria-pressed={!warningsOnly}
+        onClick={() => setWarningsOnly(false)}>All ({events.length})</button>
+      <button type="button" className={`seg-btn${warningsOnly ? ' active' : ''}`} aria-pressed={warningsOnly}
+        onClick={() => setWarningsOnly(true)}>Warnings and errors ({warnings.length})</button>
+    </div>}
+    {!visible.length && <small role="status">{warningsOnly ? 'No warnings or errors.' : 'No alerts yet.'}</small>}
+    <div className="inbox-list">
+      {visible.map(event => {
+        const target = studies.find(({ project, study }) => project.id === event.projectId && study.id === event.studyId);
+        const Icon = activityIcons[event.kind];
+        return <button type="button" className="inbox-row" disabled={!target}
+          key={JSON.stringify([event.projectId, event.studyId, event.dedupeKey])}
+          onClick={() => target && openStudy(target.project.id, target.study.id)}>
+          <span className="inbox-title">
+            <Icon size={15} className={`inbox-${event.kind}`} aria-label={activityLabels[event.kind]}/>
+            <b>{event.title}</b>
+            {events.indexOf(event) < newCount && <small className="inbox-new">New</small>}
+          </span>
+          <span>{event.body}</span>
+          <small>{target?.project.name ?? 'Unavailable'} · {new Date(event.timestamp).toLocaleString()}</small>
+        </button>;
+      })}
+    </div>
+  </>;
 }
