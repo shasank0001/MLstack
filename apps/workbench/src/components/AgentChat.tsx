@@ -1,3 +1,4 @@
+import { primaryValue } from '../run-groups.js';
 import { checkAgent } from '../api.js';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -336,7 +337,7 @@ function StudyPreview({ title, baseline, recommended, inspect }: NonNullable<Cha
     <strong>{title}</strong>
     {[baseline, recommended].map((run, index) => {
       if (!run) return null;
-      const value = run.final_metric?.value ?? run.final_value;
+      const value = primaryValue(run);
       return (
         <button key={run.id} type="button" className="study-preview-run" onClick={() => inspect(run.id)}>
           <small>{index === 0 ? 'Baseline' : 'Recommended'}</small>

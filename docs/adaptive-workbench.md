@@ -28,6 +28,8 @@ In **Chat**, select the magnifier beside the connection status. The counter coun
 4. In **Logs**, search the loaded tails of stdout, stderr and supervisor output. **Enter** and **Shift+Enter** move between matching lines. **Wrap** controls long lines. **Copy** copies the displayed stream's entire loaded tail, including unmatched lines. Earlier output may be missing when a tail is truncated.
 5. Select **Choose runs to compare** to jump to the comparison form. Use the inspected run for either side or **Swap runs**, then choose **Compare**. These controls only change the comparison inputs. The study baseline stays unchanged.
 
+**Group replicates** groups runs by name after removing the seed suffix and separates different protocol epochs, metrics, splits, job kinds and evidence sources. The mean and sample standard deviation use only completed runs in the filtered list with successfully ingested, finite measurements. The count is a count of runs, so repeated seeds can appear more than once. Check the comparison report for seed pairing. Protected test and holdout scores stay out of the list summaries. Open an individual run to inspect its evidence.
+
 ### Check activity
 
 **Inbox** lists current reviews first. The sidebar count shows alerts received since the Inbox was last closed. **Warnings and errors** filters recent activity while leaving active studies and reviews visible. Activity covers up to 50 alerts from open studies during the page session. Clearing this list or reloading leaves the study history intact.

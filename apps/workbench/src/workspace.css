@@ -3765,3 +3765,17 @@
   border-radius: 50%;
   background: var(--accent);
 }
+
+.group-note {
+  margin: 0 0 8px;
+  font-size: 12px;
+}
+
+.run-browser .replicate-group-row {
+  width: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+}
+
+.replicate-group-row .run-row-meta small { font-size: 11.5px; }

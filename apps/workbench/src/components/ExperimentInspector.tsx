@@ -9,6 +9,7 @@ import type {
   RunListItem,
   RunWatchdogEvent,
 } from '../types.js';
+import { groupVisibleRuns, primaryValue } from '../run-groups.js';
 import { ConfirmModal } from './ConfirmModal.js';
 import { RunEvidence, type RunEvidenceProps } from './RunEvidence.js';
 import { EmptyState } from './ui/PanelState.js';
@@ -50,11 +51,6 @@ function fmtNum(v: number | null | undefined, digits = 6): string {
   if (v === null || v === undefined || !Number.isFinite(v)) return '—';
   const rounded = Number(v.toFixed(digits));
   return rounded === 0 && v !== 0 ? Number(v.toPrecision(4)).toString() : rounded.toString();
-}
-
-function primaryValue(run: RunListItem): number | null {
-  const value = run.final_metric?.value ?? run.final_value;
-  return run.ingestion !== 'error' && typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
 
 function hasMatchingEvaluation(run: RunListItem, baseline: RunListItem): boolean {
@@ -901,7 +897,7 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
     const result = runs.filter(run => {
       if (filter !== 'all' && run.status !== filter) return false;
       if (!search) return true;
-      const fields = [run.id, run.name, run.metric, run.status, run.seed != null ? `seed ${run.seed}` : '',
+      const fields = [run.id, run.name, run.metric, run.status, run.split_role, run.job_kind, run.seed != null ? `seed ${run.seed}` : '',
         run.id === baselineRunId ? 'baseline' : '', run.id === recommendedRunId ? 'recommended' : ''].join(' ').toLowerCase();
       return terms.every(term => /^seed:-?\d+$/.test(term)
         ? run.seed === Number(term.slice(5)) : fields.includes(term));
@@ -919,33 +915,7 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
   }, [runs, filter, search, order, baselineRunId, recommendedRunId]);
   const selectedHidden = selectedRunId && runs.some(run => run.id === selectedRunId) &&
     !visible.some(run => run.id === selectedRunId);
-  const replicateGroups = useMemo(() => {
-    const groups = new Map<string, { baseName: string; items: RunListItem[] }>();
-    for (const run of visible) {
-      const baseName = run.name.replace(/(?:[-_\s]+seed[-_\s]*\d+|\s*\(seed\s*\d+\))$/i, '').trim() || run.name;
-      const protoSig = run.protocol
-        ? `${run.protocol.dataset ?? ''}|${run.protocol.split ?? ''}|${run.protocol.evaluation ?? ''}`
-        : '';
-      const key = `${run.study_id}::ep${run.protocol_epoch}::${baseName}::${run.metric}::${run.direction}::${protoSig}`;
-      const existing = groups.get(key);
-      if (existing) existing.items.push(run);
-      else groups.set(key, { baseName, items: [run] });
-    }
-    return [...groups.entries()].map(([key, { baseName, items }]) => {
-      const completedVals = items
-        .filter(r => r.status === 'completed' && r.ingestion === 'complete')
-        .map(primaryValue)
-        .filter((v): v is number => v !== null);
-      const mean = completedVals.length > 0
-        ? completedVals.reduce((a, b) => a + b, 0) / completedVals.length
-        : null;
-      const variance = completedVals.length > 1 && mean !== null
-        ? completedVals.reduce((acc, v) => acc + (v - mean) ** 2, 0) / (completedVals.length - 1)
-        : null;
-      const std = variance !== null ? Math.sqrt(variance) : null;
-      return { key, baseName, items, lead: items[0]!, mean, std, count: items.length, completedCount: completedVals.length };
-    });
-  }, [visible]);
+  const replicateGroups = useMemo(() => groupVisibleRuns(visible), [visible]);
   const hasReplicates = replicateGroups.some(g => g.count > 1);
   const selectedGroup = groupReplicates && selectedRunId
     ? replicateGroups.find(g => g.count > 1 && g.items.some(r => r.id === selectedRunId))?.key
@@ -994,6 +964,7 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
     onRunCompare([baselineRunId], [candidate], 'final');
   }
   const selected = runs.find(run => run.id === selectedRunId);
+  const protectedRole = selected?.split_role === 'holdout' || selected?.split_role === 'test' ? selected.split_role : null;
   const parentId = selected?.parent_run_id;
   const runName = (id: string) => runs.find(run => run.id === id)?.name ?? id;
   const diffParentId = runEvidence?.evidence.diff?.parent_run_id;
@@ -1001,6 +972,7 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
     <div className="row selected-run">
       <div className="run-name">
         <strong>{selected?.name ?? selectedRunId}</strong>
+        {protectedRole && <small>Protected {protectedRole} · Excluded from validation summaries</small>}
         {parentId && <small title={parentId}>Parent · {runName(parentId)}</small>}
       </div>
       {selected && (
@@ -1010,7 +982,7 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
         </span>
       )}
       <div className="row run-actions">
-        {selectedRunId && baselineRunId && selectedRunId !== baselineRunId && (
+        {!protectedRole && selectedRunId && baselineRunId && selectedRunId !== baselineRunId && (
           <button
             type="button"
             className="btn-primary btn-compact"
@@ -1107,6 +1079,9 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
               <GitCompareArrows size={14} aria-hidden="true"/> Choose runs to compare
             </button>
         </div>}
+        {groupReplicates && hasReplicates && <p className="group-note muted">
+          Mean ± sample SD uses measured runs in this view. Use Compare to check matched seeds.
+        </p>}
         {/* Run summary list */}
         <div className="inspector-section" style={{ marginTop: 0, paddingTop: 10 }}>
           {runsError && (
@@ -1203,11 +1178,9 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
                               <span className="metric-key">{run.metric}=</span>
                               <span className="metric-val">{fmtNum(value, 5)}</span>
                             </>
-                          ) : run.ingestion === 'error'
-                            ? 'metrics error'
-                            : eligibleForCancel
-                              ? 'waiting…'
-                              : 'no metrics'}
+                          ) : run.split_role && run.split_role !== 'validation'
+                            ? `Protected ${run.split_role}${run.ingestion === 'error' ? ' · metrics error' : ''}`
+                            : run.ingestion === 'error' ? 'metrics error' : eligibleForCancel ? 'waiting…' : 'no metrics'}
                           {delta !== null && Number.isFinite(delta) && (
                             <span className={`run-delta ${(run.direction === 'minimize' ? delta < 0 : delta > 0) ? 'run-delta-good' : 'muted'}`}>
                               {' '}· {delta > 0 ? '+' : ''}{fmtNum(delta, 5)} vs baseline
@@ -1260,7 +1233,10 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
                         <span className="run-row-top">
                           <span className="muted mono" aria-hidden="true">{isOpen ? '▾' : '▸'}</span>
                           <strong className="run-row-name">{group.baseName}</strong>
-                          <span className="run-tag mono">n={group.count}</span>
+                        </span>
+                        <span className="run-row-meta">
+                          <span className="run-tag mono">n={group.completedCount}</span>
+                          <small>{group.completedCount} of {group.count} measured</small>
                           {hasBaseline && <span className="run-tag">Baseline</span>}
                           {hasRecommended && <span className="run-tag run-tag-ok">Recommended</span>}
                         </span>
@@ -1271,7 +1247,8 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
                               <span className="metric-val">{fmtNum(group.mean, 4)}</span>
                               {group.std !== null && <span className="muted"> ± {fmtNum(group.std, 4)}</span>}
                             </>
-                          ) : 'no completed metrics'}
+                          ) : group.lead.split_role && group.lead.split_role !== 'validation'
+                            ? `Protected ${group.lead.split_role}` : 'no completed metrics'}
                           {groupDelta !== null && Number.isFinite(groupDelta) && (
                             <span className={`run-delta ${(group.lead.direction === 'minimize' ? groupDelta < 0 : groupDelta > 0) ? 'run-delta-good' : 'muted'}`}>
                               {' '}· {groupDelta > 0 ? '+' : ''}{fmtNum(groupDelta, 4)} vs baseline

@@ -13,7 +13,7 @@ test('run browser finds exact seeds, restores hidden selections and navigates wi
   const runs = [10, 1, 2].map((seed): RunListItem => ({
     id: 'r' + seed, name: 'Trial seed ' + seed, seed, study_id: 'study', parent_run_id: null,
     status: seed === 2 ? 'running' : 'completed', protocol_epoch: 1, metric: 'loss',
-    final_metric: null, worktree_branch: null, diff_stats: null, ingestion: 'complete',
+    final_value: seed, final_metric: null, worktree_branch: null, diff_stats: null, ingestion: 'complete',
   }));
   const noop = () => {};
   const changes: string[] = [];
@@ -67,6 +67,18 @@ test('run browser finds exact seeds, restores hidden selections and navigates wi
     await act(async () => rows()[0]!.click());
     await render();
     assert.equal(rows().length, 1, 'polling preserves a manually collapsed group');
+    assert.match(rows()[0]!.textContent!, /2 of 3 measured/);
+    assert.match(rows()[0]!.textContent!, /loss=5.5/);
+    runs.push(
+      { ...runs[0]!, id: 'different', name: 'Trial seed 7', seed: 7, split_digest: 'other' },
+      { ...runs[0]!, id: 'protected', name: 'Trial seed 8', seed: 8, split_role: 'holdout', final_value: 987 },
+      { ...runs[0]!, id: 'eval', name: 'Trial seed 9', seed: 9, job_kind: 'eval' },
+    );
+    await render();
+    assert.equal(rows().length, 4, 'split digest, role and job kind distinguish otherwise identical rows');
+    assert.match(browser.textContent!, /Protected holdout/);
+    assert.doesNotMatch(browser.textContent!, /987/);
+    assert.match(browser.querySelector('.replicate-group-row')!.textContent!, /loss=5.5/);
   } finally {
     await act(async () => root.unmount());
     env.restore();

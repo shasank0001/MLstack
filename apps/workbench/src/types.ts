@@ -507,6 +507,7 @@ export interface RunListItem {
   direction?: 'maximize' | 'minimize';
   protocol?: { dataset: string | null; split: string | null; evaluation: string | null };
   split_digest?: string;
+  split_role?: 'validation' | 'holdout' | 'test';
   kind?: 'managed' | 'imported';
   evidence_provenance?: 'reported' | 'imported' | 'managed' | 'reproduced';
   job_kind?: 'train' | 'eval' | 'train_eval';
