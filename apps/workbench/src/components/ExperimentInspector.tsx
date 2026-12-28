@@ -16,6 +16,41 @@ import { RunEvidence, type RunEvidenceProps } from './RunEvidence.js';
 import { EmptyState } from './ui/PanelState.js';
 import { statusGlyphFor, statusToneFor } from './ui/format.js';
 
+function searchRuns(runs: RunListItem[], search: string, baselineRunId: string | null, recommendedRunId: string | null) {
+  const terms = search.split(/\s+/);
+  if (!search) return runs;
+  return runs.filter(run => {
+    const fields = [run.id, run.name, run.metric, run.status, run.split_role, run.job_kind, run.seed != null ? `seed ${run.seed}` : '',
+      run.id === baselineRunId ? 'baseline' : '', run.id === recommendedRunId ? 'recommended' : ''].join(' ').toLowerCase();
+    return terms.every(term => /^seed:-?\d+$/.test(term)
+      ? run.seed === Number(term.slice(5)) : /^epoch:\d+$/.test(term)
+        ? run.protocol_epoch === Number(term.slice(6)) : fields.includes(term));
+  });
+}
+
+function ComparisonPicker({ label, choices, selected, onChange }: {
+  label: string;
+  choices: RunListItem[];
+  selected?: RunListItem;
+  onChange: (id: string) => void;
+}) {
+  const pinned = selected && !choices.includes(selected);
+  return <label>
+    <span className="muted">{label} run</span>
+    <select aria-label={`Comparison ${label.toLowerCase()} run`} value={selected?.id ?? ''}
+      onChange={event => onChange(event.target.value)}>
+      <option value="">Select {label.toLowerCase()}…</option>
+      {pinned && <option value={selected.id}>{selected.name} ({selected.id}) · outside search</option>}
+      {choices.map(run => <option key={run.id} value={run.id}>
+        {run.name} ({run.id}){run.seed != null && ` · seed ${run.seed}`} · ep {run.protocol_epoch} · {run.status}
+      </option>)}
+    </select>
+    {selected && <small>{selected.metric} · {selected.seed != null ? `seed ${selected.seed}` : 'no seed'} · ep {selected.protocol_epoch}
+      {selected.split_role && selected.split_role !== 'validation' && ` · Protected ${selected.split_role}`}
+      {pinned && ' · outside search'}</small>}
+  </label>;
+}
+
 export interface ExperimentInspectorProps {
   inspectionRef?: React.Ref<HTMLElement>;
   slotPool?: SlotPoolStatus;
@@ -878,6 +913,7 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
   onRunCompare,
 }) => {
   const [query, setQuery] = useState('');
+  const [comparisonQuery, setComparisonQuery] = useState('');
   const [filter, setFilter] = useState('all');
   const [groupReplicates, setGroupReplicates] = useState(false);
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(() => new Set());
@@ -894,17 +930,12 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
     setQuery('');
     setFilter('all');
     setExpandedGroups(new Set());
+    setComparisonQuery('');
   }, [projectId, studyId]);
-  const searched = useMemo(() => {
-    const terms = search.split(/\s+/);
-    if (!search) return runs;
-    return runs.filter(run => {
-      const fields = [run.id, run.name, run.metric, run.status, run.split_role, run.job_kind, run.seed != null ? `seed ${run.seed}` : '',
-        run.id === baselineRunId ? 'baseline' : '', run.id === recommendedRunId ? 'recommended' : ''].join(' ').toLowerCase();
-      return terms.every(term => /^seed:-?\d+$/.test(term)
-        ? run.seed === Number(term.slice(5)) : fields.includes(term));
-    });
-  }, [runs, search, baselineRunId, recommendedRunId]);
+  const searched = useMemo(() => searchRuns(runs, search, baselineRunId, recommendedRunId),
+    [runs, search, baselineRunId, recommendedRunId]);
+  const choices = useMemo(() => searchRuns(runs, comparisonQuery.trim().toLowerCase(), baselineRunId, recommendedRunId),
+    [runs, comparisonQuery, baselineRunId, recommendedRunId]);
   const visible = useMemo(() => {
     const result = searched.filter(run => filter === 'all' || run.status === filter);
     if (order === 'seed') result.sort((a, b) => (a.seed ?? Infinity) - (b.seed ?? Infinity));
@@ -938,10 +969,12 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
   const baseline = runs.find(run => run.id === baselineRunId);
   const baselineInStudy = Boolean(baseline);
   const baselineValue = baseline?.status === 'completed' && baseline.ingestion === 'complete' ? primaryValue(baseline) : null;
+  const comparisonBaseline = runs.find(run => run.id === compareBaselineId);
+  const comparisonCandidate = runs.find(run => run.id === compareCandidateId);
   const canCompare =
     Boolean(studyId) &&
-    Boolean(compareBaselineId) &&
-    Boolean(compareCandidateId) &&
+    Boolean(comparisonBaseline) &&
+    Boolean(comparisonCandidate) &&
     compareBaselineId !== compareCandidateId;
 
   const comparisonPanel = React.useRef<HTMLDivElement>(null);
@@ -1318,37 +1351,14 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
                   onCompareCandidateChange(compareBaselineId);
                 }}><ArrowLeftRight size={14} aria-hidden="true"/> Swap runs</button>
             </div>
+            <div className="comparison-search">
+              <input type="search" aria-label="Search comparison runs" placeholder="Filter by name, ID, seed:1 or epoch:2"
+                value={comparisonQuery} onChange={event => setComparisonQuery(event.target.value)}/>
+              <small role="status">{choices.length} of {runs.length} runs</small>
+            </div>
             <div className="compare-controls">
-              <label>
-                <span className="muted">Baseline run</span>
-                <select
-                  aria-label="Comparison baseline run"
-                  value={compareBaselineId}
-                  onChange={e => onCompareBaselineChange(e.target.value)}
-                >
-                  <option value="">Select baseline…</option>
-                  {runs.map(r => (
-                    <option key={r.id} value={r.id}>
-                      {r.name} ({r.id}) · ep {r.protocol_epoch}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label>
-                <span className="muted">Candidate run</span>
-                <select
-                  aria-label="Comparison candidate run"
-                  value={compareCandidateId}
-                  onChange={e => onCompareCandidateChange(e.target.value)}
-                >
-                  <option value="">Select candidate…</option>
-                  {runs.map(r => (
-                    <option key={r.id} value={r.id}>
-                      {r.name} ({r.id}) · ep {r.protocol_epoch}
-                    </option>
-                  ))}
-                </select>
-              </label>
+              <ComparisonPicker label="Baseline" choices={choices} selected={comparisonBaseline} onChange={onCompareBaselineChange}/>
+              <ComparisonPicker label="Candidate" choices={choices} selected={comparisonCandidate} onChange={onCompareCandidateChange}/>
               <label>
                 <span className="muted">Aggregation</span>
                 <select
@@ -1371,6 +1381,8 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
               </button>
             </div>
 
+            {comparisonBaseline && comparisonCandidate && comparisonBaseline.protocol_epoch !== comparisonCandidate.protocol_epoch &&
+              <p role="status" className="muted">Different protocol epochs. The comparison will flag a protocol mismatch.</p>}
             {compareBaselineId && compareCandidateId && compareBaselineId === compareCandidateId && (
               <p className="muted" style={{ margin: '6px 0 0' }}>
                 Choose two distinct runs to compare.

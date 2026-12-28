@@ -44,6 +44,24 @@ test('run browser finds exact seeds, restores hidden selections and navigates wi
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
       input.dispatchEvent(new Event('input', { bubbles: true }));
     });
+    const comparison = env.host.querySelector<HTMLInputElement>('[aria-label="Search comparison runs"]')!;
+    const baseline = env.host.querySelector<HTMLSelectElement>('[aria-label="Comparison baseline run"]')!;
+    const candidate = env.host.querySelector<HTMLSelectElement>('[aria-label="Comparison candidate run"]')!;
+    const narrow = async (value: string) => act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(comparison, value);
+      comparison.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await narrow('seed:1 epoch:1');
+    assert.deepEqual([...baseline.options].map(option => option.value), ['', 'r1']);
+    assert.equal(candidate.value, 'r2');
+    assert.match(candidate.selectedOptions[0]!.textContent!, /outside search/);
+    await narrow('epoch:10');
+    assert.equal(baseline.value, 'r1');
+    assert.equal(candidate.value, 'r2');
+    assert.equal(rows().length, 3);
+    assert.deepEqual(changes, ['base:r2', 'candidate:r1']);
+    await narrow('');
+    assert.equal(candidate.options.length, 4);
     await type('loss seed:1');
     assert.equal(rows().length, 1);
     assert.match(rows()[0]!.textContent!, /Trial seed 1\D/);
