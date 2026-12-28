@@ -19,11 +19,15 @@ Open the command palette with **Ctrl+K** or **Cmd+K** and type the destination n
 
 Press **Ctrl+Shift+F** to search the sidebar by project path, study, conversation title or ID. Search temporarily expands matching groups and includes archived conversations. Clear the search to restore your collapsed studies.
 
-Use **Ctrl+K** to jump directly to a result. Choose **Runs** in the category menu to see every loaded run in the current study. The unfiltered palette initially shows up to 20 runs. A search such as `accuracy completed` checks all loaded runs and matches words across fields.
+Use **Ctrl+K** to jump directly to a result. Search by checkout path and study title together to distinguish conversations in projects with the same folder name. Selecting the current conversation keeps its attached files. **Retry conversation** reopens the selected thread after a read failure. Choose **Runs** in the category menu to see every loaded run in the current study. The unfiltered palette initially shows up to 20 runs. A search such as `accuracy completed` checks all loaded runs and matches words across fields.
 
 In **Chat**, select the magnifier beside the connection status or press **Ctrl+F** with focus in the conversation. Search visits each occurrence in prompts and rendered replies. **Enter** moves forward, **Shift+Enter** moves back and **Escape** closes search. Hover over a prompt or focus its actions to **Copy** or **Reuse text**. Reuse appends text to the current draft and keeps the current mode. Reattach any files you want to send.
 
 Select a pending attachment to preview the local image, plain text or saved preference. **Done** keeps it attached. **Remove attachment** takes it out of the next message. Check the file count and any skipped files before sending. Each message accepts up to four files, 256 KiB each and 512 KiB total.
+
+### Review coordinator activity
+
+Open **Auto Mode → Coordinator activity**. Search the latest 200 study events by displayed event title, reason, run ID or known run name. Enter `#142` for one exact ledger event. Filters apply before the initial five-row limit. **Warnings only** combines with search, and **Show all** expands matching rows. **Retry** keeps the filter and previously loaded entries while requesting fresh data.
 
 ### Inspect a long study
 

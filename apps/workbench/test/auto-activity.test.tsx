@@ -34,7 +34,7 @@ test('Auto Mode activity is scoped, newest first, and links only to known runs',
     assert.match(text, /Missing seed.*Baseline.*Retry 1 of 2/);
     await act(async () => env.host.querySelector<HTMLButtonElement>('li button')!.click());
     assert.deepEqual(selected, ['r']);
-    await act(async () => env.host.querySelector<HTMLInputElement>('input')!.click());
+    await act(async () => env.host.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click());
     assert.doesNotMatch(env.host.textContent!, /Baseline/);
     assert.match(env.host.textContent!, /Missing seed/);
   } finally {
@@ -77,6 +77,55 @@ test('AutoActivity renders live search guidance, Pareto links, dead branches, an
     assert.ok(paretoBtn);
     await act(async () => paretoBtn.click());
     assert.deepEqual(inspected, ['r-pareto']);
+  } finally {
+    await act(async () => root.unmount());
+    env.restore();
+  }
+});
+
+test('activity filters match projected fields and exact event numbers across refresh and retry', async () => {
+  const env = installDom();
+  const { createRoot } = await import('react-dom/client');
+  const { AutoActivity } = await import('../src/components/AutoActivity.js');
+  const root = createRoot(env.host);
+  let reads = 0;
+  const events = Array.from({ length: 12 }, (_, index) => ({
+    aggregate_id: 'study', seq: index + 1, type: 'auto_mode.job_dispatched',
+    payload: { run_id: 'r' + index, worktree_dir: 'private-keyword' },
+  }));
+  const load = async () => {
+    if (++reads === 2) throw new Error('offline');
+    return { events };
+  };
+  try {
+    await act(async () => root.render(<AutoActivity studyId="study" load={load}
+      runs={[{ id: 'r0', study_id: 'study', name: 'Warmup' }]} onInspect={() => {}} autoMode={null}/>));
+    const field = env.host.querySelector<HTMLInputElement>('[type=search]')!;
+    const search = async (query: string) => act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, query);
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const click = async (label: string) => act(async () => {
+      [...env.host.querySelectorAll('button')].find(button => button.textContent?.trim() === label)!.click();
+    });
+    assert.equal(env.host.querySelectorAll('li').length, 5);
+    await click('Show all 12');
+    assert.equal(env.host.querySelectorAll('li').length, 12);
+    await search('#1');
+    assert.equal(env.host.querySelectorAll('li').length, 1);
+    await search('WARMUP dispatched');
+    assert.match(env.host.querySelector('li')!.textContent!, /Warmup/);
+    assert.equal(reads, 1);
+    await click('Refresh');
+    assert.ok(env.host.querySelector('[role=alert]'));
+    assert.equal(env.host.querySelectorAll('li').length, 1);
+    await click('Retry');
+    assert.equal(env.host.querySelector('[role=alert]'), null);
+    assert.equal(field.value, 'WARMUP dispatched');
+    await search('private-keyword');
+    assert.equal(env.host.querySelectorAll('li').length, 0);
+    await click('Clear filters');
+    assert.equal(env.host.querySelectorAll('li').length, 5);
   } finally {
     await act(async () => root.unmount());
     env.restore();

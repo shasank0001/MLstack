@@ -3973,3 +3973,14 @@
   .version-a .compose .attachment-preview { flex: 1; justify-content: flex-start; }
   .version-a .compose .attachment-preview small { display: none; }
 }
+
+.auto-activity .activity-filters {
+  display: flex;
+  align-items: center;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+  margin-block: 8px;
+}
+.version-a .activity-filters input[type="search"] { flex: 1 1 230px; min-width: 0; }
+.auto-activity li button { max-width: 100%; height: auto; white-space: normal; overflow-wrap: anywhere; }
+.auto-activity > .row { flex-wrap: wrap; }

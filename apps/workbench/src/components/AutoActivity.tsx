@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { LedgerEvent, LiveAutoModeStatus, RunListItem } from '../types.js';
 import { stopTone } from '../notifications.js';
 
@@ -58,25 +58,44 @@ function describe(event: LedgerEvent): Entry | null {
 export function AutoActivity({ studyId, load, runs, autoMode, onInspect }: ActivityProps) {
   const [events, setEvents] = useState<LedgerEvent[] | null>(null);
   const [error, setError] = useState(false);
+  const [query, setQuery] = useState('');
+  const [loading, setLoading] = useState(true);
+  const list = useRef<HTMLOListElement>(null);
   const [attention, setAttention] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const [expanded, setExpanded] = useState(false);
   useEffect(() => {
     const controller = new AbortController();
+    setLoading(true);
     void load(studyId, controller.signal).then(result => {
       if (controller.signal.aborted) return;
       if (!Array.isArray(result?.events)) { setError(true); return; }
       setEvents(result.events.filter(e => e.aggregate_id === studyId).reverse());
       setError(false);
-    }, () => { if (!controller.signal.aborted) setError(true); });
+    }, () => { if (!controller.signal.aborted) setError(true); })
+      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
   }, [studyId, load, refresh, autoMode?.state, autoMode?.started_at, autoMode?.turns_executed,
     autoMode?.progress?.phase, autoMode?.progress?.retry_count]);
-  const rows = events?.flatMap(event => {
-    const entry = describe(event);
-    return entry && (!attention || entry.attention) ? [{ ...entry, seq: event.seq, at: event.created_at }] : [];
-  }) ?? [];
   const known = new Map(runs.filter(r => r.study_id === studyId).map(r => [r.id, r.name]));
+  const terms = query.toLowerCase().trim().split(/\s+/).filter(Boolean);
+  const entries = events?.flatMap(event => {
+    const entry = describe(event);
+    return entry ? [{ ...entry, seq: event.seq, at: event.created_at ?? event.timestamp }] : [];
+  }) ?? [];
+  // Search only the projected entry and known run label. Hidden payload fields
+  // should never become discoverable through the result count.
+  const rows = entries.filter(entry => {
+    if (attention && !entry.attention) return false;
+    if (!terms.length) return true;
+    const text = [entry.title, entry.detail, entry.run, entry.run && known.get(entry.run)]
+      .join(' ').toLowerCase();
+    return terms.every(term => /^#\d+$/.test(term) ? term === '#' + entry.seq : text.includes(term));
+  });
+  const warningCount = entries.filter(entry => entry.attention).length;
+  useEffect(() => {
+    if (list.current) list.current.scrollTop = 0;
+  }, [query, attention, expanded]);
   const guidance = autoMode?.search_guidance ?? null;
   const pareto = Array.isArray(guidance?.pareto_frontier) ? guidance.pareto_frontier : [];
   const deadBranches = Array.isArray(guidance?.dead_branches) ? guidance.dead_branches : [];
@@ -92,14 +111,21 @@ export function AutoActivity({ studyId, load, runs, autoMode, onInspect }: Activ
   return <section className="card auto-activity" aria-label="Coordinator activity">
     <div className="card-header">
       <h2 className="card-title">Coordinator activity</h2>
-      <div className="row">
-        <label><input type="checkbox" checked={attention} onChange={e => {
-          setAttention(e.target.checked);
-          setExpanded(false);
-        }} /> Warnings only</label>
-        <button type="button" className="btn-ghost btn-compact" onClick={() => setRefresh(v => v + 1)}>Refresh</button>
-      </div>
+      <button type="button" className="btn-ghost btn-compact" disabled={loading} onClick={() => setRefresh(v => v + 1)}>
+        {loading ? 'Refreshing…' : error ? 'Retry' : 'Refresh'}
+      </button>
     </div>
+    {(entries.length > 0 || query || attention) && <div className="activity-filters">
+      <input type="search" aria-label="Search coordinator activity" placeholder="Event, reason, run or #sequence"
+        value={query} onChange={event => { setQuery(event.target.value); setExpanded(false); }}/>
+      <label><input type="checkbox" checked={attention} onChange={e => {
+        setAttention(e.target.checked);
+        setExpanded(false);
+      }} /> Warnings only ({warningCount})</label>
+      {(query || attention) && <button type="button" className="btn-ghost btn-compact" onClick={() => {
+        setQuery(''); setAttention(false); setExpanded(false);
+      }}>Clear filters</button>}
+    </div>}
     {autoMode?.search_guidance_unavailable && (
       <p className="muted" role="status">Search intelligence is temporarily unavailable.</p>
     )}
@@ -143,12 +169,12 @@ export function AutoActivity({ studyId, load, runs, autoMode, onInspect }: Activ
       </div>
     )}
     {error && <p role="alert">Could not refresh activity. Any entries shown may be out of date.</p>}
-    {!error && !rows.length && <p className="muted">{!events ? 'Loading activity…'
-      : attention ? 'No warnings in recent activity.' : 'No coordinator activity in recent study events.'}</p>}
+    {!error && !rows.length && <p role="status" className="muted">{!events ? 'Loading activity…'
+      : terms.length ? 'No matching activity.' : attention ? 'No warnings in recent activity.' : 'No coordinator activity in recent study events.'}</p>}
     {rows.length > 0 && <>
-      <ol>
+      <ol ref={list} aria-label="Recent coordinator events">
         {rows.slice(0, expanded ? rows.length : 5).map(row => <li key={row.seq}>
-          <time dateTime={row.at}>{row.at && new Date(row.at).toLocaleString()}</time>
+          <time dateTime={row.at}>#{row.seq}{row.at && ' · ' + new Date(row.at).toLocaleString()}</time>
           <div>
             <strong className={row.attention ? 'activity-warning' : undefined}>{row.title}</strong>
             {row.detail && <span> · {row.detail}</span>}
@@ -159,7 +185,7 @@ export function AutoActivity({ studyId, load, runs, autoMode, onInspect }: Activ
         </li>)}
       </ol>
       <div className="row">
-        <small className="muted">From the latest 200 study events · Local time</small>
+        <small className="muted" role="status">Showing {expanded ? rows.length : Math.min(5, rows.length)} of {rows.length} · Latest 200 study events · Local time</small>
         {rows.length > 5 && <button type="button" className="btn-ghost btn-compact" onClick={() => setExpanded(!expanded)}>
           {expanded ? 'Show latest five' : `Show all ${rows.length}`}
         </button>}
