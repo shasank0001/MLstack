@@ -6,6 +6,7 @@ Run `node dist/mlctl.js ui --project /absolute/path --mock-acp` after building, 
 
 Open the command palette with **Ctrl+K** or **Cmd+K** and type the destination name. In a study, choose **Chat**, **Monitor**, **Review** or **Auto Mode**. Choose **Charts & lineage** for the full study history. **Settings**, **Setup guide** and **Inbox** are also available in the sidebar. Press **Ctrl+Shift+F** to focus search or **Ctrl+B** to toggle the sidebar.
 
+- **Settings** separates General, Providers and Shortcuts. Search **Provider settings** or **Keyboard shortcuts** in the palette to open a section directly. **Retry** on a provider-list error reloads the list. Verifying a provider is a separate action.
 - **Setup guide** reopens the six-step checklist from the sidebar. Inside a study, adoption and onboarding chat target that study. **Got it** records that you read the approval guidance for this project until the page reloads. It grants no permissions.
 - **New study → Autonomous draft** lets you switch between structured fields and **Advanced JSON**. If conversion would change contract fields, the editor keeps your original draft and identifies those fields. You can continue editing in JSON. Saving a draft grants no execution approval.
 - **Adopt baseline** searches completed project runs by name, ID, study, metric or seed. Protected runs and results from a different protocol epoch are excluded. Check the source study and metric before confirming. Changing the search clears your selection. Resolve pending unlocks first. Frozen finalists lock the baseline.
@@ -62,7 +63,7 @@ A phone paired through Desktop opens the adaptive study monitor, even when the p
 
 - If a project overview temporarily fails, the Workbench retries and keeps the current conversation mounted. The last visible details may be stale until recovery. Keep the tab open to preserve unsent attachments.
 - **Monitor → Charts & lineage** loads the full study metrics and run tree on demand. If one request fails, the other panel remains available. Choose **Retry charts** to reload both.
-- A patch first appears in the built-in viewer. Syntax highlighting and its worker pool load on demand for unified or split patches in supported browsers. **Raw** remains available if highlighting fails. Workers are shared and released after two minutes without a consumer.
+- A patch first appears in the built-in viewer. Syntax highlighting and its worker pool load on demand for unified or split patches in supported browsers. For multi-file Git diffs, **Jump to file** scrolls to one file and leaves the others visible. **Raw** and **Copy** use the entire loaded patch. If the preview is truncated, load the full patch before copying. Workers are shared and released after two minutes without a consumer.
 
 ## Offline design prototype
 

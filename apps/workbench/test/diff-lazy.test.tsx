@@ -567,3 +567,42 @@ test('failed worker initialization releases the pool and renders the patch local
     env.restore();
   }
 });
+
+test('multi-file patches share one worker pool, preserve non-text sections and copy original bytes', async () => {
+  const env = installDom();
+  const { createRoot } = await import('react-dom/client');
+  const root = createRoot(env.host);
+  const harness = createMockPierreHarness();
+  const deleted = 'diff --git a/old file.py b/old file.py\r\n--- a/old file.py\r\n+++ /dev/null\r\n@@ -1 +0,0 @@\r\n-print(0)\r\n';
+  const binary = 'diff --git a/icon.png b/icon.png\nBinary files a/icon.png and b/icon.png differ';
+  const patch = SAMPLE_PATCH + deleted + binary;
+  let copied = '';
+  Object.defineProperty(navigator, 'clipboard', { value: { writeText: async (text: string) => { copied = text; } } });
+  try {
+    await act(async () => root.render(<DiffWorkerPoolProvider theme="dark"><DiffView patch={patch}/></DiffWorkerPoolProvider>));
+    await flushMicrotasks();
+    assert.equal(harness.poolsCreated, 1);
+    const parts = [...env.host.querySelectorAll('[data-testid="mock-pierre-patch-diff"]')];
+    assert.deepEqual(parts.map(el => el.textContent), [SAMPLE_PATCH, deleted]);
+    assert.match(env.host.querySelector('.diff-fallback')!.textContent!, /Binary files/);
+    const jump = env.host.querySelector('select')!;
+    assert.equal(jump.options.length, 4);
+    assert.equal(jump.options[2]?.textContent, '2. old file.py');
+    const list = env.host.querySelector<HTMLElement>('.diff-files')!;
+    list.children[1]!.getBoundingClientRect = () => ({ top: 240 }) as DOMRect;
+    await act(async () => {
+      jump.value = '1';
+      jump.dispatchEvent(new window.Event('change', { bubbles: true }));
+    });
+    assert.equal(list.scrollTop, 240);
+    await act(async () => env.host.querySelector<HTMLButtonElement>('[aria-label="Copy diff"]')!.click());
+    assert.equal(copied, patch);
+    await act(async () => [...env.host.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Raw')!.click());
+    assert.equal(env.host.querySelector('.diff-raw')!.textContent, patch);
+    assert.equal(env.host.querySelector('.diff-files'), null);
+  } finally {
+    await act(async () => root.unmount());
+    __setDiffRuntimeForTests(null);
+    env.restore();
+  }
+});

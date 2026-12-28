@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Columns2, Copy as CopyIcon, FileCode2, Rows2 } from 'lucide-react';
 import {
   buildPierreUnsafeCss,
@@ -37,6 +37,21 @@ export function isUnifiedDiffText(text: string): boolean {
     (/^--- /m.test(text) && /^\+\+\+ /m.test(text)) ||
     /^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@/m.test(text)
   );
+}
+
+// PatchDiff accepts exactly one file. Keep original byte boundaries for Raw
+// and Copy, and only split canonical Git patches (never infer from hunk text).
+function gitFiles(patch: string) {
+  if (!patch.startsWith('diff --git ')) return [];
+  const headers = [...patch.matchAll(/^diff --git (.+)$/gm)];
+  if (headers.length < 2) return [];
+  return headers.map((header, index) => {
+    const text = patch.slice(header.index, headers[index + 1]?.index);
+    const metadata = text.split(/^@@ /m, 1)[0]!;
+    const target = /^\+\+\+ (.+)$/m.exec(metadata)?.[1];
+    const path = target && target.trimEnd() !== '/dev/null' ? target : /^--- (.+)$/m.exec(metadata)?.[1];
+    return { text, name: path?.replace(/^[ab]\//, '').trimEnd() ?? header[1]! };
+  });
 }
 
 function classifyDiffLine(line: string): string {
@@ -189,10 +204,22 @@ export const DiffView: React.FC<DiffViewProps> = ({
   showControls = true,
 }) => {
   const [mode, setMode] = useState<DiffViewMode>(defaultStyle);
-  const [copied, setCopied] = useState(false);
+  const [copyStatus, setCopyStatus] = useState<'idle' | 'copied' | 'failed'>('idle');
+  const fileList = useRef<HTMLDivElement>(null);
+  const files = useMemo(() => gitFiles(patch), [patch]);
+  useEffect(() => {
+    setCopyStatus('idle');
+    if (fileList.current) fileList.current.scrollTop = 0;
+  }, [patch]);
+  useEffect(() => {
+    if (copyStatus !== 'copied') return;
+    const timer = setTimeout(() => setCopyStatus('idle'), 1500);
+    return () => clearTimeout(timer);
+  }, [copyStatus]);
   const isDiff = useMemo(() => isUnifiedDiffText(patch), [patch]);
   const resolvedTheme = theme ?? detectThemeFromDocument();
-  const renderer = useDiffWorkerPoolState(isDiff && mode !== 'raw' && supportsPierreDiffsBrowser());
+  const hasHunks = useMemo(() => /^@@ /m.test(patch), [patch]);
+  const renderer = useDiffWorkerPoolState(isDiff && hasHunks && mode !== 'raw' && supportsPierreDiffsBrowser());
   const PierreDiff = renderer?.patchDiff;
   const PierreProvider = renderer?.pierreContext.Provider;
   const workerPool = renderer?.pool;
@@ -211,14 +238,27 @@ export const DiffView: React.FC<DiffViewProps> = ({
   const handleCopy = async () => {
     try {
       await navigator.clipboard.writeText(patch);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
+      setCopyStatus('copied');
     } catch {
-      setCopied(false);
+      setCopyStatus('failed');
     }
   };
 
-  const fallback = <FallbackDiff patch={patch} mode={mode} maxHeight={maxHeight} />;
+  const renderFile = (text: string, height: number | string) => {
+    const fallback = <FallbackDiff patch={text} mode={mode} maxHeight={height}/>;
+    if (!PierreDiff || mode === 'raw' || !isDiff || !/^@@ /m.test(text)) return fallback;
+    return (
+      <ErrorBoundary title="Syntax diff renderer" fallback={fallback} resetKey={text}>
+        <div className="diff-pierre-wrap" data-testid="diff-view-pierre" data-theme={resolvedTheme} style={{ maxHeight: height }}>
+          {PierreProvider && workerPool ? (
+            <PierreProvider value={workerPool}>
+              <PierreDiff patch={text} disableWorkerPool={false} options={pierreOptions} />
+            </PierreProvider>
+          ) : <PierreDiff patch={text} disableWorkerPool options={pierreOptions} />}
+        </div>
+      </ErrorBoundary>
+    );
+  };
 
   return (
     <div className="diff-view" role="region" aria-label={label}>
@@ -254,26 +294,32 @@ export const DiffView: React.FC<DiffViewProps> = ({
             type="button"
             className="diff-tool-btn"
             aria-label="Copy diff"
+            title="Copy the entire displayed patch"
             onClick={() => void handleCopy()}
           >
-            {copied ? <Check size={13} aria-hidden="true" /> : <CopyIcon size={13} aria-hidden="true" />}
-            {copied ? 'Copied' : 'Copy'}
+            {copyStatus === 'copied' ? <Check size={13} aria-hidden="true" /> : <CopyIcon size={13} aria-hidden="true" />}
+            {copyStatus === 'copied' ? 'Copied' : 'Copy'}
           </button>
         </div>
       )}
-      {PierreDiff ? (
-        <ErrorBoundary title="Syntax diff renderer" fallback={fallback} resetKey={`${mode}-${resolvedTheme}-${patch.length}`}>
-          <div className="diff-pierre-wrap" data-testid="diff-view-pierre" data-theme={resolvedTheme} style={{ maxHeight }}>
-            {PierreProvider && workerPool ? (
-              <PierreProvider value={workerPool}>
-                <PierreDiff patch={patch} disableWorkerPool={false} options={pierreOptions} />
-              </PierreProvider>
-            ) : <PierreDiff patch={patch} disableWorkerPool options={pierreOptions} />}
-          </div>
-        </ErrorBoundary>
-      ) : (
-        fallback
-      )}
+      {copyStatus === 'failed' && <small role="status">Clipboard unavailable. Select Raw to copy the patch manually.</small>}
+      {files.length > 0 && mode !== 'raw' ? <>
+        {showControls && <div className="diff-file-jump">
+          <select aria-label="Jump to changed file" value="" onChange={event => {
+            const list = fileList.current;
+            const section = list?.children[Number(event.target.value)];
+            if (list && section) list.scrollTop += section.getBoundingClientRect().top - list.getBoundingClientRect().top;
+          }}>
+            <option value="" disabled>Jump to file · {files.length} files</option>
+            {files.map((file, index) => <option key={index} value={index}>{index + 1}. {file.name}</option>)}
+          </select>
+        </div>}
+        <div className="diff-files" ref={fileList} style={{ maxHeight }}>
+          {files.map((file, index) => <section key={index} aria-label={file.name}>
+            {renderFile(file.text, 'none')}
+          </section>)}
+        </div>
+      </> : renderFile(patch, maxHeight)}
     </div>
   );
 };

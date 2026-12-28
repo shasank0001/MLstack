@@ -796,6 +796,8 @@ input[type='text'], input[type='search'] {
 
 /* DiffView */
 .diff-view {
+  container-type: inline-size;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   border: 1px solid var(--border);
@@ -1163,4 +1165,27 @@ button.seg-btn.active {
 .plot-key.points span:last-child::before {
   background: var(--accent);
   border-color: var(--accent);
+}
+
+.diff-file-jump {
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.diff-file-jump select {
+  width: 100%;
+  min-width: 0;
+  font-size: 12px;
+}
+
+.diff-files { overflow: auto; }
+.diff-files > section + section { border-top: 1px solid var(--border-strong); }
+.diff-view > small[role="status"] { padding: 6px 10px; }
+
+
+@container (max-width: 320px) {
+  .diff-toolbar { gap: 3px; padding-inline: 5px; }
+  .diff-toolbar-modes { gap: 1px; }
+  .diff-toolbar .diff-tool-btn { padding-inline: 5px; gap: 3px; }
 }
