@@ -1287,15 +1287,7 @@
   background: var(--surface-raised);
 }
 
-.lineage-flag-count {
-  font-family: var(--mono);
-  font-size: 11px;
-  color: var(--warn);
-  padding: 1px 5px;
-  border-radius: var(--r-1);
-  background: var(--warn-tint);
-  white-space: nowrap;
-}
+
 
 /* ── Review / Morning Summary Notebook Layout ── */
 .notebook-header {
@@ -3779,3 +3771,51 @@
 }
 
 .replicate-group-row .run-row-meta small { font-size: 11.5px; }
+
+.version-a .study-dashboard .lineage h3 { margin: 0; font-size: 14px; }
+.lineage-tools { margin-block: 12px; }
+.lineage-tools input { flex: 1 1 190px; min-width: 0; max-width: 380px; }
+.lineage-list { padding: 0; margin: 8px 0 0; list-style: none; }
+.lineage-list li {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr);
+  align-items: start;
+  margin-left: calc(var(--depth) * clamp(8px, 1.7cqw, 18px));
+  border-top: 1px solid var(--border);
+}
+
+.lineage-list .lineage-toggle, .lineage-branch {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  margin-top: 4px;
+  color: var(--text-muted);
+}
+
+.lineage-list .tree-row {
+  height: auto;
+  width: 100%;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  min-width: 0;
+  padding: 8px;
+  border: 0;
+  text-align: left;
+  font-weight: 400;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.lineage-name { display: grid; flex: 1 1 185px; gap: 2px; min-width: 0; }
+.lineage-name strong { font-weight: 500; }
+.tree-row[data-context=true] strong { color: var(--text-muted); }
+.lineage-value { font-size: 12px; }
+.lineage-diagnostics { color: var(--warn-text); font-size: 12px; }
+
+@container (max-width: 500px) {
+  .lineage-name { flex-basis: 100%; }
+  .lineage-name small { font-size: 11.5px; line-height: 1.45; }
+  .lineage-name small .mono { display: inline-block; }
+}

@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import type { projectApi } from '../api.js';
 import type { JobSummary, ReportDataResponse, ReportEpochSeries, RunListItem, RunTreeNode } from '../types.js';
 import { LoadingState } from './ui/PanelState.js';
-import { humanizeFlag, statusGlyphFor, statusToneFor } from './ui/format.js';
+import { RunLineage } from './RunLineage.js';
 
 export interface ChartsAndTreeProps {
   reportData: ReportDataResponse | null;
@@ -504,59 +504,6 @@ const ParetoChart: React.FC<{
   );
 };
 
-const TreeBranch: React.FC<{
-  node: RunTreeNode;
-  depth?: number;
-  selectedRunId: string | null;
-  onSelectRun: (runId: string) => void;
-}> = ({ node, depth = 0, selectedRunId, onSelectRun }) => {
-  const metricValue = node.final_value !== undefined ? node.final_value : (node.value ?? null);
-  const rawFlags = node.diagnostics_summary?.flags ?? node.diagnostics_flags ?? [];
-  const anomalyLabels = rawFlags.map(f => humanizeFlag(f)).filter((label): label is string => Boolean(label));
-  const tone = statusToneFor(node.status);
-
-  return (
-    <div className={depth === 0 ? 'tree-node-root' : 'tree-node'}>
-      <div
-        className={`tree-row ${selectedRunId === node.id ? 'selected' : ''}`}
-        role="button"
-        tabIndex={0}
-        onClick={() => onSelectRun(node.id)}
-        onKeyDown={e => {
-          if (e.key === 'Enter' || e.key === ' ') {
-            e.preventDefault();
-            onSelectRun(node.id);
-          }
-        }}
-      >
-        <div className="row" style={{ gap: 8, minWidth: 0, flex: 1 }}>
-          <span className={`status-glyph status-tone-${tone}`} aria-hidden="true">{statusGlyphFor(tone)}</span>
-          <span className="mono muted" style={{ fontSize: 11.5 }}>{node.id}</span>
-          <strong style={{ fontWeight: 500, fontSize: 13 }}>{node.name}</strong>
-          <small className="muted mono" style={{ fontSize: 11 }}>E{node.protocol_epoch}</small>
-          {rawFlags.length > 0 && <span className="sr-only">{rawFlags.join(' ')}</span>}
-          {anomalyLabels.length > 0 && (
-            <span
-              className="lineage-flag-count"
-              title={anomalyLabels.join(' · ')}
-              aria-label={`Diagnostics: ${anomalyLabels.join(', ')}`}
-            >
-              ▲ {anomalyLabels.length}
-            </span>
-          )}
-        </div>
-        <span className="mono" style={{ fontSize: 12, flex: 'none' }}>
-          <span className="metric-key">{node.metric}=</span>
-          <span className="metric-val">{fmtNum(metricValue, 5)}</span>
-        </span>
-      </div>
-      {node.children.map(child => (
-        <TreeBranch key={child.id} node={child} depth={depth + 1} selectedRunId={selectedRunId} onSelectRun={onSelectRun} />
-      ))}
-    </div>
-  );
-};
-
 const LiveTelemetryStrip: React.FC<{ jobs: JobSummary[]; onSelectRun: (runId: string) => void }> = ({
   jobs,
   onSelectRun,
@@ -653,18 +600,7 @@ export const ChartsAndTree: React.FC<ChartsAndTreeProps> = ({
 
       {reportData && <LiveTelemetryStrip jobs={reportData.jobs} onSelectRun={onSelectRun} />}
 
-      {tree && <div className="inspector-section">
-        <span className="section-label">Experiment lineage</span>
-        {tree.length === 0 ? (
-          <p className="muted" style={{ margin: 0 }}>
-            No runs recorded in this study yet.
-          </p>
-        ) : (
-          tree.map(root => (
-            <TreeBranch key={root.id} node={root} selectedRunId={selectedRunId} onSelectRun={onSelectRun} />
-          ))
-        )}
-      </div>}
+      {tree && <RunLineage tree={tree} selectedRunId={selectedRunId} onSelectRun={onSelectRun}/>}
     </div>
   );
 };

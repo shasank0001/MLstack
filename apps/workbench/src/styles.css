@@ -497,20 +497,6 @@ input[type='text'], input[type='search'] {
   border: 0;
 }
 
-.tree-node {
-  margin-left: 16px;
-  padding-left: 12px;
-  border-left: 1px solid var(--border);
-  margin-top: 2px;
-}
-
-.tree-node-root {
-  margin-left: 0;
-  padding-left: 0;
-  border-left: 0;
-  margin-top: 4px;
-}
-
 .tree-row {
   display: flex;
   align-items: center;

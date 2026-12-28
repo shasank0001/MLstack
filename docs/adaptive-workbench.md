@@ -30,6 +30,8 @@ In **Chat**, select the magnifier beside the connection status. The counter coun
 
 **Group replicates** groups runs by name after removing the seed suffix and separates different protocol epochs, metrics, splits, job kinds and evidence sources. The mean and sample standard deviation use only completed runs in the filtered list with successfully ingested, finite measurements. The count is a count of runs, so repeated seeds can appear more than once. Check the comparison report for seed pairing. Protected test and holdout scores stay out of the list summaries. Open an individual run to inspect its evidence.
 
+In **Monitor → Charts & lineage**, search by run name, ID, status, epoch or diagnostic. **Flagged** narrows the tree to runs with diagnostic warnings. The tree keeps parent runs visible for context and restores collapsed branches when you clear the filters. Select a row to inspect the run.
+
 ### Check activity
 
 **Inbox** lists current reviews first. The sidebar count shows alerts received since the Inbox was last closed. **Warnings and errors** filters recent activity while leaving active studies and reviews visible. Activity covers up to 50 alerts from open studies during the page session. Clearing this list or reloading leaves the study history intact.
