@@ -45,6 +45,12 @@ test('baseline search previews cross-study results and excludes protected and st
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
       input.dispatchEvent(new Event('input', { bubbles: true }));
     });
+    await search('previous seed:0 epoch:2');
+    assert.equal(select.disabled, false);
+    assert.equal(select.value, '');
+    await search('seed:0 epoch:1');
+    assert.ok(select.disabled);
+    assert.match(env.host.textContent!, /1 from another epoch/);
     await search('missing');
     assert.ok(select.disabled);
     await search('previous WARMUP 0');

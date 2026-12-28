@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { matchesRunTerm } from '../run-groups.js';
 import { request } from '../api.js';
 import type { RunListItem, StudyOverviewItem } from '../types.js';
 
@@ -31,7 +32,7 @@ export function BaselinePicker({ study, studies, projectUrl, value, onChange, bu
   const terms = query.toLowerCase().trim().split(/\s+/);
   const matches = (runs ?? []).filter(run => {
     const text = [run.name, run.id, run.metric, run.study_id, titles.get(run.study_id), run.seed].join(' ').toLowerCase();
-    return terms.every(term => text.includes(term));
+    return terms.every(term => matchesRunTerm(term, text, run));
   });
   const protectedRuns = matches.filter(run => run.split_role && run.split_role !== 'validation');
   const validation = matches.filter(run => !run.split_role || run.split_role === 'validation');
@@ -48,7 +49,7 @@ export function BaselinePicker({ study, studies, projectUrl, value, onChange, bu
     : !runs ? <span role="status">Loading completed runs…</span>
     : !runs.length ? <span role="status">No completed runs in this project yet.</span>
     : <>
-      <label>Find a run<input type="search" disabled={busy} placeholder="Name, ID, study, metric or seed" value={query}
+      <label>Find a run<input type="search" disabled={busy} placeholder="Name, ID, study, metric or seed:1" value={query}
         onKeyDown={event => { if (event.key === 'Enter') event.preventDefault(); }}
         onChange={event => { setQuery(event.target.value); onChange(''); }}/></label>
       <small role="status">{!matches.length ? 'No matching runs' : `${choices.length} available`}
