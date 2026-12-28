@@ -1043,6 +1043,8 @@ export interface MlstackDesktopBridge {
 }
 
 export interface StudyOverviewItem {
+  protocol_epoch?: number;
+  baseline_blocked?: 'unlock' | 'frozen' | null;
   id: string;
   title: string;
   mode?: 'interactive' | 'autonomous';

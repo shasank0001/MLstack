@@ -3,7 +3,7 @@ import { existsSync, statSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { isAbsolute, join } from 'node:path';
 import { resolveEvidenceProvenance } from '@mlstack/contracts';
-import { finalPrimaryMetric, Store, type Run, type Study } from '@mlstack/engine';
+import { finalPrimaryMetric, hasPendingStudyUnlock, Store, type Run, type Study } from '@mlstack/engine';
 import { opInit, opReconcile, opStatus } from '@mlstack/cli';
 import { overviewRecoveryLabel, studyCoordinatorStatus } from '../recovery-summary.js';
 import { conflict, type Project } from '../history.js';
@@ -302,6 +302,8 @@ export async function handleProjectRoutes(
             title: study.title,
             mode: study.mode,
             baseline: study.root_run_id,
+            protocol_epoch: study.protocol_epoch ?? 1,
+            baseline_blocked: hasPendingStudyUnlock(study) ? 'unlock' : study.finalists ? 'frozen' : null,
             active: runs.some(run => run.study_id === study.id && run.status === 'active'),
             coordinator: auto.loop_active ? (auto.queue_reason ? 'Queued' : auto.state) : null,
             review:

@@ -2488,6 +2488,7 @@
 
 .version-a .welcome,
 .version-a dialog form {
+  grid-template-columns: minmax(0, 1fr);
   display: grid;
   justify-items: start;
   gap: 12px;
@@ -3820,4 +3821,14 @@
   .lineage-name { flex-basis: 100%; }
   .lineage-name small { font-size: 11.5px; line-height: 1.45; }
   .lineage-name small .mono { display: inline-block; }
+}
+
+.version-a dialog .baseline-preview {
+  display: grid;
+  gap: 4px;
+  width: 100%;
+  padding: 10px 12px;
+  border-inline-start: 3px solid var(--accent);
+  background: var(--accent-tint);
+  border-radius: var(--r-2);
 }

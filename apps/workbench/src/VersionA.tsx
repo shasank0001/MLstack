@@ -15,6 +15,7 @@ import {
   SquarePen, X,
   Sun,
 } from 'lucide-react';
+import { BaselinePicker } from './components/BaselinePicker.js';
 import { checkGlobalProvider, fetchGlobalProviders, pickFolder, request, RequestError } from './api.js';
 import { DiffWorkerPoolProvider } from './components/DiffWorkerPoolProvider.js';
 import { OnboardingChecklist } from './components/OnboardingChecklist.js';
@@ -62,7 +63,7 @@ type Overview = { project_id: string; initialized: boolean; threads: Item[]; stu
 type Action = 'Add project' | 'Relink' | 'Set up project' | 'New study' | 'New thread' | 'Adopt baseline' |
   'Rename' | 'Archive' | 'Reopen' | 'Clear history' | 'Forget project';
 type Dialog = { action: Action; project?: Project; thread?: Thread; study?: Study };
-type Run = { id: string; name: string; metric: string; protocol_epoch: number };
+
 type LastSelection = { kind: 'study'; studyId: string } | { kind: 'thread'; threadId: string };
 type ActiveView = { kind: 'study'; studyId: string } | { kind: 'thread'; thread: Thread } | null;
 
@@ -104,7 +105,7 @@ function ActionForm({ dialog, overview, submit, cancel }: {
   const [picking, setPicking] = useState(false);
   const [pickerMessage, setPickerMessage] = useState('');
   const [error, setError] = useState('');
-  const [runs, setRuns] = useState<Run[]>();
+  const [baseline, setBaseline] = useState('');
   const [auto, setAuto] = useState(false);
   const [advancedJson, setAdvancedJson] = useState(false);
   const [studyDraft, setStudyDraft] = useState<StructuredStudyFormDraft>(DEFAULT_STRUCTURED_STUDY_DRAFT);
@@ -118,10 +119,6 @@ function ActionForm({ dialog, overview, submit, cancel }: {
   useEffect(() => {
     const el = ref.current!;
     el.showModal();
-    if (action === 'Adopt baseline' && project) {
-      void request<{ runs: Run[] }>(base(project.id) + '/runs?status=completed')
-        .then(data => setRuns(data.runs)).catch(e => setError(String(e)));
-    }
     return () => el.close();
   }, [action, project]);
 
@@ -182,6 +179,7 @@ function ActionForm({ dialog, overview, submit, cancel }: {
       if (busy) return;
       setError('');
       const formData = new FormData(event.currentTarget);
+      if (action === 'Adopt baseline' && (!baseline || formData.get('run') !== baseline)) return;
       if (action === 'New study' && auto) {
         if (advancedJson) {
           const parsed = parseAdvancedStudyConfigJson(configJson);
@@ -442,17 +440,13 @@ function ActionForm({ dialog, overview, submit, cancel }: {
         )}
         <small>Creating a study saves an unapproved draft; it does not approve it or launch runs.</small>
       </>}
-      {action === 'Adopt baseline' && <>
-        <strong>{study?.title} · {study?.id}</strong>
-        <span>Current baseline · {study?.baseline ?? 'None'}</span>
-        <label>Completed run<select required name="run" defaultValue="">
-          <option value="">{!runs ? 'Loading…' : runs.length ? 'Select a run' : 'No completed runs'}</option>
-          {runs?.map(r => <option key={r.id} value={r.id}>{r.name} · {r.id} · {r.metric} · epoch {r.protocol_epoch}</option>)}
-        </select></label>
-      </>}
+      {action === 'Adopt baseline' && study && project && (
+        <BaselinePicker study={study} studies={overview?.studies ?? []} projectUrl={base(project.id)}
+          value={baseline} onChange={setBaseline} busy={busy}/>
+      )}
       {error && <div role="alert">{error}</div>}
       <footer><button type="button" disabled={busy} onClick={cancel}>Cancel</button>
-        <button className="primary" disabled={busy}>{busy ? 'Working…' : action}</button></footer>
+        <button className="primary" disabled={busy || (action === 'Adopt baseline' && !baseline)}>{busy ? 'Working…' : action}</button></footer>
     </form>
   </dialog>;
 }

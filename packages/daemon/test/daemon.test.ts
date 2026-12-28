@@ -1041,6 +1041,13 @@ test('run list preserves validation zeros and excludes protected scores from sum
   }
   const handle = await createDaemonServer({ projectRoot: repo, port: 0, mockAcp: true, browserLocal: true });
   onCleanup(() => handle.close());
+  const headers = { 'X-MLStack-Token': handle.token, Origin: handle.url, 'Sec-Fetch-Site': 'same-origin' };
+  const { launch } = await (await fetch(handle.url + '/api/projects', { headers })).json() as { launch: string };
+  const overview = await fetch(`${handle.url}/api/projects/${launch}/overview`, { headers });
+  assert.equal(overview.status, 200);
+  const { studies } = await overview.json() as { studies: { protocol_epoch: number; baseline_blocked: string | null }[] };
+  assert.equal(studies[0]?.protocol_epoch, 1);
+  assert.equal(studies[0]?.baseline_blocked, null);
   const response = await fetch(`${handle.url}/api/runs?study=${study.id}`);
   assert.equal(response.status, 200);
   const { runs } = await response.json() as { runs: {
