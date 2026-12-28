@@ -1018,3 +1018,39 @@ test('activity projection exposes dispatch IDs and retry counters without privat
     { phase: 'backoff', retry_count: 1, retry_limit: 2 }, { run_id: 'run-01234567-89a' }, { max_proposed_runs: 2 },
   ]);
 });
+
+test('run list preserves validation zeros and excludes protected scores from summary fallbacks', async t => {
+  const { dir, onCleanup } = withIsolatedState(t);
+  const repo = initSampleRepo(dir);
+  const store = new Store(repo);
+  const study = createStudy(store, 'Inspection', 'Separate evaluation roles');
+  try {
+    for (const [name, split, role, value] of [
+      ['baseline', 'val', 'validation', 0],
+      ['explicit', 'private', 'test', 0.9345],
+      ['named', 'holdout', 'validation', 0.9876],
+    ] as const) {
+      importExternalRun(store, study.id, {
+        schema_version: 1, name, evidence_provenance: 'imported', metric: 'acc', direction: 'maximize',
+        protocol: { dataset: 'd', split, evaluation: 'accuracy' }, split_role: role,
+        metrics: [{ name: 'acc', step: 1, value }],
+      });
+    }
+  } finally {
+    store.close();
+  }
+  const handle = await createDaemonServer({ projectRoot: repo, port: 0, mockAcp: true, browserLocal: true });
+  onCleanup(() => handle.close());
+  const response = await fetch(`${handle.url}/api/runs?study=${study.id}`);
+  assert.equal(response.status, 200);
+  const { runs } = await response.json() as { runs: {
+    name: string; final_metric: unknown; final_value: number | null; split_role: string;
+  }[] };
+  assert.equal(runs.length, 3);
+  assert.equal(runs.find(run => run.name === 'baseline')?.final_value, 0);
+  for (const run of runs.filter(run => run.name !== 'baseline')) {
+    assert.equal(run.final_metric, null);
+    assert.equal(run.final_value, null);
+    assert.equal(run.split_role, run.name === 'explicit' ? 'test' : 'holdout');
+  }
+});

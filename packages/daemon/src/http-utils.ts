@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { basename } from 'node:path';
-import { resolveJobKind } from '@mlstack/contracts';
+import { evaluationRole, resolveJobKind } from '@mlstack/contracts';
 import {
   metricsJsonlPath,
   metricsPath,
@@ -213,6 +213,7 @@ export function buildRunsListPayload(
   const listed = opListRuns(store, options);
   const runs = listed.runs.map(item => {
     const full = store.run(item.id);
+    const role = evaluationRole(full.spec);
     const diffStats = item.diff_stats
       ? {
           files_changed: item.diff_stats.files_changed,
@@ -230,6 +231,7 @@ export function buildRunsListPayload(
         evaluation: full.spec.protocol.evaluation,
       },
       split_digest: full.spec.split_digest,
+      split_role: role,
       kind: full.kind,
       evidence_provenance: full.evidence_provenance ?? (full.kind === 'imported' ? 'imported' : 'managed'),
       job_kind: resolveJobKind(full.spec),
@@ -237,7 +239,8 @@ export function buildRunsListPayload(
       created_at: full.created_at,
       ingestion_error: full.ingestion_error ? sanitizeBrowserText(full.ingestion_error) : null,
       wall_time_sec: full.summary_metrics?.wall_time_sec ?? full.diagnostics?.wall_time_sec ?? null,
-      final_value: item.final_metric?.value ?? full.summary_metrics?.primary_final ?? null,
+      // Preserve opListRuns' protected-score boundary even for summary-only imports.
+      final_value: role === 'validation' ? item.final_metric?.value ?? full.summary_metrics?.primary_final ?? null : null,
       final_step: item.final_metric?.step ?? null,
     };
   });
