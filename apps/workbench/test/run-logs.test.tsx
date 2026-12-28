@@ -27,6 +27,14 @@ test('log search spans streams, wraps, preserves the query on refresh and resets
     assert.equal(env.host.querySelector('img'), null);
     assert.match(env.host.textContent!, /truncated/);
     assert.match(env.host.textContent!, /denied/);
+    const filter = [...env.host.querySelectorAll('button')].find(button => button.textContent === 'Matches only')!;
+    await act(async () => filter.click());
+    assert.doesNotMatch(env.host.textContent!, /before/);
+    assert.match(env.host.textContent!, /denied/);
+    let copied = '';
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: async (text: string) => { copied = text; } } });
+    await act(async () => env.host.querySelector<HTMLButtonElement>('[aria-label="Copy stdout matches"]')!.click());
+    assert.equal(copied, 'LOSS[1] = 2 <img>\n');
     const enter = async () => act(async () => {
       search.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
     });
@@ -38,6 +46,10 @@ test('log search spans streams, wraps, preserves the query on refresh and resets
     assert.equal(env.host.querySelector('input'), search);
     await render('a');
     assert.equal(search.value, 'loss[1]');
+    assert.equal(filter.getAttribute('aria-pressed'), 'true');
+    await act(async () => filter.click());
+    assert.match(env.host.textContent!, /before/);
+    assert.ok(env.host.querySelector('[aria-label="Copy stdout tail"]'));
     await render('b', true, 'a');
     assert.doesNotMatch(env.host.textContent!, /LOSS/);
     await render('b');

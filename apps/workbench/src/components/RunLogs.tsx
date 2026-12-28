@@ -12,6 +12,8 @@ export function RunLogs({ logs, loading, onRefresh, liveSnapshot }: {
   onRefresh: () => void;
 }) {
   const [query, setQuery] = useState('');
+  const [matchesOnly, setMatchesOnly] = useState(false);
+  const filtered = Boolean(query) && matchesOnly;
   const [wrap, setWrap] = useState(true);
   const [position, setPosition] = useState(0);
   const active = useRef<HTMLElement>(null);
@@ -45,14 +47,15 @@ export function RunLogs({ logs, loading, onRefresh, liveSnapshot }: {
       const lines = needle && !log.error ? log.text.split(/(?<=\n)/).map(text => ({
         text, match: text.toLowerCase().includes(needle) ? count++ : null,
       })) : [];
-      return [{ name, log, lines }];
+      const visible = filtered ? lines.filter(line => line.match !== null) : lines;
+      return [{ name, log, lines: visible, copyText: filtered ? visible.map(line => line.text).join('') : log.text }];
     });
     return { streams, count };
-  }, [logs, query]);
+  }, [logs, query, filtered]);
   const current = Math.min(position, count - 1);
   useEffect(() => {
     active.current?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
-  }, [current, query, logs, wrap]);
+  }, [current, query, logs, wrap, filtered]);
   function move(offset: number) {
     if (count) setPosition((current + offset + count) % count);
   }
@@ -81,6 +84,8 @@ export function RunLogs({ logs, loading, onRefresh, liveSnapshot }: {
             disabled={!count} onClick={() => move(1)}><ChevronDown size={15}/></button>
         </>}
       </div>
+      {query && <button type="button" className={`seg-btn${filtered ? ' active' : ''}`}
+        aria-pressed={filtered} onClick={() => setMatchesOnly(!matchesOnly)}>Matches only</button>}
       <button type="button" aria-pressed={wrap} className={`seg-btn${wrap ? ' active' : ''}`}
         onClick={() => setWrap(!wrap)}><WrapText size={14}/> Wrap</button>
       <button type="button" className="btn-compact" disabled={loading} onClick={onRefresh}>
@@ -98,7 +103,7 @@ export function RunLogs({ logs, loading, onRefresh, liveSnapshot }: {
       onKeyDown={event => {
         if (['PageUp', 'PageDown', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) setFollowing(null);
       }}>
-      {streams.map(({ name, log, lines }) => {
+      {streams.map(({ name, log, lines, copyText }) => {
         const bytes = log.bytes ?? log.size_bytes;
         return <section key={name} data-stream={name} aria-label={name + ' tail'}>
           <div className="log-label">
@@ -111,11 +116,13 @@ export function RunLogs({ logs, loading, onRefresh, liveSnapshot }: {
                   setQuery('');
                   setFollowing(following === name ? null : name);
                 }}>{following === name ? 'Following' : 'Follow'}</button>}
-              {log.text && !log.error && <Copy label={`Copy ${name} tail`} className="btn-ghost btn-compact" text={log.text}/>}
+              {copyText && !log.error && <Copy key={filtered ? 'matches' : 'tail'}
+                label={`Copy ${name} ${filtered ? 'matches' : 'tail'}`} className="btn-ghost btn-compact" text={copyText}/>}
             </span>
           </div>
           {log.error ? <p role="alert">Log unavailable: {log.error}</p> :
             !log.text ? <p className="muted">No output</p> :
+            filtered && !lines.length ? <p className="muted">No matching lines</p> :
             <pre className="diff-box" data-wrap={wrap} aria-label={name + ' output'}>
               {lines.length ? lines.map(({ text, match }, index) => match === null ? text :
                 <mark key={index} ref={match === current ? active : undefined}
