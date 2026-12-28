@@ -73,6 +73,7 @@ export function WorkspaceTools(props: Props) {
               <span>Command palette</span><kbd>Ctrl K</kbd>
               <span>Search the sidebar</span><kbd>Ctrl Shift F</kbd>
               <span>Toggle sidebar</span><kbd>Ctrl B</kbd>
+              <span>Find in focused chat</span><kbd>Ctrl F</kbd>
               <span>New line</span><kbd>Shift Enter</kbd>
             </div>
           </> : <InboxContents {...props}/>}

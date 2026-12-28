@@ -15,7 +15,7 @@ test('find in conversation navigates rendered messages without touching the draf
     busy: false, onSend: async () => assert.fail('sent'), onCancel: async () => {},
     messages: [
       { id: 'u', role: 'user', text: 'Show validation loss', mode: 'discuss', timestamp: new Date().toISOString() },
-      { id: 'a', role: 'assistant', text: 'Validation **loss** is 0.4', mode: 'discuss', timestamp: new Date().toISOString() },
+      { id: 'a', role: 'assistant', text: 'Validation **loss** is 0.4. Validation loss decreased.', mode: 'discuss', timestamp: new Date().toISOString() },
     ],
   };
   try {
@@ -33,10 +33,15 @@ test('find in conversation navigates rendered messages without touching the draf
       input.dispatchEvent(new KeyboardEvent('keydown', { key, shiftKey, bubbles: true, cancelable: true }));
     });
     await type('validation loss');
-    assert.match(env.host.textContent!, /1 of 2/);
+    assert.match(env.host.textContent!, /1 of 3/);
     assert.ok(env.host.querySelector('.question[data-find-current]'));
     await press('Enter');
     assert.ok(env.host.querySelector('.answer[data-find-current]'));
+    await press('Enter');
+    assert.match(env.host.textContent!, /3 of 3/);
+    assert.ok(env.host.querySelector('.answer[data-find-current]'));
+    await press('Enter', true);
+    assert.match(env.host.textContent!, /2 of 3/);
     await press('Enter', true);
     assert.ok(env.host.querySelector('.question[data-find-current]'));
     await type('keep this draft');
@@ -44,7 +49,16 @@ test('find in conversation navigates rendered messages without touching the draf
     await press('Escape');
     assert.equal(document.activeElement, toggle);
     assert.equal(env.host.querySelector('[data-find-current]'), null);
-    assert.equal(env.host.querySelector('textarea')!.value, props.draft);
+    const composer = env.host.querySelector('textarea')!;
+    composer.focus();
+    const find = new KeyboardEvent('keydown', { key: 'f', ctrlKey: true, bubbles: true, cancelable: true });
+    await act(async () => { composer.dispatchEvent(find); });
+    assert.equal(find.defaultPrevented, true);
+    const reopened = env.host.querySelector<HTMLInputElement>('input[type=search]')!;
+    assert.equal(document.activeElement, reopened);
+    await act(async () => { reopened.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
+    assert.equal(document.activeElement, composer);
+    assert.equal(composer.value, props.draft);
   } finally {
     await act(async () => root.unmount());
     env.restore();

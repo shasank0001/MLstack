@@ -19,7 +19,7 @@ Press **Ctrl+Shift+F** to search the sidebar by project path, study, conversatio
 
 Use **Ctrl+K** to jump directly to a result. Choose **Runs** in the category menu to see every loaded run in the current study. The unfiltered palette initially shows up to 20 runs. A search such as `accuracy completed` checks all loaded runs and matches words across fields.
 
-In **Chat**, select the magnifier beside the connection status. The counter counts matching messages, including prompts and rendered replies. **Enter** moves forward, **Shift+Enter** moves back and **Escape** closes search. Hover over a prompt or focus its actions to **Copy** or **Reuse text**. Reuse appends text to the current draft and keeps the current mode. Reattach any files you want to send.
+In **Chat**, select the magnifier beside the connection status or press **Ctrl+F** with focus in the conversation. Search visits each occurrence in prompts and rendered replies. **Enter** moves forward, **Shift+Enter** moves back and **Escape** closes search. Hover over a prompt or focus its actions to **Copy** or **Reuse text**. Reuse appends text to the current draft and keeps the current mode. Reattach any files you want to send.
 
 ### Inspect a long study
 
