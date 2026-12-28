@@ -112,10 +112,26 @@ test('Version A keeps matching IDs, search, activity, drafts and late reads scop
     await act(async () => resolveLate());
     assert.equal(host.querySelector('#owner')?.textContent, 'one-private');
     const input = host.querySelector('input')!;
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!.call(input, 'thread TWO');
+    const search = async (value: string) => act(async () => {
+      Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!.call(input, value);
       input.dispatchEvent(new window.Event('input', { bubbles: true }));
     });
+    await search('thread');
+    assert.equal(host.querySelectorAll('.entry[aria-current=true]').length, 1);
+    await search('/two/model');
+    assert.equal(host.querySelectorAll('.project').length, 1);
+    assert.equal(host.querySelector('.project')?.getAttribute('title'), '/two/model');
+    await search('');
+    const toggle = host.querySelector<HTMLButtonElement>('[aria-label="Collapse Study"]')!;
+    assert.ok(toggle);
+    await act(async () => toggle.click());
+    assert.equal(host.querySelectorAll('.entry').length, 0);
+    await search('thread');
+    assert.equal(host.querySelectorAll('.entry').length, 2, 'search temporarily expands groups');
+    await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Clear sidebar search"]')!.click());
+    assert.equal(host.querySelectorAll('.entry').length, 0);
+    assert.equal(document.activeElement, input);
+    await search('thread TWO');
     assert.equal(host.querySelectorAll('.entry').length, 1);
     await click('Thread two');
     assert.equal(host.querySelector('#owner')?.textContent, 'two-');

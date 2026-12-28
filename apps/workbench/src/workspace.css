@@ -3605,3 +3605,33 @@
   background-color: var(--accent);
   color: var(--accent-fg);
 }
+
+.study-row {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.version-a aside .study-row .study-disclosure {
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  flex: none;
+  justify-content: center;
+  color: var(--text-muted);
+}
+
+.version-a aside .study-row .study-entry {
+  min-width: 0;
+  flex: 1;
+}
+
+.version-a aside .study-disclosure + .study-entry { padding-left: 4px; }
+.version-a aside .search:focus-within { border-color: var(--focus); }
+.version-a aside .search button { padding: 4px; }
+
+.sidebar-empty {
+  margin: 12px 8px;
+  color: var(--text-muted);
+  font-size: 12.5px;
+}

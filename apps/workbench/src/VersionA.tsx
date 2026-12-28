@@ -12,7 +12,7 @@ import {
   Plus,
   Search,
   Smartphone,
-  SquarePen,
+  SquarePen, X,
   Sun,
 } from 'lucide-react';
 import { checkGlobalProvider, fetchGlobalProviders, pickFolder, request, RequestError } from './api.js';
@@ -479,6 +479,8 @@ export function VersionA({
   const [dialog, setDialog] = useState<Dialog>();
   const [error, setError] = useState('');
   const [search, setSearch] = useState('');
+  const [collapsedStudies, setCollapsedStudies] = useState<Set<string>>(() => new Set());
+  const projectList = useRef<HTMLDivElement>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [pairModalOpen, setPairModalOpen] = useState(false);
   const [workspacePalette, setWorkspacePalette] = useState<WorkspacePaletteContribution | null>(null);
@@ -1119,7 +1121,12 @@ export function VersionA({
   );
 
   const hiddenOfflineCount = projects.filter(p => !p.online && p.id !== project).length;
-  const visibleProjects = projects.filter(p => p.online || p.id === project || !hideOffline || Boolean(query));
+  const matchesProject = (p: Project) => matches({ id: p.id, title: p.root });
+  const visibleProjects = projects.filter(p => {
+    if (!query) return p.online || p.id === project || !hideOffline;
+    const overview = views.get(p.id);
+    return matchesProject(p) || overview?.threads.some(matches) || overview?.studies.some(matches);
+  });
 
   const sidebarContent = (
     <aside aria-label="Workspace sidebar">
@@ -1137,42 +1144,64 @@ export function VersionA({
         </button>
         <button type="button" aria-label="Switch theme" title={themeTitle} onClick={cycleTheme}>{themeIcon}</button>
       </div>
-      <div className="bar search"><Icon kind="search"/><input ref={input} placeholder="Search" aria-label={remoteMonitor ? 'Search studies' : 'Search studies and threads'}
+      <div className="bar search"><Icon kind="search"/><input ref={input} placeholder="Search" title="Search workspace (Ctrl+Shift+F)" aria-label={remoteMonitor ? 'Search projects and studies' : 'Search projects, studies and threads'}
         value={search} onChange={e => setSearch(e.target.value)} onKeyDown={e => {
-          if (e.key === 'Escape') setSearch('');
+          if (e.nativeEvent.isComposing) return;
+          if (e.key === 'Escape' && search) {
+            e.preventDefault();
+            e.stopPropagation();
+            setSearch('');
+          }
           if (e.key === 'Enter' || e.key === 'ArrowDown') {
-            const first = document.querySelector<HTMLButtonElement>('.version-a .study-entry[data-match=true], .version-a .entry');
+            e.preventDefault();
+            const first = projectList.current?.querySelector<HTMLButtonElement>(
+              query ? '[data-match=true]' : '.study-entry, .entry, .project',
+            );
             if (e.key === 'Enter') first?.click();
             else first?.focus();
           }
         }}/>
+        {search && <button type="button" aria-label="Clear sidebar search" onClick={() => {
+          setSearch('');
+          input.current?.focus();
+        }}><X size={14} aria-hidden="true"/></button>}
         {!remoteMonitor && <button type="button" aria-label="New thread" disabled={!current?.online || !view} onClick={() => current && create(current, study)}><Icon kind="edit"/></button>}
       </div>
       {projects.some(p => views.get(p.id)?.threads.some(t => t.archived)) && !query &&
         <button type="button" className="archive-toggle" aria-pressed={showArchived}
           onClick={() => setShowArchived(!showArchived)}>{showArchived ? 'Hide' : 'Show'} archived conversations</button>}
-      <div className="projects" onKeyDown={e => {
+      <div ref={projectList} className="projects" onKeyDown={e => {
         if (!(e.target instanceof HTMLButtonElement) || !['ArrowUp', 'ArrowDown'].includes(e.key)) return;
         e.preventDefault();
-        const items = [...e.currentTarget.querySelectorAll('button')].filter(b => b.offsetWidth);
-        items[items.indexOf(e.target) + (e.key === 'ArrowDown' ? 1 : -1)]?.focus();
+        const items = [...e.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')].filter(b => b.offsetWidth);
+        const index = items.indexOf(e.target);
+        if (index === 0 && e.key === 'ArrowUp') input.current?.focus();
+        else items[index + (e.key === 'ArrowDown' ? 1 : -1)]?.focus();
       }}>
         {visibleProjects.map(p => {
           const v = views.get(p.id);
           const items = v?.threads.filter(t => matches(t) && (
             !t.archived || showArchived || query || (activeThread?.id === t.id && project === p.id)
           )) ?? [];
-          if (query && !items.length && !v?.studies.some(matches)) return null;
           const active = p.id === project;
           const duplicate = projects.some(other => other !== p && name(other) === name(p));
           const activity = v?.studies.find(s => s.review || s.active || s.coordinator);
           const repoThreads = items.filter(t => t.study_id === null);
+          const threadEntry = (t: Item) => (
+            <button type="button" key={t.id} className="entry" title={t.title}
+              data-match={Boolean(query)} aria-current={active && activeThread?.id === t.id}
+              onClick={() => void select(p.id, v, t.id)}>
+              <span>{t.title}</span>
+              <small>{t.responding ? 'Responding' : t.archived ? 'Archived' :
+                drafts.get(conversationKey({ ...t, project_id: p.id }))?.draft ? 'Draft' : ''}</small>
+            </button>
+          );
           return <div key={p.id}>
-            <button type="button" className={'project' + (!p.online ? ' is-offline' : '')} aria-current={active} title={p.root} onClick={() => void select(p.id, v)}>
+            <button type="button" className={'project' + (!p.online ? ' is-offline' : '')} aria-current={active} data-match={Boolean(query && matchesProject(p))} title={p.root} onClick={() => void select(p.id, v)}>
               <span className="initial">{short(p)}</span><span>{name(p)}{duplicate && <small>{p.root}</small>}</span>
               <small className="push">{!p.online ? 'Offline' : !v ? 'Unavailable' :
                 v.threads.some(t => t.responding) ? 'Responding' : activity?.review ?? activity?.coordinator ?? (activity ? 'Running' : '')}</small>
-              {active ? <ChevronDown size={13} aria-hidden="true" /> : <ChevronRight size={13} aria-hidden="true" />}
+              {active || query ? <ChevronDown size={13} aria-hidden="true" /> : <ChevronRight size={13} aria-hidden="true" />}
             </button>
             {(active || query) && v && (
               <div className="project-tree">
@@ -1180,58 +1209,49 @@ export function VersionA({
                   const group = items.filter(t => t.study_id === s.id);
                   if (query && !group.length && !matches(s)) return null;
                   const studySelected = active && activeView?.kind === 'study' && activeView.studyId === s.id;
+                  const key = JSON.stringify([p.id, s.id]);
+                  const collapsible = !remoteMonitor && !query && group.length > 0;
+                  const collapsed = collapsible && collapsedStudies.has(key);
                   return <div key={s.id} className="study-group">
-                    <button
-                      type="button"
-                      className="study-entry"
-                      data-match={Boolean(query && matches(s))}
-                      aria-current={studySelected ? 'page' : undefined}
-                      onClick={() => {
-                        if (renderStudy) selectStudy(p.id, s.id);
-                        else {
-                          const first = group[0] ?? v.threads.find(t => t.study_id === s.id);
-                          if (first) void select(p.id, v, first.id);
-                          else create(p, s);
-                        }
-                      }}
-                    >
-                      <Icon kind="study" />
-                      <span>{s.title}</span>
-                      <small className="push">{s.review ?? s.coordinator ?? (s.active ? 'Running' : '')}</small>
-                    </button>
-                    {group.map(t => (
+                    <div className="study-row">
+                      {collapsible && <button type="button" className="study-disclosure"
+                        aria-label={`${collapsed ? 'Expand' : 'Collapse'} ${s.title}`} aria-expanded={!collapsed}
+                        onClick={() => setCollapsedStudies(previous => {
+                          const next = new Set(previous);
+                          if (next.has(key)) next.delete(key);
+                          else next.add(key);
+                          return next;
+                        })}>
+                        {collapsed ? <ChevronRight size={13}/> : <ChevronDown size={13}/>}
+                      </button>}
                       <button
                         type="button"
-                        key={t.id}
-                        className="entry"
-                        aria-current={activeThread?.id === t.id}
-                        onClick={() => void select(p.id, v, t.id)}
+                        className="study-entry" title={s.title}
+                        data-match={Boolean(query && matches(s))}
+                        aria-current={studySelected ? 'page' : undefined}
+                        onClick={() => {
+                          if (renderStudy) selectStudy(p.id, s.id);
+                          else {
+                            const first = group[0] ?? v.threads.find(t => t.study_id === s.id);
+                            if (first) void select(p.id, v, first.id);
+                            else create(p, s);
+                          }
+                        }}
                       >
-                        <span>{t.title}</span>
-                        <small>{t.responding ? 'Responding' : t.archived ? 'Archived' :
-                          drafts.get(conversationKey({ ...t, project_id: p.id }))?.draft ? 'Draft' : ''}</small>
+                        {!collapsible && <Icon kind="study" />}
+                        <span>{s.title}</span>
+                        <small className="push">{s.review ?? s.coordinator ?? (s.active ? 'Running' : '')}</small>
                       </button>
-                    ))}
-                    {!remoteMonitor && <button type="button" className="entry-new" onClick={() => create(p, s)}><Plus size={13} aria-hidden="true" />New thread</button>}
+                    </div>
+                    {!collapsed && group.map(threadEntry)}
+                    {!remoteMonitor && !collapsed && !query && <button type="button" className="entry-new" onClick={() => create(p, s)}><Plus size={13} aria-hidden="true" />New thread</button>}
                   </div>;
                 })}
                 {!remoteMonitor && (!query || repoThreads.length > 0) && (
-                  <details open>
+                  <details key={query ? 'search' : 'browse'} open>
                     <summary><Icon kind="edit" />Repo Threads</summary>
-                    {repoThreads.map(t => (
-                      <button
-                        type="button"
-                        key={t.id}
-                        className="entry"
-                        aria-current={activeThread?.id === t.id}
-                        onClick={() => void select(p.id, v, t.id)}
-                      >
-                        <span>{t.title}</span>
-                        <small>{t.responding ? 'Responding' : t.archived ? 'Archived' :
-                          drafts.get(conversationKey({ ...t, project_id: p.id }))?.draft ? 'Draft' : ''}</small>
-                      </button>
-                    ))}
-                    <button type="button" className="entry-new" onClick={() => create(p)}><Plus size={13} aria-hidden="true" />New thread</button>
+                    {repoThreads.map(threadEntry)}
+                    {!query && <button type="button" className="entry-new" onClick={() => create(p)}><Plus size={13} aria-hidden="true" />New thread</button>}
                   </details>
                 )}
               </div>
@@ -1248,7 +1268,9 @@ export function VersionA({
             {hideOffline ? `Show ${hiddenOfflineCount} offline` : `Hide ${hiddenOfflineCount} offline`}
           </button>
         )}
-        {query && ![...views.values()].some(v => v.threads.some(matches) || v.studies.some(matches)) && <p>No matching studies or threads</p>}
+        {query && !visibleProjects.length && <p className="sidebar-empty" role="status">
+          {remoteMonitor ? 'No matching projects or studies' : 'No matching projects, studies or threads'}
+        </p>}
       </div>
       <div className="sidebar-footer">
         <div className="workspace-actions">
