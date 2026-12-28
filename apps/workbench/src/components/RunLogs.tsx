@@ -1,3 +1,4 @@
+import { findInPanel } from './ui/find-in-panel.js';
 import { Copy } from './ui/Copy.js';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp, WrapText } from 'lucide-react';
@@ -59,10 +60,11 @@ export function RunLogs({ logs, loading, onRefresh, liveSnapshot }: {
   function move(offset: number) {
     if (count) setPosition((current + offset + count) % count);
   }
-  return <div className="run-logs">
+  return <div className="run-logs" onKeyDown={findInPanel}>
     <div className="log-tools">
       <div className="log-find">
-        <input type="search" aria-label="Search log tails" placeholder="Find a log line…"
+        <input type="search" aria-label="Search log tails"
+          aria-keyshortcuts="Control+f Meta+f" title="Search log tails (Ctrl+F)" placeholder="Find a log line…"
           value={query} onChange={e => { setFollowing(null); setQuery(e.target.value); setPosition(0); }}
           onKeyDown={e => {
             if (e.nativeEvent.isComposing) return;

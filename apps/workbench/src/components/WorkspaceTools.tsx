@@ -83,8 +83,10 @@ export function WorkspaceTools(props: Props) {
                 <span>Command palette</span><kbd>Ctrl K</kbd>
                 <span>Search the sidebar</span><kbd>Ctrl Shift F</kbd>
                 <span>Toggle sidebar</span><kbd>Ctrl B</kbd>
-                <span>Find in focused chat</span><kbd>Ctrl F</kbd>
-                <span>New line</span><kbd>Shift Enter</kbd>
+                <span>Find in chat, runs, logs or comparison</span><kbd>Ctrl F</kbd>
+                <span>Next match</span><kbd>Enter</kbd>
+                <span>Previous match</span><kbd>Shift Enter</kbd>
+                <span>New line in composer</span><kbd>Shift Enter</kbd>
               </div>
             </Tabs.Panel>
           </Tabs.Root>

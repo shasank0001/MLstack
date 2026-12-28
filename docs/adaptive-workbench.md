@@ -31,6 +31,8 @@ Open **Auto Mode → Coordinator activity**. Search the latest 200 study events 
 
 ### Inspect a long study
 
+With focus inside the run browser, logs or expanded comparison form, **Ctrl+F** selects that panel’s search field.
+
 Open **Run overview** from the inspector or command palette to return to the summary while keeping your filters and comparison choices. Status counts include all search matches. Select a status to narrow the list and highlighted runs, or select it again to clear it.
 
 1. Open **Monitor → Runs & comparison**. Search for `loss seed:1` to match seed 1 exactly. Combine search with a status filter or sort by name, seed or creation time. Clearing filters reveals a hidden selection without changing the inspected run.

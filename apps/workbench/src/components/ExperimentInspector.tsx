@@ -13,6 +13,7 @@ import { groupVisibleRuns, primaryValue } from '../run-groups.js';
 import { ConfirmModal } from './ConfirmModal.js';
 import { RunOverview } from './RunOverview.js';
 import { RunEvidence, type RunEvidenceProps } from './RunEvidence.js';
+import { findInPanel } from './ui/find-in-panel.js';
 import { Copy } from './ui/Copy.js';
 import { EmptyState } from './ui/PanelState.js';
 import { statusGlyphFor, statusToneFor } from './ui/format.js';
@@ -1079,7 +1080,7 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
 
   return (
     <div className="card run-workspace" data-testid="experiment-inspector">
-      <section className="run-browser" aria-label="Run browser">
+      <section className="run-browser" onKeyDown={findInPanel} aria-label="Run browser">
         <div className="card-header">
           <h2 className="card-title">Experiment Inspector</h2>
           <small role="status">{filter !== 'all' || search ? `${visible.length} of ` : ''}{runs.length} run{runs.length === 1 ? '' : 's'}</small>
@@ -1093,6 +1094,7 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
         </div>}
         <div className="run-filters">
           <input ref={searchInput} type="search" placeholder="Run, metric, or seed:42" aria-label="Find a run or metric"
+            aria-keyshortcuts="Control+f Meta+f" title="Find a run or metric (Ctrl+F)"
             value={query} onChange={e => setQuery(e.target.value)}
             onKeyDown={e => {
               if (e.nativeEvent.isComposing) return;
@@ -1351,7 +1353,7 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
             </p>
           )}
 
-          <details ref={advanced}>
+          <details ref={advanced} onKeyDown={event => { if (event.currentTarget.open) findInPanel(event); }}>
             <summary>Advanced comparison</summary>
             <div className="row compare-shortcuts">
               {selected && <>
@@ -1367,7 +1369,8 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
                 }}><ArrowLeftRight size={14} aria-hidden="true"/> Swap runs</button>
             </div>
             <div className="comparison-search">
-              <input type="search" aria-label="Search comparison runs" placeholder="Filter by name, ID, seed:1 or epoch:2"
+              <input type="search" aria-label="Search comparison runs"
+                aria-keyshortcuts="Control+f Meta+f" title="Search comparison runs (Ctrl+F)" placeholder="Filter by name, ID, seed:1 or epoch:2"
                 value={comparisonQuery} onChange={event => setComparisonQuery(event.target.value)}/>
               <small role="status">{choices.length} of {runs.length} runs</small>
             </div>

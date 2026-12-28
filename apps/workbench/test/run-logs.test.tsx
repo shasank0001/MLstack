@@ -23,6 +23,15 @@ test('log search spans streams, wraps, preserves the query on refresh and resets
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, 'loss[1]');
       search.dispatchEvent(new Event('input', { bubbles: true }));
     });
+    const output = env.host.querySelector<HTMLElement>('.log-streams')!;
+    output.focus();
+    const find = (shiftKey: boolean) => output.dispatchEvent(new KeyboardEvent('keydown',
+      { key: 'f', ctrlKey: true, shiftKey, bubbles: true, cancelable: true }));
+    assert.equal(find(true), true);
+    assert.equal(document.activeElement, output);
+    assert.equal(find(false), false);
+    assert.equal(document.activeElement, search);
+    assert.equal(search.selectionEnd, search.value.length);
     assert.equal(env.host.querySelectorAll('mark').length, 2);
     assert.equal(env.host.querySelector('img'), null);
     assert.match(env.host.textContent!, /truncated/);
