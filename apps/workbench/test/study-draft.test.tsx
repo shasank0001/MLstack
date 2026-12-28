@@ -41,6 +41,9 @@ test('drafts keep separate buffers and require a fresh eligible preview after a 
     await edit('{\n "x": }');
     await click('Preview draft');
     assert.match(env.host.querySelector('[role=alert]')!.textContent!, /line 2, column 7/);
+    await click('Go to error');
+    assert.equal(document.activeElement, area());
+    assert.equal(area().value.slice(area().selectionStart, area().selectionEnd), '}');
     assert.equal(calls.length, 0);
     await edit('{"seed":1}');
     await select('contract');

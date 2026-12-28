@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import type { StudySummary } from '../types.js';
 
 export type DraftAction = 'runs/preview' | 'assisted-draft' | 'contract-preview' | 'contract-attach';
@@ -16,6 +16,12 @@ export type DraftRequest = (action: DraftAction, input: unknown) => Promise<{
   run?: { id: string };
 }>;
 
+class DraftSyntaxError extends Error {
+  constructor(message: string, readonly offset: number) {
+    super(message);
+  }
+}
+
 function parseDraft(source: string) {
   let parsed: unknown;
   try {
@@ -30,7 +36,7 @@ function parseDraft(source: string) {
       : unique ? source.indexOf(token) : undefined;
     if (offset === undefined) throw new Error(`Invalid JSON. ${message}`);
     const lines = source.slice(0, offset).split(/\r\n?|\n/);
-    throw new Error(`Invalid JSON at line ${lines.length}, column ${lines.at(-1)!.length + 1}. ${message.split(' at position ')[0]}`);
+    throw new DraftSyntaxError(`Invalid JSON at line ${lines.length}, column ${lines.at(-1)!.length + 1}. ${message.split(' at position ')[0]}`, offset);
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Paste one JSON object.');
   return parsed;
@@ -60,7 +66,9 @@ export function StudyDraftEditor({ request, busy, transitionId, current, onInspe
   const [kind, setKind] = useState<'contract' | 'proposal'>('proposal');
   const [sources, setSources] = useState({ contract: '', proposal: '' });
   const [review, setReview] = useState<{ preview: Preview; transitionId: string | null } | null>(null);
-  const [error, setError] = useState('');
+  const editor = useRef<HTMLTextAreaElement>(null);
+  const errorId = useId();
+  const [error, setError] = useState<Error | null>(null);
   const [saved, setSaved] = useState<{ runId?: string } | null>(null);
   const [pending, setPending] = useState(false);
   const disabled = pending || busy;
@@ -69,7 +77,7 @@ export function StudyDraftEditor({ request, busy, transitionId, current, onInspe
   const preview = review?.transitionId === transitionId ? review.preview : null;
   function resetReview() {
     setReview(null);
-    setError('');
+    setError(null);
     setSaved(null);
   }
 
@@ -85,12 +93,12 @@ export function StudyDraftEditor({ request, busy, transitionId, current, onInspe
         setSources(prev => ({ ...prev, [kind]: '' }));
         setSaved({ runId: result.run?.id });
       } else if (!result.preview || (contract ? !result.preview.review_prompt : result.preview.eligible !== true)) {
-        setError(result.preview?.errors?.map(e => e.message).join(' ') || 'No eligible preview returned. Check the draft and try again.');
+        setError(new Error(result.preview?.errors?.map(e => e.message).join(' ') || 'No eligible preview returned. Check the draft and try again.'));
       } else {
         setReview({ preview: result.preview, transitionId });
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(err instanceof Error ? err : new Error(String(err)));
     } finally {
       setPending(false);
     }
@@ -104,7 +112,8 @@ export function StudyDraftEditor({ request, busy, transitionId, current, onInspe
         <option value="proposal">Assisted candidate</option>
         <option value="contract">Study contract</option>
       </select>
-      <textarea className="mono" rows={7} spellCheck={false}
+      <textarea ref={editor} aria-invalid={error instanceof DraftSyntaxError} aria-describedby={error ? errorId : undefined}
+        className="mono" rows={7} spellCheck={false}
         aria-label={contract ? 'Study contract JSON' : 'Candidate proposal JSON'}
         placeholder={contract ? 'Paste a study contract in JSON' : 'Paste a run proposal in JSON'}
         disabled={disabled} value={source} onChange={e => { setSources({ ...sources, [kind]: e.target.value }); resetReview(); }} />
@@ -115,7 +124,13 @@ export function StudyDraftEditor({ request, busy, transitionId, current, onInspe
           command: preview.effective_command, evaluation: preview.effective_eval_command,
         }, null, 2), ...(preview.warnings ?? []).map(w => typeof w === 'string' ? w : JSON.stringify(w))].join('\n')}</pre>
       </>}
-      {error && <p role="alert">{error}</p>}
+      {error && <p role="alert" id={errorId}>{error.message}
+        {error instanceof DraftSyntaxError && <> <button type="button" className="btn-compact" disabled={disabled}
+          onClick={() => {
+            editor.current?.focus();
+            editor.current?.setSelectionRange(error.offset, error.offset + 1);
+          }}>Go to error</button></>}
+      </p>}
       {saved && <p role="status">{contract ? 'Unapproved contract attached.' : 'Proposed run saved.'}
         {saved.runId && <> <code>{saved.runId}</code> {onInspect &&
           <button type="button" className="btn-compact" onClick={() => onInspect(saved.runId!)}>Inspect run</button>}</>}
