@@ -35,3 +35,41 @@ test('provider settings distinguish load failure from empty results and keep sho
     env.restore();
   }
 });
+
+test('palette distinguishes same-named checkouts and finds conversations by study and path', async () => {
+  const env = installDom();
+  const { createRoot } = await import('react-dom/client');
+  const { VersionA } = await import('../src/VersionA.js');
+  const root = createRoot(env.host);
+  const original = globalThis.fetch;
+  globalThis.fetch = async path => {
+    const url = String(path);
+    if (url === '/api/projects') return Response.json({ launch: 'one',
+      projects: ['one', 'two'].map(id => ({ id, root: '/' + id + '/model', online: true })) });
+    const id = url.split('/')[3];
+    const thread = { id: 't', project_id: id, study_id: 's', title: 'Schedule', archived: false, responding: false };
+    if (url.endsWith('/overview')) return Response.json({ project_id: id, initialized: true,
+      studies: [{ id: 's', title: 'Calibration', active: false }], threads: [thread] });
+    return Response.json(thread);
+  };
+  try {
+    await act(async () => root.render(<VersionA render={({ thread }) => <span id="opened">{thread.project_id}</span>}/>));
+    await act(async () => env.host.querySelector<HTMLButtonElement>('[aria-label="Command palette"]')!.click());
+    const input = env.host.querySelector<HTMLInputElement>('[aria-label="Command palette search"]')!;
+    const search = async (text: string) => act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, text);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await search('schedule calibration');
+    const items = () => [...env.host.querySelectorAll<HTMLElement>('.palette-item')];
+    assert.deepEqual(items().map(el => el.querySelector('small')?.textContent), ['/one/model · Calibration', '/two/model · Calibration']);
+    await search('schedule /two/model');
+    assert.equal(items().length, 1);
+    await act(async () => items()[0]!.click());
+    assert.equal(env.host.querySelector('#opened')?.textContent, 'two');
+  } finally {
+    globalThis.fetch = original;
+    await act(async () => root.unmount());
+    env.restore();
+  }
+});

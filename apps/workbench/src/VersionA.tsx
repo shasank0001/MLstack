@@ -877,10 +877,21 @@ export function VersionA({
   }
 
   const projects = registry?.projects ?? [];
+  const duplicateNames = useMemo(() => {
+    const seen = new Set<string>();
+    const duplicates = new Set<string>();
+    for (const project of projects) {
+      const label = name(project);
+      if (seen.has(label)) duplicates.add(label);
+      seen.add(label);
+    }
+    return duplicates;
+  }, [projects]);
   const paletteItems = useMemo<CommandPaletteItem[]>(() => {
     const items: CommandPaletteItem[] = [];
     for (const p of projects) {
       const v = views.get(p.id);
+      const label = duplicateNames.has(name(p)) ? p.root : name(p);
       items.push({
         id: `project:${p.id}`,
         category: 'Projects',
@@ -895,8 +906,8 @@ export function VersionA({
             id: `study:${p.id}:${s.id}`,
             category: 'Studies',
             title: s.title,
-            subtitle: `${name(p)} · ${s.id}`,
-            keywords: [s.review ?? '', s.coordinator ?? '', s.active ? 'running' : ''],
+            subtitle: `${label} · ${s.id}`,
+            keywords: [p.root, p.id, s.review ?? '', s.coordinator ?? '', s.active ? 'running' : ''],
             onSelect: () => {
               if (renderStudy) selectStudy(p.id, s.id);
               else {
@@ -906,13 +917,15 @@ export function VersionA({
             },
           });
         }
+        const titles = new Map(v.studies.map(s => [s.id, s.title]));
         for (const t of v.threads) {
+          const context = t.study_id ? titles.get(t.study_id) ?? t.study_id : 'Repo';
           items.push({
             id: `thread:${p.id}:${t.id}`,
             category: 'Threads',
             title: t.title,
-            subtitle: `${name(p)}${t.study_id ? ` · study ${t.study_id}` : ' · repo'}`,
-            keywords: [t.archived ? 'archived' : 'active'],
+            subtitle: `${label} · ${context}${t.archived ? ' · Archived' : ''}`,
+            keywords: [p.root, p.id, t.id, t.study_id ?? '', t.archived ? 'archived' : 'active'],
             onSelect: () => void select(p.id, v, t.id),
           });
         }
@@ -1035,7 +1048,7 @@ export function VersionA({
       },
     );
     return items;
-  }, [registry, openTool, remoteMonitor, projects, views, workspacePalette, hidden, current, view, study, prefs.theme, density, fontScale, desktopEditors, select, selectStudy, renderStudy, setSidebarHidden, setTheme, setDensity, setFontScale]);
+  }, [registry, openTool, remoteMonitor, projects, duplicateNames, views, workspacePalette, hidden, current, view, study, prefs.theme, density, fontScale, desktopEditors, select, selectStudy, renderStudy, setSidebarHidden, setTheme, setDensity, setFontScale]);
 
   const availableThread =
     activeThread && view?.threads.find(t => t.id === activeThread.id && t.study_id === activeThread.study_id);
@@ -1211,7 +1224,7 @@ export function VersionA({
             !t.archived || showArchived || query || (activeThread?.id === t.id && project === p.id)
           )) ?? [];
           const active = p.id === project;
-          const duplicate = projects.some(other => other !== p && name(other) === name(p));
+          const duplicate = duplicateNames.has(name(p));
           const activity = v?.studies.find(s => s.review || s.active || s.coordinator);
           const repoThreads = items.filter(t => t.study_id === null);
           const threadEntry = (t: Item) => (
@@ -1369,7 +1382,7 @@ export function VersionA({
                   type="button"
                   className={'rail-project' + (!p.online ? ' is-offline' : '')}
                   aria-current={active ? 'true' : undefined}
-                  aria-label={`${name(p)}${!p.online ? ' (offline)' : ''}`}
+                  aria-label={`${duplicateNames.has(name(p)) ? p.root : name(p)}${!p.online ? ' (offline)' : ''}`}
                   title={`${name(p)} · ${p.root}`}
                   onClick={() => void select(p.id, v)}
                 >
@@ -1520,7 +1533,7 @@ export function VersionA({
       events={events} newCount={newCount} clearEvents={() => setEvents([])}
       projects={projects.map(p => ({
         id: p.id,
-        name: projects.some(other => other.id !== p.id && name(other) === name(p)) ? p.root : name(p),
+        name: duplicateNames.has(name(p)) ? p.root : name(p),
         studies: views.get(p.id)?.studies ?? [],
       }))}
       openStudy={(id, sid) => { closeTool(); selectStudy(id, sid); }}

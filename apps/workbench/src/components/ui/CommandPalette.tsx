@@ -211,7 +211,7 @@ const CommandPaletteContent: React.FC<{
                         onClick={() => execute(item)}
                       >
                         <span className="palette-item-title">{item.title}</span>
-                        {item.subtitle && <small className="palette-item-sub">{item.subtitle}</small>}
+                        {item.subtitle && <small className="palette-item-sub" title={item.subtitle}>{item.subtitle}</small>}
                       </Autocomplete.Item>
                     );
                   }}

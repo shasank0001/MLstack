@@ -3893,3 +3893,8 @@
 }
 
 .workspace-tools .tools-body[hidden] { display: none; }
+
+.palette-item[data-active="true"] .palette-item-sub {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
