@@ -1140,6 +1140,7 @@ export interface PreferenceAccess {
 
 export interface PendingChatEditReview {
   review_id: string;
+  event_seq?: number;
   project_id: string;
   thread_id: string | null;
   study_id: string | null;
@@ -1153,6 +1154,7 @@ export interface PendingChatEditReview {
 
 export interface ChatEditReviewResolvedPayload {
   review_id: string;
+  event_seq?: number;
   project_id?: string;
   thread_id?: string | null;
   study_id?: string | null;

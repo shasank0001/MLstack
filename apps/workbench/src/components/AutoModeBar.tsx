@@ -537,7 +537,11 @@ const StudyControls: React.FC<AutoModeBarProps> = ({
                 type="button"
                 className="btn-ghost btn-compact"
                 disabled={busy || steeringPending}
-                onClick={() => onSteeringDraftChange(template)}
+                onClick={() => {
+                  const trimmed = steeringDraft.trim();
+                  if (!trimmed) onSteeringDraftChange(template);
+                  else if (!trimmed.includes(template)) onSteeringDraftChange(`${steeringDraft.trimEnd()} ${template}`);
+                }}
               >
                 {template.split(' ').slice(0, 4).join(' ')}…
               </button>

@@ -555,7 +555,9 @@ export function projectApi(project: string, tab: string, thread: string | null, 
     if (options.clientId) q.set('client_id', options.clientId);
     if (options.turnId) q.set('turn_id', options.turnId);
     const suffix = q.toString() ? `?${q.toString()}` : '';
-    return apiFetch<{ reviews: import('./types.js').PendingChatEditReview[] }>(`/api/chat/edit-reviews${suffix}`);
+    return apiFetch<{ reviews: import('./types.js').PendingChatEditReview[]; snapshot_seq?: number }>(
+      `/api/chat/edit-reviews${suffix}`,
+    );
   };
 
   const decideChatEditReview = (

@@ -40,6 +40,14 @@ import {
   type WorkbenchNotification,
 } from './notifications.js';
 import {
+  applyEditReviewOpen,
+  applyEditReviewResolved,
+  createEmptyEditReviewQueue,
+  reconcileEditReviewSnapshot,
+  removeEditReviewsForTurn,
+  type EditReviewQueueState,
+} from './edit-review-queue.js';
+import {
   acceptScopedChatSseEvent,
   applyRunSelectionChange,
   AsyncEpochGuard,
@@ -291,7 +299,8 @@ function WorkspaceStage({
   const [remoteBusy, setRemoteBusy] = useState(
     Boolean(thread && ((pending?.has(key) ?? false) || thread.messages.some(m => m.status === 'running'))),
   );
-  const [pendingEditReviews, setPendingEditReviews] = useState<PendingChatEditReview[]>([]);
+  const [editReviewQueue, setEditReviewQueue] = useState<EditReviewQueueState>(() => createEmptyEditReviewQueue());
+  const pendingEditReviews = editReviewQueue.reviews;
   const [chatPresets, setChatPresets] = useState<ChatPresetsResponse | null>(null);
   const scope = studyScopeKey(selectedStudyId);
   useEffect(() => {
@@ -1265,7 +1274,8 @@ function WorkspaceStage({
             void listChatEditReviews({ threadId, clientId: tabClientId })
               .then(res => {
                 if (disposed || connectionStateRef.current.generation !== gen) return;
-                setPendingEditReviews(res.reviews.filter(r => r.project_id === projectId && r.thread_id === threadId));
+                const scoped = res.reviews.filter(r => r.project_id === projectId && r.thread_id === threadId);
+                setEditReviewQueue(prev => reconcileEditReviewSnapshot(prev, scoped, res.snapshot_seq));
               })
               .catch(() => {});
           }
@@ -1333,9 +1343,7 @@ function WorkspaceStage({
             ) {
               return;
             }
-            setPendingEditReviews(prev =>
-              prev.some(item => item.review_id === parsed.review_id) ? prev : [...prev, parsed],
-            );
+            setEditReviewQueue(prev => applyEditReviewOpen(prev, parsed));
           } catch {
             /* ignore */
           }
@@ -1345,7 +1353,7 @@ function WorkspaceStage({
           try {
             const parsed = JSON.parse(ev.data) as ChatEditReviewResolvedPayload;
             if (parsed.project_id && parsed.project_id !== projectId) return;
-            setPendingEditReviews(prev => prev.filter(item => item.review_id !== parsed.review_id));
+            setEditReviewQueue(prev => applyEditReviewResolved(prev, parsed));
           } catch {
             /* ignore */
           }
@@ -1387,7 +1395,7 @@ function WorkspaceStage({
         clearTimeout(refreshTimerRef.current);
         refreshTimerRef.current = null;
       }
-      setPendingEditReviews([]);
+      setEditReviewQueue(createEmptyEditReviewQueue());
     };
   }, [api.prefix, access, projectId, selectedStudyId, thread?.id]);
 
@@ -1498,17 +1506,25 @@ function WorkspaceStage({
         pending.delete(key);
         void sync().catch(() => {});
       }
-      setPendingEditReviews(prev => prev.filter(item => item.turn_id !== turnId));
+      setEditReviewQueue(prev => removeEditReviewsForTurn(prev, turnId));
     }
   };
 
   const handleDecideEditReview = async (review: PendingChatEditReview, decision: 'allow' | 'deny') => {
-    await decideChatEditReview(review.review_id, {
-      project_id: review.project_id,
-      turn_id: review.turn_id,
-      decision,
-    });
-    setPendingEditReviews(prev => prev.filter(item => item.review_id !== review.review_id));
+    try {
+      await decideChatEditReview(review.review_id, {
+        project_id: review.project_id,
+        turn_id: review.turn_id,
+        decision,
+      });
+      setEditReviewQueue(prev => applyEditReviewResolved(prev, { review_id: review.review_id }));
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : '';
+      if (/expired|already decided|scope mismatch|authority|path restrictions/i.test(msg)) {
+        setEditReviewQueue(prev => applyEditReviewResolved(prev, { review_id: review.review_id }));
+      }
+      throw error;
+    }
   };
 
   const handleCancelChat = async () => {

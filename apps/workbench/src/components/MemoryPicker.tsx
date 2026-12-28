@@ -76,7 +76,7 @@ export function MemoryPicker({ memory, onClose, onAttach, onInsert, onChange }: 
       ? 'This removes the saved value and its receipts. Earlier messages and external backups are unchanged.'
       : editor
         ? 'Save stable instructions or facts. Keep credentials and experiment results out of preferences.'
-        : 'Attach a copy to your next message to share it with the selected provider. Saving alone keeps it local.'}
+        : 'Attach a copy for one turn or insert text into your draft. Saving alone keeps it local.'}
     busy={saving} cancelLabel={editor ? 'Back' : 'Close'}
     onCancel={() => editor ? browse(scope, query, offset) : onClose()}
     confirmLabel={editor ? (forgetting ? 'Forget preference' : 'Save preference') : undefined}

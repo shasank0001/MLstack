@@ -135,3 +135,55 @@ test('interactive edit permission popup renders operation, target paths, and sub
     env.restore();
   }
 });
+
+test('M5: edit review queue reconciles snapshots with event_seq without erasing newer opens or resurrecting resolved reviews, and skips expired entries', async () => {
+  const {
+    applyEditReviewOpen,
+    applyEditReviewResolved,
+    createEmptyEditReviewQueue,
+    reconcileEditReviewSnapshot,
+  } = await import('../src/edit-review-queue.js');
+
+  const future = new Date(Date.now() + 60_000).toISOString();
+  const past = new Date(Date.now() - 5_000).toISOString();
+  const r1 = { review_id: 'r1', event_seq: 1, project_id: 'p', thread_id: 't', study_id: null, client_id: 'c', turn_id: 'u1', mode: 'act' as const, operation: 'edit' as const, paths: ['a.py'], expires_at: future };
+  const r2 = { review_id: 'r2', event_seq: 3, project_id: 'p', thread_id: 't', study_id: null, client_id: 'c', turn_id: 'u1', mode: 'act' as const, operation: 'edit' as const, paths: ['b.py'], expires_at: future };
+
+  // r1 opened at seq 1, r2 opened at seq 3, r1 resolved at seq 4; then delayed snapshot taken at seq 2 arrives containing only r1
+  let q = createEmptyEditReviewQueue();
+  q = applyEditReviewOpen(q, r1);
+  q = applyEditReviewOpen(q, r2);
+  q = applyEditReviewResolved(q, { review_id: 'r1', event_seq: 4 });
+  q = reconcileEditReviewSnapshot(q, [r1], 2);
+  assert.deepEqual(q.reviews.map(r => r.review_id), ['r2'], 'Delayed snapshot must neither resurrect r1 nor erase newer r2');
+
+  // Expired head entry yields to next live entry in EditPermissionPrompt and errors stay scoped per review_id
+  const env = installDom();
+  const { createRoot } = await import('react-dom/client');
+  const { EditPermissionPrompt } = await import('../src/components/EditPermissionPrompt.js');
+  const root = createRoot(env.host);
+  const expiredHead = { ...r1, review_id: 'r-exp', paths: ['old.py'], expires_at: past };
+  try {
+    await act(async () => root.render(
+      <EditPermissionPrompt
+        reviews={[expiredHead, r2]}
+        onDecide={async () => { throw new Error('Network blip'); }}
+      />,
+    ));
+    assert.match(env.host.textContent!, /b\.py/);
+    assert.doesNotMatch(env.host.textContent!, /old\.py/);
+    const allowBtn = [...env.host.querySelectorAll('button')].find(b => b.textContent === 'Allow once')!;
+    await act(async () => allowBtn.click());
+    assert.match(env.host.textContent!, /Network blip/);
+    // Switching to another review must not inherit r2's error
+    const r3 = { ...r2, review_id: 'r3', paths: ['c.py'] };
+    await act(async () => root.render(
+      <EditPermissionPrompt reviews={[r3]} onDecide={async () => {}} />,
+    ));
+    assert.doesNotMatch(env.host.textContent!, /Network blip/);
+    assert.match(env.host.textContent!, /c\.py/);
+  } finally {
+    await act(async () => root.unmount());
+    env.restore();
+  }
+});

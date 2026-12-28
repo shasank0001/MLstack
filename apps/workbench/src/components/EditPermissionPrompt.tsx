@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { ShieldAlert } from 'lucide-react';
+import { isEditReviewExpired } from '../edit-review-queue.js';
 import type { PendingChatEditReview } from '../types.js';
 
 interface EditPermissionPromptProps {
@@ -23,33 +24,37 @@ function remainingSeconds(expiresAt: string, now: number): number {
 
 export function EditPermissionPrompt({ reviews, onDecide }: EditPermissionPromptProps) {
   const [submittingId, setSubmittingId] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [errorState, setErrorState] = useState<{ reviewId: string; message: string } | null>(null);
   const [now, setNow] = useState(() => Date.now());
 
-  const active = reviews[0] ?? null;
+  // Automatically skip expired reviews so an expired head entry never blocks queued requests.
+  const liveReviews = reviews.filter(r => !isEditReviewExpired(r, now));
+  const active = liveReviews[0] ?? null;
 
   useEffect(() => {
-    if (!active) return;
-    setError(null);
+    if (!reviews.length) return;
     setNow(Date.now());
     const id = window.setInterval(() => setNow(Date.now()), 500);
     return () => window.clearInterval(id);
-  }, [active?.review_id]);
+  }, [reviews.length, active?.review_id]);
 
   if (!active) return null;
   const secs = remainingSeconds(active.expires_at, now);
   const busy = submittingId === active.review_id;
+  const activeError = errorState?.reviewId === active.review_id ? errorState.message : null;
 
   async function handle(decision: 'allow' | 'deny') {
     if (!active || busy) return;
-    setSubmittingId(active.review_id);
-    setError(null);
+    const submittedId = active.review_id;
+    setSubmittingId(submittedId);
+    setErrorState(prev => (prev?.reviewId === submittedId ? null : prev));
     try {
       await onDecide(active, decision);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not submit permission decision.');
+      const message = err instanceof Error ? err.message : 'Could not submit permission decision.';
+      setErrorState({ reviewId: submittedId, message });
     } finally {
-      setSubmittingId(current => (current === active.review_id ? null : current));
+      setSubmittingId(current => (current === submittedId ? null : current));
     }
   }
 
@@ -78,7 +83,7 @@ export function EditPermissionPrompt({ reviews, onDecide }: EditPermissionPrompt
         </div>
         <span className="edit-permission-meta">
           <span className="edit-permission-op">{OP_LABEL[active.operation]}</span>
-          {reviews.length > 1 && <span className="edit-permission-queue">+{reviews.length - 1} queued</span>}
+          {liveReviews.length > 1 && <span className="edit-permission-queue">+{liveReviews.length - 1} queued</span>}
           <span className="edit-permission-ttl" aria-live="off">
             {secs > 0 ? `${secs}s` : 'Expiring…'}
           </span>
@@ -93,9 +98,9 @@ export function EditPermissionPrompt({ reviews, onDecide }: EditPermissionPrompt
         ))}
       </ul>
 
-      {error && (
+      {activeError && (
         <div className="edit-permission-error" role="alert">
-          {error}
+          {activeError}
         </div>
       )}
 

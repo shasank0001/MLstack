@@ -122,6 +122,15 @@ test('Auto Mode configures search guidance, stagnation early-stop, and quick ste
     assert.ok(templateBtn);
     await act(async () => templateBtn.click());
     assert.match(draft, /learning rate/i);
+
+    // L2: Selecting a template when a note already exists appends rather than overwriting
+    props.steeringDraft = 'Keep batch size 64.';
+    await act(async () => root.render(<AutoModeBar {...props} />));
+    const secondTemplateBtn = [...host.querySelectorAll('.steering-templates button')][1] as HTMLButtonElement | undefined;
+    assert.ok(secondTemplateBtn);
+    await act(async () => secondTemplateBtn.click());
+    assert.match(draft, /^Keep batch size 64\. /);
+    assert.match(draft, /regularization|overfitting/i);
   } finally {
     await act(async () => root.unmount());
     window.close();

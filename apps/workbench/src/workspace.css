@@ -63,14 +63,27 @@
 
   --focus: light-dark(#b8461b, #ff7a3d);
   --send-bg: light-dark(#b8461b, #ff7a3d);
+  --font-ui: 13.5px;
+  --font-ui-mono: 12px;
+  --msg-gap: 16px;
 }
 
 :root[data-font-scale="sm"] .version-a {
-  font-size: 13px;
+  --font-ui: 12px;
+  --font-ui-mono: 11px;
 }
 
 :root[data-font-scale="lg"] .version-a {
-  font-size: 16px;
+  --font-ui: 15.5px;
+  --font-ui-mono: 13.5px;
+}
+
+:root[data-density="compact"] .version-a {
+  --msg-gap: 8px;
+}
+
+:root[data-density="compact"] .version-a .bar {
+  min-height: 36px;
 }
 
 :root[data-density="compact"] .version-a .compose {
@@ -78,7 +91,7 @@
 }
 
 :root[data-density="compact"] .version-a .conversation-feed {
-  gap: 8px;
+  padding: 6px 2px 12px 0;
 }
 
 :root[data-density="compact"] .version-a .panel,
@@ -102,7 +115,7 @@
   background: var(--canvas);
   color: var(--text);
   font-family: var(--font-sans);
-  font-size: 13px;
+  font-size: var(--font-ui);
   line-height: 1.54;
   letter-spacing: 0;
   -webkit-font-smoothing: antialiased;
@@ -1629,8 +1642,9 @@
 .version-a .conversation-feed::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 3px; }
 
 .version-a .conversation article {
+  font-size: var(--font-ui);
   line-height: 1.6;
-  margin: 16px 0;
+  margin: var(--msg-gap) 0;
 }
 
 /* Full-width tinted user prompt block — no chat bubbles */
