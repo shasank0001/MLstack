@@ -1158,8 +1158,13 @@ export function VersionA({
   }, []);
 
   const query = search.trim().toLowerCase();
-  const matches = (item: { title: string; id: string }) =>
-    item.title.toLowerCase().includes(query) || item.id.toLowerCase().includes(query);
+  const terms = query.split(/\s+/);
+  const matches = (item: { title: string; id: string }, context = '') => {
+    const own = (item.title + ' ' + item.id).toLowerCase();
+    // A path alone should find the project without expanding every descendant.
+    return terms.some(term => own.includes(term)) &&
+      terms.every(term => own.includes(term) || context.includes(term));
+  };
   const create = (p: Project, s?: Study) => setDialog({ action: 'New thread', project: p, study: s });
   const themeIcon = prefs.theme === 'light' ? <Sun size={16} aria-hidden="true" /> : prefs.theme === 'dark' ? <Moon size={16} aria-hidden="true" /> : <Monitor size={16} aria-hidden="true" />;
   const themeTitle = `Theme: ${prefs.theme} (click to cycle)`;
@@ -1208,10 +1213,28 @@ export function VersionA({
 
   const hiddenOfflineCount = projects.filter(p => !p.online && p.id !== project).length;
   const matchesProject = (p: Project) => matches({ id: p.id, title: p.root });
-  const visibleProjects = projects.filter(p => {
-    if (!query) return p.online || p.id === project || !hideOffline;
+  const browsableProjects = projects.filter(p => p.online || p.id === project || !hideOffline);
+  const matchingThreads = new Set<Item>();
+  const matchingStudies = new Set<Study>();
+  const visibleProjects = !query ? browsableProjects : projects.filter(p => {
     const overview = views.get(p.id);
-    return matchesProject(p) || overview?.threads.some(matches) || overview?.studies.some(matches);
+    const path = (p.root + ' ' + p.id).toLowerCase();
+    const contexts = new Map<string, string>();
+    let found = matchesProject(p);
+    for (const study of overview?.studies ?? []) {
+      contexts.set(study.id, path + ' ' + (study.title + ' ' + study.id).toLowerCase());
+      if (matches(study, path)) {
+        matchingStudies.add(study);
+        found = true;
+      }
+    }
+    if (!remoteMonitor) for (const thread of overview?.threads ?? []) {
+      if (matches(thread, thread.study_id ? contexts.get(thread.study_id) ?? path : path)) {
+        matchingThreads.add(thread);
+        found = true;
+      }
+    }
+    return found;
   });
 
   const sidebarContent = (
@@ -1266,7 +1289,7 @@ export function VersionA({
       }}>
         {visibleProjects.map(p => {
           const v = views.get(p.id);
-          const items = v?.threads.filter(t => matches(t) && (
+          const items = v?.threads.filter(t => (!query || matchingThreads.has(t)) && (
             !t.archived || showArchived || query || (activeThread?.id === t.id && project === p.id)
           )) ?? [];
           const active = p.id === project;
@@ -1293,7 +1316,7 @@ export function VersionA({
               <div className="project-tree">
                 {v.studies.map(s => {
                   const group = items.filter(t => t.study_id === s.id);
-                  if (query && !group.length && !matches(s)) return null;
+                  if (query && !group.length && !matchingStudies.has(s)) return null;
                   const studySelected = active && activeView?.kind === 'study' && activeView.studyId === s.id;
                   const key = JSON.stringify([p.id, s.id]);
                   const collapsible = !remoteMonitor && !query && group.length > 0;
@@ -1313,7 +1336,7 @@ export function VersionA({
                       <button
                         type="button"
                         className="study-entry" title={s.title}
-                        data-match={Boolean(query && matches(s))}
+                        data-match={matchingStudies.has(s)}
                         aria-current={studySelected ? 'page' : undefined}
                         onClick={() => {
                           if (renderStudy) selectStudy(p.id, s.id);
@@ -1422,7 +1445,7 @@ export function VersionA({
           </button>
           <span className="rail-divider" aria-hidden="true" />
           <div className="rail-projects">
-            {visibleProjects.map(p => {
+            {browsableProjects.map(p => {
               const active = p.id === project;
               const v = views.get(p.id);
               return (

@@ -54,6 +54,17 @@ test('palette distinguishes same-named checkouts and finds conversations by stud
   };
   try {
     await act(async () => root.render(<VersionA render={({ thread }) => <span id="opened">{thread.project_id}</span>}/>));
+    const sidebar = env.host.querySelector<HTMLInputElement>('.bar.search input')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(sidebar, 'schedule /two/model calibration');
+      sidebar.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    assert.equal(env.host.querySelectorAll('.projects .entry').length, 1);
+    assert.equal(env.host.querySelector('.projects .project')?.getAttribute('title'), '/two/model');
+    await act(async () => env.host.querySelector<HTMLButtonElement>('[aria-label="Hide sidebar"]')!.click());
+    assert.equal(env.host.querySelectorAll('.rail-project').length, 2);
+    await act(async () => env.host.querySelector<HTMLButtonElement>('[aria-label="Show sidebar"]')!.click());
+    assert.equal(env.host.querySelectorAll('.projects .entry').length, 1);
     await act(async () => env.host.querySelector<HTMLButtonElement>('[aria-label="Command palette"]')!.click());
     const input = env.host.querySelector<HTMLInputElement>('[aria-label="Command palette search"]')!;
     const search = async (text: string) => act(async () => {
