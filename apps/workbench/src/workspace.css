@@ -3729,6 +3729,8 @@
 .measurement-readout > :first-child { color: var(--text); }
 .measurement-readout small { margin-left: auto; font-size: 11.5px; }
 
+.workspace-tools .inbox-search { width: 100%; min-width: 0; }
+
 .inbox-list {
   display: grid;
   grid-template-columns: minmax(0, 1fr);

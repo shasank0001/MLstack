@@ -1611,7 +1611,7 @@ export function VersionA({
       recover={recover} toggleRecovery={() => { drafts.toggle(!recover); setRecover(drafts.enabled); }}
       providers={{ providerState, retryProviders: () => setProviderRetry(n => n + 1), providers: globalProviders, defaultProvider: globalDefaultProvider,
         acpMode: globalAcpMode, onVerifyProvider: handleVerifyGlobalProvider }}
-      events={events} newCount={newCount} clearEvents={() => setEvents([])}
+      events={events} newCount={newCount} clearEvents={alerts => setEvents(current => current.filter(event => !alerts.has(event)))}
       projects={projects.map(p => ({
         id: p.id,
         name: duplicateNames.has(name(p)) ? p.root : name(p),

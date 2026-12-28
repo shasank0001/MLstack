@@ -28,7 +28,7 @@ type Props = {
   providers: ProviderSetupPanelProps;
   events: Activity[];
   newCount?: number;
-  clearEvents: () => void;
+  clearEvents: (alerts: ReadonlySet<Activity>) => void;
   projects: { id: string; name: string; studies: StudyOverviewItem[] }[];
   openStudy: (project: string, study: string) => void;
 };
@@ -101,15 +101,37 @@ const activityLabels = { warn: 'Warning', danger: 'Error', ok: 'Success', info: 
 
 function InboxContents({ projects, events, newCount = 0, openStudy, clearEvents }: Props) {
   const [warningsOnly, setWarningsOnly] = useState(false);
-  const [confirmClear, setConfirmClear] = useState(false);
+  const [confirmClear, setConfirmClear] = useState<ReadonlySet<Activity> | null>(null);
+  const [query, setQuery] = useState('');
+  const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  function matches(...fields: unknown[]) {
+    const text = fields.join(' ').toLowerCase();
+    return terms.every(term => text.includes(term));
+  }
   const studies = projects.flatMap(project => project.studies.map(study => ({ project, study })));
-  const attention = studies.filter(({ study }) => study.review || study.coordinator || study.active)
+  const attention = studies.filter(({ project, study }) =>
+    (study.review || study.coordinator || study.active) &&
+    matches(project.name, project.id, study.title, study.id, study.review, study.coordinator, study.active ? 'running' : ''))
     .sort((a, b) => Number(Boolean(b.study.review)) - Number(Boolean(a.study.review)));
-  const warnings = events.filter(event => event.kind === 'warn' || event.kind === 'danger');
-  const visible = warningsOnly ? warnings : events;
+  const results = events.map((event, index) => ({
+    event, isNew: index < newCount,
+    target: studies.find(({ project, study }) => project.id === event.projectId && study.id === event.studyId),
+  })).filter(({ event, target }) => matches(event.title, event.body, activityLabels[event.kind],
+    event.projectId, event.studyId, target?.project.name, target?.study.title));
+  const warnings = results.filter(({ event }) => event.kind === 'warn' || event.kind === 'danger');
+  const visible = warningsOnly ? warnings : results;
   return <>
+    <input className="inbox-search" type="search" aria-label="Search inbox" placeholder="Search projects, studies and alerts"
+      value={query} onChange={event => setQuery(event.target.value)}
+      onKeyDown={event => {
+        if (event.key === 'Escape' && query && !event.nativeEvent.isComposing) {
+          event.preventDefault();
+          event.stopPropagation();
+          setQuery('');
+        }
+      }}/>
     <h3>Active studies &amp; reviews <small>{attention.length}</small></h3>
-    {!attention.length && <small>No active studies or reviews in connected projects.</small>}
+    {!attention.length && <small>{terms.length ? 'No matching active studies or reviews.' : 'No active studies or reviews in connected projects.'}</small>}
     <div className="inbox-list">
       {attention.map(({ project, study }) =>
         <button type="button" className="inbox-row" key={JSON.stringify([project.id, study.id])}
@@ -121,27 +143,26 @@ function InboxContents({ projects, events, newCount = 0, openStudy, clearEvents 
     <header className="inbox-heading">
       <h3>Recent activity</h3>
       {events.length > 0 && !confirmClear &&
-        <button type="button" className="btn-ghost btn-compact" onClick={() => setConfirmClear(true)}>Clear activity</button>}
+        <button type="button" className="btn-ghost btn-compact" onClick={() => setConfirmClear(new Set(events))}>Clear activity</button>}
     </header>
     {confirmClear && <div className="row">
-      <button type="button" className="btn-compact" onClick={() => setConfirmClear(false)}>Cancel</button>
+      <button type="button" className="btn-compact" onClick={() => setConfirmClear(null)}>Cancel</button>
       <button type="button" className="btn-danger btn-compact" onClick={() => {
-        setConfirmClear(false);
+        setConfirmClear(null);
         setWarningsOnly(false);
-        clearEvents();
-      }}>Clear all {events.length} {events.length === 1 ? 'alert' : 'alerts'}</button>
+        clearEvents(confirmClear);
+      }}>Clear all {confirmClear.size} {confirmClear.size === 1 ? 'alert' : 'alerts'}</button>
     </div>}
     <small>Up to 50 alerts from studies opened in this session. Reloading clears this list.</small>
     {events.length > 0 && <div className="row" role="group" aria-label="Filter activity">
       <button type="button" className={`seg-btn${warningsOnly ? '' : ' active'}`} aria-pressed={!warningsOnly}
-        onClick={() => setWarningsOnly(false)}>All ({events.length})</button>
+        onClick={() => setWarningsOnly(false)}>All ({results.length})</button>
       <button type="button" className={`seg-btn${warningsOnly ? ' active' : ''}`} aria-pressed={warningsOnly}
         onClick={() => setWarningsOnly(true)}>Warnings and errors ({warnings.length})</button>
     </div>}
-    {!visible.length && <small role="status">{warningsOnly ? 'No warnings or errors.' : 'No alerts yet.'}</small>}
+    {!visible.length && <small role="status">{terms.length ? 'No matching alerts.' : warningsOnly ? 'No warnings or errors.' : 'No alerts yet.'}</small>}
     <div className="inbox-list">
-      {visible.map(event => {
-        const target = studies.find(({ project, study }) => project.id === event.projectId && study.id === event.studyId);
+      {visible.map(({ event, target, isNew }) => {
         const Icon = activityIcons[event.kind];
         return <button type="button" className="inbox-row" disabled={!target}
           key={JSON.stringify([event.projectId, event.studyId, event.dedupeKey])}
@@ -149,10 +170,10 @@ function InboxContents({ projects, events, newCount = 0, openStudy, clearEvents 
           <span className="inbox-title">
             <Icon size={15} className={`inbox-${event.kind}`} aria-label={activityLabels[event.kind]}/>
             <b>{event.title}</b>
-            {events.indexOf(event) < newCount && <small className="inbox-new">New</small>}
+            {isNew && <small className="inbox-new">New</small>}
           </span>
           <span>{event.body}</span>
-          <small>{target?.project.name ?? 'Unavailable'} · {new Date(event.timestamp).toLocaleString()}</small>
+          <small>{target ? `${target.project.name} · ${target.study.title}` : 'Unavailable'} · {new Date(event.timestamp).toLocaleString()}</small>
         </button>;
       })}
     </div>

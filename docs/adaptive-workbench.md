@@ -48,7 +48,7 @@ In **Monitor → Charts & lineage**, search by run name, ID, status, epoch or di
 
 ### Check activity
 
-**Inbox** lists current reviews first. The sidebar count shows alerts received since the Inbox was last closed. **Warnings and errors** filters recent activity while leaving active studies and reviews visible. Activity covers up to 50 alerts from open studies during the page session. Clearing this list or reloading leaves the study history intact.
+**Inbox** lists current reviews first. Search by project, study, alert text or severity. Press **Escape** in the search field to clear it. **Clear activity** includes filtered-out alerts and preserves alerts received after you opened the confirmation. The sidebar count shows alerts received since the Inbox was last closed. **Warnings and errors** filters recent activity while leaving active studies and reviews visible. Activity covers up to 50 alerts from open studies during the page session. Clearing this list or reloading leaves the study history intact.
 
 ### Interactive run proposals
 
