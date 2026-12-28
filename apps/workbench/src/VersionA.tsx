@@ -65,7 +65,11 @@ type Action = 'Add project' | 'Relink' | 'Set up project' | 'New study' | 'New t
 type Dialog = { action: Action; project?: Project; thread?: Thread; study?: Study };
 
 type LastSelection = { kind: 'study'; studyId: string } | { kind: 'thread'; threadId: string };
-type ActiveView = { kind: 'study'; studyId: string } | { kind: 'thread'; thread: Thread } | null;
+type ActiveView =
+  | { kind: 'study'; studyId: string }
+  | { kind: 'thread'; thread: Thread }
+  | { kind: 'opening'; threadId: string; failure?: string }
+  | null;
 
 const base = (id: string) => '/api/projects/' + encodeURIComponent(id);
 const name = (p: Project) => p.root.split('/').at(-1)!;
@@ -547,6 +551,7 @@ export function VersionA({
   const steeringStatus = useRef<NonNullable<Conversation['steeringStatus']>>(new Map()).current;
   const lastSelection = useRef(new Map<string, LastSelection>()).current;
   const navigation = useRef(0);
+  const threadRead = useRef<AbortController | null>(null);
   const refresh = useRef(0);
   const input = useRef<HTMLInputElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -653,6 +658,7 @@ export function VersionA({
 
   const selectStudy = useCallback(
     (id: string, studyId: string) => {
+      threadRead.current?.abort();
       ++navigation.current;
       setProject(id);
       setActiveView({ kind: 'study', studyId });
@@ -665,6 +671,8 @@ export function VersionA({
 
   const select = useCallback(
     async (id: string, overview?: Overview, requested?: string) => {
+      threadRead.current?.abort();
+      if (window.innerWidth < 760) setMobileHidden(true);
       const ticket = ++navigation.current;
       setProject(id);
       setActiveView(null);
@@ -677,7 +685,6 @@ export function VersionA({
         const saved = lastSelection.get(id);
         if (saved?.kind === 'study' && supportsStudies && overview?.studies.some(s => s.id === saved.studyId)) {
           setActiveView({ kind: 'study', studyId: saved.studyId });
-          if (window.innerWidth < 760) setMobileHidden(true);
           return;
         }
         if (saved?.kind === 'thread') {
@@ -690,14 +697,16 @@ export function VersionA({
           const firstStudy = overview.studies[0]!;
           setActiveView({ kind: 'study', studyId: firstStudy.id });
           lastSelection.set(id, { kind: 'study', studyId: firstStudy.id });
-          if (window.innerWidth < 760) setMobileHidden(true);
           return;
         }
       }
 
       if (!item) return;
+      const controller = new AbortController();
+      threadRead.current = controller;
+      setActiveView({ kind: 'opening', threadId: item.id });
       try {
-        const next = await request<Thread>(base(id) + '/threads/' + item.id);
+        const next = await request<Thread>(base(id) + '/threads/' + encodeURIComponent(item.id), { signal: controller.signal });
         if (ticket !== navigation.current) return;
         if (next.project_id !== id || next.id !== item.id || next.study_id !== item.study_id) {
           throw new Error('Thread changed. Refresh the project.');
@@ -706,9 +715,12 @@ export function VersionA({
         setRestored(drafts.recover(next));
         lastSelection.set(id, { kind: 'thread', threadId: next.id });
         setActiveView({ kind: 'thread', thread: next });
-        if (window.innerWidth < 760) setMobileHidden(true);
-      } catch (e) {
-        if (ticket === navigation.current) setError(String(e));
+      } catch (error) {
+        if (ticket !== navigation.current) return;
+        const failure = error instanceof Error ? error.message : 'Could not open this conversation.';
+        setActiveView({ kind: 'opening', threadId: item.id, failure });
+      } finally {
+        if (threadRead.current === controller) threadRead.current = null;
       }
     },
     [lastSelection, supportsStudies, drafts, recent],
@@ -790,6 +802,7 @@ export function VersionA({
   useEffect(() => {
     void load('');
     return () => {
+      threadRead.current?.abort();
       ++navigation.current;
       ++refresh.current;
     };
@@ -894,6 +907,17 @@ export function VersionA({
     setDialog(undefined);
   }
 
+  // User navigation to the current conversation must preserve its local files.
+  // Explicit reloads after edits still go through select() to read updated state.
+  const navigate = useCallback((id: string, overview?: Overview, threadId?: string) => {
+    if (id === project && activeThread && (!threadId || threadId === activeThread.id) &&
+        overview?.threads.some(item => item.id === activeThread.id && item.study_id === activeThread.study_id)) {
+      if (window.innerWidth < 760) setMobileHidden(true);
+      return;
+    }
+    void select(id, overview, threadId);
+  }, [activeThread, project, select]);
+
   const projects = registry?.projects ?? [];
   const duplicateNames = useMemo(() => {
     const seen = new Set<string>();
@@ -916,7 +940,7 @@ export function VersionA({
         title: name(p),
         subtitle: p.root,
         keywords: [p.id, p.online ? 'online' : 'offline'],
-        onSelect: () => void select(p.id, v),
+        onSelect: () => navigate(p.id, v),
       });
       if (v) {
         for (const s of v.studies) {
@@ -930,7 +954,7 @@ export function VersionA({
               if (renderStudy) selectStudy(p.id, s.id);
               else {
                 const firstThread = v.threads.find(t => t.study_id === s.id);
-                if (firstThread) void select(p.id, v, firstThread.id);
+                if (firstThread) navigate(p.id, v, firstThread.id);
               }
             },
           });
@@ -944,7 +968,7 @@ export function VersionA({
             title: t.title,
             subtitle: `${label} · ${context}${t.archived ? ' · Archived' : ''}`,
             keywords: [p.root, p.id, t.id, t.study_id ?? '', t.archived ? 'archived' : 'active'],
-            onSelect: () => void select(p.id, v, t.id),
+            onSelect: () => navigate(p.id, v, t.id),
           });
         }
       }
@@ -1066,7 +1090,7 @@ export function VersionA({
       },
     );
     return items;
-  }, [registry, openTool, remoteMonitor, projects, duplicateNames, views, workspacePalette, hidden, current, view, study, prefs.theme, density, fontScale, desktopEditors, select, selectStudy, renderStudy, setSidebarHidden, setTheme, setDensity, setFontScale]);
+  }, [registry, openTool, remoteMonitor, projects, duplicateNames, views, workspacePalette, hidden, current, view, study, prefs.theme, density, fontScale, desktopEditors, navigate, selectStudy, renderStudy, setSidebarHidden, setTheme, setDensity, setFontScale]);
 
   const availableThread =
     activeThread && view?.threads.find(t => t.id === activeThread.id && t.study_id === activeThread.study_id);
@@ -1076,7 +1100,9 @@ export function VersionA({
   );
   const availableStudy =
     activeView?.kind === 'study' ? view?.studies.find(s => s.id === activeView.studyId) : undefined;
-  const showingWelcome = !resolvedThread && !(activeView?.kind === 'study' && renderStudy && current?.online && availableStudy);
+  const opening = activeView?.kind === 'opening' && !remoteMonitor && current?.online
+    ? view?.threads.find(thread => thread.id === activeView.threadId) : undefined;
+  const showingWelcome = !opening && !resolvedThread && !(activeView?.kind === 'study' && renderStudy && current?.online && availableStudy);
 
   const hasRegistry = Boolean(registry);
   const showProviders = !remoteMonitor && (showingWelcome || tool === 'Settings' || tool === 'Setup guide');
@@ -1247,15 +1273,15 @@ export function VersionA({
           const repoThreads = items.filter(t => t.study_id === null);
           const threadEntry = (t: Item) => (
             <button type="button" key={t.id} className="entry" title={t.title}
-              data-match={Boolean(query)} aria-current={active && activeThread?.id === t.id}
-              onClick={() => void select(p.id, v, t.id)}>
+              data-match={Boolean(query)} aria-current={active && (activeThread?.id ?? opening?.id) === t.id}
+              onClick={() => navigate(p.id, v, t.id)}>
               <span>{t.title}</span>
               <small>{t.responding ? 'Responding' : t.archived ? 'Archived' :
                 drafts.get(conversationKey({ ...t, project_id: p.id }))?.draft ? 'Draft' : ''}</small>
             </button>
           );
           return <div key={p.id}>
-            <button type="button" className={'project' + (!p.online ? ' is-offline' : '')} aria-current={active} data-match={Boolean(query && matchesProject(p))} title={p.root} onClick={() => void select(p.id, v)}>
+            <button type="button" className={'project' + (!p.online ? ' is-offline' : '')} aria-current={active} data-match={Boolean(query && matchesProject(p))} title={p.root} onClick={() => navigate(p.id, v)}>
               <span className="initial">{short(p)}</span><span>{name(p)}{duplicate && <small>{p.root}</small>}</span>
               <small className="push">{!p.online ? 'Offline' : !v ? 'Unavailable' :
                 v.threads.some(t => t.responding) ? 'Responding' : activity?.review ?? activity?.coordinator ?? (activity ? 'Running' : '')}</small>
@@ -1291,7 +1317,7 @@ export function VersionA({
                           if (renderStudy) selectStudy(p.id, s.id);
                           else {
                             const first = group[0] ?? v.threads.find(t => t.study_id === s.id);
-                            if (first) void select(p.id, v, first.id);
+                            if (first) navigate(p.id, v, first.id);
                             else create(p, s);
                           }
                         }}
@@ -1405,7 +1431,7 @@ export function VersionA({
                   aria-current={active ? 'true' : undefined}
                   aria-label={`${duplicateNames.has(name(p)) ? p.root : name(p)}${!p.online ? ' (offline)' : ''}`}
                   title={`${name(p)} · ${p.root}`}
-                  onClick={() => void select(p.id, v)}
+                  onClick={() => navigate(p.id, v)}
                 >
                   <span className="initial">{short(p)}</span>
                 </button>
@@ -1468,7 +1494,7 @@ export function VersionA({
           projectStudies: view?.studies ?? [],
           onCreateStudy: () => current && setDialog({ project: current, action: view?.initialized ? 'New study' : 'Set up project' }),
           onSetupProject: () => current && setDialog({ project: current, action: 'Set up project' }),
-          onSelectThread: tid => void select(current.id, view, tid),
+          onSelectThread: tid => navigate(current.id, view, tid),
           onNewStudyThread: sid => {
             const targetStudy = view?.studies.find(s => s.id === sid);
             if (current) create(current, targetStudy);
@@ -1497,12 +1523,21 @@ export function VersionA({
           projectStudies: view?.studies ?? [],
           onCreateStudy: () => current && setDialog({ project: current, action: view?.initialized ? 'New study' : 'Set up project' }),
           onSetupProject: () => current && setDialog({ project: current, action: 'Set up project' }),
-          onSelectThread: tid => void select(current.id, view, tid),
+          onSelectThread: tid => navigate(current.id, view, tid),
           onNewStudyThread: sid => {
             const targetStudy = view?.studies.find(s => s.id === sid);
             if (current) create(current, targetStudy);
           },
         })
+      ) : opening && current && activeView?.kind === 'opening' ? (
+        <div className="welcome thread-opening">
+          <small>{current.root}</small>
+          <h1>{opening.title}</h1>
+          {activeView.failure ? <>
+            <p role="alert">{activeView.failure}</p>
+            <button type="button" className="primary" onClick={() => void select(current.id, view, opening.id)}>Retry conversation</button>
+          </> : <p role="status">Opening conversation…</p>}
+        </div>
       ) : (
         <div className="welcome">
           <header className="welcome-heading">

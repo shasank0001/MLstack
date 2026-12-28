@@ -113,3 +113,47 @@ test('workspace deletion dialogs describe their scope and cancel without changin
     env.restore();
   }
 });
+
+test('opening a conversation keeps setup hidden, aborts stale requests and retries the chosen thread', async () => {
+  const env = installDom();
+  const { createRoot } = await import('react-dom/client');
+  const { VersionA } = await import('../src/VersionA.js');
+  const root = createRoot(env.host);
+  const original = globalThis.fetch;
+  const threads = ['one', 'two'].map(id => ({ id, project_id: 'p', study_id: null, title: 'Thread ' + id, archived: false, responding: false }));
+  const requests: string[] = [];
+  let cancelled = false;
+  globalThis.fetch = async (path, options) => {
+    const url = String(path);
+    requests.push(url);
+    if (url === '/api/projects') return Response.json({ launch: 'p', projects: [{ id: 'p', root: '/work/model', online: true }] });
+    if (url.endsWith('/overview')) return Response.json({ project_id: 'p', initialized: true, studies: [], threads });
+    if (url.endsWith('/threads/one')) return new Promise<Response>((_, reject) => {
+      options?.signal?.addEventListener('abort', () => { cancelled = true; reject(new Error('aborted')); });
+    });
+    if (url.endsWith('/threads/two') && requests.filter(p => p === url).length === 1) {
+      return Response.json({ error: 'offline' }, { status: 503 });
+    }
+    return Response.json(threads[1]);
+  };
+  try {
+    await act(async () => root.render(<VersionA render={({ thread }) => <span id="opened">{thread.title}</span>}/>));
+    assert.match(env.host.querySelector('.thread-opening')!.textContent!, /Thread one/);
+    assert.equal(env.host.querySelector('.onboarding-checklist'), null);
+    await act(async () => env.host.querySelector<HTMLButtonElement>('[title="Thread two"]')!.click());
+    assert.equal(cancelled, true);
+    assert.match(env.host.querySelector('.thread-opening')!.textContent!, /Thread two/);
+    assert.ok(env.host.querySelector('.thread-opening [role=alert]'));
+    await act(async () => env.host.querySelector<HTMLButtonElement>('.thread-opening button')!.click());
+    assert.equal(env.host.querySelector('#opened')?.textContent, 'Thread two');
+    const opened = env.host.querySelector('#opened');
+    await act(async () => env.host.querySelector<HTMLButtonElement>('[title="Thread two"]')!.click());
+    assert.equal(env.host.querySelector('#opened'), opened);
+    assert.equal(requests.filter(p => p.endsWith('/threads/two')).length, 2);
+    assert.equal(requests.includes('/api/providers'), false);
+  } finally {
+    globalThis.fetch = original;
+    await act(async () => root.unmount());
+    env.restore();
+  }
+});
