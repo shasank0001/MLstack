@@ -441,12 +441,13 @@ export function projectApi(project: string, tab: string, thread: string | null, 
     studyId: string,
     maxTurnsOrOptions:
       | number
-      | (Partial<AutoModeLimits> & { provider?: string | null; model?: string | null; effort?: string | null }) = 10,
+      | (Partial<AutoModeLimits> & { expectedPriorAttemptId?: string | null; provider?: string | null; model?: string | null; effort?: string | null }) = 10,
   ) => {
     const opts = typeof maxTurnsOrOptions === 'number' ? { maxTurns: maxTurnsOrOptions } : maxTurnsOrOptions;
     return apiFetch<{ auto_mode: unknown }>(`/api/studies/${encodeURIComponent(studyId)}/auto-mode/start`, {
       method: 'POST',
       body: JSON.stringify({
+        expected_prior_attempt_id: opts.expectedPriorAttemptId,
         max_turns: opts.maxTurns ?? 10,
         wait_on_pause: opts.waitOnPause ?? true,
         max_transient_retries: opts.maxTransientRetries,

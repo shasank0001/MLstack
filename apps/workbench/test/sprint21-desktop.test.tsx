@@ -257,3 +257,19 @@ test('run proposal, preparation and launch send scoped identifiers and never res
     ]);
   } finally { env.restore(); }
 });
+
+test('fresh starts distinguish no prior attempt from a reviewed replacement', async () => {
+  const env = installDom();
+  try {
+    const { projectApi } = await import('../src/api.js');
+    const seen: unknown[] = [];
+    globalThis.fetch = async (_input, init) => {
+      seen.push(JSON.parse(String(init?.body)).expected_prior_attempt_id);
+      return Response.json({});
+    };
+    const api = projectApi('project', 'tab', null, 'study');
+    await api.startAutoMode('study', { expectedPriorAttemptId: null });
+    await api.startAutoMode('study', { expectedPriorAttemptId: 'attempt-a' });
+    assert.deepEqual(seen, [null, 'attempt-a']);
+  } finally { env.restore(); }
+});

@@ -118,6 +118,11 @@ export function recoverSupervisedStudy(ctx: ProjectRouteContext, studyId: string
 
 function startStudyController(ctx: ProjectRouteContext, studyId: string, body: Record<string, unknown>) {
   const recoverAttemptId = body.recover_attempt_id;
+  const expectedPriorAttemptId = body.expected_prior_attempt_id;
+  if (expectedPriorAttemptId !== undefined && (recoverAttemptId !== undefined ||
+      (expectedPriorAttemptId !== null && (typeof expectedPriorAttemptId !== 'string' || !expectedPriorAttemptId.trim())))) {
+    throw Object.assign(new Error('Expected a prior attempt ID or null for a fresh start'), { statusCode: 400 });
+  }
   if (recoverAttemptId !== undefined && (typeof recoverAttemptId !== 'string' || !recoverAttemptId.trim())) {
     throw Object.assign(new Error('Expected an attempt ID'), { statusCode: 400 });
   }
@@ -160,7 +165,7 @@ function startStudyController(ctx: ProjectRouteContext, studyId: string, body: R
   return ctx.autoMode.start(ctx.projectRoot, studyId, resolvedAdapter.adapter, {
     verify: ctx.verify,
     providerId: resolvedAdapter.providerId,
-    recoverAttemptId,
+    recoverAttemptId, expectedPriorAttemptId,
     verifyRecovery: pinned && (attempt => {
       const current = readBinding(ctx.history.db, ctx.project.id, studyId, attempt.attempt_id);
       if (current.provider !== resolvedAdapter.providerId || current.turn_timeout_sec !== turnTimeoutSec ||

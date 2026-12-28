@@ -51,7 +51,7 @@ export function pendingTrainingDispatches(store: Store, attempt: StudyAttempt) {
 }
 
 export function beginAttempt(store: Store, studyId: string, identity: AttemptIdentity, turnLimit: number,
-  retryLimit: number, recoverId?: string): StudyAttempt {
+  retryLimit: number, recoverId?: string, expectedPriorId?: string | null): StudyAttempt {
   const study = store.study(studyId);
   const attempt: StudyAttempt = {
     ...identity, version: 1, study_id: studyId, attempt_id: id('attempt'),
@@ -61,6 +61,9 @@ export function beginAttempt(store: Store, studyId: string, identity: AttemptIde
     event_cursor: store.getAutoModeCheckpointState(studyId)?.wakeup_cursor_seq ?? 0, updated_at: now(),
   };
   const prior = readStudyAttempt(store, studyId);
+  if (expectedPriorId !== undefined && (prior?.attempt_id ?? null) !== expectedPriorId) {
+    throw new Error('The study attempt changed. Review Auto Mode before starting again.');
+  }
   if (!recoverId) {
     if (prior && prior.transition_id === attempt.transition_id && pendingTrainingDispatches(store, prior).length) {
       throw new Error('Recover the blocked dispatch with --recover-attempt before starting a new attempt.');

@@ -144,6 +144,7 @@ export class AutoModeController {
       maxTurns?: number;
       providerId?: string;
       recoverAttemptId?: string;
+      expectedPriorAttemptId?: string | null;
       onAttemptStarted?: AutoModeOptions['onAttemptStarted'];
       verifyRecovery?: AutoModeOptions['verifyRecovery'];
       onAttemptProgress?: AutoModeOptions['onAttemptProgress'];
@@ -164,7 +165,7 @@ export class AutoModeController {
   ): LiveAutoModeStatus {
     const existing = this.sessions.get(studyId);
     if (existing) {
-      if (options.recoverAttemptId) {
+      if (options.recoverAttemptId || options.expectedPriorAttemptId !== undefined) {
         throw Object.assign(new Error('A coordinator is already attached to this study'), { statusCode: 409 });
       }
       if (existing.status.stopping) {
@@ -181,13 +182,17 @@ export class AutoModeController {
     let originalAttempt: string | null;
     try {
       options.verify?.();
+      if (options.expectedPriorAttemptId !== undefined &&
+          (readStudyAttempt(checkStore, studyId)?.attempt_id ?? null) !== options.expectedPriorAttemptId) {
+        throw Object.assign(new Error('The study attempt changed. Review Auto Mode before starting again.'), { statusCode: 409 });
+      }
       reconcile(checkStore);
       if (getStudyControllerLease(checkStore, studyId)) {
         throw Object.assign(new Error('Study already has a live controller'), { statusCode: 409 });
       }
       try {
         originalAttempt = readStudyAttempt(checkStore, studyId)?.attempt_id ?? null;
-        const attempt = beginAttempt(checkStore, studyId, identity, 1, 0, options.recoverAttemptId);
+        const attempt = beginAttempt(checkStore, studyId, identity, 1, 0, options.recoverAttemptId, options.expectedPriorAttemptId);
         if (options.recoverAttemptId) options.verifyRecovery?.(attempt);
       } catch (error) {
         throw Object.assign(error instanceof Error ? error : new Error('Invalid Auto Mode attempt'), { statusCode: 409 });
@@ -235,6 +240,7 @@ export class AutoModeController {
     };
 
     const runOptions: AutoModeOptions = {
+      expectedPriorAttemptId: originalAttempt,
       identity, recoverAttemptId: options.recoverAttemptId, onAttemptStarted: options.onAttemptStarted,
       verifyProject: () => {
         options.verify?.();

@@ -122,6 +122,8 @@ export interface AutoModeOptions {
   pollIntervalMs?: number;
   /** Only recover a specific interrupted attempt, never a stopped or superseded one. */
   recoverAttemptId?: string;
+  /** A fresh start must replace only the attempt seen by the caller. Null means no prior attempt. */
+  expectedPriorAttemptId?: string | null;
   onAttemptStarted?: (attemptId: string, limits: Pick<AttemptProgress, 'turn_limit' | 'retry_limit'>) => void;
   /** Recheck the original attempt under the controller lease, including time spent queued. */
   verifyRecovery?: (attempt: Readonly<StudyAttempt>) => void;
@@ -432,7 +434,7 @@ export async function runAutoModeStudy(
     const retries = Math.max(0, Math.min(3, Math.floor(options.maxTransientRetries ?? 2)));
     if (!Number.isFinite(limit) || !Number.isFinite(retries)) throw new Error('Invalid attempt limits');
     const attempt = beginAttempt(store, studyId, options.identity ?? { provider: adapter.name, model: null, effort: null },
-      limit, retries, options.recoverAttemptId);
+      limit, retries, options.recoverAttemptId, options.expectedPriorAttemptId);
     if (options.recoverAttemptId) options.verifyRecovery?.({ ...attempt });
     const persist = () => {
       saveAttempt(store, attempt, acquiredLease.lease_token, currentNowMs());

@@ -215,6 +215,13 @@ test('Auto Mode recovery preserves search_strategy and max_stagnation, rejects o
   assert.equal(review.search_strategy, 'none');
   assert.equal(review.max_stagnation, 2);
 
+  for (const expected_prior_attempt_id of [null, 'older-attempt', 42]) {
+    const stale = await fetch(`${daemon2.url}/api/studies/${encodeURIComponent(study.id)}/auto-mode/start`, {
+      method: 'POST', headers, body: JSON.stringify({ expected_prior_attempt_id }),
+    });
+    assert.equal(stale.status, expected_prior_attempt_id === 42 ? 400 : 409);
+  }
+
   // Conflicting overrides during recovery must return 409
   const badStrat = await fetch(`${daemon2.url}/api/studies/${encodeURIComponent(study.id)}/auto-mode/start`, {
     method: 'POST',

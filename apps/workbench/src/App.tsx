@@ -1827,14 +1827,16 @@ function WorkspaceStage({
           onStartAutoMode={remoteMonitor ? undefined : async limits => {
             const targetId = selectedStudyIdRef.current;
             if (!targetId || targetId !== selectedStudyId || configStatus !== 'ready') return;
-            await runAction('Auto Mode request accepted.', async () => {
+            const result = await runAction('Auto Mode request accepted.', async () => {
               await startAutoMode(targetId, {
                 ...limits,
+                expectedPriorAttemptId: activeAutoMode?.recovery_summary?.attempt_id ?? null,
                 provider: studyAgentConfig.provider || undefined,
                 model: studyAgentConfig.model || undefined,
                 effort: studyAgentConfig.effort || undefined,
               });
             });
+            if (!result.ok) await refreshAll();
           }}
           onInspectRun={(id, logs) => inspect(id, logs ? 'logs' : 'metrics')}
           onReconcile={remoteMonitor || temporary || !getDesktopBridge()?.getBootstrap ? undefined : async ids => {

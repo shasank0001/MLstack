@@ -16,6 +16,7 @@ import {
   defaultSearchStrategy,
   nullSearchStrategy,
   resolveSearchStrategy,
+  readStudyAttempt,
   runAutoModeStudy,
   type AgentAdapter,
 } from '@mlstack/autonomy';
@@ -101,11 +102,19 @@ test('runAutoModeStudy stops cleanly with stagnation_limit_reached before starti
   assert.equal(modelCalls, 0);
   assert.equal(result.final_packet.search_guidance.stagnation_count, 2);
 
+  const prior = readStudyAttempt(store, study.id)!;
+  await assert.rejects(runAutoModeStudy(store, study.id, spyAdapter, {
+    expectedPriorAttemptId: null, maxTurns: 1,
+  }), /attempt changed/);
+  assert.deepEqual(readStudyAttempt(store, study.id), prior);
+  assert.equal(modelCalls, 0);
+
   // H2 + M6: Disabling search guidance must NOT disable maxStagnation early-stop,
   // while computeStudySearchGuidance honors nullSearchStrategy for displayed guidance.
   const disabledResult = await runAutoModeStudy(store, study.id, spyAdapter, {
     maxTurns: 5,
     searchStrategy: nullSearchStrategy,
+    expectedPriorAttemptId: prior.attempt_id,
     maxStagnation: 2,
     autoDispatchProposals: false,
   });
