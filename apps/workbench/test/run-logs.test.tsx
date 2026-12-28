@@ -44,6 +44,18 @@ test('log search spans streams, wraps, preserves the query on refresh and resets
     Object.defineProperty(navigator, 'clipboard', { value: { writeText: async (text: string) => { copied = text; } } });
     await act(async () => env.host.querySelector<HTMLButtonElement>('[aria-label="Copy stdout matches"]')!.click());
     assert.equal(copied, 'LOSS[1] = 2 <img>\n');
+    const copyStatus = () => env.host.querySelector('[data-stream="stdout"] [role="status"]')?.textContent;
+    assert.equal(copyStatus(), 'Copied');
+    const changeQuery = async (value: string) => act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, value);
+      search.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await changeQuery('before');
+    assert.equal(copyStatus(), '');
+    navigator.clipboard.writeText = async () => { throw new Error('Denied'); };
+    await act(async () => env.host.querySelector<HTMLButtonElement>('[aria-label="Copy stdout matches"]')!.click());
+    assert.equal(copyStatus(), 'Select and copy manually');
+    await changeQuery('loss[1]');
     const enter = async () => act(async () => {
       search.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
     });
@@ -76,8 +88,8 @@ test('following output uses visible live updates and stops on search, scrollback
   const root = createRoot(env.host);
   let refreshes = 0;
   const logs = { run_id: 'a', status: 'active', stdout: { text: 'step 1' }, stderr: { text: '' } };
-  const render = async (snapshot: { live: boolean } | null, loading = false) => act(async () => {
-    root.render(<RunLogs logs={logs} loading={loading} liveSnapshot={snapshot} onRefresh={() => { refreshes++; }}/>);
+  const render = async (snapshot: { live: boolean } | null, loading = false, suspended = false) => act(async () => {
+    root.render(<RunLogs logs={logs} suspended={suspended} loading={loading} liveSnapshot={snapshot} onRefresh={() => { refreshes++; }}/>);
   });
   try {
     const first = { live: true };
@@ -87,7 +99,10 @@ test('following output uses visible live updates and stops on search, scrollback
     assert.equal(refreshes, 0);
     await act(async () => follow().click());
     assert.equal(follow().getAttribute('aria-pressed'), 'true');
+    await render({ live: true }, false, true);
+    assert.equal(refreshes, 0);
     await render(first);
+    assert.equal(follow().getAttribute('aria-pressed'), 'true');
     assert.equal(refreshes, 0);
     await render({ live: true });
     assert.equal(refreshes, 1);
@@ -107,8 +122,17 @@ test('following output uses visible live updates and stops on search, scrollback
     });
     await render({ live: true });
     assert.equal(refreshes, 1);
+    await act(async () => follow().click());
+    assert.equal(follow().getAttribute('aria-pressed'), 'true');
     await render(null);
     assert.equal(follow(), null);
+    let scrollWrites = 0;
+    Object.defineProperty(output, 'scrollTop', { get: () => 0, set: () => { scrollWrites++; } });
+    await act(async () => env.host.querySelector<HTMLButtonElement>('.log-tools .seg-btn')!.click());
+    assert.equal(scrollWrites, 0, 'wrap after completion must preserve scrollback');
+    await render({ live: true });
+    assert.equal(follow().getAttribute('aria-pressed'), 'false');
+    assert.equal(refreshes, 1);
   } finally {
     await act(async () => root.unmount());
     env.restore();

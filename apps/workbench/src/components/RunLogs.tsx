@@ -6,7 +6,8 @@ import type { RunDetailResponse, RunLogsResponse } from '../types.js';
 
 type Stream = 'stdout' | 'stderr' | 'supervisor';
 
-export function RunLogs({ logs, loading, onRefresh, liveSnapshot }: {
+export function RunLogs({ logs, loading, onRefresh, liveSnapshot, suspended = false }: {
+  suspended?: boolean;
   liveSnapshot?: Pick<RunDetailResponse, 'live'> | null;
   logs: RunLogsResponse;
   loading: boolean;
@@ -23,21 +24,25 @@ export function RunLogs({ logs, loading, onRefresh, liveSnapshot }: {
   const lastSnapshot = useRef(liveSnapshot);
   // Reuse the inspector's bounded polling lifecycle. A slow log read skips a tick.
   useEffect(() => {
-    if (lastSnapshot.current === liveSnapshot) return;
+    if (suspended || lastSnapshot.current === liveSnapshot) return;
     lastSnapshot.current = liveSnapshot;
     if (following && liveSnapshot?.live && !loading) onRefresh();
-  }, [liveSnapshot, following, loading, onRefresh]);
+  }, [liveSnapshot, following, loading, onRefresh, suspended]);
 
   useEffect(() => {
     const panel = output.current;
-    if (!following || !panel) return;
+    if (suspended || !following || !panel) return;
+    if (!liveSnapshot?.live) {
+      setFollowing(null);
+      return;
+    }
     const stream = panel.querySelector<HTMLElement>(`[data-stream="${following}"]`);
     if (!stream || logs[following]?.error) {
       setFollowing(null);
       return;
     }
     panel.scrollTop += stream.getBoundingClientRect().bottom - panel.getBoundingClientRect().bottom;
-  }, [logs, following, wrap]);
+  }, [logs, following, wrap, liveSnapshot?.live, suspended]);
   const { streams, count } = useMemo(() => {
     const needle = query.toLowerCase();
     let count = 0;
@@ -118,7 +123,7 @@ export function RunLogs({ logs, loading, onRefresh, liveSnapshot }: {
                   setQuery('');
                   setFollowing(following === name ? null : name);
                 }}>{following === name ? 'Following' : 'Follow'}</button>}
-              {copyText && !log.error && <Copy key={filtered ? 'matches' : 'tail'}
+              {copyText && !log.error && <Copy key={filtered ? 'matches:' + query : 'tail'}
                 label={`Copy ${name} ${filtered ? 'matches' : 'tail'}`} className="btn-ghost btn-compact" text={copyText}/>}
             </span>
           </div>

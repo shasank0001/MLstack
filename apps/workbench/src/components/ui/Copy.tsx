@@ -1,18 +1,31 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 export function Copy({ text, label: accessibleLabel, className }: { text: string; label?: string; className?: string }) {
-  const [label, setLabel] = useState('Copy');
+  const [message, setMessage] = useState('');
+  const attempt = useRef(0);
   useEffect(() => {
-    if (label === 'Copy') return;
-    const timer = setTimeout(() => setLabel('Copy'), 2500);
+    setMessage('');
+    return () => { attempt.current++; };
+  }, [text]);
+  useEffect(() => {
+    if (!message) return;
+    const timer = setTimeout(() => setMessage(''), 2500);
     return () => clearTimeout(timer);
-  }, [label]);
-  return <button type="button" className={className} aria-label={accessibleLabel} aria-live="polite" onClick={async () => {
+  }, [message]);
+
+  async function copy() {
+    const id = ++attempt.current;
     try {
       await navigator.clipboard.writeText(text);
-      setLabel('Copied');
+      if (id === attempt.current) setMessage('Copied');
     } catch {
-      setLabel('Select and copy manually');
+      if (id === attempt.current) setMessage('Select and copy manually');
     }
-  }}>{label}</button>;
+  }
+  return <>
+    <button type="button" className={className} aria-label={accessibleLabel ?? 'Copy'} onClick={copy}>
+      {message || 'Copy'}
+    </button>
+    <span className="sr-only" role="status">{message}</span>
+  </>;
 }

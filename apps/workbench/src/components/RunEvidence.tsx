@@ -11,6 +11,7 @@ export type RunEvidenceTab = 'metrics' | 'logs' | 'diff';
 export interface RunEvidenceProps {
   header?: React.ReactNode;
   liveSnapshot?: RunDetailResponse | null;
+  logsSuspended?: boolean;
   runName?: string;
   parentName?: string;
   runId: string;
@@ -29,6 +30,7 @@ export interface RunEvidenceProps {
 export function RunEvidence({
   header,
   liveSnapshot,
+  logsSuspended,
   runName,
   parentName,
   runId,
@@ -78,7 +80,7 @@ export function RunEvidence({
       {tab === 'logs' && <Tabs.Panel value="logs">
         {evidence.loading && !logs ? <p className="muted" role="status">Loading logs for {runId}…</p> :
           evidence.logsError || !logs ? unavailable('logs', evidence.logsError) :
-            <RunLogs key={runId} logs={logs} loading={evidence.loading} onRefresh={onRefresh}
+            <RunLogs key={runId} suspended={logsSuspended} logs={logs} loading={evidence.loading} onRefresh={onRefresh}
               liveSnapshot={liveSnapshot?.live && liveSnapshot.run.id === runId ? liveSnapshot : null}/>}
       </Tabs.Panel>}
       {tab === 'diff' && <Tabs.Panel value="diff">
