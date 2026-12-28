@@ -1,3 +1,4 @@
+import { RefreshCw } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import {
   resolveDisplayPhase,
@@ -72,9 +73,10 @@ export function ConnectionStatusDot({
         <button
           type="button"
           className="btn-ghost btn-compact conn-reconnect-btn"
+          aria-label="Reconnect now" title="Reconnect now"
           onClick={onReconnectNow}
         >
-          Reconnect now
+          <RefreshCw size={14} aria-hidden="true"/><span>Reconnect now</span>
         </button>
       )}
     </span>

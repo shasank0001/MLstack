@@ -608,6 +608,7 @@
 }
 
 .version-a .thread-bar {
+  flex-wrap: wrap;
   min-height: 44px;
   padding: 0 18px;
   font-size: 13px;
@@ -630,6 +631,8 @@
 
 .version-a .header-actions {
   display: inline-flex;
+  max-width: 100%;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   flex: none;
@@ -637,6 +640,8 @@
 
 .version-a .header-conn-group {
   display: inline-flex;
+  max-width: 100%;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
 }
@@ -3347,8 +3352,20 @@
   outline: none;
 }
 
-@media (max-width: 1020px) {
-  .version-a .header-crumb { display: none; }
+@media (min-width: 760px) {
+  .conn-reconnect-btn svg { display: none; }
+}
+
+@media (max-width: 1119px) {
+  .version-a .thread-bar {
+    padding-block: 6px;
+    gap: 4px 10px;
+  }
+  .version-a .header-identity { max-width: 100%; }
+  .version-a .header-crumb, .version-a .save-conversation span { display: none; }
+  .version-a .header-actions .conn-status { max-width: 100%; flex-wrap: wrap; }
+  .version-a .header-actions .conn-label { flex: 0 1 auto; }
+  .version-a .conversation-switcher select { max-width: min(60vw, 320px); }
 }
 
 @media (max-width: 759px) {
@@ -3370,7 +3387,16 @@
     padding: 6px 10px;
   }
   .version-a .header-identity { max-width: 100%; flex: 1 1 auto; }
-  .version-a .header-actions { margin-left: 0; flex-wrap: wrap; }
+  .version-a .header-actions { margin-left: 0; }
+  .version-a .thread-bar .header-actions:has(.save-state) { gap: 2px; }
+  .version-a .header-actions > button { padding-inline: 5px; }
+  .version-a .header-conn-group { gap: 4px; }
+  .version-a .save-state { padding-inline-start: 4px; }
+  .version-a .header-conn-group:has(.conn-reconnect-btn) { flex: 1 1 180px; }
+  .version-a .header-conn-group .conn-status { flex: 1; }
+  .version-a .header-actions .conn-label { white-space: normal; overflow-wrap: anywhere; flex: 1 1 86px; }
+  .version-a .header-actions .conn-reconnect-btn span { display: none; }
+  .version-a .header-actions .conn-reconnect-btn { padding: 0 7px; margin: 0; }
   .version-a .reveal ~ .app-shell .study-header,
   .version-a .reveal ~ .app-shell .thread-bar { padding-left: 44px; }
   .version-a .study-main,

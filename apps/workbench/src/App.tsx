@@ -1,7 +1,7 @@
 import { ActivityContext } from './workspace-tools.js';
 import { AdaptiveNavigation, useAdaptiveNavigation } from './AdaptiveNavigation.js';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Bell, BellOff, GitBranch, Plus, RefreshCw, X } from 'lucide-react';
+import { Bell, BellOff, GitBranch, Plus, RefreshCw, Save, X } from 'lucide-react';
 import { VersionA } from './VersionA.js';
 import { getResolvedApiBaseUrl, projectApi, request } from './api.js';
 import { OpenInIdeButton } from './components/OpenInIdeButton.js';
@@ -2177,7 +2177,7 @@ function WorkspaceStage({
   }
 
   const save = thread ? (
-    <button
+    <button className="save-conversation" aria-label="Save conversation" title="Save conversation"
       type="button"
       disabled={temporary || currentChatBusy || remoteBusy || busy}
       onClick={() => void runAction('Conversation saved.', async () => {
@@ -2196,7 +2196,7 @@ function WorkspaceStage({
         await sync();
       })}
     >
-      Save conversation
+      <Save size={15} aria-hidden="true"/><span>Save conversation</span>
     </button>
   ) : null;
 
