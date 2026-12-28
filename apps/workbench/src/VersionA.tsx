@@ -545,6 +545,7 @@ export function VersionA({
   const [settingsSection, setSettingsSection] = useState<SettingsSection>('General');
   const [providerState, setProviderState] = useState<'loading' | 'ready' | 'failed'>('loading');
   const [providerRetry, setProviderRetry] = useState(0);
+  const [providerRevision, setProviderRevision] = useState(0);
   const [globalProviders, setGlobalProviders] = useState<ProviderSummary[]>([]);
   const [globalDefaultProvider, setGlobalDefaultProvider] = useState('');
   const [globalAcpMode, setGlobalAcpMode] = useState<'antigravity' | 'mock'>('antigravity');
@@ -1174,6 +1175,7 @@ export function VersionA({
 
   const handleVerifyGlobalProvider = useCallback(async (providerId: string) => {
     const res = await checkGlobalProvider(providerId);
+    setProviderRevision(value => value + 1);
     const targetId = res.provider_id || providerId;
     setGlobalProviders(prev =>
       prev.map(p => {
@@ -1552,6 +1554,7 @@ export function VersionA({
           notificationsEnabled: prefs.notificationsEnabled,
           onToggleNotifications: toggleNotifications,
           onOpenPalette: hidden && isMobileViewport ? () => setPaletteOpen(true) : undefined,
+          providerRevision,
           onOpenProviders: remoteMonitor ? undefined : () => openTool('Settings', 'Providers'),
           onRegisterPaletteActions: setWorkspacePalette,
           linkedThreads: linkedThreadsForStudy(availableStudy.id),
@@ -1582,6 +1585,7 @@ export function VersionA({
           onToggleNotifications: toggleNotifications,
           onOpenStudyDashboard: renderStudy ? sid => selectStudy(current.id, sid) : undefined,
           onOpenPalette: hidden && isMobileViewport ? () => setPaletteOpen(true) : undefined,
+          providerRevision,
           onOpenProviders: remoteMonitor ? undefined : () => openTool('Settings', 'Providers'),
           onRegisterPaletteActions: setWorkspacePalette,
           linkedThreads: linkedThreadsForStudy(resolvedThread.study_id),

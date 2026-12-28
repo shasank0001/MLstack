@@ -154,6 +154,7 @@ export function App() {
           onToggleNotifications={props.onToggleNotifications}
           onOpenStudyDashboard={props.onOpenStudyDashboard}
           onOpenPalette={props.onOpenPalette}
+          providerRevision={props.providerRevision}
           onOpenProviders={props.onOpenProviders}
           onRegisterPaletteActions={props.onRegisterPaletteActions}
           linkedThreads={props.linkedThreads}
@@ -184,6 +185,7 @@ export function App() {
           notificationsEnabled={props.notificationsEnabled}
           onToggleNotifications={props.onToggleNotifications}
           onOpenPalette={props.onOpenPalette}
+          providerRevision={props.providerRevision}
           onOpenProviders={props.onOpenProviders}
           onRegisterPaletteActions={props.onRegisterPaletteActions}
           linkedThreads={props.linkedThreads}
@@ -219,6 +221,7 @@ interface WorkspaceStageProps {
   onToggleNotifications?: () => void;
   onOpenStudyDashboard?: (studyId: string) => void;
   onOpenPalette?: () => void;
+  providerRevision?: number;
   onOpenProviders?: () => void;
   onRegisterPaletteActions?: (contribution: WorkspacePaletteContribution | null) => void;
   linkedThreads?: Array<{ id: string; title: string; archived: number; responding: boolean }>;
@@ -250,6 +253,7 @@ function WorkspaceStage({
   onToggleNotifications,
   onOpenStudyDashboard,
   onOpenPalette,
+  providerRevision,
   onOpenProviders,
   onRegisterPaletteActions,
   linkedThreads = [],
@@ -620,7 +624,7 @@ function WorkspaceStage({
     return () => {
       active = false;
     };
-  }, [fetchProviders, remoteMonitor]);
+  }, [fetchProviders, remoteMonitor, providerRevision]);
 
   useEffect(() => {
     if (!thread) return;
@@ -644,7 +648,7 @@ function WorkspaceStage({
     return () => {
       epochGuardRef.current.invalidate('agentOptions');
     };
-  }, [fetchAgentOptions, selectedProvider, agentOptionsRefreshNonce, thread?.id]);
+  }, [fetchAgentOptions, selectedProvider, agentOptionsRefreshNonce, thread?.id, providerRevision]);
 
   useEffect(() => {
     if (!selectedStudyId || remoteMonitor) {
