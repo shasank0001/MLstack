@@ -2,9 +2,9 @@ import { useState } from 'react';
 import { CheckCircle2, ChevronDown, ChevronRight, Circle, ShieldCheck } from 'lucide-react';
 import { deriveOnboardingChecklist } from '../onboarding-logic.js';
 import type { ProviderSummary, StudyOverviewItem } from '../types.js';
-import { ProviderSetupPanel } from './ProviderSetupPanel.js';
+import { ProviderSetupPanel, type ProviderSetupPanelProps } from './ProviderSetupPanel.js';
 
-export interface OnboardingChecklistProps {
+export interface OnboardingChecklistProps extends Pick<ProviderSetupPanelProps, 'providerState' | 'retryProviders'> {
   hasProject: boolean;
   projectOnline: boolean;
   initialized: boolean;
@@ -31,6 +31,8 @@ export function OnboardingChecklist({
   acpMode,
   defaultProvider,
   providers,
+  providerState,
+  retryProviders,
   studies,
   approvalReviewed,
   onAddProject,
@@ -203,6 +205,7 @@ export function OnboardingChecklist({
                     <ProviderSetupPanel
                       compact
                       providers={providers}
+                      providerState={providerState} retryProviders={retryProviders}
                       defaultProvider={defaultProvider}
                       acpMode={acpMode}
                       onVerifyProvider={handleVerifyAndKeepOpen}

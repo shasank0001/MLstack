@@ -13,8 +13,8 @@ test('provider settings distinguish load failure from empty results and keep sho
   const render = async (state: 'loading' | 'ready' | 'failed') => act(async () => {
     root.render(<WorkspaceTools tool="Settings" initialSection="Providers" container={env.host} close={noop}
       theme="dark" setTheme={noop} notifications={false} toggleNotifications={noop} recover={false} toggleRecovery={noop}
-      providers={{ providers: [], onVerifyProvider: async () => assert.fail('unexpected verification') }}
-      providerState={state} retryProviders={() => { retries++; }} events={[]} clearEvents={noop} projects={[]} openStudy={noop}/>);
+      providers={{ providers: [], providerState: state, retryProviders: () => { retries++; }, onVerifyProvider: async () => assert.fail('unexpected verification') }}
+      events={[]} clearEvents={noop} projects={[]} openStudy={noop}/>);
   });
   try {
     await render('loading');

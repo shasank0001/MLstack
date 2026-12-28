@@ -1076,30 +1076,26 @@ export function VersionA({
   }, [hasRegistry, showProviders, providerRetry]);
 
   const handleVerifyGlobalProvider = useCallback(async (providerId: string) => {
-    try {
-      const res = await checkGlobalProvider(providerId);
-      const targetId = res.provider_id || providerId;
-      setGlobalProviders(prev =>
-        prev.map(p => {
-          if (p.id !== targetId) return p;
-          if (res.provider) return res.provider;
-          return {
-            ...p,
-            installed: res.installed ?? p.installed ?? p.available,
-            signedIn: res.signed_in ?? p.signedIn,
-            verified: res.verified ?? (res.ok && res.state === 'ready'),
-            checkedAt: res.checked_at ?? new Date().toISOString(),
-            signInCommand: res.sign_in_command ?? p.signInCommand ?? null,
-            authState: res.state as ProviderSummary['authState'],
-            detail: res.detail,
-            action: res.action,
-            sessionConfig: res.config ?? p.sessionConfig,
-          };
-        }),
-      );
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    }
+    const res = await checkGlobalProvider(providerId);
+    const targetId = res.provider_id || providerId;
+    setGlobalProviders(prev =>
+      prev.map(p => {
+        if (p.id !== targetId) return p;
+        if (res.provider) return res.provider;
+        return {
+          ...p,
+          installed: res.installed ?? p.installed ?? p.available,
+          signedIn: res.signed_in ?? p.signedIn,
+          verified: res.verified ?? (res.ok && res.state === 'ready'),
+          checkedAt: res.checked_at ?? new Date().toISOString(),
+          signInCommand: res.sign_in_command ?? p.signInCommand ?? null,
+          authState: res.state as ProviderSummary['authState'],
+          detail: res.detail,
+          action: res.action,
+          sessionConfig: res.config ?? p.sessionConfig,
+        };
+      }),
+    );
   }, []);
 
   const query = search.trim().toLowerCase();
@@ -1128,6 +1124,7 @@ export function VersionA({
         acpMode={globalAcpMode}
         defaultProvider={globalDefaultProvider}
         providers={globalProviders}
+        providerState={providerState} retryProviders={() => setProviderRetry(n => n + 1)}
         studies={study ? [study] : view?.studies ?? []}
         approvalReviewed={reviewedProjects.has(project)}
         onAddProject={() => guideDialog('Add project')}
@@ -1504,7 +1501,7 @@ export function VersionA({
     </div>
     </ActivityContext.Provider>
     {tool && <WorkspaceTools tool={tool}
-      initialSection={settingsSection} providerState={providerState} retryProviders={() => setProviderRetry(n => n + 1)}
+      initialSection={settingsSection}
       guide={<>
         <strong>{current ? name(current) : 'MLStack'}{guideStudy && ' / ' + guideStudy.title}</strong>
         {guide}
@@ -1518,7 +1515,7 @@ export function VersionA({
         toggleNotifications();
       }}
       recover={recover} toggleRecovery={() => { drafts.toggle(!recover); setRecover(drafts.enabled); }}
-      providers={{ providers: globalProviders, defaultProvider: globalDefaultProvider,
+      providers={{ providerState, retryProviders: () => setProviderRetry(n => n + 1), providers: globalProviders, defaultProvider: globalDefaultProvider,
         acpMode: globalAcpMode, onVerifyProvider: handleVerifyGlobalProvider }}
       events={events} newCount={newCount} clearEvents={() => setEvents([])}
       projects={projects.map(p => ({

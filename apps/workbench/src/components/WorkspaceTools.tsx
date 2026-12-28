@@ -11,8 +11,6 @@ export type SettingsSection = 'General' | 'Providers' | 'Shortcuts';
 
 type Props = {
   initialSection?: SettingsSection;
-  providerState?: 'loading' | 'ready' | 'failed';
-  retryProviders?: () => void;
   container: HTMLElement | null;
   close: () => void;
   tool: 'Settings' | 'Inbox' | 'Setup guide';
@@ -78,10 +76,7 @@ export function WorkspaceTools(props: Props) {
               <small>Stores unsent text in this tab’s session storage. Reattach files after reloading or changing conversations. Turning this off removes the backups.</small>
             </Tabs.Panel>
             <Tabs.Panel className="tools-body" value="Providers" keepMounted>
-              {props.providerState === 'loading' ? <small role="status">Loading providers…</small>
-                : props.providerState === 'failed' ? <div role="alert">
-                  Could not load providers. {props.retryProviders && <button type="button" onClick={props.retryProviders}>Retry</button>}
-                </div> : <ProviderSetupPanel {...props.providers}/>}
+              <ProviderSetupPanel {...props.providers}/>
             </Tabs.Panel>
             <Tabs.Panel className="tools-body" value="Shortcuts">
               <div className="shortcut-list">

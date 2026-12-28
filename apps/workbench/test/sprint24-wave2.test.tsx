@@ -73,6 +73,7 @@ test('Sprint 24 Wave 2 (1): ProviderSetupPanel displays 3 honest stages, copyabl
   const { createRoot } = await import('react-dom/client');
   const root = createRoot(host);
   let verifiedId: string | null = null;
+  let failNext = true;
 
   const providers: ProviderSummary[] = [
     {
@@ -130,6 +131,10 @@ test('Sprint 24 Wave 2 (1): ProviderSetupPanel displays 3 honest stages, copyabl
           defaultProvider: 'claude',
           onVerifyProvider: async id => {
             verifiedId = id;
+            if (id === 'codex' && failNext) {
+              failNext = false;
+              throw new Error('offline');
+            }
           },
         }),
       );
@@ -159,6 +164,14 @@ test('Sprint 24 Wave 2 (1): ProviderSetupPanel displays 3 honest stages, copyabl
       verifyBtn.click();
     });
     assert.equal(verifiedId, 'codex');
+    assert.ok(codexCard.querySelector('[role="alert"]'));
+    assert.equal(claudeCard.querySelector('[role="alert"]'), null);
+    assert.match(verifyBtn.textContent!, /Retry/);
+    await act(async () => verifyBtn.click());
+    assert.equal(codexCard.querySelector('[role="alert"]'), null);
+    const copy = codexCard.querySelector<HTMLButtonElement>('[aria-label^="Copy sign-in"]')!;
+    await act(async () => copy.click());
+    assert.match(codexCard.textContent!, /Clipboard unavailable/);
 
     const geminiCard = host.querySelector('[data-provider-id="gemini-cli"]')!;
     const geminiBtn = [...geminiCard.querySelectorAll('button')].find(b => /Verify|Retry/.test(b.textContent ?? ''))!;

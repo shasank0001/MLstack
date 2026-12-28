@@ -4,6 +4,8 @@ import type { ProviderSignedInState, ProviderSummary } from '../types.js';
 
 export interface ProviderSetupPanelProps {
   providers: ProviderSummary[];
+  providerState?: 'loading' | 'ready' | 'failed';
+  retryProviders?: () => void;
   defaultProvider?: string;
   selectedProviderId?: string | null;
   acpMode?: 'antigravity' | 'mock';
@@ -69,6 +71,8 @@ function StageChip({
 
 export function ProviderSetupPanel({
   providers,
+  providerState,
+  retryProviders,
   defaultProvider,
   selectedProviderId,
   acpMode,
@@ -77,6 +81,8 @@ export function ProviderSetupPanel({
   onVerifyProvider,
 }: ProviderSetupPanelProps) {
   const [verifyingIds, setVerifyingIds] = useState<Set<string>>(() => new Set());
+  const [failedChecks, setFailedChecks] = useState<Set<string>>(() => new Set());
+  const [copyFailed, setCopyFailed] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const handleVerify = async (providerId: string) => {
@@ -85,8 +91,15 @@ export function ProviderSetupPanel({
       next.add(providerId);
       return next;
     });
+    setFailedChecks(prev => {
+      const next = new Set(prev);
+      next.delete(providerId);
+      return next;
+    });
     try {
       await onVerifyProvider(providerId);
+    } catch {
+      setFailedChecks(prev => new Set(prev).add(providerId));
     } finally {
       setVerifyingIds(prev => {
         const next = new Set(prev);
@@ -96,14 +109,24 @@ export function ProviderSetupPanel({
     }
   };
 
-  const handleCopy = (providerId: string, cmd: string) => {
-    void navigator.clipboard?.writeText(cmd).then(() => {
+  const handleCopy = async (providerId: string, cmd: string) => {
+    setCopyFailed(null);
+    setCopiedId(null);
+    try {
+      await navigator.clipboard.writeText(cmd);
       setCopiedId(providerId);
       window.setTimeout(() => {
         setCopiedId(prev => (prev === providerId ? null : prev));
       }, 1800);
-    }).catch(() => {});
+    } catch {
+      setCopyFailed(providerId);
+    }
   };
+
+  if (providerState === 'loading') return <small role="status">Loading providers…</small>;
+  if (providerState === 'failed') return <div role="alert">
+    Could not load providers. {retryProviders && <button type="button" onClick={retryProviders}>Retry</button>}
+  </div>;
 
   return (
     <div
@@ -181,13 +204,16 @@ export function ProviderSetupPanel({
                       ) : (
                         <>
                           <RefreshCw size={12} aria-hidden="true" />
-                          {simulated ? 'Simulate check' : provider.checkedAt || failedCheck || provider.authState === 'auth_required' ? 'Retry' : 'Verify'}
+                          {simulated ? 'Simulate check' : provider.checkedAt || failedChecks.has(provider.id) || failedCheck || provider.authState === 'auth_required' ? 'Retry' : 'Verify'}
                         </>
                       )}
                     </button>
                   </div>
                 </div>
 
+                {failedChecks.has(provider.id) && <div role="alert">
+                  Could not verify {provider.label}. Check the connection and try again. Previous status is unchanged.
+                </div>}
                 {simulated ? (
                   <div className="muted" role="status">
                     {failedCheck ? 'Simulated check failed' : verified ? 'Simulated verification' : 'Simulation only'} · No live authentication
@@ -235,28 +261,31 @@ export function ProviderSetupPanel({
                 )}
 
                 {showCommand && provider.signInCommand && (
-                  <div className="provider-cmd-row">
-                    <span className="muted" style={{ fontSize: 11.5 }}>Sign in command:</span>
-                    <code className="provider-cmd-code">{provider.signInCommand}</code>
-                    <button
-                      type="button"
-                      className="btn-ghost btn-compact"
-                      aria-label={`Copy sign-in command for ${provider.label}`}
-                      onClick={() => handleCopy(provider.id, provider.signInCommand!)}
-                    >
-                      {copiedId === provider.id ? (
-                        <>
-                          <Check size={12} aria-hidden="true" />
-                          Copied
-                        </>
-                      ) : (
-                        <>
-                          <Copy size={12} aria-hidden="true" />
-                          Copy
-                        </>
-                      )}
-                    </button>
-                  </div>
+                  <>
+                    <div className="provider-cmd-row">
+                      <span className="muted" style={{ fontSize: 11.5 }}>Sign in command:</span>
+                      <code className="provider-cmd-code">{provider.signInCommand}</code>
+                      <button
+                        type="button"
+                        className="btn-ghost btn-compact"
+                        aria-label={`Copy sign-in command for ${provider.label}`}
+                        onClick={() => handleCopy(provider.id, provider.signInCommand!)}
+                      >
+                        {copiedId === provider.id ? (
+                          <>
+                            <Check size={12} aria-hidden="true" />
+                            Copied
+                          </>
+                        ) : (
+                          <>
+                            <Copy size={12} aria-hidden="true" />
+                            Copy
+                          </>
+                        )}
+                      </button>
+                    </div>
+                    {copyFailed === provider.id && <small role="status">Clipboard unavailable. Select and copy the command above.</small>}
+                  </>
                 )}
               </div>
             );
