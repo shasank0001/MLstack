@@ -47,3 +47,49 @@ test('log search spans streams, wraps, preserves the query on refresh and resets
     env.restore();
   }
 });
+
+test('following output uses visible live updates and stops on search, scrollback or terminal state', async () => {
+  const env = installDom();
+  const { createRoot } = await import('react-dom/client');
+  const { RunLogs } = await import('../src/components/RunLogs.js');
+  const root = createRoot(env.host);
+  let refreshes = 0;
+  const logs = { run_id: 'a', status: 'active', stdout: { text: 'step 1' }, stderr: { text: '' } };
+  const render = async (snapshot: { live: boolean } | null, loading = false) => act(async () => {
+    root.render(<RunLogs logs={logs} loading={loading} liveSnapshot={snapshot} onRefresh={() => { refreshes++; }}/>);
+  });
+  try {
+    const first = { live: true };
+    await render(first);
+    const follow = () => env.host.querySelector<HTMLButtonElement>('[aria-label="Follow stdout"]')!;
+    assert.ok(follow());
+    assert.equal(refreshes, 0);
+    await act(async () => follow().click());
+    assert.equal(follow().getAttribute('aria-pressed'), 'true');
+    await render(first);
+    assert.equal(refreshes, 0);
+    await render({ live: true });
+    assert.equal(refreshes, 1);
+    const busy = { live: true };
+    await render(busy, true);
+    await render(busy);
+    assert.equal(refreshes, 1, 'no overlapping or queued duplicate reads');
+    const output = env.host.querySelector<HTMLElement>('.log-streams')!;
+    await act(async () => output.dispatchEvent(new env.dom.window.WheelEvent('wheel', { deltaY: -40, bubbles: true })));
+    await render({ live: true });
+    assert.equal(refreshes, 1);
+    await act(async () => follow().click());
+    const input = env.host.querySelector('input')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'step');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await render({ live: true });
+    assert.equal(refreshes, 1);
+    await render(null);
+    assert.equal(follow(), null);
+  } finally {
+    await act(async () => root.unmount());
+    env.restore();
+  }
+});

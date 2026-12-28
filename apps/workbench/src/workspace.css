@@ -3565,7 +3565,9 @@
   margin-top: 10px;
 }
 
-.log-label button { margin-left: auto; }
+.log-actions { display: inline-flex; gap: 4px; margin-left: auto; }
+.log-actions [aria-pressed="true"] { color: var(--accent); }
+.log-follow { margin-top: 6px; justify-content: space-between; }
 .log-label .log-truncated { color: var(--warn-text); }
 .run-logs p { margin: 0; overflow-wrap: anywhere; }
 .run-logs [role="alert"] { color: var(--danger-text); }

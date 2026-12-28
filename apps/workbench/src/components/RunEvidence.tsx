@@ -1,5 +1,6 @@
 import React from 'react';
 import { Tabs } from '@base-ui/react/tabs';
+import type { RunDetailResponse } from '../types.js';
 import type { ResolvedRunEvidenceView } from '../state.js';
 import { RunLogs } from './RunLogs.js';
 import { DiffView } from './DiffView.js';
@@ -9,6 +10,7 @@ export type RunEvidenceTab = 'metrics' | 'logs' | 'diff';
 
 export interface RunEvidenceProps {
   header?: React.ReactNode;
+  liveSnapshot?: RunDetailResponse | null;
   runName?: string;
   parentName?: string;
   runId: string;
@@ -26,6 +28,7 @@ export interface RunEvidenceProps {
 
 export function RunEvidence({
   header,
+  liveSnapshot,
   runName,
   parentName,
   runId,
@@ -75,7 +78,8 @@ export function RunEvidence({
       {tab === 'logs' && <Tabs.Panel value="logs">
         {evidence.loading && !logs ? <p className="muted" role="status">Loading logs for {runId}…</p> :
           evidence.logsError || !logs ? unavailable('logs', evidence.logsError) :
-            <RunLogs key={runId} logs={logs} loading={evidence.loading} onRefresh={onRefresh}/>}
+            <RunLogs key={runId} logs={logs} loading={evidence.loading} onRefresh={onRefresh}
+              liveSnapshot={liveSnapshot?.live && liveSnapshot.run.id === runId ? liveSnapshot : null}/>}
       </Tabs.Panel>}
       {tab === 'diff' && <Tabs.Panel value="diff">
         {evidence.loading && !diff ? <p className="muted" role="status">Loading evidence diff for {runId}…</p> :

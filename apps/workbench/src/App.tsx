@@ -1911,6 +1911,7 @@ function WorkspaceStage({
           runDetailState={visibleRunDetail}
           runEvidence={{
             tab: runEvidenceTab,
+            liveSnapshot: pageVisible && !visibleRunDetail.pollingPaused ? visibleRunDetail.detail : null,
             evidence: visibleRunEvidence,
             theme,
             diffAgainst,
