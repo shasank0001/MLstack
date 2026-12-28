@@ -16,16 +16,28 @@ test('run browser finds exact seeds, restores hidden selections and navigates wi
     final_metric: null, worktree_branch: null, diff_stats: null, ingestion: 'complete',
   }));
   const noop = () => {};
+  const changes: string[] = [];
   const render = async () => act(async () => root.render(<ExperimentInspector
     studyId="study" runs={[...runs]} selectedRunId="r10" baselineRunId={null} recommendedRunId={null}
     runDetailState={createEmptyRunDetailState()} comparisonState={createEmptyComparisonState()}
-    compareBaselineId="" compareCandidateId="" compareAggregation="final" onCancelRun={async () => {}}
-    onSelectRun={noop} onRefreshRun={noop} onCompareBaselineChange={noop}
-    onCompareCandidateChange={noop} onCompareAggregationChange={noop} onRunCompare={noop}
+    compareBaselineId="r1" compareCandidateId="r2" compareAggregation="final" onCancelRun={async () => {}}
+    onSelectRun={noop} onRefreshRun={noop} onCompareBaselineChange={id => changes.push('base:' + id)}
+    onCompareCandidateChange={id => changes.push('candidate:' + id)} onCompareAggregationChange={noop} onRunCompare={noop}
   />));
   try {
     await render();
     const browser = env.host.querySelector('.run-browser')!;
+    const click = async (label: string) => act(async () => {
+      const button = [...env.host.querySelectorAll('button')].find(b => b.textContent?.trim() === label);
+      assert.ok(button, label);
+      button.click();
+    });
+    await click('Back to runs');
+    assert.equal(document.activeElement, browser.querySelector('[aria-current=true]'));
+    await click('Choose runs to compare');
+    assert.equal(env.host.querySelector('details[open] select'), document.activeElement);
+    await click('Swap runs');
+    assert.deepEqual(changes, ['base:r2', 'candidate:r1']);
     const rows = () => [...browser.querySelectorAll<HTMLButtonElement>('.run-list-row')];
     const input = browser.querySelector('input')!;
     const type = async (value: string) => act(async () => {

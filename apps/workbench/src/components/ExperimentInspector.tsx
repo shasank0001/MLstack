@@ -1,3 +1,4 @@
+import { ArrowLeftRight, ArrowUp, GitCompareArrows } from 'lucide-react';
 import React, { useEffect, useMemo, useState } from 'react';
 import { LIVE_RUN_POLL_INTERVAL_MS, type ScopedComparisonState, type ScopedRunDetailState } from '../state.js';
 import type {
@@ -895,6 +896,18 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
     compareBaselineId !== compareCandidateId;
 
   const comparisonPanel = React.useRef<HTMLDivElement>(null);
+  const advanced = React.useRef<HTMLDetailsElement>(null);
+  function chooseComparison() {
+    if (!advanced.current) return;
+    advanced.current.open = true;
+    advanced.current.querySelector('select')?.focus({ preventScroll: true });
+    comparisonPanel.current?.scrollIntoView?.({ block: 'start' });
+  }
+  function backToRuns() {
+    const target = runList.current?.querySelector<HTMLButtonElement>('.run-list-row[aria-current=true]') ?? searchInput.current;
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView?.({ block: 'center' });
+  }
   useEffect(() => {
     if (comparisonState.loading) comparisonPanel.current?.scrollIntoView?.({ block: 'start' });
   }, [comparisonState.loading]);
@@ -1007,18 +1020,19 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
             <button type="button" className="btn-ghost btn-compact" aria-label="Clear run filters" onClick={clearFilters}>Clear filters</button>
           </div>}
         </div>
-        {hasReplicates && (
-          <div className="row" style={{ marginBottom: 8, justifyContent: 'space-between' }}>
-            <button
+        {runs.length > 1 && <div className="row run-list-tools">
+            {hasReplicates && <button
               type="button"
               className={`seg-btn${groupReplicates ? ' active' : ''}`}
               aria-pressed={groupReplicates}
               onClick={() => setGroupReplicates(prev => !prev)}
             >
-              {groupReplicates ? `Grouped (${replicateGroups.length})` : `Group replicates (${replicateGroups.length} ${replicateGroups.length === 1 ? 'group' : 'groups'})`}
+              {groupReplicates ? `Grouped (${replicateGroups.length})` : 'Group replicates'}
+            </button>}
+            <button type="button" className="btn-ghost btn-compact" onClick={chooseComparison}>
+              <GitCompareArrows size={14} aria-hidden="true"/> Choose runs to compare
             </button>
-          </div>
-        )}
+        </div>}
         {/* Run summary list */}
         <div className="inspector-section" style={{ marginTop: 0, paddingTop: 10 }}>
           {runsError && (
@@ -1201,6 +1215,9 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
         </div>
       </section>
       <section ref={inspectionRef} className="run-inspection" aria-label="Run inspection">
+        {selectedRunId && runs.length > 0 && <button type="button" className="btn-ghost btn-compact return-to-runs" onClick={backToRuns}>
+          <ArrowUp size={14} aria-hidden="true"/> Back to runs
+        </button>}
         {launchAction}
         {!selectedRunId ? (
           <EmptyState
@@ -1242,8 +1259,21 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
             </p>
           )}
 
-          <details>
+          <details ref={advanced}>
             <summary>Advanced comparison</summary>
+            <div className="row compare-shortcuts">
+              {selected && <>
+                <button type="button" className="btn-ghost btn-compact" disabled={selected.id === compareBaselineId}
+                  onClick={() => onCompareBaselineChange(selected.id)}>Use selected as baseline</button>
+                <button type="button" className="btn-ghost btn-compact" disabled={selected.id === compareCandidateId}
+                  onClick={() => onCompareCandidateChange(selected.id)}>Use selected as candidate</button>
+              </>}
+              <button type="button" className="btn-ghost btn-compact" disabled={!canCompare}
+                onClick={() => {
+                  onCompareBaselineChange(compareCandidateId);
+                  onCompareCandidateChange(compareBaselineId);
+                }}><ArrowLeftRight size={14} aria-hidden="true"/> Swap runs</button>
+            </div>
             <div className="compare-controls">
               <label>
                 <span className="muted">Baseline run</span>
