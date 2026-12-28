@@ -18,6 +18,10 @@ test('opt-in draft recovery scopes by project, forces current mode and honors re
   assert.equal(create().recover(thread), false);
   drafts.toggle(true);
   const restored = create();
+  assert.equal(restored.hasDraft(key), true);
+  restored.temporary = true;
+  assert.equal(restored.hasDraft(key), false);
+  restored.temporary = false;
   assert.equal(restored.recover({ ...thread, study_id: null }), false);
   assert.equal(restored.recover(thread), true);
   assert.deepEqual(restored.get(key), { draft: 'compare runs', mode: 'discuss' });

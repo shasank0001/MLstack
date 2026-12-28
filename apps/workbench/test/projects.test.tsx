@@ -131,6 +131,11 @@ test('Version A keeps matching IDs, search, activity, drafts and late reads scop
     await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Clear sidebar search"]')!.click());
     assert.equal(host.querySelectorAll('.entry').length, 0);
     assert.equal(document.activeElement, input);
+    await search('has:draft');
+    assert.equal(host.querySelectorAll('.entry').length, 1);
+    assert.equal(host.querySelector('.project')?.getAttribute('title'), '/one/model');
+    await search('private');
+    assert.equal(host.querySelectorAll('.entry').length, 0);
     await search('thread TWO');
     assert.equal(host.querySelectorAll('.entry').length, 1);
     await click('Thread two');

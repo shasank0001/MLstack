@@ -48,6 +48,12 @@ export class WorkspaceDrafts extends Map<string, Draft> {
     } catch { this.warn('Could not update draft storage. Check browser storage permissions.'); }
   }
 
+  hasDraft(key: string) {
+    // A cleared live draft takes precedence over any stored copy.
+    const live = this.get(key);
+    return live ? Boolean(live.draft) : this.enabled && !this.temporary && Boolean(this.copies.get(key));
+  }
+
   recover(thread: Thread) {
     if (this.temporary) return false;
     const key = conversationKey(thread);

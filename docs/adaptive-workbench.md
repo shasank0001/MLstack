@@ -18,7 +18,7 @@ Open the command palette with **Ctrl+K** or **Cmd+K** and type the destination n
 
 ### Find a conversation or run
 
-Press **Ctrl+Shift+F** to search the sidebar by project path, study, conversation title or ID. Combine words across levels, for example `/two/model calibration schedule` to find a Schedule conversation under the Calibration study in that checkout. Search temporarily expands matching groups and includes archived conversations. Clear the search to restore your collapsed studies.
+Press **Ctrl+Shift+F** to search the sidebar by project path, study, conversation title or ID. Combine words across levels, for example `/two/model calibration schedule` to find a Schedule conversation under the Calibration study in that checkout. Search temporarily expands matching groups and includes archived conversations. Clear the search to restore your collapsed studies. Enter `has:draft` in the sidebar or command palette to find unsent text in this tab, including recoverable drafts when enabled. Only draft status is searchable. Draft contents stay out of search.
 
 Use **Ctrl+K** to jump directly to a result. Search by checkout path and study title together to distinguish conversations in projects with the same folder name. Selecting the current conversation keeps its attached files. **Retry conversation** reopens the selected thread after a read failure. Choose **Runs** in the category menu to see every loaded run in the current study. The unfiltered palette initially shows up to 20 runs. A search such as `accuracy completed seed:1 epoch:2` checks all loaded runs. Seed and epoch filters match exact numbers. Use `baseline` or `recommended` to find those runs by role.
 

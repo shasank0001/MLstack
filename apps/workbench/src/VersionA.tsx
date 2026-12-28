@@ -931,7 +931,10 @@ export function VersionA({
     }
     return duplicates;
   }, [projects]);
+  const hasDraft = useCallback((projectId: string, thread: Item) =>
+    !remoteMonitor && drafts.hasDraft(conversationKey({ ...thread, project_id: projectId })), [drafts, remoteMonitor]);
   const paletteItems = useMemo<CommandPaletteItem[]>(() => {
+    if (!paletteOpen) return [];
     const items: CommandPaletteItem[] = [];
     for (const p of projects) {
       const v = views.get(p.id);
@@ -963,13 +966,14 @@ export function VersionA({
         }
         const titles = new Map(v.studies.map(s => [s.id, s.title]));
         for (const t of v.threads) {
+          const draft = hasDraft(p.id, t);
           const context = t.study_id ? titles.get(t.study_id) ?? t.study_id : 'Repo';
           items.push({
             id: `thread:${p.id}:${t.id}`,
             category: 'Threads',
             title: t.title,
-            subtitle: `${label} · ${context}${t.archived ? ' · Archived' : ''}`,
-            keywords: [p.root, p.id, t.id, t.study_id ?? '', t.archived ? 'archived' : 'active'],
+            subtitle: `${label} · ${context}${t.archived ? ' · Archived' : ''}${draft ? ' · Draft' : ''}`,
+            keywords: [p.root, p.id, t.id, t.study_id ?? '', t.archived ? 'archived' : 'active', draft ? 'has:draft' : ''],
             onSelect: () => navigate(p.id, v, t.id),
           });
         }
@@ -1092,7 +1096,7 @@ export function VersionA({
       },
     );
     return items;
-  }, [registry, openTool, remoteMonitor, projects, duplicateNames, views, workspacePalette, hidden, current, view, study, prefs.theme, density, fontScale, desktopEditors, navigate, selectStudy, renderStudy, setSidebarHidden, setTheme, setDensity, setFontScale]);
+  }, [paletteOpen, hasDraft, registry, openTool, remoteMonitor, projects, duplicateNames, views, workspacePalette, hidden, current, view, study, prefs.theme, density, fontScale, desktopEditors, navigate, selectStudy, renderStudy, setSidebarHidden, setTheme, setDensity, setFontScale]);
 
   const availableThread =
     activeThread && view?.threads.find(t => t.id === activeThread.id && t.study_id === activeThread.study_id);
@@ -1159,8 +1163,8 @@ export function VersionA({
 
   const query = search.trim().toLowerCase();
   const terms = query.split(/\s+/);
-  const matches = (item: { title: string; id: string }, context = '') => {
-    const own = (item.title + ' ' + item.id).toLowerCase();
+  const matches = (item: { title: string; id: string }, context = '', draft = false) => {
+    const own = (item.title + ' ' + item.id + (draft ? ' has:draft' : '')).toLowerCase();
     // A path alone should find the project without expanding every descendant.
     return terms.some(term => own.includes(term)) &&
       terms.every(term => own.includes(term) || context.includes(term));
@@ -1229,7 +1233,7 @@ export function VersionA({
       }
     }
     if (!remoteMonitor) for (const thread of overview?.threads ?? []) {
-      if (matches(thread, thread.study_id ? contexts.get(thread.study_id) ?? path : path)) {
+      if (matches(thread, thread.study_id ? contexts.get(thread.study_id) ?? path : path, hasDraft(p.id, thread))) {
         matchingThreads.add(thread);
         found = true;
       }
@@ -1302,7 +1306,7 @@ export function VersionA({
               onClick={() => navigate(p.id, v, t.id)}>
               <span>{t.title}</span>
               <small>{t.responding ? 'Responding' : t.archived ? 'Archived' :
-                drafts.get(conversationKey({ ...t, project_id: p.id }))?.draft ? 'Draft' : ''}</small>
+                hasDraft(p.id, t) ? 'Draft' : ''}</small>
             </button>
           );
           return <div key={p.id}>

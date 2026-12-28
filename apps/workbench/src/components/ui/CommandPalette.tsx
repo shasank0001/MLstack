@@ -163,7 +163,7 @@ const CommandPaletteContent: React.FC<{
             autoFocus
             type="text"
             aria-label="Command palette search"
-            placeholder={scope === 'Runs' ? 'Run, seed:1 or epoch:2' : scope === 'all' ? 'Search workspace…' : `Search ${scope.toLowerCase()}…`}
+            placeholder={scope === 'Runs' ? 'Run, seed:1 or epoch:2' : scope === 'Threads' ? 'Title, study or has:draft' : scope === 'all' ? 'Search workspace…' : `Search ${scope.toLowerCase()}…`}
           />
           {categories.length > 0 && (
             <select aria-label="Search category" value={scope} onChange={e => {
