@@ -3,6 +3,7 @@ import type { AgentEditRequest } from '@mlstack/autonomy';
 
 export interface PendingChatEditReview {
   review_id: string;
+  event_seq: number;
   project_id: string;
   thread_id: string | null;
   study_id: string | null;
@@ -17,13 +18,18 @@ export interface PendingChatEditReview {
 export type ChatEditReviewOutcome = 'allowed' | 'denied' | 'cancelled' | 'expired';
 
 interface StoredEditReview {
+  ownerId: string;
+  editKey: string;
   publicView: PendingChatEditReview;
   sessionTokenId: string;
   expiresAtMs: number;
+  promise: Promise<boolean>;
+  verifyBeforeAllow?: () => boolean;
   settle: (allowed: boolean, outcome: ChatEditReviewOutcome) => void;
 }
 
 export interface RequestEditReviewParams {
+  ownerId: string;
   projectId: string;
   threadId: string | null;
   studyId: string | null;
@@ -34,8 +40,9 @@ export interface RequestEditReviewParams {
   edit: AgentEditRequest;
   ttlMs?: number;
   signal?: AbortSignal;
+  verifyBeforeAllow?: () => boolean;
   onOpen?: (review: PendingChatEditReview) => void;
-  onClose?: (review: PendingChatEditReview, outcome: ChatEditReviewOutcome) => void;
+  onClose?: (review: PendingChatEditReview, outcome: ChatEditReviewOutcome, eventSeq: number) => void;
 }
 
 export type DecideEditReviewResult =
@@ -46,23 +53,53 @@ const DEFAULT_EDIT_REVIEW_TTL_MS = 60_000;
 const MIN_EDIT_REVIEW_TTL_MS = 1_000;
 const MAX_EDIT_REVIEW_TTL_MS = 300_000;
 
+function canonicalEditKey(edit: AgentEditRequest): string {
+  return JSON.stringify([edit.operation, [...new Set(edit.paths)].sort()]);
+}
+
 /**
  * Single-use, session-bound interactive file-edit review broker for Desktop chat turns.
- * Never persists decisions or grants persistent ("allow always") authority.
+ * - Never persists decisions across turns or grants persistent ("allow always") authority.
+ * - Remembers explicit refusals for the originating turn (no repeat prompts for the same edit).
+ * - Coalesces concurrent duplicate requests within the same turn.
+ * - Uses unique internal turn ownership so concurrent turns sharing a caller turn_id never cancel each other.
+ * - Re-verifies live study authority before returning an affirmative decision.
  */
 export class ChatEditReviewBroker {
   private readonly pending = new Map<string, StoredEditReview>();
+  private readonly refusedByOwner = new Map<string, Set<string>>();
+  private eventSeq = 0;
+
+  currentSeq(): number {
+    return this.eventSeq;
+  }
 
   request(params: RequestEditReviewParams): Promise<boolean> {
     if (params.signal?.aborted) return Promise.resolve(false);
+    const key = canonicalEditKey(params.edit);
+
+    // Refused requests are never re-prompted in the same user turn.
+    if (this.refusedByOwner.get(params.ownerId)?.has(key)) {
+      return Promise.resolve(false);
+    }
+
+    // Coalesce concurrent duplicate requests within the same turn.
+    for (const existing of this.pending.values()) {
+      if (existing.ownerId === params.ownerId && existing.editKey === key && existing.expiresAtMs > Date.now()) {
+        return existing.promise;
+      }
+    }
+
     const reviewId = `edrev-${randomBytes(18).toString('hex')}`;
     const ttlMs = Math.max(
       MIN_EDIT_REVIEW_TTL_MS,
       Math.min(MAX_EDIT_REVIEW_TTL_MS, Math.floor(params.ttlMs ?? DEFAULT_EDIT_REVIEW_TTL_MS)),
     );
     const expiresAtMs = Date.now() + ttlMs;
+    const openSeq = ++this.eventSeq;
     const publicView: PendingChatEditReview = {
       review_id: reviewId,
+      event_seq: openSeq,
       project_id: params.projectId,
       thread_id: params.threadId,
       study_id: params.studyId,
@@ -74,7 +111,8 @@ export class ChatEditReviewBroker {
       expires_at: new Date(expiresAtMs).toISOString(),
     };
 
-    return new Promise<boolean>(resolve => {
+    let settleRef!: (allowed: boolean, outcome: ChatEditReviewOutcome) => void;
+    const promise = new Promise<boolean>(resolve => {
       let settled = false;
       const cleanup = () => {
         clearTimeout(timer);
@@ -85,37 +123,53 @@ export class ChatEditReviewBroker {
         if (settled) return;
         settled = true;
         cleanup();
+        if (outcome === 'denied') {
+          let refused = this.refusedByOwner.get(params.ownerId);
+          if (!refused) {
+            refused = new Set<string>();
+            this.refusedByOwner.set(params.ownerId, refused);
+          }
+          refused.add(key);
+        }
+        const closeSeq = ++this.eventSeq;
         try {
-          params.onClose?.(publicView, outcome);
+          params.onClose?.(publicView, outcome, closeSeq);
         } catch {
           /* ignore listener failures */
         }
         resolve(allowed);
       };
+      settleRef = settle;
       const onAbort = () => settle(false, 'cancelled');
       const timer = setTimeout(() => settle(false, 'expired'), ttlMs);
       timer.unref?.();
       params.signal?.addEventListener('abort', onAbort, { once: true });
-
-      this.pending.set(reviewId, {
-        publicView,
-        sessionTokenId: params.sessionTokenId,
-        expiresAtMs,
-        settle,
-      });
-
-      try {
-        params.onOpen?.(publicView);
-      } catch {
-        settle(false, 'cancelled');
-      }
     });
+
+    this.pending.set(reviewId, {
+      ownerId: params.ownerId,
+      editKey: key,
+      publicView,
+      sessionTokenId: params.sessionTokenId,
+      expiresAtMs,
+      promise,
+      verifyBeforeAllow: params.verifyBeforeAllow,
+      settle: settleRef,
+    });
+
+    try {
+      params.onOpen?.(publicView);
+    } catch {
+      settleRef(false, 'cancelled');
+    }
+
+    return promise;
   }
 
   listForSession(
     sessionTokenId: string,
     filter?: { threadId?: string | null; clientId?: string | null; turnId?: string | null },
-  ): PendingChatEditReview[] {
+  ): { reviews: PendingChatEditReview[]; snapshot_seq: number } {
     const now = Date.now();
     const out: PendingChatEditReview[] = [];
     for (const entry of [...this.pending.values()]) {
@@ -129,7 +183,7 @@ export class ChatEditReviewBroker {
       if (filter?.turnId !== undefined && entry.publicView.turn_id !== filter.turnId) continue;
       out.push({ ...entry.publicView, paths: [...entry.publicView.paths] });
     }
-    return out;
+    return { reviews: out, snapshot_seq: this.eventSeq };
   }
 
   decide(params: {
@@ -153,22 +207,40 @@ export class ChatEditReviewBroker {
     if (entry.publicView.project_id !== params.projectId || entry.publicView.turn_id !== params.turnId) {
       return { ok: false, statusCode: 409, error: 'Permission review scope mismatch.' };
     }
+    if (params.decision === 'allow' && entry.verifyBeforeAllow) {
+      let valid = false;
+      try {
+        valid = entry.verifyBeforeAllow() === true;
+      } catch {
+        valid = false;
+      }
+      if (!valid) {
+        entry.settle(false, 'denied');
+        return {
+          ok: false,
+          statusCode: 409,
+          error: 'Study authority or path restrictions changed during permission review.',
+        };
+      }
+    }
     const review = { ...entry.publicView, paths: [...entry.publicView.paths] };
     entry.settle(params.decision === 'allow', params.decision === 'allow' ? 'allowed' : 'denied');
     return { ok: true, review, decision: params.decision };
   }
 
-  cancelTurn(turnId: string): void {
+  cancelOwner(ownerId: string): void {
     for (const entry of [...this.pending.values()]) {
-      if (entry.publicView.turn_id === turnId) {
+      if (entry.ownerId === ownerId) {
         entry.settle(false, 'cancelled');
       }
     }
+    this.refusedByOwner.delete(ownerId);
   }
 
   cancelAll(): void {
     for (const entry of [...this.pending.values()]) {
       entry.settle(false, 'cancelled');
     }
+    this.refusedByOwner.clear();
   }
 }

@@ -404,12 +404,12 @@ export async function handleChatRoutes(
     const threadParam = urlObj.searchParams.get('thread_id');
     const clientParam = urlObj.searchParams.get('client_id');
     const turnParam = urlObj.searchParams.get('turn_id');
-    const reviews = ctx.editReviews.listForSession(verified.tokenId, {
+    const listed = ctx.editReviews.listForSession(verified.tokenId, {
       ...(threadParam !== null ? { threadId: threadParam.trim() || null } : {}),
       ...(clientParam !== null ? { clientId: clientParam.trim() || null } : {}),
       ...(turnParam !== null ? { turnId: turnParam.trim() || null } : {}),
     });
-    sendJson(res, 200, { reviews });
+    sendJson(res, 200, listed);
     return true;
   }
 
@@ -501,6 +501,33 @@ export async function handleChatRoutes(
     let statePacket: ReturnType<typeof buildStudyStatePacket> | null = null;
     let mutablePaths: string[] = [];
     let immutablePaths: string[] = [];
+    let initialAuthorityDigest: string | null = null;
+    const computeStudyAuthorityDigest = (): string | null => {
+      if (studyId === null) {
+        ctx.verify();
+        return 'no-study';
+      }
+      let digest: string | null = null;
+      ctx.chatSnapshot(store => {
+        const study = store.study(studyId);
+        const validated = resolveValidatedChatStudyPaths(study);
+        digest = createHash('sha256')
+          .update(
+            JSON.stringify([
+              study.id,
+              study.mode,
+              study.status ?? null,
+              study.protocol_epoch ?? 1,
+              study.last_transition?.id ?? null,
+              study.config?.grant_id ?? null,
+              validated.mutablePaths,
+              validated.immutablePaths,
+            ]),
+          )
+          .digest('hex');
+      });
+      return digest;
+    };
     if (studyId !== null) {
       try {
         ctx.chatSnapshot(store => {
@@ -509,6 +536,20 @@ export async function handleChatRoutes(
           mutablePaths = validated.mutablePaths;
           immutablePaths = validated.immutablePaths;
           statePacket = buildStudyStatePacket(store, studyId);
+          initialAuthorityDigest = createHash('sha256')
+            .update(
+              JSON.stringify([
+                study.id,
+                study.mode,
+                study.status ?? null,
+                study.protocol_epoch ?? 1,
+                study.last_transition?.id ?? null,
+                study.config?.grant_id ?? null,
+                validated.mutablePaths,
+                validated.immutablePaths,
+              ]),
+            )
+            .digest('hex');
         });
       } catch (error) {
         const msg = error instanceof Error ? error.message : String(error);
@@ -518,6 +559,8 @@ export async function handleChatRoutes(
         });
         return true;
       }
+    } else {
+      initialAuthorityDigest = 'no-study';
     }
 
     ctx.verify();
@@ -560,6 +603,11 @@ export async function handleChatRoutes(
           packet.active_run_ids,
           attachmentMeta,
           { provider: resolvedAdapter.providerId, model: effectiveModel, effort: effectiveEffort },
+          {
+            workflow: workflowPreset?.id ?? null,
+            profile: profilePreset?.id ?? null,
+            review_edits: reviewEdits,
+          },
         )
       : null;
     const envelope = {
@@ -584,6 +632,7 @@ export async function handleChatRoutes(
       return true;
     }
     if (ctx.activeChatTurns.has(key)) conflict('Turn already active');
+    const reviewOwnerId = randomBytes(16).toString('hex');
     const turnController = new AbortController();
     const activeTurn: ActiveChatTurn = { thread, turnId, clientId, studyId, controller: turnController };
     ctx.activeChatTurns.set(key, activeTurn);
@@ -622,6 +671,7 @@ export async function handleChatRoutes(
           ? {
               reviewEdit: async edit =>
                 ctx.editReviews.request({
+                  ownerId: reviewOwnerId,
                   projectId: ctx.project.id,
                   threadId: thread,
                   studyId,
@@ -632,26 +682,43 @@ export async function handleChatRoutes(
                   edit,
                   ttlMs: ctx.approvalTtlMs ?? 60_000,
                   signal: turnController.signal,
+                  verifyBeforeAllow: () => {
+                    try {
+                      return computeStudyAuthorityDigest() === initialAuthorityDigest;
+                    } catch {
+                      return false;
+                    }
+                  },
                   onOpen: review => {
                     ctx.broadcastSse('chat_edit_review', review, {
                       thread,
                       studyId,
                       clientId,
                       interactive: true,
+                      role: 'desktop-admin',
+                      tokenId: reviewSession.tokenId,
                     });
                   },
-                  onClose: (review, outcome) => {
+                  onClose: (review, outcome, eventSeq) => {
                     ctx.broadcastSse(
                       'chat_edit_review_resolved',
                       {
                         review_id: review.review_id,
+                        event_seq: eventSeq,
                         thread_id: review.thread_id,
                         study_id: review.study_id,
                         client_id: review.client_id,
                         turn_id: review.turn_id,
                         outcome,
                       },
-                      { thread, studyId, clientId, interactive: true },
+                      {
+                        thread,
+                        studyId,
+                        clientId,
+                        interactive: true,
+                        role: 'desktop-admin',
+                        tokenId: reviewSession.tokenId,
+                      },
                     );
                   },
                 }),
@@ -697,7 +764,7 @@ export async function handleChatRoutes(
       return true;
     } finally {
       res.removeListener('close', onDisconnect);
-      ctx.editReviews.cancelTurn(turnId);
+      ctx.editReviews.cancelOwner(reviewOwnerId);
       ctx.activeChatTurns.delete(key);
     }
 

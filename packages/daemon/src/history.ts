@@ -72,6 +72,12 @@ export interface HistoryAttachmentMeta {
   size_bytes: number;
   sha256: string;
 }
+export interface HistoryTurnOptionsMeta {
+  workflow?: string | null;
+  profile?: string | null;
+  review_edits?: boolean;
+}
+
 export interface HistoryAgentSelectionMeta {
   provider: string | null;
   model: string | null;
@@ -345,6 +351,7 @@ export class History {
     runs: string[],
     attachments?: ReadonlyArray<HistoryAttachmentMeta>,
     agentSelection?: HistoryAgentSelectionMeta,
+    turnOptions?: HistoryTurnOptionsMeta,
   ) {
     if (this.clean(id) !== id) conflict('Invalid request ID');
     const rows = this.turns(t.id);
@@ -367,9 +374,18 @@ export class History {
           effort: agentSelection.effort ?? null,
         }
       : null;
+    const normalizedOptions: HistoryTurnOptionsMeta | null =
+      turnOptions && (turnOptions.workflow || turnOptions.profile || turnOptions.review_edits)
+        ? {
+            workflow: turnOptions.workflow ?? null,
+            profile: turnOptions.profile ?? null,
+            review_edits: Boolean(turnOptions.review_edits),
+          }
+        : null;
     const digestPayload: unknown[] = [client, mode, prompt];
     if (meta.length > 0) digestPayload.push(meta);
     if (normalizedAgent) digestPayload.push(normalizedAgent);
+    if (normalizedOptions) digestPayload.push(normalizedOptions);
     const digest = createHash('sha256').update(JSON.stringify(digestPayload)).digest('hex');
     const existing = rows.find(r => r.id === id);
     if (existing) {
@@ -378,11 +394,12 @@ export class History {
     }
     if (t.archived || rows.some(r => r.status === 'running')) conflict('Thread archived or busy');
     const initialEvidence =
-      meta.length > 0 || normalizedAgent
+      meta.length > 0 || normalizedAgent || normalizedOptions
         ? JSON.stringify({
             runs: runs.slice(0, 8),
             ...(meta.length > 0 ? { attachments: meta } : {}),
             ...(normalizedAgent ? { agent: normalizedAgent } : {}),
+            ...(normalizedOptions ? { options: normalizedOptions } : {}),
           })
         : JSON.stringify(runs.slice(0, 8));
     const turn = { thread: t.id, id, digest, mode, prompt: this.clean(prompt), answer: '', status: 'running',
@@ -423,12 +440,14 @@ export class History {
       ? prev.attachments
       : undefined;
     const agent = !Array.isArray(prev) && prev.agent && typeof prev.agent === 'object' ? prev.agent : undefined;
+    const options = !Array.isArray(prev) && prev.options && typeof prev.options === 'object' ? prev.options : undefined;
     turn.evidence = JSON.stringify({
       runs,
       tools,
       ...(proposal ? { proposal } : {}),
       ...(attachments ? { attachments } : {}),
       ...(agent ? { agent } : {}),
+      ...(options ? { options } : {}),
     });
     turn.answer = this.clean(answer);
     turn.status = status;

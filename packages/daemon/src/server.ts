@@ -528,6 +528,8 @@ export async function createDaemonServer(
     const broadcastSse: ProjectRouteContext['broadcastSse'] = (eventName, data, scope = {}) => {
       const frame = `event: ${eventName}\ndata: ${JSON.stringify({ project_id: project.id, source: 'auto_mode', ...data })}\n\n`;
       for (const client of sseClients) {
+        if (scope.role !== undefined && client.role !== scope.role) continue;
+        if (scope.tokenId !== undefined && client.tokenId !== scope.tokenId) continue;
         if (scope.interactive) {
           if (client.thread !== scope.thread) continue;
           if (scope.clientId !== undefined && client.clientId !== scope.clientId) continue;

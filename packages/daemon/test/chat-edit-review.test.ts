@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { createDaemonServer, MockAntigravityAcpAdapter } from '@mlstack/daemon';
+import { createStudy, Store } from '@mlstack/engine';
+import type { AgentAdapter } from '@mlstack/autonomy';
+import { ChatEditReviewBroker, createDaemonServer, MockAntigravityAcpAdapter } from '@mlstack/daemon';
 
 function makeTempProject(prefix: string): { dir: string; cleanup: () => void } {
   const dir = mkdtempSync(join(tmpdir(), prefix));
@@ -171,9 +173,23 @@ test('Interactive chat edit review: desktop-admin allow/deny/replay, role isolat
   }
 
   // 2. Desktop-admin allow once flow via SSE + HTTP decide + replay protection
+  // H3: Simultaneous browser, coordinator, and remote SSE subscribers with the same client_id must receive ZERO edit-review events.
   const sse = await openSse(`${daemon.url}/api/events/stream?client_id=desk-1`, adminToken);
-  t.after(() => sse.close());
-  await sse.waitForEvent('connected');
+  const browserSse = await openSse(`${daemon.url}/api/events/stream?client_id=desk-1`, daemon.token);
+  const coordSse = await openSse(`${daemon.url}/api/events/stream?client_id=desk-1`, daemon.coordinatorToken);
+  const remoteSse = await openSse(`${daemon.url}/api/events/stream?client_id=desk-1`, remoteToken);
+  t.after(() => {
+    sse.close();
+    browserSse.close();
+    coordSse.close();
+    remoteSse.close();
+  });
+  await Promise.all([
+    sse.waitForEvent('connected'),
+    browserSse.waitForEvent('connected'),
+    coordSse.waitForEvent('connected'),
+    remoteSse.waitForEvent('connected'),
+  ]);
 
   const allowTurnPromise = fetch(`${daemon.url}/api/chat/turn`, {
     method: 'POST',
@@ -227,6 +243,20 @@ test('Interactive chat edit review: desktop-admin allow/deny/replay, role isolat
   const resolvedFrame = await sse.waitForEvent('chat_edit_review_resolved');
   assert.equal(resolvedFrame.data.review_id, reviewId);
   assert.equal(resolvedFrame.data.outcome, 'allowed');
+
+  // Verify H3: non-admin SSE streams received zero edit review open or resolved frames
+  await new Promise(r => setTimeout(r, 40));
+  for (const [label, stream] of [
+    ['browser-local', browserSse],
+    ['coordinator', coordSse],
+    ['remote-monitor', remoteSse],
+  ] as const) {
+    assert.equal(
+      stream.frames.some(f => f.event === 'chat_edit_review' || f.event === 'chat_edit_review_resolved'),
+      false,
+      `${label} SSE stream must never receive Desktop edit-review events`,
+    );
+  }
 
   const allowTurnRes = await allowTurnPromise;
   assert.equal(allowTurnRes.status, 200);
@@ -322,4 +352,132 @@ test('Interactive chat edit review: desktop-admin allow/deny/replay, role isolat
   };
   assert.ok(expireJson.events.some(e => e.type === 'permission' && e.allowed === false));
   assert.match(expireJson.result.summary, /declined/i);
+});
+
+test('H4 + M1 + M2: edit review revalidates live study authority, blocks repeat prompts after refusal, coalesces duplicates, and isolates turn cleanup', async t => {
+  // M1 + M2 broker unit checks: refusal memory, duplicate coalescing, and owner isolation
+  const broker = new ChatEditReviewBroker();
+  const opened: string[] = [];
+  const p1 = broker.request({
+    ownerId: 'owner-A', projectId: 'p1', threadId: null, studyId: null, clientId: 'c1', turnId: 'shared-turn',
+    mode: 'act', sessionTokenId: 'tok1', edit: { operation: 'edit', paths: ['train.py'] },
+    onOpen: r => opened.push(r.review_id),
+  });
+  // Concurrent duplicate in same owner coalesces onto the same review
+  const p1Dup = broker.request({
+    ownerId: 'owner-A', projectId: 'p1', threadId: null, studyId: null, clientId: 'c1', turnId: 'shared-turn',
+    mode: 'act', sessionTokenId: 'tok1', edit: { operation: 'edit', paths: ['train.py'] },
+    onOpen: r => opened.push(r.review_id),
+  });
+  assert.equal(opened.length, 1);
+
+  // Separate owner sharing the same turn_id must NOT be cancelled when owner-A ends
+  const openedB: string[] = [];
+  const p2 = broker.request({
+    ownerId: 'owner-B', projectId: 'p1', threadId: null, studyId: null, clientId: 'c2', turnId: 'shared-turn',
+    mode: 'act', sessionTokenId: 'tok2', edit: { operation: 'edit', paths: ['model.py'] },
+    onOpen: r => openedB.push(r.review_id),
+  });
+  assert.equal(openedB.length, 1);
+
+  // Decline owner-A's edit -> both coalesced promises resolve false, and repeat prompt in owner-A is refused immediately
+  const dec = broker.decide({ reviewId: opened[0]!, projectId: 'p1', turnId: 'shared-turn', sessionTokenId: 'tok1', decision: 'deny' });
+  assert.equal(dec.ok, true);
+  assert.deepEqual(await Promise.all([p1, p1Dup]), [false, false]);
+
+  const repeatOpened: string[] = [];
+  const p1Repeat = await broker.request({
+    ownerId: 'owner-A', projectId: 'p1', threadId: null, studyId: null, clientId: 'c1', turnId: 'shared-turn',
+    mode: 'act', sessionTokenId: 'tok1', edit: { operation: 'edit', paths: ['train.py'] },
+    onOpen: r => repeatOpened.push(r.review_id),
+  });
+  assert.equal(p1Repeat, false);
+  assert.equal(repeatOpened.length, 0, 'Refused edit must not re-prompt in the same turn');
+
+  // Cancelling owner-A must leave owner-B pending and approvable
+  broker.cancelOwner('owner-A');
+  const decB = broker.decide({ reviewId: openedB[0]!, projectId: 'p1', turnId: 'shared-turn', sessionTokenId: 'tok2', decision: 'allow' });
+  assert.equal(decB.ok, true);
+  assert.equal(await p2, true);
+
+  // H4 integration check: changing study authority/paths while a review is pending must reject Allow with 409
+  const { dir, cleanup } = makeTempProject('mlstack-h4-drift-');
+  const stateDir = mkdtempSync(join(tmpdir(), 'mlstack-h4-state-'));
+  const prevState = process.env.XDG_STATE_HOME;
+  process.env.XDG_STATE_HOME = stateDir;
+  t.after(() => {
+    if (prevState === undefined) delete process.env.XDG_STATE_HOME;
+    else process.env.XDG_STATE_HOME = prevState;
+    cleanup();
+    rmSync(stateDir, { recursive: true, force: true });
+  });
+
+  writeFileSync(join(dir, 'train.py'), 'x = 1\n');
+  const store = new Store(dir);
+  const study = createStudy(store, 'Drift test', 'h');
+  study.config = { ...(study.config ?? {}), mutable_paths: ['train.py'], immutable_paths: [] } as NonNullable<typeof study.config>;
+  store.put('studies', study);
+  store.close();
+
+  let reviewOutcome: boolean | null = null;
+  const driftAdapter: AgentAdapter = {
+    name: 'drift-adapter',
+    async runTurn(req) {
+      reviewOutcome = req.reviewEdit ? await req.reviewEdit({ operation: 'edit', paths: ['train.py'] }) : null;
+      return { summary: `allowed=${String(reviewOutcome)}`, status: 'completed', transcriptRef: null };
+    },
+  };
+
+  const adminToken = 'desktop-admin-secret-h4-drift-1234';
+  const daemon = await createDaemonServer({
+    projectRoot: dir,
+    host: '127.0.0.1',
+    port: 0,
+    adminToken,
+    browserLocal: true,
+    publishRuntimeFile: false,
+    approvalTtlMs: 10_000,
+    adapter: driftAdapter,
+  });
+  t.after(() => daemon.close());
+
+  const headers = { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' };
+  const projectId = ((await (await fetch(`${daemon.url}/api/projects`, { headers })).json()) as { projects: Array<{ id: string }> }).projects[0]!.id;
+  const sse = await openSse(`${daemon.url}/api/events/stream?client_id=h4-desk&study=${encodeURIComponent(study.id)}`, adminToken);
+  t.after(() => sse.close());
+  await sse.waitForEvent('connected');
+
+  const turnPromise = fetch(`${daemon.url}/api/chat/turn`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      prompt: 'Edit train.py',
+      mode: 'act',
+      study_id: study.id,
+      review_edits: true,
+      client_id: 'h4-desk',
+      turn_id: 'turn-h4-1',
+    }),
+  });
+
+  const openEv = await sse.waitForEvent('chat_edit_review');
+  const reviewId = String(openEv.data.review_id);
+
+  // Mutate study immutable_paths while review is waiting
+  const store2 = new Store(dir);
+  const current = store2.study(study.id);
+  current.config = { ...(current.config ?? {}), mutable_paths: ['train.py'], immutable_paths: ['train.py'] } as NonNullable<typeof current.config>;
+  store2.put('studies', current);
+  store2.close();
+
+  const decideRes = await fetch(`${daemon.url}/api/chat/edit-reviews/${encodeURIComponent(reviewId)}/decide`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ project_id: projectId, turn_id: 'turn-h4-1', decision: 'allow' }),
+  });
+  assert.equal(decideRes.status, 409, 'Allow must be rejected with 409 after study authority drift');
+
+  const turnRes = await turnPromise;
+  assert.equal(turnRes.status, 200);
+  assert.equal(reviewOutcome, false);
 });

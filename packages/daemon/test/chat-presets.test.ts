@@ -86,4 +86,64 @@ test('Chat workflow and profile presets list cleanly, inject non-escalating guid
     body: JSON.stringify({ prompt: 'hi', mode: 'discuss', profile: 'superuser' }),
   });
   assert.equal(badProfile.status, 400);
+
+  // M7: Scoped thread idempotency must include workflow, profile, and review_edits in request digest
+  const projectId = ((await (await fetch(`${daemon.url}/api/projects`, { headers })).json()) as {
+    projects: Array<{ id: string }>;
+  }).projects[0]!.id;
+  const threadRes = await fetch(`${daemon.url}/api/projects/${encodeURIComponent(projectId)}/threads`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ study_id: null, title: 'Preset idempotency' }),
+  });
+  assert.equal(threadRes.status, 201);
+  const created = (await threadRes.json()) as { id?: string; thread?: { id: string } };
+  const threadId = created.id ?? created.thread!.id;
+  assert.ok(threadId);
+
+  const firstScoped = await fetch(`${daemon.url}/api/projects/${encodeURIComponent(projectId)}/chat/turn`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      thread_id: threadId,
+      client_id: 'tab-1',
+      turn_id: 'preset-turn-1',
+      prompt: 'Check baseline',
+      mode: 'discuss',
+      workflow: 'define',
+    }),
+  });
+  assert.equal(firstScoped.status, 200);
+
+  // Same turn_id + same workflow replays cleanly (200) without invoking adapter a second time
+  const callsAfterFirst = captured.length;
+  const replaySame = await fetch(`${daemon.url}/api/projects/${encodeURIComponent(projectId)}/chat/turn`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      thread_id: threadId,
+      client_id: 'tab-1',
+      turn_id: 'preset-turn-1',
+      prompt: 'Check baseline',
+      mode: 'discuss',
+      workflow: 'define',
+    }),
+  });
+  assert.equal(replaySame.status, 200);
+  assert.equal(captured.length, callsAfterFirst);
+
+  // Same turn_id + different workflow must return 409 Conflicting request ID
+  const conflictWorkflow = await fetch(`${daemon.url}/api/projects/${encodeURIComponent(projectId)}/chat/turn`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      thread_id: threadId,
+      client_id: 'tab-1',
+      turn_id: 'preset-turn-1',
+      prompt: 'Check baseline',
+      mode: 'discuss',
+      workflow: 'review',
+    }),
+  });
+  assert.equal(conflictWorkflow.status, 409);
 });

@@ -70,7 +70,14 @@ export interface ProjectRouteContext {
   broadcastSse: (
     eventName: string,
     data: object,
-    scope?: { thread?: string | null; studyId?: string | null; clientId?: string | null; interactive?: boolean },
+    scope?: {
+      thread?: string | null;
+      studyId?: string | null;
+      clientId?: string | null;
+      interactive?: boolean;
+      role?: string | null;
+      tokenId?: string | null;
+    },
   ) => void;
   getCachedAgentConfig: () => DaemonAgentSessionConfig | null | undefined;
   setCachedAgentConfig: (cfg: DaemonAgentSessionConfig | null | undefined) => void;
