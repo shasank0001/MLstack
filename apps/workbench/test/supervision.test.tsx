@@ -531,6 +531,17 @@ test('Sprint 16 UI (4): morning summary renders full metrics/caveats/honest miss
     await act(async () => { btn('Compare representative run').click(); });
     assert.deepEqual(comparedPair, ['run-base', 'run-win']);
 
+    const explanation = () => host.querySelector('.evidence-explainer')!.textContent!;
+    assert.match(explanation(), /Baseline unknown · Candidate unknown/);
+    assert.match(explanation(), /One matched seed/);
+    assert.match(explanation(), /Requires at least two matched seed pairs/);
+    const originalComparison = fullDecision.report.comparison;
+    fullDecision.report.comparison = { ...originalComparison!, n: 8, paired: false,
+      bootstrap_ci: { lower: 0, upper: 0.45, level: 0.9 } };
+    await renderRecommendation();
+    assert.match(explanation(), /unpaired/);
+    assert.match(explanation(), /90% bootstrap interval.*includes zero/);
+    fullDecision.report.comparison = originalComparison;
     const command = fullDecision.report.apply_command;
     fullDecision.report.apply_command = null;
     await renderRecommendation();

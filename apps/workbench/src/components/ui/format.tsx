@@ -1,5 +1,3 @@
-import React from 'react';
-
 const FLAG_LABELS: Record<string, string> = {
   has_error_slices: 'Error slices',
   nan_inf: 'NaN/Inf detected',
@@ -100,43 +98,3 @@ export function statusGlyphFor(tone: StatusTone): string {
       return '○';
   }
 }
-
-export interface EvidenceChecks {
-  sameEpoch: boolean;
-  matchedSeeds: boolean;
-  ciExcludesZero: boolean;
-  significantP: boolean;
-}
-
-/**
- * MLStack signature detail: 4-segment evidence meter (`▮▮▮▯`) encoding how much statistical & protocol rigor backs a claim.
- * Segments: same protocol epoch · matched/replicated seeds · 95% CI excludes zero · permutation p < 0.05.
- */
-export const EvidenceTicks: React.FC<{
-  checks: EvidenceChecks;
-  className?: string;
-}> = ({ checks, className = '' }) => {
-  const segments: Array<{ label: string; met: boolean }> = [
-    { label: 'Same protocol epoch', met: checks.sameEpoch },
-    { label: 'Paired replicates', met: checks.matchedSeeds },
-    { label: '95% CI excludes zero', met: checks.ciExcludesZero },
-    { label: 'Permutation p < 0.05', met: checks.significantP },
-  ];
-  const score = segments.filter(s => s.met).length;
-  const tooltip = `Evidence rigor (${score}/4): ${segments.map(s => `${s.met ? '✓' : '·'} ${s.label}`).join(' · ')}`;
-  return (
-    <span
-      className={`evidence-ticks mono${className ? ` ${className}` : ''}`}
-      title={tooltip}
-      aria-label={tooltip}
-    >
-      {segments.map((seg, i) => (
-        <span
-          key={i}
-          className={`evidence-tick ${seg.met ? 'evidence-tick-met' : 'evidence-tick-unmet'}`}
-          aria-hidden="true"
-        />
-      ))}
-    </span>
-  );
-};

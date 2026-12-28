@@ -13,7 +13,6 @@ import { DiffView } from './DiffView.js';
 import { StudyReportHost } from './StudyReportHost.js';
 import { EmptyState } from './ui/PanelState.js';
 import {
-  EvidenceTicks,
   formatWallSec,
   humanizeComparability,
   humanizeMetricLabel,
@@ -171,14 +170,6 @@ export const EvidenceAndDecision: React.FC<EvidenceAndDecisionProps> = ({
   const inspectedDiffersFromRecommended = Boolean(selectedRunId && recommended && selectedRunId !== recommended.id);
 
   const ciBounds = parseBootstrapCiBounds(comparison?.bootstrap_ci);
-  const ciExcludesZero = Boolean(ciBounds && ((ciBounds.lower > 0 && ciBounds.upper > 0) || (ciBounds.lower < 0 && ciBounds.upper < 0)));
-  const evidenceChecks = {
-    sameEpoch: comparison?.compatibility === 'comparable',
-    matchedSeeds: Boolean(comparison?.paired && (comparison.n ?? 0) >= 2),
-    ciExcludesZero,
-    significantP: comparison?.paired_permutation_p_value != null && comparison.paired_permutation_p_value < 0.05,
-  };
-
   const handleOpenApply = async (targetRunId: string) => {
     if (!studyId) return;
     const originStudyId = studyId;
@@ -288,7 +279,6 @@ export const EvidenceAndDecision: React.FC<EvidenceAndDecisionProps> = ({
             </div>
           )}
 
-          {/* Moment 1: The Verdict Block + Forest Plot Strip + Evidence Ticks */}
           <section className="verdict-block" aria-label="Verdict">
             <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
               {recommended ? (
@@ -302,7 +292,6 @@ export const EvidenceAndDecision: React.FC<EvidenceAndDecisionProps> = ({
               ) : (
                 <h3 className="decision-title">No candidate recommended</h3>
               )}
-              {comparison && <EvidenceTicks checks={evidenceChecks} />}
             </div>
 
             {recommended ? (
@@ -401,10 +390,12 @@ export const EvidenceAndDecision: React.FC<EvidenceAndDecisionProps> = ({
                     <span>{humanizeComparability(comparison.comparability_tier)}</span>
                   )}
                   {comparison.n !== undefined && (
-                    <span>n={comparison.n} ({comparison.paired ? 'paired' : 'unpaired'})</span>
+                    <span>n={comparison.n}{comparison.paired != null && (comparison.paired ? ' (paired)' : ' (unpaired)')}</span>
                   )}
                   {formatBootstrapCi(comparison.bootstrap_ci) ? (
                     <span>{formatBootstrapCi(comparison.bootstrap_ci)}</span>
+                  ) : comparison.compatibility === 'not_directly_comparable' ? (
+                    <span className="muted">CI omitted for incompatible runs</span>
                   ) : comparison.n !== undefined && comparison.n < 5 ? (
                     <span className="muted">CI omitted (n &lt; 5)</span>
                   ) : null}
@@ -420,6 +411,27 @@ export const EvidenceAndDecision: React.FC<EvidenceAndDecisionProps> = ({
           </section>
 
           <h3>Evidence quality</h3>
+          {comparison && <details className="evidence-explainer">
+            <summary>How to read this comparison</summary>
+            <dl>
+              <dt>Protocol epochs</dt>
+              <dd>Baseline {baseline?.protocol_epoch ?? 'unknown'} · Candidate {recommended?.protocol_epoch ?? 'unknown'}</dd>
+              <dt>Seeds</dt>
+              <dd>{comparison.paired == null ? 'Pairing not reported.' : comparison.paired
+                ? comparison.n === 1 ? 'One matched seed. A single pair cannot show variation across seeds.'
+                  : 'Baseline and candidate runs are paired by seed.'
+                : 'Runs are unpaired. The sample count is the size of the smaller group.'}</dd>
+              <dt>Interval</dt>
+              <dd>{ciBounds
+                ? `The ${ciBounds.pct}% bootstrap interval for the difference ${ciBounds.lower <= 0 && ciBounds.upper >= 0 ? 'includes' : 'excludes'} zero.`
+                : 'No bootstrap interval was reported.'}</dd>
+              <dt>Permutation test</dt>
+              <dd>{comparison.paired_permutation_p_value != null
+                ? `Two-sided paired test, p = ${comparison.paired_permutation_p_value}.`
+                : comparison.paired === false || (comparison.n != null && comparison.n < 2)
+                  ? 'Requires at least two matched seed pairs.' : 'No p-value was reported.'}</dd>
+            </dl>
+          </details>}
           <div className="check-list">
             {recommended && report.promotable_candidates && (
               <p style={{ margin: '0 0 6px', fontWeight: 500 }}>

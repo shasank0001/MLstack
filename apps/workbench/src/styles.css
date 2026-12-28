@@ -226,26 +226,16 @@ code, pre, .mono {
 .status-tone-accent { color: var(--accent); }
 .status-tone-neutral { color: var(--text-muted); }
 
-/* Signature MLStack 4-segment Evidence Ticks meter */
-.evidence-ticks {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  vertical-align: middle;
+.evidence-explainer { margin: 8px 0; font-size: 13px; }
+.evidence-explainer summary { cursor: pointer; font-weight: 500; }
+.evidence-explainer dl {
+  display: grid;
+  grid-template-columns: minmax(80px, 25%) 1fr;
+  gap: 8px 14px;
+  margin: 10px 0;
 }
-.evidence-tick {
-  display: inline-block;
-  width: 4px;
-  height: 11px;
-  border-radius: 1px;
-}
-.evidence-tick-met {
-  background: var(--text);
-}
-.evidence-tick-unmet {
-  background: transparent;
-  border: 1px solid var(--border-strong);
-}
+.evidence-explainer dt { color: var(--text-muted); }
+.evidence-explainer dd { margin: 0; overflow-wrap: anywhere; }
 
 button, select, input, textarea {
   font: inherit;
