@@ -20,6 +20,8 @@ Open the printed loopback URL. The workspace uses assistant-ui and the local HTT
 
 In an active interactive study, select **Act** to see the project, study and editable and protected paths. **Switch to Act** changes the mode for subsequent messages. The draft stays unsent. Select **Act** again to inspect the current scope. Existing saved modes still load when reopening a thread.
 
+When Desktop asks about a file edit, **Allow once** covers one request. A concurrent request with the same operation and paths is declined. Declining an edit suppresses repeat prompts for those paths and that operation during the same turn. If the provider withdraws the request or exits, its pending prompt closes.
+
 **Propose run** saves a single proposal from an eligible Act reply. In Desktop, select **Review & launch** on that reply or in **Runs**. Read the executable and each numbered argument, timeout, source files, digest and other run settings. The server checks the exact command and source again at launch.
 
 - **Close** keeps the run proposed for later review.
@@ -37,9 +39,11 @@ Under **Automation**, set the next attempt's limits before selecting **Start Aut
 | Turn limit | 10 | Allow 1–200 agent turns. A turn can propose several runs or none. |
 | Transient retries | 2 | Allow 0–3 retries across the attempt for eligible transient failures. Each retry consumes another turn. |
 | Timeout per turn | 120 seconds | Allow 1–3,600 seconds for each agent turn. Training deadlines remain separate. |
+| Search guidance | Branch-aware | Disable suggestions without changing the early-stop rule. |
+| Stop after stagnation | Off | Stop after 1–50 consecutive comparable completed runs without improvement in this protocol epoch. Coordinator activity shows the count against the limit even with suggestions disabled. |
 | When paused | Wait for resume | **Stop coordinator** ends the loop when it observes a study pause. Resume the study and start a new attempt to continue. |
 
-The approved run and wall time budgets still apply. Pausing or stopping the coordinator leaves detached jobs running. A recovered attempt retains its original limits and spent turns. Changing saved defaults affects future starts only.
+The approved run and wall time budgets still apply. Pausing or stopping the coordinator leaves detached jobs running. A recovered attempt retains its original limits and spent turns. Changing saved defaults affects future starts only. If another coordinator changes the attempt before you confirm **Start fresh**, Workbench refreshes the study. Review the new attempt before trying again.
 
 **Coordinator activity** shows the newest five relevant entries from the latest 200 study events. Expand the list or select **Warnings only** to inspect proposal rejections, retries and interruptions. Select a linked run to check its outcome in **Runs**. A dispatch event records a launch, so check the job exit, ingestion and evidence separately. Use **Refresh** to read the ledger again.
 
