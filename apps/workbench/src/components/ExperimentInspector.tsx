@@ -18,7 +18,9 @@ import { Copy } from './ui/Copy.js';
 import { EmptyState } from './ui/PanelState.js';
 import { humanizeComparability, statusGlyphFor, statusToneFor } from './ui/format.js';
 
-function searchRuns(runs: RunListItem[], search: string, baselineRunId: string | null, recommendedRunId: string | null) {
+type ComparisonRun = Pick<RunListItem, 'id' | 'name' | 'metric' | 'status' | 'protocol_epoch' | 'seed' | 'split_role' | 'job_kind'>;
+
+function searchRuns<T extends ComparisonRun>(runs: T[], search: string, baselineRunId: string | null, recommendedRunId: string | null) {
   const terms = search.split(/\s+/);
   if (!search) return runs;
   return runs.filter(run => {
@@ -30,8 +32,8 @@ function searchRuns(runs: RunListItem[], search: string, baselineRunId: string |
 
 function ComparisonPicker({ label, choices, selected, onChange }: {
   label: string;
-  choices: RunListItem[];
-  selected?: RunListItem;
+  choices: ComparisonRun[];
+  selected?: ComparisonRun;
   onChange: (id: string) => void;
 }) {
   const pinned = selected && !choices.includes(selected);
@@ -63,6 +65,7 @@ export interface ExperimentInspectorProps {
   busy?: boolean;
   selectedRunId: string | null;
   baselineRunId: string | null;
+  adoptedBaseline?: ComparisonRun | null;
   recommendedRunId: string | null;
   runDetailState: ScopedRunDetailState;
   runEvidence?: Omit<RunEvidenceProps, 'runId' | 'metrics'>;
@@ -892,6 +895,7 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
   busy = false,
   selectedRunId,
   baselineRunId,
+  adoptedBaseline,
   recommendedRunId,
   launchAction,
   runDetailState,
@@ -934,8 +938,11 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
   }, [projectId, studyId]);
   const searched = useMemo(() => searchRuns(runs, search, baselineRunId, recommendedRunId),
     [runs, search, baselineRunId, recommendedRunId]);
-  const choices = useMemo(() => searchRuns(runs, comparisonQuery.trim().toLowerCase(), baselineRunId, recommendedRunId),
-    [runs, comparisonQuery, baselineRunId, recommendedRunId]);
+  const comparisonRuns = useMemo<ComparisonRun[]>(() =>
+    adoptedBaseline && !runs.some(run => run.id === adoptedBaseline.id) ? [adoptedBaseline, ...runs] : runs,
+    [runs, adoptedBaseline]);
+  const choices = useMemo(() => searchRuns(comparisonRuns, comparisonQuery.trim().toLowerCase(), baselineRunId, recommendedRunId),
+    [comparisonRuns, comparisonQuery, baselineRunId, recommendedRunId]);
   const visible = useMemo(() => {
     const result = searched.filter(run => filter === 'all' || run.status === filter);
     if (order === 'seed') result.sort((a, b) => (a.seed ?? Infinity) - (b.seed ?? Infinity));
@@ -969,8 +976,8 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
   const baseline = runs.find(run => run.id === baselineRunId);
   const baselineInStudy = Boolean(baseline);
   const baselineValue = baseline?.status === 'completed' && baseline.ingestion === 'complete' ? primaryValue(baseline) : null;
-  const comparisonBaseline = runs.find(run => run.id === compareBaselineId);
-  const comparisonCandidate = runs.find(run => run.id === compareCandidateId);
+  const comparisonBaseline = comparisonRuns.find(run => run.id === compareBaselineId);
+  const comparisonCandidate = comparisonRuns.find(run => run.id === compareCandidateId);
   const canCompare =
     Boolean(studyId) &&
     Boolean(comparisonBaseline) &&
@@ -1377,7 +1384,7 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
                   event.stopPropagation();
                   setComparisonQuery('');
                 }}/>
-              <small role="status">{choices.length} of {runs.length} runs</small>
+              <small role="status">{choices.length} of {comparisonRuns.length} runs</small>
             </div>
             <div className="compare-controls">
               <ComparisonPicker label="Baseline" choices={choices} selected={comparisonBaseline} onChange={onCompareBaselineChange}/>

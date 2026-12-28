@@ -18,10 +18,11 @@ test('run browser finds exact seeds, restores hidden selections and navigates wi
   const noop = () => {};
   const changes: string[] = [];
   const inspected: string[] = [];
-  const render = async () => act(async () => root.render(<ExperimentInspector
+  const render = async (adopted = false) => act(async () => root.render(<ExperimentInspector
     studyId="study" runs={[...runs]} selectedRunId="r10" baselineRunId={null} recommendedRunId={null}
     runDetailState={createEmptyRunDetailState()} comparisonState={createEmptyComparisonState()}
-    compareBaselineId="r1" compareCandidateId="r2" compareAggregation="final" onCancelRun={async () => {}}
+    adoptedBaseline={adopted ? { ...runs[0]!, id: 'external', name: 'Adopted reference' } : null}
+    compareBaselineId={adopted ? 'external' : 'r1'} compareCandidateId="r2" compareAggregation="final" onCancelRun={async () => {}}
     onSelectRun={id => inspected.push(id)} onRefreshRun={noop} onCompareBaselineChange={id => changes.push('base:' + id)}
     onCompareCandidateChange={id => changes.push('candidate:' + id)} onCompareAggregationChange={noop} onRunCompare={noop}
   />));
@@ -110,6 +111,11 @@ test('run browser finds exact seeds, restores hidden selections and navigates wi
     assert.match(browser.textContent!, /Protected holdout/);
     assert.doesNotMatch(browser.textContent!, /987/);
     assert.match(browser.querySelector('.replicate-group-row')!.textContent!, /loss=5.5/);
+    await render(true);
+    assert.equal(baseline.value, 'external');
+    assert.doesNotMatch(browser.textContent!, /Adopted reference/);
+    await click('Swap runs');
+    assert.deepEqual(changes.slice(-2), ['base:r2', 'candidate:external']);
   } finally {
     await act(async () => root.unmount());
     env.restore();

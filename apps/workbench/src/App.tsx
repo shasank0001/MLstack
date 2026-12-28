@@ -1958,6 +1958,7 @@ function WorkspaceStage({
           busy={busy}
           selectedRunId={selectedRunId}
           baselineRunId={baselineRunId}
+          adoptedBaseline={selectedStudy?.baseline_run}
           recommendedRunId={recommendedRunId}
           runDetailState={visibleRunDetail}
           runEvidence={{
@@ -1986,7 +1987,8 @@ function WorkspaceStage({
           launchAction={selectedRunId && renderLaunch(selectedRunId)}
           comparisonState={visibleComparison}
           comparisonMetrics={visibleComparison.result && currentCompareOwner && (
-            <ComparisonMetrics key={JSON.stringify(currentCompareOwner)} load={fetchRunDetail}
+            <ComparisonMetrics key={JSON.stringify([currentCompareOwner, selectedStudy?.baseline_run?.id])} load={fetchRunDetail}
+              adoptedId={selectedStudy?.baseline_run?.id}
               studyId={selectedStudyId} baselineId={compareBaselineId} candidateId={compareCandidateId}/>
           )}
           compareBaselineId={compareBaselineId}
