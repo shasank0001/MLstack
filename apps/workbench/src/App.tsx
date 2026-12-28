@@ -1650,12 +1650,12 @@ function WorkspaceStage({
           },
         },
       );
-      for (const r of runs.slice(0, 20)) {
+      for (const r of runs) {
         actions.push({
           id: `run:${r.id}`,
           category: 'Runs',
           title: r.name,
-          subtitle: `${r.id} · ${r.status} · epoch ${r.protocol_epoch}`,
+          subtitle: `${r.status}${r.seed == null ? '' : ` · seed ${r.seed}`} · ${r.metric} · epoch ${r.protocol_epoch} · ${r.id}`,
           keywords: [r.metric, r.id],
           onSelect: () => inspect(r.id),
         });

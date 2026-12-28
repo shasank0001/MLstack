@@ -58,6 +58,7 @@ const CommandPaletteContent: React.FC<{
   items: CommandPaletteItem[];
   onClose: () => void;
 }> = ({ items, onClose }) => {
+  const [scope, setScope] = useState('all');
   const [query, setQuery] = useState('');
   const [highlightedId, setHighlightedId] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -72,44 +73,30 @@ const CommandPaletteContent: React.FC<{
     return () => cancelAnimationFrame(frame);
   }, []);
 
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    const matched = q
-      ? safeItems.filter(item => {
-          const hay = [
-            item.category,
-            item.title,
-            item.subtitle ?? '',
-            ...(item.keywords ?? []),
-          ]
-            .join(' ')
-            .toLowerCase();
-          return hay.includes(q);
-        })
-      : safeItems;
-    return [...matched].sort(
-      (a, b) => CATEGORY_ORDER.indexOf(a.category) - CATEGORY_ORDER.indexOf(b.category),
-    );
-  }, [safeItems, query]);
+  const categories = useMemo(() => CATEGORY_ORDER.filter(category =>
+    category === scope || safeItems.some(item => item.category === category)), [safeItems, scope]);
 
   const grouped = useMemo<CommandPaletteGroup[]>(() => {
-    const groups: CommandPaletteGroup[] = [];
-    const byCat = new Map<CommandPaletteCategory, CommandPaletteItem[]>();
-    for (const item of filtered) {
-      const list = byCat.get(item.category) ?? [];
+    const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const byCategory = new Map<CommandPaletteCategory, CommandPaletteItem[]>();
+    for (const item of safeItems) {
+      if (scope !== 'all' && scope !== item.category) continue;
+      const list = byCategory.get(item.category) ?? [];
+      // Keep the initial list short without excluding older runs from search.
+      if (scope === 'all' && !terms.length && item.category === 'Runs' && list.length >= 20) continue;
+      if (terms.length) {
+        const text = [item.category, item.title, item.subtitle, ...(item.keywords ?? [])].join(' ').toLowerCase();
+        if (!terms.every(term => text.includes(term))) continue;
+      }
       list.push(item);
-      byCat.set(item.category, list);
+      byCategory.set(item.category, list);
     }
-    for (const category of CATEGORY_ORDER) {
-      const list = byCat.get(category);
-      if (list && list.length > 0) groups.push({ value: category, items: list });
-    }
-    return groups;
-  }, [filtered]);
-
-  useEffect(() => {
-    setHighlightedId(filtered[0]?.id ?? null);
-  }, [filtered]);
+    return CATEGORY_ORDER.flatMap(value => {
+      const items = byCategory.get(value);
+      return items ? [{ value, items }] : [];
+    });
+  }, [safeItems, query, scope]);
+  const filtered = useMemo(() => grouped.flatMap(group => group.items), [grouped]);
 
   const activeId =
     highlightedId && filtered.some(item => item.id === highlightedId)
@@ -128,6 +115,7 @@ const CommandPaletteContent: React.FC<{
       aria-label="Command palette"
       initialFocus={inputRef}
       onKeyDown={e => {
+        if (e.nativeEvent.isComposing || e.target !== inputRef.current) return;
         if (e.key === 'Escape') {
           e.preventDefault();
           e.stopPropagation();
@@ -161,7 +149,10 @@ const CommandPaletteContent: React.FC<{
         autoHighlight="always"
         keepHighlight
         value={query}
-        onValueChange={nextValue => setQuery(nextValue)}
+        onValueChange={nextValue => {
+          setQuery(nextValue);
+          setHighlightedId(null);
+        }}
         itemToStringValue={item => item.title}
         onItemHighlighted={item => {
           if (item) setHighlightedId(item.id);
@@ -174,13 +165,28 @@ const CommandPaletteContent: React.FC<{
             autoFocus
             type="text"
             aria-label="Command palette search"
-            placeholder="Jump to study, project, thread, run, or action…"
+            placeholder={scope === 'all' ? 'Search workspace…' : `Search ${scope.toLowerCase()}…`}
           />
-          <kbd className="palette-kbd">Esc</kbd>
+          {categories.length > 0 && (
+            <select aria-label="Search category" value={scope} onChange={e => {
+              setScope(e.target.value);
+              setHighlightedId(null);
+              inputRef.current?.focus();
+            }}>
+              <option value="all">All</option>
+              {categories.map(category => <option key={category}>{category}</option>)}
+            </select>
+          )}
         </div>
         {filtered.length === 0 ? (
           <div className="palette-empty muted" role="status">
             No matching commands
+            <button type="button" className="btn-ghost btn-compact" onClick={() => {
+              setScope('all');
+              setQuery('');
+              setHighlightedId(null);
+              inputRef.current?.focus();
+            }}>Reset search</button>
           </div>
         ) : (
           <Autocomplete.List className="palette-list" aria-label="Commands">
@@ -188,6 +194,8 @@ const CommandPaletteContent: React.FC<{
               <Autocomplete.Group key={group.value} items={group.items} className="palette-group">
                 <Autocomplete.GroupLabel className="palette-group-label">
                   {group.value}
+                  <span>{group.items.length}{group.value === 'Runs' && scope === 'all' && !query.trim() &&
+                    safeItems.filter(item => item.category === 'Runs').length > group.items.length ? '+' : ''}</span>
                 </Autocomplete.GroupLabel>
                 <Autocomplete.Collection>
                   {(item: CommandPaletteItem) => {
@@ -213,7 +221,7 @@ const CommandPaletteContent: React.FC<{
           </Autocomplete.List>
         )}
       </Autocomplete.Root>
-      <footer className="palette-help">↑↓ Navigate · ↵ Open · Esc Close</footer>
+      <footer className="palette-help"><kbd>↑↓</kbd> Navigate <kbd>↵</kbd> Open <kbd>Esc</kbd> Close</footer>
     </Dialog.Popup>
   );
 };

@@ -778,3 +778,46 @@ test('Sprint 20 (7): SSE notification classifiers skip stale events and dispatch
     env.restore();
   }
 });
+
+test('command search matches across fields, scopes results and keeps the active command through refresh', async () => {
+  const env = installDom();
+  const { createRoot } = await import('react-dom/client');
+  const { CommandPalette } = await import('../src/components/ui/CommandPalette.js');
+  const root = createRoot(env.host);
+  const selected: number[] = [];
+  const render = async () => act(async () => {
+    root.render(<CommandPalette open container={env.host} onOpenChange={() => {}} items={[
+      { id: 'study', category: 'Studies', title: 'CIFAR sweep', onSelect: () => {} },
+      ...Array.from({ length: 32 }, (_, i) => ({
+        id: 'run-' + i, category: 'Runs' as const, title: 'CIFAR trial ' + i,
+        subtitle: 'active', keywords: ['metric-' + i], onSelect: () => { selected.push(i); },
+      })),
+    ]}/>);
+  });
+  try {
+    await render();
+    const input = env.host.querySelector<HTMLInputElement>('input[aria-label="Command palette search"]')!;
+    const options = () => env.host.querySelectorAll('[role="option"]');
+    await act(async () => setInputValue(env.dom, input, 'metric-31 cifar active'));
+    assert.equal(options().length, 1);
+    assert.match(options()[0]!.textContent!, /trial 31/);
+    await act(async () => setInputValue(env.dom, input, 'cifar'));
+    const scope = env.host.querySelector<HTMLSelectElement>('[aria-label="Search category"]')!;
+    await act(async () => {
+      scope.value = 'Runs';
+      scope.dispatchEvent(new env.dom.window.Event('change', { bubbles: true }));
+    });
+    assert.equal(options().length, 32);
+    const press = async (key: string) => act(async () => {
+      input.dispatchEvent(new env.dom.window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+    });
+    await press('ArrowDown');
+    await render();
+    assert.equal(options()[1]!.getAttribute('aria-selected'), 'true');
+    await press('Enter');
+    assert.deepEqual(selected, [1]);
+  } finally {
+    await act(async () => root.unmount());
+    env.restore();
+  }
+});
