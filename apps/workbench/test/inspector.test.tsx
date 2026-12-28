@@ -330,7 +330,9 @@ test('final-only, genuine zero, ingestion error, and failed/missing-telemetry ru
     const cmpEl = host.querySelector('[data-testid="comparison-result"]');
     assert.ok(cmpEl);
     assert.match(cmpEl.textContent!, /Bootstrap CI requires at least 5 paired seeds/);
-    assert.match(cmpEl.textContent!, /delta=-0\.3/);
+    assert.deepEqual([...cmpEl.querySelectorAll('.comparison-values dd:first-of-type')].map(el => el.textContent),
+      ['1.5', '1.2', '-0.3']);
+    assert.match(cmpEl.textContent!, /Lower is better/);
     assert.match(cmpEl.textContent!, /1 file \(\+3\/-1\)/);
   } finally {
     await act(async () => root.unmount());

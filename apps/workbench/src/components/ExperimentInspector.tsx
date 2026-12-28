@@ -16,7 +16,7 @@ import { RunEvidence, type RunEvidenceProps } from './RunEvidence.js';
 import { findInPanel } from './ui/find-in-panel.js';
 import { Copy } from './ui/Copy.js';
 import { EmptyState } from './ui/PanelState.js';
-import { statusGlyphFor, statusToneFor } from './ui/format.js';
+import { humanizeComparability, statusGlyphFor, statusToneFor } from './ui/format.js';
 
 function searchRuns(runs: RunListItem[], search: string, baselineRunId: string | null, recommendedRunId: string | null) {
   const terms = search.split(/\s+/);
@@ -1345,7 +1345,6 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
         <div ref={comparisonPanel} className="inspector-section" data-testid="run-comparison-panel">
           <div className="row" style={{ marginBottom: 8 }}>
             <strong>Compare Runs</strong>
-            {cmp && <small>{runName(compareBaselineId)} vs {runName(compareCandidateId)}</small>}
           </div>
           {baselineRunId && !baselineInStudy && (
             <p id="external-baseline-note" className="muted" style={{ margin: '0 0 8px' }}>
@@ -1429,31 +1428,38 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
 
           {cmp && (
             <div className="compare-result" style={{ marginTop: 10 }} data-testid="comparison-result">
-              <div className="row" style={{ marginBottom: 6 }}>
-                <span className={`badge ${cmp.comparability_tier === 'label_matched_budget_differs' || cmp.comparability_tier === 'label_matched_unpaired' ? 'badge-warn' : statusBadgeClass(cmp.compatibility)}`}>{cmp.compatibility}</span>
-                <span className={cmp.comparability_tier === 'label_matched_budget_differs' || cmp.comparability_tier === 'label_matched_unpaired' ? 'badge badge-warn' : ''}>
-                  {cmp.comparability_tier === 'label_matched_budget_differs'
-                    ? 'Labels match · budgets differ'
-                    : cmp.comparability_tier === 'label_matched_unpaired'
-                      ? 'Labels match · seeds unpaired'
-                      : cmp.comparability_tier?.replaceAll('_', ' ')}
-                </span>
-                <span className="badge">
-                  {cmp.metric} ({cmp.direction})
-                </span>
-                <span className="badge">ep {cmp.protocol_epoch}</span>
-                <span className="badge">agg: {cmp.aggregation_point}</span>
-                <span className="badge">
-                  n={cmp.n_baseline} vs {cmp.n_candidate} ({cmp.paired ? 'paired' : 'unpaired'})
-                </span>
+              <div className="comparison-context">
+                <strong>{cmp.metric}</strong>
+                <span>{cmp.direction === 'minimize' ? 'Lower is better' : 'Higher is better'}</span>
+                <span>Epoch {cmp.protocol_epoch} · {cmp.aggregation_point}</span>
               </div>
-
-              <div className="row mono" style={{ fontSize: 12.5, marginBottom: 6 }}>
-                <span>baseline={fmtNum(cmp.baseline_mean, 6)}</span>
-                <span>candidate={fmtNum(cmp.candidate_mean, 6)}</span>
-                <span>
-                  delta={cmp.delta !== null ? `${cmp.delta >= 0 ? '+' : ''}${fmtNum(cmp.delta, 6)}` : '—'}
+              <dl className="comparison-values">
+                <div>
+                  <dt>Baseline</dt>
+                  <dd>{fmtNum(cmp.baseline_mean, 6)}</dd>
+                  <dd>{runName(compareBaselineId)}</dd>
+                  <dd className="mono">{compareBaselineId}</dd>
+                </div>
+                <div>
+                  <dt>Candidate</dt>
+                  <dd>{fmtNum(cmp.candidate_mean, 6)}</dd>
+                  <dd>{runName(compareCandidateId)}</dd>
+                  <dd className="mono">{compareCandidateId}</dd>
+                </div>
+                <div>
+                  <dt>Difference</dt>
+                  <dd>{cmp.delta !== null ? `${cmp.delta > 0 ? '+' : ''}${fmtNum(cmp.delta, 6)}` : '—'}</dd>
+                  <dd>Candidate − baseline</dd>
+                </div>
+              </dl>
+              <div className="comparison-context">
+                <span className={`badge ${cmp.compatibility !== 'comparable' ? statusBadgeClass(cmp.compatibility)
+                  : cmp.comparability_tier === 'strict_matched' ? 'badge-ok' : 'badge-warn'}`}>
+                  {humanizeComparability(cmp.compatibility === 'comparable' ? cmp.comparability_tier : cmp.compatibility)}
                 </span>
+                <span>n={cmp.n_baseline} vs {cmp.n_candidate} · {cmp.paired ? 'paired' : 'unpaired'}</span>
+              </div>
+              <div className="row mono" style={{ fontSize: 12.5, marginBottom: 6 }}>
                 {cmp.probability_of_improvement !== null && (
                   <span>Observed pairwise win rate · P(improve)={fmtNum(cmp.probability_of_improvement, 3)}</span>
                 )}
