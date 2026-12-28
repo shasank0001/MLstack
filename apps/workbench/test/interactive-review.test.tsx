@@ -175,11 +175,15 @@ test('M5: edit review queue reconciles snapshots with event_seq without erasing 
     const allowBtn = [...env.host.querySelectorAll('button')].find(b => b.textContent === 'Allow once')!;
     await act(async () => allowBtn.click());
     assert.match(env.host.textContent!, /Network blip/);
-    // Switching to another review must not inherit r2's error
+    allowBtn.focus();
+    assert.equal(document.activeElement, allowBtn);
+    // Switching to another review must not inherit r2's error or focused action.
     const r3 = { ...r2, review_id: 'r3', paths: ['c.py'] };
     await act(async () => root.render(
       <EditPermissionPrompt reviews={[r3]} onDecide={async () => {}} />,
     ));
+    assert.equal(allowBtn.isConnected, false);
+    assert.equal(env.host.contains(document.activeElement), false);
     assert.doesNotMatch(env.host.textContent!, /Network blip/);
     assert.match(env.host.textContent!, /c\.py/);
   } finally {

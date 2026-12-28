@@ -44,7 +44,7 @@ export function EditPermissionPrompt({ reviews, onDecide }: EditPermissionPrompt
   const activeError = errorState?.reviewId === active.review_id ? errorState.message : null;
 
   async function handle(decision: 'allow' | 'deny') {
-    if (!active || busy) return;
+    if (!active || busy || isEditReviewExpired(active, Date.now())) return;
     const submittedId = active.review_id;
     setSubmittingId(submittedId);
     setErrorState(prev => (prev?.reviewId === submittedId ? null : prev));
@@ -58,8 +58,11 @@ export function EditPermissionPrompt({ reviews, onDecide }: EditPermissionPrompt
     }
   }
 
+  // A queued request must never inherit keyboard focus or a pointer press
+  // from the previous request's Allow once button.
   return (
     <div
+      key={active.review_id}
       className="edit-permission-prompt"
       role="alertdialog"
       aria-labelledby="edit-perm-title"
