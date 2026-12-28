@@ -3,7 +3,7 @@ import { WorkspaceTools, type SettingsSection } from './components/WorkspaceTool
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Dialog as SheetDialog } from '@base-ui/react/dialog';
 import {
-  ChevronDown, ChevronRight, Crosshair, Inbox, ListChecks, Settings,
+  ChevronDown, ChevronRight, Crosshair, Inbox, ListChecks, Settings, TriangleAlert,
   FolderOpen,
   GitBranch,
   Monitor,
@@ -100,6 +100,7 @@ function ActionForm({ dialog, overview, submit, cancel }: {
   dialog: Dialog; overview?: Overview; submit: (data: FormData) => Promise<void>; cancel: () => void;
 }) {
   const { action, project, thread, study } = dialog;
+  const destructive = action === 'Forget project' || action === 'Clear history';
   const ref = useRef<HTMLDialogElement>(null);
   const [busy, setBusy] = useState(false);
   const [picking, setPicking] = useState(false);
@@ -178,6 +179,7 @@ function ActionForm({ dialog, overview, submit, cancel }: {
   return <dialog
     ref={ref}
     aria-label={action}
+    aria-describedby={destructive ? 'removal-impact' : undefined}
     className={action === 'New study' && auto ? 'dialog-wide' : undefined}
     onCancel={e => { e.preventDefault(); if (!busy) cancel(); }}
   >
@@ -238,8 +240,22 @@ function ActionForm({ dialog, overview, submit, cancel }: {
       )}
       {action === 'Relink' && <p>Attach this project's private conversations to the specified checkout.</p>}
       {action === 'Set up project' && <p>Create the local .mlstack directory and experiment ledger. No training will start.</p>}
-      {action === 'Forget project' && <p>Delete all private conversations for this project. Files and experiment evidence will stay in place.</p>}
-      {action === 'Clear history' && <p>Delete this thread’s messages and saved draft permanently.</p>}
+      {destructive && (
+        <div className="removal-impact" id="removal-impact">
+          <TriangleAlert size={16} aria-hidden="true"/>
+          <div>
+            {action === 'Forget project' ? <>
+              <strong>Remove this project and delete all its private conversations?</strong>
+              {overview && <small>{overview.threads.length} {overview.threads.length === 1 ? 'conversation' : 'conversations'} · {overview.threads.filter(t => t.archived).length} archived</small>}
+              <p>Saved drafts and archived conversations will be deleted. Repository files, the ledger and experiment evidence will stay on disk.</p>
+            </> : <>
+              <strong>Delete all messages and the draft in this thread?</strong>
+              <p>The thread will keep its name and return to Discuss mode.{!thread?.archived && ' Archive it instead to keep the history.'}</p>
+            </>}
+            <strong>This cannot be undone.</strong>
+          </div>
+        </div>
+      )}
       {action === 'New thread' && <label>Study<select name="study" defaultValue={study?.id ?? ''}>
         <option value="">Repo / Onboarding</option>{overview?.studies.map(s => <option key={s.id} value={s.id}>{s.title} · {s.id}</option>)}
       </select></label>}
@@ -455,7 +471,7 @@ function ActionForm({ dialog, overview, submit, cancel }: {
       )}
       {error && <div role="alert">{error}</div>}
       <footer><button type="button" disabled={busy} onClick={cancel}>Cancel</button>
-        <button className="primary" disabled={busy || (action === 'Adopt baseline' && !baseline)}>{busy ? 'Working…' : action}</button></footer>
+        <button className={destructive ? 'btn-danger' : 'primary'} disabled={busy || (action === 'Adopt baseline' && !baseline)}>{busy ? 'Working…' : action}</button></footer>
     </form>
   </dialog>;
 }
@@ -501,9 +517,11 @@ export function VersionA({
   const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth < 760 : false,
   );
-  const [hidden, setHidden] = useState<boolean>(() =>
-    initialPrefs.sidebarHidden !== null ? initialPrefs.sidebarHidden : window.innerWidth < 760,
-  );
+  const [mobileHidden, setMobileHidden] = useState(true);
+  const hidden = isMobileViewport ? mobileHidden : prefs.sidebarHidden ?? false;
+  useEffect(() => {
+    if (!isMobileViewport) setMobileHidden(true);
+  }, [isMobileViewport]);
   const [tab] = useState(createClientTabId);
 
   const [drafts] = useState(() => new WorkspaceDrafts(setError));
@@ -580,13 +598,10 @@ export function VersionA({
 
   const setSidebarHidden = useCallback(
     (next: boolean | ((prev: boolean) => boolean)) => {
-      setHidden(prev => {
-        const value = typeof next === 'function' ? next(prev) : next;
-        updatePrefs({ sidebarHidden: value });
-        return value;
-      });
+      if (isMobileViewport) setMobileHidden(next);
+      else updatePrefs({ sidebarHidden: typeof next === 'function' ? next(hidden) : next });
     },
-    [updatePrefs],
+    [isMobileViewport, hidden, updatePrefs],
   );
 
   const openTool = useCallback((target: 'Settings' | 'Inbox' | 'Setup guide', section: SettingsSection = 'General') => {
@@ -643,7 +658,7 @@ export function VersionA({
       setActiveView({ kind: 'study', studyId });
       lastSelection.set(id, { kind: 'study', studyId });
       setError('');
-      if (window.innerWidth < 760) setHidden(true);
+      if (window.innerWidth < 760) setMobileHidden(true);
     },
     [lastSelection],
   );
@@ -662,7 +677,7 @@ export function VersionA({
         const saved = lastSelection.get(id);
         if (saved?.kind === 'study' && supportsStudies && overview?.studies.some(s => s.id === saved.studyId)) {
           setActiveView({ kind: 'study', studyId: saved.studyId });
-          if (window.innerWidth < 760) setHidden(true);
+          if (window.innerWidth < 760) setMobileHidden(true);
           return;
         }
         if (saved?.kind === 'thread') {
@@ -675,7 +690,7 @@ export function VersionA({
           const firstStudy = overview.studies[0]!;
           setActiveView({ kind: 'study', studyId: firstStudy.id });
           lastSelection.set(id, { kind: 'study', studyId: firstStudy.id });
-          if (window.innerWidth < 760) setHidden(true);
+          if (window.innerWidth < 760) setMobileHidden(true);
           return;
         }
       }
@@ -691,7 +706,7 @@ export function VersionA({
         setRestored(drafts.recover(next));
         lastSelection.set(id, { kind: 'thread', threadId: next.id });
         setActiveView({ kind: 'thread', thread: next });
-        if (window.innerWidth < 760) setHidden(true);
+        if (window.innerWidth < 760) setMobileHidden(true);
       } catch (e) {
         if (ticket === navigation.current) setError(String(e));
       }
@@ -793,13 +808,16 @@ export function VersionA({
 
   useEffect(() => {
     function key(e: KeyboardEvent) {
-      if (dialog || tool || pairModalOpen || !(e.ctrlKey || e.metaKey)) return;
+      if (e.defaultPrevented || e.isComposing || e.altKey || e.repeat ||
+          dialog || tool || pairModalOpen || !(e.ctrlKey || e.metaKey)) return;
       // Leave a review or confirmation in control of the keyboard.
       if (document.querySelector('.modal-card, dialog[open]')) return;
       const lowered = e.key.toLowerCase();
       if (lowered === 'k' && !e.shiftKey) {
         e.preventDefault();
         setPaletteOpen(prev => !prev);
+      } else if (paletteOpen) {
+        return;
       } else if (lowered === 'f' && e.shiftKey) {
         e.preventDefault();
         setSidebarHidden(false);
@@ -811,7 +829,7 @@ export function VersionA({
     }
     window.addEventListener('keydown', key);
     return () => window.removeEventListener('keydown', key);
-  }, [dialog, tool, pairModalOpen, setSidebarHidden]);
+  }, [dialog, tool, pairModalOpen, paletteOpen, setSidebarHidden]);
 
   async function submit(data: FormData) {
     if (!dialog) return;
@@ -1344,8 +1362,11 @@ export function VersionA({
         {current && (
           <details><summary>Manage workspace</summary>
             {activeThread && (['Rename', activeThread.archived ? 'Reopen' : 'Archive', 'Clear history'] as const).map(action =>
-              <button type="button" key={action} onClick={() => setDialog({ action, project: current, thread: activeThread })}>{action}</button>)}
-            <button type="button" onClick={() => setDialog({ action: 'Forget project', project: current })}>Forget project</button>
+              <button type="button" key={action} className={action === 'Clear history' ? 'removal-action' : undefined}
+                onClick={() => setDialog({ action, project: current, thread: activeThread })}>{action}</button>)}
+            {current.online
+              ? <button type="button" className="removal-action" onClick={() => setDialog({ action: 'Forget project', project: current })}>Forget project</button>
+              : <button type="button" onClick={() => setDialog({ action: 'Relink', project: current })}>Relink project</button>}
           </details>
         )}
         </>}
@@ -1356,7 +1377,7 @@ export function VersionA({
   return <DiffWorkerPoolProvider theme={dark ? 'dark' : 'light'}>
     <div ref={rootRef} className={'version-a' + (dark ? ' dark' : '')} data-theme-pref={prefs.theme}>
     {isMobileViewport ? (
-      <SheetDialog.Root open={!hidden} modal onOpenChange={open => setSidebarHidden(!open)}>
+      <SheetDialog.Root open={!hidden && !dialog && !pairModalOpen && !paletteOpen} modal onOpenChange={open => setSidebarHidden(!open)}>
         <SheetDialog.Portal container={rootRef.current ?? undefined}>
           <SheetDialog.Backdrop className="sidebar-sheet-backdrop" data-testid="sidebar-sheet-backdrop" />
           <SheetDialog.Popup className="sidebar-sheet-popup" aria-label="Workspace navigation">

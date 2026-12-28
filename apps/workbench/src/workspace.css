@@ -3898,3 +3898,19 @@
   white-space: normal;
   overflow-wrap: anywhere;
 }
+
+.version-a .sidebar-footer button.removal-action { color: var(--danger-text); }
+.version-a .sidebar-footer button.removal-action:hover { background: var(--danger-tint); }
+
+.removal-impact {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  border-radius: var(--r-2);
+  background: var(--danger-tint);
+  padding: 12px;
+}
+.removal-impact svg { flex: none; margin-top: 2px; color: var(--danger-text); }
+.removal-impact div { display: grid; gap: 8px; min-width: 0; }
+.removal-impact p { margin: 0; }
+.removal-impact strong:last-child { color: var(--danger-text); }

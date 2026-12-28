@@ -73,3 +73,43 @@ test('palette distinguishes same-named checkouts and finds conversations by stud
     env.restore();
   }
 });
+
+test('workspace deletion dialogs describe their scope and cancel without changing the thread', async () => {
+  const env = installDom({ width: 390 });
+  const { createRoot } = await import('react-dom/client');
+  const { VersionA } = await import('../src/VersionA.js');
+  const root = createRoot(env.host);
+  const original = globalThis.fetch;
+  const writes: string[] = [];
+  globalThis.fetch = async (path, options) => {
+    if (options?.method === 'POST') writes.push(String(path));
+    if (path === '/api/projects') return Response.json({ launch: 'p', projects: [{ id: 'p', root: '/work/model', online: true }] });
+    const thread = { id: 't', project_id: 'p', study_id: null, title: 'Schedule', archived: false, responding: false };
+    if (String(path).endsWith('/overview')) return Response.json({ project_id: 'p', initialized: true,
+      studies: [], threads: [thread, { ...thread, id: 'old', archived: true }] });
+    return Response.json(thread);
+  };
+  try {
+    await act(async () => root.render(<VersionA render={({ thread }) => <span id="opened">{thread.title}</span>}/>));
+    await act(async () => env.host.querySelector<HTMLButtonElement>('[aria-label="Show sidebar"]')!.click());
+    for (const action of ['Clear history', 'Forget project']) {
+      const button = [...env.host.querySelectorAll<HTMLButtonElement>('.removal-action')].find(el => el.textContent === action)!;
+      await act(async () => button.click());
+      const dialog = env.host.querySelector('dialog')!;
+      assert.equal(env.host.querySelector('.sidebar-sheet-popup'), null);
+      assert.equal(dialog.querySelector('.btn-danger')?.textContent, action);
+      assert.match(dialog.textContent!, action === 'Clear history' ? /Schedule/ : /2 conversations · 1 archived/);
+      assert.match(dialog.textContent!, /\/work\/model/);
+      const cancel = dialog.querySelector<HTMLButtonElement>('footer button')!;
+      assert.equal(cancel.type, 'button');
+      await act(async () => cancel.click());
+      assert.equal(env.host.querySelector('dialog'), null);
+      assert.equal(env.host.querySelector('#opened')?.textContent, 'Schedule');
+    }
+    assert.deepEqual(writes.filter(path => /\/(forget|clear)$/.test(path)), []);
+  } finally {
+    globalThis.fetch = original;
+    await act(async () => root.unmount());
+    env.restore();
+  }
+});

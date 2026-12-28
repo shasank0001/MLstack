@@ -137,6 +137,10 @@ test('Sprint 24 Wave 3 (1): Base UI ConfirmModal focus/busy boundaries, run evid
 
 test('Sprint 24 Wave 3 (2): Mobile <760px sidebar Sheet with tap-to-dismiss scrim, CommandPalette governance filter, and global a11y rules', async () => {
   const env = installDom({ width: 390 });
+  const { PREFERENCES_STORAGE_KEY } = await import('../src/preferences.js');
+  env.dom.window.localStorage.setItem(PREFERENCES_STORAGE_KEY, JSON.stringify({
+    theme: 'light', sidebarHidden: false, notificationsEnabled: true,
+  }));
   Object.assign(globalThis, {
     fetch: async (input: string | URL) => {
       const url = String(input);
@@ -182,6 +186,14 @@ test('Sprint 24 Wave 3 (2): Mobile <760px sidebar Sheet with tap-to-dismiss scri
       await new Promise(r => setTimeout(r, 40));
     });
     assert.equal(Boolean(env.host.querySelector('[data-testid="sidebar-sheet-backdrop"]')), false);
+
+    assert.equal(JSON.parse(env.dom.window.localStorage.getItem(PREFERENCES_STORAGE_KEY)!).sidebarHidden, false);
+    await act(async () => {
+      Object.defineProperty(env.dom.window, 'innerWidth', { value: 1160 });
+      env.dom.window.dispatchEvent(new env.dom.window.Event('resize'));
+    });
+    assert.ok(env.host.querySelector('aside'));
+    assert.equal(env.host.querySelector('.sidebar-rail'), null);
 
     // CommandPalette strictly strips any governance actions (approve/unlock/apply)
     const filtered = filterSafePaletteItems([
