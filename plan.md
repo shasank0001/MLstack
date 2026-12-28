@@ -73,6 +73,9 @@ Start offline harnesses alongside R6. Keep live comparisons and adoption decisio
 - [x] Manage [local preferences](docs/memory.md#use-memory-in-desktop) from Desktop, reject stale edits and attach a selected copy to one message.
 - [x] Preview [interactive Act permissions](docs/workbench-history.md#review-interactive-permissions) and review a proposed run in chat. Keep closing, declining and launching separate.
 - [x] Save [Auto Mode limits](docs/workbench-history.md#set-auto-mode-limits-and-review-activity) per study, retain attempt budgets through recovery and review recent coordinator events and warnings.
+- [x] Improve [Workbench navigation and evidence inspection](docs/adaptive-workbench.md) across chat, project search, Inbox, runs, logs, comparisons and lineage. Preserve drafts during contract conversion, explain baseline eligibility and exclude protected scores from run-list summaries.
+
+**Offline Workbench validation through `557311f`** covered 667 passing tests with zero skips across workspace suites and a separate 287-test root run. Mock Chromium walkthroughs at 320, 390, 768 and 1366 px covered setup, baseline selection, contract conversion, conversation search, prompt reuse, run navigation, charts, logs and comparison. No live provider or study qualification was attempted.
 
 **Offline validation at `467d7bb`** passed `npm run check` and all 637 tests with zero skips. A disposable Desktop API rehearsal across two mock daemon ports retained limits and preferences. Closing and declining a proposal created no job, and the repeat request was blocked. These checks cover software behavior only. The research memory milestone below remains open.
 
