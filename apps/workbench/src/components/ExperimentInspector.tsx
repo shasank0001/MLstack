@@ -808,9 +808,42 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
   const [groupReplicates, setGroupReplicates] = useState(false);
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(() => new Set());
   const search = query.trim().toLowerCase();
-  const visible = runs.filter(run =>
-    (filter === 'all' || run.status === filter) &&
-    [run.id, run.name, run.metric, run.seed != null ? `seed ${run.seed}` : ''].some(field => field.toLowerCase().includes(search)));
+  const [order, setOrder] = useState('default');
+  const searchInput = React.useRef<HTMLInputElement>(null);
+  const runList = React.useRef<HTMLDivElement>(null);
+  function clearFilters() {
+    setQuery('');
+    setFilter('all');
+    searchInput.current?.focus();
+  }
+  useEffect(() => {
+    setQuery('');
+    setFilter('all');
+    setExpandedGroups(new Set());
+  }, [projectId, studyId]);
+  const visible = useMemo(() => {
+    const terms = search.split(/\s+/);
+    const result = runs.filter(run => {
+      if (filter !== 'all' && run.status !== filter) return false;
+      if (!search) return true;
+      const fields = [run.id, run.name, run.metric, run.status, run.seed != null ? `seed ${run.seed}` : '',
+        run.id === baselineRunId ? 'baseline' : '', run.id === recommendedRunId ? 'recommended' : ''].join(' ').toLowerCase();
+      return terms.every(term => /^seed:-?\d+$/.test(term)
+        ? run.seed === Number(term.slice(5)) : fields.includes(term));
+    });
+    if (order === 'seed') result.sort((a, b) => (a.seed ?? Infinity) - (b.seed ?? Infinity));
+    if (order === 'name') result.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+    if (order === 'newest' || order === 'oldest') {
+      const timestamp = (run: RunListItem) => {
+        const time = Date.parse(run.created_at ?? '');
+        return Number.isFinite(time) ? (order === 'newest' ? -time : time) : Infinity;
+      };
+      result.sort((a, b) => timestamp(a) - timestamp(b));
+    }
+    return result;
+  }, [runs, filter, search, order, baselineRunId, recommendedRunId]);
+  const selectedHidden = selectedRunId && runs.some(run => run.id === selectedRunId) &&
+    !visible.some(run => run.id === selectedRunId);
   const replicateGroups = useMemo(() => {
     const groups = new Map<string, { baseName: string; items: RunListItem[] }>();
     for (const run of visible) {
@@ -839,12 +872,13 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
     });
   }, [visible]);
   const hasReplicates = replicateGroups.some(g => g.count > 1);
+  const selectedGroup = groupReplicates && selectedRunId
+    ? replicateGroups.find(g => g.count > 1 && g.items.some(r => r.id === selectedRunId))?.key
+    : undefined;
   useEffect(() => {
-    if (!selectedRunId) return;
-    const owner = replicateGroups.find(g => g.count > 1 && g.items.some(r => r.id === selectedRunId));
-    if (!owner) return;
-    setExpandedGroups(prev => (prev.has(owner.key) ? prev : new Set([...prev, owner.key])));
-  }, [selectedRunId, replicateGroups]);
+    if (!selectedGroup) return;
+    setExpandedGroups(prev => (prev.has(selectedGroup) ? prev : new Set([...prev, selectedGroup])));
+  }, [selectedRunId, selectedGroup, projectId, studyId]);
   const [cancelTarget, setCancelTarget] = useState<RunListItem | null>(null);
   useEffect(() => {
     setCancelTarget(null);
@@ -943,12 +977,35 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
           {slotPool.leased_device_ids.length > 0 && <span>Leased {slotPool.leased_device_ids.join(', ')}</span>}
         </div>}
         <div className="run-filters">
-          <input type="search" placeholder="Filter runs, metrics, or seed" aria-label="Find a run or metric"
-            value={query} onChange={e => setQuery(e.target.value)}/>
+          <input ref={searchInput} type="search" placeholder="Run, metric, or seed:42" aria-label="Find a run or metric"
+            value={query} onChange={e => setQuery(e.target.value)}
+            onKeyDown={e => {
+              if (e.nativeEvent.isComposing) return;
+              if (e.key === 'ArrowDown') {
+                e.preventDefault();
+                runList.current?.querySelector<HTMLButtonElement>('.run-list-row')?.focus();
+              }
+              if (e.key === 'Escape' && query) {
+                e.preventDefault();
+                e.stopPropagation();
+                setQuery('');
+              }
+            }}/>
           <select aria-label="Run status" value={filter} onChange={e => setFilter(e.target.value)}>
             <option value="all">All statuses</option>
             {[...new Set([...runs.map(r => r.status), filter])].filter(v => v !== 'all').map(v => <option key={v}>{v}</option>)}
           </select>
+          <select aria-label="Sort runs" value={order} onChange={e => setOrder(e.target.value)}>
+            <option value="default">Default order</option>
+            <option value="newest">Newest first</option>
+            <option value="oldest">Oldest first</option>
+            <option value="name">Name A–Z</option>
+            <option value="seed">Seed ↑</option>
+          </select>
+          {(search || filter !== 'all') && <div className="run-filter-summary">
+            <span>{!visible.length ? 'No matching runs' : selectedHidden ? 'Selected run hidden' : ''}</span>
+            <button type="button" className="btn-ghost btn-compact" aria-label="Clear run filters" onClick={clearFilters}>Clear filters</button>
+          </div>}
         </div>
         {hasReplicates && (
           <div className="row" style={{ marginBottom: 8, justifyContent: 'space-between' }}>
@@ -958,7 +1015,7 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
               aria-pressed={groupReplicates}
               onClick={() => setGroupReplicates(prev => !prev)}
             >
-              {groupReplicates ? `Grouped (${replicateGroups.length})` : `Group replicates (${replicateGroups.length} groups)`}
+              {groupReplicates ? `Grouped (${replicateGroups.length})` : `Group replicates (${replicateGroups.length} ${replicateGroups.length === 1 ? 'group' : 'groups'})`}
             </button>
           </div>
         )}
@@ -995,7 +1052,16 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
               }
             />
           ) : runs.length > 0 ? (
-            <div className="run-list" role="list" aria-label="Study runs">
+            <div className="run-list" role="list" aria-label="Study runs" ref={runList}
+              onKeyDown={e => {
+                if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+                const rows = [...e.currentTarget.querySelectorAll<HTMLButtonElement>('.run-list-row')];
+                const index = rows.findIndex(row => row === e.target);
+                if (index < 0) return;
+                e.preventDefault();
+                if (index === 0 && e.key === 'ArrowUp') searchInput.current?.focus();
+                else rows[index + (e.key === 'ArrowDown' ? 1 : -1)]?.focus();
+              }}>
               {(() => {
                 const isComparableToBaseline = (candidate: RunListItem): boolean =>
                   Boolean(
@@ -1025,6 +1091,7 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
                     <div key={run.id} role="listitem" className={`run-list-item${indented ? ' run-list-item-nested' : ''}`}>
                       <button
                         type="button"
+                        title={`${run.name} · ${run.id}`}
                         aria-current={isSelected ? 'true' : undefined}
                         className={`run-list-row ${isSelected ? 'selected' : ''}`}
                         onClick={() => onSelectRun(run.id)}
@@ -1032,7 +1099,9 @@ export const ExperimentInspector: React.FC<ExperimentInspectorProps> = ({
                         <span className="run-row-top">
                           <span className={`status-dot status-dot-${run.status}`} aria-hidden="true" />
                           <strong className="run-row-name">{run.name}</strong>
-                          {run.seed != null && <span className="run-row-seed mono">s{run.seed}</span>}
+                        </span>
+                        <span className="run-row-meta">
+                          {run.seed != null && <span className="run-row-seed mono">Seed {run.seed}</span>}
                           <span className="run-row-status">{run.status}</span>
                           {cancelRequested && eligibleForCancel && !onCancelRun && (
                             <span className="muted">cancel requested</span>

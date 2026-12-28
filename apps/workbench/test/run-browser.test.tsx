@@ -1,0 +1,62 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { act } from 'react';
+import { installDom } from './install-dom.js';
+import { createEmptyComparisonState, createEmptyRunDetailState } from '../src/state.js';
+import type { RunListItem } from '../src/types.js';
+
+test('run browser finds exact seeds, restores hidden selections and navigates without activating cancel', async () => {
+  const env = installDom();
+  const { createRoot } = await import('react-dom/client');
+  const { ExperimentInspector } = await import('../src/components/ExperimentInspector.js');
+  const root = createRoot(env.host);
+  const runs = [10, 1, 2].map((seed): RunListItem => ({
+    id: 'r' + seed, name: 'Trial seed ' + seed, seed, study_id: 'study', parent_run_id: null,
+    status: seed === 2 ? 'running' : 'completed', protocol_epoch: 1, metric: 'loss',
+    final_metric: null, worktree_branch: null, diff_stats: null, ingestion: 'complete',
+  }));
+  const noop = () => {};
+  const render = async () => act(async () => root.render(<ExperimentInspector
+    studyId="study" runs={[...runs]} selectedRunId="r10" baselineRunId={null} recommendedRunId={null}
+    runDetailState={createEmptyRunDetailState()} comparisonState={createEmptyComparisonState()}
+    compareBaselineId="" compareCandidateId="" compareAggregation="final" onCancelRun={async () => {}}
+    onSelectRun={noop} onRefreshRun={noop} onCompareBaselineChange={noop}
+    onCompareCandidateChange={noop} onCompareAggregationChange={noop} onRunCompare={noop}
+  />));
+  try {
+    await render();
+    const browser = env.host.querySelector('.run-browser')!;
+    const rows = () => [...browser.querySelectorAll<HTMLButtonElement>('.run-list-row')];
+    const input = browser.querySelector('input')!;
+    const type = async (value: string) => act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await type('loss seed:1');
+    assert.equal(rows().length, 1);
+    assert.match(rows()[0]!.textContent!, /Trial seed 1\D/);
+    assert.match(browser.textContent!, /Selected run hidden/);
+    await type('missing');
+    assert.match(browser.textContent!, /No matching runs/);
+    await act(async () => browser.querySelector<HTMLButtonElement>('[aria-label="Clear run filters"]')!.click());
+    assert.equal(rows().length, 3);
+    const sort = browser.querySelector<HTMLSelectElement>('[aria-label="Sort runs"]')!;
+    await act(async () => {
+      sort.value = 'seed';
+      sort.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    assert.deepEqual(rows().map(row => row.querySelector('strong')!.textContent), ['Trial seed 1', 'Trial seed 2', 'Trial seed 10']);
+    const down = () => document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+    input.focus();
+    down(); down(); down();
+    assert.equal(document.activeElement, rows()[2]);
+    await act(async () => browser.querySelector<HTMLButtonElement>('.seg-btn')!.click());
+    assert.equal(rows().length, 4);
+    await act(async () => rows()[0]!.click());
+    await render();
+    assert.equal(rows().length, 1, 'polling preserves a manually collapsed group');
+  } finally {
+    await act(async () => root.unmount());
+    env.restore();
+  }
+});
