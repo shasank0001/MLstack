@@ -2,6 +2,7 @@ export * from './types.js';
 export * from './net.js';
 export * from './auth.js';
 export * from './approvals.js';
+export { attemptCheckpoint } from './attempt-binding.js';
 export * from './chat-edit-review.js';
 export * from './chat-presets.js';
 export * from './auto-mode-controller.js';

@@ -126,6 +126,8 @@ export interface RecoverySummary {
     effort: string | null;
     turn_timeout_sec: number;
     wait_on_pause: boolean;
+    search_strategy?: 'default' | 'none';
+    max_stagnation?: number | null;
     pending_count: number;
     pending_run_ids: string[];
   };
@@ -134,6 +136,7 @@ export interface RecoverySummary {
 export interface LiveAutoModeStatus {
   recovery_summary?: RecoverySummary;
   search_guidance?: SearchGuidanceSummary | null;
+  search_guidance_unavailable?: boolean;
   search_strategy?: string;
   max_stagnation?: number | null;
   turn_timeout_sec?: number;

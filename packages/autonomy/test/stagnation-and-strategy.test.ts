@@ -100,4 +100,18 @@ test('runAutoModeStudy stops cleanly with stagnation_limit_reached before starti
   assert.equal(result.turns_executed, 0);
   assert.equal(modelCalls, 0);
   assert.equal(result.final_packet.search_guidance.stagnation_count, 2);
+
+  // H2 + M6: Disabling search guidance must NOT disable maxStagnation early-stop,
+  // while computeStudySearchGuidance honors nullSearchStrategy for displayed guidance.
+  const disabledResult = await runAutoModeStudy(store, study.id, spyAdapter, {
+    maxTurns: 5,
+    searchStrategy: nullSearchStrategy,
+    maxStagnation: 2,
+    autoDispatchProposals: false,
+  });
+  assert.equal(disabledResult.stopped_reason, 'stagnation_limit_reached');
+  assert.equal(disabledResult.turns_executed, 0);
+  assert.equal(modelCalls, 0);
+  assert.equal(disabledResult.final_packet.search_guidance.stagnation_count, 0);
+  assert.deepEqual(disabledResult.final_packet.search_guidance.pareto_frontier, []);
 });

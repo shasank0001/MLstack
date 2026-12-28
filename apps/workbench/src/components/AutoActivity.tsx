@@ -100,6 +100,9 @@ export function AutoActivity({ studyId, load, runs, autoMode, onInspect }: Activ
         <button type="button" className="btn-ghost btn-compact" onClick={() => setRefresh(v => v + 1)}>Refresh</button>
       </div>
     </div>
+    {autoMode?.search_guidance_unavailable && (
+      <p className="muted" role="status">Search intelligence is temporarily unavailable.</p>
+    )}
     {hasGuidance && guidance && (
       <div className="search-guidance-strip" aria-label="Search intelligence">
         <div className="search-guidance-badges">

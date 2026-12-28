@@ -1,7 +1,13 @@
 import { createHash } from 'node:crypto';
 import { getStudyControllerLease, needsPostExitFinalizationRecovery, stalledLocalWorker,
   type Job, type Store, type Study } from '@mlstack/engine';
-import { buildStudyStatePacket, pendingTrainingDispatches, readStudyAttempt, type StudyAttempt } from '@mlstack/autonomy';
+import {
+  computeStudySearchGuidance,
+  pendingTrainingDispatches,
+  readStudyAttempt,
+  resolveSearchStrategy,
+  type StudyAttempt,
+} from '@mlstack/autonomy';
 import { attemptCheckpoint, readBinding, verifyBinding } from './attempt-binding.js';
 import type { ProjectRouteContext } from './routes/context.js';
 
@@ -24,8 +30,8 @@ export function recoveryReview(ctx: ProjectRouteContext, store: Store, attempt: 
   // one-click Desktop review when there is an independent progress checkpoint.
   if (!binding.checkpoint) return null;
   const pending = pendingTrainingDispatches(store, attempt);
-  const { provider, model, effort, turn_timeout_sec, wait_on_pause } = binding;
-  const settings = { provider, model, effort, turn_timeout_sec, wait_on_pause };
+  const { provider, model, effort, turn_timeout_sec, wait_on_pause, search_strategy, max_stagnation } = binding;
+  const settings = { provider, model, effort, turn_timeout_sec, wait_on_pause, search_strategy, max_stagnation };
   const revision = createHash('sha256').update(JSON.stringify([
     ctx.project.id, attemptCheckpoint(attempt), settings,
     pending.map(run => [run.id, run.dispatch_id, run.approval_digest, run.spec]),
@@ -37,13 +43,25 @@ export function recoveryReview(ctx: ProjectRouteContext, store: Store, attempt: 
 export function studyCoordinatorStatus(ctx: ProjectRouteContext, store: Store, study: Study, jobs: Job[], desktop: boolean) {
   const liveBase = ctx.autoMode.getStatusForStudy(study.id, study.status);
   if (study.mode !== 'autonomous') return liveBase;
-  let search_guidance: ReturnType<typeof buildStudyStatePacket>['search_guidance'] | undefined;
+  const savedStrategy = ctx.history.getStudyAgentConfig(ctx.project, study.id).limits?.searchStrategy ?? 'default';
+  const effectiveStrategyName = liveBase.search_strategy ?? savedStrategy;
+  let searchGuidancePatch:
+    | { search_guidance: ReturnType<typeof computeStudySearchGuidance>['guidance']; search_strategy: string }
+    | { search_guidance_unavailable: true }
+    | Record<string, never> = {};
   try {
-    search_guidance = buildStudyStatePacket(store, study.id).search_guidance;
+    const projected = computeStudySearchGuidance(store, study.id, {
+      searchStrategy: resolveSearchStrategy(effectiveStrategyName),
+      verifyEvidence: false,
+    });
+    searchGuidancePatch = {
+      search_guidance: projected.guidance,
+      search_strategy: projected.strategy,
+    };
   } catch {
-    search_guidance = undefined;
+    searchGuidancePatch = { search_guidance_unavailable: true };
   }
-  const live = search_guidance ? { ...liveBase, search_guidance } : liveBase;
+  const live = { ...liveBase, ...searchGuidancePatch };
   const issues = workerIssues(jobs);
   const external = !live.loop_active && !!getStudyControllerLease(store, study.id);
   let saved: StudyAttempt | null;

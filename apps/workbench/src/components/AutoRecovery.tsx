@@ -67,7 +67,11 @@ export function AutoRecovery({ summary, status, project, ready, busy, onRecover,
           [review.provider, review.model ?? 'Provider default model', review.effort ?? 'Default effort'].join(' · '),
           `${progress.turns_started} of ${progress.turn_limit} turns started${model ? '' : ' · ' + remaining + (remaining === 1 ? ' turn' : ' turns') + ' remaining'}`,
           `${progress.retry_count} of ${progress.retry_limit} retries used · ${review.turn_timeout_sec} seconds per turn`,
-          review.wait_on_pause ? 'Wait on pause' : 'Stop on pause',
+          [
+            review.wait_on_pause ? 'Wait on pause' : 'Stop on pause',
+            review.search_strategy === 'none' ? 'Search guidance disabled' : 'Branch-aware search guidance',
+            typeof review.max_stagnation === 'number' ? `Stop after ${review.max_stagnation} stagnant runs` : null,
+          ].filter(Boolean).join(' · '),
         ]}
         busy={busy} confirmDisabled={!ready} confirmLabel="Recover attempt"
         onCancel={() => setOpen(false)} onConfirm={() => { setOpen(false); void onRecover(attempt_id, review.revision); }}>

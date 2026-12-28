@@ -46,6 +46,7 @@ import {
 } from './provider-audit.js';
 import {
   buildStudyStatePacket,
+  computeStudySearchGuidance,
   type StudyNextAction,
   type StudyStatePacket,
 } from './packet.js';
@@ -1086,30 +1087,35 @@ async function runAutoModeStudyWithLease(
     if (
       typeof options.maxStagnation === 'number' &&
       Number.isInteger(options.maxStagnation) &&
-      options.maxStagnation > 0 &&
-      (packet.search_guidance?.stagnation_count ?? 0) >= options.maxStagnation
+      options.maxStagnation > 0
     ) {
-      if (waitForDrain && packet.active_run_ids.length > 0) {
-        await drainActiveRuns();
-        if (options.signal?.aborted) {
-          return makeAbortedResult();
+      const { stagnation_count: independentStagnation } = computeStudySearchGuidance(store, studyId, {
+        searchStrategy: options.searchStrategy,
+        verifyEvidence: true,
+      });
+      if (independentStagnation >= options.maxStagnation) {
+        if (waitForDrain && packet.active_run_ids.length > 0) {
+          await drainActiveRuns();
+          if (options.signal?.aborted) {
+            return makeAbortedResult();
+          }
         }
+        const finalPacket = buildPacket();
+        emit({ type: 'stopped', reason: 'stagnation_limit_reached', timestamp: new Date().toISOString() });
+        return {
+          study_id: studyId,
+          adapter_name: adapter.name,
+          turns_executed: turnsExecuted,
+          dispatched_runs: dispatchedRuns,
+          checkpoint_evals_dispatched: checkpointEvals,
+          accepted_proposals: acceptedProposals,
+          excess_proposals: excessProposals,
+          stopped_reason: 'stagnation_limit_reached',
+          packets,
+          turns,
+          final_packet: finalPacket,
+        };
       }
-      const finalPacket = buildPacket();
-      emit({ type: 'stopped', reason: 'stagnation_limit_reached', timestamp: new Date().toISOString() });
-      return {
-        study_id: studyId,
-        adapter_name: adapter.name,
-        turns_executed: turnsExecuted,
-        dispatched_runs: dispatchedRuns,
-        checkpoint_evals_dispatched: checkpointEvals,
-        accepted_proposals: acceptedProposals,
-        excess_proposals: excessProposals,
-        stopped_reason: 'stagnation_limit_reached',
-        packets,
-        turns,
-        final_packet: finalPacket,
-      };
     }
 
     if (options.signal?.aborted) {

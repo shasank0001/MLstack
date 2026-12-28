@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { detectAvailableGpuIds } from '@mlstack/engine';
 import {
-  buildStudyStatePacket,
+  computeStudySearchGuidance,
   readStudyAttempt,
   resolveSearchStrategy,
   studyRecoveryStatus,
@@ -34,8 +34,15 @@ export async function handleAutoModeRoutes(
     }
     const studyId = decodeSegment(statusMatch[1]!);
     let liveStudyStatus: string | null = null;
-    let searchGuidance: ReturnType<typeof buildStudyStatePacket>['search_guidance'] | null = null;
+    let searchGuidance: ReturnType<typeof computeStudySearchGuidance>['guidance'] | null = null;
+    let searchGuidanceUnavailable = false;
     let recovery: ReturnType<typeof studyRecoveryStatus> | undefined;
+    let projectedStrategy: string | undefined;
+    const baseStatus = ctx.autoMode.getStatusForStudy(studyId, null);
+    const effectiveStrategy =
+      baseStatus.search_strategy ??
+      ctx.history.getStudyAgentConfig(ctx.project, studyId).limits?.searchStrategy ??
+      'default';
     try {
       ctx.withReadStore(store => {
         const study = store.study(studyId);
@@ -43,9 +50,14 @@ export async function handleAutoModeRoutes(
         if (liveStudyStatus) {
           recovery = studyRecoveryStatus(store, studyId);
           try {
-            searchGuidance = buildStudyStatePacket(store, studyId).search_guidance ?? null;
+            const projected = computeStudySearchGuidance(store, studyId, {
+              searchStrategy: resolveSearchStrategy(effectiveStrategy),
+              verifyEvidence: false,
+            });
+            searchGuidance = projected.guidance;
+            projectedStrategy = projected.strategy;
           } catch {
-            searchGuidance = null;
+            searchGuidanceUnavailable = true;
           }
         }
       });
@@ -57,7 +69,8 @@ export async function handleAutoModeRoutes(
       auto_mode: {
         ...ctx.autoMode.getStatusForStudy(studyId, liveStudyStatus),
         ...(recovery ? { recovery } : {}),
-        ...(searchGuidance ? { search_guidance: searchGuidance } : {}),
+        ...(searchGuidance ? { search_guidance: searchGuidance, search_strategy: projectedStrategy } : {}),
+        ...(searchGuidanceUnavailable ? { search_guidance_unavailable: true } : {}),
       },
     });
     return true;
@@ -120,6 +133,8 @@ function startStudyController(ctx: ProjectRouteContext, studyId: string, body: R
     ? readBinding(ctx.history.db, ctx.project.id, studyId, recoverAttemptId) : undefined;
   const waitOnPause = pinned?.wait_on_pause ?? body.wait_on_pause ?? true;
   const turnTimeoutSec = pinned?.turn_timeout_sec ?? timeout ?? 120;
+  const effectiveSearchStrategy = pinned ? pinned.search_strategy : (searchStrategyName ?? 'default');
+  const effectiveMaxStagnation = pinned ? pinned.max_stagnation : (maxStagnation ?? null);
   const savedConfig = pinned ?? ctx.history.getStudyAgentConfig(ctx.project, studyId);
   const requestedProvider = parseOptionalAgentConfigId(body.provider, 'provider') ?? savedConfig.provider;
   const model = parseOptionalAgentConfigId(body.model, 'model') ?? savedConfig.model;
@@ -127,6 +142,8 @@ function startStudyController(ctx: ProjectRouteContext, studyId: string, body: R
   if (pinned && (requestedProvider !== pinned.provider || model !== pinned.model || effort !== pinned.effort ||
       (timeout !== undefined && timeout !== pinned.turn_timeout_sec) ||
       (body.wait_on_pause !== undefined && body.wait_on_pause !== pinned.wait_on_pause) ||
+      (searchStrategyName !== undefined && searchStrategyName !== pinned.search_strategy) ||
+      (maxStagnation !== undefined && maxStagnation !== pinned.max_stagnation) ||
       (maxTurns !== undefined && maxTurns !== pinned.turn_limit) ||
       (maxTransientRetries !== undefined && maxTransientRetries !== pinned.retry_limit))) {
     conflict('Recovery must use the original provider, model, effort and attempt limits');
@@ -146,7 +163,8 @@ function startStudyController(ctx: ProjectRouteContext, studyId: string, body: R
     verifyRecovery: pinned && (attempt => {
       const current = readBinding(ctx.history.db, ctx.project.id, studyId, attempt.attempt_id);
       if (current.provider !== resolvedAdapter.providerId || current.turn_timeout_sec !== turnTimeoutSec ||
-          current.wait_on_pause !== waitOnPause || current.checkpoint !== pinned.checkpoint) {
+          current.wait_on_pause !== waitOnPause || current.search_strategy !== effectiveSearchStrategy ||
+          current.max_stagnation !== effectiveMaxStagnation || current.checkpoint !== pinned.checkpoint) {
         conflict('Private recovery settings changed while starting the attempt');
       }
       verifyBinding(attempt, current);
@@ -158,15 +176,17 @@ function startStudyController(ctx: ProjectRouteContext, studyId: string, body: R
       }
     }),
     onAttemptProgress: (_progress, attempt) => saveBinding(ctx.history.db, ctx.project.id, attempt, {
-      provider: resolvedAdapter.providerId, model, effort, wait_on_pause: waitOnPause, turn_timeout_sec: turnTimeoutSec,
+      provider: resolvedAdapter.providerId, model, effort, wait_on_pause: waitOnPause,
+      turn_timeout_sec: turnTimeoutSec, search_strategy: effectiveSearchStrategy,
+      max_stagnation: effectiveMaxStagnation,
     }),
     canSchedule: detectAvailableGpuIds().length ? ctx.canSchedule : undefined,
     maxTurns,
     maxTransientRetries,
     turnTimeoutSec,
     waitOnPause,
-    searchStrategy: resolveSearchStrategy(searchStrategyName),
-    maxStagnation: maxStagnation ?? null,
+    searchStrategy: resolveSearchStrategy(effectiveSearchStrategy),
+    maxStagnation: effectiveMaxStagnation,
     model,
     effort,
     providerCapabilityCheck: ctx.providerRegistry.getEnforcementCapability

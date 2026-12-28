@@ -95,6 +95,44 @@ export function computeParetoFrontier(
 }
 
 /**
+ * Compute consecutive non-improving comparable completed runs in the current protocol epoch.
+ * Independent of optional prescriptive search guidance so early-stop rules still trigger
+ * when search guidance is disabled.
+ */
+export function computeStagnationCount(
+  context: Pick<
+    SearchStrategyContext,
+    'study' | 'currentEpoch' | 'studyRuns' | 'runById' | 'epochCompletedAll' | 'bestRun' | 'latest' | 'getPrimaryMetric'
+  >,
+): number {
+  const { study, currentEpoch, studyRuns, runById, epochCompletedAll, bestRun, latest, getPrimaryMetric } = context;
+  const refRun = (bestRun ? runById.get(bestRun.id) : undefined) ?? epochCompletedAll[0]?.run ?? latest;
+  const targetMetric = study.config?.metric ?? refRun?.spec.metric ?? null;
+  const targetDir: 'maximize' | 'minimize' =
+    study.config?.objective?.kind === 'compute_at_quality'
+      ? 'minimize'
+      : study.config?.direction ?? refRun?.spec.direction ?? 'minimize';
+  const epochChrono = studyRuns.filter(
+    r => (r.protocol_epoch ?? 1) === currentEpoch && r.status !== 'proposed' && r.status !== 'approved' && r.status !== 'active',
+  );
+  let bestSoFar: number | null = null;
+  let stagnationCount = 0;
+  for (const r of epochChrono) {
+    const val = r.status === 'completed' && (!targetMetric || r.spec.metric === targetMetric) ? getPrimaryMetric(r) : null;
+    if (val !== null) {
+      const improved = bestSoFar === null || (targetDir === 'maximize' ? val > bestSoFar : val < bestSoFar);
+      if (improved) {
+        bestSoFar = val;
+        stagnationCount = 0;
+      } else {
+        stagnationCount += 1;
+      }
+    }
+  }
+  return stagnationCount;
+}
+
+/**
  * Default branch-aware quality-diversity search guidance strategy.
  * Only flags a parent as a dead branch when it has >= 2 measured regressions,
  * zero improved children, and is not an ancestor of `best_run` (A1).
@@ -112,20 +150,7 @@ export const defaultSearchStrategy: SearchStrategy = {
     const epochChrono = studyRuns.filter(
       r => (r.protocol_epoch ?? 1) === currentEpoch && r.status !== 'proposed' && r.status !== 'approved' && r.status !== 'active',
     );
-    let bestSoFar: number | null = null;
-    let stagnationCount = 0;
-    for (const r of epochChrono) {
-      const val = r.status === 'completed' && (!targetMetric || r.spec.metric === targetMetric) ? getPrimaryMetric(r) : null;
-      if (val !== null) {
-        const improved = bestSoFar === null || (targetDir === 'maximize' ? val > bestSoFar : val < bestSoFar);
-        if (improved) {
-          bestSoFar = val;
-          stagnationCount = 0;
-        } else {
-          stagnationCount += 1;
-        }
-      }
-    }
+    const stagnationCount = computeStagnationCount(context);
 
     const paretoInputs = epochCompletedAll
       .filter(x => !targetMetric || x.run.spec.metric === targetMetric)
