@@ -399,7 +399,9 @@ test('Workbench autosaves only opted-in turns and temporary chats leave no durab
   assert.throws(() => h.thread(p, temp.id));
   const view = h.view(h.thread(p, thread.id));
   assert.deepEqual(view.messages.map(m => m.text), ['hello', 'saved', 'hello', 'Interrupted by restart.']);
-  assert.deepEqual(view.messages[1]!.events.map((e: { textOffset: number }) => e.textOffset), [2, 4]);
+  const reply = view.messages[1]!;
+  assert.ok('events' in reply);
+  assert.deepEqual(reply.events.map((e: { textOffset: number }) => e.textOffset), [2, 4]);
   assert.equal(view.model, 'chosen');
   assert.equal(view.unsaved, false);
   h.db.close();
