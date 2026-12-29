@@ -96,6 +96,14 @@ Start offline harnesses alongside R6. Keep live comparisons and adoption decisio
 
 **Offline validation at `467d7bb`** passed `npm run check` and all 637 tests with zero skips. A disposable Desktop API rehearsal across two mock daemon ports retained limits and preferences. Closing and declining a proposal created no job, and the repeat request was blocked. These checks cover software behavior only. The research memory milestone below remains open.
 
+## Research memory · 29 December 2026
+
+- [x] Save project-wide lessons, hypotheses, constraints, validation observations and failures in a [Desktop research library](docs/memory.md#research-memory-in-desktop). Keep suggestions local until reviewed. Check saved observations against their source and the current study.
+- [x] Offer optional pinned or keyword-based recall in study chat and fresh Auto Mode attempts. Show the exact research block, omissions, attached files and approximate text usage. Recheck the preview before provider calls.
+- [ ] Evaluate the effect of recall on repeated experiments, verified outcomes and compute use after the R6 baseline. Keep recall off for pinned comparisons unless the protocol explicitly includes it.
+
+**Offline verification through `d11bd54`** passed `npm run check`, the production Workbench build and all 720 tests with zero skips. A disposable project with the React composer in jsdom, a Desktop bootstrap stub, the real daemon and a mock provider verified saving a pinned constraint, loading the library, previewing recall and sending one message. The provider received one copy. Auto Mode tests checked the preview before startup and again at the provider call. No live ML outcomes were measured.
+
 ## Architecture improvements
 
 | Order | Change | Acceptance evidence |
@@ -111,7 +119,7 @@ Start offline harnesses alongside R6. Keep live comparisons and adoption decisio
 | --- | --- | --- |
 | R6 · first | Experiment preflight and dry run | Check data access, entry point, GPU and evaluator integrity. Separately approve calibration to verify parameters, metrics and checkpoints. Show runtime and VRAM estimates, uncertainty and remaining budget. |
 | R6 | Compute budgeting | Track GPU-hours by hypothesis, wasted compute, estimated completion and confirmation reserves. Report verified quality change per measured GPU-hour for comparable runs. Use only comparable validation curves for early stopping. |
-| After R6 | Persistent research memory | Search SQLite by hypothesis, result, confidence and conditions. Retain run, protocol and environment references. Distinguish setup failures from negative results and flag evidence invalidated by dataset changes. |
+| After R6 | Research memory qualification | Add confidence filters backed by matched-seed comparisons and richer environment checks. Measure the effect of recall before changing defaults. |
 | After R6 | Explainable recommendations | Show prior evidence, proposed change, expected outcome, alternatives, cost, risks, stopping rule and what would disprove the hypothesis. |
 | After R6 | Reproduction bundles | Export source changes, environment, dataset references, configuration, metrics, checkpoint hashes and evidence. Detect changed artifacts offline. Preview without execution and require normal approval and isolation to reproduce. |
 | R7 | Automated ablation studies | Optionally propose matched-seed comparisons that isolate each change within budget. Show costs and contributions. Require execution approval before running the proposed study. |

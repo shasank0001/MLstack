@@ -1,6 +1,6 @@
 # Preferences, project context and research
 
-MLStack keeps three kinds of knowledge separate: small lasting preferences/context in SQLite (`context.sqlite`), research in ordinary Markdown (`research/**/*.md`), and experiment measurements/artifacts in `ledger.db` + async telemetry sinks (MLflow / Trackio). The preference store uses Node's built-in SQLite with zero memory-framework, embedding, or vector DB dependencies.
+MLStack stores preferences and reviewed [research cards](#research-memory-in-desktop) in local SQLite (`context.sqlite`). Keep long-form research in ordinary Markdown (`research/**/*.md`). Experiment measurements and artifacts remain in the ledger and configured telemetry sinks.
 
 ## Use memory in Desktop
 
@@ -11,6 +11,36 @@ In a conversation for an initialized project, open **Saved preferences** beside 
 - Choose **Forget** and then **Forget preference** to delete an entry. A copy attached in another window or an earlier response quoting the text can still contain the old value.
 
 Saving a preference is an explicit local action. It does not send a message or enable automatic prompt injection in chat or Auto Mode. Only Desktop can use this preference API. Browser, phone and coordinator sessions cannot read or modify it.
+
+## Research memory in Desktop
+
+Open a study conversation or the Automation panel before a fresh start. Choose **Research memory**. Studies in this project share a library. The library lives in the local context database alongside preferences, in a separate table. The ledger remains the source for measured results.
+
+For example, save a **Constraint** called “GPU capacity” with the text “Leave 1 GB of VRAM free for the display.” Pin it. Select **Share pinned**, then **Preview**. You can check the exact text before sending a message or starting the coordinator. Choose **Sharing off** to stop adding research memory to future requests.
+
+### Review and manage cards
+
+- **New lesson**, **New hypothesis** and **New constraint** create manual notes. Choose a distinct title. Editing changes the text and keeps the five most recent previous values. Reopen the library if another window updated the card.
+- **Message suggestions** come from the last 50 user messages in the current chat. Local English rules look for durable statements such as “Remember that…” and “My hypothesis…”. They suggest up to eight excerpts. Review and edit each one before saving. Filtering for secrets, logs and code is imperfect. Keep private information out of shared cards.
+- **Evidence candidates** come from managed validation training runs across the project. The library offers up to 200 candidates and examines up to 500 recent runs per study, starting with the selected study. Search by title, metric, run ID or conditions. Each observation uses the final primary value from verified metric evidence and checks required startup verification. An execution failure gives no conclusion about the hypothesis. Imported, reported, evaluation-only and protected results are excluded.
+- **Pin** gives a card priority when sharing is enabled. Pinning never overrides an evidence exclusion or the context limit. Evidence cards retain their original content. Add an interpretation as a separate lesson.
+- **Forget** deletes the card and its local revision history. Earlier messages, provider records, external backups, Markdown and underlying run evidence remain. A forgotten observation can appear again as a suggestion.
+
+### Choose what to share
+
+Sharing starts off. **Share pinned** includes eligible pins. **Pinned + relevant** also matches words in the current draft, study title and hypothesis against card titles and text. Title matches carry more weight. Auto Mode uses the study title and hypothesis. The local daemon considers up to 64 distinct terms from the first 4,000 characters of the query. It uses no embedding service or additional model calls.
+
+**Preview** shows the exact research block, selection reasons and excluded cards. The 4,000-character budget includes the framing and references. A card must fit in full. The chat preview also lists attached files and estimates text usage at four characters per token. This estimate excludes images, study context, provider instructions, chat history and other provider overhead.
+
+In chat, the preview updates as you type. Switching provider or model resets sharing. In Auto Mode, the choice applies to a fresh attempt. Before each provider call the daemon rebuilds the block and checks it against the preview. If the block changes, refresh the preview before sending or starting again. A changed block during an attempt prevents the next provider call. Recovery resumes without the extra memory. Research sharing grants no additional tool or execution permissions.
+
+Only Desktop can use the research API. The private library, excluded cards and revision history stay out of the recall block. Shared text goes to the selected provider, which can quote it in its response. Avoid adding sensitive material.
+
+### When evidence is excluded
+
+The library rechecks saved run references even when the runs no longer appear in suggestions. Missing or changed evidence, an outdated source protocol epoch, or a mismatch with the target study excludes a card from recall. The comparison uses recorded dataset and split identities, split digests when present, evaluation protocol, metric, direction and platform. It uses the latest completed or failed eligible training run in the current epoch, falling back to a verified adopted baseline when available. Unknown comparison conditions also exclude the card.
+
+These checks cannot detect unrecorded changes to data or installed packages. Matching metadata alone does not establish scientific comparability or confirm a hypothesis. Manual notes have no automatic evidence checks.
 
 ## Save or correct a preference
 
