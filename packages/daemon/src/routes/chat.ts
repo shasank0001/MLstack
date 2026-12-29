@@ -732,22 +732,28 @@ export async function handleChatRoutes(
         onEvent: ev => {
           if (ctx.activeChatTurns.get(key) !== activeTurn || turnController.signal.aborted) return;
           turnEvents.push(ev);
+          const emit = (safeEv: NonNullable<ReturnType<typeof projectEvent>>) => {
+            ctx.broadcastSse(
+              'chat_event',
+              {
+                thread_id: thread,
+                study_id: studyId,
+                source: 'chat',
+                client_id: clientId,
+                turn_id: turnId,
+                mode,
+                sequence: ++sequence,
+                event: safeEv,
+              },
+              { thread, studyId, clientId, interactive: true },
+            );
+          };
+          if (ev.type === 'tool_call' || ev.type === 'tool_result' || ev.type === 'permission') {
+            const flushed = projectEvent({ type: 'message', text: '', timestamp: ev.timestamp }, true);
+            if (flushed) emit(flushed);
+          }
           const safeEv = projectEvent(ev);
-          if (!safeEv) return;
-          ctx.broadcastSse(
-            'chat_event',
-            {
-              thread_id: thread,
-              study_id: studyId,
-              source: 'chat',
-              client_id: clientId,
-              turn_id: turnId,
-              mode,
-              sequence: ++sequence,
-              event: safeEv,
-            },
-            { thread, studyId, clientId, interactive: true },
-          );
+          if (safeEv) emit(safeEv);
         },
       });
     } catch (error) {

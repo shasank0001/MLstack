@@ -19,10 +19,23 @@ export function chatTimeline(message: ChatMessage): ActivityGroup[] {
     if (event.type === 'permission') {
       row = { kind: 'permission', name: event.action ?? 'tool request', allowed: Boolean(event.allowed) };
     } else {
-      const existing = event.callId ? calls.get(event.callId) : undefined;
-      row = existing ?? { kind: 'tool', name: event.name ?? 'Tool', running: message.status === 'running' };
+      const prior = event.callId ? calls.get(event.callId) : undefined;
+      // A new tool_call reusing a callId whose earlier attempt already finished is a retry.
+      const isRetry =
+        event.type === 'tool_call' &&
+        Boolean(prior?.result) &&
+        event.status !== 'failed' &&
+        event.status !== 'completed';
+      const existing = isRetry ? undefined : prior;
+      row = existing ?? {
+        kind: 'tool',
+        name: event.name ?? 'Tool',
+        running: event.type === 'tool_call' && message.status === 'running',
+      };
       if (event.status === 'failed' || event.status === 'completed') row.result = event.status;
-      if (event.type === 'tool_result') row.result ??= 'Result received';
+      if (event.type === 'tool_result') {
+        row.result ??= event.callId && !existing ? 'Result received (call not seen)' : 'Result received';
+      }
       if (row.result) row.running = false;
       if (existing) continue;
       if (event.callId) calls.set(event.callId, row);

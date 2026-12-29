@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createWorkbenchServer } from '../apps/workbench/server/index.js';
-import { createUiEventStream, sanitizeInteractiveTurnResult } from '@mlstack/daemon';
+import { createUiEventStream, sanitizeInteractiveTurnResult, streamAutoModeTurn } from '@mlstack/daemon';
 import {
   acceptScopedChatSseEvent, beginScopedChatTurn, createScopedChatState, finishScopedChatTurn,
   setScopedChatDraft, studyScopeKey,
@@ -164,4 +164,27 @@ test('tool and permission positions refer only to the final visible answer', () 
   assert.deepEqual(result.events.map(e => e.textOffset), [6, 11]);
   assert.doesNotMatch(JSON.stringify(result.events), /Start|Done|private/);
   assert.equal(project('Different answer').events[0]!.textOffset, undefined);
+});
+
+test('streaming flushes buffered non-credential narration before tool calls without leaking split secrets', async () => {
+  const published: Array<{ type: string; text?: string; name?: string }> = [];
+  await streamAutoModeTurn(
+    async emit => {
+      emit({ type: 'message', text: 'Checking ', timestamp });
+      emit({ type: 'message', text: 'split.py', timestamp });
+      emit({ type: 'tool_call', callId: 'c1', name: 'read_file', status: 'in_progress', timestamp });
+      emit({ type: 'message', text: ' Bearer ', timestamp });
+      emit({ type: 'tool_call', callId: 'c2', name: 'search', status: 'in_progress', timestamp });
+      emit({ type: 'message', text: 'secretTok ', timestamp });
+      return { status: 'completed', summary: 'Checking split.py Bearer [redacted]', transcriptRef: null };
+    },
+    ev => published.push(ev),
+  );
+  const firstTool = published.findIndex(e => e.type === 'tool_call' && e.name === 'read_file');
+  const textBeforeFirstTool = published
+    .slice(0, firstTool)
+    .map(e => (e.type === 'message' ? e.text : ''))
+    .join('');
+  assert.equal(textBeforeFirstTool, 'Checking split.py');
+  assert.doesNotMatch(JSON.stringify(published), /secretTok/);
 });

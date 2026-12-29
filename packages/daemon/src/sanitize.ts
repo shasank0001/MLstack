@@ -176,6 +176,10 @@ export async function streamAutoModeTurn(
   try {
     const result = await run(event => {
       if (!project || signal?.aborted) return;
+      if (event.type === 'tool_call' || event.type === 'tool_result' || event.type === 'permission') {
+        const flushed = project({ type: 'message', text: '', timestamp: event.timestamp }, true);
+        if (flushed) publish(flushed);
+      }
       const safe = project(event);
       if (safe) publish(safe);
     });
