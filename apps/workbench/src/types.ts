@@ -1010,6 +1010,7 @@ export interface Registry {
 }
 
 export interface Thread {
+  temporary?: boolean;
   id: string;
   study_id: string | null;
   project_id: string;
@@ -1080,6 +1081,7 @@ export interface WorkspacePaletteContribution {
 }
 
 export type ConversationDraft = {
+  temporary?: boolean;
   draft: string;
   mode: AgentMode;
   pick?: { provider: string; model: string; effort: string };
@@ -1207,6 +1209,7 @@ export interface ChatTurnSendOptions {
 }
 
 export interface ChatPanelProps {
+  temporaryChat?: boolean;
   memory?: PreferenceAccess;
   research?: ResearchAccess;
   researchStudyId?: string;

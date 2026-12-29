@@ -284,6 +284,10 @@ function ActionForm({ dialog, overview, submit, cancel }: {
       {action === 'New thread' && <label>Study<select name="study" defaultValue={study?.id ?? ''}>
         <option value="">Repo / Onboarding</option>{overview?.studies.map(s => <option key={s.id} value={s.id}>{s.title} · {s.id}</option>)}
       </select></label>}
+      {action === 'New thread' && <>
+        <label className="temporary-choice"><input type="checkbox" name="temporary"/> Temporary chat</label>
+        <small>Discuss only. Messages and drafts stay in memory until the server stops. Your provider’s own history settings still apply.</small>
+      </>}
       {['Rename', 'New thread', 'New study'].includes(action) &&
         <label>Title<input required pattern=".*\S.*" maxLength={160} name="title" defaultValue={thread?.title} /></label>}
       {action === 'New study' && <>
@@ -891,7 +895,7 @@ export function VersionA({
     if (action === 'Add project') {
       id = (await post<{ id: string }>('/api/projects', { root: field('root'), confirmed: true })).id;
     } else if (action === 'New thread') {
-      desired = (await post<Item>(path + '/threads', { title: field('title'), study_id: field('study') || null })).id;
+      desired = (await post<Item>(path + '/threads', { title: field('title'), study_id: field('study') || null, ...(data.has('temporary') && { temporary: true }) })).id;
     } else if (action === 'New study') {
       const config = field('config');
       const { study: created } = await post<{ study: Study }>(path + '/studies', {

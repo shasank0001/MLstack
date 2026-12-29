@@ -882,6 +882,7 @@ export default function AgentChat(props: ChatPanelProps) {
               aria-label="Saved preferences" disabled={busy || reading || props.archived} onClick={() => setMemoryOpen(true)}>
               <BookMarked size={15} aria-hidden="true" />
             </button>}
+            {props.temporaryChat ? <span className="muted" title="Temporary chats are read-only and expire when the server stops">Temporary · Discuss</span> :
             <div className="mode-segment" role="group" aria-label="Permission mode" data-mode={mode}>
               {([
                 { id: 'discuss', label: 'Discuss', title: 'Discuss · read only' },
@@ -904,7 +905,7 @@ export default function AgentChat(props: ChatPanelProps) {
                   {opt.label}
                 </button>
               ))}
-            </div>
+            </div>}
 
             {Array.isArray(props.presets?.workflows) && props.presets.workflows.length > 0 && (
               <select

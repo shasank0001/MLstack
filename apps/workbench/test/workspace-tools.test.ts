@@ -66,3 +66,15 @@ test('Chat resumes the last available conversation in the same project and study
   recent.forget('one');
   assert.equal(first(), thread.id);
 });
+
+test('temporary chat drafts never enter tab recovery, including when enabled later', () => {
+  const { window } = new JSDOM('', { url: 'http://localhost/' });
+  const drafts = new WorkspaceDrafts(assert.fail, window.sessionStorage);
+  const key = conversationKey(thread);
+  drafts.set(key, { temporary: true, draft: 'private', mode: 'discuss' });
+  drafts.toggle(true);
+  drafts.set(key, { temporary: true, draft: 'still private', mode: 'discuss' });
+  assert.equal(drafts.hasDraft(key), true);
+  assert.equal(new WorkspaceDrafts(assert.fail, window.sessionStorage).hasDraft(key), false);
+  window.close();
+});

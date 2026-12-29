@@ -351,7 +351,7 @@ export async function handleProjectRoutes(
         if (typeof study !== 'string' || !study.trim()) conflict('Invalid study');
         ctx.withReadStore(store => store.study(study));
       }
-      sendJson(res, 201, ctx.history.create(ctx.project, study, typeof body.title === 'string' ? body.title : 'Conversation'));
+      sendJson(res, 201, ctx.history.create(ctx.project, study, typeof body.title === 'string' ? body.title : 'Conversation', body.temporary === true));
       return true;
     }
     const t = ctx.history.thread(ctx.project, id);

@@ -39,7 +39,7 @@ export class WorkspaceDrafts extends Map<string, Draft> {
       else this.storage.removeItem(optIn);
       this.enabled = enabled;
       if (enabled) {
-        for (const [key, value] of this) this.copies.set(key, value.draft);
+        for (const [key, value] of this) if (!value.temporary) this.copies.set(key, value.draft);
         this.flush();
       } else {
         this.copies.clear();
@@ -55,7 +55,7 @@ export class WorkspaceDrafts extends Map<string, Draft> {
   }
 
   recover(thread: Thread) {
-    if (this.temporary) return false;
+    if (this.temporary || thread.temporary) return false;
     const key = conversationKey(thread);
     const draft = this.copies.get(key);
     if (this.has(key) || draft === undefined || draft === thread.draft) return false;
@@ -65,12 +65,12 @@ export class WorkspaceDrafts extends Map<string, Draft> {
 
   private flush() {
     if (this.enabled && !storeDrafts(this.storage, this.copies)) {
-      this.warn('Draft backup failed. Keep this tab open or save the conversation.');
+      this.warn('Draft backup failed. Keep this tab open to retain unsent text.');
     }
   }
 
   override set(key: string, value: Draft) {
-    if (this.enabled && !this.temporary) {
+    if (this.enabled && !this.temporary && !value.temporary) {
       this.copies.delete(key);
       this.copies.set(key, value.draft);
       this.flush();

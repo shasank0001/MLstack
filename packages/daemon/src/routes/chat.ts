@@ -610,6 +610,7 @@ export async function handleChatRoutes(
             workflow: workflowPreset?.id ?? null,
             profile: profilePreset?.id ?? null,
             review_edits: reviewEdits,
+            autosave: body.autosave === true && !t.temporary,
           },
         )
       : null;

@@ -370,3 +370,33 @@ test('mock Act accepts a pasted JSON spec as a draft without starting a run', as
   assert.deepEqual(proposal, { turn_id: 'draft', name: JSON.parse(prompt).name });
   assert.equal((await api(base + '/status')).runs_count, 0);
 });
+
+test('Workbench autosaves only opted-in turns and temporary chats leave no durable thread', t => {
+  const { root } = fixture(t);
+  let h = new History(root, 'session-token');
+  const p = h.register(root);
+  const thread = h.create(p, null, 'History');
+  const agent = { provider: 'codex', model: 'chosen', effort: 'high' };
+  const start = (target: typeof thread, id: string, mode = 'discuss') =>
+    h.begin(target, id, 'tab', 'hello', mode, [], [], agent, { autosave: true }).turn!;
+  h.finish(h.begin(thread, 'legacy', null, 'private', 'discuss', []).turn!, 'completed', 'old');
+  h.finish(start(thread, 'sent'), 'completed', 'saved');
+  start(thread, 'pending');
+  const before = h.db.prepare('SELECT total_changes()').get();
+  const temp = h.create(p, null, 'Temporary', true);
+  assert.throws(() => start(temp, 'edit', 'act'), /Discuss/);
+  h.finish(start(temp, 'private'), 'completed', 'private');
+  assert.equal(h.view(h.thread(p, temp.id)).messages.length, 2);
+  assert.throws(() => h.edit(temp, 'save', {}));
+  h.edit(temp, 'clear', { confirmed: true });
+  assert.throws(() => start(temp, 'private'), /cleared/);
+  assert.deepEqual(h.db.prepare('SELECT total_changes()').get(), before);
+  h.db.close();
+  h = new History(root, 'session-token');
+  assert.throws(() => h.thread(p, temp.id));
+  const view = h.view(h.thread(p, thread.id));
+  assert.deepEqual(view.messages.map(m => m.text), ['hello', 'saved', 'hello', 'Interrupted by restart.']);
+  assert.equal(view.model, 'chosen');
+  assert.equal(view.unsaved, false);
+  h.db.close();
+});

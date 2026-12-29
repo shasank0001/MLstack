@@ -1,7 +1,7 @@
 import { ActivityContext } from './workspace-tools.js';
 import { AdaptiveNavigation, useAdaptiveNavigation } from './AdaptiveNavigation.js';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Bell, BellOff, GitBranch, Plus, RefreshCw, Save, X } from 'lucide-react';
+import { Bell, BellOff, GitBranch, Plus, RefreshCw, X } from 'lucide-react';
 import { VersionA } from './VersionA.js';
 import { getResolvedApiBaseUrl, projectApi, request, RequestError } from './api.js';
 import { OpenInIdeButton } from './components/OpenInIdeButton.js';
@@ -308,7 +308,7 @@ function WorkspaceStage({
   } = api;
 
   const local = thread && drafts ? drafts.get(key) : undefined;
-  const [unsaved, setUnsaved] = useState(Boolean(thread && (thread.unsaved || local)));
+  const [unsaved, setUnsaved] = useState(Boolean(thread?.unsaved));
   const [remoteBusy, setRemoteBusy] = useState(
     Boolean(thread && ((pending?.has(key) ?? false) || thread.messages.some(m => m.status === 'running'))),
   );
@@ -710,7 +710,7 @@ function WorkspaceStage({
   const rememberConversationPick = useCallback((provider: string, model: string, effort: string) => {
     if (!drafts || !thread) return;
     const current = drafts.get(key) ?? { draft: thread.draft, mode: thread.mode };
-    drafts.set(key, { ...current, pick: { provider, model, effort } });
+    drafts.set(key, { ...current, temporary: thread.temporary, pick: { provider, model, effort } });
   }, [drafts, key, thread]);
 
   const handleProviderChange = useCallback(
@@ -729,7 +729,6 @@ function WorkspaceStage({
       setSelectedProvider(nextProvider);
       setSelectedModel(recalled.model);
       setSelectedEffort(recalled.effort);
-      setUnsaved(true);
     },
     [selectedModel, selectedEffort, rememberConversationPick],
   );
@@ -834,7 +833,6 @@ function WorkspaceStage({
         defaultProviderRef.current,
         { model: nextModel, effort: nextEffort },
       );
-      setUnsaved(true);
     },
     [agentConfig, selectedEffort, rememberConversationPick],
   );
@@ -849,7 +847,6 @@ function WorkspaceStage({
         defaultProviderRef.current,
         { model: selectedModel, effort: nextEffort },
       );
-      setUnsaved(true);
     },
     [selectedModel, rememberConversationPick],
   );
@@ -1216,7 +1213,7 @@ function WorkspaceStage({
     if (!guard.isCurrent() || (pending.has(key) && !remoteBusy)) return;
     if (conversationKey(view) !== key) return;
     setRemoteBusy(pending.has(key) || view.messages.some(m => m.status === 'running'));
-    setUnsaved(view.unsaved || drafts.has(key));
+    setUnsaved(view.unsaved);
     setChatState(prev => ({ ...prev, messagesByScope: { [scope]: view.messages } }));
   }, [api, thread, scope, drafts, key, pending, remoteBusy]);
 
@@ -1456,7 +1453,6 @@ function WorkspaceStage({
     if (originStudyId !== selectedStudyId || pending.has(key)) return false;
     const originScope = studyScopeKey(originStudyId);
     epochGuardRef.current.invalidate('history');
-    setUnsaved(true);
     const turnId = createTurnId();
     const controller = new AbortController();
     pending.set(key, { turnId, controller });
@@ -1489,6 +1485,7 @@ function WorkspaceStage({
         recall: options?.recall,
         workflow: options?.workflow ?? null,
         profile: options?.profile ?? null,
+        autosave: !temporary && !thread.temporary,
         reviewEdits: Boolean(getDesktopBridge()?.getBootstrap) && !remoteMonitor && chatMode !== 'discuss',
         attachments,
         signal: controller.signal,
@@ -1567,8 +1564,7 @@ function WorkspaceStage({
   const currentChatMessages = chatState.messagesByScope[currentScope] ?? [];
   const currentChatDraft = chatState.draftByScope[currentScope] ?? '';
   function updateDraft(text: string) {
-    drafts?.set(key, { ...drafts.get(key), draft: text, mode: chatMode });
-    setUnsaved(true);
+    drafts?.set(key, { ...drafts.get(key), temporary: thread?.temporary, draft: text, mode: chatMode });
     setChatState(prev => setScopedChatDraft(prev, currentScope, text));
   }
   const currentLiveChatEvents = chatState.liveEventsByScope[currentScope] ?? [];
@@ -2243,30 +2239,6 @@ function WorkspaceStage({
     );
   }
 
-  const save = thread ? (
-    <button className="save-conversation" aria-label="Save conversation" title="Save conversation"
-      type="button"
-      disabled={temporary || currentChatBusy || remoteBusy || busy}
-      onClick={() => void runAction('Conversation saved.', async () => {
-        const saving = drafts?.get(key);
-        await request(api.prefix + '/threads/' + thread.id + '/save', {
-          method: 'POST',
-          body: JSON.stringify({
-            draft: currentChatDraft,
-            mode: chatMode,
-            provider: selectedProvider || null,
-            model: selectedModel || null,
-            effort: selectedEffort || null,
-          }),
-        });
-        if (drafts?.get(key) === saving) drafts?.delete(key);
-        await sync();
-      })}
-    >
-      <Save size={15} aria-hidden="true"/><span>Save conversation</span>
-    </button>
-  ) : null;
-
   const links = [...new Set(currentChatMessages.flatMap(m => m.evidence ?? []))];
   return (
     <div className="app-shell" ref={shell}>
@@ -2293,7 +2265,7 @@ function WorkspaceStage({
                 state={connectionState}
                 onReconnectNow={handleReconnectNow}
               />
-              <small className="save-state">{thread?.archived ? 'Archived' : temporary ? 'Temporary' : unsaved ? 'Unsaved' : 'Saved'}</small>
+              <small className="save-state">{thread?.archived ? 'Archived' : temporary || thread?.temporary ? 'Temporary' : currentChatBusy || remoteBusy ? 'Sending…' : unsaved ? 'In memory' : 'Saved'}</small>
             </span>
             <OpenInIdeButton
               projectRoot={resolvedProjectRoot}
@@ -2310,7 +2282,6 @@ function WorkspaceStage({
                 {notificationsEnabled ? <Bell size={15} aria-hidden="true" /> : <BellOff size={15} aria-hidden="true" />}
               </button>
             )}
-            {save}
           </div>
         </header>
         {workspaceNav}
@@ -2351,6 +2322,7 @@ function WorkspaceStage({
                 } : undefined}
                 onboarding={!selectedStudyId}
                 workspace
+                temporaryChat={thread?.temporary}
                 archived={Boolean(thread?.archived)}
                 checkConnection={api.checkAgent}
                 onVerifyProvider={handleVerifyProvider}
@@ -2386,8 +2358,7 @@ function WorkspaceStage({
                 acpDetail={health?.acp_detail ?? 'Connecting...'}
                 mode={chatMode}
                 onModeChange={mode => {
-                  drafts?.set(key, { ...drafts.get(key), draft: currentChatDraft, mode });
-                  setUnsaved(true);
+                  drafts?.set(key, { ...drafts.get(key), temporary: thread?.temporary, draft: currentChatDraft, mode });
                   setModes(prev => ({ ...prev, [currentScope]: mode }));
                 }}
                 messages={currentChatMessages}

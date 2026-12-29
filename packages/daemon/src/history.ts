@@ -76,6 +76,7 @@ export interface HistoryTurnOptionsMeta {
   workflow?: string | null;
   profile?: string | null;
   review_edits?: boolean;
+  autosave?: boolean;
 }
 
 export interface HistoryAgentSelectionMeta {
@@ -84,6 +85,7 @@ export interface HistoryAgentSelectionMeta {
   effort: string | null;
 }
 interface Thread {
+  temporary?: boolean;
   id: string; project_id: string; study_id: string | null; title: string;
   archived: number; draft: string; mode: string;
   provider?: string | null; model?: string | null; effort?: string | null;
@@ -224,6 +226,7 @@ export class History {
   readonly warning?: string;
   readonly file?: string;
   readonly storageStatus: StorageStatus;
+  private temporaryThreads = new Map<string, { thread: Thread; cleared: Set<string> }>();
   private cache = new Map<string, Turn[]>();
   private readonly getSecrets: () => readonly string[];
 
@@ -298,16 +301,24 @@ export class History {
   }
 
   threads(p: Project) {
-    return this.db.prepare('SELECT * FROM threads WHERE project_id=? ORDER BY id IS (SELECT last_thread FROM projects WHERE id=threads.project_id) DESC,updated DESC,rowid DESC')
+    const stored = this.db.prepare('SELECT * FROM threads WHERE project_id=? ORDER BY id IS (SELECT last_thread FROM projects WHERE id=threads.project_id) DESC,updated DESC,rowid DESC')
       .all(p.id) as unknown as Thread[];
+    const temporary = [...this.temporaryThreads.values()].map(item => item.thread).filter(t => t.project_id === p.id);
+    return [...stored, ...temporary];
   }
 
   thread(p: Project, id: unknown) {
     return this.threads(p).find(t => t.id === id) ?? conflict('Unknown thread in this project');
   }
 
-  create(p: Project, study: string | null, title: string) {
+  create(p: Project, study: string | null, title: string, temporary = false): Thread {
     const id = randomUUID();
+    if (temporary) {
+      const thread = { id, project_id: p.id, study_id: study, title: this.clean(title).slice(0, 160),
+        archived: 0, draft: '', mode: 'discuss', temporary: true };
+      this.temporaryThreads.set(id, { thread, cleared: new Set() });
+      return thread;
+    }
     this.db.prepare('INSERT INTO threads(id,project_id,study_id,title) VALUES(?,?,?,?)')
       .run(id, p.id, study, this.clean(title).slice(0, 160));
     this.remember(id);
@@ -355,7 +366,8 @@ export class History {
   ) {
     if (this.clean(id) !== id) conflict('Invalid request ID');
     const rows = this.turns(t.id);
-    if (this.db.prepare('SELECT 1 FROM cleared WHERE thread=? AND id=?').get(t.id, id))
+    if (t.temporary && mode !== 'discuss') conflict('Temporary chats only support Discuss');
+    if (this.temporaryThreads.get(t.id)?.cleared.has(id) || this.db.prepare('SELECT 1 FROM cleared WHERE thread=? AND id=?').get(t.id, id))
       conflict('This request was cleared');
     // Strictly project metadata only; never persist binary bytes, base64, or attachment content.
     const meta: HistoryAttachmentMeta[] = attachments && attachments.length > 0
@@ -375,11 +387,12 @@ export class History {
         }
       : null;
     const normalizedOptions: HistoryTurnOptionsMeta | null =
-      turnOptions && (turnOptions.workflow || turnOptions.profile || turnOptions.review_edits)
+      turnOptions && (turnOptions.workflow || turnOptions.profile || turnOptions.review_edits || turnOptions.autosave)
         ? {
             workflow: turnOptions.workflow ?? null,
             profile: turnOptions.profile ?? null,
             review_edits: Boolean(turnOptions.review_edits),
+            ...(turnOptions.autosave && { autosave: true }),
           }
         : null;
     const digestPayload: unknown[] = [client, mode, prompt];
@@ -404,9 +417,18 @@ export class History {
         : JSON.stringify(runs.slice(0, 8));
     const turn = { thread: t.id, id, digest, mode, prompt: this.clean(prompt), answer: '', status: 'running',
       timestamp: new Date().toISOString(), position: (rows.at(-1)?.position ?? -1) + 1, saved: 0, evidence: initialEvidence };
-    if (mode !== 'discuss') {
-      this.remember(t.id);
-      this.persist(turn);
+    // The Workbench requests local history explicitly. Bare Discuss calls remain read-only.
+    if (!t.temporary && (mode !== 'discuss' || turnOptions?.autosave)) {
+      this.db.exec('BEGIN');
+      try {
+        this.remember(t.id);
+        this.persist(turn);
+        if (turnOptions?.autosave && normalizedAgent) {
+          this.db.prepare(`UPDATE threads SET draft='', mode=?, provider=?, model=?, effort=?, updated=CURRENT_TIMESTAMP WHERE id=?`)
+            .run(mode, normalizedAgent.provider, normalizedAgent.model, normalizedAgent.effort, t.id);
+        }
+        this.db.exec('COMMIT');
+      } catch (error) { this.db.exec('ROLLBACK'); throw error; }
     }
     rows.push(turn);
     return { turn };
@@ -457,6 +479,18 @@ export class History {
   edit(t: Thread, action: string, body: Record<string, unknown>) {
     const rows = this.turns(t.id);
     if (rows.some(r => r.status === 'running')) conflict('Thread busy');
+    if (t.temporary) {
+      const session = this.temporaryThreads.get(t.id)!;
+      if (action === 'clear' && body.confirmed === true) {
+        for (const row of rows) session.cleared.add(row.id);
+        this.cache.delete(t.id);
+      } else if (action === 'rename' && typeof body.title === 'string' && body.title.trim()) {
+        session.thread.title = this.clean(body.title.trim()).slice(0, 160);
+      } else if (action === 'archive') {
+        session.thread.archived = body.archived === false ? 0 : 1;
+      } else conflict('Invalid temporary chat operation');
+      return;
+    }
     const cleanOpt = (raw: unknown, prev: string | null | undefined): string | null => {
       if (raw === undefined) return prev ?? null;
       if (raw === null || raw === '') return null;
@@ -550,7 +584,10 @@ export class History {
   }
 
   forget(p: Project) {
-    for (const t of this.threads(p)) this.cache.delete(t.id);
+    for (const t of this.threads(p)) {
+      this.cache.delete(t.id);
+      this.temporaryThreads.delete(t.id);
+    }
     this.db.prepare('DELETE FROM projects WHERE id=?').run(p.id);
   }
 }
