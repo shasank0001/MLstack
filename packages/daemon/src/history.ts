@@ -221,12 +221,16 @@ function open(file: string) {
   }
 }
 
+const MAX_TEMPORARY_THREADS_PER_PROJECT = 32;
+const MAX_TEMPORARY_THREADS_TOTAL = 128;
+
 export class History {
   readonly db: DatabaseSync;
   readonly warning?: string;
   readonly file?: string;
   readonly storageStatus: StorageStatus;
-  private temporaryThreads = new Map<string, { thread: Thread; cleared: Set<string> }>();
+  private temporaryThreads = new Map<string, { thread: Thread; cleared: Set<string>; seq: number }>();
+  private temporarySeq = 0;
   private cache = new Map<string, Turn[]>();
   private readonly getSecrets: () => readonly string[];
 
@@ -303,8 +307,12 @@ export class History {
   threads(p: Project) {
     const stored = this.db.prepare('SELECT * FROM threads WHERE project_id=? ORDER BY id IS (SELECT last_thread FROM projects WHERE id=threads.project_id) DESC,updated DESC,rowid DESC')
       .all(p.id) as unknown as Thread[];
-    const temporary = [...this.temporaryThreads.values()].map(item => item.thread).filter(t => t.project_id === p.id);
-    return [...stored, ...temporary];
+    const temporary = [...this.temporaryThreads.values()]
+      .filter(item => item.thread.project_id === p.id)
+      .sort((a, b) => b.seq - a.seq);
+    const activeTemporary = temporary.filter(item => !item.thread.archived).map(item => item.thread);
+    const archivedTemporary = temporary.filter(item => item.thread.archived).map(item => item.thread);
+    return [...activeTemporary, ...stored, ...archivedTemporary];
   }
 
   thread(p: Project, id: unknown) {
@@ -313,14 +321,22 @@ export class History {
 
   create(p: Project, study: string | null, title: string, temporary = false): Thread {
     const id = randomUUID();
+    const cleanTitle = this.clean(title).trim().slice(0, 160) || 'Conversation';
     if (temporary) {
-      const thread = { id, project_id: p.id, study_id: study, title: this.clean(title).slice(0, 160),
+      let projectCount = 0;
+      for (const item of this.temporaryThreads.values()) {
+        if (item.thread.project_id === p.id) projectCount += 1;
+      }
+      if (projectCount >= MAX_TEMPORARY_THREADS_PER_PROJECT || this.temporaryThreads.size >= MAX_TEMPORARY_THREADS_TOTAL) {
+        conflict('Too many temporary chats open. Close or restart to clear older temporary chats.');
+      }
+      const thread = { id, project_id: p.id, study_id: study, title: cleanTitle,
         archived: 0, draft: '', mode: 'discuss', temporary: true };
-      this.temporaryThreads.set(id, { thread, cleared: new Set() });
+      this.temporaryThreads.set(id, { thread, cleared: new Set(), seq: ++this.temporarySeq });
       return thread;
     }
     this.db.prepare('INSERT INTO threads(id,project_id,study_id,title) VALUES(?,?,?,?)')
-      .run(id, p.id, study, this.clean(title).slice(0, 160));
+      .run(id, p.id, study, cleanTitle);
     this.remember(id);
     return this.thread(p, id);
   }
@@ -340,7 +356,7 @@ export class History {
 
   view(t: Thread) {
     const turns = this.turns(t.id);
-    return { ...t, unsaved: turns.some(r => !r.saved), messages: turns.flatMap(r => {
+    return { ...t, unsaved: !t.temporary && turns.some(r => !r.saved), messages: turns.flatMap(r => {
       const common = { mode: r.mode, timestamp: r.timestamp };
       const refs = JSON.parse(r.evidence);
       const evidence = Array.isArray(refs) ? refs : refs.runs;
@@ -430,6 +446,10 @@ export class History {
         this.db.exec('COMMIT');
       } catch (error) { this.db.exec('ROLLBACK'); throw error; }
     }
+    if (t.temporary) {
+      const session = this.temporaryThreads.get(t.id);
+      if (session) session.seq = ++this.temporarySeq;
+    }
     rows.push(turn);
     return { turn };
   }
@@ -495,6 +515,7 @@ export class History {
       } else if (action === 'archive') {
         session.thread.archived = body.archived === false ? 0 : 1;
       } else conflict('Invalid temporary chat operation');
+      session.seq = ++this.temporarySeq;
       return;
     }
     const cleanOpt = (raw: unknown, prev: string | null | undefined): string | null => {

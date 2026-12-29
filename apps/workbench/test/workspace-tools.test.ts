@@ -78,3 +78,12 @@ test('temporary chat drafts never enter tab recovery, including when enabled lat
   assert.equal(new WorkspaceDrafts(assert.fail, window.sessionStorage).hasDraft(key), false);
   window.close();
 });
+
+test('RecentConversations falls back to stored threads when a temporary thread vanishes after restart', () => {
+  const recent = new RecentConversations();
+  const temp = { ...thread, id: 'temp-1', temporary: true };
+  recent.visit(temp);
+  assert.equal(recent.forStudy('one', 's', [thread, temp])[0]?.id, 'temp-1');
+  // After restart, server only returns stored threads.
+  assert.equal(recent.forStudy('one', 's', [thread])[0]?.id, thread.id);
+});

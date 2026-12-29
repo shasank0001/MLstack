@@ -406,3 +406,37 @@ test('Workbench autosaves only opted-in turns and temporary chats leave no durab
   assert.equal(view.unsaved, false);
   h.db.close();
 });
+
+test('temporary threads sort newest-first, keep attachment metadata off disk, normalize empty titles, and stay bounded', t => {
+  const { root } = fixture(t);
+  const h = new History(root, 'session-token');
+  t.after(() => h.db.close());
+  const p = h.register(root);
+  const stored = h.create(p, null, 'Stored');
+  const before = h.db.prepare('SELECT total_changes()').get();
+
+  const tempA = h.create(p, null, '   ', true);
+  assert.equal(tempA.title, 'Conversation');
+  const tempB = h.create(p, null, 'Second temp', true);
+  assert.deepEqual(h.threads(p).map(item => item.id), [tempB.id, tempA.id, stored.id]);
+
+  const att = [{ name: 'notes.md', mime_type: 'text/markdown', kind: 'text' as const, size_bytes: 12, sha256: 'abc123' }];
+  const turn = h.begin(tempA, 'att-1', 'tab', 'check file', 'discuss', [], att, undefined, { autosave: true }).turn!;
+  h.finish(turn, 'completed', 'checked');
+  const tempView = h.view(h.thread(p, tempA.id));
+  assert.equal(tempView.unsaved, false);
+  const userMsg = tempView.messages[0]!;
+  assert.ok('attachments' in userMsg && userMsg.attachments?.[0]?.name === 'notes.md');
+  assert.deepEqual(h.threads(p).map(item => item.id), [tempA.id, tempB.id, stored.id]);
+
+  h.edit(tempA, 'archive', { archived: true });
+  assert.deepEqual(h.threads(p).map(item => item.id), [tempB.id, stored.id, tempA.id]);
+
+  for (let i = 2; i < 32; i++) h.create(p, null, `Temp ${i}`, true);
+  assert.throws(() => h.create(p, null, 'Overflow', true), /Too many temporary chats/);
+  assert.deepEqual(h.db.prepare('SELECT total_changes()').get(), before);
+
+  h.forget(p);
+  const p2 = h.register(root);
+  assert.equal(h.threads(p2).length, 0);
+});
