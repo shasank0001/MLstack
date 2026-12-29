@@ -5,7 +5,7 @@ import {
   AssistantRuntimeProvider, ThreadPrimitive, useAuiState, useExternalStoreRuntime,
   type ThreadMessageLike,
 } from '@assistant-ui/react';
-import { Bot, BookMarked, ChevronDown, FileText, Paperclip, ShieldAlert, ShieldCheck, Wrench, X } from 'lucide-react';
+import { Bot, BookMarked, Terminal, ChevronDown, FileText, Paperclip, ShieldAlert, ShieldCheck, Wrench, X } from 'lucide-react';
 import type {
   ChatAttachmentInput,
   ChatAttachmentMeta,
@@ -13,6 +13,7 @@ import type {
   ChatProposal,
   ChatPanelProps,
 } from '../types.js';
+import { chatTimeline, type ActivityGroup } from '../chat-timeline.js';
 import { reviewText } from '../approval-review.js';
 import { ConversationFind } from './ConversationFind.js';
 import { ConfirmModal } from './ConfirmModal.js';
@@ -156,26 +157,10 @@ export function toThreadMessage(message: ChatMessage): ThreadMessageLike {
   const { id, role, timestamp, status, mode, text, attachments } = message;
   const base = { id, role, createdAt: new Date(timestamp) };
   if (role === 'user') return { ...base, content: text, metadata: { custom: { mode, attachments: attachments ?? [] } } };
-  const calls = new Map<string, { type: 'tool-call'; toolCallId: string; toolName: string; result?: string }>();
-  const decisions: Array<{ allowed: boolean; label: string }> = [];
-  for (const event of message.events ?? []) {
-    if (event.type === 'permission') {
-      decisions.push({
-        allowed: Boolean(event.allowed),
-        label: `${event.allowed ? 'Allowed' : 'Denied'} · ${event.action}`,
-      });
-    } else if (event.type === 'tool_call' || event.type === 'tool_result') {
-      const key = event.callId ?? `anonymous-${calls.size}`;
-      const call = calls.get(key) ?? { type: 'tool-call', toolCallId: key, toolName: event.name ?? 'Tool' };
-      if (event.type === 'tool_result') call.result = 'Result received';
-      else if (event.status === 'failed' || event.status === 'completed') call.result = event.status;
-      calls.set(key, call);
-    }
-  }
   return {
     ...base,
-    content: [...calls.values(), { type: 'text', text }],
-    metadata: { custom: { mode, decisions, status, proposal: message.proposal } },
+    content: [{ type: 'text', text }],
+    metadata: { custom: { mode, groups: chatTimeline(message), status, proposal: message.proposal } },
     status: status === 'running' ? { type: 'running' }
       : status === 'cancelled' ? { type: 'incomplete', reason: 'cancelled' }
       : status === 'failed' || status === 'timeout' ? { type: 'incomplete', reason: 'error', error: text }
@@ -311,14 +296,7 @@ function Message() {
   const proposal = custom.proposal as ChatProposal | undefined;
   const user = message.role === 'user';
   const text = message.content.map(part => part.type === 'text' ? part.text : '').join('');
-  const toolRows = message.content.flatMap(part => part.type === 'tool-call'
-    ? [{ kind: 'tool' as const, running: !part.result && custom.status === 'running', label: `${part.toolName} · ${part.result ?? (custom.status === 'running' ? 'Working…' : 'No result')}` }] : []);
-  const decisionRows = ((custom.decisions as Array<{ allowed: boolean; label: string } | string> | undefined) ?? []).map(item =>
-    typeof item === 'string'
-      ? { kind: 'permission' as const, running: false, allowed: !item.startsWith('Denied'), label: item }
-      : { kind: 'permission' as const, running: false, allowed: item.allowed, label: item.label },
-  );
-  const activity = [...toolRows, ...decisionRows];
+  const groups = (custom.groups ?? []) as ActivityGroup[];
   const attachments = (custom.attachments as ChatAttachmentMeta[] | undefined) ?? [];
   const createdAt = message.createdAt instanceof Date ? message.createdAt : undefined;
   const hoverTime = formatHoverTimestamp(createdAt);
@@ -345,35 +323,39 @@ function Message() {
     </article>;
   }
   return <article className="answer">
-    {activity.length > 0 && (
-      <Disclosure
-        label={
-          <ActivityShimmerOverlay active={isRunning}>
-            {`Tool activity (${activity.length})`}
-          </ActivityShimmerOverlay>
-        }
-      >
-        <div className="activity-list">
-          {activity.map((item, index) => (
-            <div key={index} className="activity-item">
-              {item.kind === 'tool' ? (
-                <Wrench size={12} aria-hidden="true" />
-              ) : item.allowed ? (
-                <ShieldCheck size={12} aria-hidden="true" />
-              ) : (
-                <ShieldAlert size={12} aria-hidden="true" />
-              )}
-              <ActivityShimmerOverlay active={item.running}>
-                <span>{item.label}</span>
+    {groups.map(({ offset, rows }, i) => {
+      const segment = text.slice(groups[i - 1]?.offset ?? 0, offset);
+      const tools = rows.filter(row => row.kind === 'tool');
+      const active = tools.some(row => row.running);
+      const blocked = rows.filter(row => row.kind === 'permission' && !row.allowed).length;
+      const failures = tools.filter(row => row.result === 'failed').length;
+      const summary = tools.length === 0 ? `${rows.length} permission ${rows.length === 1 ? 'decision' : 'decisions'}`
+        : tools.length === 1 ? tools[0]!.name.replaceAll('_', ' ')
+        : tools.every(row => row.name === 'execute') ? `${active ? 'Running' : 'Ran'} ${tools.length} commands`
+        : `${tools.length} tool calls`;
+      return <div key={i} className="turn-step">
+        {segment.trim() && <div className="answer-body"><RichText text={segment}/></div>}
+        <Disclosure label={<ActivityShimmerOverlay active={active}>
+          <Terminal size={14} aria-hidden="true"/> {summary}
+          {active && ' · Working…'}
+          {failures > 0 && <span className="activity-warning"> · {failures} failed</span>}
+          {blocked > 0 && <span className="activity-warning"> · {blocked} denied</span>}
+        </ActivityShimmerOverlay>}>
+          <div className="activity-list">
+            {rows.map((row, index) => <div key={index} className="activity-item">
+              {row.kind === 'tool' ? <Wrench size={12} aria-hidden="true"/> :
+                row.allowed ? <ShieldCheck size={12} aria-hidden="true"/> : <ShieldAlert size={12} aria-hidden="true"/>}
+              <ActivityShimmerOverlay active={row.kind === 'tool' && row.running}>
+                {row.kind === 'tool' ? `${row.name} · ${row.result ?? (row.running ? 'Working…' : 'No result')}`
+                  : `${row.allowed ? 'Allowed' : 'Denied'} · ${row.name}`}
               </ActivityShimmerOverlay>
-            </div>
-          ))}
-        </div>
-      </Disclosure>
-    )}
-    <div className="answer-body">
-      <RichText text={text} />
-    </div>
+            </div>)}
+          </div>
+        </Disclosure>
+      </div>;
+    })}
+    {text.slice(groups.at(-1)?.offset ?? 0).trim() &&
+      <div className="answer-body"><RichText text={text.slice(groups.at(-1)?.offset ?? 0)}/></div>}
     {proposal && custom.mode === 'act' && <ProposalCard proposal={proposal} text={text}/>}
     <div className="answer-meta">
       <span className="mode-tag">{String(custom.mode)}</span>

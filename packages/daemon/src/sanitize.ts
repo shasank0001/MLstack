@@ -6,12 +6,13 @@ import { sanitizePublicLogText, sanitizePublicSecrets } from '@mlstack/cli';
  * Sanitized turn event safe to expose to the local Web UI API and SSE streams.
  * Excludes hidden reasoning (`thought`), raw tool payloads (`input`/`output`), and raw status `detail`.
  */
-export type SafeUiTurnEvent =
+export type SafeUiTurnEvent = { textOffset?: number } & (
   | { type: 'message'; text: string; timestamp: string }
   | { type: 'tool_call'; callId?: string; name: string; status?: string; timestamp: string }
   | { type: 'tool_result'; callId?: string; name?: string; timestamp: string }
   | { type: 'permission'; requestId?: string | number; action: string; allowed: boolean; reason: string; timestamp: string }
-  | { type: 'status'; state: string; timestamp: string };
+  | { type: 'status'; state: string; timestamp: string }
+);
 
 const SAFE_TURN_FAILURE_SUMMARIES: Record<'failed' | 'timeout' | 'cancelled', string> = {
   failed: 'Agent turn failed due to an agent process or protocol error.',
@@ -207,11 +208,26 @@ export function sanitizeInteractiveTurnResult(
 } {
   const events = result.events ?? fallbackEvents;
   // Never return a second, chunk-split copy of the visible text.
-  const safeEvents = sanitizeUiTurnEvents(events.filter(event => event.type !== 'message'));
   const safeSummary =
     result.status === 'failed' || result.status === 'timeout' || result.status === 'cancelled'
       ? SAFE_TURN_FAILURE_SUMMARIES[result.status]
       : publicText(result.summary);
+  // Only index a stream that matches the authoritative, already redacted answer.
+  // Missing or rewritten streams keep the legacy grouped display.
+  const stream = events.map(e => e.type === 'message' ? e.text : '').join('');
+  const aligned = stream.length > 0 && stream.trim() === safeSummary;
+  let offset = stream.trimStart().length - stream.length;
+  const safeEvents: SafeUiTurnEvent[] = [];
+  for (const event of events) {
+    if (event.type === 'message') {
+      offset += event.text.length;
+      continue;
+    }
+    const safe = sanitizeUiTurnEvent(event);
+    if (!safe) continue;
+    if (aligned && safe.type !== 'status') safe.textOffset = Math.min(safeSummary.length, Math.max(0, offset));
+    safeEvents.push(safe);
+  }
   return {
     result: {
       summary: safeSummary,

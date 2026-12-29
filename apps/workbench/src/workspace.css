@@ -4160,3 +4160,15 @@
 .research-recall small { color: var(--text-secondary); }
 .research-preview { overflow-wrap: anywhere; }
 .research-preview pre { max-height: 32vh; overflow: auto; white-space: pre-wrap; font-size: 12px; }
+
+.version-a .conversation .turn-step { margin-block: 12px; }
+.version-a .conversation .turn-step .answer-body { margin-bottom: 12px; }
+.version-a .conversation .activity-trigger {
+  font: inherit;
+  font-size: 0.94em;
+  color: var(--text-secondary);
+  height: auto;
+  min-height: 26px;
+}
+.version-a .conversation .activity-trigger svg { vertical-align: middle; }
+.version-a .conversation .activity-warning { color: var(--warn-text); }

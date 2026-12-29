@@ -380,7 +380,10 @@ test('Workbench autosaves only opted-in turns and temporary chats leave no durab
   const start = (target: typeof thread, id: string, mode = 'discuss') =>
     h.begin(target, id, 'tab', 'hello', mode, [], [], agent, { autosave: true }).turn!;
   h.finish(h.begin(thread, 'legacy', null, 'private', 'discuss', []).turn!, 'completed', 'old');
-  h.finish(start(thread, 'sent'), 'completed', 'saved');
+  h.finish(start(thread, 'sent'), 'completed', 'saved', [
+    { type: 'tool_call', name: 'read', textOffset: 2, timestamp: 'now' },
+    { type: 'permission', action: 'edit', allowed: false, reason: 'host', textOffset: 4, timestamp: 'now' },
+  ]);
   start(thread, 'pending');
   const before = h.db.prepare('SELECT total_changes()').get();
   const temp = h.create(p, null, 'Temporary', true);
@@ -396,6 +399,7 @@ test('Workbench autosaves only opted-in turns and temporary chats leave no durab
   assert.throws(() => h.thread(p, temp.id));
   const view = h.view(h.thread(p, thread.id));
   assert.deepEqual(view.messages.map(m => m.text), ['hello', 'saved', 'hello', 'Interrupted by restart.']);
+  assert.deepEqual(view.messages[1]!.events.map((e: { textOffset: number }) => e.textOffset), [2, 4]);
   assert.equal(view.model, 'chosen');
   assert.equal(view.unsaved, false);
   h.db.close();

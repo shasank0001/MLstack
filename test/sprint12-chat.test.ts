@@ -151,3 +151,17 @@ test('ambiguous permission option IDs and labels never grant a persistent or ref
   assert.equal(pickPermissionOptionId([persistent, { optionId: 'allow_once', kind: 'allow_once' }], true), null);
   assert.equal(pickPermissionOptionId([{ optionId: 'yes', kind: 'allow_once' }], true), 'yes');
 });
+
+test('tool and permission positions refer only to the final visible answer', () => {
+  const events = [
+    { type: 'message' as const, text: '  Start.', timestamp },
+    { type: 'tool_call' as const, callId: 'private', name: 'read', input: 'private', timestamp },
+    { type: 'message' as const, text: 'Done. ', timestamp },
+    { type: 'permission' as const, action: 'edit', allowed: false, reason: 'private', timestamp },
+  ];
+  const project = (summary: string) => sanitizeInteractiveTurnResult({ status: 'completed', transcriptRef: null, summary, events }, []);
+  const result = project('Start.Done.');
+  assert.deepEqual(result.events.map(e => e.textOffset), [6, 11]);
+  assert.doesNotMatch(JSON.stringify(result.events), /Start|Done|private/);
+  assert.equal(project('Different answer').events[0]!.textOffset, undefined);
+});

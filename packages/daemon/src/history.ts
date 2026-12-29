@@ -453,9 +453,15 @@ export class History {
   }
 
   finish(turn: Turn, status: string, answer: string, events: SafeUiTurnEvent[] = [], proposal?: ChatProposal) {
-    const tools = events.filter(e => e.type === 'tool_call' || e.type === 'tool_result')
-      .slice(0, 32).map(e => ({ type: e.type, name: this.clean(e.name ?? 'Tool'), callId: e.callId,
-        status: e.type === 'tool_call' ? e.status : undefined, timestamp: turn.timestamp }));
+    const cleaned = this.clean(answer);
+    const tools = events.filter(e => e.type === 'tool_call' || e.type === 'tool_result' || e.type === 'permission')
+      .slice(0, 256).map(e => ({
+        type: e.type,
+        timestamp: turn.timestamp,
+        ...(cleaned === answer && e.textOffset !== undefined ? { textOffset: e.textOffset } : {}),
+        ...(e.type === 'permission' ? { action: this.clean(e.action), allowed: e.allowed }
+          : { name: this.clean(e.name ?? 'Tool'), callId: e.callId, status: e.type === 'tool_call' ? e.status : undefined }),
+      }));
     const prev = JSON.parse(turn.evidence);
     const runs = Array.isArray(prev) ? prev : prev.runs;
     const attachments = !Array.isArray(prev) && Array.isArray(prev.attachments) && prev.attachments.length > 0
@@ -471,7 +477,7 @@ export class History {
       ...(agent ? { agent } : {}),
       ...(options ? { options } : {}),
     });
-    turn.answer = this.clean(answer);
+    turn.answer = cleaned;
     turn.status = status;
     if (turn.saved) this.persist(turn);
   }

@@ -76,11 +76,35 @@ test('assistant-ui renders scoped turns and routes composer, cancellation and re
     assert.equal(host.querySelector('.answer-body strong')?.textContent, 'result');
     assert.match(host.textContent!, /read · Result received/);
     assert.match(host.textContent!, /Denied · edit/);
+    props.liveEvents = [
+      { type: 'message', text: 'First.', timestamp },
+      { type: 'tool_call', callId: 'one', name: 'read', timestamp },
+      { type: 'tool_call', callId: 'two', name: 'search', timestamp },
+      { type: 'message', text: 'Next.', timestamp },
+      { type: 'tool_result', callId: 'one', timestamp },
+      { type: 'permission', action: 'edit', allowed: false, timestamp },
+      { type: 'message', text: 'End.', timestamp },
+    ];
+    await render();
+    const order = () => [...host.querySelectorAll('.answer-body, .activity-trigger')].map(el => el.textContent!.trim());
+    assert.deepEqual(order(), ['First.', '2 tool calls · Working…', 'Next.', '1 permission decision · 1 denied', 'End.']);
     await click('Stop');
     assert.ok(stopped);
     props.busy = false;
     props.turnId = null;
-    props.messages = [...props.messages, {
+    const prompt = props.messages[0]!;
+    props.messages = [prompt, {
+      id: 'a-1', role: 'assistant', mode: 'discuss', text: 'First.Next.End.', status: 'completed', timestamp,
+      events: [
+        { type: 'tool_call', callId: 'one', name: 'read', textOffset: 6, timestamp },
+        { type: 'tool_call', callId: 'two', name: 'search', textOffset: 6, timestamp },
+        { type: 'tool_result', callId: 'one', textOffset: 11, timestamp },
+        { type: 'permission', action: 'edit', allowed: false, textOffset: 11, timestamp },
+      ],
+    }];
+    await render();
+    assert.deepEqual(order(), ['First.', '2 tool calls', 'Next.', '1 permission decision · 1 denied', 'End.']);
+    props.messages = [prompt, {
       id: 'a-1', role: 'assistant', mode: 'discuss', text: 'Timed out', status: 'timeout', timestamp,
     }];
     await render();

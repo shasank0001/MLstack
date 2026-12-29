@@ -879,6 +879,7 @@ export interface PreparedApplyApprovalResponse {
 }
 
 export interface AgentTurnEvent {
+  textOffset?: number;
   type: 'message' | 'tool_call' | 'tool_result' | 'permission' | 'status';
   callId?: string;
   requestId?: string | number;
