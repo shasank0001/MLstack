@@ -1,3 +1,13 @@
+import type { EvidenceCandidate, ResearchCard, ResearchInput, RecallBinding, RecallPreview, RecallScope } from '@mlstack/contracts';
+export type { EvidenceCandidate, ResearchCard, ResearchInput, RecallBinding, RecallPreview, RecallScope };
+
+export interface ResearchAccess {
+  library(studyId: string): Promise<{ cards: ResearchCard[]; candidates: EvidenceCandidate[] }>;
+  save(studyId: string, input: ResearchInput): Promise<void>;
+  forget(studyId: string, card: ResearchCard): Promise<void>;
+  preview(studyId: string, scope: RecallScope, query: string): Promise<RecallPreview>;
+}
+
 export type AgentMode = 'discuss' | 'plan' | 'act';
 
 export interface AgentSelectOption {
