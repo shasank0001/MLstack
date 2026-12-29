@@ -1264,6 +1264,6 @@ export interface ChatPanelProps {
   draft: string;
   onDraftChange: (text: string) => void;
   busy: boolean;
-  onSend: (prompt: string, attachments?: ChatAttachmentInput[], options?: ChatTurnSendOptions) => Promise<void | boolean>;
+  onSend: (prompt: string, attachments?: ChatAttachmentInput[], options?: ChatTurnSendOptions) => Promise<void | boolean | 'recall_changed'>;
   onCancel?: () => Promise<void>;
 }

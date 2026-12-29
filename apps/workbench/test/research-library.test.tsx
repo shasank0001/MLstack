@@ -284,3 +284,23 @@ test('forget requires confirmation and close remains a separate action', async (
     await ui.cleanup();
   }
 });
+
+test('reload after a concurrent change replaces the stale revision without closing the library', async () => {
+  let revision = 'original';
+  const submitted: (string | null)[] = [];
+  const ui = await setup(makeAccess({
+    async library() { return { cards: [makeCard({ revision })], candidates: [] }; },
+    async save(_, input) {
+      submitted.push(input.revision);
+      if (input.revision !== revision) throw new Error('Memory changed. Reload before editing.');
+    },
+  }));
+  try {
+    revision = 'updated';
+    await ui.click('Pin Existing lesson');
+    await ui.click('Reload');
+    await ui.click('Pin Existing lesson');
+    assert.deepEqual(submitted, ['original', 'updated']);
+    assert.equal(ui.closes, 0);
+  } finally { await ui.cleanup(); }
+});

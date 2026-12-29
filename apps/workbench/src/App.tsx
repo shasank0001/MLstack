@@ -3,7 +3,7 @@ import { AdaptiveNavigation, useAdaptiveNavigation } from './AdaptiveNavigation.
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Bell, BellOff, GitBranch, Plus, RefreshCw, Save, X } from 'lucide-react';
 import { VersionA } from './VersionA.js';
-import { getResolvedApiBaseUrl, projectApi, request } from './api.js';
+import { getResolvedApiBaseUrl, projectApi, request, RequestError } from './api.js';
 import { OpenInIdeButton } from './components/OpenInIdeButton.js';
 import { AutoActivity } from './components/AutoActivity.js';
 import { AutoModeBar } from './components/AutoModeBar.js';
@@ -1505,18 +1505,20 @@ function WorkspaceStage({
       };
       setChatState(prev => finishScopedChatTurn(prev, originScope, turnId, assistantMsg));
       return !['failed', 'timeout', 'cancelled', 'interrupted'].includes(res.result.status);
-    } catch {
+    } catch (error) {
       const aborted = controller.signal.aborted;
+      const recallChanged = !aborted && options?.recall && error instanceof RequestError &&
+        error.status === 409 && error.reasonCode === 'research_context_changed';
       const failure: ChatMessage = {
         id: `a-${turnId}`,
         role: 'assistant',
         mode: chatMode,
         status: aborted ? 'cancelled' : 'failed',
-        text: aborted ? 'Generation stopped.' : 'Turn interrupted. Check the workbench and ACP setup before resending.',
+        text: aborted ? 'Generation stopped.' : recallChanged ? 'Research memory changed. Review the refreshed preview before sending.' : 'Turn interrupted. Check the workbench and ACP setup before resending.',
         timestamp: new Date().toISOString(),
       };
       setChatState(prev => finishScopedChatTurn(prev, originScope, turnId, failure));
-      return false;
+      return recallChanged ? 'recall_changed' as const : false;
     } finally {
       const current = pending.get(key);
       if (current?.turnId === turnId) {
@@ -2394,7 +2396,7 @@ function WorkspaceStage({
                 onDraftChange={updateDraft}
                 busy={currentChatBusy || remoteBusy}
                 onSend={handleSendChat}
-                research={desktopChat && initialized && !remoteMonitor && thread && selectedStudyId ? api.research : undefined}
+                research={getDesktopBridge()?.getBootstrap && initialized && !remoteMonitor && !temporary && thread && selectedStudyId ? api.research : undefined}
                 researchStudyId={selectedStudyId ?? undefined}
                 memory={desktopChat && initialized && !remoteMonitor && thread ? api.memory : undefined}
                 presets={chatPresets}

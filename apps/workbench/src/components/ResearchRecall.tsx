@@ -1,11 +1,12 @@
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { Library } from 'lucide-react';
-import type { RecallBinding, RecallPreview, RecallScope, ResearchAccess } from '../types.js';
+import { suggestMemories } from '../memory-suggestions.js';
+import type { ChatMessage, RecallBinding, RecallPreview, RecallScope, ResearchAccess } from '../types.js';
 import { ConfirmModal } from './ConfirmModal.js';
 const ResearchLibrary = lazy(() => import('./ResearchLibrary.js').then(m => ({ default: m.ResearchLibrary })));
 
 interface ChatContext {
-  suggestions: string[];
+  history: ChatMessage[];
   attachments: { name: string; kind: 'text' | 'image'; size_bytes: number; content: string }[];
   messages: number;
   provider: string;
@@ -17,22 +18,32 @@ type Result = { selection: Selection; query: string; preview?: RecallPreview; er
 export function useResearchRecall(access: ResearchAccess | undefined, studyId: string | undefined,
   owner: string, draft: string, disabled: boolean, chat?: ChatContext) {
   const [library, setLibrary] = useState(false);
+  const history = chat?.history;
+  const suggestions = useMemo(() => {
+    if (!library || !history) return [];
+    const recent: string[] = [];
+    for (let i = history.length - 1; i >= 0 && recent.length < 50; i--) {
+      const message = history[i]!;
+      if (message.role === 'user') recent.push(message.text);
+    }
+    return suggestMemories(recent.reverse());
+  }, [library, history]);
   const [inspect, setInspect] = useState(false);
   const [selected, setSelected] = useState<Selection>();
   const [result, setResult] = useState<Result>();
   const selection = access && selected?.owner === owner ? selected : undefined;
-  const query = draft.trim().slice(0, 4000);
+  const query = selection?.scope === 'relevant' ? draft.trim().slice(0, 4000) : '';
   const current = result && result.selection === selection && result.query === query ? result : undefined;
   const preview = current?.preview;
   const binding: RecallBinding | undefined = preview && { scope: preview.scope, digest: preview.digest };
   const blocked = Boolean(selection && !preview);
   useEffect(() => {
-    if (!access || selected?.owner !== owner) {
+    if (!access || !selected || selected.owner !== owner) {
       setSelected(undefined);
       setInspect(false);
-      setLibrary(false);
     }
-  }, [access, owner, selected?.owner]);
+  }, [access, owner, selected]);
+  useEffect(() => { setLibrary(false); }, [access, studyId]);
   useEffect(() => {
     if (!access || !studyId || !selection) { setResult(undefined); return; }
     let active = true;
@@ -65,12 +76,12 @@ export function useResearchRecall(access: ResearchAccess | undefined, studyId: s
       <button type="button" className="btn-compact" disabled={!preview} onClick={() => setInspect(true)}>
         {preview ? `Preview · ${preview.included.length} shared` : current?.error ?? 'Checking memory…'}
       </button>
-      <button type="button" className="btn-compact btn-ghost" onClick={refresh}>Refresh memory</button>
+      <button type="button" className="btn-compact btn-ghost" disabled={disabled} onClick={refresh}>Refresh memory</button>
       <small>{chat ? 'Applies to messages in this chat.' : 'Fresh attempt only. Recovery resumes without memory.'}</small>
     </>}
     {library && <Suspense fallback={<small role="status">Opening library…</small>}>
-      <ResearchLibrary access={access} studyId={studyId} suggestions={chat?.suggestions ?? []}
-      onClose={() => setLibrary(false)} onChange={refresh} />
+      <ResearchLibrary access={access} studyId={studyId} suggestions={suggestions}
+        onClose={() => setLibrary(false)} onChange={refresh} />
     </Suspense>}
     {inspect && preview && <ConfirmModal open title="Research context" cancelLabel="Close" onCancel={() => setInspect(false)}
       description="The preview shows the exact research block. Token counts are rough estimates and exclude provider instructions and study context.">
@@ -95,5 +106,5 @@ export function useResearchRecall(access: ResearchAccess | undefined, studyId: s
       </div>
     </ConfirmModal>}
   </div> : null;
-  return { controls, binding, blocked, enabled: Boolean(selection) };
+  return { controls, binding, blocked, refresh, enabled: Boolean(selection) };
 }

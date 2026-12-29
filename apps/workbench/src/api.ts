@@ -104,7 +104,7 @@ function readSessionToken(): string {
 }
 
 export class RequestError extends Error {
-  constructor(readonly status: number, message: string) {
+  constructor(readonly status: number, message: string, readonly reasonCode?: string) {
     super(message);
   }
 }
@@ -136,7 +136,8 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
       parsed && typeof parsed === 'object' && 'error' in parsed && typeof (parsed as { error: unknown }).error === 'string'
         ? (parsed as { error: string }).error
         : `Request failed (${res.status})`;
-    throw new RequestError(res.status, errMsg);
+    const reason = parsed && typeof parsed === 'object' && 'reason_code' in parsed ? parsed.reason_code : undefined;
+    throw new RequestError(res.status, errMsg, typeof reason === 'string' ? reason : undefined);
   }
   return parsed as T;
 }

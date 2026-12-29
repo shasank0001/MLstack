@@ -175,3 +175,10 @@ test('examines only the most recent messages', () => {
     'I prefer terse logs',
   ]);
 });
+
+test('a large older paste cannot exhaust the scan budget for newer messages', () => {
+  const recent = 'Please remember that I prefer terse logs.';
+  for (const paste of ['Older content.\n'.repeat(600), 'a'.repeat(250_000)]) {
+    assert.deepEqual(suggestMemories([paste, recent]), ['I prefer terse logs']);
+  }
+});

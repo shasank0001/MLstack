@@ -266,7 +266,7 @@ function looksLikePastedDump(lines: string[]): boolean {
   const nonEmpty = lines.map((line) => line.trim()).filter((line) => line.length > 0);
   if (nonEmpty.length < 4) return false;
   const codeish = nonEmpty.filter(
-    (line) => CODE_FENCE.test(line) || isCodeOrLogLine(line) || containsSecret(line),
+    (line) => line.length > MAX_LINE_CHARS || CODE_FENCE.test(line) || isCodeOrLogLine(line) || containsSecret(line),
   ).length;
   return codeish * 5 >= nonEmpty.length * 3;
 }
@@ -280,18 +280,23 @@ export function suggestMemories(userMessages: readonly string[]): string[] {
   const recent = userMessages.slice(-MAX_MESSAGES_EXAMINED);
   const candidates: Candidate[] = [];
   let order = 0;
-  let linesExamined = 0;
+  let remaining = MAX_LINES_EXAMINED;
+  const batches: string[][] = [];
+  // Allocate the scan budget to recent messages first, retaining chronological
+  // order and never starting partway through a fenced paste.
+  for (const message of recent.reverse()) {
+    if (!remaining) break;
+    if (typeof message !== 'string' || message.length > MAX_LINE_CHARS * MAX_LINES_EXAMINED) continue;
+    const batch = message.split(/\r?\n/, remaining);
+    remaining -= batch.length;
+    batches.push(batch);
+  }
 
-  for (const message of recent) {
-    if (linesExamined >= MAX_LINES_EXAMINED) break;
-    if (typeof message !== 'string') continue;
-    const lines = message.split(/\r?\n/);
+  for (const lines of batches.reverse()) {
     if (looksLikePastedDump(lines)) continue;
 
     let inFence = false;
     for (const line of lines) {
-      if (linesExamined >= MAX_LINES_EXAMINED) break;
-      linesExamined += 1;
       if (CODE_FENCE.test(line)) {
         inFence = !inFence;
         continue;

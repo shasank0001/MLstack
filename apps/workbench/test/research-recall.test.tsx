@@ -52,3 +52,39 @@ test('chat enables sharing explicitly, inspects exclusions and resets when provi
     env.restore();
   }
 });
+
+test('loading a provider keeps an unsaved research editor open when sharing is off', async () => {
+  const env = installDom();
+  const { createRoot } = await import('react-dom/client');
+  const { default: AgentChat } = await import('../src/components/AgentChat.js');
+  const root = createRoot(env.host);
+  const props: ChatPanelProps = {
+    available: true, acpMode: 'mock', acpDetail: 'Test', mode: 'discuss', onModeChange() {},
+    messages: [], liveEvents: [], draft: '', onDraftChange() {}, busy: false, onSend: async () => {},
+    researchStudyId: 'study-a',
+    research: {
+      async library() { return { cards: [], candidates: [] }; },
+      preview: () => assert.fail(), save: () => assert.fail(), forget: () => assert.fail(),
+    },
+  };
+  const render = () => act(async () => root.render(<AgentChat {...props} />));
+  const click = (text: string) => act(async () => {
+    [...env.host.querySelectorAll('button')].find(b => b.textContent?.trim() === text)!.click();
+  });
+  try {
+    await render();
+    await click('Research memory');
+    await click('New constraint');
+    const field = env.host.querySelector<HTMLInputElement>('[aria-label="Card title"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, 'Keep this draft');
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    props.provider = 'loaded';
+    await render();
+    assert.equal(env.host.querySelector<HTMLInputElement>('[aria-label="Card title"]')?.value, 'Keep this draft');
+  } finally {
+    await act(async () => root.unmount());
+    env.restore();
+  }
+});

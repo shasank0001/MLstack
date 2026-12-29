@@ -132,7 +132,8 @@ test('only Desktop can preview or send research memory, with stale sends rejecte
     await post('/chat/turn', recalled);
     const { cards } = await post<{cards: {id: string; revision: string}[]}>('/memory', { action: 'research.library', studyId });
     await post('/memory', { action: 'research.forget', studyId, id: cards[0]!.id, revision: cards[0]!.revision });
-    await post('/chat/turn', { ...recalled, turn_id: 'c' }, 409);
+    const stale = await post<{reason_code: string}>('/chat/turn', { ...recalled, turn_id: 'c' }, 409);
+    assert.equal(stale.reason_code, 'research_context_changed');
     assert.deepEqual(prompts, ['hello', 'hello' + block]);
     const history = await (await fetch(base + launch + '/threads/' + id, { headers })).text();
     assert.ok(!history.includes(save.input.text));

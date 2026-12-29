@@ -355,8 +355,10 @@ export function ResearchLibrary({ access, studyId, suggestions, onClose, onChang
     <div className="research-library">
       {error && <div className="banner banner-error" role="alert">
         <span>{error}</span>
-        {view.kind === 'library' && !data && <button type="button" className="btn-compact"
-          onClick={() => setRefresh(value => value + 1)}>Reload</button>}
+        <button type="button" className="btn-compact" disabled={busy}
+          onClick={() => { openLibrary(); setRefresh(value => value + 1); }}>
+          {view.kind === 'editor' ? 'Discard draft and reload' : 'Reload'}
+        </button>
       </div>}
       {notice && view.kind === 'library' && <div className="banner banner-ok" role="status">{notice}</div>}
 

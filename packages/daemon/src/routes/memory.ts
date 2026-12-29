@@ -83,7 +83,11 @@ export function bindRecall(ctx: ProjectRouteContext, session: AuthenticatedSessi
   let allowed: ReadonlySet<string> | undefined;
   return () => ctx.withReadStore(store => {
     const preview = ctx.memory?.(store).research?.preview(studyId, scope, query.slice(0, 4000), allowed);
-    if (!preview || preview.digest !== digest) conflict('Research context changed. Refresh the memory preview.');
+    if (!preview || preview.digest !== digest) {
+      throw Object.assign(new Error('Research context changed. Refresh the memory preview.'), {
+        statusCode: 409, reason_code: 'research_context_changed',
+      });
+    }
     allowed ??= new Set(preview.included.map(card => card.id));
     return preview.block;
   });

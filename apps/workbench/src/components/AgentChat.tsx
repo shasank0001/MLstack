@@ -17,7 +17,6 @@ import { reviewText } from '../approval-review.js';
 import { ConversationFind } from './ConversationFind.js';
 import { ConfirmModal } from './ConfirmModal.js';
 import { EditPermissionPrompt } from './EditPermissionPrompt.js';
-import { suggestMemories } from '../memory-suggestions.js';
 import { useResearchRecall } from './ResearchRecall.js';
 import { MemoryPicker } from './MemoryPicker.js';
 import { Copy } from './ui/Copy.js';
@@ -452,7 +451,7 @@ export default function AgentChat(props: ChatPanelProps) {
   profileRef.current = selectedProfile;
   const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
   const [attachErrors, setAttachErrors] = useState<string[]>([]);
-  const [interrupted, setInterrupted] = useState<{ prompt: string; files: PendingAttachment[] } | null>(null);
+  const [interrupted, setInterrupted] = useState<{ prompt: string; files: PendingAttachment[]; recallChanged?: boolean } | null>(null);
   const [reading, setReading] = useState(false);
   const readingRef = useRef(false);
   const attachmentsRef = useRef<PendingAttachment[]>([]);
@@ -592,11 +591,9 @@ export default function AgentChat(props: ChatPanelProps) {
     (props.agentConfigLoading && (props.model || props.effort) ? 'Checking model availability…' : null) ??
     getChatSendBlockReason({ archived: props.archived, available: effectiveAvailable,
       activeProvider, providerLabel, draft: text, busy });
-  const suggestions = useMemo(() => props.research
-    ? suggestMemories(messages.filter(m => m.role === 'user').map(m => m.text)) : [], [messages, props.research]);
   const recall = useResearchRecall(props.research, props.researchStudyId,
     JSON.stringify([props.researchStudyId, activeProviderId, props.model]), draft, busy || !!props.archived,
-    { suggestions, attachments, messages: messages.length, provider: providerLabel });
+    { history: messages, attachments, messages: messages.length, provider: providerLabel });
   const sendBlockReason = blockedFor(draft) ?? (recall.blocked ? 'Refresh or disable research memory before sending.' : null);
   const runtime = useExternalStoreRuntime({
     messages: thread, convertMessage: toThreadMessage, isRunning: busy,
@@ -608,8 +605,9 @@ export default function AgentChat(props: ChatPanelProps) {
         const sendOpts = workflowRef.current || profileRef.current || recall.binding
           ? { workflow: workflowRef.current || null, profile: profileRef.current || null, ...(recall.binding && { recall: recall.binding }) }
           : undefined;
+        let payload: ChatAttachmentInput[] | undefined;
         if (queued.length > 0) {
-          const payload: ChatAttachmentInput[] = queued.map(({ name, mime_type, kind, content, size_bytes }) => ({
+          payload = queued.map(({ name, mime_type, kind, content, size_bytes }) => ({
             name,
             mime_type,
             kind,
@@ -619,11 +617,11 @@ export default function AgentChat(props: ChatPanelProps) {
           setAttachments([]);
           attachmentsRef.current = [];
           setAttachErrors([]);
-          if (await onSend(part.text, payload, sendOpts) === false) {
-            setInterrupted({ prompt: part.text, files: queued });
-          }
-        } else {
-          if (await onSend(part.text, undefined, sendOpts) === false) setInterrupted({ prompt: part.text, files: [] });
+        }
+        const result = await onSend(part.text, payload, sendOpts);
+        if (result === 'recall_changed') recall.refresh();
+        if (result === false || result === 'recall_changed') {
+          setInterrupted({ prompt: part.text, files: queued, recallChanged: result === 'recall_changed' });
         }
       }
     },
@@ -759,7 +757,8 @@ export default function AgentChat(props: ChatPanelProps) {
         </ThreadPrimitive.ScrollToBottom>
         {missing && <div className="chat-alert" role="alert">{missing.message}</div>}
         {interrupted && <div className="chat-alert" role="alert">
-          Send interrupted. Check for partial changes before resending.
+          {interrupted.recallChanged ? 'Research memory changed. Restore your message and check the new preview before sending.'
+            : 'Send interrupted. Check for partial changes before resending.'}
           <button disabled={!!draft || !!attachments.length || busy || reading} onClick={() => {
             onDraftChange(interrupted.prompt);
             setAttachments(interrupted.files);
