@@ -8,6 +8,7 @@ import {
   type AgentTurnEvent,
   type StudyStatePacket,
 } from '@mlstack/autonomy';
+import { bindRecall } from './memory.js';
 import { conflict } from '../history.js';
 import { parseChatProposal, proposeChatRun } from '../chat-proposal.js';
 import {
@@ -476,7 +477,7 @@ export async function handleChatRoutes(
     const workflowPreset = parseChatWorkflowPreset(body.workflow);
     const profilePreset = parseChatProfilePreset(body.profile);
     const presetPrefix = formatChatPresetPrefix(mode, workflowPreset, profilePreset);
-    const fullAdapterPrompt = `${presetPrefix}${adapterPrompt}`;
+
     const reviewEdits = body.review_edits === true;
     const reviewSession = reviewEdits ? requireDesktopAdminEditReview(ctx, session) : null;
     const model = parseOptionalAgentConfigId(body.model, 'model');
@@ -568,6 +569,8 @@ export async function handleChatRoutes(
     if (t && (t.study_id !== studyId || !clientId || body.turn_id !== turnId || !/^[a-zA-Z0-9_-]{1,128}$/.test(turnId))) {
       conflict('Missing or mismatched turn scope');
     }
+    const recall = bindRecall(ctx, session, studyId, body.recall, prompt);
+    const fullAdapterPrompt = presetPrefix + adapterPrompt + (recall?.() ?? '');
     const hasExplicitProvider = Object.prototype.hasOwnProperty.call(body, 'provider');
     const hasExplicitModel = Object.prototype.hasOwnProperty.call(body, 'model');
     const hasExplicitEffort = Object.prototype.hasOwnProperty.call(body, 'effort');

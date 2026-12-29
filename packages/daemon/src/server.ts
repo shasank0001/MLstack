@@ -639,6 +639,7 @@ export async function createDaemonServer(
       chatTurnTimeoutSec,
       verify,
       canSchedule,
+      memory: options.memory,
       withReadStore,
       chatSnapshot,
       withWriteStore,

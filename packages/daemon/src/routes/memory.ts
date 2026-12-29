@@ -1,3 +1,4 @@
+import type { ResearchInput } from '@mlstack/contracts';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { conflict } from '../history.js';
 import { readJsonBody, sendJson } from '../http-utils.js';
@@ -18,7 +19,31 @@ export async function handleMemoryRequest(
     return sendJson(res, 403, { error: 'Preferences require MLStack Desktop.' });
   }
   if (!createMemory) return sendJson(res, 503, { error: 'Preference storage is unavailable.' });
-  const { action, scope, key, text, id, revision: expected, query = '', offset = 0 } = await readJsonBody(req);
+  const body = await readJsonBody(req);
+  const { action, scope, key, text, id, revision: expected, query = '', offset = 0, studyId } = body;
+  if (typeof action === 'string' && action.startsWith('research.')) {
+    if (typeof studyId !== 'string' || !studyId) throw new Error('Choose a study.');
+    const result = ctx.withReadStore(store => {
+      const research = createMemory(store).research;
+      if (!research) throw new Error('Research memory unavailable.');
+      switch (action) {
+        case 'research.library': return research.library(studyId);
+        case 'research.preview':
+          if ((scope !== 'pinned' && scope !== 'relevant') || typeof query !== 'string' || query.length > 4000)
+            throw new Error('Invalid recall settings.');
+          return research.preview(studyId, scope, query);
+        case 'research.save':
+          research.save(studyId, body.input as ResearchInput);
+          return { ok: true };
+        case 'research.forget':
+          if (typeof id !== 'string' || typeof expected !== 'string') throw new Error('Missing memory revision.');
+          research.forget(studyId, id, expected);
+          return { ok: true };
+        default: throw new Error('Unknown memory action.');
+      }
+    });
+    return sendJson(res, 200, result);
+  }
   if (scope !== 'user' && scope !== 'project') throw new Error('Choose a preference scope.');
   if (action === 'list') {
     if (typeof query !== 'string' || query.length > 240 || typeof offset !== 'number' ||
@@ -40,4 +65,22 @@ export async function handleMemoryRequest(
   });
   if (!result.ok) conflict(result.error ?? 'Could not update preference.');
   sendJson(res, 200, { ok: true });
+}
+
+// Bind the exact preview. Never trust a caller-supplied block or store it in
+// conversation history, attempt state, model events or the project ledger.
+export function bindRecall(ctx: ProjectRouteContext, session: AuthenticatedSession | null,
+  studyId: string | null, binding: unknown, query: string): (() => string) | undefined {
+  if (binding === undefined) return;
+  if (session?.role !== 'desktop-admin')
+    throw Object.assign(new Error('Research memory requires Desktop.'), { statusCode: 403 });
+  if (!studyId || !binding || typeof binding !== 'object' || !('scope' in binding) || !('digest' in binding) ||
+      (binding.scope !== 'pinned' && binding.scope !== 'relevant') || typeof binding.digest !== 'string')
+    throw new Error('Invalid research preview.');
+  const { scope, digest } = binding;
+  return () => ctx.withReadStore(store => {
+    const preview = ctx.memory?.(store).research?.preview(studyId, scope, query.slice(0, 4000));
+    if (!preview || preview.digest !== digest) conflict('Research context changed. Refresh the memory preview.');
+    return preview.block;
+  });
 }

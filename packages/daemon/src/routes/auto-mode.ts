@@ -11,6 +11,7 @@ import {
 import { readBinding, saveBinding, verifyBinding } from '../attempt-binding.js';
 import { limit, parseMaxStagnation, parseSearchStrategy } from '../auto-limits.js';
 import { recoveryReview } from '../recovery-summary.js';
+import { bindRecall } from './memory.js';
 import { conflict } from '../history.js';
 import { decodeSegment, parseOptionalAgentConfigId, readJsonBody, sendJson } from '../http-utils.js';
 import { sanitizeAutoModeEvent } from '../sanitize.js';
@@ -92,7 +93,11 @@ export async function handleAutoModeRoutes(
         throw Object.assign(new Error('Expected an attempt and recovery revision'), { statusCode: 400 });
       }
     }
-    const status = startStudyController(ctx, studyId, body);
+    if (body.recall !== undefined && body.recover_attempt_id !== undefined)
+      conflict('Use a fresh attempt to share research memory.');
+    const recall = bindRecall(ctx, session, studyId, body.recall, '');
+    recall?.();
+    const status = startStudyController(ctx, studyId, body, recall);
     sendJson(res, 200, { auto_mode: status });
     return true;
   }
@@ -116,7 +121,7 @@ export function recoverSupervisedStudy(ctx: ProjectRouteContext, studyId: string
   startStudyController(ctx, studyId, { recover_attempt_id: prior.attempt_id });
 }
 
-function startStudyController(ctx: ProjectRouteContext, studyId: string, body: Record<string, unknown>) {
+function startStudyController(ctx: ProjectRouteContext, studyId: string, body: Record<string, unknown>, recall?: () => string) {
   const recoverAttemptId = body.recover_attempt_id;
   const expectedPriorAttemptId = body.expected_prior_attempt_id;
   if (expectedPriorAttemptId !== undefined && (recoverAttemptId !== undefined ||
@@ -163,7 +168,7 @@ function startStudyController(ctx: ProjectRouteContext, studyId: string, body: R
   let autoTurn: string | null = null;
   let sequence = 0;
   return ctx.autoMode.start(ctx.projectRoot, studyId, resolvedAdapter.adapter, {
-    verify: ctx.verify,
+    verify: ctx.verify, recall,
     providerId: resolvedAdapter.providerId,
     recoverAttemptId, expectedPriorAttemptId,
     verifyRecovery: pinned && (attempt => {

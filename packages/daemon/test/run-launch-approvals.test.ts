@@ -1654,3 +1654,53 @@ test('Stopping or pausing a coordinator in the GPU queue never creates a replace
   assert.equal(store.getMeta(key) ?? null, null);
   assert.equal(store.runsForStudy(study).length, 0);
 });
+
+test('fresh Desktop Auto Mode rechecks the reviewed memory and keeps the autonomous prompt intact', async t => {
+  const { dir, onCleanup } = withIsolatedState(t);
+  const repo = initFixtureRepo(dir);
+  const store = new Store(repo);
+  onCleanup(() => store.close());
+  const id = await setupRecoveryStudy(store, repo);
+  const adminToken = randomBytes(32).toString('hex');
+  const digest = 'a'.repeat(64);
+  const block = '\nReview small batches first.';
+  let previews = 0;
+  const prompts: string[][] = [];
+  const daemon = await createDaemonServer({
+    projectRoot: repo, port: 0, mockAcp: true, adminToken,
+    adapter: { name: 'offline-memory', async runTurn(request) {
+      prompts.push([request.prompt, request.statePacket.prompt]);
+      return { status: 'completed', summary: 'No proposals', transcriptRef: null };
+    } },
+    memory: () => ({
+      browse: () => assert.fail(), record: () => assert.fail(), forget: () => assert.fail(),
+      research: {
+        save: () => assert.fail(), forget: () => assert.fail(), library: () => assert.fail(),
+        preview(studyId, scope, query) {
+          assert.equal(studyId, id);
+          assert.equal(query, '');
+          previews++;
+          return { block, scope, digest, included: [], omitted: [], budget: 4000 };
+        },
+      },
+    }),
+  });
+  onCleanup(() => daemon.close());
+  const start = (token: string, hash = digest) => fetch(daemon.url + '/api/studies/' + id + '/auto-mode/start', {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-MLStack-Token': token },
+    body: JSON.stringify({ recall: { scope: 'pinned', digest: hash }, max_turns: 1 }),
+  });
+  assert.equal((await start(daemon.coordinatorToken)).status, 403);
+  assert.equal(previews, 0);
+  assert.equal((await start(adminToken, 'wrong')).status, 409);
+  assert.equal(prompts.length, 0);
+  const response = await start(adminToken);
+  assert.equal(response.status, 200, await response.text());
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline && !prompts.length) await new Promise(resolve => setTimeout(resolve, 25));
+  assert.equal(previews, 3);
+  assert.equal(prompts.length, 1);
+  assert.ok(prompts[0]![0]!.endsWith(block));
+  assert.equal(prompts[0]![0], prompts[0]![1]);
+  assert.ok(!store.getMeta('auto_mode_attempt:' + id)?.includes(block.trim()));
+});

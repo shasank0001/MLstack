@@ -140,6 +140,7 @@ export class AutoModeController {
     adapter: AgentAdapter,
     options: {
       verify?: () => void;
+      recall?: () => string;
       canSchedule?: () => boolean;
       maxTurns?: number;
       providerId?: string;
@@ -281,12 +282,17 @@ export class AutoModeController {
     const uiAdapter: AgentAdapter = {
       name: adapter.name,
       runTurn: request => streamAutoModeTurn(
-        onEvent => adapter.runTurn({
-          ...request,
-          ...(options.model ? { model: options.model } : {}),
-          ...(options.effort ? { effort: options.effort } : {}),
-          onEvent,
-        }),
+        onEvent => {
+          // Providers identify autonomous turns by equality with the packet prompt.
+          // Keep the augmented copy local to this call.
+          const prompt = request.prompt + (options.recall?.() ?? '');
+          return adapter.runTurn({
+            ...request, prompt, statePacket: { ...request.statePacket, prompt },
+            ...(options.model ? { model: options.model } : {}),
+            ...(options.effort ? { effort: options.effort } : {}),
+            onEvent,
+          });
+        },
         event => options.onTurnEvent?.(studyId, event),
         request.signal,
       ),

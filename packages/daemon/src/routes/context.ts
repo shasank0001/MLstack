@@ -14,6 +14,7 @@ import type {
   DaemonAgentSessionConfig,
   DaemonProviderRegistry,
   DaemonScope,
+  DaemonServerOptions,
   FolderPickerRunner,
 } from '../types.js';
 
@@ -55,6 +56,7 @@ export interface ProjectRouteContext {
   delegatedTasks: DelegatedTaskManager;
   reviews: Map<string, ApprovalBindingStore>;
   editReviews: ChatEditReviewBroker;
+  memory?: DaemonServerOptions['memory'];
   sseClients: Set<SseClient>;
   sseTimers: Set<ReturnType<typeof setInterval>>;
   activeChatTurns: Map<string, ActiveChatTurn>;

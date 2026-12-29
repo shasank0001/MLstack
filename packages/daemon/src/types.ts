@@ -1,3 +1,4 @@
+import type { ResearchInput, ResearchCard, EvidenceCandidate, RecallScope, RecallPreview } from '@mlstack/contracts';
 import type { Store } from '@mlstack/engine';
 import type { Server } from 'node:http';
 import type { AgentAdapter } from '@mlstack/autonomy';
@@ -181,6 +182,12 @@ export type FolderPickerRunner = (options: {
 type MemoryScope = 'project' | 'user';
 type MemoryResult = Promise<{ ok: boolean; error?: string }>;
 export interface DesktopMemory {
+  research?: {
+    library(studyId: string): { cards: ResearchCard[]; candidates: EvidenceCandidate[] };
+    preview(studyId: string, scope: RecallScope, query: string): RecallPreview;
+    save(studyId: string, input: ResearchInput): void;
+    forget(studyId: string, id: string, revision: string): void;
+  };
   browse(scope: MemoryScope, query: string, offset: number, limit: number): {
     total: number;
     records: Array<{ id: string; scope: MemoryScope; key: string; text: string; updated_at: string; source?: string; revision: string }>;
