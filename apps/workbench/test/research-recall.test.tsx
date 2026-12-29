@@ -20,7 +20,7 @@ test('chat enables sharing explicitly, inspects exclusions and resets when provi
       async preview(study, scope, query) {
         queries.push(study + '/' + query);
         return { scope, block: 'Only a reviewed note', digest: 'digest', budget: 4000,
-          included: [{ title: 'Seeds', reason: 'Pinned' }], omitted: [{ title: 'Old', reason: 'Dataset changed' }] };
+          included: [{ id: 'one', title: 'Seeds', reason: 'Pinned' }], omitted: [{ title: 'Old', reason: 'Dataset changed' }] };
       },
       library: () => assert.fail(), save: () => assert.fail(), forget: () => assert.fail(),
     },

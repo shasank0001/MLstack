@@ -36,6 +36,12 @@ test('project research survives reopening, isolates scopes and forget removes co
   const latest = local.library(one).cards[0]!;
   assert.equal(latest.history[0]?.text, lesson.text);
   const preview = local.preview(two, 'pinned', '');
+  const reviewed = new Set(preview.included.map(item => item.id));
+  local.save(two, { ...lesson, title: 'New pin', pinned: true });
+  assert.notEqual(local.preview(two, 'pinned', '').digest, preview.digest);
+  assert.equal(local.preview(two, 'pinned', '', reviewed).digest, preview.digest);
+  const extra = local.library(two).cards.find(c => c.title === 'New pin')!;
+  local.forget(two, extra.id, extra.revision);
   assert.match(preview.block, /Adjust VRAM/);
   assert.ok(!preview.block.includes(lesson.text));
   local.forget(one, latest.id, latest.revision);

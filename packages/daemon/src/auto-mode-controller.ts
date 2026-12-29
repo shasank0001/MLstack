@@ -262,6 +262,10 @@ export class AutoModeController {
       waitForDrain: true,
       signal: controller.signal,
       onCheckpointSaved: options.onCheckpointSaved ?? defaultCheckpointEvalHandler,
+      researchContext: options.recall && (() => {
+        try { return options.recall!(); }
+        catch { return null; } // Fail closed without publishing private memory errors.
+      }),
       providerCapabilityCheck: options.providerCapabilityCheck,
       onProviderBoundaryViolation: options.onProviderBoundaryViolation,
       onEvent: (ev) => {
@@ -282,17 +286,12 @@ export class AutoModeController {
     const uiAdapter: AgentAdapter = {
       name: adapter.name,
       runTurn: request => streamAutoModeTurn(
-        onEvent => {
-          // Providers identify autonomous turns by equality with the packet prompt.
-          // Keep the augmented copy local to this call.
-          const prompt = request.prompt + (options.recall?.() ?? '');
-          return adapter.runTurn({
-            ...request, prompt, statePacket: { ...request.statePacket, prompt },
-            ...(options.model ? { model: options.model } : {}),
-            ...(options.effort ? { effort: options.effort } : {}),
-            onEvent,
-          });
-        },
+        onEvent => adapter.runTurn({
+          ...request,
+          ...(options.model ? { model: options.model } : {}),
+          ...(options.effort ? { effort: options.effort } : {}),
+          onEvent,
+        }),
         event => options.onTurnEvent?.(studyId, event),
         request.signal,
       ),
@@ -316,6 +315,9 @@ export class AutoModeController {
       status.running = status.paused = status.stopping = status.loop_active = false;
       status.finished_at = new Date().toISOString();
       status.last_stopped_reason = reason;
+      if (reason === 'research_context_changed') {
+        status.last_error = 'Research context changed or is unavailable. Review memory before starting a fresh attempt.';
+      }
       this.history.set(studyId, { ...status });
       if (queued) options.onAutoModeEvent?.(studyId, { type: 'stopped', reason, timestamp: status.finished_at });
     };

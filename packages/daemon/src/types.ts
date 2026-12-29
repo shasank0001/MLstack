@@ -184,7 +184,7 @@ type MemoryResult = Promise<{ ok: boolean; error?: string }>;
 export interface DesktopMemory {
   research?: {
     library(studyId: string): { cards: ResearchCard[]; candidates: EvidenceCandidate[] };
-    preview(studyId: string, scope: RecallScope, query: string): RecallPreview;
+    preview(studyId: string, scope: RecallScope, query: string, allowed?: ReadonlySet<string>): RecallPreview;
     save(studyId: string, input: ResearchInput): void;
     forget(studyId: string, id: string, revision: string): void;
   };

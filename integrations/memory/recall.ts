@@ -27,7 +27,7 @@ export function rankResearch(cards: ResearchCard[], studyId: string, scope: Reca
         (block || header).length + line.length > budget ? 'Context budget' : '');
     if (reason) omitted.push({ title, reason });
     else {
-      included.push({ title, reason: card.pinned ? 'Pinned' : 'Matched ' + matches.slice(0, 4).join(', ') });
+      included.push({ id: card.id, title, reason: card.pinned ? 'Pinned' : 'Matched ' + matches.slice(0, 4).join(', ') });
       block = (block || header) + line;
     }
   }

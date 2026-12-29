@@ -42,7 +42,7 @@ export interface RecallBinding {
 }
 export interface RecallPreview extends RecallBinding {
   block: string;
-  included: { title: string; reason: string }[];
+  included: { id: string; title: string; reason: string }[];
   omitted: { title: string; reason: string }[];
   budget: number;
 }

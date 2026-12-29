@@ -189,6 +189,8 @@ export interface AutoModeOptions {
   grantStoreDir?: string;
   /** Optional sandbox capability probe override for tests. */
   sandboxCapabilities?: SandboxCapabilities;
+  /** Revalidate optional context before charging a turn. Null stops before provider access. */
+  researchContext?: () => string | null;
   /** Optional pre-turn provider enforcement capability check; returning ok:false blocks unattended execution. */
   providerCapabilityCheck?: () => { ok: boolean; reason?: string; remedy?: string | null };
   /** Callback invoked if a provider boundary violation occurs during a turn. */
@@ -213,6 +215,7 @@ export interface AutoModeRunResult {
     | StudyNextAction
     | 'max_turns_reached'
     | 'stagnation_limit_reached'
+    | 'research_context_changed'
     | 'adapter_stopped'
     | 'idle'
     | 'aborted'
@@ -657,10 +660,10 @@ async function runAutoModeStudyWithLease(
     }
   }
 
-  const makeAbortedResult = (pushFinalPacket = false): AutoModeRunResult => {
+  const stopBeforeTurn = (reason: 'aborted' | 'research_context_changed', pushFinalPacket = false): AutoModeRunResult => {
     const finalPacket = buildPacket();
     if (pushFinalPacket) packets.push(finalPacket);
-    emit({ type: 'stopped', reason: 'aborted', timestamp: new Date().toISOString() });
+    emit({ type: 'stopped', reason, timestamp: new Date().toISOString() });
     return {
       study_id: studyId,
       adapter_name: adapter.name,
@@ -669,12 +672,14 @@ async function runAutoModeStudyWithLease(
       checkpoint_evals_dispatched: checkpointEvals,
       accepted_proposals: acceptedProposals,
       excess_proposals: excessProposals,
-      stopped_reason: 'aborted',
+      stopped_reason: reason,
       packets,
       turns,
       final_packet: finalPacket,
     };
   };
+
+  const makeAbortedResult = (pushFinalPacket = false) => stopBeforeTurn('aborted', pushFinalPacket);
 
   // Crash between a charged allocation and queue commit. Only the exact interrupted
   // attempt may finish this dispatch. Once a job row exists, never spawn it again.
@@ -1184,10 +1189,14 @@ async function runAutoModeStudyWithLease(
         throw new Error('Provider capability changed before the next turn');
       }
 
+      const research = options.researchContext?.();
+      if (research === null) return stopBeforeTurn('research_context_changed');
+      // Keep provider prompt parity without adding private text to retained packets.
+      const prompt = packet.prompt + (research ?? '');
       const request: AgentTurnRequest = {
         worktreeDir: turnWorktreeDir,
-        statePacket: packet,
-        prompt: packet.prompt,
+        statePacket: research ? { ...packet, prompt } : packet,
+        prompt,
         permissions: {
           mode,
           mutable_paths:

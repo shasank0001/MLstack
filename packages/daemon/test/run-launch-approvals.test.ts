@@ -1676,11 +1676,12 @@ test('fresh Desktop Auto Mode rechecks the reviewed memory and keeps the autonom
       browse: () => assert.fail(), record: () => assert.fail(), forget: () => assert.fail(),
       research: {
         save: () => assert.fail(), forget: () => assert.fail(), library: () => assert.fail(),
-        preview(studyId, scope, query) {
+        preview(studyId, scope, query, allowed) {
           assert.equal(studyId, id);
           assert.equal(query, '');
           previews++;
-          return { block, scope, digest, included: [], omitted: [], budget: 4000 };
+          assert.deepEqual(allowed, previews === 3 ? new Set(['reviewed']) : undefined);
+          return { block, scope, digest, included: [{ id: 'reviewed', title: 'Example', reason: 'Pinned' }], omitted: [], budget: 4000 };
         },
       },
     }),
@@ -1703,4 +1704,37 @@ test('fresh Desktop Auto Mode rechecks the reviewed memory and keeps the autonom
   assert.ok(prompts[0]![0]!.endsWith(block));
   assert.equal(prompts[0]![0], prompts[0]![1]);
   assert.ok(!store.getMeta('auto_mode_attempt:' + id)?.includes(block.trim()));
+});
+
+test('changed research context stops cleanly without charging a model turn', async t => {
+  const { dir, onCleanup } = withIsolatedState(t);
+  const repo = initFixtureRepo(dir);
+  const store = new Store(repo);
+  onCleanup(() => store.close());
+  const study = await setupRecoveryStudy(store, repo);
+  const controller = new AutoModeController();
+  onCleanup(() => controller.stopAll());
+  const events: string[] = [];
+  let calls = 0;
+  controller.start(repo, study, { name: 'test', async runTurn() {
+    calls++;
+    return { status: 'completed', summary: 'Unexpected', transcriptRef: null };
+  } }, {
+    maxTurns: 2,
+    recall() { throw new Error('private memory failure'); },
+    onAutoModeEvent(_, event) { events.push(event.type === 'stopped' ? event.reason : event.type); },
+  });
+  const deadline = Date.now() + 5000;
+  while (controller.getStatus(study).loop_active && Date.now() < deadline) await new Promise(r => setTimeout(r, 25));
+  assert.equal(calls, 0);
+  const status = controller.getStatus(study);
+  assert.equal(status.last_stopped_reason, 'research_context_changed');
+  assert.match(status.last_error!, /Review memory/);
+  assert.doesNotMatch(status.last_error!, /private memory failure/);
+  assert.ok(events.includes('research_context_changed'));
+  assert.ok(!events.includes('turn_started'));
+  const attempt = JSON.parse(store.getMeta('auto_mode_attempt:' + study)!);
+  assert.equal(attempt.phase, 'stopped');
+  assert.equal(attempt.turns_started, 0);
+  assert.equal(attempt.stop_reason, 'research_context_changed');
 });

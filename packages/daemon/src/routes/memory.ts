@@ -78,9 +78,13 @@ export function bindRecall(ctx: ProjectRouteContext, session: AuthenticatedSessi
       (binding.scope !== 'pinned' && binding.scope !== 'relevant') || typeof binding.digest !== 'string')
     throw new Error('Invalid research preview.');
   const { scope, digest } = binding;
+  // Freeze the reviewed selection for this attempt. Newly eligible cards must
+  // neither expand the scope nor interrupt a running study.
+  let allowed: ReadonlySet<string> | undefined;
   return () => ctx.withReadStore(store => {
-    const preview = ctx.memory?.(store).research?.preview(studyId, scope, query.slice(0, 4000));
+    const preview = ctx.memory?.(store).research?.preview(studyId, scope, query.slice(0, 4000), allowed);
     if (!preview || preview.digest !== digest) conflict('Research context changed. Refresh the memory preview.');
+    allowed ??= new Set(preview.included.map(card => card.id));
     return preview.block;
   });
 }
