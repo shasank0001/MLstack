@@ -15,6 +15,8 @@ import type {
   LedgerEvent,
   MlstackDesktopBridge,
   PreferenceAccess,
+  ResearchAccess,
+  RecallBinding,
   PreparedApplyApprovalResponse,
   PreparedLaunch,
   PreparedStudyApprovalResponse,
@@ -216,6 +218,17 @@ export function projectApi(project: string, tab: string, thread: string | null, 
       headers: { ...(init.headers ? Object.fromEntries(new Headers(init.headers).entries()) : {}), 'X-MLStack-Client': tab },
     });
   }
+  function researchRequest<T>(action: string, studyId: string, fields?: object) {
+    return apiFetch<T>('/api/memory', {
+      method: 'POST', body: JSON.stringify({ action: 'research.' + action, studyId, ...fields }),
+    });
+  }
+  const research: ResearchAccess = {
+    library: studyId => researchRequest('library', studyId),
+    save: (studyId, input) => researchRequest('save', studyId, { input }),
+    forget: (studyId, { id, revision }) => researchRequest('forget', studyId, { id, revision }),
+    preview: (studyId, scope, query) => researchRequest('preview', studyId, { scope, query }),
+  };
   const memory: PreferenceAccess = {
     list: (scope, query, offset) => apiFetch('/api/memory', {
       method: 'POST', body: JSON.stringify({ action: 'list', scope, query, offset }),
@@ -441,13 +454,14 @@ export function projectApi(project: string, tab: string, thread: string | null, 
     studyId: string,
     maxTurnsOrOptions:
       | number
-      | (Partial<AutoModeLimits> & { expectedPriorAttemptId?: string | null; provider?: string | null; model?: string | null; effort?: string | null }) = 10,
+      | (Partial<AutoModeLimits> & { recall?: RecallBinding; expectedPriorAttemptId?: string | null; provider?: string | null; model?: string | null; effort?: string | null }) = 10,
   ) => {
     const opts = typeof maxTurnsOrOptions === 'number' ? { maxTurns: maxTurnsOrOptions } : maxTurnsOrOptions;
     return apiFetch<{ auto_mode: unknown }>(`/api/studies/${encodeURIComponent(studyId)}/auto-mode/start`, {
       method: 'POST',
       body: JSON.stringify({
         expected_prior_attempt_id: opts.expectedPriorAttemptId,
+        recall: opts.recall,
         max_turns: opts.maxTurns ?? 10,
         wait_on_pause: opts.waitOnPause ?? true,
         max_transient_retries: opts.maxTransientRetries,
@@ -527,6 +541,7 @@ export function projectApi(project: string, tab: string, thread: string | null, 
       effort?: string | null;
       workflow?: string | null;
       profile?: string | null;
+      recall?: RecallBinding;
       reviewEdits?: boolean;
       attachments?: ChatAttachmentInput[];
       signal?: AbortSignal;
@@ -547,6 +562,7 @@ export function projectApi(project: string, tab: string, thread: string | null, 
         ...(options.effort !== undefined ? { effort: options.effort } : {}),
         ...(options.workflow ? { workflow: options.workflow } : {}),
         ...(options.profile ? { profile: options.profile } : {}),
+        recall: options.recall,
         ...(options.reviewEdits ? { review_edits: true } : {}),
         ...(options.attachments && options.attachments.length > 0 ? { attachments: options.attachments } : {}),
       }),
@@ -642,7 +658,7 @@ export function projectApi(project: string, tab: string, thread: string | null, 
     );
   return {
     prefix,
-    memory,
+    memory, research,
     invalidate,
     fetchHealth,
     fetchStatus,

@@ -170,7 +170,7 @@ test('manual creates reject duplicate titles locally and edits keep title and ca
     await ui.click('New lesson');
     await ui.input('[aria-label="Card title"]', '  existing LESSON  ');
     await ui.input('[aria-label="Card text"]', 'A duplicate title');
-    assert.match(ui.host.querySelector('[role="alert"]')!.textContent!, /backend rejects duplicate titles/);
+    assert.match(ui.host.querySelector('[role="alert"]')!.textContent!, /title is already in use/);
     assert.equal(ui.button('Save to library').disabled, true);
     assert.equal(saves.length, 0);
 
@@ -214,7 +214,7 @@ test('message and evidence suggestions save only after explicit review and evide
   }), ['Remember this constraint\nUse matched seeds.']);
   try {
     assert.equal(saves.length, 0);
-    assert.match(ui.host.textContent!, /Review only: these user-message suggestions are never saved automatically/);
+    assert.match(ui.host.textContent!, /Review suggestions from your messages/);
     await ui.click('Review suggestion');
     assert.deepEqual([...ui.host.querySelectorAll<HTMLOptionElement>('[aria-label="Card category"] option')]
       .map(option => option.value), ['lesson', 'hypothesis', 'constraint']);
@@ -277,7 +277,7 @@ test('forget requires confirmation and close remains a separate action', async (
     assert.equal(forgets[0]!.studyId, 'study-1');
     assert.equal(forgets[0]!.card, card);
     assert.equal(ui.changes, 1);
-    assert.match(ui.host.textContent!, /No research cards saved for this study/);
+    assert.match(ui.host.textContent!, /No research cards saved for this project/);
     await ui.click('Close');
     assert.equal(ui.closes, 1);
   } finally {

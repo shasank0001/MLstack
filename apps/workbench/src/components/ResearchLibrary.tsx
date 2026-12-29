@@ -39,7 +39,7 @@ function message(error: unknown, fallback: string): string {
 }
 
 function normalizedTitle(title: string): string {
-  return title.trim().toLocaleLowerCase();
+  return title.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase();
 }
 
 function suggestedTitle(text: string): string {
@@ -68,8 +68,8 @@ function isManualCategory(category: Category): category is ManualCategory {
 function StaleReasons({ reasons }: { reasons: string[] }) {
   if (!reasons.length) return null;
   return <div className="research-library-stale banner banner-warn">
-    <strong>Stale reasons</strong>
-    <ul>{reasons.map((reason, index) => <li key={`${index}:${reason}`}>{reason}</li>)}</ul>
+    <strong>Excluded from recall</strong>
+    <ul>{reasons.map((reason, index) => <li key={`${index}:${reason}`}>{reason.replaceAll('_', ' ')}</li>)}</ul>
   </div>;
 }
 
@@ -82,6 +82,7 @@ export function ResearchLibrary({ access, studyId, suggestions, onClose, onChang
 }) {
   const [data, setData] = useState<LibraryData | null>(null);
   const [view, setView] = useState<View>({ kind: 'library' });
+  const [showAllEvidence, setShowAllEvidence] = useState(false);
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState<CategoryFilter>('all');
   const [refresh, setRefresh] = useState(0);
@@ -95,6 +96,7 @@ export function ResearchLibrary({ access, studyId, suggestions, onClose, onChang
 
   useEffect(() => {
     setView({ kind: 'library' });
+    setShowAllEvidence(false);
     setQuery('');
     setCategory('all');
     setNotice('');
@@ -137,10 +139,13 @@ export function ResearchLibrary({ access, studyId, suggestions, onClose, onChang
   const suggestionItems = suggestions.map((text, index) => ({
     text,
     key: suggestionKey(text, index),
-  })).filter(item => item.text.trim() && !resolvedSuggestions.has(item.key));
-  const evidenceItems = (data?.candidates ?? []).filter(candidate => !resolvedEvidence.has(evidenceKey(candidate)));
+  })).filter(item => item.text.trim() && !resolvedSuggestions.has(item.key) && !cards.some(c => c.text === item.text));
+  const evidenceItems = (data?.candidates ?? []).filter(candidate =>
+    !resolvedEvidence.has(evidenceKey(candidate)) && (category === 'all' || candidate.outcome === category) &&
+    [candidate.title, candidate.text, candidate.conditions, candidate.runId, candidate.studyId]
+      .join(' ').toLocaleLowerCase().includes(search));
   const draft = view.kind === 'editor' ? view.draft : null;
-  const duplicateTitle = Boolean(draft && draft.mode !== 'edit' && cards.some(card =>
+  const duplicateTitle = Boolean(draft && draft.mode !== 'edit' && draft.mode !== 'evidence' && cards.some(card => !card.runId &&
     normalizedTitle(card.title) === normalizedTitle(draft.title)));
 
   function openLibrary() {
@@ -303,7 +308,7 @@ export function ResearchLibrary({ access, studyId, suggestions, onClose, onChang
   }
 
   let modalTitle = 'Research memory';
-  let modalDescription = 'Search saved cards or explicitly review message and evidence suggestions. Nothing from a suggestion is saved automatically.';
+  let modalDescription = 'This project’s studies share these cards. Review suggestions before saving. Sharing with a provider is a separate choice.';
   let cancelLabel = 'Close';
   let confirmLabel: string | undefined;
   let confirmDisabled = false;
@@ -315,12 +320,12 @@ export function ResearchLibrary({ access, studyId, suggestions, onClose, onChang
       : draft.mode === 'edit' ? `Edit ${draft.card?.title ?? 'research card'}`
         : draft.mode === 'suggestion' ? 'Review message suggestion' : 'Review evidence candidate';
     modalDescription = draft.mode === 'evidence'
-      ? 'Evidence title, category and text are immutable. Choose whether to pin it, then explicitly save it to this study.'
+      ? 'Evidence title, category and text are immutable. Choose whether to pin it, then explicitly save it to this project.'
       : draft.mode === 'suggestion'
         ? 'Review and edit this user-message suggestion before saving. It has not been added to research memory.'
         : draft.mode === 'edit'
           ? 'Title and category stay fixed. Edit the text or pinning, then save a new revision.'
-          : 'Create a manual lesson, hypothesis or constraint for this study.';
+          : 'Create a manual lesson, hypothesis or constraint for this project.';
     cancelLabel = 'Back';
     confirmLabel = draft.mode === 'edit' ? 'Save changes' : 'Save to library';
     confirmDisabled = !draft.title.trim() || !draft.text.trim() || duplicateTitle;
@@ -371,7 +376,7 @@ export function ResearchLibrary({ access, studyId, suggestions, onClose, onChang
         </div>
 
         <div className="research-library-create">
-          <span>Create manual</span>
+          <span>Add a card</span>
           <div className="row">{manualCategories.map(value => <button key={value} type="button"
             className="btn-compact" disabled={busy} onClick={() => openCreate(value)}>
             New {categoryLabels[value].toLocaleLowerCase()}
@@ -380,9 +385,9 @@ export function ResearchLibrary({ access, studyId, suggestions, onClose, onChang
 
         {loading && !data && <p role="status">Loading research memory…</p>}
         {data && <>
-          {suggestionItems.length > 0 && <section className="research-library-review" aria-labelledby="message-suggestions-heading">
+          {!search && category === 'all' && suggestionItems.length > 0 && <section className="research-library-review" aria-labelledby="message-suggestions-heading">
             <h4 id="message-suggestions-heading">Message suggestions</h4>
-            <p className="muted">Review only: these user-message suggestions are never saved automatically.</p>
+            <p className="muted">Review suggestions from your messages before saving.</p>
             {suggestionItems.map(item => <article key={item.key}>
               <h5>{suggestedTitle(item.text)}</h5>
               <p>{item.text}</p>
@@ -393,8 +398,8 @@ export function ResearchLibrary({ access, studyId, suggestions, onClose, onChang
 
           {evidenceItems.length > 0 && <section className="research-library-review" aria-labelledby="evidence-candidates-heading">
             <h4 id="evidence-candidates-heading">Evidence candidates</h4>
-            <p className="muted">Review only: evidence keeps its original title, category and text. Save requires your explicit choice.</p>
-            {evidenceItems.map(candidate => <article key={evidenceKey(candidate)}>
+            <p className="muted">Saved evidence stays linked to the original run.</p>
+            {evidenceItems.slice(0, showAllEvidence ? undefined : 3).map(candidate => <article key={evidenceKey(candidate)}>
               <div className="row">
                 <h5>{candidate.title}</h5>
                 <span className={`badge ${candidate.outcome === 'failure' ? 'badge-danger' : 'badge-ok'}`}>
@@ -408,6 +413,10 @@ export function ResearchLibrary({ access, studyId, suggestions, onClose, onChang
               <button type="button" className="btn-compact" disabled={busy}
                 onClick={() => openEvidence(candidate)}>Review evidence</button>
             </article>)}
+            {evidenceItems.length > 3 && <button className="btn-compact" type="button"
+              aria-expanded={showAllEvidence} onClick={() => setShowAllEvidence(value => !value)}>
+              {showAllEvidence ? 'Show fewer runs' : `Show all ${evidenceItems.length} runs`}
+            </button>}
           </section>}
 
           <section aria-labelledby="saved-cards-heading">
@@ -415,7 +424,7 @@ export function ResearchLibrary({ access, studyId, suggestions, onClose, onChang
               <h4 id="saved-cards-heading">Saved cards</h4>
               <small>{filteredCards.length} of {cards.length}</small>
             </div>
-            {!cards.length && <p className="muted">No research cards saved for this study.</p>}
+            {!cards.length && <p className="muted">No research cards saved for this project.</p>}
             {cards.length > 0 && !filteredCards.length && <p className="muted">No cards match the current search and category.</p>}
             <div className="research-library-list">{filteredCards.map(card => <article key={card.id} data-card-id={card.id}>
               <header>
@@ -438,8 +447,8 @@ export function ResearchLibrary({ access, studyId, suggestions, onClose, onChang
                   onClick={() => togglePin(card)}>
                   {busy && activeId === card.id ? 'Saving…' : card.pinned ? 'Unpin' : 'Pin'}
                 </button>
-                <button type="button" className="btn-compact btn-ghost" disabled={busy}
-                  onClick={() => openEdit(card)}>Edit</button>
+                {!card.runId && <button type="button" className="btn-compact btn-ghost" disabled={busy}
+                  onClick={() => openEdit(card)}>Edit</button>}
                 <button type="button" className="btn-compact btn-ghost" disabled={busy}
                   onClick={() => { setError(''); setView({ kind: 'history', card }); }}>History</button>
                 <button type="button" className="btn-compact btn-ghost" disabled={busy}
@@ -454,10 +463,10 @@ export function ResearchLibrary({ access, studyId, suggestions, onClose, onChang
         {draft.mode === 'suggestion' && <p className="research-library-review-note">Explicit review required. Saving here is the only action that adds this suggestion.</p>}
         {draft.mode === 'evidence' && <p className="research-library-review-note">Only pinning is optional. The evidence title, category and text cannot be edited.</p>}
         {duplicateTitle && <div className="banner banner-warn" role="alert">
-          A card with this title already exists. Choose a unique title; the backend rejects duplicate titles.
+          This title is already in use. Edit the existing card or choose another title.
         </div>}
         <label>Title
-          <input type="text" aria-label="Card title" value={draft.title} readOnly={fixedIdentity} disabled={busy}
+          <input type="text" maxLength={240} aria-label="Card title" value={draft.title} readOnly={fixedIdentity} disabled={busy}
             onChange={event => setView({ kind: 'editor', draft: { ...draft, title: event.target.value } })} />
         </label>
         <label>Category
@@ -467,7 +476,7 @@ export function ResearchLibrary({ access, studyId, suggestions, onClose, onChang
           </select>
         </label>
         <label>Text
-          <textarea aria-label="Card text" rows={8} value={draft.text} readOnly={fixedText} disabled={busy}
+          <textarea maxLength={4000} aria-label="Card text" rows={8} value={draft.text} readOnly={fixedText} disabled={busy}
             onChange={event => setView({ kind: 'editor', draft: { ...draft, text: event.target.value } })} />
         </label>
         <label className="research-library-check">

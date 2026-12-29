@@ -4,6 +4,8 @@ import { providerModelKey, unavailableChoice } from '../provider-models.js';
 import type {
   AgentSessionConfig,
   AutoModeLimits,
+  RecallBinding,
+  ResearchAccess,
   JobSummary,
   LiveAutoModeStatus,
   ProviderSummary,
@@ -12,6 +14,7 @@ import type {
   StudyReadinessReport,
   StudySummary,
 } from '../types.js';
+import { useResearchRecall } from './ResearchRecall.js';
 import { AutoRecovery } from './AutoRecovery.js';
 import { AttemptLimits, useAttemptLimits } from './AttemptLimits.js';
 import { ConfirmModal } from './ConfirmModal.js';
@@ -44,7 +47,8 @@ export interface AutoModeBarProps {
   studyProviderConfigLoading?: boolean;
   onRefreshStudyModels?: () => void;
   onStudyAgentConfigChange?: (patch: Partial<StudyAgentConfig>) => void;
-  onStartAutoMode?: (limits: AutoModeLimits) => Promise<void>;
+  research?: ResearchAccess;
+  onStartAutoMode?: (limits: AutoModeLimits, recall?: RecallBinding) => Promise<void>;
   onReconcile?: (ids: string[]) => Promise<void>;
   onRecoverAutoMode?: (attemptId: string, revision: string) => Promise<void>;
   onInspectRun?: (id: string, logs: boolean) => void;
@@ -83,6 +87,7 @@ const StudyControls: React.FC<AutoModeBarProps> = ({
   studyProviderConfigLoading = false,
   onRefreshStudyModels,
   onStudyAgentConfigChange,
+  research,
   onStartAutoMode,
   onReconcile,
   onRecoverAutoMode,
@@ -136,11 +141,14 @@ const StudyControls: React.FC<AutoModeBarProps> = ({
   const studyProviderReady = configStatus === 'ready' && !missing && selectedStudyProvider?.authState !== 'auth_required' &&
     !(studyProviderConfigLoading && (studyAgentConfig?.model || studyAgentConfig?.effort)) &&
     (selectedStudyProvider ? selectedStudyProvider.available : agentAvailable);
-  const startDisabled = busy || temporary || settings.invalid || !studyProviderReady || !display.canStart || isAutoStartGuarded;
+  const recall = useResearchRecall(display.isLoopActive ? undefined : research, study?.id,
+    JSON.stringify([study?.id, selectedStudyProviderId, studyAgentConfig?.model]), '', busy);
+  const startDisabled = recall.blocked || busy || temporary || settings.invalid || !studyProviderReady || !display.canStart || isAutoStartGuarded;
   const blockerId = React.useId();
   const card = React.useRef<HTMLDivElement>(null);
   const blockers: string[] = [];
   const needsChecks = !display.canStart && !readiness?.can_start_auto_mode;
+  if (recall.blocked) blockers.push('Refresh or disable research memory before starting.');
   if (busy) blockers.push('Wait for the current operation to finish.');
   if (temporary) blockers.push('Private storage is unavailable in this temporary session. Restore storage and restart.');
   if (isAutoStartGuarded) blockers.push('Auto Mode just stopped. Wait a moment before restarting.');
@@ -210,7 +218,7 @@ const StudyControls: React.FC<AutoModeBarProps> = ({
               title={startDisabled ? blockers.join(' ') : 'Start single-agent multi-GPU Auto Mode'}
               onClick={() => {
                 if (interrupted && recovery?.attempt_id) setReplace(recovery.attempt_id);
-                else void onStartAutoMode(settings.limits);
+                else void onStartAutoMode(settings.limits, recall.binding);
               }}
             >
               {interrupted ? 'Start new attempt' : 'Start Auto Mode'}
@@ -259,6 +267,7 @@ const StudyControls: React.FC<AutoModeBarProps> = ({
         </div>
       </section>}
 
+      {recall.controls}
       {autoMode && recovery && <AutoRecovery key={JSON.stringify([recovery.attempt_id, recovery.review?.revision, recovery.state])}
         summary={recovery} status={autoMode} project={projectRoot ?? projectId ?? 'Current project'}
         ready={Boolean(readiness?.can_start_auto_mode && study?.status === 'active') && !temporary}
@@ -269,7 +278,7 @@ const StudyControls: React.FC<AutoModeBarProps> = ({
           details={[projectRoot ?? projectId ?? 'Current project', `Study ${study?.id} · ${replace}`,
             `${settings.limits.maxTurns} new turns · ${settings.limits.maxTransientRetries} retries · ${settings.limits.turnTimeoutSec} seconds per turn`]}
           confirmLabel="Start fresh" onCancel={() => setReplace(null)} confirmDisabled={startDisabled}
-          onConfirm={() => { setReplace(null); void onStartAutoMode(settings.limits); }} />
+          onConfirm={() => { setReplace(null); void onStartAutoMode(settings.limits, recall.binding); }} />
       )}
 
       <p className="dispatch-note">

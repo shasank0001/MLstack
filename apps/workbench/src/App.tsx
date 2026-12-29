@@ -1486,6 +1486,7 @@ function WorkspaceStage({
         provider: selectedProvider || null,
         model: selectedModel || null,
         effort: selectedEffort || null,
+        recall: options?.recall,
         workflow: options?.workflow ?? null,
         profile: options?.profile ?? null,
         reviewEdits: Boolean(getDesktopBridge()?.getBootstrap) && !remoteMonitor && chatMode !== 'discuss',
@@ -1830,12 +1831,14 @@ function WorkspaceStage({
           studyProviderConfigLoading={studyProviderConfigLoading}
           onRefreshStudyModels={handleRefreshStudyAgentOptions}
           onStudyAgentConfigChange={handleStudyAgentConfigChange}
-          onStartAutoMode={remoteMonitor ? undefined : async limits => {
+          research={!remoteMonitor && !temporary && getDesktopBridge()?.getBootstrap ? api.research : undefined}
+          onStartAutoMode={remoteMonitor ? undefined : async (limits, recall) => {
             const targetId = selectedStudyIdRef.current;
             if (!targetId || targetId !== selectedStudyId || configStatus !== 'ready') return;
             const result = await runAction('Auto Mode request accepted.', async () => {
               await startAutoMode(targetId, {
                 ...limits,
+                recall,
                 expectedPriorAttemptId: activeAutoMode?.recovery_summary?.attempt_id ?? null,
                 provider: studyAgentConfig.provider || undefined,
                 model: studyAgentConfig.model || undefined,
@@ -2391,6 +2394,8 @@ function WorkspaceStage({
                 onDraftChange={updateDraft}
                 busy={currentChatBusy || remoteBusy}
                 onSend={handleSendChat}
+                research={desktopChat && initialized && !remoteMonitor && thread && selectedStudyId ? api.research : undefined}
+                researchStudyId={selectedStudyId ?? undefined}
                 memory={desktopChat && initialized && !remoteMonitor && thread ? api.memory : undefined}
                 presets={chatPresets}
                 pendingEditReviews={desktopChat && !remoteMonitor ? pendingEditReviews : undefined}

@@ -4130,3 +4130,17 @@
 .study-draft-editor pre { white-space: pre-wrap; max-height: 40dvh; overflow: auto; }
 .contract-changes > div { padding: 8px 0; border-bottom: 1px solid var(--border); }
 .contract-changes code { white-space: pre-wrap; }
+
+.research-recall {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  margin: 4px 0;
+  min-width: 0;
+  font-size: 12px;
+}
+.research-recall select { width: auto; max-width: 100%; font: inherit; padding: 4px 6px; }
+.research-recall small { color: var(--text-secondary); }
+.research-preview { overflow-wrap: anywhere; }
+.research-preview pre { max-height: 32vh; overflow: auto; white-space: pre-wrap; font-size: 12px; }

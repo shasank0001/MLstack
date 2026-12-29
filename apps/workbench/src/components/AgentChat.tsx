@@ -17,6 +17,8 @@ import { reviewText } from '../approval-review.js';
 import { ConversationFind } from './ConversationFind.js';
 import { ConfirmModal } from './ConfirmModal.js';
 import { EditPermissionPrompt } from './EditPermissionPrompt.js';
+import { suggestMemories } from '../memory-suggestions.js';
+import { useResearchRecall } from './ResearchRecall.js';
 import { MemoryPicker } from './MemoryPicker.js';
 import { Copy } from './ui/Copy.js';
 import { RichText } from './RichText.js';
@@ -590,7 +592,12 @@ export default function AgentChat(props: ChatPanelProps) {
     (props.agentConfigLoading && (props.model || props.effort) ? 'Checking model availability…' : null) ??
     getChatSendBlockReason({ archived: props.archived, available: effectiveAvailable,
       activeProvider, providerLabel, draft: text, busy });
-  const sendBlockReason = blockedFor(draft);
+  const suggestions = useMemo(() => props.research
+    ? suggestMemories(messages.filter(m => m.role === 'user').map(m => m.text)) : [], [messages, props.research]);
+  const recall = useResearchRecall(props.research, props.researchStudyId,
+    JSON.stringify([props.researchStudyId, activeProviderId, props.model]), draft, busy || !!props.archived,
+    { suggestions, attachments, messages: messages.length, provider: providerLabel });
+  const sendBlockReason = blockedFor(draft) ?? (recall.blocked ? 'Refresh or disable research memory before sending.' : null);
   const runtime = useExternalStoreRuntime({
     messages: thread, convertMessage: toThreadMessage, isRunning: busy,
     onNew: async message => {
@@ -598,8 +605,8 @@ export default function AgentChat(props: ChatPanelProps) {
       if (part?.type === 'text' && !blockedFor(part.text)) {
         setInterrupted(null);
         const queued = attachmentsRef.current;
-        const sendOpts = workflowRef.current || profileRef.current
-          ? { workflow: workflowRef.current || null, profile: profileRef.current || null }
+        const sendOpts = workflowRef.current || profileRef.current || recall.binding
+          ? { workflow: workflowRef.current || null, profile: profileRef.current || null, ...(recall.binding && { recall: recall.binding }) }
           : undefined;
         if (queued.length > 0) {
           const payload: ChatAttachmentInput[] = queued.map(({ name, mime_type, kind, content, size_bytes }) => ({
@@ -771,13 +778,14 @@ export default function AgentChat(props: ChatPanelProps) {
               </button>
             )}
             <button disabled={!!draft} onClick={() => onDraftChange(previous.text)}>Restore prompt</button>
-            {!previous.attachments?.length && !attachments.length && !reading && last.mode === 'discuss' && mode === 'discuss' && last.status !== 'cancelled' &&
+            {!recall.enabled && !previous.attachments?.length && !attachments.length && !reading && last.mode === 'discuss' && mode === 'discuss' && last.status !== 'cancelled' &&
               <button disabled={Boolean(blockedFor(previous.text))} onClick={() => runtime.thread.append(previous.text)}>Retry</button>}
           </div>}
         {acpMode === 'mock' && <small className="mock-note">Simulated responses · --mock-acp</small>}
         {props.pendingEditReviews && props.pendingEditReviews.length > 0 && props.onDecideEditReview && (
           <EditPermissionPrompt reviews={props.pendingEditReviews} onDecide={props.onDecideEditReview} />
         )}
+        {recall.controls}
         <div className="compose"
           onDragOver={event => { if (event.dataTransfer.types.includes('Files')) event.preventDefault(); }}
           onDrop={event => {

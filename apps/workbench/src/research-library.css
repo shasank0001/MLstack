@@ -1,4 +1,4 @@
-/* ResearchLibrary: study-scoped memory, explicit review queues and revision history */
+/* ResearchLibrary: project-scoped memory, explicit review queues and revision history */
 .research-library {
   display: flex;
   flex-direction: column;
