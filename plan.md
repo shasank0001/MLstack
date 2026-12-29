@@ -104,6 +104,8 @@ Start offline harnesses alongside R6. Keep live comparisons and adoption decisio
 
 **Offline verification through `d11bd54`** passed `npm run check`, the production Workbench build and all 720 tests with zero skips. A disposable project with the React composer in jsdom, a Desktop bootstrap stub, the real daemon and a mock provider verified saving a pinned constraint, loading the library, previewing recall and sending one message. The provider received one copy. Auto Mode tests checked the preview before startup and again at the provider call. No live ML outcomes were measured.
 
+**Neon review follow-up through `0daab5c`** verified comparison anchors, limited Auto Mode to the cards reviewed at startup, and stopped context drift before charging a turn. The library preserves drafts across provider loading and offers reload after conflicts. The offline suite passed all 725 tests with zero skips, along with type checks and the production build. A disposable Desktop API and React rehearsal blocked a stale send, restored the draft and delivered only the updated card on explicit resend.
+
 ## Architecture improvements
 
 | Order | Change | Acceptance evidence |
