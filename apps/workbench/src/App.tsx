@@ -89,7 +89,6 @@ import type {
   ChatAttachmentInput,
   ChatMessage,
   ChatEditReviewResolvedPayload,
-  ChatPresetsResponse,
   ChatSsePayload,
   ChatTurnSendOptions,
   Conversation,
@@ -299,7 +298,6 @@ function WorkspaceStage({
     rejectUnlock,
     resumeStudy,
     sendChatTurn,
-    fetchChatPresets,
     listChatEditReviews,
     decideChatEditReview,
     startAutoMode,
@@ -314,19 +312,7 @@ function WorkspaceStage({
   );
   const [editReviewQueue, setEditReviewQueue] = useState<EditReviewQueueState>(() => createEmptyEditReviewQueue());
   const pendingEditReviews = editReviewQueue.reviews;
-  const [chatPresets, setChatPresets] = useState<ChatPresetsResponse | null>(null);
   const scope = studyScopeKey(selectedStudyId);
-  useEffect(() => {
-    let active = true;
-    void fetchChatPresets()
-      .then(res => {
-        if (active && res && Array.isArray(res.workflows) && Array.isArray(res.profiles)) {
-          setChatPresets(res);
-        }
-      })
-      .catch(() => {});
-    return () => { active = false; };
-  }, [fetchChatPresets]);
   useEffect(() => () => { if (!remoteMonitor) void api.invalidate().catch(() => {}); }, [api, remoteMonitor]);
 
   const [health, setHealth] = useState<HealthResponse | null>(null);
@@ -1483,8 +1469,7 @@ function WorkspaceStage({
         model: selectedModel || null,
         effort: selectedEffort || null,
         recall: options?.recall,
-        workflow: options?.workflow ?? null,
-        profile: options?.profile ?? null,
+        autoGuidance: true,
         autosave: !temporary && !thread.temporary,
         reviewEdits: Boolean(getDesktopBridge()?.getBootstrap) && !remoteMonitor && chatMode !== 'discuss',
         attachments,
@@ -2370,7 +2355,7 @@ function WorkspaceStage({
                 research={getDesktopBridge()?.getBootstrap && initialized && !remoteMonitor && !temporary && thread && selectedStudyId ? api.research : undefined}
                 researchStudyId={selectedStudyId ?? undefined}
                 memory={desktopChat && initialized && !remoteMonitor && thread ? api.memory : undefined}
-                presets={chatPresets}
+                onOpenProviders={onOpenProviders}
                 pendingEditReviews={desktopChat && !remoteMonitor ? pendingEditReviews : undefined}
                 onDecideEditReview={desktopChat && !remoteMonitor ? handleDecideEditReview : undefined}
                 editScope={page === 'Chat' && interactive ? {

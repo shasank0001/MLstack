@@ -136,12 +136,21 @@ export function formatChatPresetPrefix(
   mode: ChatPresetMode,
   workflow: ChatWorkflowPreset | null,
   profile: ChatProfilePreset | null,
+  automatic = false,
 ): string {
-  if (!workflow && !profile) return '';
+  if (!workflow && !profile && !automatic) return '';
   const lines = [
     `[MLStack guidance · host mode: ${mode}]`,
     'Host permissions remain strictly enforced; workflow or profile guidance never widens edit or execution authority.',
   ];
+  if (automatic) {
+    lines.push(
+      'For this request, silently choose the most relevant workflow and specialist profile below. Apply only the matching guidance. Skip either if unrelated. Respect explicit requests and the current host mode.',
+      ...CHAT_WORKFLOW_PRESETS.map(w => `Workflow (${w.id}): ${w.guidance}`),
+      ...CHAT_PROFILE_PRESETS.map(p => `Profile (${p.id}): ${p.guidance}`),
+      '[End of guidance]',
+    );
+  }
   if (workflow) {
     lines.push(`Workflow (${workflow.id}): ${workflow.guidance}`);
   }

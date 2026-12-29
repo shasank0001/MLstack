@@ -543,6 +543,7 @@ export function projectApi(project: string, tab: string, thread: string | null, 
       workflow?: string | null;
       profile?: string | null;
       recall?: RecallBinding;
+      autoGuidance?: boolean;
       autosave?: boolean;
       reviewEdits?: boolean;
       attachments?: ChatAttachmentInput[];
@@ -565,6 +566,7 @@ export function projectApi(project: string, tab: string, thread: string | null, 
         ...(options.workflow ? { workflow: options.workflow } : {}),
         ...(options.profile ? { profile: options.profile } : {}),
         recall: options.recall,
+        ...(options.autoGuidance && { auto_guidance: true }),
         ...(options.autosave && { autosave: true }),
         ...(options.reviewEdits ? { review_edits: true } : {}),
         ...(options.attachments && options.attachments.length > 0 ? { attachments: options.attachments } : {}),

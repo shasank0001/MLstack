@@ -476,7 +476,8 @@ export async function handleChatRoutes(
     const mode = parseMode(body.mode ?? 'discuss');
     const workflowPreset = parseChatWorkflowPreset(body.workflow);
     const profilePreset = parseChatProfilePreset(body.profile);
-    const presetPrefix = formatChatPresetPrefix(mode, workflowPreset, profilePreset);
+    const automatic = body.auto_guidance === true && !workflowPreset && !profilePreset && ctx.acpMode !== 'mock';
+    const presetPrefix = formatChatPresetPrefix(mode, workflowPreset, profilePreset, automatic);
 
     const reviewEdits = body.review_edits === true;
     const reviewSession = reviewEdits ? requireDesktopAdminEditReview(ctx, session) : null;
@@ -607,7 +608,7 @@ export async function handleChatRoutes(
           attachmentMeta,
           { provider: resolvedAdapter.providerId, model: effectiveModel, effort: effectiveEffort },
           {
-            workflow: workflowPreset?.id ?? null,
+            workflow: automatic ? 'auto' : workflowPreset?.id ?? null,
             profile: profilePreset?.id ?? null,
             review_edits: reviewEdits,
             autosave: body.autosave === true && !t.temporary,

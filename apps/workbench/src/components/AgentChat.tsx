@@ -5,7 +5,7 @@ import {
   AssistantRuntimeProvider, ThreadPrimitive, useAuiState, useExternalStoreRuntime,
   type ThreadMessageLike,
 } from '@assistant-ui/react';
-import { BookMarked, ChevronDown, FileText, Paperclip, ShieldAlert, ShieldCheck, Wrench, X } from 'lucide-react';
+import { Bot, BookMarked, ChevronDown, FileText, Paperclip, ShieldAlert, ShieldCheck, Wrench, X } from 'lucide-react';
 import type {
   ChatAttachmentInput,
   ChatAttachmentMeta,
@@ -24,7 +24,6 @@ import { RichText } from './RichText.js';
 import { Disclosure } from './ui/Disclosure.js';
 import { EffortGlyph, resolveEffortGlyph } from './ui/EffortGlyph.js';
 import { useStopPhase } from './ui/useStopPhase.js';
-import { ProviderSetupPanel } from './ProviderSetupPanel.js';
 import { getChatSendBlockReason, providerModelKey, unavailableChoice } from '../provider-models.js';
 
 export const MAX_CHAT_ATTACHMENTS = 4;
@@ -437,18 +436,92 @@ function ActModeButton({ scope, mode, onModeChange, busy }: {
   </>;
 }
 
+function AgentPicker(props: ChatPanelProps & {
+  providerLabel: string; connected: boolean; status: string; onChangeProvider: (id: string) => void;
+}) {
+  const { providerLabel, busy, agentConfig: config, agentConfigLoading: loading } = props;
+  const id = props.provider || props.defaultProvider || '';
+  const model = props.model || config?.currentModel || '';
+  const modelName = config?.models.find(m => m.value === model)?.name || model || providerLabel;
+  const allowed = model && config && Object.hasOwn(config.effortsByModel, model) ? config.effortsByModel[model] : null;
+  const efforts = config?.efforts.filter(e => !allowed || allowed.includes(e.value)) ?? [];
+  const effort = props.effort || config?.currentEffort || '';
+  const effortLabel = efforts.find(e => e.value === effort)?.name;
+  const glyph = resolveEffortGlyph(efforts, effort);
+  const missing = unavailableChoice(props, props.providers, config);
+  const details = useRef<HTMLDetailsElement>(null);
+  useEffect(() => {
+    const closeOutside = (event: PointerEvent) => {
+      if (details.current?.open && !details.current.contains(event.target as Node)) details.current.open = false;
+    };
+    document.addEventListener('pointerdown', closeOutside);
+    return () => document.removeEventListener('pointerdown', closeOutside);
+  }, []);
+  return <details ref={details} className="agent-picker"
+    onBlur={e => { if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) e.currentTarget.open = false; }}
+    onKeyDown={e => {
+      if (e.key === 'Escape' && e.currentTarget.open) {
+        e.stopPropagation();
+        e.currentTarget.open = false;
+        e.currentTarget.querySelector('summary')?.focus();
+      }
+    }}>
+    <summary title={`${providerLabel} · ${modelName}${effortLabel ? ' · ' + effortLabel : ''}`}
+      aria-label={`Provider and model · ${providerLabel} · ${modelName} ${effortLabel ?? ''}`}>
+      <Bot size={16} aria-hidden="true"/><span>{modelName}</span>
+      {glyph && <EffortGlyph count={glyph.count} filled={glyph.filled} size="xs"/>}
+      {effortLabel && <small>{effortLabel}</small>}
+      <ChevronDown size={13} aria-hidden="true"/>
+    </summary>
+    <div className="agent-options">
+      <div className="agent-options-heading"><strong>{providerLabel}</strong>
+        <small>{props.acpMode === 'mock' ? 'Offline mock' : props.connected ? 'Active' : props.status}</small>
+      </div>
+      {!!props.providers?.length && props.onProviderChange && <label>Provider
+        <select aria-label="Provider" disabled={busy} value={props.provider ?? ''}
+          onChange={e => props.onChangeProvider(e.target.value)}>
+          <option value="">Default · {props.providers.find(p => p.id === props.defaultProvider)?.label ?? props.defaultProvider}</option>
+          {missing?.field === 'provider' && <option disabled value={props.provider}>{props.provider} (unavailable)</option>}
+          {props.providers.map(p => <option key={p.id} value={p.id}>
+            {p.label}{!p.available ? ' (unavailable)' : p.authState === 'auth_required' ? ' (sign in)' : ''}
+          </option>)}
+        </select>
+      </label>}
+      {props.onModelChange && (loading ? <span role="status">Loading models…</span> :
+        config?.models.length ? <label>Model
+          <select aria-label="Model" disabled={busy} value={props.model ?? ''}
+            onChange={e => props.onModelChange?.(e.target.value)}>
+            <option value="">Default{config.currentModel && ' · ' + (config.models.find(m => m.value === config.currentModel)?.name ?? config.currentModel)}</option>
+            {missing?.field === 'model' && <option disabled value={props.model}>{props.model} (unavailable)</option>}
+            {config.models.map(m => <option key={providerModelKey(id, m.value)} value={m.value}>{m.name}</option>)}
+          </select>
+        </label> : props.acpMode !== 'mock' && props.onRefreshModels &&
+          <div>No model list reported by {providerLabel} ({props.model || 'using provider default'})
+            <button type="button" disabled={busy} onClick={props.onRefreshModels}>Refresh</button>
+          </div>)}
+      {!loading && config && props.onEffortChange && (efforts.length > 0 || missing?.field === 'effort') &&
+        <label>Effort
+          <select aria-label="Effort level" disabled={busy} value={props.effort ?? ''}
+            onChange={e => props.onEffortChange?.(e.target.value)}>
+            <option value="">Default{config.currentEffort && efforts.some(e => e.value === config.currentEffort)
+              ? ' · ' + efforts.find(e => e.value === config.currentEffort)?.name : ''}</option>
+            {missing?.field === 'effort' && <option disabled value={props.effort}>{props.effort} (unavailable)</option>}
+            {efforts.map(e => <option key={e.value} value={e.value}>{e.name}</option>)}
+          </select>
+        </label>}
+      {props.onOpenProviders && <button type="button" onClick={() => {
+        if (details.current) details.current.open = false;
+        props.onOpenProviders?.(id);
+      }}>Provider settings</button>}
+    </div>
+  </details>;
+}
+
 export default function AgentChat(props: ChatPanelProps) {
   const { messages, busy, turnId, liveEvents, mode, onSend, draft, onDraftChange, available, acpMode } = props;
   const [checking, setChecking] = useState(false);
   const [diagnostic, setDiagnostic] = useState('');
-  const [showProviderSetup, setShowProviderSetup] = useState(false);
   const [memoryOpen, setMemoryOpen] = useState(false);
-  const [selectedWorkflow, setSelectedWorkflow] = useState('');
-  const [selectedProfile, setSelectedProfile] = useState('');
-  const workflowRef = useRef(selectedWorkflow);
-  workflowRef.current = selectedWorkflow;
-  const profileRef = useRef(selectedProfile);
-  profileRef.current = selectedProfile;
   const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
   const [attachErrors, setAttachErrors] = useState<string[]>([]);
   const [interrupted, setInterrupted] = useState<{ prompt: string; files: PendingAttachment[]; recallChanged?: boolean } | null>(null);
@@ -602,9 +675,7 @@ export default function AgentChat(props: ChatPanelProps) {
       if (part?.type === 'text' && !blockedFor(part.text)) {
         setInterrupted(null);
         const queued = attachmentsRef.current;
-        const sendOpts = workflowRef.current || profileRef.current || recall.binding
-          ? { workflow: workflowRef.current || null, profile: profileRef.current || null, ...(recall.binding && { recall: recall.binding }) }
-          : undefined;
+        const sendOpts = recall.binding ? { recall: recall.binding } : undefined;
         let payload: ChatAttachmentInput[] | undefined;
         if (queued.length > 0) {
           payload = queued.map(({ name, mime_type, kind, content, size_bytes }) => ({
@@ -688,50 +759,13 @@ export default function AgentChat(props: ChatPanelProps) {
   };
   return <AssistantRuntimeProvider runtime={runtime}>
     <ThreadPrimitive.Root className="card conversation">
-      <div className="byline conversation-header">
-        <strong>{props.workspace ? props.onboarding ? 'Onboarding' : 'Study conversation' : 'Conversation'}</strong>
-        <span
-          role="status"
-          className={`agent-pill ${acpMode === 'mock' ? 'mock' : !effectiveAvailable ? 'offline' : connected ? 'active' : 'idle'}`}
-          title={effectiveDetail}
-        >
-          {acpMode === 'mock' ? 'Offline mock' : !effectiveAvailable ? `${providerLabel} · ${activeProvider?.authState === 'auth_required' ? 'sign in required' : 'offline'}`
-            : connected ? `${providerLabel} · active` : busy ? 'Connecting…' : `${providerLabel} · ${idleStatusSuffix}`}
-        </span>
+      {(messages.length > 0 || acpMode === 'mock' || !props.workspace) && <div className="byline conversation-header">
+        {(acpMode === 'mock' || !props.workspace) && <span role="status" className={acpMode === 'mock' ? 'agent-pill mock' : 'agent-pill'} title={effectiveDetail}>
+          {acpMode === 'mock' ? 'Offline mock' : `${providerLabel} · ${idleStatusSuffix}`}
+        </span>}
         {messages.length > 0 && <ConversationFind viewport={feedRef}/>}
-      </div>
-      {(!props.workspace || acpMode !== 'mock') && <small className="acp-detail">{effectiveDetail} {acpMode !== 'mock' && <>
-        <button type="button" disabled={busy || checking} onClick={() => void runVerifyConnection()}>
-          {checking ? 'Verifying…' : activeProvider?.verified ? 'Re-verify' : 'Verify connection'}
-        </button>
-        {props.providers && props.providers.length > 0 && (
-          <button
-            type="button"
-            aria-expanded={showProviderSetup}
-            onClick={() => setShowProviderSetup(prev => !prev)}
-          >
-            {showProviderSetup ? 'Hide setup' : 'Provider setup'}
-          </button>
-        )}
-      </>}
-      </small>}
+      </div>}
       {diagnostic && <small role="status" className="acp-detail">{diagnostic}</small>}
-      {showProviderSetup && props.providers && props.providers.length > 0 && (
-        <ProviderSetupPanel
-          compact
-          providers={props.providers}
-          defaultProvider={props.defaultProvider}
-          selectedProviderId={activeProviderId || null}
-          acpMode={acpMode}
-          onSelectProvider={props.onProviderChange ? id => {
-            setDiagnostic('');
-            props.onProviderChange?.(id);
-          } : undefined}
-          onVerifyProvider={async id => {
-            await runVerifyConnection(id);
-          }}
-        />
-      )}
       <ThreadPrimitive.Viewport ref={feedRef} className="conversation-feed" aria-live="polite" aria-relevant="additions text">
         {!messages.length && <div className="intro">
           {props.workspace && props.onboarding ? <>
@@ -755,6 +789,11 @@ export default function AgentChat(props: ChatPanelProps) {
         <ThreadPrimitive.ScrollToBottom className="scroll-to-end" aria-label="Scroll to end">
           <ChevronDown size={13} aria-hidden="true" /> Scroll to end
         </ThreadPrimitive.ScrollToBottom>
+        {!missing && !props.archived && props.onOpenProviders && acpMode !== 'mock' &&
+          (!effectiveAvailable || activeProvider?.authState === 'auth_required') && <div className="chat-alert" role="alert">
+            {providerLabel} {activeProvider?.authState === 'auth_required' ? 'requires sign-in.' : 'is unavailable.'}
+            <button type="button" onClick={() => props.onOpenProviders?.(activeProviderId)}>Open provider settings</button>
+          </div>}
         {missing && <div className="chat-alert" role="alert">{missing.message}</div>}
         {interrupted && <div className="chat-alert" role="alert">
           {interrupted.recallChanged ? 'Research memory changed. Restore your message and check the new preview before sending.'
@@ -802,46 +841,6 @@ export default function AgentChat(props: ChatPanelProps) {
             <div role="alert" className="attach-alert">
               <button type="button" aria-label="Dismiss attachment errors" onClick={() => setAttachErrors([])}><X size={14}/></button>
               {attachErrors.map((error, index) => <div key={index}>{error}</div>)}
-            </div>
-          )}
-          {(selectedWorkflow || selectedProfile) && props.presets && Array.isArray(props.presets.workflows) && Array.isArray(props.presets.profiles) && (
-            <div className="preset-strip" aria-label="Active guidance presets">
-              {selectedWorkflow && (() => {
-                const wf = props.presets.workflows.find(w => w.id === selectedWorkflow);
-                if (!wf) return null;
-                return (
-                  <span className="preset-chip" title={wf.description}>
-                    Workflow: {wf.label}
-                    <button
-                      type="button"
-                      className="attachment-remove"
-                      aria-label="Clear workflow"
-                      disabled={busy}
-                      onClick={() => setSelectedWorkflow('')}
-                    >
-                      <X size={11} aria-hidden="true" />
-                    </button>
-                  </span>
-                );
-              })()}
-              {selectedProfile && (() => {
-                const prof = props.presets.profiles.find(p => p.id === selectedProfile);
-                if (!prof) return null;
-                return (
-                  <span className="preset-chip" title={prof.description}>
-                    Profile: {prof.label}
-                    <button
-                      type="button"
-                      className="attachment-remove"
-                      aria-label="Clear profile"
-                      disabled={busy}
-                      onClick={() => setSelectedProfile('')}
-                    >
-                      <X size={11} aria-hidden="true" />
-                    </button>
-                  </span>
-                );
-              })()}
             </div>
           )}
           {attachments.length > 0 && <AttachmentStrip files={attachments} busy={busy || reading}
@@ -907,135 +906,12 @@ export default function AgentChat(props: ChatPanelProps) {
               ))}
             </div>}
 
-            {Array.isArray(props.presets?.workflows) && props.presets.workflows.length > 0 && (
-              <select
-                aria-label="Workflow"
-                className="mode-select"
-                disabled={busy || props.archived}
-                value={selectedWorkflow}
-                title="Attach structured ML workflow guidance without changing host permissions"
-                onChange={event => setSelectedWorkflow(event.target.value)}
-              >
-                <option value="">Workflow · none</option>
-                {props.presets.workflows.map(w => (
-                  <option key={w.id} value={w.id}>{w.label}</option>
-                ))}
-              </select>
-            )}
-
-            {Array.isArray(props.presets?.profiles) && props.presets.profiles.length > 0 && (
-              <select
-                aria-label="Profile"
-                className="mode-select"
-                disabled={busy || props.archived}
-                value={selectedProfile}
-                title="Adopt a specialist ML profile perspective without changing host permissions"
-                onChange={event => setSelectedProfile(event.target.value)}
-              >
-                <option value="">Profile · default</option>
-                {props.presets.profiles.map(p => (
-                  <option key={p.id} value={p.id}>{p.label}</option>
-                ))}
-              </select>
-            )}
-
-            {props.providers && props.providers.length > 0 && props.onProviderChange && (
-              <select
-                aria-label="Provider"
-                className="mode-select"
-                disabled={busy}
-                value={props.provider ?? ''}
-                onChange={event => {
-                  setDiagnostic('');
-                  props.onProviderChange?.(event.target.value);
-                }}
-              >
-                <option value="">
-                  Provider · {props.defaultProvider ? props.providers.find(p => p.id === props.defaultProvider)?.label ?? props.defaultProvider : 'default'}
-                </option>
-                {missing?.field === 'provider' && <option disabled value={props.provider}>{props.provider} (unavailable)</option>}
-                {props.providers.map(p => (
-                  <option key={p.id} value={p.id}>
-                    {p.label}{!p.available ? ' (unavailable)' : p.authState === 'auth_required' ? ' (sign in)' : ''}
-                  </option>
-                ))}
-              </select>
-            )}
-
-            {props.onModelChange && (
-              props.agentConfigLoading ? (
-                <span className="muted model-status" role="status">Loading models…</span>
-              ) : props.agentConfig && props.agentConfig.models.length > 0 ? (
-                <select
-                  aria-label="Model"
-                  className="mode-select"
-                  disabled={busy}
-                  value={props.model ?? ''}
-                  onChange={event => props.onModelChange?.(event.target.value)}
-                >
-                  <option value="">
-                    Model · {props.agentConfig.currentModel ? props.agentConfig.models.find(m => m.value === props.agentConfig?.currentModel)?.name ?? props.agentConfig.currentModel : 'default'}
-                  </option>
-                  {missing?.field === 'model' && <option disabled value={props.model}>{props.model} (unavailable)</option>}
-                  {props.agentConfig.models.map(opt => (
-                    <option key={providerModelKey(activeProviderId, opt.value)} value={opt.value}>{opt.name}</option>
-                  ))}
-                </select>
-              ) : acpMode !== 'mock' && props.onRefreshModels ? (
-                <span className="muted model-status">
-                  No model list reported by {providerLabel} ({props.model || 'using provider default'})
-                  {' · '}
-                  <button
-                    type="button"
-                    className="btn-ghost btn-compact"
-                    disabled={busy}
-                    onClick={() => props.onRefreshModels?.()}
-                  >
-                    Refresh
-                  </button>
-                </span>
-              ) : null
-            )}
-
-            {(() => {
-              const cfg = props.agentConfig;
-              if (props.agentConfigLoading || !cfg || !props.onEffortChange) return null;
-              const effectiveModel = props.model || cfg.currentModel || '';
-              const allowedForModel = effectiveModel && Object.prototype.hasOwnProperty.call(cfg.effortsByModel, effectiveModel)
-                ? cfg.effortsByModel[effectiveModel]
-                : null;
-              const visibleEfforts = allowedForModel
-                ? cfg.efforts.filter(e => allowedForModel.includes(e.value))
-                : cfg.efforts;
-              if (!visibleEfforts.length && missing?.field !== 'effort') return null;
-              const currentEffortVal = props.effort || cfg.currentEffort || '';
-              const glyph = resolveEffortGlyph(visibleEfforts, currentEffortVal);
-              return (
-                <span className="composer-pill composer-effort-pill">
-                  {glyph && <EffortGlyph count={glyph.count} filled={glyph.filled} size="xs" />}
-                  <select
-                    aria-label="Effort level"
-                    className="mode-select"
-                    disabled={busy}
-                    value={props.effort ?? ''}
-                    onChange={event => props.onEffortChange?.(event.target.value)}
-                  >
-                    <option value="">
-                      Effort · {cfg.currentEffort ? cfg.efforts.find(e => e.value === cfg.currentEffort)?.name ?? cfg.currentEffort : 'default'}
-                    </option>
-                    {missing?.field === 'effort' && <option disabled value={props.effort}>{props.effort} (unavailable)</option>}
-                    {visibleEfforts.map(opt => (
-                      <option key={providerModelKey(activeProviderId, `effort:${opt.value}`)} value={opt.value}>{opt.name}</option>
-                    ))}
-                  </select>
-                </span>
-              );
-            })()}
-
+            <AgentPicker {...props} providerLabel={providerLabel} connected={connected}
+              status={idleStatusSuffix} onChangeProvider={id => { setDiagnostic(''); props.onProviderChange?.(id); }}/>
             {busy ? props.onCancel ? (
               <button
                 type="button"
-                className="stop-btn push"
+                className="stop-btn"
                 disabled={isStopPending}
                 onClick={() => requestStop(true)}
               >
@@ -1044,7 +920,7 @@ export default function AgentChat(props: ChatPanelProps) {
             ) : <span className="responding-pill push">Responding…</span>
               : <button
                   type="button"
-                  className="send-btn push"
+                  className="send-btn"
                   aria-label="Send ↑"
                   title={isLandedGuarded ? 'Stopped — wait a moment before sending again.' : (sendBlockReason ?? 'Send message (Enter)')}
                   disabled={reading || Boolean(sendBlockReason) || isLandedGuarded}

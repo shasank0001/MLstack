@@ -1204,8 +1204,6 @@ export interface ChatPresetsResponse {
 
 export interface ChatTurnSendOptions {
   recall?: RecallBinding;
-  workflow?: string | null;
-  profile?: string | null;
 }
 
 export interface ChatPanelProps {
@@ -1213,7 +1211,7 @@ export interface ChatPanelProps {
   memory?: PreferenceAccess;
   research?: ResearchAccess;
   researchStudyId?: string;
-  presets?: ChatPresetsResponse | null;
+  onOpenProviders?: (providerId?: string) => void;
   pendingEditReviews?: PendingChatEditReview[];
   onDecideEditReview?: (review: PendingChatEditReview, decision: 'allow' | 'deny') => Promise<void>;
   editScope?: { projectRoot: string | null; study: string; mutable: string[]; immutable: string[] };

@@ -142,56 +142,34 @@ test('mock provider verification never claims live sign-in', async () => {
   assert.doesNotMatch(html, /Signed in|badge-ok|>Verified</);
 });
 
-test('AgentChat workflow and profile presets attach guidance to turns without escalating host mode', async () => {
+test('AgentChat keeps guidance out of the composer and leaves the selected mode unchanged', async () => {
   const { installDom } = await import('./install-dom.js');
   const env = installDom();
   const { createRoot } = await import('react-dom/client');
   const { default: AgentChat } = await import('../src/components/AgentChat.js');
   const root = createRoot(env.host);
-  const sent: Array<{ prompt: string; options?: { workflow?: string | null; profile?: string | null } }> = [];
+  const sent: string[] = [];
   const modes: string[] = [];
-  const presets = {
-    workflows: [
-      { id: 'review' as const, label: 'Review', description: 'Audit diffs and significance', recommended_mode: 'discuss' as const },
-      { id: 'experiment' as const, label: 'Experiment', description: 'Propose one experiment', recommended_mode: 'plan' as const },
-    ],
-    profiles: [
-      { id: 'perf-optimizer' as const, label: 'Perf Optimizer', description: 'Optimize throughput/VRAM' },
-    ],
-  };
   let draft = 'Check VRAM bottleneck';
   const render = () => act(async () => root.render(<AgentChat
     available acpMode="mock" acpDetail="Test" mode="discuss" onModeChange={m => modes.push(m)}
     messages={[]} liveEvents={[]} draft={draft} onDraftChange={next => { draft = next; }} busy={false}
-    presets={presets}
-    onSend={async (prompt, _files, options) => { sent.push({ prompt, options }); }}
+    onSend={async prompt => { sent.push(prompt); }}
   />));
   try {
     await render();
-    const wfSelect = env.host.querySelector<HTMLSelectElement>('select[aria-label="Workflow"]');
-    const profSelect = env.host.querySelector<HTMLSelectElement>('select[aria-label="Profile"]');
-    assert.ok(wfSelect && profSelect);
-    await act(async () => {
-      wfSelect.value = 'experiment';
-      wfSelect.dispatchEvent(new window.Event('change', { bubbles: true }));
-      profSelect.value = 'perf-optimizer';
-      profSelect.dispatchEvent(new window.Event('change', { bubbles: true }));
-    });
-    assert.deepEqual(modes, [], 'Selecting workflow or profile must never auto-switch host mode');
-    assert.match(env.host.textContent!, /Workflow: Experiment/);
-    assert.match(env.host.textContent!, /Profile: Perf Optimizer/);
+    assert.equal(env.host.querySelector('select[aria-label="Workflow"],select[aria-label="Profile"],.acp-detail'), null);
+    const picker = env.host.querySelector('details')!;
+    assert.equal(picker.open, false);
+    await act(async () => picker.querySelector('summary')!.click());
+    assert.ok(picker.open);
+    await act(async () => { picker.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
+    assert.equal(picker.open, false);
+    assert.deepEqual(modes, []);
     const sendBtn = env.host.querySelector<HTMLButtonElement>('button[aria-label="Send ↑"]');
     assert.ok(sendBtn && !sendBtn.disabled);
     await act(async () => { sendBtn.click(); });
-    assert.equal(sent.length, 1);
-    assert.deepEqual(sent[0], {
-      prompt: 'Check VRAM bottleneck',
-      options: { workflow: 'experiment', profile: 'perf-optimizer' },
-    });
-    const clearWf = env.host.querySelector<HTMLButtonElement>('button[aria-label="Clear workflow"]');
-    assert.ok(clearWf);
-    await act(async () => { clearWf.click(); });
-    assert.doesNotMatch(env.host.textContent!, /Workflow: Experiment/);
+    assert.deepEqual(sent, ['Check VRAM bottleneck']);
   } finally {
     await act(async () => root.unmount());
     env.restore();

@@ -72,6 +72,18 @@ test('Chat workflow and profile presets list cleanly, inject non-escalating guid
   assert.match(captured[0]!.prompt, /Profile \(perf-optimizer\)/);
   assert.match(captured[0]!.prompt, /Check batch size scaling$/);
 
+  const automatic = await fetch(`${daemon.url}/api/chat/turn`, {
+    method: 'POST', headers,
+    body: JSON.stringify({ prompt: 'Check for train/test leakage', mode: 'discuss', auto_guidance: true }),
+  });
+  assert.equal(automatic.status, 200);
+  assert.equal(captured.length, 2);
+  assert.equal(captured[1]!.permissions.mode, 'discuss');
+  assert.match(captured[1]!.prompt, /choose the most relevant workflow/);
+  assert.match(captured[1]!.prompt, /Workflow \(review\)/);
+  assert.match(captured[1]!.prompt, /Profile \(data-curator\)/);
+  assert.match(captured[1]!.prompt, /Check for train\/test leakage$/);
+
   // Unknown workflow or profile fails closed with 400
   const badWorkflow = await fetch(`${daemon.url}/api/chat/turn`, {
     method: 'POST',
