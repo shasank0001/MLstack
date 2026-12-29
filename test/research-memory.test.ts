@@ -19,6 +19,7 @@ test('project research survives reopening, isolates scopes and forget removes co
   const other = createStudy(b, 'Third', 'Other project').id;
   const memory = new ContextMemory(a, { home });
   assert.deepEqual(memory.research.library(one).cards, []);
+  assert.throws(() => memory.research.forget(one, "missing", "missing"), /changed/);
   assert.equal(existsSync(home), false);
   memory.research.save(one, lesson);
   const local = new ContextMemory(a, { home }).research;

@@ -382,3 +382,25 @@ test('new studies use adopted baseline conditions and skip unverified implementa
     assert.deepEqual(evidenceCandidates(f.store, target.id), []);
   } finally { f.cleanup(); }
 });
+
+test('incomplete runs and damaged adopted baselines cannot anchor research recall', () => {
+  const f = makeFixture();
+  try {
+    const origin = createStudy(f.store, 'Reference', 'Compare measurements');
+    const target = createStudy(f.store, 'Target', 'Use a compatible reference');
+    const source = completedRun(f.store, origin.id, 0.9);
+    const baseline = completedRun(f.store, origin.id, 0.8, { name: 'Adopted' });
+    target.root_run_id = baseline.id;
+    f.store.put('studies', target);
+    const latest = completedRun(f.store, target.id, 0.7, {
+      protocol: { dataset: 'other', split: 'validation', evaluation: 'accuracy' },
+    });
+    latest.metrics_evidence = undefined;
+    f.store.put('runs', latest);
+    const reasons = () => evidenceCandidates(f.store, target.id).find(c => c.runId === source.id)!.staleReasons;
+    assert.deepEqual(reasons(), []);
+    baseline.metrics_evidence!.sha256 = '0'.repeat(64);
+    f.store.put('runs', baseline);
+    assert.ok(reasons().includes('Unknown dataset'));
+  } finally { f.cleanup(); }
+});

@@ -59,8 +59,7 @@ function isEligible(run: Run): boolean {
   return true;
 }
 
-function verifiedPrimaryMetric(store: Store, run: Run, study: Study): number | null {
-  if (!verifiedSearchRun(run, study.config?.startup_check?.enabled)) return null;
+function readPrimaryMetric(store: Store, run: Run): number | null {
   if (!run.metrics_evidence) return null;
   try {
     const points = metricPoints(store, run)
@@ -73,22 +72,30 @@ function verifiedPrimaryMetric(store: Store, run: Run, study: Study): number | n
   }
 }
 
-function context(store: Store, study: Study) {
+// Cache only within this read. Every new preview revalidates its evidence.
+export function evidenceContext(store: Store, study: Study) {
+  const metrics = new Map<string, number | null>();
+  function metric(run: Run, origin: Study) {
+    if (!verifiedSearchRun(run, origin.config?.startup_check?.enabled)) return null;
+    if (!metrics.has(run.id)) metrics.set(run.id, readPrimaryMetric(store, run));
+    return metrics.get(run.id) ?? null;
+  }
   let latest = store.runsForStudy(study.id).reverse().find(run =>
     isEligible(run) && (run.protocol_epoch ?? 1) === (study.protocol_epoch ?? 1) &&
-    (run.status === 'completed' || run.status === 'failed'));
+    (run.status === 'failed' || metric(run, study) !== null));
   // Newly created autonomous studies can inherit a baseline before their first turn.
   if (!latest && study.root_run_id) {
     try {
       const baseline = store.run(study.root_run_id);
-      if (isEligible(baseline) && verifiedSearchRun(baseline) &&
+      if (isEligible(baseline) && verifiedSearchRun(baseline, study.config?.startup_check?.enabled) &&
+          metric(baseline, store.study(baseline.study_id)) !== null &&
           (baseline.protocol_epoch ?? 1) === (study.protocol_epoch ?? 1)) latest = baseline;
     } catch { /* Missing baseline leaves the comparison unknown. */ }
   }
-  return { study, current: latest && computeFingerprints(latest) };
+  return { study, metric, current: latest && computeFingerprints(latest) };
 }
 
-function driftReasons(run: Run, study: Study, origin: Fingerprints, target: ReturnType<typeof context>): string[] {
+function driftReasons(run: Run, study: Study, origin: Fingerprints, target: ReturnType<typeof evidenceContext>): string[] {
   const reasons = new Set<string>();
   if ((run.protocol_epoch ?? 1) !== (study.protocol_epoch ?? 1)) reasons.add('Protocol epoch changed');
   const config = target.study.config;
@@ -107,10 +114,9 @@ function driftReasons(run: Run, study: Study, origin: Fingerprints, target: Retu
 }
 
 function extractCandidate(
-  store: Store,
   run: Run,
   study: Study,
-  target: ReturnType<typeof context>,
+  target: ReturnType<typeof evidenceContext>,
 ): EvidenceCandidate | null {
   if (!isEligible(run)) return null;
 
@@ -119,7 +125,7 @@ function extractCandidate(
   const conditions = describeConditions(run);
   const staleReasons = driftReasons(run, study, fingerprints, target);
 
-  const metric = verifiedPrimaryMetric(store, run, study);
+  const metric = target.metric(run, study);
   const isObservation = metric !== null;
   const isFailure = !isObservation && run.status === 'failed';
 
@@ -178,12 +184,12 @@ function extractCandidate(
  * fingerprints are never assumed to match. No protected (holdout/test) scores,
  * no imported/reported results, no sensitive paths, logs, or raw annotations.
  */
-export function evidenceCandidates(store: Store, studyId: string): EvidenceCandidate[] {
+export function evidenceCandidates(store: Store, studyId: string, existing?: ReturnType<typeof evidenceContext>): EvidenceCandidate[] {
   const studies = store.list<Study>('studies');
   const currentStudy = studies.find(s => s.id === studyId);
   if (!currentStudy) return [];
 
-  const target = context(store, currentStudy);
+  const target = existing ?? evidenceContext(store, currentStudy);
   const candidates: EvidenceCandidate[] = [];
 
   const sortedStudies = [...studies].sort((a, b) => {
@@ -199,7 +205,7 @@ export function evidenceCandidates(store: Store, studyId: string): EvidenceCandi
       .slice(0, MAX_RUNS_PER_STUDY);
     for (const run of runs) {
       if (candidates.length >= MAX_CANDIDATES) break;
-      const candidate = extractCandidate(store, run, study, target);
+      const candidate = extractCandidate(run, study, target);
       if (candidate) candidates.push(candidate);
     }
   }
@@ -208,14 +214,14 @@ export function evidenceCandidates(store: Store, studyId: string): EvidenceCandi
 }
 
 // Saved references must remain verifiable even after they age out of suggestions.
-export function resolveEvidence(store: Store, studyId: string, ids: Set<string>): EvidenceCandidate[] {
+export function resolveEvidence(store: Store, studyId: string, ids: Set<string>, existing?: ReturnType<typeof evidenceContext>): EvidenceCandidate[] {
   if (!ids.size) return [];
-  const target = context(store, store.study(studyId));
+  const target = existing ?? evidenceContext(store, store.study(studyId));
   const resolved: EvidenceCandidate[] = [];
   for (const id of ids) {
     try {
       const run = store.run(id);
-      const candidate = extractCandidate(store, run, store.study(run.study_id), target);
+      const candidate = extractCandidate(run, store.study(run.study_id), target);
       if (candidate) resolved.push(candidate);
     } catch { /* Missing or unreadable sources produce a stale card. */ }
   }

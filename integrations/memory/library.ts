@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { Store } from '@mlstack/engine';
 import type { EvidenceCandidate, RecallScope, ResearchCard, ResearchInput } from '@mlstack/contracts';
-import { evidenceCandidates, resolveEvidence } from './evidence.js';
+import { evidenceCandidates, evidenceContext, resolveEvidence } from './evidence.js';
 import { rankResearch } from './recall.js';
 
 interface SavedCard extends Omit<ResearchCard, 'staleReasons'> { digest?: string }
@@ -25,15 +25,19 @@ function present({ digest, ...saved }: SavedCard, evidence?: EvidenceCandidate):
 export class ResearchMemory {
   constructor(private store: Store, private open: (write: boolean) => DatabaseSync | undefined) {}
 
-  private read(studyId: string, suggestions: boolean) {
+  private read(studyId: string, suggestions: boolean, allowed?: ReadonlySet<string>) {
     const study = this.store.study(studyId);
     const db = this.open(false);
     let saved: SavedCard[];
     try { saved = db ? readCards(db, this.store.project.id) : []; }
     finally { db?.close(); }
+    if (allowed) saved = saved.filter(card => allowed.has(card.id));
     const sources = new Set(saved.flatMap(c => c.runId ? [c.runId] : []));
-    const evidence = suggestions ? evidenceCandidates(this.store, studyId) : [];
-    const byRun = new Map(resolveEvidence(this.store, studyId, sources).map(e => [e.runId, e]));
+    const context = suggestions || sources.size ? evidenceContext(this.store, study) : undefined;
+    const evidence = suggestions ? evidenceCandidates(this.store, studyId, context) : [];
+    const byRun = new Map(evidence.map(e => [e.runId, e]));
+    const missing = new Set([...sources].filter(id => !byRun.has(id)));
+    for (const candidate of resolveEvidence(this.store, studyId, missing, context)) byRun.set(candidate.runId, candidate);
     const cards = saved.map(card => present(card, card.runId ? byRun.get(card.runId) : undefined));
     return { cards, candidates: evidence.filter(e => !sources.has(e.runId)), study };
   }
@@ -43,8 +47,8 @@ export class ResearchMemory {
     return { cards, candidates };
   }
 
-  preview(studyId: string, scope: RecallScope, query: string) {
-    const { cards, study } = this.read(studyId, false);
+  preview(studyId: string, scope: RecallScope, query: string, allowed?: ReadonlySet<string>) {
+    const { cards, study } = this.read(studyId, false, allowed);
     return rankResearch(cards, studyId, scope, [query, study.title, study.hypothesis].join(' '));
   }
 
@@ -54,7 +58,7 @@ export class ResearchMemory {
         /[\p{Cc}\p{Cf}]/u.test(input.title) || typeof input.text !== 'string' || !input.text.trim() ||
         input.text.length > 4000 || input.text.includes('\0') || typeof input.pinned !== 'boolean' ||
         (input.runId !== undefined && (typeof input.runId !== 'string' || !input.runId)) ||
-        (input.revision === null ? input.id !== undefined : typeof input.revision !== 'string' || !input.id)) invalid();
+        (input.revision === null ? input.id !== undefined : typeof input.revision !== 'string' || typeof input.id !== 'string' || !input.id)) invalid();
     const project = this.store.project.id;
     const candidate = input.runId && !input.id ?
       resolveEvidence(this.store, studyId, new Set([input.runId]))[0] : undefined;
@@ -94,6 +98,9 @@ export class ResearchMemory {
   forget(studyId: string, id: string, revision: string) {
     this.store.study(studyId);
     if (!id || !revision || typeof id !== 'string' || typeof revision !== 'string') invalid();
+    const existing = this.open(false);
+    if (!existing) return conflict('Memory changed. Reload before forgetting.');
+    existing.close();
     const db = this.open(true)!;
     try {
       db.exec('BEGIN IMMEDIATE');
