@@ -221,7 +221,7 @@ interface WorkspaceStageProps {
   onOpenStudyDashboard?: (studyId: string) => void;
   onOpenPalette?: () => void;
   providerRevision?: number;
-  onOpenProviders?: () => void;
+  onOpenProviders?: (providerId?: string) => void;
   onRegisterPaletteActions?: (contribution: WorkspacePaletteContribution | null) => void;
   linkedThreads?: Array<{ id: string; title: string; archived: number; responding: boolean }>;
   projectStudies?: StudyOverviewItem[];
@@ -1786,7 +1786,7 @@ function WorkspaceStage({
     <>
       <ErrorBoundary title="Auto Mode & Slot Pool" resetKey={selectedStudyId}>
         <AutoModeBar
-          onOpenProviders={onOpenProviders}
+          onOpenProviders={onOpenProviders && (() => onOpenProviders(studyAgentConfig.provider ?? undefined))}
           onShowReadiness={readiness ? () => revealChecks.current?.() : () => void refreshStudyDetails(selectedStudyId)}
           projectId={projectId}
           projectRoot={resolvedProjectRoot}

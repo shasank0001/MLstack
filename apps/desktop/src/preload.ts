@@ -14,6 +14,7 @@ const bridge = Object.freeze({
   getBootstrap: (): Promise<DesktopBootstrapPayload> => ipcRenderer.invoke('mlstack:get-bootstrap'),
   pickFolder: (options?: PickFolderOptions): Promise<PickFolderResult> =>
     ipcRenderer.invoke('mlstack:pick-folder', options),
+  openProviderLogin: (id: string): Promise<void> => ipcRenderer.invoke('mlstack:open-provider-login', id),
   probeEditors: (): Promise<EditorInfo[]> => ipcRenderer.invoke('mlstack:probe-editors'),
   openInEditor: (options: OpenInEditorOptions): Promise<OpenInEditorResult> =>
     ipcRenderer.invoke('mlstack:open-in-editor', options),

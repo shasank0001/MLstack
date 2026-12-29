@@ -8,10 +8,10 @@ For offline testing, pass `--mock-acp` to `mlstackd`, `mlctl ui`, or `mlctl stud
 
 | Provider ID | Adapter | Discovery / override | Sign-in / auth notes |
 | --- | --- | --- | --- |
-| `antigravity` | Antigravity ACP (`integrations/agents/antigravity/`) | `agy acp` on `PATH`, or `MLSTACK_ANTIGRAVITY_ACP_BIN` | Run `agy` in your terminal to sign in. The desktop IDE launcher cannot serve as the ACP stdio executable. |
-| `mistral-vibe` | Generic stdio ACP (`integrations/agents/acp/`) | `vibe-acp`, `mistral-vibe-acp`, or `vibe --acp` on `PATH`, standard install locations, or `MLSTACK_MISTRAL_VIBE_ACP_BIN` / `MISTRAL_VIBE_ACP_BIN` | Run `vibe` to authenticate your Mistral Vibe account. |
+| `antigravity` | Antigravity ACP (`integrations/agents/antigravity/`) | `agy acp` on `PATH`, or `MLSTACK_ANTIGRAVITY_ACP_BIN` | Run `agy login` in your terminal to sign in. The desktop IDE launcher cannot serve as the ACP stdio executable. |
+| `mistral-vibe` | Generic stdio ACP (`integrations/agents/acp/`) | `vibe-acp`, `mistral-vibe-acp`, or `vibe --acp` on `PATH`, standard install locations, or `MLSTACK_MISTRAL_VIBE_ACP_BIN` / `MISTRAL_VIBE_ACP_BIN` | Run `vibe --setup` (or `vibe-acp --setup`) to authenticate your Mistral Vibe account. |
 | `codex` | Codex `app-server` (`integrations/agents/codex/`) | `codex` on `PATH` | Uses your ChatGPT Plus/Pro subscription (`codex login`). Strips `OPENAI_API_KEY` by default. |
-| `claude` | Claude Agent SDK / CLI (`integrations/agents/claude/`) | `claude` on `PATH` (or injected SDK query driver) | Uses your Claude Pro/Max subscription (`claude login`). Strips `ANTHROPIC_API_KEY` by default. |
+| `claude` | Claude Agent SDK / CLI (`integrations/agents/claude/`) | `claude` on `PATH` (or injected SDK query driver) | Uses your Claude Pro/Max subscription (`claude auth login`). Strips `ANTHROPIC_API_KEY` by default. |
 | `gemini-cli` | Generic stdio ACP (`integrations/agents/acp/`) | `gemini --experimental-acp` on `PATH`, or `MLSTACK_GEMINI_ACP_BIN` / `GEMINI_ACP_BIN` | Run `gemini` to sign in with your Google account. |
 | Custom ACP Registry | Generic stdio ACP (`integrations/agents/acp/`) | `MLSTACK_ACP_PROVIDERS_JSON` (JSON array of `{ id, label?, command, args?, env?, signInHint? }`) | Supports direct binaries, `npx`, or `uvx` without shell interpolation (up to 16 entries). |
 

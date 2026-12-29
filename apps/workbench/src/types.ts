@@ -1048,6 +1048,7 @@ export interface DesktopEditorInfo {
 }
 
 export interface MlstackDesktopBridge {
+  openProviderLogin?: (id: string) => Promise<void>;
   getBootstrap?: () => Promise<DesktopBootstrap>;
   pickFolder?: (options?: { title?: string; initialPath?: string }) => Promise<FolderPickerResponse>;
   probeEditors?: () => Promise<DesktopEditorInfo[]>;
@@ -1104,7 +1105,7 @@ export interface Conversation {
   onOpenStudyDashboard?: (studyId: string) => void;
   onOpenPalette?: () => void;
   providerRevision?: number;
-  onOpenProviders?: () => void;
+  onOpenProviders?: (providerId?: string) => void;
   onRegisterPaletteActions?: (contribution: WorkspacePaletteContribution | null) => void;
   linkedThreads?: Array<{ id: string; title: string; archived: number; responding: boolean }>;
   projectStudies?: StudyOverviewItem[];
@@ -1134,7 +1135,7 @@ export interface StudyWorkspaceProps {
   onToggleNotifications?: () => void;
   onOpenPalette?: () => void;
   providerRevision?: number;
-  onOpenProviders?: () => void;
+  onOpenProviders?: (providerId?: string) => void;
   onRegisterPaletteActions?: (contribution: WorkspacePaletteContribution | null) => void;
   linkedThreads: Array<{ id: string; title: string; archived: number; responding: boolean }>;
   projectStudies?: StudyOverviewItem[];

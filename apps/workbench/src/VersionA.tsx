@@ -546,6 +546,7 @@ export function VersionA({
   const [pairModalOpen, setPairModalOpen] = useState(false);
   const [workspacePalette, setWorkspacePalette] = useState<WorkspacePaletteContribution | null>(null);
   const [desktopEditors, setDesktopEditors] = useState<DesktopEditorInfo[]>([]);
+  const [providerFocus, setProviderFocus] = useState<string>();
   const [settingsSection, setSettingsSection] = useState<SettingsSection>('General');
   const [providerState, setProviderState] = useState<'loading' | 'ready' | 'failed'>('loading');
   const [providerRetry, setProviderRetry] = useState(0);
@@ -648,7 +649,8 @@ export function VersionA({
     [isMobileViewport, hidden, updatePrefs],
   );
 
-  const openTool = useCallback((target: 'Settings' | 'Inbox' | 'Setup guide', section: SettingsSection = 'General') => {
+  const openTool = useCallback((target: 'Settings' | 'Inbox' | 'Setup guide', section: SettingsSection = 'General', provider?: string) => {
+    setProviderFocus(provider);
     setSettingsSection(section);
     if (isMobileViewport) setSidebarHidden(true);
     setTool(target);
@@ -1559,7 +1561,7 @@ export function VersionA({
           onToggleNotifications: toggleNotifications,
           onOpenPalette: hidden && isMobileViewport ? () => setPaletteOpen(true) : undefined,
           providerRevision,
-          onOpenProviders: remoteMonitor ? undefined : () => openTool('Settings', 'Providers'),
+          onOpenProviders: remoteMonitor ? undefined : id => openTool('Settings', 'Providers', id),
           onRegisterPaletteActions: setWorkspacePalette,
           linkedThreads: linkedThreadsForStudy(availableStudy.id),
           projectStudies: view?.studies ?? [],
@@ -1590,7 +1592,7 @@ export function VersionA({
           onOpenStudyDashboard: renderStudy ? sid => selectStudy(current.id, sid) : undefined,
           onOpenPalette: hidden && isMobileViewport ? () => setPaletteOpen(true) : undefined,
           providerRevision,
-          onOpenProviders: remoteMonitor ? undefined : () => openTool('Settings', 'Providers'),
+          onOpenProviders: remoteMonitor ? undefined : id => openTool('Settings', 'Providers', id),
           onRegisterPaletteActions: setWorkspacePalette,
           linkedThreads: linkedThreadsForStudy(resolvedThread.study_id),
           projectStudies: view?.studies ?? [],
@@ -1657,7 +1659,7 @@ export function VersionA({
         toggleNotifications();
       }}
       recover={recover} toggleRecovery={() => { drafts.toggle(!recover); setRecover(drafts.enabled); }}
-      providers={{ providerState, retryProviders: () => setProviderRetry(n => n + 1), providers: globalProviders, defaultProvider: globalDefaultProvider,
+      providers={{ initialProviderId: providerFocus, providerState, retryProviders: () => setProviderRetry(n => n + 1), providers: globalProviders, defaultProvider: globalDefaultProvider,
         acpMode: globalAcpMode, onVerifyProvider: handleVerifyGlobalProvider }}
       events={events} newCount={newCount} clearEvents={alerts => setEvents(current => current.filter(event => !alerts.has(event)))}
       projects={projects.map(p => ({

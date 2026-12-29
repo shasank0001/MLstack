@@ -1,3 +1,4 @@
+import { loginInvocation } from '../src/provider-login.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -72,6 +73,7 @@ test('registerDesktopIpcHandlers enforces sender checks and strict argument vali
       calls.push(`pickFolder:${opts.initialPath ?? ''}`);
       return { cancelled: false, path: '/tmp/repo' };
     },
+    openProviderLogin: async id => { calls.push('login:' + id); },
     probeEditors: async () => {
       calls.push('probeEditors');
       return [];
@@ -142,6 +144,40 @@ test('registerDesktopIpcHandlers enforces sender checks and strict argument vali
   );
   await handlers.get(IPC_CHANNELS.notify)!(trusted, { title: 'Auto Mode Finished', body: 'Line 1\nLine 2' });
   assert.equal(calls.length, 5);
+  for (const value of ['custom', '__proto__', 'codex login', ['codex'], { id: 'codex' }]) {
+    await assert.rejects(async () => handlers.get(IPC_CHANNELS.openProviderLogin)!(trusted, value), /Unsupported provider/);
+  }
+  await handlers.get(IPC_CHANNELS.openProviderLogin)!(trusted, 'mistral-vibe');
+  assert.equal(calls.at(-1), 'login:mistral-vibe');
+  const vibeInv = loginInvocation('mistral-vibe', {
+    env: { PATH: '/usr/bin' },
+    homeDir: '/home/tester',
+    isExecutable: p => p === '/home/tester/.local/bin/vibe' || p === '/usr/bin/gnome-terminal',
+  });
+  assert.equal(vibeInv.executable, '/usr/bin/gnome-terminal');
+  assert.deepEqual(vibeInv.args, ['--', '/home/tester/.local/bin/vibe', '--setup']);
+  const vibeAcpInv = loginInvocation('mistral-vibe', {
+    env: { PATH: '/usr/bin', MLSTACK_MISTRAL_VIBE_ACP_BIN: '/opt/vibe-acp' },
+    homeDir: '/home/tester',
+    isExecutable: p => p === '/opt/vibe-acp' || p === '/usr/bin/kitty',
+  });
+  assert.equal(vibeAcpInv.executable, '/usr/bin/kitty');
+  assert.deepEqual(vibeAcpInv.args, ['--', '/opt/vibe-acp', '--setup']);
+  const claudeInv = loginInvocation('claude', {
+    env: { PATH: '/usr/bin' },
+    homeDir: '/home/tester',
+    isExecutable: p => p === '/home/tester/.claude/local/claude' || p === '/usr/bin/xterm',
+  });
+  assert.equal(claudeInv.executable, '/usr/bin/xterm');
+  assert.deepEqual(claudeInv.args, ['-e', '/home/tester/.claude/local/claude', 'auth', 'login']);
+  assert.throws(
+    () => loginInvocation('codex', { env: { PATH: '' }, homeDir: '/home/tester', isExecutable: () => false }),
+    /Codex CLI not found/,
+  );
+  assert.throws(
+    () => loginInvocation('codex', { env: { PATH: '/usr/bin' }, homeDir: '/home/tester', isExecutable: p => p === '/usr/bin/codex' }),
+    /No supported terminal found/,
+  );
 
   unregisterDesktopIpcHandlers(ipcMain);
   assert.equal(handlers.size, 0);

@@ -1,5 +1,6 @@
-import { useState } from 'react';
-import { AlertCircle, CheckCircle2, Copy, Check, HelpCircle, Loader2, RefreshCw } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Copy, Check, Loader2, RefreshCw, SquareTerminal } from 'lucide-react';
+import { getDesktopBridge } from '../notifications.js';
 import type { ProviderSignedInState, ProviderSummary } from '../types.js';
 
 export interface ProviderSetupPanelProps {
@@ -7,10 +8,9 @@ export interface ProviderSetupPanelProps {
   providerState?: 'loading' | 'ready' | 'failed';
   retryProviders?: () => void;
   defaultProvider?: string;
-  selectedProviderId?: string | null;
+  initialProviderId?: string;
   acpMode?: 'antigravity' | 'mock';
   compact?: boolean;
-  onSelectProvider?: (providerId: string) => void;
   onVerifyProvider: (providerId: string) => Promise<void>;
 }
 
@@ -38,35 +38,71 @@ function formatCheckedAt(iso: string | null | undefined): string | null {
   return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 }
 
-function StageChip({
-  label,
-  tone,
-}: {
-  label: string;
-  tone: 'ok' | 'warn' | 'danger' | 'muted';
-}) {
-  const icon =
-    tone === 'ok' ? (
-      <CheckCircle2 size={12} aria-hidden="true" />
-    ) : tone === 'danger' ? (
-      <AlertCircle size={12} aria-hidden="true" />
-    ) : (
-      <HelpCircle size={12} aria-hidden="true" />
-    );
-  const badgeClass =
-    tone === 'ok'
-      ? 'badge-ok'
-      : tone === 'warn'
-        ? 'badge-warn'
-        : tone === 'danger'
-          ? 'badge-danger'
-          : '';
-  return (
-    <span className={`badge provider-stage-chip ${badgeClass}`}>
-      {icon}
-      {label}
-    </span>
-  );
+function readiness(provider: ProviderSummary, mock: boolean) {
+  const { installed, verified, signedIn } = resolveStages(provider);
+  if (mock || provider.kind === 'mock') return 'Simulation only';
+  if (!installed) return 'Not installed';
+  if (signedIn === 'no') return 'Sign in required';
+  if (verified) return 'Verified';
+  if (['failed', 'timeout', 'protocol_error'].includes(provider.authState)) return 'Check failed';
+  return 'Not checked';
+}
+
+const desktopLogins: Record<string, readonly string[]> = {
+  codex: ['codex login'],
+  claude: ['claude auth login'],
+  antigravity: ['agy login'],
+  'mistral-vibe': ['vibe --setup', 'vibe-acp --setup'],
+  'gemini-cli': ['gemini'],
+};
+
+function cleanDesktopError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : '';
+  return raw.replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/, '').trim();
+}
+
+function SignIn({ id, label, command }: { id: string; label: string; command: string }) {
+  const launch = getDesktopBridge()?.openProviderLogin;
+  const canLaunch = Boolean(launch && desktopLogins[id]?.includes(command));
+  const [state, setState] = useState<'idle' | 'launching' | 'opened' | 'failed'>('idle');
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [copy, setCopy] = useState<'idle' | 'copied' | 'failed'>('idle');
+  const start = async () => {
+    if (!canLaunch || !launch) return;
+    setState('launching');
+    setErrorMessage(null);
+    try {
+      await launch(id);
+      setState('opened');
+    } catch (err) {
+      setErrorMessage(cleanDesktopError(err) || 'Could not open a terminal. Run the command below, then verify.');
+      setState('failed');
+    }
+  };
+  const copyCommand = async () => {
+    try {
+      await navigator.clipboard.writeText(command);
+      setCopy('copied');
+      window.setTimeout(() => setCopy('idle'), 1800);
+    } catch { setCopy('failed'); }
+  };
+  return <div className="provider-login">
+    {canLaunch && <button className="btn-primary" type="button" disabled={state === 'launching'} onClick={start}>
+      <SquareTerminal size={15} aria-hidden="true"/> Sign in with {label}
+    </button>}
+    {state === 'failed'
+      ? <div role="alert">{errorMessage ?? 'Could not open a terminal. Run the command below, then verify.'}</div>
+      : <small role="status">{state === 'opened' ? 'Finish signing in in the terminal, then verify the connection here.'
+        : canLaunch ? 'Sign in opens a local terminal. Return here to verify when finished.'
+        : 'Run this command in your terminal, then verify the connection here.'}</small>}
+    <div className="provider-cmd-row">
+      <code className="provider-cmd-code">{command}</code>
+      <button type="button" className="btn-ghost btn-compact" aria-label={`Copy sign-in command for ${label}`} onClick={copyCommand}>
+        {copy === 'copied' ? <><Check size={13} aria-hidden="true"/> Copied</> : <><Copy size={13} aria-hidden="true"/> Copy</>}
+      </button>
+    </div>
+    {copy === 'failed' && <small role="status">Clipboard unavailable. Select and copy the command above.</small>}
+  </div>;
 }
 
 export function ProviderSetupPanel({
@@ -74,16 +110,18 @@ export function ProviderSetupPanel({
   providerState,
   retryProviders,
   defaultProvider,
-  selectedProviderId,
+  initialProviderId,
   acpMode,
   compact = false,
-  onSelectProvider,
   onVerifyProvider,
 }: ProviderSetupPanelProps) {
   const [verifyingIds, setVerifyingIds] = useState<Set<string>>(() => new Set());
   const [failedChecks, setFailedChecks] = useState<Set<string>>(() => new Set());
-  const [copyFailed, setCopyFailed] = useState<string | null>(null);
-  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [focus, setFocus] = useState(initialProviderId);
+  useEffect(() => {
+    if (initialProviderId) setFocus(initialProviderId);
+  }, [initialProviderId]);
+  const provider = providers.find(p => p.id === focus) ?? providers.find(p => p.id === defaultProvider) ?? providers[0];
 
   const handleVerify = async (providerId: string) => {
     setVerifyingIds(prev => {
@@ -109,189 +147,60 @@ export function ProviderSetupPanel({
     }
   };
 
-  const handleCopy = async (providerId: string, cmd: string) => {
-    setCopyFailed(null);
-    setCopiedId(null);
-    try {
-      await navigator.clipboard.writeText(cmd);
-      setCopiedId(providerId);
-      window.setTimeout(() => {
-        setCopiedId(prev => (prev === providerId ? null : prev));
-      }, 1800);
-    } catch {
-      setCopyFailed(providerId);
-    }
-  };
-
   if (providerState === 'loading') return <small role="status">Loading providers…</small>;
   if (providerState === 'failed') return <div role="alert">
     Could not load providers. {retryProviders && <button type="button" onClick={retryProviders}>Retry</button>}
   </div>;
 
-  return (
-    <div
-      className={`provider-setup-panel${compact ? ' compact' : ''}`}
-      data-testid="provider-setup-panel"
-    >
-      {acpMode === 'mock' && (
-        <div className="banner banner-warn provider-mock-banner" role="status">
-          Running in <strong>offline mock mode</strong> (<code>--mock-acp</code>). Live provider authentication checks are simulated locally.
+  if (!provider) return <p className="muted">No coding agent providers reported by the server yet.</p>;
+
+  const { installed, signedIn, verified } = resolveStages(provider);
+  const simulated = acpMode === 'mock' || provider.kind === 'mock';
+  const verifying = verifyingIds.has(provider.id);
+  const checked = formatCheckedAt(provider.checkedAt);
+  const failed = failedChecks.has(provider.id);
+  const retry = failed || provider.checkedAt || ['auth_required', 'failed', 'protocol_error', 'timeout'].includes(provider.authState);
+  const command = !simulated && installed && (!verified || signedIn === 'no') && provider.signInCommand;
+  const models = provider.sessionConfig?.models ?? [];
+  return <div className={`provider-setup-panel${compact ? ' compact' : ''}`} data-testid="provider-setup-panel">
+    {acpMode === 'mock' && <small role="status">Offline mock mode · Checks are simulated locally.</small>}
+    <div className="provider-layout">
+      <div className="provider-navigation" role="group" aria-label="Coding providers">
+        {providers.map(item => <button type="button" key={item.id}
+          aria-pressed={provider === item} onClick={() => setFocus(item.id)}>
+          <span>{item.label}</span>
+          <small data-ready={!simulated && item.kind !== 'mock' && resolveStages(item).verified}>
+            {verifyingIds.has(item.id) ? 'Verifying…' : readiness(item, acpMode === 'mock')}
+          </small>
+        </button>)}
+      </div>
+      <section className="provider-detail" key={provider.id} data-provider-id={provider.id} aria-label={provider.label}>
+        <div className="provider-card-header">
+          <strong>{provider.label}{provider.id === defaultProvider && <small> · Default</small>}</strong>
+          <button type="button" className="btn-ghost btn-compact" disabled={!installed || verifying}
+            onClick={() => void handleVerify(provider.id)}>
+            {verifying ? <Loader2 size={14} className="spin" aria-hidden="true"/> : <RefreshCw size={14} aria-hidden="true"/>}
+            {verifying ? 'Verifying…' : simulated ? 'Simulate check' : verified ? 'Re-verify' : retry ? 'Retry' : 'Verify'}
+          </button>
         </div>
-      )}
-
-      {providers.length === 0 ? (
-        <p className="muted" style={{ margin: 0 }}>
-          No coding agent providers reported by the server yet.
-        </p>
-      ) : (
-        <div className="provider-card-list">
-          {providers.map(provider => {
-            const { installed, signedIn, verified } = resolveStages(provider);
-            const simulated = acpMode === 'mock' || provider.kind === 'mock';
-            const verifying = verifyingIds.has(provider.id);
-            const isDefault = provider.id === defaultProvider;
-            const isSelected = provider.id === selectedProviderId;
-            const checkedLabel = formatCheckedAt(provider.checkedAt);
-            const modelCount = provider.sessionConfig?.models.length ?? 0;
-            const showCommand = Boolean(
-              installed &&
-              provider.signInCommand &&
-              (!verified || provider.authState === 'auth_required'),
-            );
-            const failedCheck =
-              provider.authState === 'failed' ||
-              provider.authState === 'timeout' ||
-              provider.authState === 'protocol_error';
-
-            return (
-              <div
-                key={provider.id}
-                className={`provider-card${isSelected ? ' selected' : ''}`}
-                data-provider-id={provider.id}
-              >
-                <div className="provider-card-header">
-                  <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
-                    <strong>{provider.label}</strong>
-                    {isDefault && <span className="badge">default</span>}
-                    {isSelected && <span className="badge badge-accent">active</span>}
-                    {modelCount > 0 && (
-                      <span className="muted" style={{ fontSize: 11.5 }}>
-                        {modelCount} model{modelCount === 1 ? '' : 's'} loaded
-                      </span>
-                    )}
-                  </div>
-                  <div className="row" style={{ gap: 6 }}>
-                    {onSelectProvider && !isSelected && installed && (
-                      <button
-                        type="button"
-                        className="btn-ghost btn-compact"
-                        onClick={() => onSelectProvider(provider.id)}
-                      >
-                        Select
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      className={verified ? 'btn-ghost btn-compact' : 'btn-primary btn-compact'}
-                      disabled={verifying || !installed}
-                      onClick={() => void handleVerify(provider.id)}
-                    >
-                      {verifying ? (
-                        <>
-                          <Loader2 size={12} className="spin" aria-hidden="true" />
-                          Verifying…
-                        </>
-                      ) : (
-                        <>
-                          <RefreshCw size={12} aria-hidden="true" />
-                          {simulated ? 'Simulate check' : provider.checkedAt || failedChecks.has(provider.id) || failedCheck || provider.authState === 'auth_required' ? 'Retry' : 'Verify'}
-                        </>
-                      )}
-                    </button>
-                  </div>
-                </div>
-
-                {failedChecks.has(provider.id) && <div role="alert">
-                  Could not verify {provider.label}. Check the connection and try again. Previous status is unchanged.
-                </div>}
-                {simulated ? (
-                  <div className="muted" role="status">
-                    {failedCheck ? 'Simulated check failed' : verified ? 'Simulated verification' : 'Simulation only'} · No live authentication
-                  </div>
-                ) : <div className="provider-stages" aria-label={`${provider.label} readiness stages`}>
-                  <StageChip
-                    label={installed ? 'Installed' : 'Not installed'}
-                    tone={installed ? 'ok' : 'danger'}
-                  />
-                  <StageChip
-                    label={
-                      signedIn === 'yes'
-                        ? 'Signed in'
-                        : signedIn === 'no'
-                          ? installed
-                            ? 'Sign in required'
-                            : 'Sign in: n/a'
-                          : 'Sign in: not checked'
-                    }
-                    tone={signedIn === 'yes' ? 'ok' : signedIn === 'no' ? 'warn' : 'muted'}
-                  />
-                  <StageChip
-                    label={
-                      verified
-                        ? 'Verified'
-                        : failedCheck
-                          ? 'Check failed'
-                          : 'Not verified'
-                    }
-                    tone={verified ? 'ok' : failedCheck ? 'danger' : 'warn'}
-                  />
-                </div>}
-
-                <div className="provider-detail-text">
-                  <span>{provider.detail}</span>
-                  {checkedLabel && (
-                    <span className="muted" style={{ marginLeft: 6, fontSize: 11.5 }}>
-                      · checked {checkedLabel}
-                    </span>
-                  )}
-                </div>
-
-                {provider.action && !verified && (
-                  <small className="muted">{provider.action}</small>
-                )}
-
-                {showCommand && provider.signInCommand && (
-                  <>
-                    <div className="provider-cmd-row">
-                      <span className="muted" style={{ fontSize: 11.5 }}>Sign in command:</span>
-                      <code className="provider-cmd-code">{provider.signInCommand}</code>
-                      <button
-                        type="button"
-                        className="btn-ghost btn-compact"
-                        aria-label={`Copy sign-in command for ${provider.label}`}
-                        onClick={() => handleCopy(provider.id, provider.signInCommand!)}
-                      >
-                        {copiedId === provider.id ? (
-                          <>
-                            <Check size={12} aria-hidden="true" />
-                            Copied
-                          </>
-                        ) : (
-                          <>
-                            <Copy size={12} aria-hidden="true" />
-                            Copy
-                          </>
-                        )}
-                      </button>
-                    </div>
-                    {copyFailed === provider.id && <small role="status">Clipboard unavailable. Select and copy the command above.</small>}
-                  </>
-                )}
-              </div>
-            );
-          })}
-        </div>
-      )}
+        {failed && <div role="alert">Could not verify {provider.label}. Check the connection and try again. Previous status is unchanged.</div>}
+        {simulated ? <small role="status">{verified ? 'Simulated verification' : 'Simulation only'} · No live authentication</small> :
+          <dl className="provider-stages">
+            <dt>CLI</dt><dd>{installed ? 'Installed' : 'Not installed'}</dd>
+            <dt>Account</dt><dd>{!installed ? 'Unavailable' : signedIn === 'yes' ? 'Signed in' : signedIn === 'no' ? 'Sign in required' : 'Not checked'}</dd>
+            <dt>Connection</dt><dd>{verified ? 'Verified' : 'Not verified'}{checked && ` · Checked ${checked}`}</dd>
+          </dl>}
+        {command && <SignIn id={provider.id} label={provider.label} command={command}/>}
+        {(!installed || (!command && provider.action && !verified)) && <small>{provider.action || provider.detail}</small>}
+        {provider.detail && <details className="provider-diagnostics" open={['failed', 'protocol_error', 'timeout'].includes(provider.authState)}>
+          <summary>Connection details</summary>
+          <div>{provider.detail}</div>
+        </details>}
+        {models.length > 0 && <details className="provider-diagnostics">
+          <summary>{models.length} available model{models.length === 1 ? '' : 's'}</summary>
+          {models.map(model => <div key={model.value}>{model.name}</div>)}
+        </details>}
+      </section>
     </div>
-  );
+  </div>;
 }

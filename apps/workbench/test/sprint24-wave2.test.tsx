@@ -73,6 +73,8 @@ test('Sprint 24 Wave 2 (1): ProviderSetupPanel displays 3 honest stages, copyabl
   const { createRoot } = await import('react-dom/client');
   const root = createRoot(host);
   let verifiedId: string | null = null;
+  const launches: string[] = [];
+  Object.assign(dom.window, { mlstackDesktop: { openProviderLogin: async (id: string) => { launches.push(id); } } });
   let failNext = true;
 
   const providers: ProviderSummary[] = [
@@ -142,14 +144,19 @@ test('Sprint 24 Wave 2 (1): ProviderSetupPanel displays 3 honest stages, copyabl
     const text = host.textContent ?? '';
     assert.match(text, /Installed/);
     assert.match(text, /Sign in required/);
-    assert.match(text, /Sign in: not checked/);
+    assert.match(text, /Not checked/);
     assert.match(text, /Not verified/);
     assert.match(text, /Not installed/);
     assert.match(text, /claude auth login/);
-    assert.match(text, /codex login/);
+    assert.doesNotMatch(text, /codex login/);
     assert.doesNotMatch(text, /Sign in with agy/i);
 
     const claudeCard = host.querySelector('[data-provider-id="claude"]')!;
+    const login = [...claudeCard.querySelectorAll('button')].find(b => b.textContent?.includes('Sign in with Claude'))!;
+    await act(async () => login.click());
+    assert.deepEqual(launches, ['claude']);
+    assert.match(claudeCard.textContent!, /Finish signing in/);
+    assert.equal(verifiedId, null);
     const retryBtn = [...claudeCard.querySelectorAll('button')].find(b => /Retry/.test(b.textContent ?? ''))!;
     assert.ok(retryBtn);
     await act(async () => {
@@ -157,6 +164,11 @@ test('Sprint 24 Wave 2 (1): ProviderSetupPanel displays 3 honest stages, copyabl
     });
     assert.equal(verifiedId, 'claude');
 
+    const choose = async (label: string) => act(async () => {
+      [...host.querySelectorAll<HTMLButtonElement>('.provider-navigation button')].find(b => b.textContent?.includes(label))!.click();
+    });
+    await choose('Codex');
+    assert.match(host.textContent!, /codex login/);
     const codexCard = host.querySelector('[data-provider-id="codex"]')!;
     const verifyBtn = [...codexCard.querySelectorAll('button')].find(b => /Verify/.test(b.textContent ?? ''))!;
     assert.ok(verifyBtn);
@@ -173,9 +185,97 @@ test('Sprint 24 Wave 2 (1): ProviderSetupPanel displays 3 honest stages, copyabl
     await act(async () => copy.click());
     assert.match(codexCard.textContent!, /Clipboard unavailable/);
 
+    await choose('Gemini');
     const geminiCard = host.querySelector('[data-provider-id="gemini-cli"]')!;
     const geminiBtn = [...geminiCard.querySelectorAll('button')].find(b => /Verify|Retry/.test(b.textContent ?? ''))!;
     assert.equal(geminiBtn.disabled, true);
+  } finally {
+    await act(async () => root.unmount());
+    dom.window.close();
+  }
+});
+
+test('Sprint 24 Wave 2 (1b): ProviderSetupPanel surfaces Desktop sign-in errors, supports vibe-acp --setup, and tracks initialProviderId', async () => {
+  const dom = setupDom();
+  const host = dom.window.document.getElementById('root')!;
+  const { createRoot } = await import('react-dom/client');
+  const root = createRoot(host);
+  const launches: string[] = [];
+  Object.assign(dom.window, {
+    mlstackDesktop: {
+      openProviderLogin: async (id: string) => {
+        launches.push(id);
+        if (id === 'codex') {
+          throw new Error("Error invoking remote method 'mlstack:open-provider-login': Error: Codex CLI not found.");
+        }
+      },
+    },
+  });
+
+  const providers: ProviderSummary[] = [
+    {
+      id: 'mistral-vibe',
+      label: 'Mistral Vibe',
+      kind: 'acp',
+      available: true,
+      installed: true,
+      signedIn: 'no',
+      verified: false,
+      checkedAt: null,
+      signInCommand: 'vibe-acp --setup',
+      authState: 'auth_required',
+      detail: 'Authentication required.',
+      action: 'Run `vibe-acp --setup`.',
+      sessionConfig: null,
+    },
+    {
+      id: 'codex',
+      label: 'Codex (ChatGPT)',
+      kind: 'codex',
+      available: true,
+      installed: true,
+      signedIn: 'unknown',
+      verified: false,
+      checkedAt: null,
+      signInCommand: 'codex login',
+      authState: 'unverified',
+      detail: 'Not verified yet.',
+      action: null,
+      sessionConfig: null,
+    },
+  ];
+
+  try {
+    await act(async () => {
+      root.render(
+        React.createElement(ProviderSetupPanel, {
+          providers,
+          initialProviderId: 'mistral-vibe',
+          onVerifyProvider: async () => {},
+        }),
+      );
+    });
+    const vibeCard = host.querySelector('[data-provider-id="mistral-vibe"]')!;
+    const vibeSignIn = [...vibeCard.querySelectorAll('button')].find(b => b.textContent?.includes('Sign in with Mistral Vibe'))!;
+    assert.ok(vibeSignIn, 'mistral-vibe with vibe-acp --setup should show Desktop sign-in button');
+    await act(async () => vibeSignIn.click());
+    assert.deepEqual(launches, ['mistral-vibe']);
+
+    await act(async () => {
+      root.render(
+        React.createElement(ProviderSetupPanel, {
+          providers,
+          initialProviderId: 'codex',
+          onVerifyProvider: async () => {},
+        }),
+      );
+    });
+    const codexCard = host.querySelector('[data-provider-id="codex"]')!;
+    const codexSignIn = [...codexCard.querySelectorAll('button')].find(b => b.textContent?.includes('Sign in with Codex'))!;
+    await act(async () => codexSignIn.click());
+    const alert = codexCard.querySelector('[role="alert"]');
+    assert.ok(alert, 'failed Desktop login should render a visible alert');
+    assert.equal(alert.textContent, 'Codex CLI not found.');
   } finally {
     await act(async () => root.unmount());
     dom.window.close();

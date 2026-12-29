@@ -1,3 +1,4 @@
+import { openProviderLogin } from './provider-login.js';
 import { existsSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -197,6 +198,7 @@ async function bootstrap(): Promise<void> {
       return { cancelled: false, path: result.filePaths[0] ?? null };
     },
     probeEditors: () => probeEditors(),
+    openProviderLogin,
     openInEditor: options => openInEditor(options),
     notify: payload => {
       showDesktopNotification(payload);

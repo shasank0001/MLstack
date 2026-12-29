@@ -1,3 +1,4 @@
+import { isLoginProvider, type LoginProvider } from './provider-login.js';
 import { isAbsolute } from 'node:path';
 import { isEditorId, type EditorId, type EditorInfo, type OpenInEditorResult } from './editors.js';
 
@@ -5,6 +6,7 @@ export const IPC_CHANNELS = {
   getBootstrap: 'mlstack:get-bootstrap',
   pickFolder: 'mlstack:pick-folder',
   probeEditors: 'mlstack:probe-editors',
+  openProviderLogin: 'mlstack:open-provider-login',
   openInEditor: 'mlstack:open-in-editor',
   notify: 'mlstack:notify',
 } as const;
@@ -53,6 +55,7 @@ export interface DesktopIpcDeps {
   getBootstrap: () => DesktopBootstrapPayload;
   pickFolder: (options: PickFolderOptions) => Promise<PickFolderResult>;
   probeEditors: () => Promise<EditorInfo[]>;
+  openProviderLogin: (id: LoginProvider) => Promise<void>;
   openInEditor: (options: OpenInEditorOptions) => Promise<OpenInEditorResult>;
   notify: (payload: DesktopNotificationPayload) => Promise<void> | void;
 }
@@ -197,6 +200,12 @@ export function registerDesktopIpcHandlers(ipcMain: IpcMainLike, deps: DesktopIp
   ipcMain.handle(IPC_CHANNELS.openInEditor, (event, rawOptions) => {
     assertTrusted(event, deps);
     return deps.openInEditor(validateOpenInEditorOptions(rawOptions));
+  });
+
+  ipcMain.handle(IPC_CHANNELS.openProviderLogin, (event, id) => {
+    assertTrusted(event, deps);
+    if (!isLoginProvider(id)) throw new Error('Unsupported provider login');
+    return deps.openProviderLogin(id);
   });
 
   ipcMain.handle(IPC_CHANNELS.notify, async (event, rawPayload) => {
