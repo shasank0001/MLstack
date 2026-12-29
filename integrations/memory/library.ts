@@ -45,7 +45,7 @@ export class ResearchMemory {
 
   preview(studyId: string, scope: RecallScope, query: string) {
     const { cards, study } = this.read(studyId, false);
-    return rankResearch(cards, studyId, scope, [study.title, study.hypothesis, query].join(' '));
+    return rankResearch(cards, studyId, scope, [query, study.title, study.hypothesis].join(' '));
   }
 
   save(studyId: string, input: ResearchInput) {

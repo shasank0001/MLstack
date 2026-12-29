@@ -1,9 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { Run, Study, Store } from '@mlstack/engine';
-import { evaluationRole, resolveEvidenceProvenance, resolveJobKind } from '@mlstack/contracts';
+import { evaluationRole, resolveEvidenceProvenance, resolveJobKind, type EvidenceCandidate } from '@mlstack/contracts';
 import { verifiedSearchRun, metricPoints } from '@mlstack/engine';
-
-import type { EvidenceCandidate } from '@mlstack/contracts';
 
 const MAX_TEXT_CHARS = 2000;
 const MAX_CONDITIONS_CHARS = 500;
@@ -76,9 +74,17 @@ function verifiedPrimaryMetric(store: Store, run: Run, study: Study): number | n
 }
 
 function context(store: Store, study: Study) {
-  const latest = store.runsForStudy(study.id).reverse().find(run =>
+  let latest = store.runsForStudy(study.id).reverse().find(run =>
     isEligible(run) && (run.protocol_epoch ?? 1) === (study.protocol_epoch ?? 1) &&
     (run.status === 'completed' || run.status === 'failed'));
+  // Newly created autonomous studies can inherit a baseline before their first turn.
+  if (!latest && study.root_run_id) {
+    try {
+      const baseline = store.run(study.root_run_id);
+      if (isEligible(baseline) && verifiedSearchRun(baseline) &&
+          (baseline.protocol_epoch ?? 1) === (study.protocol_epoch ?? 1)) latest = baseline;
+    } catch { /* Missing baseline leaves the comparison unknown. */ }
+  }
   return { study, current: latest && computeFingerprints(latest) };
 }
 

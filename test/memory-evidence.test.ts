@@ -367,3 +367,18 @@ test('runs without verified metric evidence are excluded from observations', () 
     assert.equal(candidates.length, 0, 'completed run without verified metrics is not an observation');
   } finally { f.cleanup(); }
 });
+
+test('new studies use adopted baseline conditions and skip unverified implementations', () => {
+  const f = makeFixture();
+  try {
+    const source = createStudy(f.store, 'Optimizer', 'Adjust batch size');
+    const target = createStudy(f.store, 'Continuation', 'Continue testing');
+    const run = completedRun(f.store, source.id, 0.81);
+    target.root_run_id = run.id;
+    f.store.put('studies', target);
+    assert.deepEqual(evidenceCandidates(f.store, target.id)[0]?.staleReasons, []);
+    run.spec.startup_check = { enabled: true };
+    f.store.put('runs', run);
+    assert.deepEqual(evidenceCandidates(f.store, target.id), []);
+  } finally { f.cleanup(); }
+});
