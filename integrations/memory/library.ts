@@ -25,31 +25,35 @@ function present({ digest, ...saved }: SavedCard, evidence?: EvidenceCandidate):
 export class ResearchMemory {
   constructor(private store: Store, private open: (write: boolean) => DatabaseSync | undefined) {}
 
-  private read(studyId: string, suggestions: boolean, allowed?: ReadonlySet<string>) {
-    const study = this.store.study(studyId);
+  private read() {
     const db = this.open(false);
-    let saved: SavedCard[];
-    try { saved = db ? readCards(db, this.store.project.id) : []; }
+    try { return db ? readCards(db, this.store.project.id) : []; }
     finally { db?.close(); }
-    if (allowed) saved = saved.filter(card => allowed.has(card.id));
+  }
+
+  library(studyId: string) {
+    const study = this.store.study(studyId);
+    const saved = this.read();
     const sources = new Set(saved.flatMap(c => c.runId ? [c.runId] : []));
-    const context = suggestions || sources.size ? evidenceContext(this.store, study) : undefined;
-    const evidence = suggestions ? evidenceCandidates(this.store, studyId, context) : [];
+    const context = evidenceContext(this.store, study);
+    const evidence = evidenceCandidates(this.store, studyId, context);
     const byRun = new Map(evidence.map(e => [e.runId, e]));
     const missing = new Set([...sources].filter(id => !byRun.has(id)));
     for (const candidate of resolveEvidence(this.store, studyId, missing, context)) byRun.set(candidate.runId, candidate);
     const cards = saved.map(card => present(card, card.runId ? byRun.get(card.runId) : undefined));
-    return { cards, candidates: evidence.filter(e => !sources.has(e.runId)), study };
-  }
-
-  library(studyId: string) {
-    const { cards, candidates } = this.read(studyId, true);
-    return { cards, candidates };
+    return { cards, candidates: evidence.filter(e => !sources.has(e.runId)) };
   }
 
   preview(studyId: string, scope: RecallScope, query: string, allowed?: ReadonlySet<string>) {
-    const { cards, study } = this.read(studyId, false, allowed);
-    return rankResearch(cards, studyId, scope, [query, study.title, study.hypothesis].join(' '));
+    const study = this.store.study(studyId);
+    const cards = this.read().filter(card => !allowed || allowed.has(card.id));
+    let context: ReturnType<typeof evidenceContext> | undefined;
+    return rankResearch(cards, studyId, scope, [query, study.title, study.hypothesis].join(' '), card => {
+      if (!card.runId) return [];
+      context ??= evidenceContext(this.store, study);
+      const [source] = resolveEvidence(this.store, studyId, new Set([card.runId]), context);
+      return present(card, source).staleReasons;
+    });
   }
 
   save(studyId: string, input: ResearchInput) {

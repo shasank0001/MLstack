@@ -58,12 +58,18 @@ test('recall ranks pinned and relevant whole cards, even pinned stale data is ex
     { ...base, id: '4', title: 'Old', pinned: true, staleReasons: ['Dataset changed'] },
     { ...base, id: '5', title: 'Overflow', pinned: true, text: 'z'.repeat(4000) },
   ];
-  const result = rankResearch(cards, 's', 'relevant', 'batch');
+  const checked: string[] = [];
+  const result = rankResearch(cards, 's', 'relevant', 'batch', card => {
+    checked.push(card.id);
+    return card.staleReasons;
+  });
+  assert.deepEqual(checked.sort(), ['1', '2', '4']);
   assert.deepEqual(result.included.map(i => i.title), ['Pinned', 'Batch size']);
   assert.equal(result.omitted.length, 3);
   assert.ok(result.block.length < result.budget);
   assert.doesNotMatch(result.block, /Old|Overflow|Irrelevant/);
-  assert.equal(rankResearch(cards, 's', 'pinned', 'batch').included.length, 1);
+  assert.equal(rankResearch(cards, 's', 'pinned', 'batch', card => card.staleReasons).digest,
+    rankResearch(cards, 's', 'pinned', '', card => card.staleReasons).digest);
 });
 
 test('saved evidence is immutable and checked against the current epoch on every recall', t => {
