@@ -1,3 +1,4 @@
+import { ResearchMemory } from './library.js';
 import { DatabaseSync } from 'node:sqlite';
 import { existsSync, lstatSync, mkdirSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -48,11 +49,13 @@ function checkedScope(scope: string): asserts scope is ContextScope | 'all' {
 /** Small scoped preference/context store. Research documents and experiment records stay separate. */
 export class ContextMemory {
   readonly paths: ReturnType<typeof contextMemoryPaths>;
+  readonly research: ResearchMemory;
   private readError?: string;
   private writeError?: string;
   private readonly snapshotBudget: number;
 
   constructor(readonly store: Store, options: ContextMemoryOptions = {}) {
+    this.research = new ResearchMemory(store, write => this.open(write));
     this.paths = contextMemoryPaths(store, contextMemoryHome(options.home));
     this.snapshotBudget = Math.max(256, Math.min(options.maxSnapshotChars ?? 6000, 20_000));
   }

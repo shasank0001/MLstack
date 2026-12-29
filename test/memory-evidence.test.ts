@@ -207,21 +207,9 @@ test('does not assume unknown fingerprints match', () => {
     const studyA = createStudy(f.store, 'Study A', 'Hypothesis A');
     const studyB = createStudy(f.store, 'Study B', 'Hypothesis B');
 
-    // Study A has a run with full provenance (fingerprints available)
-    const runA = completedRun(f.store, studyA.id, 0.90, { name: 'run-a' });
-    // Ensure provenance exists
-    assert.ok(runA.provenance?.source_digest, 'run should have provenance');
-
-    // Study B has only a failed run (no completed run to derive fingerprints from)
-    failedRun(f.store, studyB.id, { name: 'run-b-failed' });
-
-    const candidates = evidenceCandidates(f.store, studyB.id);
-    const fromA = candidates.find(c => c.studyId === studyA.id);
-    // Study B has no eligible completed run, so its fingerprints are unknown.
-    // We must not flag drift (unknown != mismatch) and must not assume match.
-    if (fromA) {
-      assert.equal(fromA.staleReasons.length, 0, 'unknown current fingerprints should not flag drift');
-    }
+    completedRun(f.store, studyA.id, 0.90, { name: 'run-a' });
+    const [candidate] = evidenceCandidates(f.store, studyB.id);
+    assert.ok(candidate?.staleReasons.includes('Unknown dataset'));
   } finally { f.cleanup(); }
 });
 
@@ -319,7 +307,7 @@ test('cross-study candidates include originating study hypothesis', () => {
   } finally { f.cleanup(); }
 });
 
-test('environment drift is flagged when source digest differs', () => {
+test('platform drift is separate from changes to training code', () => {
   const f = makeFixture();
   try {
     const studyA = createStudy(f.store, 'Study A', 'Hypothesis A');
@@ -330,8 +318,11 @@ test('environment drift is flagged when source digest differs', () => {
     writeFileSync(join(f.root, 'model.py'), '# changed source\n');
     completedRun(f.store, studyB.id, 0.85, { name: 'run-b' });
 
-    const candidates = evidenceCandidates(f.store, studyB.id);
-    const fromA = candidates.find(c => c.studyId === studyA.id)!;
+    assert.deepEqual(evidenceCandidates(f.store, studyB.id).find(c => c.studyId === studyA.id)!.staleReasons, []);
+    const run = f.store.runsForStudy(studyB.id)[0]!;
+    run.provenance!.platform = 'other-platform';
+    f.store.put('runs', run);
+    const fromA = evidenceCandidates(f.store, studyB.id).find(c => c.studyId === studyA.id)!;
     assert.ok(
       fromA.staleReasons.includes('environment_drift'),
       `should flag environment drift, got: ${fromA.staleReasons.join(', ')}`,

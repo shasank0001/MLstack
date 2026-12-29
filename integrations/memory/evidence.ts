@@ -1,19 +1,9 @@
 import { createHash } from 'node:crypto';
-import type { Store } from '@mlstack/engine';
-import type { Run, Study } from '@mlstack/engine';
+import type { Run, Study, Store } from '@mlstack/engine';
 import { evaluationRole, resolveEvidenceProvenance, resolveJobKind } from '@mlstack/contracts';
-import { evidenceState, metricPoints } from '@mlstack/engine';
+import { verifiedSearchRun, metricPoints } from '@mlstack/engine';
 
-export interface EvidenceCandidate {
-  runId: string;
-  studyId: string;
-  title: string;
-  text: string;
-  outcome: 'observation' | 'failure';
-  staleReasons: string[];
-  conditions: string;
-  digest: string;
-}
+import type { EvidenceCandidate } from '@mlstack/contracts';
 
 const MAX_TEXT_CHARS = 2000;
 const MAX_CONDITIONS_CHARS = 500;
@@ -26,7 +16,7 @@ const MAX_RUNS_PER_STUDY = 500;
 const sha256 = (value: string) => createHash('sha256').update(value).digest('hex');
 
 function bounded(text: string, max: number): string {
-  const clean = text.replace(/[\0\\]/g, ' ').replace(/\s+/g, ' ').trim();
+  const clean = text.replace(/[\p{Cc}\p{Cf}\\]/gu, ' ').replace(/\s+/g, ' ').trim();
   return clean.length <= max ? clean : clean.slice(0, max - 1) + '…';
 }
 
@@ -39,18 +29,10 @@ interface Fingerprints {
 function computeFingerprints(run: Run): Fingerprints {
   const { spec } = run;
   const { protocol } = spec;
-  const datasetParts = [protocol.dataset ?? '', spec.split_digest ?? ''].filter(Boolean);
-  const dataset = datasetParts.length > 0 ? sha256(JSON.stringify(datasetParts)) : null;
-  const protocolFp = sha256(JSON.stringify([
-    protocol.dataset ?? '',
-    protocol.split ?? '',
-    protocol.evaluation ?? '',
-    spec.metric,
-    spec.direction,
-    spec.split_role ?? '',
-  ]));
-  const envParts = [run.provenance?.source_digest ?? '', run.provenance?.platform ?? ''].filter(Boolean);
-  const environment = envParts.length > 0 ? sha256(JSON.stringify(envParts)) : null;
+  const dataset = protocol.dataset ? sha256(JSON.stringify([protocol.dataset, spec.split_digest ?? null])) : null;
+  const protocolFp = protocol.split && protocol.evaluation
+    ? sha256(JSON.stringify([protocol.split, protocol.evaluation, spec.metric, spec.direction])) : null;
+  const environment = run.provenance?.platform ? sha256(run.provenance.platform) : null;
   return { dataset, protocol: protocolFp, environment };
 }
 
@@ -79,10 +61,9 @@ function isEligible(run: Run): boolean {
   return true;
 }
 
-function verifiedPrimaryMetric(store: Store, run: Run): number | null {
-  if (run.status !== 'completed' || run.ingestion !== 'complete') return null;
+function verifiedPrimaryMetric(store: Store, run: Run, study: Study): number | null {
+  if (!verifiedSearchRun(run, study.config?.startup_check?.enabled)) return null;
   if (!run.metrics_evidence) return null;
-  if (evidenceState(store, run.metrics_evidence) !== 'verified') return null;
   try {
     const points = metricPoints(store, run)
       .filter(p => p.name === run.spec.metric)
@@ -94,46 +75,45 @@ function verifiedPrimaryMetric(store: Store, run: Run): number | null {
   }
 }
 
-function studyFingerprints(store: Store, studyId: string): Fingerprints {
-  const runs = store.runsForStudy(studyId)
-    .filter(isEligible)
-    .sort((a, b) => b.created_at.localeCompare(a.created_at));
-  for (const run of runs) {
-    const fp = computeFingerprints(run);
-    if (fp.dataset !== null || fp.environment !== null) return fp;
-  }
-  return { dataset: null, protocol: null, environment: null };
+function context(store: Store, study: Study) {
+  const latest = store.runsForStudy(study.id).reverse().find(run =>
+    isEligible(run) && (run.protocol_epoch ?? 1) === (study.protocol_epoch ?? 1) &&
+    (run.status === 'completed' || run.status === 'failed'));
+  return { study, current: latest && computeFingerprints(latest) };
 }
 
-function driftReasons(origin: Fingerprints, current: Fingerprints, sameStudy: boolean): string[] {
-  if (sameStudy) return [];
-  const reasons: string[] = [];
-  const compare = (label: string, a: string | null, b: string | null) => {
-    if (a === null || b === null) return; // unknown: do not assume match or mismatch
-    if (a !== b) reasons.push(`${label}_drift`);
-  };
-  compare('dataset', origin.dataset, current.dataset);
-  compare('protocol', origin.protocol, current.protocol);
-  compare('environment', origin.environment, current.environment);
-  return reasons.slice(0, MAX_STALE_REASONS);
+function driftReasons(run: Run, study: Study, origin: Fingerprints, target: ReturnType<typeof context>): string[] {
+  const reasons = new Set<string>();
+  if ((run.protocol_epoch ?? 1) !== (study.protocol_epoch ?? 1)) reasons.add('Protocol epoch changed');
+  const config = target.study.config;
+  const protocol = config?.protocol;
+  if (protocol?.dataset && protocol.dataset !== run.spec.protocol.dataset) reasons.add('dataset_drift');
+  if ((protocol?.split && protocol.split !== run.spec.protocol.split) ||
+      (protocol?.evaluation && protocol.evaluation !== run.spec.protocol.evaluation) ||
+      (config?.metric && config.metric !== run.spec.metric) ||
+      (config?.direction && config.direction !== run.spec.direction)) reasons.add('protocol_drift');
+  for (const key of ['dataset', 'protocol', 'environment'] as const) {
+    const current = target.current?.[key];
+    if (!current || !origin[key]) reasons.add('Unknown ' + key);
+    else if (origin[key] !== current) reasons.add(key + '_drift');
+  }
+  return [...reasons].slice(0, MAX_STALE_REASONS);
 }
 
 function extractCandidate(
   store: Store,
   run: Run,
   study: Study,
-  currentFingerprints: Fingerprints,
-  currentStudyId: string,
+  target: ReturnType<typeof context>,
 ): EvidenceCandidate | null {
   if (!isEligible(run)) return null;
 
-  const hypothesis = bounded(study.hypothesis ?? '', MAX_HYPOTHESIS_CHARS);
+  const hypothesis = bounded(typeof run.annotations?.hypothesis === 'string' ? run.annotations.hypothesis : study.hypothesis, MAX_HYPOTHESIS_CHARS);
   const fingerprints = computeFingerprints(run);
   const conditions = describeConditions(run);
-  const sameStudy = run.study_id === currentStudyId;
-  const staleReasons = driftReasons(fingerprints, currentFingerprints, sameStudy);
+  const staleReasons = driftReasons(run, study, fingerprints, target);
 
-  const metric = verifiedPrimaryMetric(store, run);
+  const metric = verifiedPrimaryMetric(store, run, study);
   const isObservation = metric !== null;
   const isFailure = !isObservation && run.status === 'failed';
 
@@ -161,7 +141,8 @@ function extractCandidate(
   const digestPayload = JSON.stringify({
     runId: run.id,
     studyId: run.study_id,
-    outcome,
+    outcome, title, text, conditions, epoch: run.protocol_epoch ?? 1,
+    source: run.provenance?.source_digest, evidence: run.metrics_evidence?.sha256,
     metric: isObservation ? run.spec.metric : null,
     value: isObservation ? metric : null,
     seed: seed ?? null,
@@ -196,7 +177,7 @@ export function evidenceCandidates(store: Store, studyId: string): EvidenceCandi
   const currentStudy = studies.find(s => s.id === studyId);
   if (!currentStudy) return [];
 
-  const currentFingerprints = studyFingerprints(store, studyId);
+  const target = context(store, currentStudy);
   const candidates: EvidenceCandidate[] = [];
 
   const sortedStudies = [...studies].sort((a, b) => {
@@ -212,10 +193,25 @@ export function evidenceCandidates(store: Store, studyId: string): EvidenceCandi
       .slice(0, MAX_RUNS_PER_STUDY);
     for (const run of runs) {
       if (candidates.length >= MAX_CANDIDATES) break;
-      const candidate = extractCandidate(store, run, study, currentFingerprints, studyId);
+      const candidate = extractCandidate(store, run, study, target);
       if (candidate) candidates.push(candidate);
     }
   }
 
   return candidates;
+}
+
+// Saved references must remain verifiable even after they age out of suggestions.
+export function resolveEvidence(store: Store, studyId: string, ids: Set<string>): EvidenceCandidate[] {
+  if (!ids.size) return [];
+  const target = context(store, store.study(studyId));
+  const resolved: EvidenceCandidate[] = [];
+  for (const id of ids) {
+    try {
+      const run = store.run(id);
+      const candidate = extractCandidate(store, run, store.study(run.study_id), target);
+      if (candidate) resolved.push(candidate);
+    } catch { /* Missing or unreadable sources produce a stale card. */ }
+  }
+  return resolved;
 }
