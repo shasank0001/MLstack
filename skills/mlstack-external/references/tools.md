@@ -36,5 +36,9 @@ Pass `--ui minimal|full|none` (default: `minimal`, or env `MLSTACK_MCP_UI`) to c
 | `mlstack_memory` | write | `model` | — | Project-only research memory (`list`, `search`, `add` with validated `evidence_run_ids`). |
 | `mlstack_study_report` | write | `model` | — | Write self-contained offline HTML5 report under `.mlstack/reports/<id>.html`. |
 | `mlstack_dataset_inspect` | write | `model` | — | Read-only dataset size, format, columns/rows preview, prefix SHA-256 (blocks symlinks, FIFOs, secrets; excluded from `--access read`). |
+| `mlstack_run_preview` | read | `model, app` | — | Check a proposed run for duplicates, invalid parameters and unavailable resources without launching it. |
+| `mlstack_workspace_files` | read | `model, app` | — | List scoped project files while excluding secrets, symlinks and internal state. |
+| `mlstack_workspace_diff` | read | `model, app` | — | Inspect a bounded, redacted Git diff for the selected scope. |
+| `mlstack_study_contract_preview` | read | `model` | — | Check a proposed contract against an existing study without changing the ledger or Git. |
 
 **Permanently forbidden in MCP:** any tool matching `/(?:approve|unlock|apply|launch|exec|shell|bash|delete|rm)/i` (enforced at catalog build time and dispatch).

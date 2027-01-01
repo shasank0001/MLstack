@@ -2,6 +2,7 @@
 
 ## Operating guides
 
+- [Features & architecture guide](features-guide.md) — plain-English walkthrough, diagrams, and full feature & safety catalog
 - [Getting started (MCP-First)](../README.md) and [MCP & External Hosts (T3 Code / Antigravity)](mcp.md)
 - [Operational CLI, daemon flags, and autonomous studies](mlctl.md) and [workflows & skills](workflows.md)
 - [Metrics and comparison](metrics.md), [metrics schema](metrics.schema.json), [artifact capture](artifacts.md), and [context memory](memory.md)
@@ -10,6 +11,8 @@
 - [Contributor setup](../CONTRIBUTING.md), [benchmark entry points](../benchmarks/README.md), [Apache-2.0 license](../LICENSE), and [third-party notices](../THIRD_PARTY_NOTICES.md)
 
 ## Validation
+
+- [R6 matched trial report](r6-trial-report.md) covers the two datasets, launch audit, costs and remaining limitations.
 
 - [R6 and R7 architecture audit](architecture/r6-r7-audit.md) covers release blockers, recovery risks and acceptance tests.
 - [Validation and release evidence](validation-v2.md) covers three live RTX studies, the Study 4 inventory, R6 release checks and R7 offline replay. See the [Sprint 23 evidence archive](validation-v2/evidence-summary.json).
