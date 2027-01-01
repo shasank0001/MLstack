@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
@@ -57,6 +57,24 @@ test('R6 refuses changed public data and symlinks before emitting a contract', t
   rmSync(file);
   symlinkSync('/dev/null', file);
   assert.match(run().stderr, /symlink/);
+});
+
+test('R6 staging leaves historical directories alone and rejects changed snapshots before writing', t => {
+  const root = mkdtempSync(join(tmpdir(), 'r6-stage-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const history = join(root, 'history');
+  const snapshot = join(history, 'snapshots', 'cal-housing');
+  mkdirSync(snapshot, { recursive: true });
+  writeFileSync(join(snapshot, '.gitignore'), 'changed');
+  const stage = (out: string) => spawnSync(process.execPath, [
+    resolve('benchmarks/r6-stage.mjs'), 'cal-housing', history, out, '/opt/python',
+  ], { encoding: 'utf8' });
+  assert.match(stage(history).stderr, /outside the historical trial root/);
+  const changed = stage(root);
+  assert.equal(changed.status, 1);
+  assert.match(changed.stderr, /Snapshot digest mismatch/);
+  assert.deepEqual(readdirSync(root), ['history']);
+  assert.deepEqual(readdirSync(history), ['snapshots']);
 });
 
 test('R6 evidence replay fails closed on missing confirmations, unmeasured safety or failed checkpoints', async () => {

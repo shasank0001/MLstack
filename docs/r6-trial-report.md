@@ -29,8 +29,14 @@ The exporter counted 1,747.263 seconds (0.48535 GPU-hours) using elapsed worker 
 - **Protected data.** The old runner computed holdout summaries despite failed exports. Neither holdout is fresh for a new blind claim. Do not reuse these summaries for selection or promotion. Future external evaluation needs separately isolated, previously unseen data and verified frozen finalists. Study 4 remains excluded.
 - **Uncertainty.** No valid three-way effect estimate or interval can be reported. Even a complete five-pair comparison has a minimum two-sided exact permutation p-value of 0.0625. One trial per arm cannot measure variability across independent searches.
 
+## Additional inspection of model files
+
+A CPU-only inventory inspected the ZIP metadata in all 48 local `outputs/model.pt` files. Python's `pickletools.genops` read the opcode stream in each `data.pkl` without deserializing the model or running its code. Each contained a matching sequence of epoch count, seed from the saved run spec and SHA-256 digest of the public split file. This corroborates the files’ own declarations. It cannot establish which examples the evaluator used, reconstruct a missing approval-time binding, or supply an independent split-use record. The strict outcomes remain unchanged.
+
 ## Reproduction and next trial
 
 Run the [read-only replay](../benchmarks/README.md#r6-matched-trial-diagnostics) against the original trial root. It does not load model code, open holdouts, call providers or mutate ledgers. The blocked exit is expected. Preserve the original records unchanged.
+
+The [offline staging command](../benchmarks/README.md#stage-a-new-validation-trial) prepared two new source trees and eight proposed contracts. A second pass reproduced the files byte for byte. The current and legacy validators accepted their respective contracts. All Python sources compiled, and the seed and split checks accepted matching synthetic metadata and rejected missing or changed values on both datasets. No checkpoint was deserialized. These checks do not establish runtime compatibility or model quality.
 
 Before the next trial, pin the repaired revision, verify the exact provider and service account, and require a real mediated callback with no provider bypass. Plan fresh studies under separate directories. Compare the generated contracts with the approved limits and review each through the normal human approval flow. Capture every required checkpoint, verify the exact split against the immutable evaluator, and record the initial wall-clock deadline through restarts. Stop on missing evidence or a changed configuration. Keep blind evaluation separate until an eligible cohort and fresh external split exist.

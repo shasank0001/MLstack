@@ -100,3 +100,17 @@ node benchmarks/r6-replay.mjs work/r6-trials
 Choose `cifar100` or `cal-housing` and `baseline`, `conventional`, `repaired` or `earlier`. Charge the initial point to exploration. This leaves five CIFAR-100 or seven Housing candidates, then five paired confirmations. Use purpose `confirmation` with the selected parent for each reserved run. The earlier runtime lacks split binding and confirmation reserves, so the runner must enforce the schedule and preserve unknown legacy evidence. The engine's worker-time limit cannot enforce an end-to-end deadline across provider calls and restarts.
 
 Replay reads the eight project directories and their sibling `<arm>-setup-register.json` files under each dataset. It applies `--require-checkpoints` even to legacy runs for a conservative inventory. Exit 1 indicates evidence blockers and exit 2 indicates unusable input. An empty blocker list alone cannot establish cross-arm equivalence or authorize a launch. See the [trial report](../docs/r6-trial-report.md) for the December records and known limitations.
+
+### Stage a new validation trial
+
+The December setup script can delete existing trial directories. Preserve those directories and create a fresh draft from the original local snapshots and public cache instead.
+
+```sh
+mkdir -p work/r6-verification
+node benchmarks/r6-stage.mjs cal-housing work/r6-trials work/r6-verification /absolute/path/to/python
+node benchmarks/r6-stage.mjs cifar100 work/r6-trials work/r6-verification /absolute/path/to/python
+```
+
+Each command checks the pinned source files and public data, then prints the path of a new private directory. It writes one shared `source/` tree, a `source-sha256.json` manifest and four proposed study contracts. It does not copy datasets, create projects, contact providers or launch runs. The drafts use a new evaluation version because loaders now check the bytes they parse and evaluators require matching checkpoint seeds and split digests. The evaluator uses PyTorch's weights-only loader. A live compatibility check remains outstanding.
+
+Before launching, pin the resulting shared source and revised protocol, replicate that source for each arm, and expose only the checked public cache as `datasets/`. Use an approved provider and a separate human-reviewed contract for each study. The earlier engine cannot bind split metadata. Keep the original results separate and leave protected data outside all study directories.

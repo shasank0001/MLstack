@@ -58,8 +58,12 @@ export function planArm(dataset, arm, python) {
   };
 }
 
+export function publicDigests(dataset) {
+  return { ...datasets.get(dataset).files };
+}
+
 // A cache is exposed as a whole. Reject unexpected entries, including any test labels.
-async function checkPublicData(dataset, root) {
+export async function checkPublicData(dataset, root) {
   const files = datasets.get(dataset).files;
   const base = resolve(root);
   if (realpathSync(base) !== base) throw new Error('Public directory contains a symlink');
