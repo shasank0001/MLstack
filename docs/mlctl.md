@@ -175,6 +175,17 @@ Apply prepares the candidate in a private checkout and publishes a new review br
 }
 ```
 
+### Pinning a validation split
+
+For a new validation study, compute the SHA-256 digest of the exact split manifest or public split file used by the evaluator. Set both `split_role` to `validation` and `split_digest` to the 64 lowercase hex digits in the contract. A `sha256:` prefix is also accepted. Keep the same spelling throughout the comparison.
+
+```bash
+digest=$(sha256sum datasets/split.json | cut -d' ' -f1)
+mlctl study contract preview "$study" --config contract.json --split-role validation --split-digest "$digest"
+```
+
+Review the dataset, evaluation protocol, role and digest before attaching or approving the contract. The same options apply to `study contract attach` and autonomous `study create`. A supplied flag must agree with the JSON. New runs inherit the bound values and conflicting proposals fail. Existing records stay unchanged. This binds a declaration. The immutable evaluator must independently check the bytes it reads and reject a missing or different split digest. A test or holdout split cannot be relabeled for autonomous search.
+
 Baseline and ASHA pruning use completed, ingested, managed validation runs with readable metric evidence and any required startup verification. The protocol epoch, dataset, split, split digest, evaluation, metric, direction, job kind and timeout must agree. Unknown dataset, split or evaluation labels disable this comparison. Imported and protected results cannot supply a parent or peer curve.
 
 ## Research findings and protected evaluation

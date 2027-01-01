@@ -103,12 +103,12 @@ Commands (read-only commands read .mlstack/ledger.db directly in WAL mode):
   mlctl preflight [--project <dir>] [--study <id>] [--dataset <path>] [--evaluation <path>] [--calibration-run <id>] [--propose-calibration] [--timeout <sec>] [--json]
   mlctl status [--study <id>]
   mlctl reconcile
-  mlctl study create --title <t> --hypothesis <h> [--mode interactive|autonomous] [--config <json>] [--root-run <id>]
+  mlctl study create --title <t> --hypothesis <h> [--mode interactive|autonomous] [--config <json>] [--root-run <id>] [--split-role validation] [--split-digest <sha256>]
   mlctl study list
   mlctl study show <study_id>
   mlctl study handoff <study_id> --to interactive|assisted|autonomous [--reason <text>]
   mlctl study assist <study_id> --file <proposal.json> [--reason <text>]
-  mlctl study contract preview|attach <study_id> --config <contract.json> [--root-run <id>]
+  mlctl study contract preview|attach <study_id> --config <contract.json> [--root-run <id>] [--split-role validation] [--split-digest <sha256>]
   mlctl study approve <study_id> --dialog
   mlctl study adopt-baseline <study_id> --run <run_id>
   mlctl study pause|stop|complete|resume <study_id> [--reason <text>]
@@ -168,6 +168,29 @@ Commands (read-only commands read .mlstack/ledger.db directly in WAL mode):
 function required(value: string | undefined, label: string): string {
   if (!value || !value.trim()) throw new Error(`Missing required argument: ${label}`);
   return value;
+}
+
+function applyCliSplitMetadata(
+  target: Record<string, unknown>,
+  values: { 'split-digest'?: string; 'split-role'?: string },
+  sourceLabel: string,
+): void {
+  if (values['split-digest'] !== undefined) {
+    if (target.split_digest !== undefined && target.split_digest !== values['split-digest']) {
+      throw new Error(
+        `--split-digest (${JSON.stringify(values['split-digest'])}) conflicts with split_digest (${JSON.stringify(target.split_digest)}) declared in ${sourceLabel}`,
+      );
+    }
+    target.split_digest = values['split-digest'];
+  }
+  if (values['split-role'] !== undefined) {
+    if (target.split_role !== undefined && target.split_role !== values['split-role']) {
+      throw new Error(
+        `--split-role (${JSON.stringify(values['split-role'])}) conflicts with split_role (${JSON.stringify(target.split_role)}) declared in ${sourceLabel}`,
+      );
+    }
+    target.split_role = values['split-role'];
+  }
 }
 
 function posixShellQuote(arg: string): string {
@@ -851,7 +874,10 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
           case 'contract': {
             const studyId = required(positionals[3] ?? values.study, '<study_id>');
             const config = JSON.parse(readFileSync(resolve(required(values.config, '--config')), 'utf8'));
-            if (values['root-run']) config.root_run_id = values['root-run'];
+            if (config && typeof config === 'object' && !Array.isArray(config)) {
+              if (values['root-run']) config.root_run_id = values['root-run'];
+              applyCliSplitMetadata(config as Record<string, unknown>, values, '--config');
+            }
             if (arg3 === 'preview') return { code: 0, output: { preview: opPreviewStudyContract(store, studyId, config) } };
             if (arg3 !== 'attach') throw new Error('Expected contract preview or attach');
             return { code: 0, output: opAttachStudyContract(store, studyId, config, { actor: 'cli', reason: values.reason }) };
@@ -863,10 +889,16 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
             if (mode !== 'interactive' && mode !== 'autonomous') {
               throw new Error(`--mode must be interactive or autonomous (got ${mode})`);
             }
+            if (mode !== 'autonomous' && (values['split-role'] !== undefined || values['split-digest'] !== undefined)) {
+              throw new Error('--split-role and --split-digest on study create require --mode autonomous with --config');
+            }
             const cfg =
               mode === 'autonomous'
                 ? (JSON.parse(readFileSync(resolve(required(values.config, '--config')), 'utf8')) as Record<string, unknown>)
                 : undefined;
+            if (cfg && typeof cfg === 'object' && !Array.isArray(cfg)) {
+              applyCliSplitMetadata(cfg, values, '--config');
+            }
             const study = opCreateStudy(store, {
               title,
               hypothesis,
@@ -1046,8 +1078,14 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
             let specObj: Record<string, unknown>;
             if (values.spec) {
               specObj = JSON.parse(readFileSync(resolve(values.spec), 'utf8')) as Record<string, unknown>;
+              if (specObj && typeof specObj === 'object' && !Array.isArray(specObj)) {
+                applyCliSplitMetadata(specObj, values, '--spec');
+              }
             } else if (values['spec-json']) {
               specObj = JSON.parse(values['spec-json']) as Record<string, unknown>;
+              if (specObj && typeof specObj === 'object' && !Array.isArray(specObj)) {
+                applyCliSplitMetadata(specObj, values, '--spec-json');
+              }
             } else if (values.name) {
               const command = values['command-json'] ? JSON.parse(values['command-json']) : undefined;
               const metricsRegex = values['metrics-regex'] ? JSON.parse(values['metrics-regex']) : undefined;
@@ -1082,8 +1120,8 @@ export async function runMlctl(argv: string[], options: MlctlOptions = {}): Prom
                 ...(values['repeat-reason'] ? { repeat_reason: values['repeat-reason'] } : {}),
                 ...(annotations !== undefined ? { annotations } : {}),
                 ...(values.artifacts ? { artifacts: values.artifacts.split(',').map(s => s.trim()).filter(Boolean) } : {}),
-                ...(values['split-digest'] ? { split_digest: values['split-digest'] } : {}),
-                ...(values['split-role'] ? { split_role: values['split-role'] } : {}),
+                ...(values['split-digest'] !== undefined ? { split_digest: values['split-digest'] } : {}),
+                ...(values['split-role'] !== undefined ? { split_role: values['split-role'] } : {}),
               };
             } else {
               throw new Error('Missing required argument: --spec, --spec-json, or --name');

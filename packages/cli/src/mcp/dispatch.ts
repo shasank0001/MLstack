@@ -1323,6 +1323,8 @@ export async function dispatchMcpRequest(
               metric: args.metric,
               direction: args.direction,
               protocol: args.protocol,
+              ...(args.split_digest !== undefined ? { split_digest: args.split_digest } : {}),
+              ...(args.split_role !== undefined ? { split_role: args.split_role } : {}),
               timeout_seconds: args.timeout_seconds ?? 300,
               ...(args.metrics_file !== undefined ? { metrics_file: args.metrics_file } : {}),
               ...(args.metrics_regex !== undefined ? { metrics_regex: args.metrics_regex } : {}),
