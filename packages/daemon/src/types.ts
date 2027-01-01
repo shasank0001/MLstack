@@ -70,10 +70,12 @@ export interface DaemonProviderSummary {
   verified?: boolean;
   checkedAt?: string | null;
   signInCommand?: string | null;
+  providerVersion?: string | null;
   authState: DaemonProviderAuthState;
   detail: string;
   action: string | null;
   sessionConfig: DaemonAgentSessionConfig | null;
+  enforcement?: DaemonProviderEnforcementStatus;
 }
 
 export interface DaemonProviderCheckResult {
@@ -85,9 +87,11 @@ export interface DaemonProviderCheckResult {
   verified?: boolean;
   checkedAt?: string | null;
   signInCommand?: string | null;
+  providerVersion?: string | null;
   detail: string;
   action: string | null;
   sessionConfig: DaemonAgentSessionConfig | null;
+  enforcement?: DaemonProviderEnforcementStatus;
 }
 
 export interface DaemonRegisteredProvider {
@@ -104,10 +108,24 @@ export interface DaemonRegisteredProvider {
 
 export interface DaemonProviderEnforcementStatus {
   provider_id: string;
+  provider_label?: string;
+  provider_version?: string | null;
+  service_account?: { username: string; uid: number | null; gid: number | null };
   callback_mediation: 'verified' | 'unverified' | 'bypass_observed';
+  callback_observed?: boolean;
   supports_unattended_enforcement: boolean;
   warnings: string[];
   remedy: string | null;
+  checked_at?: string;
+}
+
+export interface DaemonProviderEnforcementVerificationResult {
+  ok: boolean;
+  providerId: string;
+  providerVersion: string | null;
+  capability: DaemonProviderEnforcementStatus;
+  detail: string;
+  action: string | null;
 }
 
 export interface DaemonProviderRegistry {
@@ -120,6 +138,14 @@ export interface DaemonProviderRegistry {
     providerId: string | null | undefined,
     options: { cwd: string; verifySession?: boolean; timeoutMs?: number },
   ): Promise<DaemonProviderCheckResult>;
+  resolveProviderVersion?(
+    providerId: string | null | undefined,
+    options: { cwd: string; timeoutMs?: number },
+  ): Promise<string | null>;
+  verifyProviderEnforcement?(
+    providerId: string | null | undefined,
+    options: { cwd: string; timeoutSec?: number; checkTimeoutMs?: number },
+  ): Promise<DaemonProviderEnforcementVerificationResult>;
   getEnforcementCapability?(providerId?: string | null): DaemonProviderEnforcementStatus | null;
   recordProviderBoundaryViolation?(
     providerId: string | null | undefined,

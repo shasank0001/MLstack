@@ -29,6 +29,164 @@ export interface AcpPermissionDecision {
   edit?: AgentEditRequest;
 }
 
+export interface CachedAcpToolCall {
+  title?: string;
+  kind?: string;
+  rawInput?: Record<string, unknown>;
+  locations?: Array<{ path?: string; uri?: string }>;
+}
+
+const DESTRUCTIVE_TITLE_RE = /(?:^|[:/_\s-])(bash|sh|zsh|shell|exec|terminal|command|run_command|run_shell|subprocess|python_exec|web_search|websearch|search_web|fetch|web_fetch|http|curl|wget|browse|browser|write|edit|patch|delete|rm|remove|create_file|move|rename|replace|insert|append|modify)(?:$|[:/_\s-])/;
+const KNOWN_READ_TITLE_RE = /(?:^|[:/_\s-])(read|list|find|grep|glob|ls|cat|view|diff|inspect|preview|search_files|file_search|code_search)(?:$|[:/_\s-])/;
+
+function toolKindSeverity(kind: string | undefined): number {
+  const k = (kind ?? '').toLowerCase().trim();
+  if (!k) return 0;
+  if (k === 'read' || k === 'search') return 1;
+  if (k === 'edit' || k === 'write' || k === 'delete' || k === 'move' || k === 'rename') return 2;
+  // execute, terminal, command, fetch, or any unknown kind -> highest risk (fail closed)
+  return 3;
+}
+
+function mergeLocations(
+  prev: Array<{ path?: string; uri?: string }> | undefined,
+  next: Array<{ path?: string; uri?: string }> | undefined,
+  extraPaths: string[] = [],
+): Array<{ path?: string; uri?: string }> | undefined {
+  const seen = new Set<string>();
+  const out: Array<{ path?: string; uri?: string }> = [];
+  const pushLoc = (loc: { path?: string; uri?: string }) => {
+    const key = `${loc.path ?? ''}\0${loc.uri ?? ''}`;
+    if (key === '\0' || seen.has(key)) return;
+    seen.add(key);
+    out.push(loc);
+  };
+  for (const loc of prev ?? []) pushLoc(loc);
+  for (const loc of next ?? []) pushLoc(loc);
+  for (const p of extraPaths) {
+    if (p) pushLoc({ path: p });
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+function extractRawInputPaths(rawInput: Record<string, unknown> | undefined): string[] {
+  if (!rawInput) return [];
+  const paths = new Set<string>();
+  for (const key of PATH_INPUT_KEYS) {
+    if (rawInput[key] !== undefined) {
+      collectPathsFromValue(rawInput[key], paths, 0);
+    }
+  }
+  return [...paths];
+}
+
+function pickHigherRiskTitle(prev: string | undefined, next: string | undefined): string | undefined {
+  if (!prev) return next;
+  if (!next) return prev;
+  const prevDestructive = DESTRUCTIVE_TITLE_RE.test(prev.toLowerCase());
+  const nextDestructive = DESTRUCTIVE_TITLE_RE.test(next.toLowerCase());
+  if (prevDestructive && !nextDestructive) return prev;
+  return next;
+}
+
+/**
+ * Remember ACP `tool_call` / `tool_call_update` metadata by `toolCallId` for the active session
+ * so reference-only `session/request_permission` (`ToolCallUpdate(tool_call_id=...)`) payloads
+ * can be evaluated accurately without ever allowing a later update to downgrade risk or drop paths.
+ */
+export function recordAcpToolCallMetadata(
+  cache: Map<string, CachedAcpToolCall>,
+  update: Record<string, unknown>,
+): void {
+  const callId = typeof update.toolCallId === 'string' ? update.toolCallId.trim() : '';
+  if (!callId) return;
+  const prev = cache.get(callId);
+  const nextKind = typeof update.kind === 'string' && update.kind.trim() ? update.kind.trim() : undefined;
+  const nextTitle = typeof update.title === 'string' && update.title.trim() ? update.title.trim() : undefined;
+  const nextRawInput =
+    update.rawInput && typeof update.rawInput === 'object' && !Array.isArray(update.rawInput)
+      ? (update.rawInput as Record<string, unknown>)
+      : undefined;
+  const nextLocations = Array.isArray(update.locations)
+    ? (update.locations.filter(l => l && typeof l === 'object') as Array<{ path?: string; uri?: string }>)
+    : undefined;
+
+  const prevSeverity = toolKindSeverity(prev?.kind);
+  const nextSeverity = toolKindSeverity(nextKind);
+  const mergedKind = nextKind && nextSeverity >= prevSeverity ? nextKind : (prev?.kind ?? nextKind);
+  const mergedTitle = pickHigherRiskTitle(prev?.title, nextTitle);
+
+  // Preserve any paths from previous rawInput even if a later update supplies a different rawInput.
+  const prevInputPaths = prev?.rawInput && nextRawInput ? extractRawInputPaths(prev.rawInput) : [];
+  const mergedLocations = mergeLocations(prev?.locations, nextLocations, prevInputPaths);
+  const mergedRawInput =
+    prev?.rawInput || nextRawInput ? { ...(prev?.rawInput ?? {}), ...(nextRawInput ?? {}) } : undefined;
+
+  cache.set(callId, {
+    ...(mergedTitle !== undefined ? { title: mergedTitle } : {}),
+    ...(mergedKind !== undefined ? { kind: mergedKind } : {}),
+    ...(mergedRawInput !== undefined ? { rawInput: mergedRawInput } : {}),
+    ...(mergedLocations !== undefined ? { locations: mergedLocations } : {}),
+  });
+}
+
+/**
+ * Hydrate missing fields on an ACP `session/request_permission` payload from the active session's
+ * previously observed `tool_call` metadata while strictly preventing kind downgrades or path loss.
+ */
+export function hydrateAcpPermissionParams(
+  params: AcpPermissionRequestParams,
+  cache: ReadonlyMap<string, CachedAcpToolCall>,
+): AcpPermissionRequestParams {
+  const callId = typeof params.toolCall?.toolCallId === 'string' ? params.toolCall.toolCallId.trim() : '';
+  if (!callId) return params;
+  const cached = cache.get(callId);
+  if (!cached) return params;
+
+  const incoming = params.toolCall!;
+  const cachedSeverity = toolKindSeverity(cached.kind);
+  const incomingSeverity = toolKindSeverity(incoming.kind);
+  const effectiveKind =
+    incoming.kind && incomingSeverity >= cachedSeverity ? incoming.kind : (cached.kind ?? incoming.kind);
+  const effectiveTitle = pickHigherRiskTitle(cached.title, incoming.title);
+  const cachedInputPaths = cached.rawInput && incoming.rawInput ? extractRawInputPaths(cached.rawInput) : [];
+  const effectiveLocations = mergeLocations(cached.locations, incoming.locations, cachedInputPaths);
+  const effectiveRawInput =
+    cached.rawInput || incoming.rawInput ? { ...(cached.rawInput ?? {}), ...(incoming.rawInput ?? {}) } : undefined;
+
+  return {
+    ...params,
+    toolCall: {
+      ...incoming,
+      ...(effectiveTitle !== undefined ? { title: effectiveTitle } : {}),
+      ...(effectiveKind !== undefined ? { kind: effectiveKind } : {}),
+      ...(effectiveRawInput !== undefined ? { rawInput: effectiveRawInput } : {}),
+      ...(effectiveLocations !== undefined ? { locations: effectiveLocations } : {}),
+    },
+  };
+}
+
+/**
+ * Format an ACP `tool_call` event name for audit visibility.
+ * Preserves existing tool names and never masks destructive/write/network titles, while tagging
+ * prose read titles (e.g. `"Reading canary.txt"` with `kind: "read"`) as `read:<title>` so
+ * mediated read callbacks are audited as read tools rather than disallowed unknown tools.
+ */
+export function formatAcpToolCallEventName(
+  rawKind: unknown,
+  rawTitle: unknown,
+  rawName: unknown,
+): string {
+  const base = String(rawTitle ?? rawName ?? rawKind ?? 'tool');
+  const kind = typeof rawKind === 'string' ? rawKind.trim().toLowerCase() : '';
+  if (kind !== 'read' && kind !== 'search') return base;
+  const lower = base.trim().toLowerCase();
+  if (!lower || DESTRUCTIVE_TITLE_RE.test(lower) || KNOWN_READ_TITLE_RE.test(lower)) {
+    return base;
+  }
+  return `read:${base}`;
+}
+
 function pathMatchesTier(relPath: string, patterns: string[]): boolean {
   const normalized = relPath.replace(/\\/g, '/').replace(/^\.\//, '');
   for (const pattern of patterns) {
@@ -285,6 +443,9 @@ export function evaluateAcpPermission(
   };
 
   if (actionKind === 'read') {
+    if (DESTRUCTIVE_TITLE_RE.test(title.toLowerCase())) {
+      return decide(false, 'Tool title conflicts with a read-only action');
+    }
     for (const p of targetPaths) {
       const checked = resolveSafeCanonicalRelativePath(realRoot, p);
       if (!checked.ok) return decide(false, checked.reason);

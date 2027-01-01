@@ -97,7 +97,7 @@ export async function handleAutoModeRoutes(
       conflict('Use a fresh attempt to share research memory.');
     const recall = bindRecall(ctx, session, studyId, body.recall, '');
     recall?.();
-    const status = startStudyController(ctx, studyId, body, recall);
+    const status = await startStudyController(ctx, studyId, body, recall);
     sendJson(res, 200, { auto_mode: status });
     return true;
   }
@@ -114,14 +114,14 @@ export async function handleAutoModeRoutes(
   return true;
 }
 
-export function recoverSupervisedStudy(ctx: ProjectRouteContext, studyId: string): void {
+export async function recoverSupervisedStudy(ctx: ProjectRouteContext, studyId: string): Promise<void> {
   const prior = ctx.withReadStore(store => readStudyAttempt(store, studyId));
   // A supervisor restart must not restart a stopped, cancelled or never-started study.
   if (!prior || prior.phase === 'stopped') return;
-  startStudyController(ctx, studyId, { recover_attempt_id: prior.attempt_id });
+  await startStudyController(ctx, studyId, { recover_attempt_id: prior.attempt_id });
 }
 
-function startStudyController(ctx: ProjectRouteContext, studyId: string, body: Record<string, unknown>, recall?: () => string) {
+async function startStudyController(ctx: ProjectRouteContext, studyId: string, body: Record<string, unknown>, recall?: () => string) {
   const recoverAttemptId = body.recover_attempt_id;
   const expectedPriorAttemptId = body.expected_prior_attempt_id;
   if (expectedPriorAttemptId !== undefined && (recoverAttemptId !== undefined ||
@@ -165,6 +165,17 @@ function startStudyController(ctx: ProjectRouteContext, studyId: string, body: R
   }
   ctx.verify();
   if (ctx.history.warning) conflict('Auto Mode requires a private project registry');
+  if (ctx.providerRegistry.resolveProviderVersion) {
+    try {
+      await ctx.providerRegistry.resolveProviderVersion(resolvedAdapter.providerId, {
+        cwd: ctx.projectRoot,
+        timeoutMs: 5000,
+      });
+    } catch {
+      conflict('Could not verify the active provider version for Auto Mode.');
+    }
+    ctx.verify();
+  }
   let autoTurn: string | null = null;
   let sequence = 0;
   return ctx.autoMode.start(ctx.projectRoot, studyId, resolvedAdapter.adapter, {
@@ -203,11 +214,13 @@ function startStudyController(ctx: ProjectRouteContext, studyId: string, body: R
     providerCapabilityCheck: ctx.providerRegistry.getEnforcementCapability
       ? () => {
           const cap = ctx.providerRegistry.getEnforcementCapability!(resolvedAdapter.providerId);
-          if (cap && !cap.supports_unattended_enforcement) {
+          if (!cap || !cap.supports_unattended_enforcement) {
             return {
               ok: false,
-              reason: cap.warnings[0] ?? `Provider "${resolvedAdapter.providerId}" failed unattended capability enforcement.`,
-              remedy: cap.remedy,
+              reason:
+                cap?.warnings[0] ??
+                `Provider "${resolvedAdapter.providerId}" failed unattended host permission callback enforcement.`,
+              remedy: cap?.remedy ?? null,
             };
           }
           return { ok: true };

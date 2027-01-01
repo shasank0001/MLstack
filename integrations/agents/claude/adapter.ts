@@ -93,6 +93,7 @@ export interface ClaudeDiagnostics {
   state: AntigravityConnectionState;
   summary: string;
   action: string | null;
+  cliVersion?: string | null;
   discovery: ClaudeDiscoveryReport;
   sessionConfig?: AcpSessionConfigSummary | null;
   checkedAt: string;
@@ -337,7 +338,7 @@ export async function probeClaudeAgent(options: ClaudeProbeOptions = {}): Promis
 
   const timeoutMs = Math.max(250, Math.floor(options.timeoutMs ?? 5000));
   const allowApiKey = Boolean(options.allowApiKeyAuth);
-  const checkAuth = await new Promise<{ ok: boolean; authRequired: boolean; rejectedApiKey: boolean; timedOut: boolean; detail: string }>(
+  const checkAuth = await new Promise<{ ok: boolean; authRequired: boolean; rejectedApiKey: boolean; timedOut: boolean; detail: string; version: string | null }>(
     resolveCheck => {
       execFile(
         discovery.executable!,
@@ -348,8 +349,14 @@ export async function probeClaudeAgent(options: ClaudeProbeOptions = {}): Promis
           if (!error) {
             try {
               const parsed = JSON.parse(combined) as Record<string, unknown>;
+              const parsedVersion =
+                typeof parsed.version === 'string' && parsed.version.trim()
+                  ? parsed.version.trim().slice(0, 120)
+                  : typeof parsed.cliVersion === 'string' && parsed.cliVersion.trim()
+                    ? parsed.cliVersion.trim().slice(0, 120)
+                    : null;
               if (parsed.loggedIn === false || parsed.authenticated === false) {
-                resolveCheck({ ok: false, authRequired: true, rejectedApiKey: false, timedOut: false, detail: 'Not logged in' });
+                resolveCheck({ ok: false, authRequired: true, rejectedApiKey: false, timedOut: false, detail: 'Not logged in', version: parsedVersion });
                 return;
               }
               const method = parsed.authMethod ?? parsed.auth_method ?? parsed.method;
@@ -361,6 +368,7 @@ export async function probeClaudeAgent(options: ClaudeProbeOptions = {}): Promis
                     rejectedApiKey: true,
                     timedOut: false,
                     detail: `Non-subscription auth method (${String(method)}) rejected`,
+                    version: parsedVersion,
                   });
                   return;
                 }
@@ -371,6 +379,7 @@ export async function probeClaudeAgent(options: ClaudeProbeOptions = {}): Promis
                     rejectedApiKey: false,
                     timedOut: false,
                     detail: `Unverified Claude auth method (${String(method)})`,
+                    version: parsedVersion,
                   });
                   return;
                 }
@@ -381,15 +390,16 @@ export async function probeClaudeAgent(options: ClaudeProbeOptions = {}): Promis
                     rejectedApiKey: false,
                     timedOut: false,
                     detail: 'Claude auth status did not confirm subscription login',
+                    version: parsedVersion,
                   });
                   return;
                 }
               }
-              resolveCheck({ ok: true, authRequired: false, rejectedApiKey: false, timedOut: false, detail: combined });
+              resolveCheck({ ok: true, authRequired: false, rejectedApiKey: false, timedOut: false, detail: combined, version: parsedVersion });
               return;
             } catch {
               if (/\bnot\s+(?:logged|signed)\s+in\b/i.test(combined)) {
-                resolveCheck({ ok: false, authRequired: true, rejectedApiKey: false, timedOut: false, detail: combined });
+                resolveCheck({ ok: false, authRequired: true, rejectedApiKey: false, timedOut: false, detail: combined, version: null });
                 return;
               }
               // Non-JSON text output without explicit logged-in confirmation fails closed for subscription check.
@@ -399,20 +409,21 @@ export async function probeClaudeAgent(options: ClaudeProbeOptions = {}): Promis
                 rejectedApiKey: false,
                 timedOut: false,
                 detail: 'Could not verify Claude subscription auth status',
+                version: null,
               });
               return;
             }
           }
           const errObj = error as { killed?: boolean; signal?: string; code?: string | number };
           if (errObj.killed || errObj.signal === 'SIGTERM') {
-            resolveCheck({ ok: false, authRequired: false, rejectedApiKey: false, timedOut: true, detail: 'timeout' });
+            resolveCheck({ ok: false, authRequired: false, rejectedApiKey: false, timedOut: true, detail: 'timeout', version: null });
             return;
           }
           if (isAuthFailureSignal(error, [combined])) {
-            resolveCheck({ ok: false, authRequired: true, rejectedApiKey: false, timedOut: false, detail: combined });
+            resolveCheck({ ok: false, authRequired: true, rejectedApiKey: false, timedOut: false, detail: combined, version: null });
             return;
           }
-          resolveCheck({ ok: false, authRequired: false, rejectedApiKey: false, timedOut: false, detail: combined || error.message });
+          resolveCheck({ ok: false, authRequired: false, rejectedApiKey: false, timedOut: false, detail: combined || error.message, version: null });
         },
       );
     },
@@ -465,6 +476,7 @@ export async function probeClaudeAgent(options: ClaudeProbeOptions = {}): Promis
     state: 'ready',
     summary: 'Connected to Claude Code (subscription auth ready).',
     action: null,
+    cliVersion: checkAuth.version,
     discovery,
     sessionConfig: catalog,
     checkedAt,

@@ -19,6 +19,14 @@ Select providers, models, and reasoning/thinking effort levels per thread or per
 
 Use **Check connection** in the UI to verify session initialization and advertised models/efforts without sending a generation prompt.
 
+### Unattended provider verification
+
+A successful connection check confirms session setup. Auto Mode also needs evidence that the host mediates tool permissions for the active service account and provider version. Inspect `enforcement` in the provider listing. A missing version, lack of a host-approved read or observed bypass blocks unattended use. A denied request alone cannot establish that a read was mediated.
+
+The daemon exposes `POST /api/providers/<provider-id>/verify-enforcement` for a desktop administrator. This is a separate, explicit provider turn in a temporary directory and can consume subscription quota. Use it only for an authorized check. The request accepts a JSON object with an optional integer `timeout_sec` between 5 and 60. Inspect the response's `ok`, `enforcement.callback_mediation`, `enforcement.callback_observed` and `enforcement.supports_unattended_enforcement`. HTTP 200 alone only confirms the check returned a result.
+
+If the provider runs its own tools without asking the host, keep Auto Mode stopped. Configure the provider to request permission for local tools, including reads, and verify again under the same account and version. Use the same private state directory for verification and execution. Never copy a positive result between providers or accounts. The [R6 trial report](r6-trial-report.md) records an example of an observed bypass.
+
 ### Example custom ACP Registry entry
 
 ```bash

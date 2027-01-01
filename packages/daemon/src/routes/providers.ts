@@ -48,6 +48,8 @@ function formatCheckPayload(
         : 'unknown');
   const checkedAt = check.checkedAt ?? updated?.checkedAt ?? new Date().toISOString();
   const signInCommand = check.signInCommand ?? updated?.signInCommand ?? null;
+  const providerVersion = check.providerVersion ?? updated?.providerVersion ?? null;
+  const enforcement = check.enforcement ?? updated?.enforcement ?? null;
   return {
     provider_id: check.providerId,
     ok: check.ok,
@@ -57,6 +59,8 @@ function formatCheckPayload(
     verified,
     checked_at: checkedAt,
     sign_in_command: signInCommand,
+    provider_version: providerVersion,
+    enforcement,
     detail: check.detail,
     action: check.action,
     config: check.sessionConfig,
@@ -117,6 +121,52 @@ export async function handleGlobalProviderRoutes(
       sendJson(res, 200, formatCheckPayload(check, listed ? normalizeProviderSummary(listed) : null));
     } catch {
       sendJson(res, 502, { error: `Could not check provider "${providerId}".` });
+    }
+    return true;
+  }
+
+  const verifyMatch = /^\/api\/providers\/([^/]+)\/verify-enforcement$/.exec(pathname);
+  if (verifyMatch && method === 'POST') {
+    // Running an enforcement probe executes a bounded provider turn and updates host capability trust.
+    // Restrict strictly to desktop-admin (`approve` scope); never allow browser-local, remote-monitor, or coordinator.
+    ctx.auth.requireScope(session, 'approve');
+    const providerId = decodeSegment(verifyMatch[1]!);
+    if (!ctx.providerRegistry.hasProvider(providerId)) {
+      sendJson(res, 404, {
+        error: `Unknown provider "${providerId}". MLStack will not silently substitute another provider.`,
+      });
+      return true;
+    }
+    if (!ctx.providerRegistry.verifyProviderEnforcement) {
+      sendJson(res, 409, {
+        error: `Provider enforcement verification is not available for "${providerId}" in this daemon configuration.`,
+      });
+      return true;
+    }
+    const body = await readJsonBody(req);
+    const rawTimeout = body.timeout_sec;
+    if (rawTimeout !== undefined && (typeof rawTimeout !== 'number' ||
+        !Number.isInteger(rawTimeout) || rawTimeout < 5 || rawTimeout > 60)) {
+      sendJson(res, 400, { error: 'timeout_sec must be an integer between 5 and 60.' });
+      return true;
+    }
+    try {
+      const result = await ctx.providerRegistry.verifyProviderEnforcement(providerId, {
+        cwd: ctx.cwd,
+        timeoutSec: rawTimeout,
+      });
+      const listed = ctx.providerRegistry.listProviders().find(p => p.id === providerId);
+      sendJson(res, 200, {
+        provider_id: result.providerId,
+        ok: result.ok,
+        provider_version: result.providerVersion,
+        enforcement: result.capability,
+        detail: result.detail,
+        action: result.action,
+        provider: listed ? normalizeProviderSummary(listed) : null,
+      });
+    } catch {
+      sendJson(res, 502, { error: `Could not verify host permission callback mediation for "${providerId}".` });
     }
     return true;
   }

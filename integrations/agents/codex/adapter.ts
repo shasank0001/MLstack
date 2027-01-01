@@ -72,6 +72,7 @@ export interface CodexDiagnostics {
   summary: string;
   action: string | null;
   authMode: string | null;
+  serverVersion?: string | null;
   discovery: CodexDiscoveryReport;
   sessionConfig?: AcpSessionConfigSummary | null;
   checkedAt: string;
@@ -375,7 +376,7 @@ export async function probeCodexAppServer(options: CodexProbeOptions = {}): Prom
   totalTimer.unref?.();
 
   try {
-    await client.request(
+    const initRaw = await client.request<unknown>(
       'initialize',
       {
         clientInfo: options.clientInfo ?? { name: 'mlstack', version: '2.0.0' },
@@ -383,6 +384,17 @@ export async function probeCodexAppServer(options: CodexProbeOptions = {}): Prom
       },
       remainingMs(),
     );
+    const serverVersion = (() => {
+      if (!initRaw || typeof initRaw !== 'object') return null;
+      const obj = initRaw as Record<string, unknown>;
+      const info = (obj.serverInfo ?? obj.agentInfo) as Record<string, unknown> | undefined;
+      const raw =
+        (info && typeof info.version === 'string' && info.version.trim()) ||
+        (typeof obj.version === 'string' && obj.version.trim()) ||
+        (typeof obj.userAgent === 'string' && obj.userAgent.trim()) ||
+        null;
+      return raw ? raw.slice(0, 120) : null;
+    })();
     client.notify('initialized', {});
 
     const accountRaw = await client.request<unknown>('account/read', { refreshToken: false }, remainingMs());
@@ -399,6 +411,7 @@ export async function probeCodexAppServer(options: CodexProbeOptions = {}): Prom
         action:
           'Run `codex login` in your terminal to sign in with your ChatGPT Plus/Pro subscription, then retry. MLStack will not silently fall back to a paid API key.',
         authMode: auth.authMode,
+        serverVersion,
         discovery,
         checkedAt,
       };
@@ -422,6 +435,7 @@ export async function probeCodexAppServer(options: CodexProbeOptions = {}): Prom
       summary: `Connected to Codex app-server (${auth.authMode ?? 'subscription'}).`,
       action: null,
       authMode: auth.authMode,
+      serverVersion,
       discovery,
       ...(sessionConfig ? { sessionConfig } : {}),
       checkedAt,

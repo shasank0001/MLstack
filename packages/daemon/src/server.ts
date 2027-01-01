@@ -124,6 +124,7 @@ function wrapSingleAdapterAsRegistry(
         detail: resolved.acpDetail,
         action: null,
         sessionConfig: cachedConfig,
+        enforcement: enforcementStatus,
       }),
     ],
     resolveProvider: target => {
@@ -216,6 +217,7 @@ function wrapSingleAdapterAsRegistry(
           detail: res.ok ? `${label} connected.` : `${label} check returned ${res.state}.`,
           action: res.state === 'auth_required' && signInCommand ? `Run \`${signInCommand}\` in your terminal, then retry.` : null,
           sessionConfig: cachedConfig,
+          enforcement: enforcementStatus,
         };
       }
       authState = 'ready';
@@ -233,6 +235,7 @@ function wrapSingleAdapterAsRegistry(
         detail: resolved.acpDetail,
         action: null,
         sessionConfig: cachedConfig,
+        enforcement: enforcementStatus,
       };
     },
   };
@@ -954,7 +957,7 @@ export async function createDaemonServer(
       if (!project) throw new Error('Recovery requires a registered launch project');
       const context = getOrCreateContext(project);
       try {
-        recoverSupervisedStudy(context, options.recoverStudyId);
+        await recoverSupervisedStudy(context, options.recoverStudyId);
       } catch {
         // Keep inspection and human recovery available even when scheduling is blocked.
         context.autoMode.recordRecoveryBlocked(options.recoverStudyId);

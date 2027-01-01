@@ -28,9 +28,13 @@ import {
   type AntigravityBinaryDiscoveryOptions,
 } from './discovery.js';
 import {
+  formatAcpToolCallEventName,
+  hydrateAcpPermissionParams,
+  recordAcpToolCallMetadata,
   reviewToolPermission,
   type AcpPermissionDecision,
   type AcpPermissionRequestParams,
+  type CachedAcpToolCall,
 } from './permissions.js';
 import {
   AcpProtocolError,
@@ -87,6 +91,7 @@ function parseSessionUpdate(
   params: unknown,
   activeSessionId: string | null,
   toolCallNames: Map<string, string>,
+  toolCallCache: Map<string, CachedAcpToolCall>,
 ): AgentTurnEvent | null {
   if (!params || typeof params !== 'object') return null;
   const obj = params as Record<string, unknown>;
@@ -107,8 +112,9 @@ function parseSessionUpdate(
     if (text) return { type: 'message', text, timestamp: ts };
   }
   if (kind === 'tool_call') {
+    recordAcpToolCallMetadata(toolCallCache, update);
     const callId = typeof update.toolCallId === 'string' ? update.toolCallId : undefined;
-    const name = String(update.title ?? update.name ?? update.kind ?? 'tool');
+    const name = formatAcpToolCallEventName(update.kind, update.title, update.name);
     if (callId) toolCallNames.set(callId, name);
     return {
       type: 'tool_call',
@@ -120,10 +126,15 @@ function parseSessionUpdate(
     };
   }
   if (kind === 'tool_call_update' || kind === 'tool_result') {
+    recordAcpToolCallMetadata(toolCallCache, update);
     const callId = typeof update.toolCallId === 'string' ? update.toolCallId : undefined;
     const explicitTitle = typeof update.title === 'string' ? update.title : undefined;
-    const resolvedName = explicitTitle ?? (callId ? toolCallNames.get(callId) : undefined);
-    if (callId && explicitTitle) toolCallNames.set(callId, explicitTitle);
+    const cachedKind = callId ? toolCallCache.get(callId)?.kind : undefined;
+    const formattedExplicit = explicitTitle
+      ? formatAcpToolCallEventName(update.kind ?? cachedKind, explicitTitle, undefined)
+      : undefined;
+    const resolvedName = (callId ? toolCallNames.get(callId) : undefined) ?? formattedExplicit;
+    if (callId && formattedExplicit && !toolCallNames.has(callId)) toolCallNames.set(callId, formattedExplicit);
     const status = typeof update.status === 'string' ? update.status : undefined;
     const hasOutput = update.rawOutput !== undefined || update.content !== undefined;
 
@@ -248,6 +259,7 @@ export class AntigravityAcpAdapter implements AgentAdapter {
     const events: AgentTurnEvent[] = [];
     const messageChunks: string[] = [];
     const toolCallNames = new Map<string, string>();
+    const toolCallCache = new Map<string, CachedAcpToolCall>();
     const emit = (event: AgentTurnEvent) => {
       events.push(event);
       request.onEvent?.(event);
@@ -275,7 +287,7 @@ export class AntigravityAcpAdapter implements AgentAdapter {
       env: this.options.env ?? process.env,
       onNotification: (method, params) => {
         if (method !== 'session/update') return;
-        const ev = parseSessionUpdate(params, sessionId, toolCallNames);
+        const ev = parseSessionUpdate(params, sessionId, toolCallNames, toolCallCache);
         if (!ev) return;
         if (ev.type === 'message') messageChunks.push(ev.text);
         emit(ev);
@@ -284,8 +296,9 @@ export class AntigravityAcpAdapter implements AgentAdapter {
         if (method !== 'session/request_permission') {
           throw new Error(`Unsupported ACP client request: ${method}`);
         }
-        const permParams = (params ?? {}) as AcpPermissionRequestParams;
-        if (!sessionId || permParams.sessionId !== sessionId) return { outcome: { outcome: 'cancelled' } };
+        const rawPermParams = (params ?? {}) as AcpPermissionRequestParams;
+        if (!sessionId || rawPermParams.sessionId !== sessionId) return { outcome: { outcome: 'cancelled' } };
+        const permParams = hydrateAcpPermissionParams(rawPermParams, toolCallCache);
         if (cancelled || timedOut || request.signal?.aborted) {
           const action = `${permParams.toolCall?.kind ?? 'tool'}:${permParams.toolCall?.title ?? 'unknown'}`;
           emit({
