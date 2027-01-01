@@ -167,6 +167,8 @@ Validated `mlctl approve-remote --ssh ... --passphrase-dialog --dialog` across t
 
 ## R6 release assessment
 
+See the [1 January matched trial report](r6-trial-report.md) for the strict replay of 48 jobs and outstanding release checks.
+
 **27 December 2026 · Qualification incomplete.** Keep rc.2 and stable pending. The 452 passing offline tests cover revision `a3a0fa4`. The earlier Sprint 23 results above describe separate runs. Neither establishes the live release criteria below.
 
 At `8daa6dd`, `npm run check` passed, `npm test` passed all 621 tests with no skips and `npm run test:mcp` passed its 22 overlapping tests. Astra verified the four remaining review cases on offline fixtures. Run `node --test dist/test/r6-{protected-eval-rehearsal,export,linux-packaging}.test.js` after building the tests to repeat the checks.

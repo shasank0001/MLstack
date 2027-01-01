@@ -87,3 +87,16 @@ See [test/r6-export.test.ts](../test/r6-export.test.ts) for positive and negativ
 ## R7 strategy replay
 
 After the workspace build, run `node benchmarks/r7-strategies.mjs --seed 42 --budget 10 --json` from the repository root. The benchmark uses synthetic data and never launches a study. Compare default and disabled guidance on the same history. In the search simulation, a scripted selector chooses candidates separately from the guidance implementation. The seed rotates the 125-point grid order, so seeds 125 apart give the same order. A budget of 1–125 includes the common starting point. Grid search takes the next unused point. Disabled guidance should reproduce that order. Default guidance lets the selector try nearby points after stagnation and diversify after three misses. Each score comes from a synthetic function. This checks reproducibility and budget accounting only. It cannot establish the effectiveness of a research agent or the quality of an ML model.
+
+## R6 matched trial diagnostics
+
+Use the offline planner before creating a fresh study. It only prints JSON. It validates the exact public file list and SHA-256 digests, rejects symlinks and extra files, and never opens the external holdout. Use the public cache directory alone. The output contains an exploration budget and a separate `config` object for study creation.
+
+```sh
+node benchmarks/r6-matched.mjs plan cifar100 repaired work/r6-trials/protected-data/cifar100/public /absolute/path/to/python
+node benchmarks/r6-replay.mjs work/r6-trials
+```
+
+Choose `cifar100` or `cal-housing` and `baseline`, `conventional`, `repaired` or `earlier`. Charge the initial point to exploration. This leaves five CIFAR-100 or seven Housing candidates, then five paired confirmations. Use purpose `confirmation` with the selected parent for each reserved run. The earlier runtime lacks split binding and confirmation reserves, so the runner must enforce the schedule and preserve unknown legacy evidence. The engine's worker-time limit cannot enforce an end-to-end deadline across provider calls and restarts.
+
+Replay reads the eight project directories and their sibling `<arm>-setup-register.json` files under each dataset. It applies `--require-checkpoints` even to legacy runs for a conservative inventory. Exit 1 indicates evidence blockers and exit 2 indicates unusable input. An empty blocker list alone cannot establish cross-arm equivalence or authorize a launch. See the [trial report](../docs/r6-trial-report.md) for the December records and known limitations.

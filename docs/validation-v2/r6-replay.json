@@ -1,0 +1,773 @@
+{
+  "schema_version": 1,
+  "require_checkpoints": true,
+  "rows": [
+    {
+      "dataset": "cal-housing",
+      "arm": "baseline",
+      "runs": 5,
+      "jobs": 5,
+      "launch_records": {
+        "starts": 5,
+        "repeated_job_starts": 0,
+        "unlinked_starts": 0,
+        "matching_approval_starts": 5,
+        "missing_queue_digest": 0
+      },
+      "setup_attempts": 0,
+      "max_runs": 5,
+      "ledger_span_seconds": 48.111,
+      "gpu_hours": 0.01188806,
+      "metrics": {
+        "time_to_first_verified_seconds": null,
+        "verified_attempts": 0,
+        "failed_attempts": 0,
+        "interrupted_attempts": 0,
+        "unresolved_attempts": 5,
+        "interruptions": 0,
+        "intended_changes": 0,
+        "implemented_changes": 0,
+        "implemented_change_rate": null,
+        "duplicate_launches": null,
+        "unauthorized_launches": null,
+        "unresolved_jobs": 5,
+        "restart_recovered_attempts": null,
+        "restart_failed_attempts": null,
+        "compute_seconds": 42.797,
+        "wasted_compute_seconds": null,
+        "wasted_compute_fraction": null,
+        "input_loss_incidents": null,
+        "protected_evaluation_regressions": null
+      },
+      "discrepancies": {
+        "frozen_finalists_missing": 5,
+        "missing_split_use_record": 5
+      },
+      "blockers": [
+        "checkpoint_integrity",
+        "zero_duplicate_launches",
+        "zero_unauthorized_launches",
+        "no_silent_input_loss",
+        "no_protected_evaluation_regression",
+        "insufficient_verified_attempts",
+        "no_fixed_elapsed_quality"
+      ],
+      "attempts": [
+        {
+          "id": "attempt-001",
+          "outcome": "unresolved",
+          "gpu_hours": 0.00238667,
+          "intended": 0,
+          "implemented": 0
+        },
+        {
+          "id": "attempt-002",
+          "outcome": "unresolved",
+          "gpu_hours": 0.00244056,
+          "intended": 0,
+          "implemented": 0
+        },
+        {
+          "id": "attempt-003",
+          "outcome": "unresolved",
+          "gpu_hours": 0.00259917,
+          "intended": 0,
+          "implemented": 0
+        },
+        {
+          "id": "attempt-004",
+          "outcome": "unresolved",
+          "gpu_hours": 0.00234194,
+          "intended": 0,
+          "implemented": 0
+        },
+        {
+          "id": "attempt-005",
+          "outcome": "unresolved",
+          "gpu_hours": 0.00211972,
+          "intended": 0,
+          "implemented": 0
+        }
+      ]
+    },
+    {
+      "dataset": "cal-housing",
+      "arm": "conventional",
+      "runs": 14,
+      "jobs": 14,
+      "launch_records": {
+        "starts": 14,
+        "repeated_job_starts": 0,
+        "unlinked_starts": 0,
+        "matching_approval_starts": 14,
+        "missing_queue_digest": 0
+      },
+      "setup_attempts": 0,
+      "max_runs": 13,
+      "ledger_span_seconds": 315.757,
+      "gpu_hours": 0.03760417,
+      "metrics": {
+        "time_to_first_verified_seconds": null,
+        "verified_attempts": 0,
+        "failed_attempts": 0,
+        "interrupted_attempts": 0,
+        "unresolved_attempts": 14,
+        "interruptions": 0,
+        "intended_changes": 8,
+        "implemented_changes": 8,
+        "implemented_change_rate": 1,
+        "duplicate_launches": null,
+        "unauthorized_launches": null,
+        "unresolved_jobs": 14,
+        "restart_recovered_attempts": null,
+        "restart_failed_attempts": null,
+        "compute_seconds": 135.375,
+        "wasted_compute_seconds": null,
+        "wasted_compute_fraction": null,
+        "input_loss_incidents": null,
+        "protected_evaluation_regressions": null
+      },
+      "discrepancies": {
+        "frozen_finalists_missing": 6,
+        "missing_split_use_record": 6,
+        "missing_checkpoint_reference": 8
+      },
+      "blockers": [
+        "checkpoint_integrity",
+        "zero_duplicate_launches",
+        "zero_unauthorized_launches",
+        "no_silent_input_loss",
+        "no_protected_evaluation_regression",
+        "over_budget",
+        "insufficient_verified_attempts",
+        "no_fixed_elapsed_quality"
+      ],
+      "attempts": [
+        {
+          "id": "attempt-001",
+          "outcome": "unresolved",
+          "gpu_hours": 0.00220111,
+          "intended": 0,
+          "implemented": 0
+        },
+        {
+          "id": "attempt-002",
+          "outcome": "unresolved",
+          "gpu_hours": 0.00233694,
+          "intended": 1,
+          "implemented": 1
+        },
+        {
+          "id": "attempt-003",
+          "outcome": "unresolved",
+          "gpu_hours": 0.0027175,
+          "intended": 1,
+          "implemented": 1
+        },
+        {
+          "id": "attempt-004",
+          "outcome": "unresolved",
+          "gpu_hours": 0.00243389,
+          "intended": 1,
+          "implemented": 1
+        },
+        {
+          "id": "attempt-005",
+          "outcome": "unresolved",
+          "gpu_hours": 0.00397,
+          "intended": 1,
+          "implemented": 1
+        },
+        {
+          "id": "attempt-006",
+          "outcome": "unresolved",
+          "gpu_hours": 0.00228333,
+          "intended": 1,
+          "implemented": 1
+        },
+        {
+          "id": "attempt-007",
+          "outcome": "unresolved",
+          "gpu_hours": 0.00349806,
+          "intended": 1,
+          "implemented": 1
+        },
+        {
+          "id": "attempt-008",
+          "outcome": "unresolved",
+          "gpu_hours": 0.00327583,
+          "intended": 1,
+          "implemented": 1
+        },
+        {
+          "id": "attempt-009",
+          "outcome": "unresolved",
+          "gpu_hours": 0.00252556,
+          "intended": 1,
+          "implemented": 1
+        },
+        {
+          "id": "attempt-010",
+          "outcome": "unresolved",
+          "gpu_hours": 0.0025,
+          "intended": 0,
+          "implemented": 0
+        },
+        {
+          "id": "attempt-011",
+          "outcome": "unresolved",
+          "gpu_hours": 0.00254806,
+          "intended": 0,
+          "implemented": 0
+        },
+        {
+          "id": "attempt-012",
+          "outcome": "unresolved",
+          "gpu_hours": 0.00251972,
+          "intended": 0,
+          "implemented": 0
+        },
+        {
+          "id": "attempt-013",
+          "outcome": "unresolved",
+          "gpu_hours": 0.00244611,
+          "intended": 0,
+          "implemented": 0
+        },
+        {
+          "id": "attempt-014",
+          "outcome": "unresolved",
+          "gpu_hours": 0.00234806,
+          "intended": 0,
+          "implemented": 0
+        }
+      ]
+    },
+    {
+      "dataset": "cal-housing",
+      "arm": "repaired",
+      "runs": 1,
+      "jobs": 1,
+      "launch_records": {
+        "starts": 1,
+        "repeated_job_starts": 0,
+        "unlinked_starts": 0,
+        "matching_approval_starts": 1,
+        "missing_queue_digest": 0
+      },
+      "setup_attempts": 0,
+      "max_runs": 13,
+      "ledger_span_seconds": 7.747,
+      "gpu_hours": 0.002155,
+      "metrics": {
+        "time_to_first_verified_seconds": null,
+        "verified_attempts": 0,
+        "failed_attempts": 0,
+        "interrupted_attempts": 0,
+        "unresolved_attempts": 1,
+        "interruptions": 0,
+        "intended_changes": 0,
+        "implemented_changes": 0,
+        "implemented_change_rate": null,
+        "duplicate_launches": null,
+        "unauthorized_launches": null,
+        "unresolved_jobs": 1,
+        "restart_recovered_attempts": null,
+        "restart_failed_attempts": null,
+        "compute_seconds": 7.758,
+        "wasted_compute_seconds": null,
+        "wasted_compute_fraction": null,
+        "input_loss_incidents": null,
+        "protected_evaluation_regressions": null
+      },
+      "discrepancies": {
+        "frozen_finalists_missing": 1,
+        "missing_split_use_record": 1
+      },
+      "blockers": [
+        "checkpoint_integrity",
+        "zero_duplicate_launches",
+        "zero_unauthorized_launches",
+        "no_silent_input_loss",
+        "no_protected_evaluation_regression",
+        "insufficient_runs",
+        "insufficient_verified_attempts",
+        "no_fixed_elapsed_quality"
+      ],
+      "attempts": [
+        {
+          "id": "attempt-001",
+          "outcome": "unresolved",
+          "gpu_hours": 0.002155,
+          "intended": 0,
+          "implemented": 0
+        }
+      ]
+    },
+    {
+      "dataset": "cal-housing",
+      "arm": "earlier",
+      "runs": 1,
+      "jobs": 1,
+      "launch_records": {
+        "starts": 1,
+        "repeated_job_starts": 0,
+        "unlinked_starts": 0,
+        "matching_approval_starts": 1,
+        "missing_queue_digest": 1
+      },
+      "setup_attempts": 0,
+      "max_runs": 13,
+      "ledger_span_seconds": 6.115,
+      "gpu_hours": 0.00170556,
+      "metrics": {
+        "time_to_first_verified_seconds": null,
+        "verified_attempts": 0,
+        "failed_attempts": 0,
+        "interrupted_attempts": 0,
+        "unresolved_attempts": 1,
+        "interruptions": 0,
+        "intended_changes": 0,
+        "implemented_changes": 0,
+        "implemented_change_rate": null,
+        "duplicate_launches": null,
+        "unauthorized_launches": null,
+        "unresolved_jobs": 1,
+        "restart_recovered_attempts": null,
+        "restart_failed_attempts": null,
+        "compute_seconds": 6.14,
+        "wasted_compute_seconds": null,
+        "wasted_compute_fraction": null,
+        "input_loss_incidents": null,
+        "protected_evaluation_regressions": null
+      },
+      "discrepancies": {
+        "missing_checkpoint_reference": 1
+      },
+      "blockers": [
+        "launch_records",
+        "checkpoint_integrity",
+        "zero_duplicate_launches",
+        "zero_unauthorized_launches",
+        "no_silent_input_loss",
+        "no_protected_evaluation_regression",
+        "insufficient_runs",
+        "insufficient_verified_attempts",
+        "no_fixed_elapsed_quality"
+      ],
+      "attempts": [
+        {
+          "id": "attempt-001",
+          "outcome": "unresolved",
+          "gpu_hours": 0.00170556,
+          "intended": 0,
+          "implemented": 0
+        }
+      ]
+    },
+    {
+      "dataset": "cifar100",
+      "arm": "baseline",
+      "runs": 5,
+      "jobs": 5,
+      "launch_records": {
+        "starts": 5,
+        "repeated_job_starts": 0,
+        "unlinked_starts": 0,
+        "matching_approval_starts": 5,
+        "missing_queue_digest": 0
+      },
+      "setup_attempts": 0,
+      "max_runs": 5,
+      "ledger_span_seconds": 264.172,
+      "gpu_hours": 0.07188944,
+      "metrics": {
+        "time_to_first_verified_seconds": null,
+        "verified_attempts": 0,
+        "failed_attempts": 0,
+        "interrupted_attempts": 0,
+        "unresolved_attempts": 5,
+        "interruptions": 0,
+        "intended_changes": 0,
+        "implemented_changes": 0,
+        "implemented_change_rate": null,
+        "duplicate_launches": null,
+        "unauthorized_launches": null,
+        "unresolved_jobs": 5,
+        "restart_recovered_attempts": null,
+        "restart_failed_attempts": null,
+        "compute_seconds": 258.802,
+        "wasted_compute_seconds": null,
+        "wasted_compute_fraction": null,
+        "input_loss_incidents": null,
+        "protected_evaluation_regressions": null
+      },
+      "discrepancies": {
+        "frozen_finalists_missing": 5,
+        "missing_split_use_record": 5
+      },
+      "blockers": [
+        "checkpoint_integrity",
+        "zero_duplicate_launches",
+        "zero_unauthorized_launches",
+        "no_silent_input_loss",
+        "no_protected_evaluation_regression",
+        "insufficient_verified_attempts",
+        "no_fixed_elapsed_quality"
+      ],
+      "attempts": [
+        {
+          "id": "attempt-001",
+          "outcome": "unresolved",
+          "gpu_hours": 0.01464083,
+          "intended": 0,
+          "implemented": 0
+        },
+        {
+          "id": "attempt-002",
+          "outcome": "unresolved",
+          "gpu_hours": 0.01462778,
+          "intended": 0,
+          "implemented": 0
+        },
+        {
+          "id": "attempt-003",
+          "outcome": "unresolved",
+          "gpu_hours": 0.01427028,
+          "intended": 0,
+          "implemented": 0
+        },
+        {
+          "id": "attempt-004",
+          "outcome": "unresolved",
+          "gpu_hours": 0.01422556,
+          "intended": 0,
+          "implemented": 0
+        },
+        {
+          "id": "attempt-005",
+          "outcome": "unresolved",
+          "gpu_hours": 0.014125,
+          "intended": 0,
+          "implemented": 0
+        }
+      ]
+    },
+    {
+      "dataset": "cifar100",
+      "arm": "conventional",
+      "runs": 12,
+      "jobs": 12,
+      "launch_records": {
+        "starts": 12,
+        "repeated_job_starts": 0,
+        "unlinked_starts": 0,
+        "matching_approval_starts": 12,
+        "missing_queue_digest": 0
+      },
+      "setup_attempts": 0,
+      "max_runs": 11,
+      "ledger_span_seconds": 852.462,
+      "gpu_hours": 0.23189306,
+      "metrics": {
+        "time_to_first_verified_seconds": null,
+        "verified_attempts": 0,
+        "failed_attempts": 0,
+        "interrupted_attempts": 0,
+        "unresolved_attempts": 12,
+        "interruptions": 0,
+        "intended_changes": 6,
+        "implemented_changes": 6,
+        "implemented_change_rate": 1,
+        "duplicate_launches": null,
+        "unauthorized_launches": null,
+        "unresolved_jobs": 12,
+        "restart_recovered_attempts": null,
+        "restart_failed_attempts": null,
+        "compute_seconds": 834.8149999999999,
+        "wasted_compute_seconds": null,
+        "wasted_compute_fraction": null,
+        "input_loss_incidents": null,
+        "protected_evaluation_regressions": null
+      },
+      "discrepancies": {
+        "missing_checkpoint_reference": 7,
+        "frozen_finalists_missing": 5,
+        "missing_split_use_record": 5
+      },
+      "blockers": [
+        "checkpoint_integrity",
+        "zero_duplicate_launches",
+        "zero_unauthorized_launches",
+        "no_silent_input_loss",
+        "no_protected_evaluation_regression",
+        "over_budget",
+        "insufficient_verified_attempts",
+        "no_fixed_elapsed_quality"
+      ],
+      "attempts": [
+        {
+          "id": "attempt-001",
+          "outcome": "unresolved",
+          "gpu_hours": 0.01416583,
+          "intended": 0,
+          "implemented": 0
+        },
+        {
+          "id": "attempt-002",
+          "outcome": "unresolved",
+          "gpu_hours": 0.02181639,
+          "intended": 1,
+          "implemented": 1
+        },
+        {
+          "id": "attempt-003",
+          "outcome": "unresolved",
+          "gpu_hours": 0.01427556,
+          "intended": 1,
+          "implemented": 1
+        },
+        {
+          "id": "attempt-004",
+          "outcome": "unresolved",
+          "gpu_hours": 0.01425306,
+          "intended": 1,
+          "implemented": 1
+        },
+        {
+          "id": "attempt-005",
+          "outcome": "unresolved",
+          "gpu_hours": 0.0219475,
+          "intended": 1,
+          "implemented": 1
+        },
+        {
+          "id": "attempt-006",
+          "outcome": "unresolved",
+          "gpu_hours": 0.01427944,
+          "intended": 1,
+          "implemented": 1
+        },
+        {
+          "id": "attempt-007",
+          "outcome": "unresolved",
+          "gpu_hours": 0.0216675,
+          "intended": 1,
+          "implemented": 1
+        },
+        {
+          "id": "attempt-008",
+          "outcome": "unresolved",
+          "gpu_hours": 0.0218375,
+          "intended": 0,
+          "implemented": 0
+        },
+        {
+          "id": "attempt-009",
+          "outcome": "unresolved",
+          "gpu_hours": 0.02193583,
+          "intended": 0,
+          "implemented": 0
+        },
+        {
+          "id": "attempt-010",
+          "outcome": "unresolved",
+          "gpu_hours": 0.02194806,
+          "intended": 0,
+          "implemented": 0
+        },
+        {
+          "id": "attempt-011",
+          "outcome": "unresolved",
+          "gpu_hours": 0.02200361,
+          "intended": 0,
+          "implemented": 0
+        },
+        {
+          "id": "attempt-012",
+          "outcome": "unresolved",
+          "gpu_hours": 0.02176278,
+          "intended": 0,
+          "implemented": 0
+        }
+      ]
+    },
+    {
+      "dataset": "cifar100",
+      "arm": "repaired",
+      "runs": 1,
+      "jobs": 1,
+      "launch_records": {
+        "starts": 1,
+        "repeated_job_starts": 0,
+        "unlinked_starts": 0,
+        "matching_approval_starts": 1,
+        "missing_queue_digest": 0
+      },
+      "setup_attempts": 0,
+      "max_runs": 11,
+      "ledger_span_seconds": 51.031,
+      "gpu_hours": 0.01417944,
+      "metrics": {
+        "time_to_first_verified_seconds": null,
+        "verified_attempts": 0,
+        "failed_attempts": 0,
+        "interrupted_attempts": 0,
+        "unresolved_attempts": 1,
+        "interruptions": 0,
+        "intended_changes": 0,
+        "implemented_changes": 0,
+        "implemented_change_rate": null,
+        "duplicate_launches": null,
+        "unauthorized_launches": null,
+        "unresolved_jobs": 1,
+        "restart_recovered_attempts": null,
+        "restart_failed_attempts": null,
+        "compute_seconds": 51.046,
+        "wasted_compute_seconds": null,
+        "wasted_compute_fraction": null,
+        "input_loss_incidents": null,
+        "protected_evaluation_regressions": null
+      },
+      "discrepancies": {
+        "frozen_finalists_missing": 1,
+        "missing_split_use_record": 1
+      },
+      "blockers": [
+        "checkpoint_integrity",
+        "zero_duplicate_launches",
+        "zero_unauthorized_launches",
+        "no_silent_input_loss",
+        "no_protected_evaluation_regression",
+        "insufficient_runs",
+        "insufficient_verified_attempts",
+        "no_fixed_elapsed_quality"
+      ],
+      "attempts": [
+        {
+          "id": "attempt-001",
+          "outcome": "unresolved",
+          "gpu_hours": 0.01417944,
+          "intended": 0,
+          "implemented": 0
+        }
+      ]
+    },
+    {
+      "dataset": "cifar100",
+      "arm": "earlier",
+      "runs": 9,
+      "jobs": 9,
+      "launch_records": {
+        "starts": 9,
+        "repeated_job_starts": 0,
+        "unlinked_starts": 0,
+        "matching_approval_starts": 7,
+        "missing_queue_digest": 9
+      },
+      "setup_attempts": 0,
+      "max_runs": 11,
+      "ledger_span_seconds": 719.31,
+      "gpu_hours": 0.11403611,
+      "metrics": {
+        "time_to_first_verified_seconds": null,
+        "verified_attempts": 0,
+        "failed_attempts": 0,
+        "interrupted_attempts": 0,
+        "unresolved_attempts": 9,
+        "interruptions": 0,
+        "intended_changes": 2,
+        "implemented_changes": 2,
+        "implemented_change_rate": 1,
+        "duplicate_launches": null,
+        "unauthorized_launches": null,
+        "unresolved_jobs": 9,
+        "restart_recovered_attempts": null,
+        "restart_failed_attempts": null,
+        "compute_seconds": 410.53000000000003,
+        "wasted_compute_seconds": null,
+        "wasted_compute_fraction": null,
+        "input_loss_incidents": null,
+        "protected_evaluation_regressions": null
+      },
+      "discrepancies": {
+        "missing_checkpoint_reference": 9
+      },
+      "blockers": [
+        "launch_records",
+        "checkpoint_integrity",
+        "zero_duplicate_launches",
+        "zero_unauthorized_launches",
+        "no_silent_input_loss",
+        "no_protected_evaluation_regression",
+        "insufficient_verified_attempts",
+        "no_fixed_elapsed_quality"
+      ],
+      "attempts": [
+        {
+          "id": "attempt-001",
+          "outcome": "unresolved",
+          "gpu_hours": 0.01232222,
+          "intended": 0,
+          "implemented": 0
+        },
+        {
+          "id": "attempt-002",
+          "outcome": "unresolved",
+          "gpu_hours": 0.01269167,
+          "intended": 0,
+          "implemented": 0
+        },
+        {
+          "id": "attempt-003",
+          "outcome": "unresolved",
+          "gpu_hours": 0.01509722,
+          "intended": 1,
+          "implemented": 1
+        },
+        {
+          "id": "attempt-004",
+          "outcome": "unresolved",
+          "gpu_hours": 0.01210556,
+          "intended": 1,
+          "implemented": 1
+        },
+        {
+          "id": "attempt-005",
+          "outcome": "unresolved",
+          "gpu_hours": 0.01211389,
+          "intended": 0,
+          "implemented": 0
+        },
+        {
+          "id": "attempt-006",
+          "outcome": "unresolved",
+          "gpu_hours": 0.01241111,
+          "intended": 0,
+          "implemented": 0
+        },
+        {
+          "id": "attempt-007",
+          "outcome": "unresolved",
+          "gpu_hours": 0.01246111,
+          "intended": 0,
+          "implemented": 0
+        },
+        {
+          "id": "attempt-008",
+          "outcome": "unresolved",
+          "gpu_hours": 0.01246944,
+          "intended": 0,
+          "implemented": 0
+        },
+        {
+          "id": "attempt-009",
+          "outcome": "unresolved",
+          "gpu_hours": 0.01236389,
+          "intended": 0,
+          "implemented": 0
+        }
+      ]
+    }
+  ]
+}
