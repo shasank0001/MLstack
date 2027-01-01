@@ -108,8 +108,9 @@ test('@mlstack/engine runs a complete detached local experiment without Pi, Eval
     const job = launch(store, run.id);
     assert.equal(job.run_id, run.id);
 
-    // Wait for detached worker to finish via Engine inspection API.
+    // Inspection can return after ingestion, before diagnostics and run.settled.
     const inspected = await inspectRuns(store, { run_ids: [run.id], wait_seconds: 15, logs: true });
+    await waitForJobWorkerExit(store, run.id);
     const settled = store.run(run.id);
     assert.equal(settled.status, 'completed');
     assert.equal(settled.ingestion, 'complete');
