@@ -3,12 +3,27 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { previewExperimentProposal, resolveParentReference, Store, approve, createStudy, evaluateTier2Watchdogs, ingest, loadPruningCurves, inspectRuns, launch, propose, requestCancellation, runDirectory, snapshotSource } from '@mlstack/engine';
+import { alive, type Job, previewExperimentProposal, resolveParentReference, Store, approve, createStudy, evaluateTier2Watchdogs, ingest, loadPruningCurves, inspectRuns, launch, propose, requestCancellation, runDirectory, snapshotSource } from '@mlstack/engine';
+
+function openFixture(t: TestContext, root: string) {
+  const store = new Store(root);
+  t.after(async () => {
+    // A terminal process status can precede the supervisor's last evidence writes.
+    const workers = store.list<Job>('jobs').map(job => job.worker);
+    store.close();
+    const deadline = Date.now() + 5000;
+    while (workers.some(alive) && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    assert.ok(!workers.some(alive), 'Detached worker did not finish before fixture cleanup');
+    rmSync(root, { recursive: true, force: true, maxRetries: 3 });
+  });
+  return store;
+}
 
 function fixture(t: TestContext, train: string, evaluate = false, args: string[] = []) {
   const root = mkdtempSync(join(tmpdir(), 'mlstack-integrity-'));
-  const store = new Store(root);
-  t.after(() => { store.close(); rmSync(root, { recursive: true, force: true }); });
+  const store = openFixture(t, root);
   writeFileSync(join(root, 'train.mjs'), "import * as fs from 'node:fs';\n" + train);
   if (evaluate) writeFileSync(join(root, 'eval.mjs'), "import {writeFileSync} from 'node:fs';writeFileSync('evaluated', 'yes')");
   const study = createStudy(store, 'Worker integrity', 'offline checks');
@@ -190,8 +205,7 @@ test('preview distinguishes checkpoint inputs and rejects a mismatched automatic
 
 test('two-phase run passing phase-1 generated output on eval_command argv succeeds without false drift', async t => {
   const root = mkdtempSync(join(tmpdir(), 'mlstack-twophase-argv-'));
-  const store = new Store(root);
-  t.after(() => { store.close(); rmSync(root, { recursive: true, force: true }); });
+  const store = openFixture(t, root);
   writeFileSync(join(root, 'train.mjs'),
     "import fs from 'node:fs'; fs.mkdirSync('outputs', {recursive:true}); fs.writeFileSync(process.argv[2], JSON.stringify({pred:1}));");
   writeFileSync(join(root, 'eval.mjs'),
