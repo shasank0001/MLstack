@@ -982,6 +982,8 @@ function buildCalibrationDraft(
     metric,
     direction,
     protocol,
+    ...(study?.config?.split_digest !== undefined ? { split_digest: study.config.split_digest } : {}),
+    ...(study?.config?.split_role !== undefined ? { split_role: study.config.split_role } : {}),
     purpose: 'exploration',
     seed: 0,
     startup_check: startupCheck,

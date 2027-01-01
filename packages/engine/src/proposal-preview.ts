@@ -637,7 +637,29 @@ export function previewExperimentProposal(
   };
   const timeoutSeconds = proposal?.timeout_seconds ?? config?.max_wall_time_sec ?? parentRun?.spec.timeout_seconds ?? null;
 
-  const effectiveSplitRole = evaluationRole({ protocol, split_role: proposal?.split_role });
+  const effectiveSplitRoleInput = proposal?.split_role ?? config?.split_role;
+  const effectiveSplitDigestInput = proposal?.split_digest ?? config?.split_digest;
+
+  if (config?.split_role && proposal?.split_role !== undefined && proposal.split_role !== config.split_role) {
+    errors.push({
+      code: 'invalid_field_type',
+      field: 'split_role',
+      severity: 'error',
+      message: `Proposal split_role (${proposal.split_role}) does not match study split_role (${config.split_role}).`,
+      correction: `Omit "split_role" to inherit "${config.split_role}" from the Study Contract, or set split_role="${config.split_role}".`,
+    });
+  }
+  if (config?.split_digest && proposal?.split_digest !== undefined && proposal.split_digest !== config.split_digest) {
+    errors.push({
+      code: 'invalid_field_type',
+      field: 'split_digest',
+      severity: 'error',
+      message: `Proposal split_digest (${proposal.split_digest}) does not match study split_digest (${config.split_digest}).`,
+      correction: `Omit "split_digest" to inherit "${config.split_digest}" from the Study Contract, or provide the exact bound split_digest.`,
+    });
+  }
+
+  const effectiveSplitRole = evaluationRole({ protocol, split_role: effectiveSplitRoleInput });
   if (effectiveSplitRole !== 'validation') {
     errors.push({
       code: 'invalid_field_type',
@@ -664,8 +686,8 @@ export function previewExperimentProposal(
         ...(proposal?.artifacts ? { artifacts: proposal.artifacts } : {}),
         ...(proposal?.metrics_file ? { metrics_file: proposal.metrics_file } : {}),
         ...(proposal?.metrics_regex ? { metrics_regex: proposal.metrics_regex } : {}),
-        ...(proposal?.split_digest ? { split_digest: proposal.split_digest } : {}),
-        ...(proposal?.split_role ? { split_role: proposal.split_role } : {}),
+        ...(effectiveSplitDigestInput !== undefined ? { split_digest: effectiveSplitDigestInput } : {}),
+        ...(effectiveSplitRoleInput !== undefined ? { split_role: effectiveSplitRoleInput } : {}),
         ...(proposal?.job_kind ? { job_kind: proposal.job_kind } : {}),
         ...(proposal?.checkpoint_ref ? { checkpoint_ref: proposal.checkpoint_ref } : {}),
         ...(proposal?.purpose ? { purpose: proposal.purpose } : {}),
@@ -966,7 +988,7 @@ export function previewExperimentProposal(
       dataset: protocol.dataset,
       split: protocol.split,
       split_role: effectiveSplitRole,
-      split_digest: proposal?.split_digest ?? parentRun?.spec.split_digest ?? null,
+      split_digest: effectiveSplitDigestInput ?? parentRun?.spec.split_digest ?? null,
     },
     device_request: {
       mode: slotPool.mode,

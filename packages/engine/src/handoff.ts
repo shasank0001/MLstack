@@ -366,9 +366,16 @@ export function previewStudyContract(
     previewConfig.allowed_tools && previewConfig.allowed_tools.length > 0
       ? previewConfig.allowed_tools.join(', ')
       : 'None (external provider tools disabled)';
+  const splitMetaParts = [
+    ...(previewConfig.split_role ? [`split_role=${previewConfig.split_role}`] : []),
+    ...(previewConfig.split_digest ? [`split_digest=${previewConfig.split_digest}`] : []),
+  ];
+  const splitMetaSuffix = splitMetaParts.length > 0 ? `, ${splitMetaParts.join(', ')}` : '';
   const dataEvalLine = previewConfig.protocol
-    ? `dataset=${previewConfig.protocol.dataset ?? 'unset'}, split=${previewConfig.protocol.split ?? 'unset'}, eval=${previewConfig.protocol.evaluation ?? 'unset'}`
-    : 'Unspecified';
+    ? `dataset=${previewConfig.protocol.dataset ?? 'unset'}, split=${previewConfig.protocol.split ?? 'unset'}, eval=${previewConfig.protocol.evaluation ?? 'unset'}${splitMetaSuffix}`
+    : splitMetaParts.length > 0
+      ? splitMetaParts.join(', ')
+      : 'Unspecified';
 
   const reviewPrompt = [
     `Contract preview for existing study "${study.title}" (${study.id}) [DRAFT — NOT APPROVED]`,
@@ -620,6 +627,9 @@ export function selectAssistedCandidate(
     grantStoreDir: options.grantStoreDir,
   });
 
+  const explicitSplitDigest = proposal.split_digest ?? initialStudy.config?.split_digest;
+  const explicitSplitRole = proposal.split_role ?? initialStudy.config?.split_role;
+
   const draftSpec: Record<string, unknown> = {
     name: proposal.name,
     command: preview.effective_command,
@@ -639,8 +649,8 @@ export function selectAssistedCandidate(
     ...(proposal.parameters ? { parameters: proposal.parameters } : {}),
     ...(proposal.repeat_reason ? { repeat_reason: proposal.repeat_reason } : {}),
     ...(proposal.startup_check ? { startup_check: proposal.startup_check } : {}),
-    ...(preview.dataset_version.split_digest ? { split_digest: preview.dataset_version.split_digest } : {}),
-    ...(preview.dataset_version.split_role ? { split_role: preview.dataset_version.split_role } : {}),
+    ...(explicitSplitDigest !== undefined ? { split_digest: explicitSplitDigest } : {}),
+    ...(explicitSplitRole !== undefined ? { split_role: explicitSplitRole } : {}),
     ...(Array.isArray(rawInput.source_files) ? { source_files: rawInput.source_files } : {}),
     ...(Array.isArray(rawInput.artifacts) ? { artifacts: rawInput.artifacts } : {}),
     ...(typeof rawInput.metrics_file === 'string' ? { metrics_file: rawInput.metrics_file } : {}),

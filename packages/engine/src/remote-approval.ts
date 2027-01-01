@@ -643,6 +643,8 @@ export function mintRemoteApprovalChallenge(
               metric: cfg.metric,
               direction: cfg.direction,
               ...(cfg.protocol ? { protocol: cfg.protocol } : {}),
+              ...(cfg.split_role ? { split_role: cfg.split_role } : {}),
+              ...(cfg.split_digest ? { split_digest: cfg.split_digest } : {}),
               command_template: cfg.command_template,
               ...(cfg.eval_command_template
                 ? { eval_command_template: cfg.eval_command_template }

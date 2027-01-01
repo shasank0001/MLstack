@@ -444,7 +444,30 @@ export function evaluateStudyReadiness(
       status: 'warn',
       message: `Structured metrics and protocol (${protocol!.dataset}/${protocol!.split}/${protocol!.evaluation}) are configured, but baseline ${baseRun.id} omits split_digest.`,
       remediation: 'Include split_digest on runs to guarantee strict_matched comparability across experiments.',
-      details: { metric: metricName, direction, protocol, split_digest: null },
+      details: {
+        metric: metricName,
+        direction,
+        protocol,
+        split_digest: null,
+        ...(config?.split_digest ? { study_split_digest: config.split_digest } : {}),
+        ...(config?.split_role ? { study_split_role: config.split_role } : {}),
+      },
+    });
+  } else if (baseRun && config?.split_digest && baseRun.spec.split_digest && baseRun.spec.split_digest !== config.split_digest) {
+    checks.push({
+      id: 'metrics_and_protocol',
+      label: 'Structured metrics & protocol',
+      status: 'warn',
+      message: `Baseline ${baseRun.id} split_digest (${baseRun.spec.split_digest}) differs from Study Contract split_digest (${config.split_digest}).`,
+      remediation: 'Re-run or adopt a baseline evaluated on the exact Study Contract split_digest before starting autonomous search.',
+      details: {
+        metric: metricName,
+        direction,
+        protocol,
+        split_digest: baseRun.spec.split_digest,
+        study_split_digest: config.split_digest,
+        ...(config.split_role ? { study_split_role: config.split_role } : {}),
+      },
     });
   } else {
     checks.push({
@@ -452,7 +475,15 @@ export function evaluateStudyReadiness(
       label: 'Structured metrics & protocol',
       status: 'pass',
       message: `Structured metrics (${metricName}, ${direction}) and protocol (${protocol!.dataset}/${protocol!.split}/${protocol!.evaluation}) verified.`,
-      details: { metric: metricName, direction, protocol, split_digest: baseRun?.spec.split_digest ?? null },
+      details: {
+        metric: metricName,
+        direction,
+        protocol,
+        split_digest: config?.split_digest ?? baseRun?.spec.split_digest ?? null,
+        ...(config?.split_role ?? baseRun?.spec.split_role
+          ? { split_role: config?.split_role ?? baseRun?.spec.split_role }
+          : {}),
+      },
     });
   }
 

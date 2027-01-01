@@ -612,6 +612,43 @@ export function evaluationRole(spec: Pick<RunSpec, 'protocol' | 'split_role'>): 
     : inferSplitRole(spec.protocol.split, spec.split_role);
 }
 
+/** Canonical lowercase SHA-256 digest (64 hex chars, with optional `sha256:` prefix). */
+export const SHA256_SPLIT_DIGEST_RE = /^(?:sha256:)?[a-f0-9]{64}$/;
+
+/**
+ * Validate an explicit SHA-256 `split_digest` for Study Contract configuration.
+ * Preserves the exact caller-supplied string (bare 64-char lowercase hex or `sha256:<64-char lowercase hex>`).
+ */
+export function validateSha256SplitDigest(value: unknown, label = 'split_digest'): string {
+  if (typeof value !== 'string' || !SHA256_SPLIT_DIGEST_RE.test(value)) {
+    throw new Error(`${label} must be a 64-character lowercase hex SHA-256 digest (optionally prefixed with "sha256:")`);
+  }
+  return value;
+}
+
+/**
+ * Validate an explicit `split_role` for Study Contract configuration.
+ * Only `"validation"` is permitted, and it can never downgrade a protected `protocol.split` name.
+ */
+export function validateValidationSplitRole(
+  value: unknown,
+  protocol?: Protocol | null,
+  label = 'split_role',
+): 'validation' {
+  if (value === 'holdout' || value === 'test') {
+    throw new Error(`${label} must be "validation" (protected "${value}" splits cannot be bound to autonomous studies)`);
+  }
+  if (value !== 'validation') {
+    throw new Error(`${label} must be "validation"`);
+  }
+  if (protocol && evaluationRole({ protocol, split_role: 'validation' }) !== 'validation') {
+    throw new Error(
+      `${label} "validation" conflicts with protected protocol.split "${protocol.split}" (protected splits cannot be downgraded)`,
+    );
+  }
+  return 'validation';
+}
+
 export type StudyObjective =
   | { kind: 'quality_at_fixed_time'; seconds: number; tolerance_sec?: number }
   | { kind: 'compute_at_quality'; threshold: number };

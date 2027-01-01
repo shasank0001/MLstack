@@ -11,6 +11,8 @@ import {
   validateExternalExperimentImport,
   validateMetrics,
   validateProtocol,
+  validateSha256SplitDigest,
+  validateValidationSplitRole,
   evaluateStartupCheckReport,
   EXPERIMENT_PURPOSES,
   validateExperimentProposal,
@@ -477,4 +479,74 @@ test('R1 validateExperimentProposal normalizes v2 proposals, preserves prose as 
   const unverified = evaluateStartupCheckReport(null, sc.expected);
   assert.equal(unverified.status, 'unverified');
   assert.ok(unverified.unverified_fields.includes('parameters.mixup_alpha'));
+});
+
+test('R6 validateSha256SplitDigest and validateValidationSplitRole validate strict study split metadata without breaking legacy RunSpec', () => {
+  const bareSha = '0123456789abcdef'.repeat(4);
+  const prefixedSha = `sha256:${bareSha}`;
+
+  // Accepts canonical lowercase 64-hex and sha256:-prefixed 64-hex identically without mutation.
+  assert.equal(validateSha256SplitDigest(bareSha), bareSha);
+  assert.equal(validateSha256SplitDigest(prefixedSha), prefixedSha);
+
+  // Rejects non-SHA-256 values, wrong lengths, uppercase hex, whitespace, and non-strings.
+  for (const bad of [
+    '',
+    ' ',
+    'abc123',
+    'sha256:val-v1',
+    'sha256:abc',
+    'a'.repeat(63),
+    'a'.repeat(65),
+    'g'.repeat(64),
+    'A'.repeat(64),
+    `sha256:${'A'.repeat(64)}`,
+    `SHA256:${bareSha}`,
+    ` ${bareSha}`,
+    `${bareSha}\n`,
+    null,
+    123,
+    {},
+  ]) {
+    assert.throws(() => validateSha256SplitDigest(bad), /SHA-256/i, `expected ${JSON.stringify(bad)} to be rejected`);
+  }
+
+  // Validation split_role accepts explicit "validation" with benign or omitted protocol.
+  assert.equal(validateValidationSplitRole('validation'), 'validation');
+  assert.equal(validateValidationSplitRole('validation', { dataset: 'cifar100-v1', split: 'val', evaluation: 'top1' }), 'validation');
+  assert.equal(validateValidationSplitRole('validation', { dataset: 'cifar100-v1', split: null, evaluation: 'top1' }), 'validation');
+
+  // Rejects protected roles, unknown roles, non-strings, and disguised protected protocol.split names.
+  for (const badRole of ['test', 'holdout', 'train', 'VALIDATION', ' validation ', '', null, 42]) {
+    assert.throws(() => validateValidationSplitRole(badRole), /validation/i, `expected role ${JSON.stringify(badRole)} to be rejected`);
+  }
+  for (const protectedSplit of ['test', 'holdout', 'heldout', 'final', 'cifar100_test', 'final-eval']) {
+    assert.throws(
+      () => validateValidationSplitRole('validation', { dataset: 'cifar100-v1', split: protectedSplit, evaluation: 'top1' }),
+      /protected/i,
+      `expected protected protocol.split "${protectedSplit}" to be rejected`,
+    );
+  }
+
+  // Legacy RunSpec and ExperimentProposal contracts still accept non-64-hex split_digest values.
+  const legacySpec = validateSpec({
+    name: 'legacy-run',
+    command: ['python3', 'train.py'],
+    metric: 'val_acc',
+    direction: 'maximize',
+    protocol: { dataset: 'bench-v1', split: 'val', evaluation: 'top1' },
+    split_digest: 'sha256:legacy-val-v1',
+    split_role: 'validation',
+    timeout_seconds: 60,
+  });
+  assert.equal(legacySpec.split_digest, 'sha256:legacy-val-v1');
+  assert.equal(legacySpec.split_role, 'validation');
+
+  const legacyProposal = validateExperimentProposal({
+    name: 'legacy-prop',
+    split_digest: 'sha256:legacy-val-v1',
+    split_role: 'validation',
+  });
+  assert.equal(legacyProposal.ok, true);
+  assert.equal(legacyProposal.proposal?.split_digest, 'sha256:legacy-val-v1');
 });

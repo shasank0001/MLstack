@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
+import { validateAutonomousStudyConfig } from '@mlstack/engine';
 
 const script = resolve('benchmarks/r6-matched.mjs');
 const load = () => import(pathToFileURL(script).href);
@@ -31,6 +32,11 @@ test('R6 charges the anchor once inside every search budget and reserves all fiv
         assert.equal(config.reserved_confirmations, arm === 'baseline' ? 0 : 5);
         assert.equal(config.split_role, 'validation');
         assert.match(config.split_digest, /^[a-f0-9]{64}$/);
+        const validated = validateAutonomousStudyConfig(config);
+        assert.equal(validated.split_digest, config.split_digest);
+        assert.equal(validated.split_role, config.split_role);
+        assert.equal(validated.max_runs, config.max_runs);
+        assert.equal(validated.reserved_confirmations, config.reserved_confirmations);
       }
     }
   }

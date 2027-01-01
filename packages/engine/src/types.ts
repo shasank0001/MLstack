@@ -50,6 +50,8 @@ export interface AutonomousStudyConfig {
   metric?: string;
   direction?: 'maximize' | 'minimize';
   protocol?: Protocol;
+  split_digest?: string;
+  split_role?: 'validation';
   immutable_paths: string[];
   mutable_paths: string[];
   immutable_digest: string;

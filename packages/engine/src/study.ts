@@ -18,8 +18,10 @@ import {
   treatmentKeyForRun,
   validateExperimentProposal,
   validateProtocol,
+  validateSha256SplitDigest,
   validateStartupCheckSpec,
   validateStudyParameterSchema,
+  validateValidationSplitRole,
   type CheckpointRef,
   type ComparabilityTier,
   type PromotionKind,
@@ -474,6 +476,8 @@ export interface CreateAutonomousStudyInput {
   metric?: string;
   direction?: 'maximize' | 'minimize';
   protocol?: Protocol;
+  split_digest?: string;
+  split_role?: 'validation';
   immutable_paths: string[];
   mutable_paths: string[];
   allowed_output_paths?: string[];
@@ -528,6 +532,8 @@ export interface ValidatedAutonomousStudyConfig {
   metric?: string;
   direction?: 'maximize' | 'minimize';
   protocol?: Protocol;
+  split_digest?: string;
+  split_role?: 'validation';
   immutable_paths: string[];
   mutable_paths: string[];
   allowed_output_paths?: string[];
@@ -890,6 +896,22 @@ function validateCommonAutonomousStudyConfig(raw: unknown): ValidatedAutonomousS
     protocol = validateProtocol(cfg.protocol);
   }
 
+  let split_digest: string | undefined;
+  if (cfg.split_digest !== undefined) {
+    split_digest = validateSha256SplitDigest(cfg.split_digest, 'split_digest');
+  }
+
+  let split_role: 'validation' | undefined;
+  if (cfg.split_role !== undefined) {
+    split_role = validateValidationSplitRole(cfg.split_role, protocol, 'split_role');
+  }
+
+  if (split_digest !== undefined && protocol && evaluationRole({ protocol, split_role }) !== 'validation') {
+    throw new Error(
+      `Autonomous study split_digest cannot be bound to protected protocol.split "${protocol.split}"`,
+    );
+  }
+
   if (typeof cfg.max_runs !== 'number' || !Number.isInteger(cfg.max_runs) || cfg.max_runs < 1 || cfg.max_runs > 10000) {
     throw new Error('max_runs must be an integer between 1 and 10000');
   }
@@ -1084,6 +1106,8 @@ function validateCommonAutonomousStudyConfig(raw: unknown): ValidatedAutonomousS
     ...(metric ? { metric } : {}),
     ...(direction ? { direction } : {}),
     ...(protocol ? { protocol } : {}),
+    ...(split_digest !== undefined ? { split_digest } : {}),
+    ...(split_role !== undefined ? { split_role } : {}),
     immutable_paths,
     mutable_paths,
     ...(allowed_output_paths ? { allowed_output_paths } : {}),
@@ -1131,7 +1155,13 @@ export function validateAutonomousStudyConfig(raw: unknown): ValidatedAutonomous
       );
     }
   }
-  return validateCommonAutonomousStudyConfig(raw);
+  const validated = validateCommonAutonomousStudyConfig(raw);
+  if (validated.protocol && evaluationRole({ protocol: validated.protocol, split_role: validated.split_role }) !== 'validation') {
+    throw new Error(
+      `Autonomous study protocol.split "${validated.protocol.split}" targets a protected split and cannot be bound to autonomous search`,
+    );
+  }
+  return validated;
 }
 
 /**
@@ -1581,9 +1611,16 @@ export function prepareStudyApproval(
   });
   const concurrency = resolveStudyConcurrency(cfg);
   const proto = cfg.protocol;
+  const splitMetaParts = [
+    ...(cfg.split_role ? [`split_role=${cfg.split_role}`] : []),
+    ...(cfg.split_digest ? [`split_digest=${cfg.split_digest}`] : []),
+  ];
+  const splitMetaSuffix = splitMetaParts.length > 0 ? `, ${splitMetaParts.join(', ')}` : '';
   const dataEvalDesc = proto
-    ? `dataset=${proto.dataset ?? '(unset)'}, split=${proto.split ?? '(unset)'}, evaluation=${proto.evaluation ?? '(unset)'}`
-    : '(inherit from run/baseline)';
+    ? `dataset=${proto.dataset ?? '(unset)'}, split=${proto.split ?? '(unset)'}, evaluation=${proto.evaluation ?? '(unset)'}${splitMetaSuffix}`
+    : splitMetaParts.length > 0
+      ? `(inherit from run/baseline; ${splitMetaParts.join(', ')})`
+      : '(inherit from run/baseline)';
   const metricDesc = `${cfg.metric ?? '(unset)'} (${cfg.direction ?? 'unset'})`;
   const allowedToolsDesc =
     cfg.allowed_tools && cfg.allowed_tools.length > 0
@@ -2455,6 +2492,16 @@ export function assertAutonomousRunMatchesStudy(study: Study, run: Run): void {
       }
     }
   }
+  if (config.split_role && run.spec.split_role !== config.split_role) {
+    throw new Error(
+      `Autonomous run split_role (${run.spec.split_role ?? '(unset)'}) does not match approved study split_role (${config.split_role})`,
+    );
+  }
+  if (config.split_digest && run.spec.split_digest !== config.split_digest) {
+    throw new Error(
+      `Autonomous run split_digest (${run.spec.split_digest ?? '(unset)'}) does not match approved study split_digest (${config.split_digest})`,
+    );
+  }
   if (run.spec.metrics_file) {
     const cleanMf = validateRelativeWorktreePath(run.spec.metrics_file);
     assertNoSecretPathSegments(cleanMf, 'Metrics file');
@@ -2599,7 +2646,9 @@ export function prepareAutonomousRun(
   const config = study.config!;
 
   const protocol = input.protocol ?? config.protocol;
-  if (study.finalists || (protocol && evaluationRole({ protocol, split_role: input.split_role }) !== 'validation'))
+  const splitRole = input.split_role ?? config.split_role;
+  const splitDigest = input.split_digest ?? config.split_digest;
+  if (study.finalists || (protocol && evaluationRole({ protocol, split_role: splitRole }) !== 'validation'))
     throw new Error('Protected evaluation is external and cannot be dispatched by Auto Mode');
   const isStandaloneEval = input.job_kind === 'eval' || input.purpose === 'eval';
   if (isStandaloneEval && !input.checkpoint_ref) throw new Error('Standalone eval run requires checkpoint_ref');
@@ -2700,6 +2749,8 @@ export function prepareAutonomousRun(
     metric,
     direction,
     protocol,
+    ...(splitDigest !== undefined ? { split_digest: splitDigest } : {}),
+    ...(splitRole !== undefined ? { split_role: splitRole } : {}),
     command,
     ...(evalCommand ? { eval_command: evalCommand } : {}),
     ...(startupCheck ? { startup_check: startupCheck } : {}),
