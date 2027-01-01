@@ -2196,6 +2196,39 @@ export function studyConfirmationSeedProgress(store: Store, study: Study): Study
   };
 }
 
+const SEED_ENV_SCRIPT_EXTS = new Set(['.py', '.mjs', '.cjs', '.js', '.ts', '.sh']);
+const SEED_ENV_REQUIRED_RE =
+  /\bos\.environ\s*\[\s*['"]MLSTACK_SEED['"]\s*\]|\bprocess\.env\.MLSTACK_SEED\b|\$\{MLSTACK_SEED:\?/;
+
+/**
+ * Inspect local script files referenced by `command` / `evalCommand` to detect unconditional
+ * `MLSTACK_SEED` reads before launching a run with an unset seed. Read-only and bounded.
+ */
+export function scriptRequiresSeedEnv(
+  root: string,
+  command: readonly string[],
+  evalCommand?: readonly string[] | null,
+): string | null {
+  const tokens = [...command, ...(evalCommand ?? [])];
+  for (const token of tokens) {
+    if (!token || token.startsWith('-') || isAbsolute(token)) continue;
+    const dot = token.lastIndexOf('.');
+    if (dot < 0 || !SEED_ENV_SCRIPT_EXTS.has(token.slice(dot).toLowerCase())) continue;
+    try {
+      const { abs: fullPath } = assertSafeProjectPath(root, token, { label: 'Script', requireExisting: true });
+      const st = lstatSync(fullPath);
+      if (!st.isFile() || st.size > 512 * 1024) continue;
+      const text = readFileSync(fullPath, 'utf8');
+      if (SEED_ENV_REQUIRED_RE.test(text)) {
+        return token;
+      }
+    } catch {
+      /* Ignore unreadable or non-local tokens; normal path validation handles them. */
+    }
+  }
+  return null;
+}
+
 export interface StudyAuthoritySummary {
   study_id: string;
   mode: string;
@@ -2966,6 +2999,20 @@ export function prepareAutonomousRun(
     if (typeof input.seed !== 'number' || !Number.isSafeInteger(input.seed) || !config.confirmation_seeds.includes(input.seed)) {
       throw new Error(
         `Run seed must be one of the configured confirmation_seeds [${config.confirmation_seeds.join(', ')}] (got ${String(input.seed ?? 'unset')}).`,
+      );
+    }
+  }
+
+  if (!isStandaloneEval && input.seed === undefined) {
+    if (input.purpose === 'confirmation' && ((config.reserved_confirmations ?? 0) > 0 || (config.promote_after_seeds ?? 1) > 1)) {
+      throw new Error(
+        'Missing required experiment seed for confirmation run. Pass an integer seed so MLSTACK_SEED is set before launch.',
+      );
+    }
+    const seedScript = scriptRequiresSeedEnv(store.root, command, evalCommand);
+    if (seedScript) {
+      throw new Error(
+        `Missing required experiment seed: "${seedScript}" reads MLSTACK_SEED unconditionally, but run seed is unset. Pass an integer seed before launch.`,
       );
     }
   }

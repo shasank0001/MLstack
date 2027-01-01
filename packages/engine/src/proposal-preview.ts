@@ -24,7 +24,7 @@ import { getSlotPoolStatus } from './scheduler.js';
 import { Store } from './store.js';
 import { verifiedSearchRun } from './finalists.js';
 import { evidenceState } from './evidence.js';
-import { studyBudgetUsage, studyTreatmentContext } from './study.js';
+import { scriptRequiresSeedEnv, studyBudgetUsage, studyTreatmentContext } from './study.js';
 import type { Run, Study } from './types.js';
 import { gitRefExists, gitStatusEntries } from './worktree.js';
 
@@ -850,6 +850,41 @@ export function previewExperimentProposal(
         message: `Exact duplicate of completed run ${completedExactDup.run_id} (${completedExactDup.run_name}) with identical source, command, and seed.`,
         correction: 'Use a new seed, modify mutable_paths/parameters, or provide an explicit "repeat_reason" with purpose="replication" to intentionally re-run.',
       });
+    }
+
+    // Detect missing experiment seed before launch when confirmation, multi-seed promotion, or script env requires it.
+    if (proposal?.seed === undefined) {
+      const seedScript = scriptRequiresSeedEnv(workspaceDir, effectiveCommand, effectiveEvalCommand);
+      const requiresConfirmationSeed =
+        purpose === 'confirmation' ||
+        (Boolean(config?.confirmation_seeds?.length) && (config?.reserved_confirmations ?? 0) === 0);
+      if (seedScript) {
+        errors.push({
+          code: 'missing_seed',
+          field: 'seed',
+          severity: 'error',
+          message: `Script "${seedScript}" reads MLSTACK_SEED unconditionally, but proposal omits "seed".`,
+          correction: 'Provide an integer "seed" on the proposal so MLSTACK_SEED is set before launch.',
+        });
+      } else if (requiresConfirmationSeed) {
+        errors.push({
+          code: 'missing_seed',
+          field: 'seed',
+          severity: 'error',
+          message: `Proposal for purpose="${purpose ?? 'baseline'}" requires an explicit integer "seed".`,
+          correction: config?.confirmation_seeds?.length
+            ? `Provide one of the configured confirmation_seeds [${config.confirmation_seeds.join(', ')}].`
+            : 'Provide an integer "seed" on the proposal before launch.',
+        });
+      } else if ((config?.promote_after_seeds ?? 1) > 1) {
+        warnings.push({
+          code: 'missing_seed',
+          field: 'seed',
+          severity: 'warning',
+          message: `Study requires promote_after_seeds=${config!.promote_after_seeds}, but proposal omits "seed".`,
+          correction: 'Provide an integer "seed" so replicates can be matched and promoted.',
+        });
+      }
     }
 
     if (!isInitialStudyRun && !hasEffectiveChange && !hasRepeatPermission) {

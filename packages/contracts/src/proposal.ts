@@ -65,6 +65,7 @@ export type ProposalIssueCode =
   | 'duplicate_of_queued_run'
   | 'duplicate_of_completed_run'
   | 'missing_repeat_reason'
+  | 'missing_seed'
   | 'mutable_edit_mismatch'
   | 'invalid_startup_check'
   | 'command_template_mismatch'
