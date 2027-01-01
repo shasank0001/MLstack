@@ -35,6 +35,18 @@ export type ProviderAuthState =
 
 export type ProviderSignedInState = 'yes' | 'no' | 'unknown';
 
+export interface ProviderEnforcementStatus {
+  provider_id: string;
+  provider_label?: string;
+  provider_version?: string | null;
+  callback_mediation: 'verified' | 'unverified' | 'bypass_observed';
+  callback_observed?: boolean;
+  supports_unattended_enforcement: boolean;
+  warnings: string[];
+  remedy: string | null;
+  checked_at?: string;
+}
+
 export interface ProviderSummary {
   id: string;
   label: string;
@@ -45,10 +57,12 @@ export interface ProviderSummary {
   verified?: boolean;
   checkedAt?: string | null;
   signInCommand?: string | null;
+  providerVersion?: string | null;
   authState: ProviderAuthState;
   detail: string;
   action: string | null;
   sessionConfig: AgentSessionConfig | null;
+  enforcement?: ProviderEnforcementStatus;
 }
 
 export interface ProvidersResponse {

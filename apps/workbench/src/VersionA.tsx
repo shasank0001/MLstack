@@ -16,7 +16,7 @@ import {
   Sun,
 } from 'lucide-react';
 import { BaselinePicker } from './components/BaselinePicker.js';
-import { checkGlobalProvider, fetchGlobalProviders, pickFolder, request, RequestError } from './api.js';
+import { checkGlobalProvider, fetchGlobalProviders, pickFolder, request, RequestError, verifyGlobalProviderEnforcement } from './api.js';
 import { DiffWorkerPoolProvider } from './components/DiffWorkerPoolProvider.js';
 import { OnboardingChecklist } from './components/OnboardingChecklist.js';
 import { OpenInIdeButton } from './components/OpenInIdeButton.js';
@@ -1194,10 +1194,29 @@ export function VersionA({
           verified: res.verified ?? (res.ok && res.state === 'ready'),
           checkedAt: res.checked_at ?? new Date().toISOString(),
           signInCommand: res.sign_in_command ?? p.signInCommand ?? null,
+          providerVersion: res.provider_version ?? p.providerVersion ?? null,
+          enforcement: res.enforcement ?? p.enforcement,
           authState: res.state as ProviderSummary['authState'],
           detail: res.detail,
           action: res.action,
           sessionConfig: res.config ?? p.sessionConfig,
+        };
+      }),
+    );
+  }, []);
+
+  const handleVerifyGlobalProviderEnforcement = useCallback(async (providerId: string) => {
+    const res = await verifyGlobalProviderEnforcement(providerId);
+    setProviderRevision(value => value + 1);
+    const targetId = res.provider_id || providerId;
+    setGlobalProviders(prev =>
+      prev.map(p => {
+        if (p.id !== targetId) return p;
+        if (res.provider) return res.provider;
+        return {
+          ...p,
+          providerVersion: res.provider_version ?? p.providerVersion ?? null,
+          enforcement: res.enforcement ?? p.enforcement,
         };
       }),
     );
@@ -1241,6 +1260,7 @@ export function VersionA({
         onRelinkProject={() => guideDialog('Relink')}
         onSetupProject={() => guideDialog('Set up project')}
         onVerifyProvider={handleVerifyGlobalProvider}
+        onVerifyEnforcement={isDesktopApp ? handleVerifyGlobalProviderEnforcement : undefined}
         onCreateStudy={() => guideDialog('New study')}
         onStartOnboardingChat={() => guideDialog('New thread', guideStudy)}
         onAdoptBaseline={s => guideDialog('Adopt baseline', s)}
@@ -1660,7 +1680,7 @@ export function VersionA({
       }}
       recover={recover} toggleRecovery={() => { drafts.toggle(!recover); setRecover(drafts.enabled); }}
       providers={{ initialProviderId: providerFocus, providerState, retryProviders: () => setProviderRetry(n => n + 1), providers: globalProviders, defaultProvider: globalDefaultProvider,
-        acpMode: globalAcpMode, onVerifyProvider: handleVerifyGlobalProvider }}
+        acpMode: globalAcpMode, onVerifyProvider: handleVerifyGlobalProvider, onVerifyEnforcement: isDesktopApp ? handleVerifyGlobalProviderEnforcement : undefined }}
       events={events} newCount={newCount} clearEvents={alerts => setEvents(current => current.filter(event => !alerts.has(event)))}
       projects={projects.map(p => ({
         id: p.id,

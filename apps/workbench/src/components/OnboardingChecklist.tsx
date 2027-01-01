@@ -17,6 +17,7 @@ export interface OnboardingChecklistProps extends Pick<ProviderSetupPanelProps, 
   onRelinkProject: () => void;
   onSetupProject: () => void;
   onVerifyProvider: (providerId: string) => Promise<void>;
+  onVerifyEnforcement?: (providerId: string) => Promise<void>;
   onCreateStudy: () => void;
   onStartOnboardingChat: () => void;
   onAdoptBaseline: (study: StudyOverviewItem) => void;
@@ -39,6 +40,7 @@ export function OnboardingChecklist({
   onRelinkProject,
   onSetupProject,
   onVerifyProvider,
+  onVerifyEnforcement,
   onCreateStudy,
   onStartOnboardingChat,
   onAdoptBaseline,
@@ -209,6 +211,7 @@ export function OnboardingChecklist({
                       defaultProvider={defaultProvider}
                       acpMode={acpMode}
                       onVerifyProvider={handleVerifyAndKeepOpen}
+                      onVerifyEnforcement={onVerifyEnforcement}
                     />
                   </div>
                 )}

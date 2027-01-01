@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Copy, Check, Loader2, RefreshCw, SquareTerminal } from 'lucide-react';
+import { Copy, Check, Loader2, RefreshCw, ShieldCheck, SquareTerminal } from 'lucide-react';
 import { getDesktopBridge } from '../notifications.js';
 import type { ProviderSignedInState, ProviderSummary } from '../types.js';
 
@@ -12,6 +12,8 @@ export interface ProviderSetupPanelProps {
   acpMode?: 'antigravity' | 'mock';
   compact?: boolean;
   onVerifyProvider: (providerId: string) => Promise<void>;
+  /** Desktop-admin-only callback to verify unattended host permission callback mediation for Auto Mode. */
+  onVerifyEnforcement?: (providerId: string) => Promise<void>;
 }
 
 function resolveStages(p: ProviderSummary): {
@@ -114,9 +116,12 @@ export function ProviderSetupPanel({
   acpMode,
   compact = false,
   onVerifyProvider,
+  onVerifyEnforcement,
 }: ProviderSetupPanelProps) {
   const [verifyingIds, setVerifyingIds] = useState<Set<string>>(() => new Set());
   const [failedChecks, setFailedChecks] = useState<Set<string>>(() => new Set());
+  const [verifyingEnforcementIds, setVerifyingEnforcementIds] = useState<Set<string>>(() => new Set());
+  const [failedEnforcementChecks, setFailedEnforcementChecks] = useState<Set<string>>(() => new Set());
   const [focus, setFocus] = useState(initialProviderId);
   useEffect(() => {
     if (initialProviderId) setFocus(initialProviderId);
@@ -147,6 +152,31 @@ export function ProviderSetupPanel({
     }
   };
 
+  const handleVerifyEnforcement = async (providerId: string) => {
+    if (!onVerifyEnforcement) return;
+    setVerifyingEnforcementIds(prev => {
+      const next = new Set(prev);
+      next.add(providerId);
+      return next;
+    });
+    setFailedEnforcementChecks(prev => {
+      const next = new Set(prev);
+      next.delete(providerId);
+      return next;
+    });
+    try {
+      await onVerifyEnforcement(providerId);
+    } catch {
+      setFailedEnforcementChecks(prev => new Set(prev).add(providerId));
+    } finally {
+      setVerifyingEnforcementIds(prev => {
+        const next = new Set(prev);
+        next.delete(providerId);
+        return next;
+      });
+    }
+  };
+
   if (providerState === 'loading') return <small role="status">Loading providers…</small>;
   if (providerState === 'failed') return <div role="alert">
     Could not load providers. {retryProviders && <button type="button" onClick={retryProviders}>Retry</button>}
@@ -157,8 +187,19 @@ export function ProviderSetupPanel({
   const { installed, signedIn, verified } = resolveStages(provider);
   const simulated = acpMode === 'mock' || provider.kind === 'mock';
   const verifying = verifyingIds.has(provider.id);
+  const verifyingEnforcement = verifyingEnforcementIds.has(provider.id);
   const checked = formatCheckedAt(provider.checkedAt);
+  const enforcement = provider.enforcement ?? null;
+  const enforcementChecked = formatCheckedAt(enforcement?.checked_at);
+  const enforcementVerified = Boolean(enforcement?.supports_unattended_enforcement);
+  const enforcementBypass = enforcement?.callback_mediation === 'bypass_observed';
+  const enforcementLabel = enforcementVerified
+    ? 'Verified'
+    : enforcementBypass
+      ? 'Bypass observed'
+      : 'Not verified';
   const failed = failedChecks.has(provider.id);
+  const failedEnforcement = failedEnforcementChecks.has(provider.id);
   const retry = failed || provider.checkedAt || ['auth_required', 'failed', 'protocol_error', 'timeout'].includes(provider.authState);
   const command = !simulated && installed && (!verified || signedIn === 'no') && provider.signInCommand;
   const models = provider.sessionConfig?.models ?? [];
@@ -177,19 +218,49 @@ export function ProviderSetupPanel({
       <section className="provider-detail" key={provider.id} data-provider-id={provider.id} aria-label={provider.label}>
         <div className="provider-card-header">
           <strong>{provider.label}{provider.id === defaultProvider && <small> · Default</small>}</strong>
-          <button type="button" className="btn-ghost btn-compact" disabled={!installed || verifying}
-            onClick={() => void handleVerify(provider.id)}>
-            {verifying ? <Loader2 size={14} className="spin" aria-hidden="true"/> : <RefreshCw size={14} aria-hidden="true"/>}
-            {verifying ? 'Verifying…' : simulated ? 'Simulate check' : verified ? 'Re-verify' : retry ? 'Retry' : 'Verify'}
-          </button>
+          <div className="provider-card-actions">
+            <button type="button" className="btn-ghost btn-compact" disabled={!installed || verifying}
+              onClick={() => void handleVerify(provider.id)}>
+              {verifying ? <Loader2 size={14} className="spin" aria-hidden="true"/> : <RefreshCw size={14} aria-hidden="true"/>}
+              {verifying ? 'Verifying…' : simulated ? 'Simulate check' : verified ? 'Re-verify' : retry ? 'Retry' : 'Verify'}
+            </button>
+            {!simulated && onVerifyEnforcement && (
+              <button
+                type="button"
+                className="btn-ghost btn-compact"
+                data-testid="verify-enforcement-btn"
+                disabled={!installed || signedIn === 'no' || verifyingEnforcement}
+                onClick={() => void handleVerifyEnforcement(provider.id)}
+              >
+                {verifyingEnforcement ? <Loader2 size={14} className="spin" aria-hidden="true"/> : <ShieldCheck size={14} aria-hidden="true"/>}
+                {verifyingEnforcement ? 'Verifying permissions…' : enforcementVerified ? 'Re-verify permissions' : 'Verify permissions'}
+              </button>
+            )}
+          </div>
         </div>
         {failed && <div role="alert">Could not verify {provider.label}. Check the connection and try again. Previous status is unchanged.</div>}
+        {failedEnforcement && <div role="alert">Could not verify Auto Mode permissions for {provider.label}. Check Desktop status and try again.</div>}
         {simulated ? <small role="status">{verified ? 'Simulated verification' : 'Simulation only'} · No live authentication</small> :
           <dl className="provider-stages">
-            <dt>CLI</dt><dd>{installed ? 'Installed' : 'Not installed'}</dd>
+            <dt>CLI</dt><dd>{installed ? 'Installed' : 'Not installed'}{(enforcement?.provider_version || provider.providerVersion) && ` · ${enforcement?.provider_version || provider.providerVersion}`}</dd>
             <dt>Account</dt><dd>{!installed ? 'Unavailable' : signedIn === 'yes' ? 'Signed in' : signedIn === 'no' ? 'Sign in required' : 'Not checked'}</dd>
             <dt>Connection</dt><dd>{verified ? 'Verified' : 'Not verified'}{checked && ` · Checked ${checked}`}</dd>
+            <dt>Auto Mode permissions</dt>
+            <dd data-testid="provider-enforcement-status">
+              {enforcementLabel}
+              {enforcementChecked && ` · Checked ${enforcementChecked}`}
+            </dd>
           </dl>}
+        {!simulated && !onVerifyEnforcement && enforcement && !enforcementVerified && (
+          <small role="status">Run Auto Mode permission verification from MLStack Desktop settings.</small>
+        )}
+        {!simulated && enforcement && (!enforcementVerified || enforcement.warnings.length > 0 || enforcement.remedy) && (
+          <details className="provider-diagnostics" open={enforcementBypass}>
+            <summary>Auto Mode permission details</summary>
+            {enforcement.warnings.map((w, idx) => <div key={idx}>{w}</div>)}
+            {enforcement.remedy && <div>{enforcement.remedy}</div>}
+          </details>
+        )}
         {command && <SignIn id={provider.id} label={provider.label} command={command}/>}
         {(!installed || (!command && provider.action && !verified)) && <small>{provider.action || provider.detail}</small>}
         {provider.detail && <details className="provider-diagnostics" open={['failed', 'protocol_error', 'timeout'].includes(provider.authState)}>

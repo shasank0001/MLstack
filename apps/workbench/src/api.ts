@@ -22,6 +22,7 @@ import type {
   PreparedStudyApprovalResponse,
   PreparedUnlockApprovalResponse,
   ProvidersResponse,
+  ProviderEnforcementStatus,
   ProviderSignedInState,
   ProviderSummary,
   ReportDataResponse,
@@ -619,11 +620,27 @@ export function projectApi(project: string, tab: string, thread: string | null, 
       verified?: boolean;
       checked_at?: string | null;
       sign_in_command?: string | null;
+      provider_version?: string | null;
+      enforcement?: ProviderEnforcementStatus | null;
       detail: string;
       action: string | null;
       config: AgentSessionConfig | null;
       provider?: ProviderSummary | null;
     }>(`/api/providers/${encodeURIComponent(providerId)}/check`, { method: 'POST', body: '{}' });
+
+  const verifyProviderEnforcement = (providerId: string, timeoutSec?: number) =>
+    apiFetch<{
+      provider_id: string;
+      ok: boolean;
+      provider_version?: string | null;
+      enforcement: ProviderEnforcementStatus;
+      detail: string;
+      action: string | null;
+      provider?: ProviderSummary | null;
+    }>(`/api/providers/${encodeURIComponent(providerId)}/verify-enforcement`, {
+      method: 'POST',
+      body: JSON.stringify(timeoutSec !== undefined ? { timeout_sec: timeoutSec } : {}),
+    });
 
   const fetchStudyAgentConfig = (studyId: string) =>
     apiFetch<{ study_id: string; config: StudyAgentConfig; default_provider: string }>(
@@ -708,6 +725,7 @@ export function projectApi(project: string, tab: string, thread: string | null, 
     decideChatEditReview,
     fetchProviders,
     checkProvider,
+    verifyProviderEnforcement,
     fetchStudyAgentConfig,
     saveStudyAgentConfig,
     fetchAgentOptions,
@@ -787,6 +805,8 @@ export const checkGlobalProvider = (providerId: string) =>
     verified?: boolean;
     checked_at?: string | null;
     sign_in_command?: string | null;
+    provider_version?: string | null;
+    enforcement?: ProviderEnforcementStatus | null;
     detail: string;
     action: string | null;
     config: AgentSessionConfig | null;
@@ -794,6 +814,20 @@ export const checkGlobalProvider = (providerId: string) =>
   }>(`/api/providers/${encodeURIComponent(providerId)}/check`, {
     method: 'POST',
     body: '{}',
+  });
+
+export const verifyGlobalProviderEnforcement = (providerId: string, timeoutSec?: number) =>
+  request<{
+    provider_id: string;
+    ok: boolean;
+    provider_version?: string | null;
+    enforcement: ProviderEnforcementStatus;
+    detail: string;
+    action: string | null;
+    provider?: ProviderSummary | null;
+  }>(`/api/providers/${encodeURIComponent(providerId)}/verify-enforcement`, {
+    method: 'POST',
+    body: JSON.stringify(timeoutSec !== undefined ? { timeout_sec: timeoutSec } : {}),
   });
 
 export const checkAgent = (provider?: string) =>
