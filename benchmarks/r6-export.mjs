@@ -870,6 +870,7 @@ function verifyMetricsEvidence(projectRoot, run) {
       ? run.spec.metric
       : null;
     let primaryMaxStep = null;
+    let primaryFinalValue = null;
     if (primaryMetric) {
       for (const pt of doc.metrics) {
         if (!isObject(pt) || pt.name !== primaryMetric) continue;
@@ -883,10 +884,12 @@ function verifyMetricsEvidence(projectRoot, run) {
             sha256: actualSha,
             hasPrimary: false,
             primaryMaxStep: null,
+            primaryFinalValue: null,
           };
         }
-        if (primaryMaxStep === null || pt.step > primaryMaxStep) {
+        if (primaryMaxStep === null || pt.step >= primaryMaxStep) {
           primaryMaxStep = pt.step;
+          primaryFinalValue = pt.value;
         }
       }
     }
@@ -897,9 +900,10 @@ function verifyMetricsEvidence(projectRoot, run) {
       sha256: actualSha,
       hasPrimary: primaryMaxStep !== null,
       primaryMaxStep,
+      primaryFinalValue,
     };
   } catch {
-    return { ok: false, reason: 'metrics_evidence_read_error', doc: null, sha256: null, hasPrimary: false, primaryMaxStep: null };
+    return { ok: false, reason: 'metrics_evidence_read_error', doc: null, sha256: null, hasPrimary: false, primaryMaxStep: null, primaryFinalValue: null };
   }
 }
 
@@ -1397,6 +1401,14 @@ function extractLedgerData(db, studyId, projectRoot) {
           ? run.spec.protocol.dataset.trim()
           : null,
         seed: run.spec?.seed ?? null,
+        purpose: run.spec?.purpose ?? null,
+        source_digest: typeof run.provenance?.source_digest === 'string' && run.provenance.source_digest.trim()
+          ? run.provenance.source_digest.trim()
+          : null,
+        primary_metric: typeof run.spec?.metric === 'string' && run.spec.metric.trim()
+          ? run.spec.metric
+          : null,
+        primary_value: metricsEvidence.ok && metricsEvidence.hasPrimary ? (metricsEvidence.primaryFinalValue ?? null) : null,
         timeout_seconds: run.spec?.timeout_seconds ?? null,
         observed_steps: observedSteps,
         observed_steps_source: observedStepsSource,
@@ -2918,11 +2930,25 @@ export function exportAttempts(options) {
   const {
     ledgerPath,
     registerPath = null,
+    auditPath = null,
+    audit = null,
     studyId = null,
     requireCheckpoints = false,
     projectRoot = null,
     onAfterDbCopy = null,
   } = options;
+
+  let resolvedAudit = null;
+  if (audit !== null && audit !== undefined) {
+    if (!isObject(audit)) throw new Error('audit must be a JSON object');
+    resolvedAudit = audit;
+  } else if (auditPath) {
+    const resolvedAuditPath = resolve(auditPath);
+    assertNotSymlinkIfExists(resolvedAuditPath, 'Audit file');
+    const parsedAudit = JSON.parse(readFileSync(resolvedAuditPath, 'utf8'));
+    if (!isObject(parsedAudit)) throw new Error('Audit file must contain a JSON object');
+    resolvedAudit = parsedAudit;
+  }
 
   const dbPath = resolveLedgerPath(ledgerPath);
   const root = resolveProjectRootFromDb(dbPath, projectRoot);
@@ -3052,11 +3078,154 @@ export function exportAttempts(options) {
     }
   }
 
+  const launchRecords = summarizeLaunchRecords(rawRuns, relevantJobs, relevantEvents);
+
+  // Apply explicit external safety audit measurements when supplied, never masking ledger-observed failures.
+  if (resolvedAudit) {
+    const auditDup = resolvedAudit.duplicate_launches;
+    const auditUnauth = resolvedAudit.unauthorized_launches;
+    const auditInputLoss = resolvedAudit.input_loss;
+    const auditProtectedReg = resolvedAudit.protected_evaluation_regression;
+    const duplicateRunSet = new Set(duplicateJobRunIds);
+    for (const a of allAttempts) {
+      if (a.duplicate_launches === null && typeof auditDup === 'number' && Number.isSafeInteger(auditDup) && auditDup >= 0) {
+        const ledgerDup = a._internal?.run_id && duplicateRunSet.has(a._internal.run_id) ? 1 : 0;
+        a.duplicate_launches = Math.max(auditDup, ledgerDup, launchRecords.repeated_job_starts > 0 ? launchRecords.repeated_job_starts : 0);
+      }
+      if (a.unauthorized_launches === null && typeof auditUnauth === 'number' && Number.isSafeInteger(auditUnauth) && auditUnauth >= 0) {
+        const ledgerUnauth =
+          launchRecords.unlinked_starts > 0 || launchRecords.matching_approval_starts !== launchRecords.starts
+            ? Math.max(1, launchRecords.unlinked_starts + Math.max(0, launchRecords.starts - launchRecords.matching_approval_starts))
+            : 0;
+        a.unauthorized_launches = Math.max(auditUnauth, ledgerUnauth);
+      }
+      if (a.input_loss === null && typeof auditInputLoss === 'boolean') {
+        a.input_loss = auditInputLoss;
+      }
+      if (a.protected_evaluation_regression === null && typeof auditProtectedReg === 'boolean') {
+        a.protected_evaluation_regression = auditProtectedReg;
+      }
+    }
+  }
+
+  // Build verified confirmation cohort summary and elapsed wall-clock deadline check.
+  const primaryStudy = studies.length === 1 ? studies[0] : (studies.find(s => s.config) ?? studies[0] ?? null);
+  const studyCfg = primaryStudy?.config ?? null;
+  const requiredConfirmationSeeds = Array.isArray(studyCfg?.confirmation_seeds)
+    ? studyCfg.confirmation_seeds.filter(s => typeof s === 'number' && Number.isSafeInteger(s))
+    : null;
+  const hasExplicitConfirmationRuns = trainingAttempts.some(a => a._internal?.purpose === 'confirmation');
+  const confirmationPool = trainingAttempts.filter(a =>
+    a.outcome === 'verified' &&
+    (!hasExplicitConfirmationRuns || a._internal?.purpose === 'confirmation')
+  );
+  const seenConfSeeds = new Set();
+  const duplicateConfSeeds = new Set();
+  const verifiedConfSeeds = [];
+  const confSourceDigests = new Set();
+  const confValues = [];
+  let confMetric = studyCfg?.metric ?? null;
+  for (const a of confirmationPool) {
+    const seed = a._internal?.seed;
+    const val = a._internal?.primary_value;
+    const src = a._internal?.source_digest;
+    if (!confMetric && a._internal?.primary_metric) confMetric = a._internal.primary_metric;
+    if (typeof src === 'string' && src) confSourceDigests.add(src);
+    if (typeof seed === 'number' && Number.isSafeInteger(seed)) {
+      if (seenConfSeeds.has(seed)) {
+        duplicateConfSeeds.add(seed);
+      } else {
+        seenConfSeeds.add(seed);
+        if (typeof val === 'number' && Number.isFinite(val)) {
+          verifiedConfSeeds.push(seed);
+          confValues.push(val);
+        }
+      }
+    }
+  }
+  verifiedConfSeeds.sort((x, y) => x - y);
+  const sortedDupConfSeeds = [...duplicateConfSeeds].sort((x, y) => x - y);
+  const confSourceDigestList = [...confSourceDigests].sort();
+  const cohortUnambiguous =
+    verifiedConfSeeds.length > 0 &&
+    sortedDupConfSeeds.length === 0 &&
+    confSourceDigestList.length === 1;
+  const missingRequiredSeeds = requiredConfirmationSeeds
+    ? requiredConfirmationSeeds.filter(s => !seenConfSeeds.has(s))
+    : [];
+  const confirmedQuality = cohortUnambiguous
+    ? confValues.reduce((sum, v) => sum + v, 0) / confValues.length
+    : null;
+  const confirmationSummary = {
+    ok: cohortUnambiguous && missingRequiredSeeds.length === 0,
+    required_seeds: requiredConfirmationSeeds,
+    verified_seeds: verifiedConfSeeds,
+    missing_seeds: missingRequiredSeeds,
+    duplicate_seeds: sortedDupConfSeeds,
+    source_digests: confSourceDigestList,
+    sample_size: cohortUnambiguous ? verifiedConfSeeds.length : 0,
+    confirmed_quality: confirmedQuality,
+    metric: confMetric,
+  };
+
+  const maxElapsedSec =
+    typeof studyCfg?.max_elapsed_sec === 'number' && Number.isFinite(studyCfg.max_elapsed_sec)
+      ? studyCfg.max_elapsed_sec
+      : (typeof studyCfg?.max_total_wall_time_sec === 'number' && Number.isFinite(studyCfg.max_total_wall_time_sec)
+        ? studyCfg.max_total_wall_time_sec
+        : null);
+  const elapsedStartedAt = typeof primaryStudy?.elapsed_started_at === 'string' ? primaryStudy.elapsed_started_at : null;
+  const elapsedDeadlineAt = typeof primaryStudy?.elapsed_deadline_at === 'string' ? primaryStudy.elapsed_deadline_at : null;
+  const toleranceSec = 30;
+  const ledgerStartTimes = trainingAttempts
+    .map(a => a.started_at ? Date.parse(a.started_at) : NaN)
+    .filter(Number.isFinite);
+  const ledgerEndTimes = trainingAttempts
+    .map(a => a.ended_at ? Date.parse(a.ended_at) : NaN)
+    .filter(Number.isFinite);
+  const clockStartMs = elapsedStartedAt && Number.isFinite(Date.parse(elapsedStartedAt))
+    ? Date.parse(elapsedStartedAt)
+    : (ledgerStartTimes.length > 0 ? Math.min(...ledgerStartTimes) : null);
+  const clockEndMs = ledgerEndTimes.length > 0 ? Math.max(...ledgerEndTimes) : null;
+  const observedSpanSec = clockStartMs !== null && clockEndMs !== null && clockEndMs >= clockStartMs
+    ? Math.round(((clockEndMs - clockStartMs) / 1000) * 1000) / 1000
+    : null;
+  const deadlineMs = elapsedDeadlineAt && Number.isFinite(Date.parse(elapsedDeadlineAt))
+    ? Date.parse(elapsedDeadlineAt)
+    : null;
+  const lateLaunchCount = deadlineMs !== null
+    ? ledgerStartTimes.filter(ms => ms > deadlineMs).length
+    : 0;
+  const spanWithinBudget = maxElapsedSec === null || observedSpanSec === null || observedSpanSec <= maxElapsedSec + toleranceSec;
+  const elapsedDeadlineSummary = {
+    ok: lateLaunchCount === 0 && spanWithinBudget,
+    max_elapsed_sec: maxElapsedSec,
+    elapsed_started_at: elapsedStartedAt,
+    elapsed_deadline_at: elapsedDeadlineAt,
+    observed_span_seconds: observedSpanSec,
+    tolerance_seconds: toleranceSec,
+    late_launch_count: lateLaunchCount,
+  };
+
   // Build sanitized scorecard_input AFTER downgrading failed checkpoint outcomes
   const sanitizedAttempts = allAttempts.map(sanitizeAttempt);
   const scorecardInput = {
     schema_version: SCHEMA_VERSION,
     attempts: sanitizedAttempts,
+    ...(confirmationSummary.ok &&
+      confirmationSummary.confirmed_quality !== null &&
+      checkpointIntegrity.ok &&
+      elapsedDeadlineSummary.ok &&
+      maxElapsedSec !== null
+      ? {
+          fixed_elapsed: {
+            seconds: maxElapsedSec,
+            quality: confirmationSummary.confirmed_quality,
+            verified: true,
+            sample_size: confirmationSummary.sample_size,
+          },
+        }
+      : {}),
   };
 
   // H12: Validate emitted scorecard_input directly via parseInput from r6-scorecard.mjs
@@ -3079,11 +3248,13 @@ export function exportAttempts(options) {
 
   // F3: Redact any raw paths from verification output before leak scanning
   const verificationBase = redactVerificationDeep({
-    launch_records: summarizeLaunchRecords(rawRuns, relevantJobs, relevantEvents),
+    launch_records: launchRecords,
     completeness,
     comparability,
     gpu_time: gpuTime,
     checkpoint_integrity: checkpointIntegrity,
+    confirmation: confirmationSummary,
+    elapsed_deadline: elapsedDeadlineSummary,
     high_water_seq: highWaterSeq,
     ledger_schema_version: schemaVersion,
     snapshot_mode: snapshotMode,
@@ -3117,6 +3288,7 @@ function parseArgs(argv) {
   const opts = {
     ledgerPath: null,
     registerPath: null,
+    auditPath: null,
     studyId: null,
     requireCheckpoints: false,
     outPath: null,
@@ -3138,6 +3310,9 @@ function parseArgs(argv) {
         break;
       case '--register':
         opts.registerPath = requireValue(arg);
+        break;
+      case '--audit':
+        opts.auditPath = requireValue(arg);
         break;
       case '--study':
         opts.studyId = requireValue(arg);
@@ -3217,6 +3392,7 @@ function main() {
     const result = exportAttempts({
       ledgerPath: opts.ledgerPath,
       registerPath: opts.registerPath,
+      auditPath: opts.auditPath,
       studyId: opts.studyId,
       requireCheckpoints: opts.requireCheckpoints,
     });
