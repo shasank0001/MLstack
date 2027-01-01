@@ -1,6 +1,6 @@
 {
-  "name": "Candidate learning rate 0.1",
-  "command": ["python3", "train.py", "--lr", "0.1", "--epochs", "12", "--seed", "7"],
+  "name": "Candidate learning rate 0.05",
+  "command": ["python3", "train.py", "--lr", "0.05", "--epochs", "12", "--seed", "7"],
   "metric": "val_accuracy",
   "direction": "maximize",
   "protocol": {
