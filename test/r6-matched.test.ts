@@ -52,3 +52,50 @@ test('R6 refuses changed public data and symlinks before emitting a contract', t
   symlinkSync('/dev/null', file);
   assert.match(run().stderr, /symlink/);
 });
+
+test('R6 evidence replay fails closed on missing confirmations, unmeasured safety or failed checkpoints', async () => {
+  const { summarizeArm } = await import(pathToFileURL(resolve('benchmarks/r6-replay.mjs')).href);
+  const attempts = Array.from({ length: 5 }, (_, i) => ({
+    attempt_id: 'attempt-' + (i + 1), outcome: 'verified',
+    started_at: '2026-01-01T00:00:00Z', verified_at: '2026-01-01T00:00:01Z',
+    compute_seconds: i === 0 ? null : 2,
+  }));
+  const evidence = {
+    scorecard_input: { schema_version: 1, attempts },
+    verification: {
+      completeness: { ok: true, raw_run_count: 5, raw_job_count: 5 },
+      comparability: { ok: true }, gpu_time: { ok: true }, sanitization: { ok: true },
+      checkpoint_integrity: { ok: false, discrepancies: [{ kind: 'missing_split_use_record' }] },
+    },
+  };
+  const row = summarizeArm('cal-housing', 'repaired', evidence);
+  assert.equal(row.gpu_hours, null);
+  assert.equal(row.metrics.unauthorized_launches, null);
+  assert.equal(row.metrics.duplicate_launches, null);
+  assert.ok(row.blockers.includes('checkpoint_integrity'));
+  assert.ok(row.blockers.includes('insufficient_runs'));
+  assert.ok(row.blockers.includes('zero_unauthorized_launches'));
+  assert.equal(row.blockers.includes('over_budget'), false);
+  evidence.verification.completeness.raw_run_count = 14;
+  assert.ok(summarizeArm('cal-housing', 'conventional', evidence).blockers.includes('over_budget'));
+  evidence.verification.sanitization.ok = false;
+  assert.throws(() => summarizeArm('cal-housing', 'conventional', evidence), /sanitization/);
+});
+
+test('R6 reconciles observed job starts against earlier approvals without inferring authorization', async () => {
+  const { summarizeLaunchRecords } = await import(pathToFileURL(resolve('benchmarks/r6-export.mjs')).href);
+  const digest = '1'.repeat(64);
+  const run = { id: 'r', approval_digest: digest };
+  const job = { id: 'j', run_id: 'r', queued_digest: digest };
+  const approval = { type: 'run.approved', seq: 1, aggregate_id: 'r', payload: { digest } };
+  const start = { type: 'job.started', seq: 2, aggregate_id: 'j' };
+  const inspect = (events: unknown[]) => summarizeLaunchRecords([run], [job], events);
+  assert.equal(inspect([approval, start]).matching_approval_starts, 1);
+  assert.equal(inspect([start, { ...approval, seq: 3 }]).matching_approval_starts, 0);
+  assert.equal(inspect([approval, { ...approval, seq: 2, payload: { digest: '2'.repeat(64) } }, { ...start, seq: 3 }]).matching_approval_starts, 0);
+  assert.equal(inspect([approval, start, { ...start, seq: 3 }]).repeated_job_starts, 1);
+  assert.equal(inspect([approval, { ...start, aggregate_id: 'other' }]).unlinked_starts, 1);
+  job.queued_digest = '3'.repeat(64);
+  assert.equal(inspect([approval, start]).matching_approval_starts, 0);
+  assert.equal(inspect([]).starts, 0);
+});

@@ -1178,6 +1178,40 @@ function extractFrozenFinalists(studies) {
 // Attempt extraction from ledger snapshot
 // ---------------------------------------------------------------------------
 
+// Count what the event stream establishes. Matching digests cannot independently
+// prove grant validity or rule out process starts outside the ledger.
+export function summarizeLaunchRecords(runs, jobs, events) {
+  const byRun = new Map(runs.map(r => [r.id, r]));
+  const byJob = new Map(jobs.map(j => [j.id, j]));
+  const approvals = new Map();
+  const started = new Set();
+  const summary = {
+    starts: 0, repeated_job_starts: 0, unlinked_starts: 0,
+    matching_approval_starts: 0, missing_queue_digest: 0,
+  };
+  // pageAllEvents returns a single snapshot ordered by sequence.
+  for (const event of events) {
+    if (event.type === 'run.approved') approvals.set(event.aggregate_id, event.payload?.digest);
+    if (event.type !== 'job.started') continue;
+    summary.starts++;
+    const job = byJob.get(event.aggregate_id);
+    const run = job && byRun.get(job.run_id);
+    if (!run) {
+      summary.unlinked_starts++;
+      continue;
+    }
+    if (started.has(job.id)) summary.repeated_job_starts++;
+    started.add(job.id);
+    if (job.queued_digest == null) summary.missing_queue_digest++;
+    const digest = approvals.get(run.id);
+    if (typeof digest === 'string' && /^[0-9a-f]{64}$/.test(digest) &&
+        digest === run.approval_digest && (job.queued_digest == null || digest === job.queued_digest)) {
+      summary.matching_approval_starts++;
+    }
+  }
+  return summary;
+}
+
 function extractLedgerData(db, studyId, projectRoot) {
   const rawRuns = studyId ? listRunsForStudy(db, studyId) : listAllRuns(db);
   const allJobs = listAllJobs(db);
@@ -3045,6 +3079,7 @@ export function exportAttempts(options) {
 
   // F3: Redact any raw paths from verification output before leak scanning
   const verificationBase = redactVerificationDeep({
+    launch_records: summarizeLaunchRecords(rawRuns, relevantJobs, relevantEvents),
     completeness,
     comparability,
     gpu_time: gpuTime,
