@@ -1,6 +1,6 @@
 # MLStack development plan
 
-**27 December 2026 · R6 in progress · R7 offline preparation only**
+**1 January 2027 · R6 qualification incomplete · R7 offline preparation only**
 
 The release goal is one reproducible study history from baseline to confirmed result. A researcher should be able to change who proposes experiments, recover after a restart and explain why a candidate won or lost.
 
@@ -40,6 +40,10 @@ The [full audit and implementation plan](docs/architecture/r6-r7-audit.md) gives
 - [x] Establish an offline [workflow scorecard](benchmarks/README.md). Distinguish missing observations from measured zeros. Count failed and interrupted attempts in the denominator.
 - [x] Connect sanitized attempt records to study evidence and verify [completeness and comparability](docs/validation-v2.md#acceptance-checks-before-comparing-arms) before scoring a live comparison. Replayed read-only across all five historical ledgers at `fda1928` (`r6-export.mjs` + `r6-scorecard.mjs`) with zero ledger mutations and zero sanitization leaks.
 - [x] Before live trials, pin both loop revisions, model, initial snapshot, data splits, hardware, isolation, elapsed budget, confirmation reserve, repetitions, paired seeds, quality threshold and stopping rules ([pinned protocol](docs/r6-trial-protocol.md)). Separate live authorization obtained on 28 December 2026.
+- [x] Audit the [December trials](docs/r6-trial-report.md) across all eight ledgers. All 48 jobs ended. None met the strict checkpoint and split evidence requirements. Both conventional searches exceeded their registered caps by one. The repaired agent stopped before proposing any candidates.
+- [x] Bind declared [validation splits](docs/mlctl.md#pinning-a-validation-split) to new autonomous study approvals and require a [host-approved provider read](docs/configuration.md#unattended-provider-verification) for unattended operation. Verify these controls offline.
+- [x] [Stage fresh source and contract drafts](benchmarks/README.md#stage-a-new-validation-trial) without changing historical runs. Count the initial point within the budget, reserve five confirmations and check split bytes, checkpoint digest and seed.
+- [ ] Before a repeat, pin the revised evaluator and loop, verify the actual provider under the execution account, retain the original elapsed deadline through restarts, and obtain new approvals. Wait for exclusive access to the GPU. Keep historical holdouts out of blind evaluation.
 - [ ] Compare the earlier loop, repaired single-agent loop and conventional parameter search on CIFAR-100 and California Housing. Use fresh protected data for new blind claims if prior holdouts were inspected.
 - [ ] Report time to first verified result, changes implemented per attempt, interruptions, unintended compute, duplicate or unauthorized launches, unresolved jobs, recovery and confirmed quality at fixed time. Include GPU-hours by hypothesis where measured. Publish uncertainty and insufficient sample sizes.
 
@@ -54,6 +58,8 @@ The [full audit and implementation plan](docs/architecture/r6-r7-audit.md) gives
 - [x] Rehearse [clean Linux CLI upgrades](docs/validation-v2.md#clean-linux-cli-rehearsal) from the tagged rc.1 source to a distinct local build on Node 22.19.0 and 22.23.5. All 34 checks passed on each runtime. [Historical recovery](docs/validation-v2.md#ledger-refusal-and-migration-rehearsal) also passed on three copied ledgers.
 - [x] Build and [smoke-test Desktop](docs/validation-v2.md#linux-desktop-rehearsal) using the AppImage and Debian package (`fda1928`). Verify sandbox refusal, startup cancellation, mock startup, authenticated bootstrap and editor IPC, HTTP 403 read refusal, daemon shutdown, restart, and clean Debian 13 installation, `ldd` resolution, non-root Xvfb GUI/IPC launch, and purge (including `libgbm1` and `libasound2`).
 - [ ] Repeat the CLI and Desktop rehearsals on final tagged release artifacts.
+
+**1 January rehearsal.** The [CLI upgrade](docs/validation-v2/r6-cli-upgrade-20270101.json) passed 34 checks at `a4ec15b`. Both Desktop formats at `abd3657` passed host Xvfb checks. The Debian container prevented the installed GUI from starting with its required sandbox. See the [validation record](docs/validation-v2.md#r6-release-assessment).
 
 **[Release gate](docs/validation-v2.md#r6-release-assessment) remains open.** Require zero unauthorized or duplicate launches, no silent loss of inputs and no regression in protected evaluation. Separate software checks from evidence about model quality.
 

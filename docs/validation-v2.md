@@ -167,7 +167,13 @@ Validated `mlctl approve-remote --ssh ... --passphrase-dialog --dialog` across t
 
 ## R6 release assessment
 
-See the [1 January matched trial report](r6-trial-report.md) for the strict replay of 48 jobs and outstanding release checks.
+**1 January 2027 · Qualification incomplete.** The [matched trial report](r6-trial-report.md) and [strict replay](validation-v2/r6-replay.json) cover 48 jobs across eight ledgers. The replay reproduced the saved JSON and exited 1 as expected. No arm had enough verified evidence for a quality comparison. Keep rc.2 and stable pending.
+
+Repository type checks passed. After fixing test races around detached worker exit and diagnostics, all 750 offline tests passed with zero skips. The final focused run at `605724a` passed 28 provider, ACP and trial checks, including one new staging test added after the full suite. All 22 overlapping MCP checks passed. The provider tests used offline doubles. These checks neither verified the live Mistral Vibe installation nor launched GPU trials.
+
+The [CLI upgrade rehearsal](validation-v2/r6-cli-upgrade-20270101.json) passed all 34 checks from a locally rebuilt tagged rc.1 tarball to `2.0.0-rc.2-rehearsal.ga4ec15b` on Node 22.23.5. The disposable Linux container ran without network access, as a non-root user with a read-only root filesystem and no added capabilities. These were local rehearsal artifacts.
+
+Desktop at `abd3657` passed the host Xvfb checks for the AppImage and extracted Debian package, including startup cancellation, mock bootstrap, editor IPC, unauthorized read refusal, shutdown and restart. The AppImage rejected an unsandboxed launch. A separate Debian 13 container passed installation, dependency resolution, CLI preview, sandbox refusal and purge. Its kernel policy denied namespace creation, so the installed GUI did not pass in that environment. Keep the sandbox enabled. The Desktop build preceded the provider and split changes. Repeat both formats on the final tag.
 
 **27 December 2026 · Qualification incomplete.** Keep rc.2 and stable pending. The 452 passing offline tests cover revision `a3a0fa4`. The earlier Sprint 23 results above describe separate runs. Neither establishes the live release criteria below.
 
