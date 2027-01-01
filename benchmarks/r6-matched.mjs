@@ -52,6 +52,7 @@ export function planArm(dataset, arm, python) {
       ...(arm === 'earlier' ? {} : {
         split_role: 'validation', split_digest: spec.files[spec.splitFile],
         allowed_device_ids: ['0'], reserved_confirmations: search ? confirmation.length : 0,
+        max_elapsed_sec: spec.seconds, confirmation_seeds: [...confirmation],
         startup_check: { enabled: true, timeout_seconds: 30, stop_on_mismatch: true },
       }),
     },

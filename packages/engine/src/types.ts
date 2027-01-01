@@ -60,6 +60,10 @@ export interface AutonomousStudyConfig {
   max_runs: number;
   max_wall_time_sec: number;
   max_total_wall_time_sec: number;
+  /** Optional bounded wall-clock elapsed deadline in seconds from first autonomous start/launch (never reset across restarts). */
+  max_elapsed_sec?: number;
+  /** Optional explicit paired confirmation seed list (distinct integers, e.g. [201, 202, 203, 204, 205]). */
+  confirmation_seeds?: number[];
   promote_after_seeds?: number;
   promote_require_ci?: boolean;
   allow_budget_mismatch?: boolean;
@@ -112,6 +116,10 @@ export interface Study extends StudyRecord {
   }> };
   /** Frozen when the contract is attached. Changing the parent cannot refund a run. */
   budget_exempt_baseline_id?: string | null;
+  /** Durable ISO timestamp when the study's elapsed wall-clock timer started (never reset across restarts). */
+  elapsed_started_at?: string | null;
+  /** Durable ISO timestamp when the study's elapsed wall-clock deadline expires (never reset across restarts). */
+  elapsed_deadline_at?: string | null;
   config?: AutonomousStudyConfig | null;
   pending_unlock?: UnlockProposal | null;
 }

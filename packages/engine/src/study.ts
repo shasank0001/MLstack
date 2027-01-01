@@ -485,6 +485,8 @@ export interface CreateAutonomousStudyInput {
   max_runs: number;
   max_wall_time_sec: number;
   max_total_wall_time_sec: number;
+  max_elapsed_sec?: number;
+  confirmation_seeds?: number[];
   promote_after_seeds?: number;
   promote_require_ci?: boolean;
   allow_budget_mismatch?: boolean;
@@ -541,6 +543,8 @@ export interface ValidatedAutonomousStudyConfig {
   max_runs: number;
   max_wall_time_sec: number;
   max_total_wall_time_sec: number;
+  max_elapsed_sec?: number;
+  confirmation_seeds?: number[];
   promote_after_seeds?: number;
   promote_require_ci?: boolean;
   allow_budget_mismatch?: boolean;
@@ -930,6 +934,17 @@ function validateCommonAutonomousStudyConfig(raw: unknown): ValidatedAutonomousS
   ) {
     throw new Error('max_total_wall_time_sec must be an integer >= max_wall_time_sec');
   }
+  let max_elapsed_sec: number | undefined;
+  if (cfg.max_elapsed_sec !== undefined) {
+    if (
+      typeof cfg.max_elapsed_sec !== 'number' ||
+      !Number.isSafeInteger(cfg.max_elapsed_sec) ||
+      cfg.max_elapsed_sec < cfg.max_wall_time_sec
+    ) {
+      throw new Error('max_elapsed_sec must be an integer >= max_wall_time_sec');
+    }
+    max_elapsed_sec = cfg.max_elapsed_sec;
+  }
   if (
     cfg.keep_top_k !== undefined &&
     (typeof cfg.keep_top_k !== 'number' || !Number.isSafeInteger(cfg.keep_top_k) || cfg.keep_top_k < 1)
@@ -1077,6 +1092,31 @@ function validateCommonAutonomousStudyConfig(raw: unknown): ValidatedAutonomousS
     reserved_confirmations = cfg.reserved_confirmations;
   }
 
+  let confirmation_seeds: number[] | undefined;
+  if (cfg.confirmation_seeds !== undefined) {
+    if (
+      !Array.isArray(cfg.confirmation_seeds) ||
+      cfg.confirmation_seeds.length === 0 ||
+      cfg.confirmation_seeds.some(s => typeof s !== 'number' || !Number.isSafeInteger(s))
+    ) {
+      throw new Error('confirmation_seeds must be a nonempty array of integers');
+    }
+    if (new Set(cfg.confirmation_seeds).size !== cfg.confirmation_seeds.length) {
+      throw new Error('confirmation_seeds must not contain duplicate seeds');
+    }
+    if (cfg.confirmation_seeds.length > cfg.max_runs) {
+      throw new Error(
+        `confirmation_seeds length (${cfg.confirmation_seeds.length}) exceeds max_runs (${cfg.max_runs})`,
+      );
+    }
+    if (reserved_confirmations !== undefined && reserved_confirmations > 0 && cfg.confirmation_seeds.length !== reserved_confirmations) {
+      throw new Error(
+        `confirmation_seeds length (${cfg.confirmation_seeds.length}) must equal reserved_confirmations (${reserved_confirmations})`,
+      );
+    }
+    confirmation_seeds = [...(cfg.confirmation_seeds as number[])];
+  }
+
   let allowed_tools: string[] | undefined;
   if (cfg.allowed_tools !== undefined) {
     if (
@@ -1115,6 +1155,8 @@ function validateCommonAutonomousStudyConfig(raw: unknown): ValidatedAutonomousS
     max_runs: cfg.max_runs,
     max_wall_time_sec: cfg.max_wall_time_sec,
     max_total_wall_time_sec: cfg.max_total_wall_time_sec,
+    ...(max_elapsed_sec !== undefined ? { max_elapsed_sec } : {}),
+    ...(confirmation_seeds !== undefined ? { confirmation_seeds } : {}),
     ...(cfg.promote_after_seeds !== undefined ? { promote_after_seeds: cfg.promote_after_seeds as number } : {}),
     ...(cfg.promote_require_ci !== undefined ? { promote_require_ci: cfg.promote_require_ci as boolean } : {}),
     ...(cfg.allow_budget_mismatch !== undefined ? { allow_budget_mismatch: cfg.allow_budget_mismatch as boolean } : {}),
@@ -1678,7 +1720,7 @@ export function prepareStudyApproval(
     `Isolation: ${isolationDesc}`,
     `Devices: ${devicesDesc}`,
     `Expiry: ${expiryDesc}`,
-    `Caps: max_runs=${cfg.max_runs} (${explorationCap} exploration + ${reservedConf} reserved confirmations), max_wall=${cfg.max_wall_time_sec}s, max_total=${cfg.max_total_wall_time_sec}s${promoLine}`,
+    `Caps: max_runs=${cfg.max_runs} (${explorationCap} exploration + ${reservedConf} reserved confirmations${cfg.confirmation_seeds ? `, confirmation_seeds=[${cfg.confirmation_seeds.join(', ')}]` : ''}), max_wall=${cfg.max_wall_time_sec}s, max_total=${cfg.max_total_wall_time_sec}s${cfg.max_elapsed_sec !== undefined ? `, max_elapsed=${cfg.max_elapsed_sec}s` : ''}${promoLine}`,
     `Out of scope (always require separate approval): immutable unlocks, branch apply, broader host access, package installs, uploads, and cloud submissions.`,
   ].join('\n');
   return { study, baseRefSha, immutableDigest, approvalDigest, isolation, prompt };
@@ -2016,6 +2058,144 @@ export function studyBudgetUsage(store: Store, studyId: string, previewBaselineI
   };
 }
 
+export interface StudyElapsedStatus {
+  max_elapsed_sec: number | null;
+  elapsed_started_at: string | null;
+  elapsed_deadline_at: string | null;
+  elapsed_sec: number | null;
+  elapsed_remaining_sec: number | null;
+  elapsed_expired: boolean;
+}
+
+/**
+ * Compute durable elapsed wall-clock deadline status for a study.
+ * Once `elapsed_started_at` is persisted on the study, it is never reset across restarts.
+ */
+export function studyElapsedStatus(study: Study, nowMs = Date.now()): StudyElapsedStatus {
+  const maxElapsed = study.config?.max_elapsed_sec ?? null;
+  const startedAt = study.elapsed_started_at ?? null;
+  if (maxElapsed === null) {
+    return {
+      max_elapsed_sec: null,
+      elapsed_started_at: startedAt,
+      elapsed_deadline_at: study.elapsed_deadline_at ?? null,
+      elapsed_sec: null,
+      elapsed_remaining_sec: null,
+      elapsed_expired: false,
+    };
+  }
+  if (!startedAt) {
+    return {
+      max_elapsed_sec: maxElapsed,
+      elapsed_started_at: null,
+      elapsed_deadline_at: null,
+      elapsed_sec: 0,
+      elapsed_remaining_sec: maxElapsed,
+      elapsed_expired: false,
+    };
+  }
+  const startMs = Date.parse(startedAt);
+  const deadlineAt = study.elapsed_deadline_at ?? new Date(startMs + maxElapsed * 1000).toISOString();
+  const deadlineMs = Date.parse(deadlineAt);
+  const elapsedSec = Math.max(0, Math.round(((nowMs - startMs) / 1000) * 100) / 100);
+  const remainingSec = Math.max(0, Math.round(((deadlineMs - nowMs) / 1000) * 100) / 100);
+  return {
+    max_elapsed_sec: maxElapsed,
+    elapsed_started_at: startedAt,
+    elapsed_deadline_at: deadlineAt,
+    elapsed_sec: elapsedSec,
+    elapsed_remaining_sec: remainingSec,
+    elapsed_expired: nowMs >= deadlineMs,
+  };
+}
+
+/**
+ * Durably start the study's elapsed wall-clock timer if `max_elapsed_sec` is configured and
+ * the clock has not yet been started. Never resets an already-started deadline across restarts.
+ */
+export function ensureStudyElapsedClockStarted(
+  store: Store,
+  studyId: string,
+  nowMs = Date.now(),
+): { elapsed_started_at: string | null; elapsed_deadline_at: string | null } {
+  return store.transaction(() => {
+    const study = store.study(studyId);
+    const maxElapsed = study.config?.max_elapsed_sec;
+    if (maxElapsed === undefined) {
+      return {
+        elapsed_started_at: study.elapsed_started_at ?? null,
+        elapsed_deadline_at: study.elapsed_deadline_at ?? null,
+      };
+    }
+    if (study.elapsed_started_at) {
+      return {
+        elapsed_started_at: study.elapsed_started_at,
+        elapsed_deadline_at:
+          study.elapsed_deadline_at ?? new Date(Date.parse(study.elapsed_started_at) + maxElapsed * 1000).toISOString(),
+      };
+    }
+    const startedAt = new Date(nowMs).toISOString();
+    const deadlineAt = new Date(nowMs + maxElapsed * 1000).toISOString();
+    study.elapsed_started_at = startedAt;
+    study.elapsed_deadline_at = deadlineAt;
+    store.put('studies', study);
+    store.event('study.elapsed_clock_started', study.id, {
+      elapsed_started_at: startedAt,
+      elapsed_deadline_at: deadlineAt,
+      max_elapsed_sec: maxElapsed,
+      protocol_epoch: study.protocol_epoch ?? 1,
+    });
+    return { elapsed_started_at: startedAt, elapsed_deadline_at: deadlineAt };
+  });
+}
+
+export interface StudyConfirmationSeedProgress {
+  confirmation_seeds: number[] | null;
+  completed_confirmation_seeds: number[];
+  active_confirmation_seeds: number[];
+  missing_confirmation_seeds: number[];
+}
+
+/**
+ * Inspect progress against configured `confirmation_seeds` across restarts.
+ * Counts verified/completed and in-flight/approved confirmation runs in the current protocol epoch.
+ */
+export function studyConfirmationSeedProgress(store: Store, study: Study): StudyConfirmationSeedProgress {
+  const configured = study.config?.confirmation_seeds ?? null;
+  if (!configured || configured.length === 0) {
+    return {
+      confirmation_seeds: null,
+      completed_confirmation_seeds: [],
+      active_confirmation_seeds: [],
+      missing_confirmation_seeds: [],
+    };
+  }
+  const epoch = study.protocol_epoch ?? 1;
+  const requiresConfirmationPurpose = (study.config?.reserved_confirmations ?? 0) > 0;
+  const seedSet = new Set(configured);
+  const completed = new Set<number>();
+  const active = new Set<number>();
+  for (const run of store.runsForStudy(study.id)) {
+    if (run.kind !== 'managed' || resolveJobKind(run.spec) === 'eval') continue;
+    if ((run.protocol_epoch ?? 1) !== epoch) continue;
+    if (evaluationRole(run.spec) !== 'validation') continue;
+    if (requiresConfirmationPurpose && run.spec.purpose !== 'confirmation') continue;
+    const seed = run.spec.seed;
+    if (typeof seed !== 'number' || !seedSet.has(seed)) continue;
+    if (run.status === 'completed' && run.ingestion === 'complete') {
+      completed.add(seed);
+    } else if (run.status === 'active' || run.status === 'approved') {
+      active.add(seed);
+    }
+  }
+  return {
+    confirmation_seeds: [...configured],
+    completed_confirmation_seeds: configured.filter(s => completed.has(s)),
+    active_confirmation_seeds: configured.filter(s => !completed.has(s) && active.has(s)),
+    missing_confirmation_seeds: configured.filter(s => !completed.has(s)),
+  };
+}
+
 export interface StudyAuthoritySummary {
   study_id: string;
   mode: string;
@@ -2043,6 +2223,14 @@ export interface StudyAuthoritySummary {
   max_total_wall_time_sec: number;
   wall_time_used_sec: number;
   wall_time_remaining_sec: number;
+  max_elapsed_sec: number | null;
+  elapsed_started_at: string | null;
+  elapsed_deadline_at: string | null;
+  elapsed_sec: number | null;
+  elapsed_remaining_sec: number | null;
+  confirmation_seeds: number[] | null;
+  completed_confirmation_seeds: number[];
+  missing_confirmation_seeds: number[];
   allowed_tools: string[];
   allowed_device_ids: string[] | null;
   network_isolated: boolean;
@@ -2088,6 +2276,8 @@ export function getStudyAuthorityStatus(
   const confirmationsRemaining = Math.max(0, reserved - usage.confirmations_used);
   const explorationRunsRemaining = Math.max(0, runsRemaining - confirmationsRemaining);
   const wallRemaining = Math.max(0, Math.round((cfg.max_total_wall_time_sec - usage.total_wall_time_sec) * 100) / 100);
+  const elapsed = studyElapsedStatus(study, options.nowMs ?? Date.now());
+  const seedProgress = studyConfirmationSeedProgress(store, study);
 
   const blockingReasons: string[] = [];
   if (workflowMode !== 'autonomous' || study.mode !== 'autonomous') {
@@ -2108,6 +2298,11 @@ export function getStudyAuthorityStatus(
   }
   if (wallRemaining <= 0) {
     blockingReasons.push(`Wall-time budget exhausted (${usage.total_wall_time_sec}s/${cfg.max_total_wall_time_sec}s).`);
+  }
+  if (elapsed.elapsed_expired) {
+    blockingReasons.push(
+      `Elapsed wall-clock deadline reached (${elapsed.elapsed_sec}s/${elapsed.max_elapsed_sec}s; deadline ${elapsed.elapsed_deadline_at}).`,
+    );
   }
   if (runsRemaining <= 0) {
     blockingReasons.push(`Run budget exhausted (${usage.runs_used}/${cfg.max_runs}).`);
@@ -2141,6 +2336,14 @@ export function getStudyAuthorityStatus(
     max_total_wall_time_sec: cfg.max_total_wall_time_sec,
     wall_time_used_sec: usage.total_wall_time_sec,
     wall_time_remaining_sec: wallRemaining,
+    max_elapsed_sec: elapsed.max_elapsed_sec,
+    elapsed_started_at: elapsed.elapsed_started_at,
+    elapsed_deadline_at: elapsed.elapsed_deadline_at,
+    elapsed_sec: elapsed.elapsed_sec,
+    elapsed_remaining_sec: elapsed.elapsed_remaining_sec,
+    confirmation_seeds: seedProgress.confirmation_seeds,
+    completed_confirmation_seeds: seedProgress.completed_confirmation_seeds,
+    missing_confirmation_seeds: seedProgress.missing_confirmation_seeds,
     allowed_tools: [...(cfg.allowed_tools ?? [])],
     allowed_device_ids: cfg.allowed_device_ids ? [...cfg.allowed_device_ids] : null,
     network_isolated: !(cfg.sandbox?.allow_network ?? false),
@@ -2262,6 +2465,12 @@ export function assertAutonomousStudyReady(
   }
   if (usage.total_wall_time_sec >= study.config.max_total_wall_time_sec) {
     throw new Error(`Autonomous study reached max_total_wall_time_sec cap (${usage.total_wall_time_sec}s/${study.config.max_total_wall_time_sec}s)`);
+  }
+  const elapsed = studyElapsedStatus(study, options.nowMs ?? Date.now());
+  if (elapsed.elapsed_expired) {
+    throw new Error(
+      `Autonomous study reached max_elapsed_sec deadline (${elapsed.elapsed_sec}s/${elapsed.max_elapsed_sec}s; deadline ${elapsed.elapsed_deadline_at})`,
+    );
   }
 }
 
@@ -2741,6 +2950,24 @@ export function prepareAutonomousRun(
         `Confirmation runs cannot mutate checkpoint_ref relative to parent ${parentRun.id} when reserved_confirmations is configured; use purpose="exploration" instead.`,
       );
     }
+    if (config.confirmation_seeds && config.confirmation_seeds.length > 0) {
+      if (typeof input.seed !== 'number' || !Number.isSafeInteger(input.seed) || !config.confirmation_seeds.includes(input.seed)) {
+        throw new Error(
+          `Confirmation run seed must be one of the configured confirmation_seeds [${config.confirmation_seeds.join(', ')}] (got ${String(input.seed ?? 'unset')}).`,
+        );
+      }
+    }
+  } else if (
+    !isStandaloneEval &&
+    (config.reserved_confirmations ?? 0) === 0 &&
+    config.confirmation_seeds &&
+    config.confirmation_seeds.length > 0
+  ) {
+    if (typeof input.seed !== 'number' || !Number.isSafeInteger(input.seed) || !config.confirmation_seeds.includes(input.seed)) {
+      throw new Error(
+        `Run seed must be one of the configured confirmation_seeds [${config.confirmation_seeds.join(', ')}] (got ${String(input.seed ?? 'unset')}).`,
+      );
+    }
   }
 
   const spec = validateSpec({
@@ -2831,6 +3058,18 @@ export function prepareAutonomousRun(
         throw new Error('Dispatch already allocated. Reconnect to the existing run.');
       }
       draftRun.approval_transition_id = freshStudy.last_transition?.id ?? null;
+      if (freshStudy.config?.max_elapsed_sec !== undefined && !freshStudy.elapsed_started_at) {
+        const startMs = options.nowMs ?? Date.now();
+        freshStudy.elapsed_started_at = new Date(startMs).toISOString();
+        freshStudy.elapsed_deadline_at = new Date(startMs + freshStudy.config.max_elapsed_sec * 1000).toISOString();
+        store.put('studies', freshStudy);
+        store.event('study.elapsed_clock_started', freshStudy.id, {
+          elapsed_started_at: freshStudy.elapsed_started_at,
+          elapsed_deadline_at: freshStudy.elapsed_deadline_at,
+          max_elapsed_sec: freshStudy.config.max_elapsed_sec,
+          protocol_epoch: freshStudy.protocol_epoch ?? 1,
+        });
+      }
       assertAutonomousStudyReady(store, freshStudy, {
         checkNewRunCap: true,
         runPurpose: draftRun.spec.purpose ?? null,
@@ -2838,6 +3077,30 @@ export function prepareAutonomousRun(
         grantStoreDir: options.grantStoreDir,
         sandboxCapabilities: options.sandboxCapabilities,
       });
+      // Prevent duplicate confirmation seeds across restarts on the same candidate / baseline.
+      if (!isStandaloneEval && freshStudy.config?.confirmation_seeds?.length) {
+        const enforcesConfirmation =
+          (freshStudy.config.reserved_confirmations ?? 0) > 0
+            ? draftRun.spec.purpose === 'confirmation'
+            : true;
+        if (enforcesConfirmation && typeof draftRun.spec.seed === 'number') {
+          const dup = store.runsForStudy(studyId).find(r =>
+            r.kind === 'managed' &&
+            resolveJobKind(r.spec) !== 'eval' &&
+            (r.protocol_epoch ?? 1) === (freshStudy.protocol_epoch ?? 1) &&
+            r.status !== 'failed' &&
+            r.status !== 'cancelled' &&
+            ((freshStudy.config!.reserved_confirmations ?? 0) === 0 || r.spec.purpose === 'confirmation') &&
+            r.spec.seed === draftRun.spec.seed &&
+            (r.provenance?.source_digest ?? null) === (draftRun.provenance?.source_digest ?? null),
+          );
+          if (dup) {
+            throw new Error(
+              `Confirmation seed ${draftRun.spec.seed} is already ${dup.status} in run ${dup.id}; refusing duplicate confirmation launch.`,
+            );
+          }
+        }
+      }
       assertAutonomousRunMatchesStudy(freshStudy, draftRun);
       store.put('runs', draftRun);
       store.event('run.proposed', draftRun.id, draftRun);
@@ -3655,6 +3918,15 @@ export function evaluatePromotionGate(
   const distinctSeeds = new Set(seeds);
   if (requiredSeeds > 1 && distinctSeeds.size < requiredSeeds) {
     reasons.push(`Multi-seed confirmation requires ${requiredSeeds} distinct seeds (observed ${distinctSeeds.size})`);
+  }
+  const configuredConfirmationSeeds = study.config?.confirmation_seeds;
+  if (configuredConfirmationSeeds && configuredConfirmationSeeds.length > 0) {
+    const missingSeeds = configuredConfirmationSeeds.filter(s => !distinctSeeds.has(s));
+    if (missingSeeds.length > 0) {
+      reasons.push(
+        `Confirmation requires all configured paired seeds [${configuredConfirmationSeeds.join(', ')}] (missing: ${missingSeeds.join(', ')})`,
+      );
+    }
   }
 
   const resolvedBase = resolveCurrentEpochBaselineIds(store, study);

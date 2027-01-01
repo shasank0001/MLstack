@@ -105,6 +105,13 @@ export interface StudyStatePacket {
     max_total_wall_time_sec: number;
     wall_time_used_sec: number;
     wall_time_remaining_sec: number;
+    max_elapsed_sec?: number | null;
+    elapsed_started_at?: string | null;
+    elapsed_deadline_at?: string | null;
+    elapsed_remaining_sec?: number | null;
+    confirmation_seeds?: number[] | null;
+    completed_confirmation_seeds?: number[];
+    missing_confirmation_seeds?: number[];
     promote_after_seeds: number;
     max_concurrent_runs: number;
     effective_max_concurrent_runs: number;
@@ -290,10 +297,19 @@ export function renderFreshTurnPrompt(
       b.reserved_confirmations && b.reserved_confirmations > 0
         ? ` (${b.exploration_runs_remaining ?? 0} exploration left, ${b.confirmations_remaining ?? 0}/${b.reserved_confirmations} confirmation slots reserved)`
         : '';
+    const elapsedNote =
+      b.max_elapsed_sec != null
+        ? `, elapsed deadline ${Math.round(b.elapsed_remaining_sec ?? b.max_elapsed_sec)}s/${b.max_elapsed_sec}s left${b.elapsed_deadline_at ? ` (deadline ${b.elapsed_deadline_at})` : ''}`
+        : '';
     lines.push(
-      `Budget: ${b.runs_remaining}/${b.max_runs} runs left${reserveNote}, ${Math.round(b.wall_time_remaining_sec)}s/${b.max_total_wall_time_sec}s total wall time left (max ${b.max_wall_time_sec}s/run)`,
+      `Budget: ${b.runs_remaining}/${b.max_runs} runs left${reserveNote}, ${Math.round(b.wall_time_remaining_sec)}s/${b.max_total_wall_time_sec}s total wall time left (max ${b.max_wall_time_sec}s/run)${elapsedNote}`,
       `Locks: mutable=[${b.mutable_paths.join(', ')}] | immutable=[${b.immutable_paths.join(', ')}] | command=${JSON.stringify(b.command_template)}`,
     );
+    if (b.confirmation_seeds && b.confirmation_seeds.length > 0) {
+      lines.push(
+        `Confirmation seeds: required=[${b.confirmation_seeds.join(', ')}] | completed=[${(b.completed_confirmation_seeds ?? []).join(', ')}] | missing=[${(b.missing_confirmation_seeds ?? []).join(', ')}]`,
+      );
+    }
     if (b.isolation_degraded) {
       lines.push(
         `ISOLATION WARNING: Legacy sandbox.mode="auto" is DEGRADED to unisolated execution (effective_mode="${b.isolation_effective ?? 'none'}").`,
@@ -636,6 +652,17 @@ export function buildStudyStatePacket(
       max_total_wall_time_sec: c.max_total_wall_time_sec,
       wall_time_used_sec: usage.total_wall_time_sec,
       wall_time_remaining_sec: Math.max(0, Math.round((c.max_total_wall_time_sec - usage.total_wall_time_sec) * 100) / 100),
+      ...(authority
+        ? {
+            max_elapsed_sec: authority.max_elapsed_sec,
+            elapsed_started_at: authority.elapsed_started_at,
+            elapsed_deadline_at: authority.elapsed_deadline_at,
+            elapsed_remaining_sec: authority.elapsed_remaining_sec,
+            confirmation_seeds: authority.confirmation_seeds,
+            completed_confirmation_seeds: authority.completed_confirmation_seeds,
+            missing_confirmation_seeds: authority.missing_confirmation_seeds,
+          }
+        : {}),
       promote_after_seeds: c.promote_after_seeds ?? 1,
       max_concurrent_runs: concurrency.configured_max_concurrent_runs,
       effective_max_concurrent_runs: concurrency.effective_max_concurrent_runs,
@@ -711,13 +738,20 @@ export function buildStudyStatePacket(
     nextAction = 'isolation_unavailable';
     nextReason =
       `Required worker isolation (sandbox.mode="required") unavailable (${authority.isolation.fallback_reason ?? 'bwrap unavailable'}). ${authority.isolation.remedy ?? ''}`.trim();
-  } else if (locksAndBudget && (locksAndBudget.runs_remaining <= 0 || locksAndBudget.wall_time_remaining_sec <= 0)) {
+  } else if (
+    locksAndBudget &&
+    (locksAndBudget.runs_remaining <= 0 ||
+      locksAndBudget.wall_time_remaining_sec <= 0 ||
+      (locksAndBudget.elapsed_remaining_sec !== null &&
+        locksAndBudget.elapsed_remaining_sec !== undefined &&
+        locksAndBudget.elapsed_remaining_sec <= 0))
+  ) {
     if (activeRunIds.length > 0) {
       nextAction = 'awaiting_active_run';
-      nextReason = `Active run(s) still running while run/wall budget reached: ${activeRunIds.join(', ')}.`;
+      nextReason = `Active run(s) still running while run/wall/elapsed budget reached: ${activeRunIds.join(', ')}.`;
     } else {
       nextAction = 'budget_exhausted';
-      nextReason = `Study budget exhausted (runs_remaining=${locksAndBudget.runs_remaining}, wall_time_remaining_sec=${locksAndBudget.wall_time_remaining_sec}).`;
+      nextReason = `Study budget exhausted (runs_remaining=${locksAndBudget.runs_remaining}, wall_time_remaining_sec=${locksAndBudget.wall_time_remaining_sec}${locksAndBudget.max_elapsed_sec != null ? `, elapsed_remaining_sec=${locksAndBudget.elapsed_remaining_sec ?? 0}` : ''}).`;
     }
   } else if (activeRunIds.length > 0 && (!slotPool || slotPool.free_slots <= 0)) {
     nextAction = 'awaiting_active_run';

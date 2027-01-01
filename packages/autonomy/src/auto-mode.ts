@@ -8,6 +8,7 @@ import {
   assertDispatchLease,
   checkpointKey,
   consumeSteeringNotes,
+  ensureStudyElapsedClockStarted,
   getCheckpointEvalRecovery,
   getSlotPoolStatus,
   gitRefExists,
@@ -23,6 +24,7 @@ import {
   Store,
   studyApprovalDigest,
   studyBudgetUsage,
+  studyElapsedStatus,
   verifyStudyGrantAuthority,
   verifyWorkerIsolation,
   verifyWorktreeLocks,
@@ -431,6 +433,7 @@ export async function runAutoModeStudy(
   }, Math.max(250, Math.floor((options.controllerLeaseTtlMs ?? 30_000) / 3)));
   heartbeat.unref();
   try {
+    ensureStudyElapsedClockStarted(store, studyId, currentNowMs());
     const study = store.study(studyId);
     const remaining = study.config ? study.config.max_runs - studyBudgetUsage(store, studyId).runs_used : 10;
     const limit = Math.max(1, Math.min(200, Math.floor(options.maxTurns ?? remaining + 2)));
@@ -748,7 +751,11 @@ async function runAutoModeStudyWithLease(
         if (pool.free_slots <= 0) break;
         const { max_runs, max_total_wall_time_sec } = freshStudy.config;
         const usage = studyBudgetUsage(store, studyId);
-        if (usage.total_wall_time_sec >= max_total_wall_time_sec || usage.runs_used > max_runs) break;
+        if (
+          usage.total_wall_time_sec >= max_total_wall_time_sec ||
+          usage.runs_used > max_runs ||
+          studyElapsedStatus(freshStudy, currentNowMs()).elapsed_expired
+        ) break;
 
         const reservedConf = freshStudy.config.reserved_confirmations ?? 0;
         const confirmationsRemaining = Math.max(0, reservedConf - usage.confirmations_used);
@@ -856,7 +863,7 @@ async function runAutoModeStudyWithLease(
           });
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
-          if (/reached max_(runs|total_wall_time_sec) cap|reserves \d+ remaining launch/i.test(msg)) {
+          if (/reached max_(runs|total_wall_time_sec|elapsed_sec) (cap|deadline)|reserves \d+ remaining launch/i.test(msg)) {
             pendingCheckpoints.splice(checkpointIndex, 0, ckpt);
             persistCheckpointState();
             break;
